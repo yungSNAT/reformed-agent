@@ -217,6 +217,49 @@ impl Workstream {
     }
 }
 
+fn ci_workstream(workflow: &str) -> Result<Workstream, String> {
+    let workflow: serde_json::Value =
+        serde_yaml::from_str(workflow).map_err(|error| format!("ci.yml: {error}"))?;
+    let jobs = workflow["jobs"]
+        .as_object()
+        .ok_or("ci.yml: expected a jobs mapping")?;
+    // Count declared jobs, including reusable workflows. Only step scripts provide
+    // evidence of commands. A job name or a comment cannot establish a check.
+    let commands: BTreeSet<_> = jobs
+        .values()
+        .filter_map(|job| job["steps"].as_array())
+        .flatten()
+        .filter_map(|step| step["run"].as_str())
+        .flat_map(str::lines)
+        .map(str::trim)
+        .collect();
+    let fixtures = commands.contains("cargo test -p hermes-parity-tests");
+    let complete = fixtures
+        && [
+            "cargo fmt --all --check",
+            "bash scripts/clippy-warning-gate.sh --check",
+            "bash scripts/check-runtime-placeholders.sh",
+            "cargo test --workspace",
+        ]
+        .iter()
+        .all(|command| commands.contains(command));
+    let evidence = if fixtures {
+        "The workflow lists a separate command for the parity fixtures."
+    } else {
+        "No separate parity fixture command was detected. Workspace tests can include the fixtures."
+    };
+    Ok(Workstream::new(
+        "WS6",
+        "Tests and CI parity",
+        complete,
+        &[evidence],
+        Py::dict([
+            ("ci_jobs", jobs.len().into()),
+            ("parity_gate_present", fixtures.into()),
+        ]),
+    ))
+}
+
 fn build_workstreams(root: &Path, upstream: &str) -> Result<Vec<Workstream>, String> {
     let cli = root.join("crates/hermes-cli");
     let parity = root.join("docs/parity");
@@ -246,7 +289,6 @@ fn build_workstreams(root: &Path, upstream: &str) -> Result<Vec<Workstream>, Str
     let wiring = read_text(&cli.join("src/runtime_tool_wiring.rs"))?;
     let runtime_wiring = Regex::new(r"pub fn wire_[a-z_]+_backend").expect("wiring pattern");
     let e2e = Regex::new(r"(?m)^fn e2e_").expect("CLI test pattern");
-    let jobs = Regex::new(r"(?m)^[a-zA-Z0-9_-]+:\n[\s\x1c-\x1f]+runs-on:").expect("CI job pattern");
     let has_backend = [
         "wire_gateway_messaging_backend",
         "wire_gateway_clarify_backend",
@@ -254,14 +296,6 @@ fn build_workstreams(root: &Path, upstream: &str) -> Result<Vec<Workstream>, Str
     ]
     .iter()
     .all(|name| wiring.contains(name));
-    let has_ci = [
-        "cargo test --workspace",
-        "cargo test -p hermes-parity-tests",
-        "check-runtime-placeholders.sh",
-        "clippy-warning-gate.sh",
-    ]
-    .iter()
-    .all(|token| workflow.contains(token));
     let scripts = root.join("scripts");
     let has_security_files = [
         "upstream_webhook_sync.py",
@@ -294,9 +328,7 @@ fn build_workstreams(root: &Path, upstream: &str) -> Result<Vec<Workstream>, Str
             "Rust CLI/TUI runtime validated through e2e_cli and gateway e2e smoke tests.",
             "Web/UI upstream trees classified as intentional divergence in Rust-first mode.",
         ], Py::dict([("e2e_cli_tests", e2e.find_iter(&read_text(&cli.join("tests/e2e_cli.rs"))?).count().into()), ("divergence_documented", ux_documented.into())])),
-        Workstream::new("WS6", "Tests and CI parity", has_ci, &[
-            "CI workflow enforces format, clippy gate, placeholder gate, workspace tests, parity fixture tests.",
-        ], Py::dict([("ci_jobs", jobs.find_iter(&workflow).count().into()), ("parity_gate_present", workflow.contains("hermes-parity-tests").into())])),
+        ci_workstream(&workflow)?,
         Workstream::new("WS7", "Security/secrets/store/webhook parity", has_security_files && has_secret_hook, &[
             "Webhook listener/worker uses a durable local SQLite queue.",
             "Launchd setup includes runtime-role/host guards and webhook secret automation.",
@@ -407,6 +439,34 @@ pub fn run(args: WorkstreamStatusArgs) -> Result<i32, String> {
 #[cfg(test)]
 mod extra_tests {
     use super::*;
+
+    #[test]
+    fn ci_evidence_ignores_labels_comments_and_doc_tests() {
+        let workflow = r"jobs:
+  test:
+    steps:
+      - name: cargo test -p hermes-parity-tests
+        run: |
+          # cargo test -p hermes-parity-tests
+          cargo test --workspace --locked --doc
+";
+        let status = ci_workstream(workflow).unwrap();
+        assert!(!status.complete);
+        assert!(status.evidence[0].starts_with("No separate parity fixture command"));
+        assert_eq!(
+            status.metrics.get("parity_gate_present"),
+            Some(&Py::Bool(false))
+        );
+        let explicit = workflow.replace("# cargo", "cargo");
+        assert!(!ci_workstream(&explicit).unwrap().complete);
+    }
+
+    #[test]
+    fn ci_evidence_rejects_invalid_yaml_and_missing_jobs() {
+        for workflow in ["jobs: [", "name: tests"] {
+            assert!(ci_workstream(workflow).err().unwrap().contains("ci.yml"));
+        }
+    }
 
     #[test]
     fn skill_counts_handles_missing_local_directories() {

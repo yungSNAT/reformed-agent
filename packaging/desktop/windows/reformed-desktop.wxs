@@ -7,10 +7,25 @@
     <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
+    <Icon Id="AppIcon.exe" SourceFile="$(var.StageDir)\icon.ico" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon.exe" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/yungSNAT/reformed-agent" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/yungSNAT/reformed-agent/issues" />
+
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="Reformed Agent Desktop">
         <Component Id="DesktopBinary" Guid="e4c83091-1f5a-4b18-9d2c-7a3f5c019e41">
-          <File Id="ReformedDesktopExe" Source="$(var.StageDir)\reformed-desktop.exe" KeyPath="yes" />
+          <File Id="ReformedDesktopExe" Source="$(var.StageDir)\reformed-desktop.exe" KeyPath="yes">
+            <Shortcut Id="ApplicationStartMenuShortcut" Directory="ApplicationProgramsFolder"
+                      Name="Reformed Agent Desktop" Advertise="yes" Icon="AppIcon.exe"
+                      Description="Local-first desktop interface for Reformed Agent"
+                      WorkingDirectory="INSTALLFOLDER" />
+            <Shortcut Id="ApplicationDesktopShortcut" Directory="DesktopFolder"
+                      Name="Reformed Agent Desktop" Advertise="yes" Icon="AppIcon.exe"
+                      Description="Local-first desktop interface for Reformed Agent"
+                      WorkingDirectory="INSTALLFOLDER" />
+          </File>
+          <RemoveFolder Id="RemoveApplicationProgramsFolder" Directory="ApplicationProgramsFolder" On="uninstall" />
         </Component>
         <Component Id="EngineBinary" Guid="4c2f7b18-9e3a-4d61-b509-2f81d6c4a912">
           <File Id="ReformedEngineExe" Source="$(var.StageDir)\reformed.exe" KeyPath="yes" />
@@ -26,6 +41,11 @@
         </Component>
       </Directory>
     </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ApplicationProgramsFolder" Name="Reformed Agent Desktop" />
+    </StandardDirectory>
+    <StandardDirectory Id="DesktopFolder" />
 
     <Feature Id="MainFeature" Title="Reformed Agent Desktop" Level="1">
       <ComponentRef Id="DesktopBinary" />

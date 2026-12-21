@@ -423,7 +423,9 @@ jobs:
                 'try_run_command_bounded_kills_hung_child',
                 'configured_home_keeps_the_channel_cache_and_provider_discovery_local',
                 'a_start_takes_over_only_records_that_stopped_processes_left',
-                'windows_reaps_a_running_bridge_child'
+                'windows_reaps_a_running_bridge_child',
+                'stop_child_kills_descendant_process_tree',
+                'stop_child_kills_descendant_after_graceful_exit'
               )
             },
             @{
@@ -432,6 +434,7 @@ jobs:
               filters = @(
                 'gateway_pid_repair_tests',
                 'gateway_service_cov_tests',
+                'gateway_supervise_tests',
                 'absent_streams_are_skipped_and_an_unusable_one_is_reported',
                 'windows_local_mode_off_',
                 'isolated_test_profile',
@@ -512,7 +515,8 @@ jobs:
                 'memory_plugins::honcho::coverage_gen::persist_oauth_replaces_non_object_hosts',
                 'memory_plugins::honcho::coverage_gen::config_refresh_lock_acquires_and_fails_gracefully',
                 'memory_plugins::honcho::config_refresh_lock_handles_parentless_invalid_path',
-                'memory_plugins::tests::'
+                'memory_plugins::tests::',
+                'sub_agent_orchestrator::recovery::attempts::tests::'
               )
             }
           )) {
@@ -893,7 +897,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: >-
           cargo llvm-cov --locked --remap-path-prefix --lcov --output-path coverage-rust-macos-reply.lcov
-          -p hermes-gateway --lib -- reply_recovery
+          -p hermes-gateway --lib -- reply_recovery a_separate_tool_group_ends_on_
           media::tests::cache_expired_ttl_falls_through_and_cleanup_skips_dangling_symlink
       - name: Native tests with line coverage
         id: macos_coverage
