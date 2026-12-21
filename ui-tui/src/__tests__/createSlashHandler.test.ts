@@ -877,6 +877,136 @@ describe('createSlashHandler', () => {
       expect(ctx.transcript.sys).toHaveBeenCalledWith('title: demo title')
     })
   })
+
+  it('stops prefix expansion cycles instead of overflowing the stack', () => {
+    const ctx = buildCtx({
+      local: {
+        catalog: {
+          canon: {
+            '/alpha-one': '/beta',
+            '/beta-one': '/alpha'
+          }
+        }
+      }
+    })
+
+    expect(createSlashHandler(ctx)('/alpha arg')).toBe(true)
+    expect(ctx.gateway.gw.request).toHaveBeenCalledTimes(1)
+    expect(ctx.gateway.gw.request).toHaveBeenCalledWith('slash.exec', {
+      command: 'beta arg',
+      session_id: null
+    })
+  })
+
+  it('stops exact alias cycles and mixed exact-to-prefix cycles', () => {
+    const exactCtx = buildCtx({ local: { catalog: { canon: { '/aa': '/bb', '/bb': '/aa' } } } })
+
+    expect(createSlashHandler(exactCtx)('/aa')).toBe(true)
+    expect(exactCtx.gateway.gw.request).toHaveBeenCalledTimes(1)
+    expect(exactCtx.gateway.gw.request).toHaveBeenCalledWith('slash.exec', {
+      command: 'bb',
+      session_id: null
+    })
+
+    const mixedCtx = buildCtx({ local: { catalog: { canon: { '/aa': '/beta', '/beta-one': '/AA' } } } })
+
+    expect(createSlashHandler(mixedCtx)('/aa')).toBe(true)
+    expect(mixedCtx.gateway.gw.request).toHaveBeenCalledTimes(1)
+    expect(mixedCtx.gateway.gw.request).toHaveBeenCalledWith('slash.exec', {
+      command: 'beta',
+      session_id: null
+    })
+  })
+
+  it('stops self-expansion when the expanded target includes trailing arguments', () => {
+    const prefixCtx = buildCtx({ local: { catalog: { canon: { '/foo-one': '/foo extra' } } } })
+
+    expect(createSlashHandler(prefixCtx)('/foo')).toBe(true)
+    expect(prefixCtx.gateway.gw.request).toHaveBeenCalledTimes(1)
+    expect(prefixCtx.gateway.gw.request).toHaveBeenCalledWith('slash.exec', {
+      command: 'foo',
+      session_id: null
+    })
+
+    const exactCtx = buildCtx({ local: { catalog: { canon: { '/foo': '/FOO extra' } } } })
+
+    expect(createSlashHandler(exactCtx)('/foo')).toBe(true)
+    expect(exactCtx.gateway.gw.request).toHaveBeenCalledTimes(1)
+    expect(exactCtx.gateway.gw.request).toHaveBeenCalledWith('slash.exec', {
+      command: 'foo',
+      session_id: null
+    })
+  })
+
+  it('ignores malformed empty or non-slash catalog expansion targets', () => {
+    for (const target of ['/', '   ', 'no-leading-slash']) {
+      const ctx = buildCtx({ local: { catalog: { canon: { '/bad': target } } } })
+
+      expect(createSlashHandler(ctx)('/bad /quit')).toBe(true)
+      expect(ctx.session.die).not.toHaveBeenCalled()
+      expect(ctx.gateway.gw.request).toHaveBeenCalledTimes(1)
+      expect(ctx.gateway.gw.request).toHaveBeenCalledWith('slash.exec', {
+        command: 'bad /quit',
+        session_id: null
+      })
+      expect(ctx.transcript.sys).not.toHaveBeenCalled()
+    }
+  })
+
+  it('still completes acyclic multi-hop prefix and alias chains', () => {
+    const ctx = buildCtx({ local: { catalog: { canon: { '/al-one': '/mid', '/mid': '/final' } } } })
+
+    expect(createSlashHandler(ctx)('/al payload')).toBe(true)
+    expect(ctx.gateway.gw.request).toHaveBeenCalledTimes(1)
+    expect(ctx.gateway.gw.request).toHaveBeenCalledWith('slash.exec', {
+      command: 'final payload',
+      session_id: null
+    })
+  })
+
+  it('stops async command.dispatch alias loops and rejects empty alias targets', async () => {
+    const loopRequest = vi.fn((method: string, params?: { name?: string }) => {
+      if (method === 'slash.exec') {
+        return Promise.reject(new Error('use command.dispatch'))
+      }
+
+      if (params?.name === 'ping') {
+        return Promise.resolve({ target: 'pong', type: 'alias' })
+      }
+
+      return Promise.resolve({ target: '  /ping', type: 'alias' })
+    })
+
+    const loopCtx = buildCtx({
+      gateway: { ...buildGateway(), gw: { ...buildGateway().gw, request: loopRequest } },
+      local: { catalog: { canon: { '/ping': '/ping', '/pong': '/pong' } } }
+    })
+
+    expect(createSlashHandler(loopCtx)('/ping')).toBe(true)
+    await vi.waitFor(() => {
+      expect(loopCtx.transcript.sys).toHaveBeenCalledWith('/pong: alias loop')
+    })
+    expect(loopRequest).toHaveBeenCalledTimes(4)
+
+    for (const badTarget of ['', '   ', '///']) {
+      const badRequest = vi.fn((method: string) =>
+        method === 'slash.exec'
+          ? Promise.reject(new Error('use command.dispatch'))
+          : Promise.resolve({ target: badTarget, type: 'alias' })
+      )
+
+      const badCtx = buildCtx({
+        gateway: { ...buildGateway(), gw: { ...buildGateway().gw, request: badRequest } },
+        local: { catalog: { canon: { '/empty': '/empty' } } }
+      })
+
+      expect(createSlashHandler(badCtx)('/empty')).toBe(true)
+      await vi.waitFor(() => {
+        expect(badCtx.transcript.sys).toHaveBeenCalledWith('error: invalid response: command.dispatch')
+      })
+      expect(badRequest).toHaveBeenCalledTimes(2)
+    }
+  })
 })
 
 const buildCtx = (overrides: Partial<Ctx> = {}): Ctx => ({
