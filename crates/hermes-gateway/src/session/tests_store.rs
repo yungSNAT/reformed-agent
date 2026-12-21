@@ -162,6 +162,13 @@ async fn host_rewind_rewinds_complete_turn_and_ignores_orphan_assistant_messages
         .await
         .expect("orphan rewind");
     assert_eq!(orphan, Some(0));
+    assert_eq!(
+        manager
+            .turn_messages(key, &generation)
+            .await
+            .expect("orphan msgs"),
+        vec![Message::assistant("orphan")]
+    );
 }
 
 async fn start_blocked_rewind(
@@ -320,10 +327,17 @@ async fn compaction_rejects_a_stale_snapshot_in_the_same_generation() {
                 key,
                 generation,
                 &current,
-                vec![summary.clone(), concurrent]
+                vec![summary.clone(), concurrent.clone()]
             )
             .await,
         Some(true)
+    );
+    assert_eq!(
+        manager
+            .turn_messages(key, generation)
+            .await
+            .expect("compacted"),
+        vec![summary.clone(), concurrent]
     );
     manager.reset_session(key).await;
     assert_eq!(
@@ -351,6 +365,8 @@ async fn overlapping_policy_resets_pin_only_their_own_browser_generation() {
         second.transition,
         SessionTransition::PolicyReset(_)
     ));
+    assert_eq!(first.session.id, before.session.id);
+    assert_eq!(second.session.id, before.session.id);
 
     let call = |admission: SessionAdmission| async move {
         admission.browser.expect("lease").tool_overrides()["browser_snapshot"]

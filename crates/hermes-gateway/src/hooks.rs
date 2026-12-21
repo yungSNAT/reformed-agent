@@ -460,6 +460,10 @@ impl CommandHookHandler {
     }
 }
 
+fn format_hook_stream_trace(bytes: &[u8]) -> Option<std::borrow::Cow<'_, str>> {
+    (!bytes.is_empty()).then(|| String::from_utf8_lossy(bytes))
+}
+
 fn map_hook_exec_error(
     name: &str,
     timeout_secs: u64,
@@ -507,13 +511,11 @@ impl HookHandler for CommandHookHandler {
         .await
         .map_err(|error| map_hook_exec_error(&self.name, self.timeout_secs, error))?;
 
-        if !output.stdout.is_empty() {
-            let out = String::from_utf8_lossy(&output.stdout);
+        if let Some(out) = format_hook_stream_trace(&output.stdout) {
             let cut = output.stdout_truncated;
             tracing::trace!(hook = %self.name, truncated = cut, stdout = %out, "Hook stdout");
         }
-        if !output.stderr.is_empty() {
-            let err = String::from_utf8_lossy(&output.stderr);
+        if let Some(err) = format_hook_stream_trace(&output.stderr) {
             let cut = output.stderr_truncated;
             tracing::trace!(hook = %self.name, truncated = cut, stderr = %err, "Hook stderr");
         }

@@ -11,9 +11,9 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::process::Command;
 
 use super::exec_guard::{
-    collect_streams_and_status, read_optional_stream, read_stream_bounded, resolve_timeout_result,
-    run_bounded_command, run_bounded_command_with_limit, write_optional_stdin, BoundedCommandError,
-    MAX_CAPTURED_STREAM_BYTES,
+    collect_streams_and_status, read_optional_stream, read_stream_bounded, reap_after_termination,
+    resolve_timeout_result, run_bounded_command, run_bounded_command_with_limit,
+    write_optional_stdin, BoundedCommandError, MAX_CAPTURED_STREAM_BYTES,
 };
 
 const FIXTURE_ENV: &str = "HERMES_EXEC_GUARD_FIXTURE";
@@ -99,6 +99,39 @@ fn exec_guard_child() {
         }
         "oversize_both" => emit_interleaved_oversize(),
         "sleep" => std::thread::sleep(Duration::from_secs(10)),
+        "sleep_short" => std::thread::sleep(Duration::from_secs(3)),
+        "detached_background" => {
+            #[cfg(windows)]
+            {
+                use std::os::windows::io::AsRawHandle;
+                use windows::Win32::Foundation::{
+                    SetHandleInformation, HANDLE, HANDLE_FLAGS, HANDLE_FLAG_INHERIT,
+                };
+                for raw in [io::stdout().as_raw_handle(), io::stderr().as_raw_handle()] {
+                    // SAFETY: stdout and stderr handles remain valid for the process
+                    // lifetime; clearing HANDLE_FLAG_INHERIT prevents the detached
+                    // descendant from inheriting the parent's output pipes.
+                    unsafe {
+                        SetHandleInformation(HANDLE(raw), HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0))
+                    }
+                    .expect("clear inherit flag on stdio pipe");
+                }
+            }
+            #[expect(
+                clippy::zombie_processes,
+                reason = "fixture intentionally spawns a detached background descendant that outlives the leader"
+            )]
+            let _detached = child_command("sleep_short")
+                .into_std()
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("spawn detached sleeper");
+            let mut out = io::stdout().lock();
+            write!(out, "leader-ok").expect("write leader stdout");
+            out.flush().expect("flush leader stdout");
+        }
         "probe_parent" => {
             child_command("drop_probe").into_std().status().unwrap();
         }
@@ -139,6 +172,7 @@ async fn read_stream_bounded_handles_exact_overflow_and_errors() {
         .await
         .expect_err("failing stream should error");
     assert!(err.to_string().contains("injected read failure"));
+    assert_eq!(MAX_CAPTURED_STREAM_BYTES, 262_144);
 }
 
 #[tokio::test]
@@ -255,6 +289,98 @@ async fn run_bounded_command_kills_child_on_timeout_and_on_spawn_error() {
 #[tokio::test]
 async fn run_bounded_command_kills_child_when_future_is_dropped() {
     assert_probe_released("drop_probe", false).await;
+}
+
+#[tokio::test]
+async fn run_bounded_command_returns_when_leader_exits_with_detached_background_descendant() {
+    let started = Instant::now();
+    let output = run_bounded_command(
+        child_command("detached_background"),
+        None,
+        Duration::from_secs(1),
+    )
+    .await
+    .expect("leader exit should succeed despite detached background descendant");
+    assert!(output.status.success());
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "runner should not wait for detached descendant"
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("leader-ok"));
+}
+
+#[cfg(unix)]
+fn zero_exit_status() -> std::process::ExitStatus {
+    use std::os::unix::process::ExitStatusExt;
+    std::process::ExitStatus::from_raw(0)
+}
+
+#[cfg(windows)]
+fn zero_exit_status() -> std::process::ExitStatus {
+    use std::os::windows::process::ExitStatusExt;
+    std::process::ExitStatus::from_raw(0)
+}
+
+#[tokio::test]
+async fn reap_after_termination_reaps_normally_and_bounds_failed_or_stuck_cleanup() {
+    let ok_status = zero_exit_status();
+    assert!(
+        reap_after_termination(
+            Ok(()),
+            async move { Ok(ok_status) },
+            Duration::from_secs(1),
+            Duration::from_millis(20),
+        )
+        .await
+    );
+
+    let stuck_start = Instant::now();
+    assert!(
+        !reap_after_termination(
+            Ok(()),
+            std::future::pending(),
+            Duration::from_millis(40),
+            Duration::from_millis(10),
+        )
+        .await
+    );
+    assert!(stuck_start.elapsed() < Duration::from_secs(1));
+
+    let failed_start = Instant::now();
+    assert!(
+        !reap_after_termination(
+            Err(io::Error::new(io::ErrorKind::PermissionDenied, "EPERM")),
+            std::future::pending(),
+            Duration::from_secs(5),
+            Duration::from_millis(25),
+        )
+        .await
+    );
+    assert!(
+        failed_start.elapsed() < Duration::from_secs(1),
+        "failed kill must use the shorter cleanup bound"
+    );
+
+    assert!(
+        reap_after_termination(
+            Err(io::Error::new(io::ErrorKind::PermissionDenied, "EPERM")),
+            async move { Ok(ok_status) },
+            Duration::from_secs(5),
+            Duration::from_millis(200),
+        )
+        .await
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn map_group_kill_result_treats_esrch_as_ok_and_surfaces_eperm() {
+    use super::exec_guard::map_group_kill_result;
+    assert!(map_group_kill_result(Ok(())).is_ok());
+    assert!(map_group_kill_result(Err(rustix::io::Errno::SRCH)).is_ok());
+    let err = map_group_kill_result(Err(rustix::io::Errno::PERM))
+        .expect_err("EPERM must surface as a termination failure");
+    assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
 }
 
 #[tokio::test]

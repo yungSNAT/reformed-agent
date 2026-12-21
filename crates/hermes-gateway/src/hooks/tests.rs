@@ -7,7 +7,10 @@ use serde_json::{json, Value};
 use tempfile::TempDir;
 
 use super::exec_guard::BoundedCommandError;
-use super::{map_hook_exec_error, CommandHookHandler, HookEvent, HookHandler, HookRegistry};
+use super::{
+    format_hook_stream_trace, map_hook_exec_error, CommandHookHandler, HookEvent, HookHandler,
+    HookRegistry,
+};
 
 struct RecordingHook {
     name: String,
@@ -418,4 +421,17 @@ async fn multiple_handlers_per_event_all_fire_in_registration_order() {
     reg.register_in_process("agent:end", Arc::new(Inc(counter.clone(), "c")));
     reg.emit(&HookEvent::new("agent:end", json!({}))).await;
     assert_eq!(counter.load(Ordering::SeqCst), 3);
+}
+
+#[test]
+fn format_hook_stream_trace_skips_empty_and_decodes_non_empty_output() {
+    assert_eq!(format_hook_stream_trace(b""), None);
+    assert_eq!(
+        format_hook_stream_trace(b"hook-stdout-line\n").as_deref(),
+        Some("hook-stdout-line\n")
+    );
+    assert_eq!(
+        format_hook_stream_trace(b"bad\xffutf8").as_deref(),
+        Some("bad\u{fffd}utf8")
+    );
 }

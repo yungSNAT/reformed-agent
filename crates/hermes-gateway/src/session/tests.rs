@@ -298,6 +298,7 @@ async fn session_manager_reset_snapshots_and_policy_reset() {
         SessionTransition::PolicyReset(ref previous)
             if previous.id == created.session.id && previous.messages.len() == 1
     ));
+    assert_eq!(reset.session.id, created.session.id);
     assert!(reset.session.messages.is_empty());
 }
 
@@ -334,6 +335,10 @@ async fn session_manager_sets_clears_and_copies_title_metadata() {
                 Some("Copied title".to_string()),
             )
             .await
+    );
+    assert_eq!(
+        manager.get_messages(&sid).await,
+        vec![Message::user("hello")]
     );
     assert_eq!(
         manager.get_title(&sid).await.as_deref(),
@@ -404,6 +409,7 @@ async fn expire_snapshots_and_slack_keys_clean_user_index() {
     let expired = manager.expire_idle_session_snapshots().await;
     assert_eq!(expired.len(), 1);
     assert_eq!(expired[0].0, sid);
+    assert_eq!(expired[0].1.id, session.id);
     assert!(manager.get_session(&sid).await.is_none());
     assert!(manager.get_user_sessions("user1").await.is_empty());
 
