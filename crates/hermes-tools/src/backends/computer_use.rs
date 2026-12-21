@@ -90,10 +90,18 @@ impl CuaDriverBackend {
             let response = exchange_mcp_messages(&mut stdin, &mut stdout, tool, arguments).await;
             // A driver may wait for EOF after sending its response.
             drop(stdin);
-            // Discard later notifications so a full stdout pipe cannot block exit.
+            // Drain later notifications while waiting, without blocking on descendants.
             let mut sink = tokio::io::sink();
-            let (status, _) = tokio::join!(child.wait(), tokio::io::copy(&mut stdout, &mut sink));
-            let stderr = (&mut stderr_task).await.unwrap_or_default();
+            let status = tokio::select! {
+                status = child.wait() => status,
+                _ = tokio::io::copy(&mut stdout, &mut sink) => child.wait().await,
+            };
+            let stderr = tokio::time::timeout(STDERR_DRAIN_TIMEOUT, &mut stderr_task)
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or_default();
+            stderr_task.abort();
             finalize_mcp_response(tool, response?, status.ok(), &stderr)
         };
         match tokio::time::timeout(self.timeout, run).await {

@@ -1,3 +1,4 @@
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Mutex;
@@ -21,15 +22,23 @@ static CUA_SEC_ENV_LOCK: Mutex<()> = Mutex::new(());
 
 struct ScopedEnv {
     _lock: std::sync::MutexGuard<'static, ()>,
-    saved: Vec<(&'static str, Option<String>)>,
+    saved: Vec<(&'static str, Option<OsString>)>,
 }
 
 impl ScopedEnv {
     fn set(pairs: &[(&'static str, &str)]) -> Self {
+        let owned: Vec<(&'static str, OsString)> = pairs
+            .iter()
+            .map(|(key, value)| (*key, OsString::from(value)))
+            .collect();
+        Self::set_os(&owned)
+    }
+
+    fn set_os(pairs: &[(&'static str, OsString)]) -> Self {
         let lock = CUA_SEC_ENV_LOCK.lock().expect("cua sec env lock");
         let saved = pairs
             .iter()
-            .map(|(key, _)| (*key, std::env::var(key).ok()))
+            .map(|(key, _)| (*key, std::env::var_os(key)))
             .collect();
         for (key, value) in pairs {
             std::env::set_var(key, value);
@@ -140,14 +149,16 @@ fn env_guard_preserves_desktop_vars_and_disables_telemetry() {
         assert!(scrubbed.contains_key(*kept), "expected {kept} kept");
     }
     assert_eq!(
-        scrubbed.get("CUA_DRIVER_TELEMETRY").map(String::as_str),
-        Some("off")
+        scrubbed
+            .get("CUA_DRIVER_TELEMETRY")
+            .map(OsString::as_os_str),
+        Some(OsStr::new("off"))
     );
     assert_eq!(
         scrubbed
             .get("CUA_DRIVER_DISABLE_TELEMETRY")
-            .map(String::as_str),
-        Some("1")
+            .map(OsString::as_os_str),
+        Some(OsStr::new("1"))
     );
     assert!(!scrubbed.contains_key("cua_driver_telemetry"));
 }
@@ -398,4 +409,74 @@ async fn call_tool_handles_rpc_error_and_nonzero_exit_cross_platform() {
         .await
         .expect_err("nonzero exit without result errors");
     assert!(err.to_string().contains("exited unsuccessfully"));
+}
+
+#[cfg(unix)]
+#[test]
+fn env_guard_preserves_non_utf8_allowlisted_values_on_unix() {
+    use std::os::unix::ffi::OsStringExt;
+
+    let raw = OsString::from_vec(vec![b'/', b't', b'm', b'p', b'/', 0xff, b'd']);
+    let scrubbed = collect_scrubbed_env([
+        ("PATH", raw.clone()),
+        ("CUA_TEST_RAW", raw.clone()),
+        ("OPENAI_API_KEY", raw.clone()),
+    ]);
+    assert_eq!(scrubbed.get("PATH"), Some(&raw));
+    assert_eq!(scrubbed.get("CUA_TEST_RAW"), Some(&raw));
+    assert!(!scrubbed.contains_key("OPENAI_API_KEY"));
+
+    let _env = ScopedEnv::set_os(&[
+        ("CUA_TEST_NON_UTF8", raw.clone()),
+        ("HERMES_CUA_TEST_API_KEY", OsString::from("blocked")),
+    ]);
+    let mut cmd = Command::new("sh");
+    super::env_guard::apply_scrubbed_env(&mut cmd);
+    let applied: std::collections::HashMap<_, _> = cmd
+        .as_std()
+        .get_envs()
+        .map(|(k, v)| (k.to_os_string(), v.map(OsStr::to_os_string)))
+        .collect();
+    assert_eq!(
+        applied.get(OsStr::new("CUA_TEST_NON_UTF8")),
+        Some(&Some(raw))
+    );
+    assert!(!applied.contains_key(OsStr::new("HERMES_CUA_TEST_API_KEY")));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn call_tool_returns_promptly_when_descendant_keeps_stdio_open() {
+    let dir = make_tempdir().await;
+    let detached = write_cross_platform_script(
+        dir.path(),
+        "detached-descendant",
+        "#!/bin/sh\nIFS= read -r _a\nprintf '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\\n'\nIFS= read -r _b\nprintf '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"ok\":true}}\\n'\nsleep 3 </dev/null &\nexit 0\n",
+        "",
+    )
+    .await;
+    let mut backend = CuaDriverBackend::new(detached.to_string_lossy().into_owned(), vec![]);
+    backend.timeout = Duration::from_secs(2);
+    let started = Instant::now();
+    let out = backend
+        .call_tool("click", json!({}))
+        .await
+        .expect("detached descendant holding stdio must not trigger timeout");
+    assert_eq!(out["ok"], true);
+    assert!(started.elapsed() < Duration::from_secs(1));
+
+    let early_eof = write_cross_platform_script(
+        dir.path(),
+        "early-eof",
+        "#!/bin/sh\nIFS= read -r _a\nprintf '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\\n'\nIFS= read -r _b\nprintf '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"closed\":true}}\\n'\nexec >/dev/null\nsleep 0.05\nexit 0\n",
+        "",
+    )
+    .await;
+    let mut eof_backend = CuaDriverBackend::new(early_eof.to_string_lossy().into_owned(), vec![]);
+    eof_backend.timeout = Duration::from_secs(2);
+    let out = eof_backend
+        .call_tool("click", json!({}))
+        .await
+        .expect("early stdout EOF before exit succeeds");
+    assert_eq!(out["closed"], true);
 }

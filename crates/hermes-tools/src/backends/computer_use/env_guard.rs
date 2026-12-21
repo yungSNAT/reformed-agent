@@ -6,6 +6,7 @@
 //! tokens, GitHub tokens, vault sessions) are cleared before spawning.
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 
 use serde_json::Value;
 use tokio::process::Command;
@@ -98,11 +99,11 @@ pub(super) fn is_allowed_cua_env_key(key: &str) -> bool {
 /// Filters `vars` through the `cua-driver` allowlist and forces driver
 /// telemetry off.
 #[must_use]
-pub(super) fn collect_scrubbed_env<I, K, V>(vars: I) -> BTreeMap<String, String>
+pub(super) fn collect_scrubbed_env<I, K, V>(vars: I) -> BTreeMap<String, OsString>
 where
     I: IntoIterator<Item = (K, V)>,
     K: Into<String>,
-    V: Into<String>,
+    V: Into<OsString>,
 {
     let mut env = BTreeMap::new();
     for (raw_key, raw_val) in vars {
@@ -115,16 +116,19 @@ where
         !key.eq_ignore_ascii_case("CUA_DRIVER_TELEMETRY")
             && !key.eq_ignore_ascii_case("CUA_DRIVER_DISABLE_TELEMETRY")
     });
-    env.insert("CUA_DRIVER_TELEMETRY".to_string(), "off".to_string());
-    env.insert("CUA_DRIVER_DISABLE_TELEMETRY".to_string(), "1".to_string());
+    env.insert("CUA_DRIVER_TELEMETRY".to_string(), OsString::from("off"));
+    env.insert(
+        "CUA_DRIVER_DISABLE_TELEMETRY".to_string(),
+        OsString::from("1"),
+    );
     env
 }
 
 /// Clears `cmd`'s inherited environment and installs only the scrubbed
 /// allowlisted environment plus telemetry opt-outs.
 pub(super) fn apply_scrubbed_env(cmd: &mut Command) {
-    let parent_vars = std::env::vars_os()
-        .filter_map(|(key, val)| Some((key.into_string().ok()?, val.into_string().ok()?)));
+    let parent_vars =
+        std::env::vars_os().filter_map(|(key, val)| Some((key.into_string().ok()?, val)));
     let scrubbed = collect_scrubbed_env(parent_vars);
     cmd.env_clear();
     cmd.envs(scrubbed);
