@@ -206,6 +206,44 @@ fn relay_http_client_builder_covers_remote_loopback_and_builder_failure() {
     assert_eq!(PLATFORM_JSON_MAX_BYTES, 4 * 1024 * 1024);
 }
 
+struct FailingDnsResolver;
+
+impl reqwest::dns::Resolve for FailingDnsResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_string();
+        Box::pin(async move {
+            Err(Box::new(std::io::Error::other(format!(
+                "unexpected DNS lookup for pinned host '{host}'"
+            ))) as Box<dyn std::error::Error + Send + Sync>)
+        })
+    }
+}
+
+#[tokio::test]
+async fn relay_http_client_builder_pins_localhost_without_dns_lookup() {
+    let body = fixed_length_response("200 OK", b"ok");
+    let (addr, server) = spawn_raw_http_server(vec![body.clone(), body]).await;
+    let port = addr.port();
+    for raw in [
+        format!("http://localhost:{port}/token"),
+        format!("http://localhost.:{port}/token"),
+    ] {
+        let url = Url::parse(&raw).expect("valid localhost URL");
+        let client = build_relay_http_client_from_builder(
+            http_guard::relay_http_client_builder(&url, Duration::from_secs(5))
+                .dns_resolver(std::sync::Arc::new(FailingDnsResolver)),
+        )
+        .expect("pinned localhost client must build");
+        let resp = client
+            .get(url)
+            .send()
+            .await
+            .expect("pinned localhost must bypass DNS resolver");
+        assert_eq!(read_bounded_text(resp, 64).await.expect("body"), "ok");
+    }
+    await_server(server).await;
+}
+
 fn child_test_filter(test_name: &str) -> String {
     let full = format!("{}::{test_name}", module_path!());
     full.split_once("::")
