@@ -17,44 +17,54 @@ pub(super) fn sanitize_http_rejection_body(body: &str) -> String {
     truncate_chars(&bearer_masked, HTTP_REJECTION_BODY_MAX_CHARS)
 }
 
-fn is_word_char(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
-}
-
 fn is_bearer_token_terminator(byte: u8) -> bool {
     byte.is_ascii_whitespace()
         || matches!(byte, b'"' | b'\'' | b',' | b';' | b')' | b']' | b'}' | b'>')
 }
 
-fn mask_bare_bearer_tokens(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let len = bytes.len();
-    let mut out = String::with_capacity(len);
-    let mut i = 0;
+fn find_bearer_mask_span(rest: &str) -> Option<(usize, usize)> {
+    if !rest
+        .as_bytes()
+        .get(..6)
+        .is_some_and(|head| head.eq_ignore_ascii_case(b"bearer"))
+    {
+        return None;
+    }
+    let after_keyword = &rest[6..];
+    let after_ws = after_keyword.trim_start_matches([' ', '\t']);
+    if after_ws.len() == after_keyword.len() {
+        return None;
+    }
+    let token_len = after_ws
+        .bytes()
+        .position(is_bearer_token_terminator)
+        .unwrap_or(after_ws.len());
+    if token_len == 0 {
+        return None;
+    }
+    let prefix_len = rest.len() - after_ws.len();
+    Some((prefix_len, prefix_len + token_len))
+}
 
-    while i < len {
-        if i + 6 <= len
-            && bytes[i..i + 6].eq_ignore_ascii_case(b"bearer")
-            && (i == 0 || !is_word_char(bytes[i - 1]))
-        {
-            let mut ws = i + 6;
-            while ws < len && matches!(bytes[ws], b' ' | b'\t') {
-                ws += 1;
-            }
-            if ws > i + 6 && ws < len && !is_bearer_token_terminator(bytes[ws]) {
-                let mut end = ws;
-                while end < len && !is_bearer_token_terminator(bytes[end]) {
-                    end += 1;
-                }
-                out.push_str(&text[i..ws]);
+fn mask_bare_bearer_tokens(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut prev_word = false;
+    let mut skip_until = 0;
+
+    for (i, ch) in text.char_indices() {
+        if i < skip_until {
+            continue;
+        }
+        if !prev_word {
+            if let Some((prefix_len, span_len)) = find_bearer_mask_span(&text[i..]) {
+                out.push_str(&text[i..i + prefix_len]);
                 out.push_str("[REDACTED]");
-                i = end;
+                skip_until = i + span_len;
                 continue;
             }
         }
-        let ch = text[i..].chars().next().expect("i < text.len()");
         out.push(ch);
-        i += ch.len_utf8();
+        prev_word = ch.is_ascii_alphanumeric() || ch == '_';
     }
     out
 }
@@ -71,12 +81,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn masks_bare_bearer_tokens_and_preserves_word_boundaries_and_utf8() {
+    fn masks_bare_bearer_tokens_including_utf8_and_zero_width() {
         let sample = ["sample", "tok", "123"].join("-");
         let sneaky = ["sneaky", "tok", "999"].join("-");
         assert_eq!(
             sanitize_http_rejection_body(&format!("rejected Bearer {sample}")),
             "rejected Bearer [REDACTED]"
+        );
+        assert_eq!(
+            sanitize_http_rejection_body(&format!("Bearer  {sample}")),
+            "Bearer  [REDACTED]"
         );
         assert_eq!(
             sanitize_http_rejection_body(&format!(
@@ -89,19 +103,6 @@ mod tests {
             "Authorization: Bearer [REDACTED]"
         );
         assert_eq!(
-            sanitize_http_rejection_body("tokenbearer literal_value"),
-            "tokenbearer literal_value"
-        );
-        assert_eq!(
-            sanitize_http_rejection_body("code_bearer literal_value"),
-            "code_bearer literal_value"
-        );
-        assert_eq!(sanitize_http_rejection_body("Bearer "), "Bearer ");
-        assert_eq!(
-            sanitize_http_rejection_body("Bearer \"quoted\""),
-            "Bearer \"quoted\""
-        );
-        assert_eq!(
             sanitize_http_rejection_body(&format!(
                 "caf\u{00e9} Bearer \u{0441}\u{0435}\u{043a}\u{0440}\u{0435}\u{0442}-{sample} done"
             )),
@@ -111,6 +112,25 @@ mod tests {
         assert_eq!(
             sanitize_http_rejection_body(&format!("Be\u{200B}arer {sneaky}")),
             "Bearer [REDACTED]"
+        );
+    }
+
+    #[test]
+    fn preserves_non_bearer_word_and_delimiter_boundaries() {
+        assert_eq!(
+            sanitize_http_rejection_body("tokenbearer literal_value"),
+            "tokenbearer literal_value"
+        );
+        assert_eq!(
+            sanitize_http_rejection_body("code_bearer literal_value"),
+            "code_bearer literal_value"
+        );
+        assert_eq!(sanitize_http_rejection_body("BearerToken"), "BearerToken");
+        assert_eq!(sanitize_http_rejection_body("Bearer"), "Bearer");
+        assert_eq!(sanitize_http_rejection_body("Bearer "), "Bearer ");
+        assert_eq!(
+            sanitize_http_rejection_body("Bearer \"quoted\""),
+            "Bearer \"quoted\""
         );
     }
 
