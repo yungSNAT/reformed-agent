@@ -159,11 +159,11 @@ fn is_safe_segment(seg: &str) -> bool {
 
 fn strip_skills_prefix(raw: &str, is_dir: bool) -> Result<&str, AgentError> {
     if raw.is_empty() || raw.starts_with('/') || raw.contains('\\') {
-        return Err(extract_err(format!("unsafe archive path '{raw}'")));
+        return Err(extract_err(format!("unsafe archive path {raw:?}")));
     }
     let trimmed = match raw.strip_suffix('/') {
         Some(rest) if is_dir => rest,
-        Some(_) => return Err(extract_err(format!("file path ends with slash '{raw}'"))),
+        Some(_) => return Err(extract_err(format!("file path ends with slash {raw:?}"))),
         None => raw,
     };
     if trimmed == "skills" {
@@ -171,7 +171,7 @@ fn strip_skills_prefix(raw: &str, is_dir: bool) -> Result<&str, AgentError> {
     }
     trimmed
         .strip_prefix("skills/")
-        .ok_or_else(|| extract_err(format!("archive path '{raw}' escapes skills directory")))
+        .ok_or_else(|| extract_err(format!("archive path {raw:?} escapes skills directory")))
 }
 
 fn validate_snapshot_entry_path(
@@ -198,7 +198,7 @@ fn validate_snapshot_entry_path(
             )));
         }
         if !is_safe_segment(seg) {
-            return Err(extract_err(format!("unsafe archive path '{raw}'")));
+            return Err(extract_err(format!("unsafe archive path {raw:?}")));
         }
         rel.push(seg);
     }

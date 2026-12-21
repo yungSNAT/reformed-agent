@@ -2,7 +2,7 @@
 
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Read};
 use std::path::Path;
 
 use flate2::write::GzEncoder;
@@ -20,8 +20,9 @@ fn append_regular_file<W: io::Write>(
     child_arc: &Path,
     remaining: &mut u64,
 ) -> io::Result<()> {
-    let mut file = open_no_follow_read(child_src)?;
-    let size = file.metadata()?.len();
+    let file = open_no_follow_read(child_src)?;
+    let metadata = file.metadata()?;
+    let size = metadata.len();
     if size > MAX_ENTRY_BYTES || size > *remaining {
         return Err(io::Error::new(
             ErrorKind::InvalidData,
@@ -32,8 +33,19 @@ fn append_regular_file<W: io::Write>(
             ),
         ));
     }
+    // Use the same size for the budget, header and copy, even if the file changes.
+    let mut header = tar::Header::new_gnu();
+    header.set_metadata(&metadata);
+    let mut data = file.take(size);
+    tar.append_data(&mut header, child_arc, &mut data)?;
+    if data.limit() != 0 || data.get_ref().metadata()?.len() != size {
+        return Err(io::Error::new(
+            ErrorKind::InvalidData,
+            format!("{child_src:?} changed size during snapshot export"),
+        ));
+    }
     *remaining -= size;
-    tar.append_file(child_arc, &mut file)
+    Ok(())
 }
 
 fn append_tree_entry<W: io::Write>(
@@ -62,7 +74,7 @@ fn append_tree_entry<W: io::Write>(
     {
         return Err(io::Error::new(
             ErrorKind::InvalidData,
-            format!("unsupported snapshot path {}", child_src.display()),
+            format!("unsupported snapshot path {child_src:?}"),
         ));
     }
     if meta.is_dir() {
@@ -111,8 +123,6 @@ pub(super) fn write_skills_archive(skills_dir: &Path, tar_gz: &mut File) -> io::
         remaining: MAX_DECOMPRESSED_STREAM_BYTES,
     });
     tar.follow_symlinks(false);
-    // Import accepts regular files only; tar would otherwise write files with holes as GNU sparse.
-    tar.sparse(false);
     tar.append_dir("skills", skills_dir)?;
     let mut budget = ExportBudget {
         entries: MAX_SNAPSHOT_ENTRIES - 1,
@@ -122,4 +132,56 @@ pub(super) fn write_skills_archive(skills_dir: &Path, tar_gz: &mut File) -> io::
     append_skills_tree(&mut tar, skills_dir, Path::new("skills"), 0, &mut budget)?;
     tar.into_inner()?.inner.finish()?;
     Ok(budget.skipped)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+
+    use super::*;
+
+    struct ResizeOnHeader<'a> {
+        file: &'a File,
+        size: Option<u64>,
+        output: io::BufWriter<File>,
+    }
+
+    impl Write for ResizeOnHeader<'_> {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if let Some(size) = self.size.take() {
+                self.file.set_len(size)?;
+            }
+            self.output.write(buf)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.output.flush()
+        }
+    }
+
+    #[test]
+    fn snapshot_export_rejects_files_resized_after_the_header() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("file");
+        let archive = dir.path().join("out.tar");
+        let file = File::create(&path).expect("create file");
+        for size in [0, 1025] {
+            file.set_len(1).expect("reset file");
+            let mut tar = tar::Builder::new(ResizeOnHeader {
+                file: &file,
+                size: Some(size),
+                output: io::BufWriter::new(File::create(&archive).expect("create archive")),
+            });
+            let mut remaining = 1;
+            let err = append_regular_file(&mut tar, &path, Path::new("file"), &mut remaining)
+                .expect_err("a change in length aborts the export");
+            assert_eq!(err.kind(), ErrorKind::InvalidData);
+            assert!(err.to_string().contains("changed size"), "{err}");
+            tar.get_mut().flush().expect("flush the unfinished entry");
+            let bytes = fs::read(&archive).expect("read the unfinished entry");
+            let header = tar::Header::from_byte_slice(&bytes[..512]);
+            assert_eq!(header.size().expect("header size"), 1);
+            assert!(bytes.len() <= 1024, "header and at most one data block");
+        }
+    }
 }

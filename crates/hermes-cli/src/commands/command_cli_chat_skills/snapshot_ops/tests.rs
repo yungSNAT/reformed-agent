@@ -84,6 +84,22 @@ fn import_accepts_exactly_the_entry_limit() {
 }
 
 #[test]
+fn snapshot_import_escapes_rejected_paths_in_errors() {
+    for path in [
+        "/\x1b[2J",
+        "skills/\x1b[2J/",
+        "other/\x1b[2J",
+        "skills/\x1b[2J\n",
+    ] {
+        let err = validate_snapshot_entry_path(path.as_bytes(), false)
+            .expect_err("control characters are not valid in a path")
+            .to_string();
+        assert!(err.contains(&format!("{path:?}")), "{err:?}");
+        assert!(!err.chars().any(char::is_control), "{err:?}");
+    }
+}
+
+#[test]
 fn snapshot_import_bounds_explicit_and_implicit_directories() {
     let deepest = format!("skills/{}", "d/".repeat(31));
     for (suffix, is_dir) in [("", true), ("file", false)] {
