@@ -8,6 +8,7 @@ pub struct TelegramDraftStreamSession<'a> {
     pub(super) config: TelegramDraftStreamConfig,
     draft_id: i64,
     mode: TelegramDraftStreamMode,
+    ephemeral_only: bool,
     fell_back_to_edits: bool,
     accumulated: String,
     last_flushed_preview: String,
@@ -41,6 +42,7 @@ impl<'a> TelegramDraftStreamSession<'a> {
             config,
             draft_id,
             mode,
+            ephemeral_only: false,
             fell_back_to_edits: fallback,
             accumulated: String::new(),
             last_flushed_preview: String::new(),
@@ -51,6 +53,36 @@ impl<'a> TelegramDraftStreamSession<'a> {
             committed_ids: Vec::new(),
             finished: false,
         }
+    }
+
+    /// The gateway owns final delivery, including attachments and reply recovery.
+    /// Coalesce deltas into one bounded prefix whilst a request is in flight.
+    pub(in super::super) fn into_preview(mut self) -> hermes_core::traits::ReplyDraft<'a> {
+        self.ephemeral_only = true;
+        let (tx, mut rx) = tokio::sync::watch::channel(String::new());
+        let on_chunk = Arc::new(move |delta: String| {
+            tx.send_if_modified(|text| {
+                let len = text.len();
+                text.extend(
+                    delta
+                        .chars()
+                        .take(MAX_MESSAGE_LENGTH.saturating_sub(text.chars().count())),
+                );
+                text.len() != len
+            });
+        });
+        let run = Box::pin(async move {
+            if self.mode == TelegramDraftStreamMode::EditFallback {
+                return;
+            }
+            while rx.changed().await.is_ok() {
+                let delta = rx.borrow_and_update()[self.accumulated.len()..].to_owned();
+                if self.update(&delta).await.is_err() {
+                    break;
+                }
+            }
+        });
+        hermes_core::traits::ReplyDraft { on_chunk, run }
     }
 
     /// Non-zero draft ID allocated to this session.
@@ -252,9 +284,12 @@ impl<'a> TelegramDraftStreamSession<'a> {
                     chat_id = %self.chat_id,
                     draft_id = self.draft_id,
                     error = %err_detail,
-                    "Telegram sendMessageDraft unsupported; switching chat to edit fallback"
+                    "Telegram sendMessageDraft unsupported for this chat"
                 );
                 self.activate_edit_fallback();
+                if self.ephemeral_only {
+                    return Err(err);
+                }
                 self.deliver_edit_preview().await
             }
             Err(err) => Err(err),

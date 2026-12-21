@@ -350,3 +350,7 @@ mod tests;
 #[cfg(test)]
 #[path = "draft_stream_session_tests.rs"]
 mod session_tests;
+
+#[cfg(test)]
+#[path = "draft_gateway_tests.rs"]
+mod gateway_tests;
