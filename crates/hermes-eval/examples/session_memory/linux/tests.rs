@@ -153,6 +153,7 @@ fn session_client() {
         }
         "reuse" => modes::reuse(&home, base_url),
         "early" => modes::early(&home, base_url),
+        "early_helper" => modes::early_helper(&home, base_url),
         "burst" => modes::burst(&home, base_url),
         "orphan" => modes::orphan(&home),
         "steal" => modes::steal(&home, base_url),
@@ -252,6 +253,10 @@ fn measures_sessions_that_reach_the_mock_provider() {
     assert_eq!(report["valid"], true, "{}", explain(dir.path(), &report));
     assert_eq!(report["invalid"], json!([]));
     assert_eq!(report["command"][1], CLIENT);
+    assert_eq!(
+        report["config_sha256"],
+        hermes_core::audit_ledger::sha256_hex(format!("{MARKER}chat {{base_url}}").as_bytes())
+    );
     assert_eq!(report["chat_requests"], json!([1, 1]));
     assert_eq!(report["other_requests"], 2);
     assert_eq!(report["peak_concurrent_requests"], 2);
@@ -459,6 +464,50 @@ fn refuses_arguments_and_set_ups_that_would_mislead() {
     .contains("--config"));
     // The test harness's own arguments never form a valid command line.
     assert!(super::super::main().is_err());
+    // Help flags print cleanly and exit with status 0 even without touching /proc.
+    let absent_proc = tempfile::tempdir().unwrap();
+    for flag in ["--help", "-h"] {
+        let exit = super::super::run_main(
+            Args::try_parse_from(["session_memory", flag]),
+            absent_proc.path(),
+        )
+        .unwrap_or_else(|error| panic!("{flag}: {error:?}"));
+        assert_eq!(exit, std::process::ExitCode::SUCCESS, "{flag}");
+    }
+    let missing_proc = super::super::run_main(
+        Args::try_parse_from([
+            "session_memory",
+            "--config",
+            "c",
+            "--work",
+            "w",
+            "--",
+            "agent",
+        ]),
+        absent_proc.path(),
+    )
+    .unwrap_err();
+    assert!(
+        format!("{missing_proc:?}").contains("NSpid"),
+        "{missing_proc:?}"
+    );
+    let missing_config = super::super::run_main(
+        Args::try_parse_from([
+            "session_memory",
+            "--config",
+            &absent_proc.path().join("missing.yaml").to_string_lossy(),
+            "--work",
+            &absent_proc.path().join("w").to_string_lossy(),
+            "--",
+            "agent",
+        ]),
+        Path::new(PROC),
+    )
+    .unwrap_err();
+    assert!(
+        !format!("{missing_config:?}").contains("NSpid"),
+        "{missing_config:?}"
+    );
 }
 
 #[test]
