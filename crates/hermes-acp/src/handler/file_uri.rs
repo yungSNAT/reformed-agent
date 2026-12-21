@@ -14,25 +14,17 @@ pub(super) fn path_from_file_uri(uri: &str) -> Option<PathBuf> {
         return bare_path(raw);
     };
 
-    let parsed = Url::parse(raw).ok()?;
-    // The URL parser normalises localhost to no host.
-    if parsed.host().is_some()
-        || parsed
-            .path()
-            .as_bytes()
-            .windows(3)
-            .any(|part| part.eq_ignore_ascii_case(b"%2f") || part.eq_ignore_ascii_case(b"%5c"))
-    {
-        return None;
-    }
-
-    // Inspect the original spelling. URL parsing collapses leading
-    // separators in the path, including those after localhost.
     let separator = ['/', '\\'];
     let Some(after_root) = location.strip_prefix(separator) else {
-        // A literal Unix filename can contain a colon.
+        // A bare Unix filename can contain a colon and literal percent escapes.
+        // An encoded root could hide a network share.
+        if location.as_bytes().get(..3).is_some_and(encoded_separator) {
+            return None;
+        }
         return bare_path(raw);
     };
+    // Inspect the original spelling. URL parsing collapses leading
+    // separators in the path, including those after localhost.
     if after_root
         .strip_prefix(separator)
         .and_then(|rest| rest.split_once(separator))
@@ -40,7 +32,16 @@ pub(super) fn path_from_file_uri(uri: &str) -> Option<PathBuf> {
     {
         return None;
     }
+    let parsed = Url::parse(raw).ok()?;
+    // The URL parser normalises localhost to no host.
+    if parsed.host().is_some() || parsed.path().as_bytes().windows(3).any(encoded_separator) {
+        return None;
+    }
     local_path(&parsed)
+}
+
+fn encoded_separator(part: &[u8]) -> bool {
+    part.eq_ignore_ascii_case(b"%2f") || part.eq_ignore_ascii_case(b"%5c")
 }
 
 fn bare_path(raw: &str) -> Option<PathBuf> {
@@ -65,21 +66,19 @@ fn local_path(parsed: &Url) -> Option<PathBuf> {
 /// mount (`file:///C:/a.txt` is `/mnt/c/a.txt`), for an agent inside WSL.
 #[cfg(not(windows))]
 fn local_path(parsed: &Url) -> Option<PathBuf> {
-    let mut path_text = parsed.path().to_string();
-    if path_text.starts_with("/%3A") {
-        path_text = path_text.replacen("/%3A", ":", 1);
+    let path = parsed.to_file_path().ok()?;
+    if parsed.path().starts_with("/%3A") {
+        return Some(path.strip_prefix("/").ok()?.to_path_buf());
     }
-    if path_text.len() >= 3 {
-        let bytes = path_text.as_bytes();
-        if bytes[0] == b'/' && bytes[2] == b':' && bytes[1].is_ascii_alphabetic() {
-            let drive = (bytes[1] as char).to_ascii_lowercase();
-            let rest = path_text[3..]
-                .trim_start_matches(['/', '\\'])
-                .replace('\\', "/");
-            return Some(PathBuf::from(format!("/mnt/{drive}/{rest}")));
+    let mut parts = path.components();
+    let drive = parts.nth(1).map(|part| part.as_os_str().as_encoded_bytes());
+    if let Some([letter, b':']) = drive {
+        if letter.is_ascii_alphabetic() {
+            let drive = char::from(letter.to_ascii_lowercase());
+            return Some(PathBuf::from(format!("/mnt/{drive}")).join(parts.as_path()));
         }
     }
-    Some(PathBuf::from(path_text))
+    Some(path)
 }
 
 #[cfg(test)]
@@ -123,6 +122,7 @@ mod tests {
             "file:///C:/a%2fb.txt",
             "file:///C:/a%5Cb.txt",
             "file:%2F%2Fserver/share/report.txt",
+            "file:%5C%5Cserver/share/report.txt",
             r"\\server\share\report.txt",
             "//server/share/report.txt",
             r"/\server\share\report.txt",
@@ -155,10 +155,29 @@ mod tests {
 
     #[cfg(not(windows))]
     #[test]
+    fn literal_file_names_are_not_decoded_as_uris() {
+        assert_paths(&[
+            ("file:notes%2f.txt", Some("file:notes%2f.txt")),
+            ("file:notes%20a.txt", Some("file:notes%20a.txt")),
+            ("file:///tmp/my%20notes.txt", Some("/tmp/my notes.txt")),
+            ("file:///tmp/a%252fb.txt", Some("/tmp/a%2fb.txt")),
+        ]);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn drive_mapping_preserves_non_utf8_filenames() {
+        let path = path_from_file_uri("file:///C:/Work/%FF.txt").unwrap();
+        assert_eq!(path.as_os_str().as_encoded_bytes(), b"/mnt/c/Work/\xff.txt");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
     fn drive_letter_uris_map_to_wsl_mounts() {
         assert_paths(&[
             ("file:notes.txt", Some("file:notes.txt")),
             ("file:///C:/Users/x/a.txt", Some("/mnt/c/Users/x/a.txt")),
+            ("file:///C%3A/Work/a%20b.txt", Some("/mnt/c/Work/a b.txt")),
             ("file:///D:/Work/report.txt", Some("/mnt/d/Work/report.txt")),
             ("file://localhost/tmp/report.txt", Some("/tmp/report.txt")),
             ("file:///", Some("/")),
