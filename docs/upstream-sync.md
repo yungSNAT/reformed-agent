@@ -14,7 +14,7 @@ upstream behaviour and its tests with the shipped Rust path. Preserve any
 fork-specific behaviour in the same path with a regression test.
 
 At `a6d60eda`, 5 shared files still need review.
-The 3 coverage manifests have 167 deferred rows and 299 older coverage claims
+The 3 coverage manifests have 187 deferred rows and 299 older coverage claims
 whose upstream file changed. These are counts of report rows. A behaviour may
 appear in several reports.
 
@@ -23,7 +23,7 @@ appear in several reports.
 | Gateway, sessions and providers | Read the deferred gateway tests and plugin entries in the [shared-file backlog](parity/shared-diff-backlog.md). Check trust boundaries first. Exercise credentials, session transitions and requests with local stubs where the upstream test requires a service. |
 | Core runtime and tools | Start with the 72 deferred and 92 older rows in the [Python suite manifest](parity/python-test-suite-coverage.json). Map each applicable upstream case to a Rust runtime test. |
 | CLI | Start with the 33 deferred and 111 older rows in the [CLI manifest](parity/hermes-cli-test-coverage.json). Exercise the installed command or its parser where upstream asserts its exit status, arguments or output. |
-| TUI and desktop | Start with the 62 deferred and 96 older rows in the [TUI manifest](parity/ui-tui-source-coverage.json). Run the client fixture against the corresponding Rust gateway for changes to the connection or session contract. |
+| TUI and desktop | Start with the 82 deferred and 96 older rows in the [TUI manifest](parity/ui-tui-source-coverage.json). Run the client fixture against the corresponding Rust gateway for changes to the connection or session contract. |
 | Bundled plugins and skills | Compare the upstream interface and the shipped bundle. Use the [intentional divergence registry](parity/intentional-divergence.json) for a deliberate difference and record where the shipped behaviour is checked. |
 
 Update each reviewed manifest row with the matching Rust test or an explanation
@@ -31,6 +31,34 @@ for the remaining gap. Preserve evidence of which upstream case the test
 exercises. Regenerate the [parity reports](parity/README.md) against the same
 upstream pin and run the governance checks before merging. The public parity
 audit reports live upstream drift separately from the checks against this pin.
+
+### Check a coverage claim after an upstream update
+
+The pinned workstream report compares each covered row’s `cited_upstream_blob`
+with the file in `upstream/parity-reference`. An unchanged file keeps its
+citation when the pin moves. A missing citation, changed file or deleted path
+stops the report and lists the affected rows.
+
+Check the upstream case against the Rust behaviour before changing a citation.
+For example, after verifying the build settings, get the file ID with
+`git rev-parse upstream/parity-reference:ui-tui/tsconfig.json`. Use that ID
+only for the row you checked. Defer unresolved rows without a matching test.
+If older tests still need review, set `status` to
+`not_rechecked_since_upstream_changed` and `not_rechecked_at_pin` to the full
+upstream commit ID. Start the rationale with `Not rechecked at ` and update
+the manifest totals and governance counts.
+
+### Terminal evidence at v0.23.6
+
+The [approved native terminal decision](parity/intentional-divergence.json)
+covers the 3 TypeScript and Ink build configuration files. The native terminal
+test starts the Rust binary in an isolated directory, pastes a command and
+checks terminal restoration.
+
+The [TUI manifest](parity/ui-tui-source-coverage.json) records 20 cases where
+the previous tests established only part of the behaviour or tested something
+else. For example, a colour parser test cannot establish which environment
+setting takes precedence. These cases remain deferred until verified.
 
 ### Tests moved in v0.23.6
 

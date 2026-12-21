@@ -539,7 +539,7 @@ const DEFERRED_SHARED_DIFF: u64 = 5;
 const DEFERRED_MANIFEST_ROWS: [(&str, u64); 3] = [
     ("python-test-suite-coverage.json", 72),
     ("hermes-cli-test-coverage.json", 33),
-    ("ui-tui-source-coverage.json", 62),
+    ("ui-tui-source-coverage.json", 82),
 ];
 
 #[test]
@@ -593,8 +593,8 @@ fn test_deferred_rows_are_explained_and_match_the_ratchet() {
 
 /// Covered manifest rows whose upstream file changed after the row was judged, so the
 /// coverage they cite was not rechecked at the pin. Each carries `not_rechecked_at_pin`;
-/// a recheck removes the field and lowers its number here. A re-pin's review sets the field:
-/// nothing here detects a covered row whose upstream file changes after that.
+/// a recheck removes the field and lowers its number here. The pinned workstream report
+/// checks each covered row's cited_upstream_blob against the upstream Git tree.
 const NOT_RECHECKED_MANIFEST_ROWS: [(&str, u64); 3] = [
     ("python-test-suite-coverage.json", 92),
     ("hermes-cli-test-coverage.json", 111),

@@ -1,6 +1,6 @@
 {
   "summary": {
-    "covered_paths": 23,
+    "covered_paths": 3,
     "required_backlog_classification_paths": [
       "ui-tui",
       "ui-tui/packages",
@@ -9,7 +9,7 @@
     "guard_test": "crates/hermes-source-parity-tests/tests/ui_tui_source_coverage_contract.rs",
     "rust_primary_tui": "crates/hermes-cli/src/tui.rs",
     "rust_only_runtime": true,
-    "deferred_paths": 62,
+    "deferred_paths": 82,
     "not_rechecked_paths": 96
   },
   "entries": [
@@ -75,49 +75,14 @@
         "rust_primary_tui",
         "package_surface"
       ],
-      "rationale": "The upstream TypeScript/Ink TUI row is superseded by the Rust Ratatui CLI/TUI runtime; the cited Rust tests cover the equivalent input, rendering, gateway, slash/session, text, theme, or virtual-history behavior without requiring a JS runtime path.",
+      "rationale": "The approved rust-cli-tui-primary-ux-surface divergence in intentional-divergence.json covers the lint rules for Ink components. The Rust terminal starts in an isolated directory and handles pasted commands without this build file.",
       "rust_tests": [
         {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_tui_state_default"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_input_mode_display"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_fit_status_line_pads_and_respects_display_width"
-        },
-        {
-          "file": "crates/hermes-cli/src/app.rs",
-          "name": "test_default_mouse_enabled_respects_env_override"
-        },
-        {
-          "file": "crates/hermes-cli/src/cli/tests.rs",
-          "name": "cli_parse_default"
-        },
-        {
-          "file": "crates/hermes-cli/src/theme.rs",
-          "name": "test_parse_color_named"
-        },
-        {
-          "file": "crates/hermes-cli/src/theme.rs",
-          "name": "test_parse_color_hex"
-        },
-        {
-          "file": "crates/hermes-cli/src/theme.rs",
-          "name": "test_resolved_styles"
-        },
-        {
-          "file": "crates/hermes-cli/src/theme.rs",
-          "name": "test_status_bar_color_fields_respect_overrides"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_status_message_style_critical_for_error"
+          "file": "crates/hermes-cli/tests/e2e_native_tui.rs",
+          "name": "native_tui_handles_pasted_commands_and_restores_the_terminal_on_interrupt"
         }
-      ]
+      ],
+      "cited_upstream_blob": "c3fed73f26ce26b38610f699ff86170560f4240b"
     },
     {
       "path": "ui-tui/package.json",
@@ -416,118 +381,34 @@
     },
     {
       "path": "ui-tui/packages/hermes-ink/src/ink/colorize.ts",
-      "status": "covered_by_rust_primary_tui_contracts",
-      "coverage_kind": "rust_primary_tui_or_documented_divergence",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
       "coverage_tags": [
         "rust_primary_tui",
         "ink_reference_surface",
         "colorize"
       ],
-      "rationale": "The upstream TypeScript/Ink TUI row is superseded by the Rust Ratatui CLI/TUI runtime; the cited Rust tests cover the equivalent input, rendering, gateway, slash/session, text, theme, or virtual-history behavior without requiring a JS runtime path.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_tui_state_default"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_input_mode_display"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_fit_status_line_pads_and_respects_display_width"
-        },
-        {
-          "file": "crates/hermes-cli/src/app.rs",
-          "name": "test_default_mouse_enabled_respects_env_override"
-        },
-        {
-          "file": "crates/hermes-cli/src/theme.rs",
-          "name": "test_parse_color_named"
-        },
-        {
-          "file": "crates/hermes-cli/src/theme.rs",
-          "name": "test_parse_color_hex"
-        },
-        {
-          "file": "crates/hermes-cli/src/theme.rs",
-          "name": "test_resolved_styles"
-        },
-        {
-          "file": "crates/hermes-cli/src/theme.rs",
-          "name": "test_status_bar_color_fields_respect_overrides"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_status_message_style_critical_for_error"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_activity_ring_buffer_caps_size"
-        }
-      ],
-      "classification_path": "ui-tui/packages"
+      "rationale": "The Rust tests check named and hexadecimal colours. They do not verify terminal-specific colour promotion or downgrades.",
+      "rust_tests": [],
+      "classification_path": "ui-tui/packages",
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#terminal-evidence-at-v0236",
+      "review_date": "2027-02-10"
     },
     {
       "path": "ui-tui/packages/hermes-ink/src/ink/components/AlternateScreen.tsx",
-      "status": "covered_by_rust_primary_tui_contracts",
-      "coverage_kind": "rust_primary_tui_or_documented_divergence",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
       "coverage_tags": [
         "rust_primary_tui",
         "package_surface",
         "terminal_rendering"
       ],
-      "rationale": "The upstream TypeScript/Ink TUI row is superseded by the Rust Ratatui CLI/TUI runtime; the cited Rust tests cover the equivalent input, rendering, gateway, slash/session, text, theme, or virtual-history behavior without requiring a JS runtime path.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_tui_state_default"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_input_mode_display"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_fit_status_line_pads_and_respects_display_width"
-        },
-        {
-          "file": "crates/hermes-cli/src/app.rs",
-          "name": "test_default_mouse_enabled_respects_env_override"
-        },
-        {
-          "file": "crates/hermes-cli/src/cli/tests.rs",
-          "name": "cli_parse_default"
-        },
-        {
-          "file": "crates/hermes-cli/src/theme.rs",
-          "name": "test_parse_color_named"
-        },
-        {
-          "file": "crates/hermes-cli/src/theme.rs",
-          "name": "test_parse_color_hex"
-        },
-        {
-          "file": "crates/hermes-cli/src/theme.rs",
-          "name": "test_resolved_styles"
-        },
-        {
-          "file": "crates/hermes-cli/src/theme.rs",
-          "name": "test_status_bar_color_fields_respect_overrides"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_status_message_style_critical_for_error"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_transcript_hides_system_messages"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_transcript_placeholder_shows_when_empty"
-        }
-      ]
+      "rationale": "Native terminal tests check screen restoration. The Ink component also selects a mouse tracking mode.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#terminal-evidence-at-v0236",
+      "review_date": "2027-02-10"
     },
     {
       "path": "ui-tui/packages/hermes-ink/src/ink/components/App.tsx",
@@ -593,65 +474,19 @@
     },
     {
       "path": "ui-tui/packages/hermes-ink/src/ink/components/Link.tsx",
-      "status": "covered_by_rust_primary_tui_contracts",
-      "coverage_kind": "rust_primary_tui_or_documented_divergence",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
       "coverage_tags": [
         "rust_primary_tui",
         "package_surface",
         "terminal_rendering",
         "markdown_text"
       ],
-      "rationale": "The upstream TypeScript/Ink TUI row is superseded by the Rust Ratatui CLI/TUI runtime; the cited Rust tests cover the equivalent input, rendering, gateway, slash/session, text, theme, or virtual-history behavior without requiring a JS runtime path.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_tui_state_default"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_input_mode_display"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_fit_status_line_pads_and_respects_display_width"
-        },
-        {
-          "file": "crates/hermes-cli/src/app.rs",
-          "name": "test_default_mouse_enabled_respects_env_override"
-        },
-        {
-          "file": "crates/hermes-cli/src/cli/tests.rs",
-          "name": "cli_parse_default"
-        },
-        {
-          "file": "crates/hermes-cli/src/theme.rs",
-          "name": "test_parse_color_named"
-        },
-        {
-          "file": "crates/hermes-cli/src/theme.rs",
-          "name": "test_parse_color_hex"
-        },
-        {
-          "file": "crates/hermes-cli/src/theme.rs",
-          "name": "test_resolved_styles"
-        },
-        {
-          "file": "crates/hermes-cli/src/theme.rs",
-          "name": "test_status_bar_color_fields_respect_overrides"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_status_message_style_critical_for_error"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_transcript_hides_system_messages"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_transcript_placeholder_shows_when_empty"
-        }
-      ]
+      "rationale": "Transcript tests do not verify the per-cell link target or the URL shown when a link has no label.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#terminal-evidence-at-v0236",
+      "review_date": "2027-02-10"
     },
     {
       "path": "ui-tui/packages/hermes-ink/src/ink/components/ScrollBox.tsx",
@@ -764,57 +599,19 @@
     },
     {
       "path": "ui-tui/packages/hermes-ink/src/ink/constants.ts",
-      "status": "covered_by_rust_primary_tui_contracts",
-      "coverage_kind": "rust_primary_tui_or_documented_divergence",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
       "coverage_tags": [
         "rust_primary_tui",
         "ink_reference_surface",
         "constants"
       ],
-      "rationale": "The upstream TypeScript/Ink TUI row is superseded by the Rust Ratatui CLI/TUI runtime; the cited Rust tests cover the equivalent input, rendering, gateway, slash/session, text, theme, or virtual-history behavior without requiring a JS runtime path.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_tui_state_default"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_input_mode_display"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_fit_status_line_pads_and_respects_display_width"
-        },
-        {
-          "file": "crates/hermes-cli/src/app.rs",
-          "name": "test_default_mouse_enabled_respects_env_override"
-        },
-        {
-          "file": "crates/hermes-cli/src/theme.rs",
-          "name": "test_parse_color_named"
-        },
-        {
-          "file": "crates/hermes-cli/src/theme.rs",
-          "name": "test_parse_color_hex"
-        },
-        {
-          "file": "crates/hermes-cli/src/theme.rs",
-          "name": "test_resolved_styles"
-        },
-        {
-          "file": "crates/hermes-cli/src/theme.rs",
-          "name": "test_status_bar_color_fields_respect_overrides"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_status_message_style_critical_for_error"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_activity_ring_buffer_caps_size"
-        }
-      ],
-      "classification_path": "ui-tui/packages"
+      "rationale": "The native terminal polls for input every 16 ms and schedules frames every 60 ms. The upstream frame interval and update limit need separate checks.",
+      "rust_tests": [],
+      "classification_path": "ui-tui/packages",
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#terminal-evidence-at-v0236",
+      "review_date": "2027-02-10"
     },
     {
       "path": "ui-tui/packages/hermes-ink/src/ink/dom.ts",
@@ -910,65 +707,19 @@
     },
     {
       "path": "ui-tui/packages/hermes-ink/src/ink/hit-test.ts",
-      "status": "covered_by_rust_primary_tui_contracts",
-      "coverage_kind": "rust_primary_tui_or_documented_divergence",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
       "coverage_tags": [
         "rust_primary_tui",
         "package_surface",
         "terminal_rendering",
         "terminal_input"
       ],
-      "rationale": "The upstream TypeScript/Ink TUI row is superseded by the Rust Ratatui CLI/TUI runtime; the cited Rust tests cover the equivalent input, rendering, gateway, slash/session, text, theme, or virtual-history behavior without requiring a JS runtime path.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_tui_state_default"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_input_mode_display"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_fit_status_line_pads_and_respects_display_width"
-        },
-        {
-          "file": "crates/hermes-cli/src/app.rs",
-          "name": "test_default_mouse_enabled_respects_env_override"
-        },
-        {
-          "file": "crates/hermes-cli/src/cli/tests.rs",
-          "name": "cli_parse_default"
-        },
-        {
-          "file": "crates/hermes-cli/src/theme.rs",
-          "name": "test_parse_color_named"
-        },
-        {
-          "file": "crates/hermes-cli/src/theme.rs",
-          "name": "test_parse_color_hex"
-        },
-        {
-          "file": "crates/hermes-cli/src/theme.rs",
-          "name": "test_resolved_styles"
-        },
-        {
-          "file": "crates/hermes-cli/src/theme.rs",
-          "name": "test_status_bar_color_fields_respect_overrides"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_status_message_style_critical_for_error"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_transcript_hides_system_messages"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_transcript_placeholder_shows_when_empty"
-        }
-      ]
+      "rationale": "Scrolling tests do not establish which element receives a click, drag or hover event.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#terminal-evidence-at-v0236",
+      "review_date": "2027-02-10"
     },
     {
       "path": "ui-tui/packages/hermes-ink/src/ink/hooks/use-terminal-title.ts",
@@ -1406,64 +1157,18 @@
     },
     {
       "path": "ui-tui/packages/hermes-ink/src/ink/root.ts",
-      "status": "covered_by_rust_primary_tui_contracts",
-      "coverage_kind": "rust_primary_tui_or_documented_divergence",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
       "coverage_tags": [
         "rust_primary_tui",
         "package_surface",
         "terminal_rendering"
       ],
-      "rationale": "The upstream TypeScript/Ink TUI row is superseded by the Rust Ratatui CLI/TUI runtime; the cited Rust tests cover the equivalent input, rendering, gateway, slash/session, text, theme, or virtual-history behavior without requiring a JS runtime path.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_tui_state_default"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_input_mode_display"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_fit_status_line_pads_and_respects_display_width"
-        },
-        {
-          "file": "crates/hermes-cli/src/app.rs",
-          "name": "test_default_mouse_enabled_respects_env_override"
-        },
-        {
-          "file": "crates/hermes-cli/src/cli/tests.rs",
-          "name": "cli_parse_default"
-        },
-        {
-          "file": "crates/hermes-cli/src/theme.rs",
-          "name": "test_parse_color_named"
-        },
-        {
-          "file": "crates/hermes-cli/src/theme.rs",
-          "name": "test_parse_color_hex"
-        },
-        {
-          "file": "crates/hermes-cli/src/theme.rs",
-          "name": "test_resolved_styles"
-        },
-        {
-          "file": "crates/hermes-cli/src/theme.rs",
-          "name": "test_status_bar_color_fields_respect_overrides"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_status_message_style_critical_for_error"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_transcript_hides_system_messages"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_transcript_placeholder_shows_when_empty"
-        }
-      ]
+      "rationale": "Native redraw tests do not verify how a renderer is registered, reused and removed for each output stream.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#terminal-evidence-at-v0236",
+      "review_date": "2027-02-10"
     },
     {
       "path": "ui-tui/packages/hermes-ink/src/ink/screen.ts",
@@ -1542,65 +1247,19 @@
     },
     {
       "path": "ui-tui/packages/hermes-ink/src/ink/termio/dec.ts",
-      "status": "covered_by_rust_primary_tui_contracts",
-      "coverage_kind": "rust_primary_tui_or_documented_divergence",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
       "coverage_tags": [
         "rust_primary_tui",
         "package_surface",
         "terminal_rendering",
         "terminal_capabilities"
       ],
-      "rationale": "The upstream TypeScript/Ink TUI row is superseded by the Rust Ratatui CLI/TUI runtime; the cited Rust tests cover the equivalent input, rendering, gateway, slash/session, text, theme, or virtual-history behavior without requiring a JS runtime path.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_tui_state_default"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_input_mode_display"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_fit_status_line_pads_and_respects_display_width"
-        },
-        {
-          "file": "crates/hermes-cli/src/app.rs",
-          "name": "test_default_mouse_enabled_respects_env_override"
-        },
-        {
-          "file": "crates/hermes-cli/src/cli/tests.rs",
-          "name": "cli_parse_default"
-        },
-        {
-          "file": "crates/hermes-cli/src/theme.rs",
-          "name": "test_parse_color_named"
-        },
-        {
-          "file": "crates/hermes-cli/src/theme.rs",
-          "name": "test_parse_color_hex"
-        },
-        {
-          "file": "crates/hermes-cli/src/theme.rs",
-          "name": "test_resolved_styles"
-        },
-        {
-          "file": "crates/hermes-cli/src/theme.rs",
-          "name": "test_status_bar_color_fields_respect_overrides"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_status_message_style_critical_for_error"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_transcript_hides_system_messages"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_transcript_placeholder_shows_when_empty"
-        }
-      ]
+      "rationale": "The native terminal restores its screen and cursor. Focus reporting and synchronised updates still need evidence.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#terminal-evidence-at-v0236",
+      "review_date": "2027-02-10"
     },
     {
       "path": "ui-tui/packages/hermes-ink/src/ink/termio/osc.test.ts",
@@ -1837,65 +1496,19 @@
     },
     {
       "path": "ui-tui/packages/hermes-ink/src/utils/env.ts",
-      "status": "covered_by_rust_primary_tui_contracts",
-      "coverage_kind": "rust_primary_tui_or_documented_divergence",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
       "coverage_tags": [
         "rust_primary_tui",
         "package_surface",
         "terminal_rendering",
         "chrome_status_theme"
       ],
-      "rationale": "The upstream TypeScript/Ink TUI row is superseded by the Rust Ratatui CLI/TUI runtime; the cited Rust tests cover the equivalent input, rendering, gateway, slash/session, text, theme, or virtual-history behavior without requiring a JS runtime path.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_tui_state_default"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_input_mode_display"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_fit_status_line_pads_and_respects_display_width"
-        },
-        {
-          "file": "crates/hermes-cli/src/app.rs",
-          "name": "test_default_mouse_enabled_respects_env_override"
-        },
-        {
-          "file": "crates/hermes-cli/src/cli/tests.rs",
-          "name": "cli_parse_default"
-        },
-        {
-          "file": "crates/hermes-cli/src/theme.rs",
-          "name": "test_parse_color_named"
-        },
-        {
-          "file": "crates/hermes-cli/src/theme.rs",
-          "name": "test_parse_color_hex"
-        },
-        {
-          "file": "crates/hermes-cli/src/theme.rs",
-          "name": "test_resolved_styles"
-        },
-        {
-          "file": "crates/hermes-cli/src/theme.rs",
-          "name": "test_status_bar_color_fields_respect_overrides"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_status_message_style_critical_for_error"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_transcript_hides_system_messages"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_transcript_placeholder_shows_when_empty"
-        }
-      ]
+      "rationale": "The mouse preference test does not cover terminal detection or OSC 52 clipboard support.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#terminal-evidence-at-v0236",
+      "review_date": "2027-02-10"
     },
     {
       "path": "ui-tui/packages/hermes-ink/src/utils/execFileNoThrow.ts",
@@ -2143,124 +1756,32 @@
     },
     {
       "path": "ui-tui/src/__tests__/externalLink.test.ts",
-      "status": "covered_by_rust_primary_tui_contracts",
-      "coverage_kind": "rust_primary_tui_or_documented_divergence",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
       "coverage_tags": [
         "rust_primary_tui",
         "terminal_rendering",
         "markdown_text"
       ],
-      "rationale": "The upstream TypeScript/Ink TUI row is superseded by the Rust Ratatui CLI/TUI runtime; the cited Rust tests cover the equivalent input, rendering, gateway, slash/session, text, theme, or virtual-history behavior without requiring a JS runtime path.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_tui_state_default"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_input_mode_display"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_fit_status_line_pads_and_respects_display_width"
-        },
-        {
-          "file": "crates/hermes-cli/src/app.rs",
-          "name": "test_default_mouse_enabled_respects_env_override"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_transcript_hides_system_messages"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_transcript_placeholder_shows_when_empty"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_append_message_renderer_matches_full_builder"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_transcript_fingerprint_tracks_toolcard_expand_state"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_collapse_render_lines_adds_notice"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_tail_render_lines_keeps_latest_rows"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_scroll_history_offset_not_capped_to_u16"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_jump_to_oldest_sets_unbounded_offset"
-        }
-      ]
+      "rationale": "The transcript tests do not cover private address rejection, URL normalisation or title caching.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#terminal-evidence-at-v0236",
+      "review_date": "2027-02-10"
     },
     {
       "path": "ui-tui/src/__tests__/forceTruecolor.test.ts",
-      "status": "covered_by_rust_primary_tui_contracts",
-      "coverage_kind": "rust_primary_tui_or_documented_divergence",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
       "coverage_tags": [
         "rust_primary_tui",
         "terminal_capabilities"
       ],
-      "rationale": "The upstream TypeScript/Ink TUI row is superseded by the Rust Ratatui CLI/TUI runtime; the cited Rust tests cover the equivalent input, rendering, gateway, slash/session, text, theme, or virtual-history behavior without requiring a JS runtime path.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_tui_state_default"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_input_mode_display"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_fit_status_line_pads_and_respects_display_width"
-        },
-        {
-          "file": "crates/hermes-cli/src/app.rs",
-          "name": "test_default_mouse_enabled_respects_env_override"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_bracketed_paste_inserts_multiline_text_without_submit_shortcut"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_is_ctrl_c_detection"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_submit_shortcuts_are_detected"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_submit_shortcuts_exclude_newline_shortcuts"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_insert_control_chords_toggle_ui_state_without_text_mutation"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_insert_control_word_navigation_respects_unicode_boundaries"
-        },
-        {
-          "file": "crates/hermes-cli/src/theme.rs",
-          "name": "test_parse_color_named"
-        },
-        {
-          "file": "crates/hermes-cli/src/theme.rs",
-          "name": "test_parse_color_hex"
-        }
-      ]
+      "rationale": "The colour tests do not check environment overrides or the Apple Terminal fallback.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#terminal-evidence-at-v0236",
+      "review_date": "2027-02-10"
     },
     {
       "path": "ui-tui/src/__tests__/gatewayClient.test.ts",
@@ -2496,47 +2017,17 @@
     },
     {
       "path": "ui-tui/src/__tests__/reasoning.test.ts",
-      "status": "covered_by_rust_primary_tui_contracts",
-      "coverage_kind": "rust_primary_tui_or_documented_divergence",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
       "coverage_tags": [
         "rust_primary_tui",
         "reasoning_stream"
       ],
-      "rationale": "The upstream TypeScript/Ink TUI row is superseded by the Rust Ratatui CLI/TUI runtime; the cited Rust tests cover the equivalent input, rendering, gateway, slash/session, text, theme, or virtual-history behavior without requiring a JS runtime path.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_tui_state_default"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_input_mode_display"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_fit_status_line_pads_and_respects_display_width"
-        },
-        {
-          "file": "crates/hermes-cli/src/app.rs",
-          "name": "test_default_mouse_enabled_respects_env_override"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_append_live_thinking_is_capped"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_processing_cycle_tracks_and_resets_stats"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_phase_updates_set_progress_and_activity"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_stream_chunk_has_progress_for_extra_only_events"
-        }
-      ]
+      "rationale": "The stream tests do not cover unclosed tags or literal tags inside prose.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#terminal-evidence-at-v0236",
+      "review_date": "2027-02-10"
     },
     {
       "path": "ui-tui/src/__tests__/scroll.test.ts",
@@ -4482,55 +3973,17 @@
     },
     {
       "path": "ui-tui/src/banner.ts",
-      "status": "covered_by_rust_primary_tui_contracts",
-      "coverage_kind": "rust_primary_tui_or_documented_divergence",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
       "coverage_tags": [
         "rust_primary_tui",
         "chrome_status_theme"
       ],
-      "rationale": "The upstream TypeScript/Ink TUI row is superseded by the Rust Ratatui CLI/TUI runtime; the cited Rust tests cover the equivalent input, rendering, gateway, slash/session, text, theme, or virtual-history behavior without requiring a JS runtime path.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_tui_state_default"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_input_mode_display"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_fit_status_line_pads_and_respects_display_width"
-        },
-        {
-          "file": "crates/hermes-cli/src/app.rs",
-          "name": "test_default_mouse_enabled_respects_env_override"
-        },
-        {
-          "file": "crates/hermes-cli/src/theme.rs",
-          "name": "test_parse_color_named"
-        },
-        {
-          "file": "crates/hermes-cli/src/theme.rs",
-          "name": "test_parse_color_hex"
-        },
-        {
-          "file": "crates/hermes-cli/src/theme.rs",
-          "name": "test_resolved_styles"
-        },
-        {
-          "file": "crates/hermes-cli/src/theme.rs",
-          "name": "test_status_bar_color_fields_respect_overrides"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_status_message_style_critical_for_error"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_activity_ring_buffer_caps_size"
-        }
-      ]
+      "rationale": "The native banner tests cover size and branding. Custom markup, gradients and hero art remain unverified.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#terminal-evidence-at-v0236",
+      "review_date": "2027-02-10"
     },
     {
       "path": "ui-tui/src/components/agentsOverlay.tsx",
@@ -6051,65 +5504,33 @@
     {
       "path": "ui-tui/src/lib/editor.ts",
       "classification_path": "ui-tui/src",
-      "status": "covered_by_rust_primary_tui_contracts",
-      "coverage_kind": "rust_primary_tui_or_documented_divergence",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
       "coverage_tags": [
         "rust_primary_tui",
         "library_surface",
         "editor"
       ],
-      "rationale": "The upstream TypeScript/Ink TUI row is superseded by the Rust Ratatui CLI/TUI runtime; the cited Rust tests cover the equivalent input, rendering, gateway, slash/session, text, theme, or virtual-history behavior without requiring a JS runtime path.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_native_editor_input_inserts_and_deletes_at_cursor"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_native_editor_cursor_navigation_respects_multiline_unicode"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_insert_newline_at_cursor_updates_input_and_cursor"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_insert_newline_at_cursor_clamps_non_char_boundary"
-        },
-        {
-          "file": "crates/hermes-cli/src/commands/command_tests.rs",
-          "name": "prompt_command_reads_editor_and_queues_agent_seed"
-        },
-        {
-          "file": "crates/hermes-cli/src/commands/command_tests.rs",
-          "name": "prompt_command_empty_editor_buffer_cancels_seed"
-        }
-      ]
+      "rationale": "The native editor tests cover an edit and cancellation. The POSIX fallback order differs from the upstream search.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#terminal-evidence-at-v0236",
+      "review_date": "2027-02-10"
     },
     {
       "path": "ui-tui/src/lib/externalCli.ts",
       "classification_path": "ui-tui/src",
-      "status": "covered_by_rust_primary_tui_contracts",
-      "coverage_kind": "rust_primary_tui_or_documented_divergence",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
       "coverage_tags": [
         "rust_primary_tui",
         "library_surface"
       ],
-      "rationale": "The upstream TypeScript/Ink TUI row is superseded by the Rust Ratatui CLI/TUI runtime; the cited Rust tests cover primary `reformed` binary identity, legacy wrapper forwarding, and profile startup guard behavior without requiring a JS runtime path.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-cli/src/cli/tests.rs",
-          "name": "version_identifies_reformed_agent"
-        },
-        {
-          "file": "crates/hermes-cli/tests/gateway_lifecycle.rs",
-          "name": "an_empty_default_requires_a_profile_before_starting_but_help_is_available"
-        },
-        {
-          "file": "crates/hermes-cli/tests/legacy_wrapper.rs",
-          "name": "legacy_wrapper_skips_itself_and_forwards_exact_arguments_to_sibling"
-        }
-      ]
+      "rationale": "The native wrapper forwards arguments and exit status. Its executable override and treatment of launch failures differ from upstream.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#terminal-evidence-at-v0236",
+      "review_date": "2027-02-10"
     },
     {
       "path": "ui-tui/src/lib/externalLink.ts",
@@ -6175,93 +5596,33 @@
     },
     {
       "path": "ui-tui/src/lib/forceTruecolor.ts",
-      "status": "covered_by_rust_primary_tui_contracts",
-      "coverage_kind": "rust_primary_tui_or_documented_divergence",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
       "coverage_tags": [
         "rust_primary_tui",
         "terminal_capabilities"
       ],
-      "rationale": "The upstream TypeScript/Ink TUI row is superseded by the Rust Ratatui CLI/TUI runtime; the cited Rust tests cover the equivalent input, rendering, gateway, slash/session, text, theme, or virtual-history behavior without requiring a JS runtime path.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_tui_state_default"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_input_mode_display"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_fit_status_line_pads_and_respects_display_width"
-        },
-        {
-          "file": "crates/hermes-cli/src/app.rs",
-          "name": "test_default_mouse_enabled_respects_env_override"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_bracketed_paste_inserts_multiline_text_without_submit_shortcut"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_is_ctrl_c_detection"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_submit_shortcuts_are_detected"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_submit_shortcuts_exclude_newline_shortcuts"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_insert_control_chords_toggle_ui_state_without_text_mutation"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_insert_control_word_navigation_respects_unicode_boundaries"
-        },
-        {
-          "file": "crates/hermes-cli/src/theme.rs",
-          "name": "test_parse_color_named"
-        },
-        {
-          "file": "crates/hermes-cli/src/theme.rs",
-          "name": "test_parse_color_hex"
-        }
-      ]
+      "rationale": "Parsing a colour does not verify how NO_COLOR, FORCE_COLOR and COLORTERM interact.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#terminal-evidence-at-v0236",
+      "review_date": "2027-02-10"
     },
     {
       "path": "ui-tui/src/lib/gracefulExit.ts",
       "classification_path": "ui-tui/src",
-      "status": "covered_by_rust_primary_tui_contracts",
-      "coverage_kind": "rust_primary_tui_or_documented_divergence",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
       "coverage_tags": [
         "rust_primary_tui",
         "library_surface",
         "gracefulExit"
       ],
-      "rationale": "The upstream TypeScript/Ink TUI row is superseded by the Rust Ratatui CLI/TUI runtime; the cited Rust tests cover the equivalent input, rendering, gateway, slash/session, text, theme, or virtual-history behavior without requiring a JS runtime path.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_tui_state_default"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_input_mode_display"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_fit_status_line_pads_and_respects_display_width"
-        },
-        {
-          "file": "crates/hermes-cli/src/app.rs",
-          "name": "test_default_mouse_enabled_respects_env_override"
-        }
-      ]
+      "rationale": "The native terminal saves pending input and restores the screen. Its signal tests expect success, whereas upstream returns 130, 143 or 129.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#terminal-evidence-at-v0236",
+      "review_date": "2027-02-10"
     },
     {
       "path": "ui-tui/src/lib/inputMetrics.ts",
@@ -6356,91 +5717,49 @@
     },
     {
       "path": "ui-tui/src/lib/mathUnicode.ts",
-      "status": "covered_by_rust_primary_tui_contracts",
-      "coverage_kind": "rust_primary_tui_or_documented_divergence",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
       "coverage_tags": [
         "rust_primary_tui",
         "library_surface",
         "mathUnicode"
       ],
-      "rationale": "The upstream TypeScript/Ink TUI row is superseded by the Rust Ratatui CLI/TUI runtime; the cited Rust tests cover the equivalent input, rendering, gateway, slash/session, text, theme, or virtual-history behavior without requiring a JS runtime path.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_tui_state_default"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_input_mode_display"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_fit_status_line_pads_and_respects_display_width"
-        },
-        {
-          "file": "crates/hermes-cli/src/app.rs",
-          "name": "test_default_mouse_enabled_respects_env_override"
-        }
-      ],
-      "classification_path": "ui-tui/src"
+      "rationale": "Default state tests do not exercise conversion of fractions, scripts or boxed expressions.",
+      "rust_tests": [],
+      "classification_path": "ui-tui/src",
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#terminal-evidence-at-v0236",
+      "review_date": "2027-02-10"
     },
     {
       "path": "ui-tui/src/lib/memory.ts",
       "classification_path": "ui-tui/src",
-      "status": "covered_by_rust_primary_tui_contracts",
-      "coverage_kind": "rust_primary_tui_or_documented_divergence",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
       "coverage_tags": [
         "rust_primary_tui",
         "library_surface"
       ],
-      "rationale": "The upstream TypeScript/Ink TUI row is superseded by the Rust Ratatui CLI/TUI runtime; the cited Rust tests cover the equivalent input, rendering, gateway, slash/session, text, theme, or virtual-history behavior without requiring a JS runtime path.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_tui_state_default"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_input_mode_display"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_fit_status_line_pads_and_respects_display_width"
-        },
-        {
-          "file": "crates/hermes-cli/src/app.rs",
-          "name": "test_default_mouse_enabled_respects_env_override"
-        }
-      ]
+      "rationale": "The cited terminal tests do not cover memory diagnostics, heap dumps or byte formatting.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#terminal-evidence-at-v0236",
+      "review_date": "2027-02-10"
     },
     {
       "path": "ui-tui/src/lib/memoryMonitor.ts",
       "classification_path": "ui-tui/src",
-      "status": "covered_by_rust_primary_tui_contracts",
-      "coverage_kind": "rust_primary_tui_or_documented_divergence",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
       "coverage_tags": [
         "rust_primary_tui",
         "library_surface"
       ],
-      "rationale": "The upstream TypeScript/Ink TUI row is superseded by the Rust Ratatui CLI/TUI runtime; the cited Rust tests cover the equivalent input, rendering, gateway, slash/session, text, theme, or virtual-history behavior without requiring a JS runtime path.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_tui_state_default"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_input_mode_display"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_fit_status_line_pads_and_respects_display_width"
-        },
-        {
-          "file": "crates/hermes-cli/src/app.rs",
-          "name": "test_default_mouse_enabled_respects_env_override"
-        }
-      ]
+      "rationale": "The cited terminal tests do not cover memory pressure thresholds, warning intervals or eviction callbacks.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#terminal-evidence-at-v0236",
+      "review_date": "2027-02-10"
     },
     {
       "path": "ui-tui/src/lib/messages.ts",
@@ -6520,47 +5839,17 @@
     },
     {
       "path": "ui-tui/src/lib/reasoning.ts",
-      "status": "covered_by_rust_primary_tui_contracts",
-      "coverage_kind": "rust_primary_tui_or_documented_divergence",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
       "coverage_tags": [
         "rust_primary_tui",
         "reasoning_stream"
       ],
-      "rationale": "The upstream TypeScript/Ink TUI row is superseded by the Rust Ratatui CLI/TUI runtime; the cited Rust tests cover the equivalent input, rendering, gateway, slash/session, text, theme, or virtual-history behavior without requiring a JS runtime path.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_tui_state_default"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_input_mode_display"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_fit_status_line_pads_and_respects_display_width"
-        },
-        {
-          "file": "crates/hermes-cli/src/app.rs",
-          "name": "test_default_mouse_enabled_respects_env_override"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_append_live_thinking_is_capped"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_processing_cycle_tracks_and_resets_stats"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_phase_updates_set_progress_and_activity"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_stream_chunk_has_progress_for_extra_only_events"
-        }
-      ]
+      "rationale": "Structured thinking events do not establish how the text parser removes leading reasoning blocks and preserves literal tags in prose.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#terminal-evidence-at-v0236",
+      "review_date": "2027-02-10"
     },
     {
       "path": "ui-tui/src/lib/rpc.ts",
@@ -7092,49 +6381,14 @@
         "rust_primary_tui",
         "package_surface"
       ],
-      "rationale": "The upstream TypeScript/Ink TUI row is superseded by the Rust Ratatui CLI/TUI runtime; the cited Rust tests cover the equivalent input, rendering, gateway, slash/session, text, theme, or virtual-history behavior without requiring a JS runtime path.",
+      "rationale": "The approved rust-cli-tui-primary-ux-surface divergence in intentional-divergence.json covers the Ink declaration mapping. The Rust terminal starts in an isolated directory and handles pasted commands without this build file.",
       "rust_tests": [
         {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_tui_state_default"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_input_mode_display"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_fit_status_line_pads_and_respects_display_width"
-        },
-        {
-          "file": "crates/hermes-cli/src/app.rs",
-          "name": "test_default_mouse_enabled_respects_env_override"
-        },
-        {
-          "file": "crates/hermes-cli/src/cli/tests.rs",
-          "name": "cli_parse_default"
-        },
-        {
-          "file": "crates/hermes-cli/src/theme.rs",
-          "name": "test_parse_color_named"
-        },
-        {
-          "file": "crates/hermes-cli/src/theme.rs",
-          "name": "test_parse_color_hex"
-        },
-        {
-          "file": "crates/hermes-cli/src/theme.rs",
-          "name": "test_resolved_styles"
-        },
-        {
-          "file": "crates/hermes-cli/src/theme.rs",
-          "name": "test_status_bar_color_fields_respect_overrides"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_status_message_style_critical_for_error"
+          "file": "crates/hermes-cli/tests/e2e_native_tui.rs",
+          "name": "native_tui_handles_pasted_commands_and_restores_the_terminal_on_interrupt"
         }
-      ]
+      ],
+      "cited_upstream_blob": "234e36abae930aa4d1b9cc36091e1ff37e0fb027"
     },
     {
       "path": "ui-tui/tsconfig.json",
@@ -7145,49 +6399,14 @@
         "rust_primary_tui",
         "package_surface"
       ],
-      "rationale": "The upstream TypeScript/Ink TUI row is superseded by the Rust Ratatui CLI/TUI runtime; the cited Rust tests cover the equivalent input, rendering, gateway, slash/session, text, theme, or virtual-history behavior without requiring a JS runtime path.",
+      "rationale": "The approved rust-cli-tui-primary-ux-surface divergence in intentional-divergence.json covers the TypeScript compiler settings. The Rust terminal starts in an isolated directory and handles pasted commands without this build file.",
       "rust_tests": [
         {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_tui_state_default"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_input_mode_display"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_fit_status_line_pads_and_respects_display_width"
-        },
-        {
-          "file": "crates/hermes-cli/src/app.rs",
-          "name": "test_default_mouse_enabled_respects_env_override"
-        },
-        {
-          "file": "crates/hermes-cli/src/cli/tests.rs",
-          "name": "cli_parse_default"
-        },
-        {
-          "file": "crates/hermes-cli/src/theme.rs",
-          "name": "test_parse_color_named"
-        },
-        {
-          "file": "crates/hermes-cli/src/theme.rs",
-          "name": "test_parse_color_hex"
-        },
-        {
-          "file": "crates/hermes-cli/src/theme.rs",
-          "name": "test_resolved_styles"
-        },
-        {
-          "file": "crates/hermes-cli/src/theme.rs",
-          "name": "test_status_bar_color_fields_respect_overrides"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui.rs",
-          "name": "test_status_message_style_critical_for_error"
+          "file": "crates/hermes-cli/tests/e2e_native_tui.rs",
+          "name": "native_tui_handles_pasted_commands_and_restores_the_terminal_on_interrupt"
         }
-      ]
+      ],
+      "cited_upstream_blob": "7c22642a90d4f018a2af3f6edc02e3cbc565fdce"
     }
   ],
   "generated_at_utc": "2026-07-02T18:23:59Z"
