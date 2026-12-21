@@ -462,16 +462,16 @@ async fn run_prepared_cli(
         }
         CliCommand::Gateway(GatewayArgs {
             action,
-            platform,
-            system,
+            platform: _,
+            system: _,
             all,
             force,
-            run_as_user,
-            replace,
+            run_as_user: _,
+            replace: _,
             dry_run,
             multiplex: _,
             yes,
-            deep,
+            deep: _,
             json: _,
             timeout: _,
             quiet: _,
@@ -479,15 +479,12 @@ async fn run_prepared_cli(
             run_gateway_with_config(
                 cli,
                 action,
-                platform,
-                system,
-                all,
-                force,
-                run_as_user,
-                replace,
-                dry_run,
-                yes,
-                deep,
+                GatewayRunFlags {
+                    all,
+                    force,
+                    dry_run,
+                    yes,
+                },
                 preloaded_gateway_config,
             )
             .await

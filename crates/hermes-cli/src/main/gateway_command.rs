@@ -64,39 +64,16 @@ async fn gateway_task<Interval, Output>(
     run(&gateway, interval).await
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn run_gateway(
-    cli: Cli,
-    action: Option<String>,
-    platform: Option<String>,
-    system: bool,
+#[derive(Default)]
+struct GatewayRunFlags {
     all: bool,
     force: bool,
-    run_as_user: Option<String>,
-    replace: bool,
     dry_run: bool,
     yes: bool,
-    deep: bool,
-) -> Result<(), AgentError> {
-    run_gateway_with_config(
-        cli,
-        action,
-        platform,
-        system,
-        all,
-        force,
-        run_as_user,
-        replace,
-        dry_run,
-        yes,
-        deep,
-        None,
-    )
-    .await
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn run_gateway_with_config(
+async fn run_gateway(
     cli: Cli,
     action: Option<String>,
     _platform: Option<String>,
@@ -108,8 +85,33 @@ async fn run_gateway_with_config(
     dry_run: bool,
     yes: bool,
     _deep: bool,
+) -> Result<(), AgentError> {
+    run_gateway_with_config(
+        cli,
+        action,
+        GatewayRunFlags {
+            all,
+            force,
+            dry_run,
+            yes,
+        },
+        None,
+    )
+    .await
+}
+
+async fn run_gateway_with_config(
+    cli: Cli,
+    action: Option<String>,
+    flags: GatewayRunFlags,
     preloaded_config: Option<GatewayConfig>,
 ) -> Result<(), AgentError> {
+    let GatewayRunFlags {
+        all,
+        force,
+        dry_run,
+        yes,
+    } = flags;
     let home = hermes_state_root(&cli);
     let action_here = action.as_deref();
     // The per-user launchd service belongs to the default gateway.
@@ -1921,15 +1923,7 @@ mod gateway_command_cov_tests {
         let err = run_gateway_with_config(
             cli_with_dir(dir.path()),
             Some("unknown-action".to_string()),
-            None,
-            false,
-            false,
-            false,
-            None,
-            false,
-            false,
-            false,
-            false,
+            GatewayRunFlags::default(),
             None,
         )
         .await
@@ -1943,15 +1937,7 @@ mod gateway_command_cov_tests {
         run_gateway_with_config(
             cli_with_dir(dir.path()),
             Some("unknown-action".to_string()),
-            None,
-            false,
-            false,
-            false,
-            None,
-            false,
-            false,
-            false,
-            false,
+            GatewayRunFlags::default(),
             Some(preloaded),
         )
         .await
