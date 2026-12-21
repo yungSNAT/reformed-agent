@@ -276,18 +276,6 @@ fn is_transient_lock_error(err: &rusqlite::Error) -> bool {
     )
 }
 
-pub(super) fn retry_sqlite_busy<T, F>(op: F) -> Result<T, CronPersistenceError>
-where
-    F: FnMut() -> rusqlite::Result<T>,
-{
-    retry_sqlite_busy_with_step(
-        SQLITE_INIT_MAX_RETRIES,
-        SQLITE_INIT_BACKOFF_STEP_MS,
-        SQLITE_INIT_MAX_WAIT,
-        op,
-    )
-}
-
 pub(super) fn retry_sqlite_busy_with_step<T, F>(
     max_retries: u32,
     backoff_step_ms: u64,
@@ -295,12 +283,13 @@ pub(super) fn retry_sqlite_busy_with_step<T, F>(
     mut op: F,
 ) -> Result<T, CronPersistenceError>
 where
-    F: FnMut() -> rusqlite::Result<T>,
+    F: FnMut(Duration) -> rusqlite::Result<T>,
 {
     let started = Instant::now();
     let mut retries = 0u32;
     loop {
-        match op() {
+        let attempt_budget = max_wait.saturating_sub(started.elapsed());
+        match op(attempt_budget) {
             Ok(value) => return Ok(value),
             Err(err) if retries < max_retries && is_transient_lock_error(&err) => {
                 let remaining = max_wait.saturating_sub(started.elapsed());
@@ -312,187 +301,69 @@ where
                     Duration::from_millis(backoff_step_ms.saturating_mul(u64::from(retries)))
                         .min(remaining);
                 thread::sleep(delay);
+                if max_wait.saturating_sub(started.elapsed()).is_zero() {
+                    return Err(CronPersistenceError::from(err));
+                }
             }
             Err(err) => return Err(CronPersistenceError::from(err)),
         }
     }
 }
 
+fn attempt_busy_timeout_ms(remaining: Duration) -> i64 {
+    i64::try_from(remaining.as_millis())
+        .unwrap_or(SQLITE_BUSY_TIMEOUT_MS)
+        .min(SQLITE_BUSY_TIMEOUT_MS)
+}
+
+fn retry_conn_busy<T, F>(
+    conn: &mut Connection,
+    started: Instant,
+    max_wait: Duration,
+    mut op: F,
+) -> Result<T, CronPersistenceError>
+where
+    F: FnMut(&mut Connection) -> rusqlite::Result<T>,
+{
+    retry_sqlite_busy_with_step(
+        SQLITE_INIT_MAX_RETRIES,
+        SQLITE_INIT_BACKOFF_STEP_MS,
+        max_wait.saturating_sub(started.elapsed()),
+        |remaining| {
+            conn.pragma_update(None, "busy_timeout", attempt_busy_timeout_ms(remaining))?;
+            op(conn)
+        },
+    )
+}
+
 fn configure_connection(conn: &mut Connection) -> Result<(), CronPersistenceError> {
-    conn.pragma_update(None, "busy_timeout", SQLITE_BUSY_TIMEOUT_MS)?;
+    configure_connection_with_wait(conn, SQLITE_INIT_MAX_WAIT)
+}
+
+fn configure_connection_with_wait(
+    conn: &mut Connection,
+    max_wait: Duration,
+) -> Result<(), CronPersistenceError> {
+    let started = Instant::now();
     conn.pragma_update(None, "trusted_schema", "OFF")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.pragma_update(None, "secure_delete", "ON")?;
-    let mode: String =
-        retry_sqlite_busy(|| conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0)))?;
+    let mode: String = retry_conn_busy(conn, started, max_wait, |conn| {
+        conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))
+    })?;
     if !mode.eq_ignore_ascii_case("wal") {
         return Err(CronPersistenceError::Sqlite(format!(
             "cron jobs require WAL mode, SQLite returned {mode}"
         )));
     }
-    retry_sqlite_busy(|| {
+    retry_conn_busy(conn, started, max_wait, |conn| {
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.execute_batch(CRON_JOBS_SCHEMA_SQL)
-    })
+    })?;
+    conn.pragma_update(None, "busy_timeout", SQLITE_BUSY_TIMEOUT_MS)?;
+    Ok(())
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use tempfile::tempdir;
-
-    #[test]
-    fn transient_database_names_are_rejected_before_open() {
-        for name in ["", ":memory:", "file:legacy.db?mode=rw", "FILE:other.db"] {
-            let err = prepare_sqlite_path(Path::new(name)).unwrap_err();
-            assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
-        }
-    }
-
-    #[test]
-    fn a_non_wal_connection_must_not_initialise_the_schema() {
-        let mut conn = Connection::open_in_memory().unwrap();
-        let err = configure_connection(&mut conn).unwrap_err();
-        assert!(err.to_string().contains("memory"));
-        assert!(!conn.table_exists(None, "cron_jobs").unwrap());
-    }
-
-    #[test]
-    fn unix_mode_uid_and_windows_reparse_validators_enforce_invariants() {
-        let path = Path::new("cron_jobs.db");
-        for allowed in [0o600, 0o400, 0o100_600] {
-            assert!(
-                validate_unix_file_mode(path, allowed).is_ok(),
-                "{allowed:o}"
-            );
-        }
-        for permissive in [0o644, 0o660, 0o604, 0o777, 0o640, 0o606, 0o100_644] {
-            let err = validate_unix_file_mode(path, permissive).expect_err("reject permissive");
-            assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
-        }
-        assert!(validate_unix_owner_uid(path, 1001, 1001).is_ok());
-        let uid_err = validate_unix_owner_uid(path, 0, 1001).expect_err("reject foreign uid");
-        assert_eq!(uid_err.kind(), io::ErrorKind::PermissionDenied);
-        assert!(!is_windows_link(false, 0x0080));
-        assert!(is_windows_link(true, 0x0080));
-        assert!(is_windows_link(false, 0x0400) && is_windows_link(false, 0x0410));
-        let mode = validate_unix_file_mode(path, 0o100_644).unwrap_err();
-        assert!(mode.to_string().contains("(mode 0644)"));
-        let expected = [
-            "cron_jobs.db-wal",
-            "cron_jobs.db-shm",
-            "cron_jobs.db-journal",
-        ]
-        .map(PathBuf::from);
-        assert_eq!(sqlite_sidecar_paths(path), expected);
-    }
-
-    #[test]
-    fn retry_sqlite_busy_handles_recovery_exhaustion_and_fatal_errors() {
-        let mk = |code| rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(code), None);
-        let mut tries = 0u32;
-        let ok = retry_sqlite_busy(|| {
-            tries += 1;
-            if tries == 1 {
-                Err(mk(rusqlite::ffi::SQLITE_BUSY))
-            } else {
-                Ok(7usize)
-            }
-        })
-        .expect("transient busy recovers");
-        assert_eq!((ok, tries), (7, 2));
-
-        let mut locked = 0u32;
-        let out = retry_sqlite_busy_with_step::<(), _>(3, 0, Duration::from_secs(1), || {
-            locked += 1;
-            assert!(locked <= 4, "retry budget exceeded");
-            Err(mk(rusqlite::ffi::SQLITE_LOCKED))
-        })
-        .expect_err("exhausted retries fail");
-        assert!(matches!(out, CronPersistenceError::Sqlite(_)) && locked == 4);
-
-        let mut deadline_runs = 0u32;
-        let deadline_err = retry_sqlite_busy_with_step::<(), _>(15, 5, Duration::ZERO, || {
-            deadline_runs += 1;
-            Err(mk(rusqlite::ffi::SQLITE_BUSY))
-        })
-        .expect_err("expired deadline stops retries");
-        assert!(matches!(deadline_err, CronPersistenceError::Sqlite(_)) && deadline_runs == 1);
-
-        let mut fatal_runs = 0u32;
-        let fatal = retry_sqlite_busy_with_step::<(), _>(3, 0, Duration::from_secs(1), || {
-            fatal_runs += 1;
-            assert_eq!(fatal_runs, 1, "corrupt databases must not be retried");
-            Err(mk(rusqlite::ffi::SQLITE_CORRUPT))
-        })
-        .expect_err("non-retryable fails immediately");
-        assert!(matches!(fatal, CronPersistenceError::Sqlite(_)) && fatal_runs == 1);
-    }
-
-    #[test]
-    fn link_count_check_handles_disappearing_sidecars_and_fails_closed() {
-        let dir = tempdir().expect("create tempdir");
-        let existing = dir.path().join("cron.db");
-        fs::write(&existing, b"db").expect("write db");
-        let vanished = dir.path().join("cron.db-wal");
-
-        assert!(!path_is_missing(&existing).expect("existing check"));
-        assert!(path_is_missing(&vanished).expect("vanished check"));
-        check_link_count(&existing, Some(1), false, path_is_missing).expect("single link ok");
-        assert_eq!(
-            check_link_count(&existing, Some(2), true, path_is_missing)
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::PermissionDenied
-        );
-        assert_eq!(
-            check_link_count(&vanished, None, false, path_is_missing)
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::PermissionDenied
-        );
-        check_link_count(&vanished, None, true, path_is_missing)
-            .expect("disappeared sidecar allowed");
-        assert_eq!(
-            check_link_count(&existing, None, true, path_is_missing)
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::PermissionDenied
-        );
-    }
-
-    #[test]
-    fn opens_only_precreated_files_without_following_links() {
-        assert!(DB_FLAGS.contains(OpenFlags::SQLITE_OPEN_READ_WRITE));
-        assert!(DB_FLAGS.contains(OpenFlags::SQLITE_OPEN_NO_MUTEX));
-        assert!(DB_FLAGS.contains(OpenFlags::SQLITE_OPEN_NOFOLLOW));
-        assert!(!DB_FLAGS.contains(OpenFlags::SQLITE_OPEN_CREATE));
-        let invalid = probe_symlink_metadata(Path::new("bad\0name")).unwrap_err();
-        assert_eq!(invalid.kind(), io::ErrorKind::InvalidInput);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn rejects_a_dangling_link_before_regular_file_checks() {
-        let dir = tempdir().unwrap();
-        let link = dir.path().join("link.db");
-        std::os::unix::fs::symlink("missing", &link).unwrap();
-        let meta = fs::symlink_metadata(&link).unwrap();
-        let err = reject_symlink_or_reparse(&link, &meta).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
-    }
-
-    #[test]
-    fn precreate_and_ancestor_helpers_handle_races_relative_and_invalid_paths() {
-        let dir = tempdir().expect("create tempdir");
-        let db = dir.path().join("raced.db");
-        precreate_db_file(&db).expect("initial create");
-        precreate_db_file(&db).expect("already-exists re-verify");
-        let open_err = precreate_db_file(Path::new("bad\0name.db")).expect_err("nul path");
-        assert_eq!(open_err.kind(), io::ErrorKind::InvalidInput);
-        let probe_err = prepare_sqlite_path(Path::new("bad\0dir/cron.db")).expect_err("nul parent");
-        assert_eq!(probe_err.kind(), io::ErrorKind::InvalidInput);
-        let rel = Path::new("missing_relative_parent_w8/nested");
-        check_ancestors(rel).expect("relative missing parent");
-    }
-}
+#[path = "sqlite_hardening_tests.rs"]
+mod tests;
