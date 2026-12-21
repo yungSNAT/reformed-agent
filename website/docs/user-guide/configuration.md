@@ -692,14 +692,14 @@ Claude requests carry cache markers, so a turn that follows within the cache lif
 
 ```yaml
 prompt_caching:
-  cache_ttl: "5m"           # "5m" (default) or "1h"
+  cache_ttl: "5m"           # "5m" (default), "1h" or "auto"
   keep_alive:
     max_pings: 0            # keep-alive requests per idle stretch; 0 = off (default), at most 12
     max_idle_minutes: 60    # no keep-alive once the session has been idle this long; at most 240
   compact_when_cold: false  # compact a large history when you return after the cache expired
 ```
 
-- **`cache_ttl`.** `"1h"` puts `ttl: "1h"` on every cache marker. The provider charges 2 times the base input price to write a 1-hour entry, against 1.25 times for the 5-minute default; reads cost the same (about 0.1 times base input). It pays when you often pause for more than 5 minutes between turns. It applies on the Anthropic provider only (an `anthropic:` model or `provider: anthropic`); on Bedrock, OpenRouter and other routes the 5-minute lifetime holds and the setting is ignored. A turn that smart routing or a fallback sends to another provider is still timed on the 1-hour clock, so its first keep-alive misses (one billed prefix write) and warming stops.
+- **`cache_ttl`.** `"1h"` puts `ttl: "1h"` on every cache marker. The provider charges 2 times the base input price to write a 1-hour entry, against 1.25 times for the 5-minute default; reads cost the same (about 0.1 times base input). It pays when you often pause for more than 5 minutes between turns. It applies on the Anthropic provider only (an `anthropic:` model or `provider: anthropic`); on Bedrock, OpenRouter and other routes the 5-minute lifetime holds and the setting is ignored. A turn that smart routing or a fallback sends to another provider is still timed on the 1-hour clock, so its first keep-alive misses (one billed prefix write) and warming stops. `"auto"` starts every session on the 5-minute tier. A chat you type into (the CLI, the TUI or a messaging platform) moves to the 1-hour tier at its first turn after its 5-minute entry expired, that is after you paused for more than 5 minutes, and stays on it whilst the process runs (it may drop back to 5 minutes once 1,000 later sessions have moved). Sub-agents, cron jobs and the HTTP API server stay on 5 minutes. **It can cost more than `"5m"`:** from that turn on, every cache write on the Anthropic provider is billed at the 1-hour price, so it saves money only if you keep pausing for between 5 and 60 minutes.
 - **`keep_alive`.** After a turn, the agent re-sends that turn's last request with a 1-token output cap 5/6 of the cache lifetime after that request was sent (about every 4 minutes 10 seconds on `5m`, every 50 minutes on `1h`), so the prefix stays cached while you are away. **Each keep-alive is a billed request.** It costs about the cached prefix times the cache-read price plus 1 output token: a 100,000-token prefix on a model priced at $5 per million input tokens costs about $0.05 a ping. The most one idle stretch can cost is `max_pings` pings. Warming stops at the first of: `max_pings` sent; the next ping would land after `max_idle_minutes`; a ping that came back uncached; a ping whose worst case (the whole prefix written again) would take this idle stretch past `max_cost_usd`, when that is set; an unknown model price. That cap counts each idle stretch's pings on their own, not the session's turns, so a session can spend up to `max_cost_usd` on pings in every idle stretch. Nothing is sent for a request with a thinking budget, a model without cache markers, a prefix under 1,024 tokens, a background review or a delegated sub-agent. A new turn cancels any pending keep-alive. Each ping is logged at INFO with its cache counts and estimated cost. Whilst keep-alive is on, the process holds each session's last request (messages and tool schemas) in memory, for at most 64 sessions, until the session is deleted or pruned; on a long-lived server that memory stays in use.
 - **`compact_when_cold`.** When a session's cache has expired, its next request rewrites the whole prefix anyway. With this on, a history that is at least half the compression threshold is compacted before that request, so the rewrite is smaller. Compaction is lossy (the replaced turns stay in the session store), so it is off by default.
 
@@ -1426,7 +1426,7 @@ The `gateway:` section in the default profile's `config.yaml` describes serving 
 
 ```yaml
 gateway:
-  multiplex_profiles: false   # default; true asks the default profile's gateway to serve every profile
+  multiplex_profiles: false   # default; true makes the default profile's gateway run every profile's gateway
   profile_routes:             # chats on the default profile's bots to send to another profile
     - name: work-channel
       platform: discord
@@ -1436,8 +1436,8 @@ gateway:
 
 A named profile can opt out with `gateway.standalone: true` in its own `config.yaml`.
 
-:::note Not active yet
-The gateway does not act on these settings yet: it still serves one profile a process, whatever `multiplex_profiles` says. So far only `reformed gateway migrate --multiplex --dry-run` reads them, to check whether your profiles could share one gateway. See [Profiles: one gateway for several profiles](/user-guide/profiles#one-gateway-for-several-profiles).
+:::note What is active
+`multiplex_profiles` and `standalone` are acted on: with `multiplex_profiles: true`, the default profile's `reformed gateway run` starts and watches one gateway process for each other profile, each with its own environment. `profile_routes` is not acted on yet; only `reformed gateway migrate --multiplex --dry-run` checks it. See [Profiles: one gateway for several profiles](/user-guide/profiles#one-gateway-for-several-profiles).
 :::
 
 A route matches when every field it sets (`user_id`, `thread_id`, `chat_id`, `guild_id`) equals the message's; the most specific route wins (`user_id` outranks `thread_id`, which outranks `chat_id`, then `guild_id`). Write numeric IDs as quoted strings. `bot_profile` names the profile whose bot must have received the message; leave it out for the default profile's bots. A wrongly typed value in `gateway:` reads as unset and does not stop the rest of `config.yaml` loading.
@@ -1698,6 +1698,8 @@ delegation:
   # provider: "openrouter"                  # Override provider (empty = inherit parent)
   # base_url: "http://localhost:1234/v1"    # Direct OpenAI-compatible endpoint (takes precedence over provider)
   # api_key: "local-key"                    # API key for base_url (falls back to OPENAI_API_KEY)
+  # max_iterations: 50                      # Counted turns per child. Turns using only execute_code are exempt by default.
+                                            # 0, a negative number, null or "unlimited" removes the cap. There is no default cost cap.
   max_concurrent_children: 3                # Parallel children per batch (floor 1, no ceiling). Also via DELEGATION_MAX_CONCURRENT_CHILDREN env var.
   max_spawn_depth: 1                        # Delegation tree depth cap (1-3, clamped). 1 = flat (default): parent spawns leaves that cannot delegate. 2 = orchestrator children can spawn leaf grandchildren. 3 = three levels.
   orchestrator_enabled: true                # Global kill switch. When false, role="orchestrator" is ignored and every child is forced to leaf regardless of max_spawn_depth.
