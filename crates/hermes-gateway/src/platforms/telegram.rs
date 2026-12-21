@@ -67,30 +67,7 @@ const MAX_CAPTION_LENGTH: usize = 1024;
 
 /// Default aggregation delay for rapid Telegram text chunks.
 const DEFAULT_TEXT_BATCH_DELAY_MS: u64 = 750;
-const TELEGRAM_BOT_COMMAND_API_MAX: usize = 100;
 const DEFAULT_TELEGRAM_COMMAND_MENU_MAX: usize = 60;
-const TELEGRAM_COMMAND_MENU_PRIORITY: &[&str] = &[
-    "start",
-    "new",
-    "help",
-    "stop",
-    "status",
-    "resume",
-    "sessions",
-    "model",
-    "update",
-    "verbose",
-    "commands",
-    "approve",
-    "deny",
-    "queue",
-    "steer",
-    "background",
-    "reasoning",
-    "usage",
-    "platform",
-    "profile",
-];
 
 // ---------------------------------------------------------------------------
 // TelegramConfig
@@ -855,6 +832,10 @@ pub struct TelegramAdapter {
     rich_send_disabled: Mutex<bool>,
     /// DM topic bindings used to recover Telegram clients that strip topic ids.
     topic_bindings: Mutex<TelegramTopicBindingStore>,
+    /// Monotonically increasing non-zero draft ID counter for `sendMessageDraft`.
+    draft_id_counter: AtomicU64,
+    /// Chat/topic keys known to reject `sendMessageDraft` and require edit fallback.
+    draft_unsupported_chats: Mutex<HashSet<String>>,
 }
 
 #[derive(Clone, Copy)]
@@ -883,6 +864,10 @@ impl TelegramMultipartRequest<'_> {
 }
 
 mod adapter_impl;
+pub use adapter_impl::draft_stream::{
+    TelegramDraftStreamConfig, TelegramDraftStreamMode, TelegramDraftStreamOutcome,
+    TelegramDraftStreamSession,
+};
 #[cfg(test)]
 use adapter_impl::*;
 

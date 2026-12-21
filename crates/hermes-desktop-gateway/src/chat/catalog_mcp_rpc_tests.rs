@@ -382,6 +382,7 @@ async fn mcp_servers_status_sorts_entries_and_redacts_headers_and_urls() {
                 headers,
                 supports_parallel_tool_calls: true,
                 keepalive_interval: Some(30),
+                ..McpServerEntry::default()
             },
             McpServerEntry {
                 name: "alpha-stdio".to_string(),
@@ -392,6 +393,7 @@ async fn mcp_servers_status_sorts_entries_and_redacts_headers_and_urls() {
                 headers: BTreeMap::new(),
                 supports_parallel_tool_calls: false,
                 keepalive_interval: None,
+                ..McpServerEntry::default()
             },
         ],
         ..GatewayConfig::default()

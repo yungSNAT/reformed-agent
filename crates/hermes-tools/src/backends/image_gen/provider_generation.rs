@@ -6,7 +6,7 @@ impl ImageGenBackend for FalImageGenBackend {
         let (auth_name, auth_value) = self.transport.auth_header();
 
         let resp = self
-            .client
+            .http_client()
             .post(url)
             .header(auth_name, auth_value)
             .header("Content-Type", "application/json")
