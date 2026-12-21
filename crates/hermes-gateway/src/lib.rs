@@ -482,17 +482,34 @@ pub(crate) mod test_child {
     }
 
     #[cfg(unix)]
+    fn wait_for_reap(grace: Duration, mut present: impl FnMut() -> bool) -> bool {
+        let deadline = Instant::now() + grace;
+        while present() {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        true
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reaping_allows_a_delayed_exit_but_bounds_a_live_child() {
+        let mut probes = [true, false].into_iter();
+        assert!(wait_for_reap(PIPE_DRAIN_GRACE, || probes.next().unwrap()));
+        assert_eq!(probes.next(), None);
+
+        let mut still_running = [true].into_iter();
+        assert!(!wait_for_reap(Duration::ZERO, || still_running
+            .next()
+            .unwrap()));
+        assert_eq!(still_running.next(), None);
+    }
+
+    #[cfg(unix)]
     #[test]
     fn try_run_command_bounded_kills_post_exit_descendant_holding_pipes() {
-        struct KillOnDrop(String);
-        impl Drop for KillOnDrop {
-            fn drop(&mut self) {
-                let _ = Command::new("kill")
-                    .args(["-s", "KILL", "--", &self.0])
-                    .status();
-            }
-        }
-
         let mut command = Command::new("sh");
         command.args(["-c", "sleep 30 & pid=$!; printf 'partial:%s\\n' \"$pid\""]);
         let err = try_run_command_bounded(&mut command, "leaked-pipe", Duration::from_millis(120))
@@ -503,23 +520,17 @@ pub(crate) mod test_child {
             .nth(1)
             .and_then(|rest| rest.lines().next())
             .expect("stdout should contain descendant pid")
-            .trim()
-            .to_string();
-        let _cleanup = KillOnDrop(descendant_pid.clone());
+            .trim();
         // A killed orphan can still answer kill -0 until its new parent reaps it.
-        let deadline = Instant::now() + PIPE_DRAIN_GRACE;
-        while Command::new("kill")
-            .args(["-0", &descendant_pid])
-            .stderr(Stdio::null())
-            .status()
-            .expect("probe descendant")
-            .success()
-        {
-            assert!(
-                Instant::now() < deadline,
-                "descendant pid {descendant_pid} survived cleanup"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        // Only probe this PID. It could be reused before the first check.
+        let gone = wait_for_reap(PIPE_DRAIN_GRACE, || {
+            Command::new("kill")
+                .args(["-0", descendant_pid])
+                .stderr(Stdio::null())
+                .status()
+                .expect("probe descendant")
+                .success()
+        });
+        assert!(gone, "descendant pid {descendant_pid} survived cleanup");
     }
 }
