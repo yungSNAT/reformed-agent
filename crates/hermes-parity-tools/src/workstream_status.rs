@@ -118,8 +118,16 @@ fn string<'a>(row: &'a Py, property: &str) -> Option<&'a str> {
     }
 }
 
-fn deferred_by_workstream(parity: &Path) -> Result<BTreeMap<&'static str, usize>, String> {
+fn deferred_by_workstream(
+    parity: &Path,
+    pinned: Option<&BTreeMap<String, String>>,
+) -> Result<BTreeMap<&'static str, usize>, String> {
     let mut deferred = BTreeMap::new();
+    let mut stale = Vec::new();
+    let pending = &[
+        "deferred_not_covered",
+        "not_rechecked_since_upstream_changed",
+    ][..];
     for (name, items, status, values) in [
         (
             "shared-different-classification.json",
@@ -131,29 +139,15 @@ fn deferred_by_workstream(parity: &Path) -> Result<BTreeMap<&'static str, usize>
             "python-test-suite-coverage.json",
             "entries",
             "status",
-            &[
-                "deferred_not_covered",
-                "not_rechecked_since_upstream_changed",
-            ][..],
+            pending,
         ),
         (
             "hermes-cli-test-coverage.json",
             "entries",
             "status",
-            &[
-                "deferred_not_covered",
-                "not_rechecked_since_upstream_changed",
-            ][..],
+            pending,
         ),
-        (
-            "ui-tui-source-coverage.json",
-            "entries",
-            "status",
-            &[
-                "deferred_not_covered",
-                "not_rechecked_since_upstream_changed",
-            ][..],
-        ),
+        ("ui-tui-source-coverage.json", "entries", "status", pending),
     ] {
         let report = read_json(&parity.join(name))?;
         for row in list(&report, items)? {
@@ -161,8 +155,20 @@ fn deferred_by_workstream(parity: &Path) -> Result<BTreeMap<&'static str, usize>
                 let path = string(row, "path")
                     .ok_or_else(|| format!("{name}: expected a deferred path"))?;
                 *deferred.entry(workstream_for(path)).or_default() += 1;
+            } else if let ("entries", Some(tree)) = (items, pinned) {
+                let path = string(row, "path").ok_or_else(|| format!("{name}: missing path"))?;
+                let blob = tree.get(path).map(String::as_str);
+                if blob.is_none() || blob != string(row, "cited_upstream_blob") {
+                    stale.push(format!("{name}: {path}"));
+                }
             }
         }
+    }
+    if !stale.is_empty() {
+        return Err(format!(
+            "Missing or stale cited_upstream_blob at the pin. Recheck or defer:\n{}",
+            stale.join("\n")
+        ));
     }
     Ok(deferred)
 }
@@ -260,7 +266,11 @@ fn ci_workstream(workflow: &str) -> Result<Workstream, String> {
     ))
 }
 
-fn build_workstreams(root: &Path, upstream: &str) -> Result<Vec<Workstream>, String> {
+fn build_workstreams(
+    root: &Path,
+    upstream: &str,
+    pinned: Option<&BTreeMap<String, String>>,
+) -> Result<Vec<Workstream>, String> {
     let cli = root.join("crates/hermes-cli");
     let parity = root.join("docs/parity");
     let workflow = read_text(&root.join(".github/workflows/ci.yml"))?;
@@ -339,7 +349,7 @@ fn build_workstreams(root: &Path, upstream: &str) -> Result<Vec<Workstream>, Str
             "Intentional divergences are codified in docs/parity/intentional-divergence.json.",
         ], Py::dict([("divergence_items", items.len().into()), ("policy_exists", policy_exists.into())])),
     ];
-    let deferred = deferred_by_workstream(&parity)?;
+    let deferred = deferred_by_workstream(&parity, pinned)?;
     for status in &mut statuses {
         if let Some(&count) = deferred.get(status.id) {
             status.defer(count);
@@ -404,7 +414,11 @@ pub fn run(args: WorkstreamStatusArgs) -> Result<i32, String> {
         .filter(|sha| !sha.is_empty())
         .unwrap_or("unknown");
     let head = git_text(&root, &["rev-parse", "HEAD"], true)?;
-    let statuses = build_workstreams(&root, upstream)?;
+    // The scheduled audit measures live drift. Only the pinned run checks citations.
+    let pinned = (upstream.rsplit('/').next() == Some(crate::repo_ci::BRANCH))
+        .then(|| crate::git::ls_tree_blobs(&root, upstream_sha, false))
+        .transpose()?;
+    let statuses = build_workstreams(&root, upstream, pinned.as_ref())?;
     let mut states = BTreeMap::<_, usize>::new();
     for status in &statuses {
         *states.entry(status.state()).or_default() += 1;
