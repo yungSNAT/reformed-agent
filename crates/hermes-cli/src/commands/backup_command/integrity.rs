@@ -194,7 +194,7 @@ pub(super) fn copy_and_verify_staged(
                 ));
             }
         }
-        Ok(())
+        output.sync_all()
     });
     if verified.is_err() {
         drop(output);
