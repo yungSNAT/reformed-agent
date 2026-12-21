@@ -284,7 +284,7 @@ fn invalid_endpoint_urls_return_errors_without_connecting() {
     assert_eq!(
         exchange_code_blocking(invalid_url, "fixture-code", "http://localhost/callback")
             .unwrap_err(),
-        "Could not reach the token endpoint"
+        "Invalid Lumio base URL"
     );
     assert!(!fetch_userinfo_blocking(invalid_url, "fixture-token")
         .unwrap_err()
