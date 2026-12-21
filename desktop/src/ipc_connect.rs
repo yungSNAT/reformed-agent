@@ -11,6 +11,7 @@ use tauri::Runtime;
 
 use crate::gateway::GatewayStatus;
 use crate::onboarding::OnboardingStatus;
+use crate::recovery::TurnLedger;
 use crate::rpc;
 use crate::rpc::RpcClient;
 use crate::rpc::RpcConfig;
@@ -40,7 +41,7 @@ pub(super) async fn connect_gateway_core<R: Runtime>(
     let state = app.state::<AppState>();
     let (normalized_url, client, events, replay_epoch) =
         dial_candidate(&state, url, credential).await?;
-    let hydrated = match hydrate_candidate(&client).await {
+    let hydrated = match hydrate_candidate(&app, &client).await {
         Ok(data) => data,
         Err(err) => {
             client.close();
@@ -91,14 +92,21 @@ async fn dial_candidate(
     Ok((target.normalized_url, client, events, replay_epoch))
 }
 
-async fn hydrate_candidate(client: &RpcClient) -> Result<HydratedGateway, String> {
+/// Loads the gateway's state and asks it about any turn this profile recorded before
+/// `prompt.submit`; a turn still running becomes the active session.
+async fn hydrate_candidate<R: Runtime>(
+    app: &AppHandle<R>,
+    client: &RpcClient,
+) -> Result<HydratedGateway, String> {
     let setup = query_setup_status(client).await;
     let page = fetch_sessions_page(client, None, None).await?;
-    let active_session = load_latest_session(client, &page.sessions).await?;
+    let latest = load_latest_session(client, &page.sessions).await?;
+    let state = app.state::<AppState>();
+    let recovered = app.state::<TurnLedger>().recover(&state, client).await;
     Ok(HydratedGateway {
         setup,
         page,
-        active_session,
+        active_session: recovered.or(latest),
     })
 }
 
