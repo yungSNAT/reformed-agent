@@ -425,7 +425,12 @@ jobs:
                 'a_start_takes_over_only_records_that_stopped_processes_left',
                 'windows_reaps_a_running_bridge_child',
                 'stop_child_kills_descendant_process_tree',
-                'stop_child_kills_descendant_after_graceful_exit'
+                'stop_child_kills_descendant_after_graceful_exit',
+                'hooks::exec_guard_tests::collect_and_timeout_resolution_cover_wait_and_timeout_cleanup',
+                'hooks::exec_guard_tests::run_bounded_command_captures_stdin_stdout_and_stderr',
+                'hooks::exec_guard_tests::run_bounded_command_kills_child_on_timeout_and_on_spawn_error',
+                'hooks::exec_guard_tests::run_bounded_command_returns_when_leader_exits_with_detached_background_descendant',
+                'hooks::exec_guard_tests::run_bounded_command_kills_child_when_future_is_dropped'
               )
             },
             @{

@@ -99,7 +99,7 @@ fn exec_guard_child() {
         }
         "oversize_both" => emit_interleaved_oversize(),
         "sleep" => std::thread::sleep(Duration::from_secs(10)),
-        "sleep_short" => std::thread::sleep(Duration::from_secs(3)),
+        "sleep_short" => std::thread::sleep(Duration::from_secs(8)),
         "detached_background" => {
             #[cfg(windows)]
             {
@@ -198,6 +198,18 @@ async fn optional_stream_and_stdin_helpers_cover_none_and_error_paths() {
 
 #[tokio::test]
 async fn collect_and_timeout_resolution_cover_wait_and_timeout_cleanup() {
+    let stream_err = collect_streams_and_status(
+        Option::<Vec<u8>>::None,
+        None,
+        Some(FailingStream),
+        Option::<&[u8]>::None,
+        async { Ok(zero_exit_status()) },
+        64,
+    )
+    .await
+    .expect_err("failing stdout stream should propagate from try_join");
+    assert!(stream_err.to_string().contains("injected read failure"));
+
     let wait_err = collect_streams_and_status(
         Option::<Vec<u8>>::None,
         None,
@@ -297,13 +309,13 @@ async fn run_bounded_command_returns_when_leader_exits_with_detached_background_
     let output = run_bounded_command(
         child_command("detached_background"),
         None,
-        Duration::from_secs(1),
+        Duration::from_secs(5),
     )
     .await
     .expect("leader exit should succeed despite detached background descendant");
     assert!(output.status.success());
     assert!(
-        started.elapsed() < Duration::from_secs(2),
+        started.elapsed() < Duration::from_secs(6),
         "runner should not wait for detached descendant"
     );
     assert!(String::from_utf8_lossy(&output.stdout).contains("leader-ok"));
