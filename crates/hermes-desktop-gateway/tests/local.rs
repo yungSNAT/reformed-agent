@@ -332,6 +332,28 @@ fn a_home_too_deep_for_a_socket_path_is_named_and_not_started() {
     assert!(!deep.join("logs").exists(), "nothing started");
 }
 
+/// Staging adds nothing to the socket's length: a home whose `gateway.sock` is the longest path
+/// macOS accepts (103 bytes) still serves, and one byte more is refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_home_whose_socket_path_just_fits_is_served() {
+    let (_dir, home) = private_home();
+    let room = 103 - home.join("gateway.sock").as_os_str().len() - 1;
+    let deep = home.join("d".repeat(room));
+    let deeper = home.join("d".repeat(room + 1));
+    for dir in [&deep, &deeper] {
+        std::fs::create_dir(dir).unwrap();
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    assert_eq!(deep.join("gateway.sock").as_os_str().len(), 103);
+    assert!(local::control_socket_fits(&deep));
+    assert!(!local::control_socket_fits(&deeper));
+    let runtime = start(&deep);
+    assert_eq!(
+        identify(&deep)["result"]["instance_id"],
+        runtime.instance_id()
+    );
+}
+
 /// As upstream, the runtime still starts (its messaging side needs no ticket), but its socket
 /// mints nothing and ensure names the repair.
 #[tokio::test(flavor = "multi_thread")]
@@ -706,7 +728,9 @@ async fn staging_folders_a_killed_bind_left_are_removed_at_start() {
     let (_dir, home) = private_home();
     let stale = home.join(".g0a1b2c");
     std::fs::create_dir(&stale).unwrap();
-    std::fs::write(stale.join("gateway.sock"), "").unwrap();
+    for name in ["s", "gateway.sock"] {
+        drop(std::os::unix::net::UnixListener::bind(stale.join(name)).unwrap());
+    }
     let unrelated = home.join(".gnupg1");
     std::fs::create_dir(&unrelated).unwrap();
     let _runtime = start(&home);
@@ -715,6 +739,28 @@ async fn staging_folders_a_killed_bind_left_are_removed_at_start() {
         unrelated.exists(),
         "a folder outside the staging pattern went"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn staging_sweep_preserves_files_and_links_even_to_sockets() {
+    let (_dir, home) = private_home();
+    let files = home.join(".gabcdef");
+    let links = home.join(".g123456");
+    let target = home.join("other.sock");
+    let _listener = std::os::unix::net::UnixListener::bind(&target).unwrap();
+    std::fs::create_dir(&files).unwrap();
+    std::fs::create_dir(&links).unwrap();
+    for name in ["s", "gateway.sock"] {
+        std::fs::write(files.join(name), name).unwrap();
+        std::os::unix::fs::symlink(&target, links.join(name)).unwrap();
+    }
+
+    let _runtime = start(&home);
+    for name in ["s", "gateway.sock"] {
+        assert_eq!(std::fs::read_to_string(files.join(name)).unwrap(), name);
+        assert_eq!(std::fs::read_link(links.join(name)).unwrap(), target);
+    }
+    assert!(target.exists());
 }
 
 /// A FIFO in the log's place is refused, not opened for the runtime's output.

@@ -695,6 +695,53 @@ impl SessionPersistence {
         )
     }
 
+    fn stored_role(role: MessageRole) -> &'static str {
+        match role {
+            MessageRole::System => "system",
+            MessageRole::User => "user",
+            MessageRole::Assistant => "assistant",
+            MessageRole::Tool => "tool",
+        }
+    }
+
+    /// Compare every persisted field in the same transaction that archives the rows.
+    pub fn active_history_matches(
+        tx: &rusqlite::Transaction<'_>,
+        session_id: &str,
+        messages: &[Message],
+    ) -> rusqlite::Result<bool> {
+        let mut stmt = tx.prepare(
+            "SELECT role, content, tool_call_id, name, tool_calls, reasoning_content
+             FROM messages WHERE session_id = ?1 AND active = 1 ORDER BY id",
+        )?;
+        let mut rows = stmt.query([session_id])?;
+        for message in messages {
+            let Some(row) = rows.next()? else {
+                return Ok(false);
+            };
+            let calls = message
+                .tool_calls
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()
+                .map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))?;
+            let expected = [
+                Some(Self::stored_role(message.role)),
+                message.content.as_deref(),
+                message.tool_call_id.as_deref(),
+                message.name.as_deref(),
+                calls.as_deref(),
+                message.reasoning_content.as_deref(),
+            ];
+            for (index, value) in expected.iter().enumerate() {
+                if row.get::<_, Option<String>>(index)?.as_deref() != *value {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(rows.next()?.is_none())
+    }
+
     /// Insert active messages, each with the time it was recorded.
     fn insert_messages<'m>(
         conn: &rusqlite::Connection,
@@ -709,12 +756,7 @@ impl SessionPersistence {
             .map_err(|e| AgentError::Io(format!("Failed to prepare insert: {e}")))?;
 
         for (msg, created_at) in messages {
-            let role = match msg.role {
-                MessageRole::System => "system",
-                MessageRole::User => "user",
-                MessageRole::Assistant => "assistant",
-                MessageRole::Tool => "tool",
-            };
+            let role = Self::stored_role(msg.role);
 
             let tool_calls_json = msg
                 .tool_calls

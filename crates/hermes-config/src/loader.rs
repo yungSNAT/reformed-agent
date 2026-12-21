@@ -693,7 +693,7 @@ pub fn open_regular_file_no_follow(
 }
 
 /// As [`open_regular_file_no_follow`], also open for writing when `write`.
-fn open_regular_file_no_follow_as(
+pub fn open_regular_file_no_follow_as(
     open_path: &Path,
     display_path: &Path,
     write: bool,
