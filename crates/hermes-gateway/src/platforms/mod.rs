@@ -64,7 +64,7 @@ pub mod api_server;
 
 #[cfg(feature = "webhook")]
 pub mod webhook;
-#[cfg(feature = "webhook")]
+#[cfg(any(feature = "webhook", feature = "api-server"))]
 pub mod webhook_auth;
 #[cfg(feature = "webhook")]
 pub mod webhook_replay;

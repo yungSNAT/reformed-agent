@@ -234,6 +234,27 @@ async fn a_streamed_run_counts_what_earlier_runs_of_the_session_spent() {
 }
 
 #[tokio::test]
+async fn gemini_streams_charge_the_session_cap_at_the_model_rate() {
+    // The stream fixture reports 60,000 prompt tokens without a quoted cost.
+    for (model, usd) in [("gemini-4-neon", 0.18), ("gemini-helium", 0.09)] {
+        let (mut agent, provider, home) = capped_haiku_agent(0.08);
+        agent.config.model = model.into();
+        agent.config.provider = Some("google".into());
+        agent.config.session_id = Some("fixture".into());
+        let agent = agent.with_session_budget_root(home.path().into());
+        let result = agent
+            .run_stream(vec![Message::user("test")], None, Some(Box::new(|_| {})))
+            .await
+            .unwrap();
+        assert!((result.session_cost_usd.unwrap() - usd).abs() < 1e-9, "{model}");
+        assert!(tripped(&result), "{model}");
+        let refused = agent.run(vec![Message::user("next")], None).await.unwrap();
+        assert!(tripped(&refused), "{model}");
+        assert_eq!(provider.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+}
+
+#[tokio::test]
 async fn a_session_already_at_its_cap_makes_no_request() {
     use std::sync::atomic::Ordering;
 
