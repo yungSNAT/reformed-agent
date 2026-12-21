@@ -5,7 +5,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, ErrorCode, OpenFlags};
 
@@ -14,6 +14,7 @@ use super::CronPersistenceError;
 const SQLITE_BUSY_TIMEOUT_MS: i64 = 5_000;
 const SQLITE_INIT_MAX_RETRIES: u32 = 15;
 const SQLITE_INIT_BACKOFF_STEP_MS: u64 = 5;
+const SQLITE_INIT_MAX_WAIT: Duration = Duration::from_secs(6);
 const SIDECAR_SUFFIXES: [&str; 3] = ["-wal", "-shm", "-journal"];
 const DB_FLAGS: OpenFlags = OpenFlags::SQLITE_OPEN_READ_WRITE
     .union(OpenFlags::SQLITE_OPEN_NO_MUTEX)
@@ -26,23 +27,35 @@ const CRON_JOBS_SCHEMA_SQL: &str = "CREATE TABLE IF NOT EXISTS cron_jobs (
 
 /// Open a hardened SQLite connection at `db_path` in WAL mode with schema ready.
 pub(super) fn open_hardened_connection(db_path: &Path) -> Result<Connection, CronPersistenceError> {
-    prepare_sqlite_path(db_path).map_err(CronPersistenceError::Io)?;
-    let mut conn = Connection::open_with_flags(db_path, DB_FLAGS)?;
+    let resolved = prepare_sqlite_path(db_path).map_err(CronPersistenceError::Io)?;
+    let mut conn = Connection::open_with_flags(&resolved, DB_FLAGS)?;
     configure_connection(&mut conn)?;
     Ok(conn)
 }
 
 /// Verify parent, sidecars, and database file before SQLite opens the path.
-pub(super) fn prepare_sqlite_path(db_path: &Path) -> io::Result<()> {
-    if db_path.as_os_str().is_empty() || db_path.as_os_str() == ":memory:" {
+pub(super) fn prepare_sqlite_path(db_path: &Path) -> io::Result<PathBuf> {
+    let raw = db_path.to_string_lossy();
+    if raw.is_empty()
+        || raw == ":memory:"
+        || raw
+            .get(..5)
+            .is_some_and(|p| p.eq_ignore_ascii_case("file:"))
+    {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "cron jobs require a persistent SQLite file",
         ));
     }
-    ensure_owner_only_parent(db_path)?;
-    verify_sqlite_sidecars(db_path)?;
-    verify_or_create_db_file(db_path)
+    let resolved = if db_path.is_absolute() {
+        db_path.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(db_path)
+    };
+    ensure_owner_only_parent(&resolved)?;
+    verify_sqlite_sidecars(&resolved)?;
+    verify_or_create_db_file(&resolved)?;
+    Ok(resolved)
 }
 
 /// Return the SQLite `-wal`, `-shm`, and `-journal` sidecar paths for `db_path`.
@@ -174,7 +187,33 @@ fn ensure_owner_only_parent(db_path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn verify_existing_regular_file(path: &Path, meta: &fs::Metadata) -> io::Result<()> {
+fn path_is_missing(path: &Path) -> io::Result<bool> {
+    Ok(probe_symlink_metadata(path)?.is_none())
+}
+
+fn check_link_count(
+    path: &Path,
+    links: Option<u64>,
+    allow_disappear: bool,
+    is_missing: fn(&Path) -> io::Result<bool>,
+) -> io::Result<()> {
+    if links == Some(1) {
+        return Ok(());
+    }
+    if links.is_none() && allow_disappear && is_missing(path)? {
+        return Ok(());
+    }
+    Err(perm_denied(format!(
+        "SQLite file must have exactly one hard link: {}",
+        path.display()
+    )))
+}
+
+fn verify_existing_regular_file(
+    path: &Path,
+    meta: &fs::Metadata,
+    allow_disappear: bool,
+) -> io::Result<()> {
     reject_symlink_or_reparse(path, meta)?;
     if !meta.file_type().is_file() {
         return Err(io::Error::new(
@@ -186,12 +225,7 @@ fn verify_existing_regular_file(path: &Path, meta: &fs::Metadata) -> io::Result<
     let links = Some(std::os::unix::fs::MetadataExt::nlink(meta));
     #[cfg(windows)]
     let links = hermes_config::file_identity(path).map(|id| id.links);
-    if links != Some(1) {
-        return Err(perm_denied(format!(
-            "SQLite file must have exactly one hard link: {}",
-            path.display()
-        )));
-    }
+    check_link_count(path, links, allow_disappear, path_is_missing)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -214,14 +248,14 @@ pub(super) fn precreate_db_file(db_path: &Path) -> io::Result<()> {
             return Err(err);
         }
         let meta = fs::symlink_metadata(db_path)?;
-        return verify_existing_regular_file(db_path, &meta);
+        return verify_existing_regular_file(db_path, &meta, false);
     }
     Ok(())
 }
 
 fn verify_or_create_db_file(db_path: &Path) -> io::Result<()> {
     if let Some(meta) = probe_symlink_metadata(db_path)? {
-        return verify_existing_regular_file(db_path, &meta);
+        return verify_existing_regular_file(db_path, &meta, false);
     }
     precreate_db_file(db_path)
 }
@@ -229,7 +263,7 @@ fn verify_or_create_db_file(db_path: &Path) -> io::Result<()> {
 fn verify_sqlite_sidecars(db_path: &Path) -> io::Result<()> {
     for sidecar in sqlite_sidecar_paths(db_path) {
         if let Some(meta) = probe_symlink_metadata(&sidecar)? {
-            verify_existing_regular_file(&sidecar, &meta)?;
+            verify_existing_regular_file(&sidecar, &meta, true)?;
         }
     }
     Ok(())
@@ -246,25 +280,39 @@ pub(super) fn retry_sqlite_busy<T, F>(op: F) -> Result<T, CronPersistenceError>
 where
     F: FnMut() -> rusqlite::Result<T>,
 {
-    retry_sqlite_busy_with_step(SQLITE_INIT_MAX_RETRIES, SQLITE_INIT_BACKOFF_STEP_MS, op)
+    retry_sqlite_busy_with_step(
+        SQLITE_INIT_MAX_RETRIES,
+        SQLITE_INIT_BACKOFF_STEP_MS,
+        SQLITE_INIT_MAX_WAIT,
+        op,
+    )
 }
 
 pub(super) fn retry_sqlite_busy_with_step<T, F>(
     max_retries: u32,
     backoff_step_ms: u64,
+    max_wait: Duration,
     mut op: F,
 ) -> Result<T, CronPersistenceError>
 where
     F: FnMut() -> rusqlite::Result<T>,
 {
+    let started = Instant::now();
     let mut retries = 0u32;
     loop {
         match op() {
             Ok(value) => return Ok(value),
-            Err(err) if retries < max_retries && is_transient_lock_error(&err) => {
+            Err(err)
+                if retries < max_retries
+                    && started.elapsed() < max_wait
+                    && is_transient_lock_error(&err) =>
+            {
                 retries += 1;
-                let delay = backoff_step_ms.saturating_mul(u64::from(retries));
-                thread::sleep(Duration::from_millis(delay));
+                let remaining = max_wait.saturating_sub(started.elapsed());
+                let delay =
+                    Duration::from_millis(backoff_step_ms.saturating_mul(u64::from(retries)))
+                        .min(remaining);
+                thread::sleep(delay);
             }
             Err(err) => return Err(CronPersistenceError::from(err)),
         }
@@ -296,7 +344,7 @@ mod tests {
 
     #[test]
     fn transient_database_names_are_rejected_before_open() {
-        for name in ["", ":memory:"] {
+        for name in ["", ":memory:", "file:legacy.db?mode=rw", "FILE:other.db"] {
             let err = prepare_sqlite_path(Path::new(name)).unwrap_err();
             assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
         }
@@ -356,7 +404,7 @@ mod tests {
         assert_eq!((ok, tries), (7, 2));
 
         let mut locked = 0u32;
-        let out = retry_sqlite_busy_with_step::<(), _>(3, 0, || {
+        let out = retry_sqlite_busy_with_step::<(), _>(3, 0, Duration::from_secs(1), || {
             locked += 1;
             assert!(locked <= 4, "retry budget exceeded");
             Err(mk(rusqlite::ffi::SQLITE_LOCKED))
@@ -364,14 +412,54 @@ mod tests {
         .expect_err("exhausted retries fail");
         assert!(matches!(out, CronPersistenceError::Sqlite(_)) && locked == 4);
 
+        let mut deadline_runs = 0u32;
+        let deadline_err = retry_sqlite_busy_with_step::<(), _>(15, 5, Duration::ZERO, || {
+            deadline_runs += 1;
+            Err(mk(rusqlite::ffi::SQLITE_BUSY))
+        })
+        .expect_err("expired deadline stops retries");
+        assert!(matches!(deadline_err, CronPersistenceError::Sqlite(_)) && deadline_runs == 1);
+
         let mut fatal_runs = 0u32;
-        let fatal = retry_sqlite_busy_with_step::<(), _>(3, 0, || {
+        let fatal = retry_sqlite_busy_with_step::<(), _>(3, 0, Duration::from_secs(1), || {
             fatal_runs += 1;
             assert_eq!(fatal_runs, 1, "corrupt databases must not be retried");
             Err(mk(rusqlite::ffi::SQLITE_CORRUPT))
         })
         .expect_err("non-retryable fails immediately");
         assert!(matches!(fatal, CronPersistenceError::Sqlite(_)) && fatal_runs == 1);
+    }
+
+    #[test]
+    fn link_count_check_handles_disappearing_sidecars_and_fails_closed() {
+        let dir = tempdir().expect("create tempdir");
+        let existing = dir.path().join("cron.db");
+        fs::write(&existing, b"db").expect("write db");
+        let vanished = dir.path().join("cron.db-wal");
+
+        assert!(!path_is_missing(&existing).expect("existing check"));
+        assert!(path_is_missing(&vanished).expect("vanished check"));
+        check_link_count(&existing, Some(1), false, path_is_missing).expect("single link ok");
+        assert_eq!(
+            check_link_count(&existing, Some(2), true, path_is_missing)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        assert_eq!(
+            check_link_count(&vanished, None, false, path_is_missing)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        check_link_count(&vanished, None, true, path_is_missing)
+            .expect("disappeared sidecar allowed");
+        assert_eq!(
+            check_link_count(&existing, None, true, path_is_missing)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::PermissionDenied
+        );
     }
 
     #[test]

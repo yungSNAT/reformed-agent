@@ -11,7 +11,10 @@ async fn wait_for_idle(scheduler: &CronScheduler, id: &str) {
 fn durable_store(dir: &tempfile::TempDir, sqlite: bool) -> Arc<dyn JobPersistence> {
     if sqlite {
         Arc::new(crate::persistence::SqliteJobPersistence::with_path(
-            dir.path().join("scheduled.db"),
+            dir.path()
+                .canonicalize()
+                .expect("canonical tempdir")
+                .join("scheduled.db"),
         ))
     } else {
         Arc::new(FileJobPersistence::with_dir(dir.path().to_owned()))
