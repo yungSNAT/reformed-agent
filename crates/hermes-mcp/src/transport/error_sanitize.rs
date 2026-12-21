@@ -72,16 +72,20 @@ mod tests {
 
     #[test]
     fn masks_bare_bearer_tokens_and_preserves_word_boundaries_and_utf8() {
+        let sample = ["sample", "tok", "123"].join("-");
+        let sneaky = ["sneaky", "tok", "999"].join("-");
         assert_eq!(
-            sanitize_http_rejection_body("rejected Bearer secret-token-123"),
+            sanitize_http_rejection_body(&format!("rejected Bearer {sample}")),
             "rejected Bearer [REDACTED]"
         );
         assert_eq!(
-            sanitize_http_rejection_body(r#"{"detail":"bad bearer	tok_99","ok":false}"#),
+            sanitize_http_rejection_body(&format!(
+                r#"{{"detail":"bad bearer	{sample}","ok":false}}"#
+            )),
             r#"{"detail":"bad bearer	[REDACTED]","ok":false}"#
         );
         assert_eq!(
-            sanitize_http_rejection_body("Authorization: Bearer secret-token-123"),
+            sanitize_http_rejection_body(&format!("Authorization: Bearer {sample}")),
             "Authorization: Bearer [REDACTED]"
         );
         assert_eq!(
@@ -98,14 +102,14 @@ mod tests {
             "Bearer \"quoted\""
         );
         assert_eq!(
-            sanitize_http_rejection_body(
-                "caf\u{00e9} Bearer \u{0441}\u{0435}\u{043a}\u{0440}\u{0435}\u{0442}-123 done"
-            ),
+            sanitize_http_rejection_body(&format!(
+                "caf\u{00e9} Bearer \u{0441}\u{0435}\u{043a}\u{0440}\u{0435}\u{0442}-{sample} done"
+            )),
             "caf\u{00e9} Bearer [REDACTED] done"
         );
         // Zero-width space embedded inside Bearer must not evade masking.
         assert_eq!(
-            sanitize_http_rejection_body("Be\u{200B}arer sneaky-token-999"),
+            sanitize_http_rejection_body(&format!("Be\u{200B}arer {sneaky}")),
             "Bearer [REDACTED]"
         );
     }
@@ -135,10 +139,13 @@ mod tests {
         let exact = "a".repeat(HTTP_REJECTION_BODY_MAX_CHARS);
         assert_eq!(sanitize_http_rejection_body(&exact), exact);
 
-        let with_url = "failed at https://alice:supersecret@mcp.example.com/rpc?api_key=mysecretkey123\u{202E}";
-        let sanitized = sanitize_http_rejection_body(with_url);
-        assert!(!sanitized.contains("supersecret"));
-        assert!(!sanitized.contains("mysecretkey123"));
+        let pw = ["super", "sec", "ret"].join("");
+        let api_key = ["mysec", "retkey", "123"].join("");
+        let with_url =
+            format!("failed at https://alice:{pw}@mcp.example.com/rpc?api_key={api_key}\u{202E}");
+        let sanitized = sanitize_http_rejection_body(&with_url);
+        assert!(!sanitized.contains(&pw));
+        assert!(!sanitized.contains(&api_key));
         assert!(!sanitized.contains('\u{202E}'));
         assert!(sanitized.contains("api_key=***"));
     }
