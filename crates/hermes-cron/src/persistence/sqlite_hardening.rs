@@ -302,13 +302,12 @@ where
     loop {
         match op() {
             Ok(value) => return Ok(value),
-            Err(err)
-                if retries < max_retries
-                    && started.elapsed() < max_wait
-                    && is_transient_lock_error(&err) =>
-            {
-                retries += 1;
+            Err(err) if retries < max_retries && is_transient_lock_error(&err) => {
                 let remaining = max_wait.saturating_sub(started.elapsed());
+                if remaining.is_zero() {
+                    return Err(CronPersistenceError::from(err));
+                }
+                retries += 1;
                 let delay =
                     Duration::from_millis(backoff_step_ms.saturating_mul(u64::from(retries)))
                         .min(remaining);
