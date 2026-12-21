@@ -1914,12 +1914,36 @@ mod gateway_command_cov_tests {
         assert!(claim_desktop_runtime(&file).is_err());
     }
 
+    struct EnvRestore(Vec<(&'static str, Option<std::ffi::OsString>)>);
+    impl Drop for EnvRestore {
+        fn drop(&mut self) {
+            for (k, v) in self.0.drain(..) {
+                v.map_or_else(|| std::env::remove_var(k), |val| std::env::set_var(k, val));
+            }
+        }
+    }
+
     #[tokio::test]
     async fn run_gateway_with_config_reuses_preloaded_config_without_reloading() {
         let dir = tempfile::tempdir().unwrap();
-        // `max_turns: 0` fails `validate_config`, so reloading from disk errors
-        // whilst reusing the preloaded config succeeds.
-        std::fs::write(dir.path().join("config.yaml"), "max_turns: 0\n").unwrap();
+        let managed_dir = dir.path().join("managed");
+        std::fs::create_dir_all(&managed_dir).unwrap();
+        let _restore = EnvRestore(
+            ["HERMES_IGNORE_USER_CONFIG", "HERMES_MANAGED_DIR"]
+                .into_iter()
+                .map(|k| (k, std::env::var_os(k)))
+                .collect(),
+        );
+        std::env::remove_var("HERMES_IGNORE_USER_CONFIG");
+        std::env::set_var("HERMES_MANAGED_DIR", &managed_dir);
+
+        // `llm_providers.invalid.max_tokens: 0` fails `validate_config` without any
+        // env override, so reloading from disk errors whilst reusing preloaded succeeds.
+        std::fs::write(
+            dir.path().join("config.yaml"),
+            "llm_providers:\n  invalid:\n    max_tokens: 0\n",
+        )
+        .unwrap();
         let err = run_gateway_with_config(
             cli_with_dir(dir.path()),
             Some("unknown-action".to_string()),

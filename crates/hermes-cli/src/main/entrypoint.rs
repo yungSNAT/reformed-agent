@@ -175,6 +175,9 @@ async fn run_prepared_cli(
     if !runs_before_oneshot {
         let run_limits = cli.run_limits;
         run_limits.install();
+        // Load `.env` before tracing and vault hydration so telemetry and proxy
+        // settings in `.env` take effect before either initializes.
+        hermes_config::loader::load_dotenv();
 
         // Initialize tracing
         init_tracing(
