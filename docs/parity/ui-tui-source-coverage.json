@@ -9,7 +9,7 @@
     "guard_test": "crates/hermes-source-parity-tests/tests/ui_tui_source_coverage_contract.rs",
     "rust_primary_tui": "crates/hermes-cli/src/tui.rs",
     "rust_only_runtime": true,
-    "deferred_paths": 62,
+    "deferred_paths": 64,
     "not_rechecked_paths": 96
   },
   "entries": [
@@ -2613,6 +2613,21 @@
         }
       ],
       "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
+    },
+    {
+      "path": "ui-tui/src/__tests__/stateIsolation.test.ts",
+      "classification_path": "ui-tui/src",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
+      "coverage_tags": [
+        "rust_primary_tui",
+        "state_isolation"
+      ],
+      "rationale": "The Rust timer tests check when processing starts and ends. They do not show whether streamed tokens leave composer subscribers idle.",
+      "rust_tests": [],
+      "ticket": 1267,
+      "ledger": "docs/upstream-sync.md#subsystem-refresh-for-v0236",
+      "review_date": "2027-02-10"
     },
     {
       "path": "ui-tui/src/__tests__/streamingMarkdown.test.ts",
@@ -6486,6 +6501,21 @@
         }
       ],
       "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
+    },
+    {
+      "path": "ui-tui/src/lib/perfPane.tsx",
+      "classification_path": "ui-tui/src",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
+      "coverage_tags": [
+        "rust_primary_tui",
+        "frame_timing"
+      ],
+      "rationale": "The Ink profiler logs frame timings above a configurable threshold. No cited Rust test checks the threshold or the disabled path.",
+      "rust_tests": [],
+      "ticket": 1267,
+      "ledger": "docs/upstream-sync.md#subsystem-refresh-for-v0236",
+      "review_date": "2027-02-10"
     },
     {
       "path": "ui-tui/src/lib/platform.ts",
