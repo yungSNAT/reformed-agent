@@ -42,7 +42,7 @@ pub fn elide_middle(content: &str, max_bytes: usize) -> String {
         return content[..content.floor_char_boundary(max_bytes)].to_string();
     }
     let avail = max_bytes - max_marker.len();
-    let head_budget = (avail / 5) * 3 + ((avail % 5) * 3) / 5;
+    let head_budget = avail.saturating_mul(3) / 5;
     let tail_budget = avail - head_budget;
     let head_end = content.floor_char_boundary(head_budget);
     let tail_raw = content.len().saturating_sub(tail_budget).max(head_end);
@@ -440,6 +440,23 @@ mod tests {
         let tiny = elide_middle("ééééé", 5);
         assert_eq!(tiny, "éé");
         assert!(tiny.len() <= 5);
+
+        // Exact marker budget keeps the marker; `avail = 53` splits strictly 60/40 (31/22).
+        let exact_src = format!("{}{}{}", "H".repeat(40), "M".repeat(120), "T".repeat(40));
+        let marker_len = format!(
+            "{TRUNCATION_MARKER}{} characters ...]\n\n",
+            exact_src.chars().count()
+        )
+        .len();
+        let exact_marker = elide_middle(&exact_src, marker_len);
+        assert!(exact_marker.contains("[... truncated "), "{exact_marker}");
+        assert!(exact_marker.len() <= marker_len);
+
+        let split = elide_middle(&exact_src, marker_len + 53);
+        let (head, tail) = split.split_once(TRUNCATION_MARKER).expect("marker present");
+        let (_, tail_body) = tail.split_once("...]\n\n").expect("marker suffix");
+        assert_eq!(head, "H".repeat(31));
+        assert_eq!(tail_body, "T".repeat(22));
     }
 
     #[test]
@@ -500,5 +517,18 @@ mod tests {
         enforce_budget(&mut results, &budget, None);
         let total: usize = results.iter().map(|r| r.content.len()).sum();
         assert!(total <= budget.max_aggregate_chars, "total={total}");
+
+        // Remainder byte (+1 bonus) goes to earlier oversized sibling rather than subtracting.
+        let mut pair = vec![
+            ToolResult::ok("p0", "a".repeat(20)),
+            ToolResult::ok("p1", "b".repeat(20)),
+        ];
+        let odd_budget = BudgetConfig {
+            max_result_size_chars: 20,
+            max_aggregate_chars: 11,
+        };
+        enforce_budget(&mut pair, &odd_budget, None);
+        assert_eq!(pair[0].content, "aaaaaa");
+        assert_eq!(pair[1].content, "bbbbb");
     }
 }
