@@ -52,7 +52,7 @@ use crate::state::ThemePreference;
 use super::configure_builder;
 use super::forward_rpc_event;
 
-fn build_mock_webview(state: AppState) -> tauri::WebviewWindow<MockRuntime> {
+pub(super) fn build_mock_webview(state: AppState) -> tauri::WebviewWindow<MockRuntime> {
     let app = configure_builder(mock_builder(), state)
         .build(mock_context(noop_assets()))
         .expect("mock tauri app should build");
@@ -79,7 +79,7 @@ fn invoke_with_url(
     get_ipc_response(webview, request)
 }
 
-fn invoke_raw(
+pub(super) fn invoke_raw(
     webview: &tauri::WebviewWindow<MockRuntime>,
     cmd: &str,
     body: Value,
@@ -88,7 +88,7 @@ fn invoke_raw(
     invoke_with_url(webview, cmd, body, url)
 }
 
-fn invoke_ok<T: DeserializeOwned>(
+pub(super) fn invoke_ok<T: DeserializeOwned>(
     webview: &tauri::WebviewWindow<MockRuntime>,
     cmd: &str,
     body: Value,
@@ -473,6 +473,7 @@ fn mock_builder_handles_setup_and_session_create_faults() {
             empty_create_id: false,
             ghost_listed_session: true,
             drop_on_resume: false,
+            record_at: None,
         },
         false,
     );
@@ -493,6 +494,7 @@ fn mock_builder_handles_setup_and_session_create_faults() {
             empty_create_id: true,
             ghost_listed_session: false,
             drop_on_resume: false,
+            record_at: None,
         },
         false,
     );

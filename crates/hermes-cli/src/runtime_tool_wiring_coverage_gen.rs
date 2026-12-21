@@ -343,6 +343,8 @@ async fn corrupt_launch_records_are_warned_about_and_targetless_servers_are_skip
             let _guard = span.enter();
         }
         connect_configured_mcp_servers(&config, state.path(), &registry).await;
+        std::fs::remove_file(state.path().join("mcp_servers.json")).unwrap();
+        connect_configured_mcp_servers(&config, state.path(), &registry).await;
     }
     .with_subscriber(WarningCollector(Arc::clone(&warnings)))
     .await;
@@ -352,7 +354,7 @@ async fn corrupt_launch_records_are_warned_about_and_targetless_servers_are_skip
     assert!(
         warnings
             .iter()
-            .any(|warning| warning.contains("Ignoring MCP launch records:")),
+            .any(|warning| warning.contains("Skipping MCP discovery: cannot load launch records:")),
         "{warnings:?}"
     );
     assert!(

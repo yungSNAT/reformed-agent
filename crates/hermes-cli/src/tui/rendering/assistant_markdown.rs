@@ -37,7 +37,7 @@ fn render_assistant_markdown_lines(
         } else if looks_like_internal_scaffold_line(raw) {
             sanitize_line_to_default_language_ascii(raw, true).unwrap_or_default()
         } else {
-            raw.to_string()
+            raw.replace(char::is_control, " ")
         };
         if normalized.is_empty() {
             continue;
