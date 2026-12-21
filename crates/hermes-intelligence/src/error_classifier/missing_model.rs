@@ -27,7 +27,7 @@ const STANDALONE_PHRASES: &[&str] = &[
     "model is not found",
     "model does not exist",
     "no endpoints found that support tool use",
-    "openrouter catalog",
+    "openrouter catalog did not include model",
     "model is no longer free",
 ];
 
@@ -98,18 +98,12 @@ pub fn names_missing_model(message: &str) -> Option<String> {
 }
 
 fn find_model_between_words(message: &str, lower: &str) -> Option<String> {
-    let mut start = 0;
-    while let Some(idx) = find_next_word(lower, "model", start) {
-        if let Some(id) = match_after_model_keyword(message, lower, idx + "model".len()) {
-            return Some(id);
-        }
-        start = idx + 1;
-    }
-    None
+    word_indices(lower, "model")
+        .find_map(|idx| match_after_model_keyword(message, lower, idx + "model".len()))
 }
 
 fn match_after_model_keyword(message: &str, lower: &str, after_model: usize) -> Option<String> {
-    let pos = skip_model_separator(lower.as_bytes(), after_model)?;
+    let pos = skip_colon_or_spaces(lower.as_bytes(), after_model)?;
     if let Some((id, after_quote)) = extract_quoted_token(message, pos) {
         return has_missing_suffix(lower, after_quote).then_some(id);
     }
@@ -123,13 +117,13 @@ fn match_after_model_keyword(message: &str, lower: &str, after_model: usize) -> 
 
 fn find_not_valid_model(message: &str, lower: &str) -> Option<String> {
     let phrase = "is not a valid model";
-    let idx = find_next_word(lower, phrase, 0)?;
+    let idx = word_indices(lower, phrase).next()?;
     Some(extract_id_before(message, idx).unwrap_or_else(|| phrase.to_string()))
 }
 
 fn find_suffix_id_phrase(message: &str, lower: &str) -> Option<String> {
     for &phrase in SUFFIX_ID_PHRASES {
-        if let Some(idx) = find_next_word(lower, phrase, 0) {
+        if let Some(idx) = word_indices(lower, phrase).next() {
             let after = idx + phrase.len();
             return Some(extract_id_after(message, after).unwrap_or_else(|| phrase.to_string()));
         }
@@ -140,17 +134,8 @@ fn find_suffix_id_phrase(message: &str, lower: &str) -> Option<String> {
 fn find_standalone_phrase(lower: &str) -> Option<String> {
     STANDALONE_PHRASES
         .iter()
-        .find(|&&phrase| find_next_word(lower, phrase, 0).is_some())
+        .find(|&&phrase| word_indices(lower, phrase).next().is_some())
         .map(|&phrase| phrase.to_string())
-}
-
-fn skip_model_separator(bytes: &[u8], mut pos: usize) -> Option<usize> {
-    let start = pos;
-    if bytes.get(pos) == Some(&b':') {
-        pos += 1;
-    }
-    pos = skip_spaces(bytes, pos);
-    (pos > start).then_some(pos)
 }
 
 fn has_missing_suffix(lower: &str, pos: usize) -> bool {
@@ -184,11 +169,10 @@ fn extract_unquoted_token(message: &str, pos: usize) -> Option<(&str, usize)> {
     (!trimmed.is_empty()).then_some((trimmed, pos + len))
 }
 
-fn extract_id_after(message: &str, mut pos: usize) -> Option<String> {
-    let bytes = message.as_bytes();
-    while matches!(bytes.get(pos), Some(b' ' | b'\t' | b':' | b'=' | b'-')) {
-        pos += 1;
-    }
+fn extract_id_after(message: &str, pos: usize) -> Option<String> {
+    let pos = skip_while(message.as_bytes(), pos, |b| {
+        matches!(b, b' ' | b'\t' | b':' | b'=' | b'-')
+    });
     if let Some((quoted, _)) = extract_quoted_token(message, pos) {
         return Some(quoted);
     }
@@ -233,17 +217,12 @@ fn is_plausible_model_id(token_lower: &str) -> bool {
 // Shared ASCII scanning primitives
 // ---------------------------------------------------------------------------
 
-pub(super) fn find_next_word(haystack: &str, needle: &str, mut start: usize) -> Option<usize> {
-    let bytes = haystack.as_bytes();
-    while let Some(rel) = haystack.get(start..).and_then(|s| s.find(needle)) {
-        let idx = start + rel;
-        let end = idx + needle.len();
-        if has_word_boundary_before(bytes, idx) && has_word_boundary_after(bytes, end) {
-            return Some(idx);
-        }
-        start = idx + 1;
-    }
-    None
+pub(super) fn word_indices<'a>(text: &'a str, word: &'a str) -> impl Iterator<Item = usize> + 'a {
+    let bytes = text.as_bytes();
+    text.match_indices(word).filter_map(move |(idx, _)| {
+        (has_word_boundary_before(bytes, idx) && has_word_boundary_after(bytes, idx + word.len()))
+            .then_some(idx)
+    })
 }
 
 pub(super) fn is_word_char(b: u8) -> bool {
@@ -260,25 +239,21 @@ pub(super) fn has_word_boundary_after(bytes: &[u8], idx: usize) -> bool {
     bytes.get(idx).is_none_or(|&b| !is_word_char(b))
 }
 
-pub(super) fn skip_spaces(bytes: &[u8], mut pos: usize) -> usize {
-    while matches!(bytes.get(pos), Some(b' ' | b'\t')) {
-        pos += 1;
-    }
-    pos
+fn skip_while(bytes: &[u8], pos: usize, skip: impl Fn(u8) -> bool) -> usize {
+    bytes
+        .iter()
+        .enumerate()
+        .skip(pos)
+        .find_map(|(idx, &b)| (!skip(b)).then_some(idx))
+        .unwrap_or(bytes.len())
+}
+
+pub(super) fn skip_spaces(bytes: &[u8], pos: usize) -> usize {
+    skip_while(bytes, pos, |b| matches!(b, b' ' | b'\t'))
 }
 
 pub(super) fn consume_optional_word(lower: &str, pos: usize, word: &str) -> usize {
     consume_any_word(lower, pos, &[word]).unwrap_or(pos)
-}
-
-pub(super) fn consume_optional_connector(lower: &str, pos: usize) -> usize {
-    let after = consume_any_word(lower, pos, &["is", "of"]).unwrap_or(pos);
-    let cur = skip_spaces(lower.as_bytes(), after);
-    if lower.as_bytes().get(cur) == Some(&b':') {
-        cur + 1
-    } else {
-        after
-    }
 }
 
 pub(super) fn consume_any_word(lower: &str, pos: usize, words: &[&str]) -> Option<usize> {
@@ -294,14 +269,9 @@ pub(super) fn consume_any_word(lower: &str, pos: usize, words: &[&str]) -> Optio
 }
 
 pub(super) fn take_ascii_digits(lower: &str, start: usize) -> Option<(&str, usize)> {
-    let bytes = lower.as_bytes();
-    let mut end = start;
-    while bytes.get(end).is_some_and(u8::is_ascii_digit) {
-        end += 1;
-    }
-    (end > start)
-        .then(|| lower.get(start..end).map(|digits| (digits, end)))
-        .flatten()
+    let end = skip_while(lower.as_bytes(), start, |b| b.is_ascii_digit());
+    let digits = lower.get(start..end)?;
+    (!digits.is_empty()).then_some((digits, end))
 }
 
 pub(super) fn preceded_by_usage_qualifier(lower: &str, idx: usize) -> bool {
@@ -330,25 +300,16 @@ pub(super) fn consume_optional_number(lower: &str, pos: usize) -> usize {
     take_ascii_digits(lower, cur).map_or(pos, |(_, end)| end)
 }
 
-pub(super) fn skip_decimal_number(bytes: &[u8], mut pos: usize) -> usize {
-    while bytes.get(pos).is_some_and(u8::is_ascii_digit) {
-        pos += 1;
-    }
-    if bytes.get(pos) == Some(&b'.') && bytes.get(pos + 1).is_some_and(u8::is_ascii_digit) {
-        pos += 1;
-        while bytes.get(pos).is_some_and(u8::is_ascii_digit) {
-            pos += 1;
+pub(super) fn skip_decimal_number(bytes: &[u8], pos: usize) -> usize {
+    let end = skip_while(bytes, pos, |b| b.is_ascii_digit());
+    match bytes.get(end..) {
+        Some([b'.', digit, ..]) if digit.is_ascii_digit() => {
+            skip_while(bytes, end + 1, |b| b.is_ascii_digit())
         }
+        _ => end,
     }
-    pos
 }
 
-pub(super) fn skip_comma_number(bytes: &[u8], mut pos: usize) -> usize {
-    while bytes
-        .get(pos)
-        .is_some_and(|b| b.is_ascii_digit() || *b == b',')
-    {
-        pos += 1;
-    }
-    pos
+pub(super) fn skip_comma_number(bytes: &[u8], pos: usize) -> usize {
+    skip_while(bytes, pos, |b| b.is_ascii_digit() || b == b',')
 }

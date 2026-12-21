@@ -41,19 +41,27 @@ fn classifies_provider_messages_and_recommends_retries() {
         ContextTooLong,
         UseFallbackModel,
     );
-    assert_all(&["400 bad request"], InvalidRequest, NoRetry);
+    assert_all(
+        &["400 bad request", "bad request", "HTTP 400"],
+        InvalidRequest,
+        NoRetry,
+    );
     assert_all(
         &["model at capacity", "The model is overloaded", "HTTP 503"],
         ModelOverloaded,
         UseFallbackModel,
     );
     assert_all(
-        &["500 internal server error"],
+        &[
+            "500 internal server error",
+            "HTTP 500",
+            "Internal server error",
+        ],
         ServerError { status_code: 500 },
         backoff(2, 2),
     );
     assert_all(
-        &["502 bad gateway"],
+        &["502 bad gateway", "HTTP 502", "Bad gateway"],
         ServerError { status_code: 502 },
         backoff(2, 2),
     );
@@ -68,6 +76,8 @@ fn classifies_provider_messages_and_recommends_retries() {
         &[
             "[SSL: BAD_RECORD_MAC] sslv3 alert bad record mac (_ssl.c:2580)",
             "ERR_SSL_SSL/TLS_ALERT_BAD_RECORD_MAC during stream",
+            "server timed out",
+            "read timeout",
         ],
         Timeout,
         RetryOnce,
@@ -155,6 +165,8 @@ fn classifies_gateway_diagnostics() {
     let classifier = ErrorClassifier::new();
     for (msg, expected_cat, expected_strat) in [
         ("DNS lookup failed", NetworkError, backoff(3, 1)),
+        ("network unavailable", NetworkError, backoff(3, 1)),
+        ("connection lost", NetworkError, backoff(3, 1)),
         ("request timed out", Timeout, RetryOnce),
         ("unexpected gateway response", Unknown, RetryOnce),
     ] {
@@ -188,10 +200,23 @@ fn response_size_and_output_limits_do_not_trigger_request_compression() {
         "Response exceeded model output limit of 16384 tokens",
         "HTTP 400: max_output_tokens exceeds model limit of 16384",
         "HTTP 400: max_completion_tokens (16384) > 8192",
+        "HTTP 400: max_output_tokens: 16384 > 8192",
+        "HTTP 400: max_output_tokens must be <= 8192",
+        "HTTP 400: max_output_tokens must be < 8192",
+        "HTTP 400: max_output_tokens must be less than or equal to 8192",
+        "HTTP 400: max_completion_tokens must be at most 8192",
+        "HTTP 400: max_output_tokens <= 8192",
+        "HTTP 400: max_output_tokens cannot exceed 8192",
+        "HTTP 400: max_output_tokens is too large",
+        "HTTP 400: output token limit reached",
     ];
     assert_all(&response_only, ResponseTooLarge, NoRetry);
     assert_all(
-        &["Output limit 6000. Current context length is 36000 tokens."],
+        &[
+            "Output limit 6000",
+            "Output limit 6000.",
+            "Output limit 6000. Current context length is 36000 tokens.",
+        ],
         ResponseTooLarge,
         NoRetry,
     );
@@ -205,6 +230,11 @@ fn response_size_and_output_limits_do_not_trigger_request_compression() {
         &[
             "HTTP 400: invalid response body json",
             "HTTP 400: invalid type for max_output_tokens",
+            "HTTP 400: max_output_tokens must be > 0",
+            "HTTP 400: max_completion_tokens must be greater than 0",
+            "HTTP 400: max_completion_tokens > 0",
+            "HTTP 400: max_output_tokens is 512; field width must be > 0",
+            "HTTP 400: max_output_tokens (missing value)",
         ],
         InvalidRequest,
         NoRetry,
@@ -235,7 +265,12 @@ fn explicit_status_labels_are_not_host_ports() {
             "status_code:401",
             "code:401",
             "HTTP:401",
+            "HTTP/2 401",
             "upstream error:401",
+            "HTTP 401, try again",
+            "401. Please sign in",
+            "401 token has expired",
+            "HTTP 401 token invalid",
         ],
         ErrorCategory::AuthFailed,
         RetryStrategy::NoRetry,
@@ -278,6 +313,20 @@ fn status_tokens_exclude_identifiers_decimal_counts_and_ports() {
     for invalid in ["", "41", "4xx", "4130"] {
         assert!(!super::has_http_status("http 4130", invalid));
     }
+    assert!(super::has_http_status("503-service unavailable", "503"));
+    assert!(super::has_http_status(
+        "403-forbidden: permission denied",
+        "403"
+    ));
+    assert!(!super::has_http_status("403-forbidden-abc12", "403"));
+    assert!(!super::has_http_status("401-unauthorized-abc12", "401"));
+    for id in [
+        "503-service unavailablex",
+        "req-503-service unavailable",
+        "503-abc12",
+    ] {
+        assert!(!super::has_http_status(id, "503"), "{id}");
+    }
     assert_all(
         &[
             "model_413 rejected",
@@ -289,6 +338,8 @@ fn status_tokens_exclude_identifiers_decimal_counts_and_ports() {
             "found 1,413 items",
             "version 413.5 unavailable",
             "usage 413 tokens",
+            "usage 401 token",
+            "401 token budget",
         ],
         ErrorCategory::Unknown,
         RetryStrategy::RetryOnce,
@@ -328,6 +379,14 @@ fn explicit_response_only_caps_override_the_413_default() {
 fn http_413_routes_payload_byte_caps_and_image_caps() {
     assert_all(
         &[
+            "HTTP 413: Request too large; max_completion_tokens: 4096",
+            "HTTP 413: max_output_tokens: 4096; request too large",
+            "HTTP 413: request too large; output token limit: 4096",
+            "HTTP 413: request too large; output limit: 4096",
+            "output limit: 4096; HTTP 413: request too large",
+            "output limit 4096. HTTP 413: request too large",
+            "HTTP 413: request too large; trim tokens and try again",
+            "HTTP 413: request too large; max_output_tokens: 4096 tokens",
             "HTTP 413 Request Entity Too Large",
             r#"413 {"type":"error","error":{"type":"request_too_large","message":"Request exceeds the maximum size"}}"#,
             r#"Error code: 413 - {"error": "request too large", "max_tokens": 4096}"#,
@@ -418,7 +477,13 @@ fn hosted_400_token_caps_and_non_body_validation_errors() {
         &[
             "HTTP 400: RequestSize(bytes): 413 bytes, Limit(bytes): 33554432",
             "HTTP 400: RequestSize(bytes): 1000 only",
+            "HTTP 400: RequestSize(bytes): 512, Limit(bytes): 512",
+            "HTTP 400: The message size exceeds MB",
+            "HTTP 400: The message size exceeds 30.MB",
+            "HTTP 400: input included 128 tokens",
+            "HTTP 400: temperature exceeds bounds, 128 tokens used",
             "HTTP 400: Request exceeds the maximum size of 5000 characters",
+            "HTTP 400: Request exceeds the maximum size of 5000characters",
             "HTTP 400: request body exceeds limit without unit",
             "HTTP 400: The message size exceeds 8000 items",
             "HTTP 400: The message size (unclosed exceeds 30MB",

@@ -211,7 +211,7 @@ pub fn classify_llm_api_message(msg: &str) -> ErrorCategory {
 fn classify_size_or_context(lower: &str, is_413: bool) -> Option<ErrorCategory> {
     let (masked, has_response_cap) = byte_size::mask_response_size_complaints(lower);
     if is_413 && !has_response_cap {
-        return Some(byte_size::classify_413(lower));
+        return Some(byte_size::classify_413(&masked));
     }
     if byte_size::is_image_too_large(&masked) {
         return Some(ErrorCategory::ImageTooLarge);

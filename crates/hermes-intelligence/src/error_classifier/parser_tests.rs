@@ -34,6 +34,11 @@ fn detects_missing_models_with_quoted_unquoted_and_phrase_wordings() {
         ("invalid model 'mixtral-99'", "mixtral-99"),
         ("model was not found", "model was not found"),
         (
+            "OpenRouter catalog did not include model",
+            "openrouter catalog did not include model",
+        ),
+        ("model busy, model old-v2 not found", "old-v2"),
+        (
             "HTTP 404: No endpoints found that support tool use.",
             "no endpoints found that support tool use",
         ),
@@ -92,7 +97,14 @@ fn rejects_non_model_not_found_and_malformed_model_wordings() {
             RetryOnce,
         ),
         ("HTTP 404 Not Found", Unknown, RetryOnce),
+        (
+            "HTTP 404: OpenRouter catalog endpoint not found",
+            Unknown,
+            RetryOnce,
+        ),
         ("remodel 'house' not found", Unknown, RetryOnce),
+        ("model'id' not found", Unknown, RetryOnce),
+        ("model_not_foundish", Unknown, RetryOnce),
     ];
     for (message, expected_cat, expected_strat) in cases {
         assert_eq!(
