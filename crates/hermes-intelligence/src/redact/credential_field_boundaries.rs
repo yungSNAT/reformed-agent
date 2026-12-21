@@ -103,3 +103,45 @@ fn partial_type_annotations_do_not_hide_values_from_redaction() {
         assert!(!is_code_expression(raw, b':'));
     }
 }
+
+#[test]
+fn unicode_hspace_nested_placeholders_and_single_quoted_backslashes_are_handled() {
+    assert_eq!(
+        redact_env_assignments("API_KEY\u{00a0}=canaryValue"),
+        "API_KEY\u{00a0}=***"
+    );
+    assert_eq!(
+        redact_env_assignments("API_KEY=\u{00a0}canaryValue"),
+        "API_KEY=\u{00a0}***"
+    );
+    assert_eq!(
+        redact_env_assignments("API_KEY\n=canaryValue"),
+        "API_KEY\n=canaryValue"
+    );
+    assert_eq!(
+        redact_password_assignments("password\u{00a0}=canaryValue"),
+        "[REDACTED_PASSWORD]"
+    );
+
+    let nested = format!("{}fallback{}", "TOKEN=${".repeat(1000), "}".repeat(1000));
+    assert_eq!(redact_env_assignments(&nested), nested);
+    assert_eq!(
+        redact_password_assignments("password=${fallback}"),
+        "password=${fallback}"
+    );
+    assert_eq!(
+        redact_password_assignments("password=a&password=canaryValue"),
+        "password=a&[REDACTED_PASSWORD]"
+    );
+
+    assert_eq!(
+        redact_config_assignments(r"db_password = 'canary\'"),
+        "db_password = '***'"
+    );
+    assert_eq!(
+        redact_config_assignments("db_password: 'it''s-secret'"),
+        "db_password: '***'"
+    );
+    assert_eq!(find_closing_single_quote(b"abc\n'", 0), None);
+    assert_eq!(find_closing_single_quote(b"unclosed", 0), None);
+}

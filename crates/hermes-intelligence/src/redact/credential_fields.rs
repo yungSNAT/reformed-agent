@@ -212,15 +212,24 @@ fn is_code_expression(val: &str, sep: u8) -> bool {
     syntax || is_dotted_code_ref(val) || type_ann
 }
 
+fn skip_unicode_hspace(text: &str, start: usize) -> usize {
+    let rest = &text[start..];
+    let offset = rest
+        .char_indices()
+        .find(|&(_, ch)| !ch.is_whitespace() || matches!(ch, '\n' | '\r'))
+        .map_or(rest.len(), |(idx, _)| idx);
+    start + offset
+}
+
 fn parse_assign_sep(text: &str, pos: usize) -> Option<(u8, usize)> {
     let bytes = text.as_bytes();
-    let sep_pos = take_while_end(bytes, pos, is_hspace);
+    let sep_pos = skip_unicode_hspace(text, pos);
     let (&sep, next) = (bytes.get(sep_pos)?, bytes.get(sep_pos + 1));
     let bad_colon = sep == b':'
         && (next.is_some_and(|b| b":=".contains(b)) || text[sep_pos..].starts_with("://"));
     let bad_eq = sep == b'=' && next.is_some_and(|b| b"=>".contains(b));
     (b":=".contains(&sep) && !bad_colon && !bad_eq)
-        .then(|| (sep, take_while_end(bytes, sep_pos + 1, is_hspace)))
+        .then(|| (sep, skip_unicode_hspace(text, sep_pos + 1)))
 }
 
 struct JsonKeyHeader {
@@ -354,27 +363,39 @@ fn scan_env_value(bytes: &[u8], val_start: usize) -> Option<(usize, usize, usize
     (end > start).then_some((start, end, end))
 }
 
-type SpanReplacement = (usize, usize, String);
-type WordMatcher = fn(&str, usize) -> Option<SpanReplacement>;
+#[derive(Debug, PartialEq, Eq)]
+enum WordMatch {
+    Replace(usize, usize, String),
+    Skip(usize),
+}
+
+type WordMatcher = fn(&str, usize) -> Option<WordMatch>;
 
 fn scan_word_replacements(text: &str, matcher: WordMatcher) -> String {
     let bytes = text.as_bytes();
-    let (mut out, mut copied) = (String::with_capacity(text.len()), 0usize);
+    let (mut out, mut copied, mut cursor) = (String::with_capacity(text.len()), 0usize, 0usize);
     for i in 0..bytes.len() {
-        if i < copied {
+        if i < cursor {
             continue;
         }
         let at_start = is_word_byte(&bytes[i]) && (i == 0 || !is_word_byte(&bytes[i - 1]));
-        if let Some((start, end, repl)) = at_start.then(|| matcher(text, i)).flatten() {
-            out.push_str(&text[copied..start]);
-            out.push_str(&repl);
-            copied = end;
+        match at_start.then(|| matcher(text, i)).flatten() {
+            Some(WordMatch::Replace(start, end, repl)) => {
+                out.push_str(&text[copied..start]);
+                out.push_str(&repl);
+                copied = end;
+                cursor = end;
+            }
+            Some(WordMatch::Skip(end)) => {
+                cursor = end;
+            }
+            None => {}
         }
     }
     finish_scan(text, out, copied)
 }
 
-fn match_env_assign(text: &str, start: usize) -> Option<(usize, usize, String)> {
+fn match_env_assign(text: &str, start: usize) -> Option<WordMatch> {
     let bytes = text.as_bytes();
     let key_end = take_while_end(bytes, start, |b| {
         b.is_ascii_uppercase() || b.is_ascii_digit() || *b == b'_'
@@ -390,10 +411,10 @@ fn match_env_assign(text: &str, start: usize) -> Option<(usize, usize, String)> 
     let inner = &text[inner_s..inner_e];
     let quoted = b"\"'".contains(&bytes[inner_s - 1]);
     if is_skip_value(inner, quoted) {
-        return None;
+        return Some(WordMatch::Skip(total_e));
     }
     let masked = mask_scalar(inner);
-    Some((
+    Some(WordMatch::Replace(
         inner_s,
         total_e,
         format!("{masked}{}", &text[inner_e..total_e]),
@@ -408,7 +429,7 @@ pub(super) fn redact_env_assignments(text: &str) -> String {
     scan_word_replacements(text, match_env_assign)
 }
 
-fn match_password_assign(text: &str, start: usize) -> Option<(usize, usize, String)> {
+fn match_password_assign(text: &str, start: usize) -> Option<WordMatch> {
     let bytes = text.as_bytes();
     let key_end = take_while_end(bytes, start, u8::is_ascii_alphabetic);
     let lower = text[start..key_end].to_ascii_lowercase();
@@ -431,13 +452,17 @@ fn match_password_assign(text: &str, start: usize) -> Option<(usize, usize, Stri
         scan_env_value(bytes, val_start)?
     };
     let inner = &text[inner_s..inner_e];
-    if (sep == b'=' && inner_s == val_start && inner.contains('&'))
-        || inner.chars().count() < 4
-        || is_non_secret_value(inner)
-    {
+    if (sep == b'=' && inner_s == val_start && inner.contains('&')) || inner.chars().count() < 4 {
         return None;
     }
-    Some((start, total_e, "[REDACTED_PASSWORD]".to_string()))
+    if is_non_secret_value(inner) {
+        return Some(WordMatch::Skip(total_e));
+    }
+    Some(WordMatch::Replace(
+        start,
+        total_e,
+        "[REDACTED_PASSWORD]".to_string(),
+    ))
 }
 
 /// Masks `password`/`passwd`/`pwd` assignments with `[REDACTED_PASSWORD]`.
@@ -482,8 +507,25 @@ fn parse_config_assign(body: &str) -> Option<(u8, usize)> {
     (!skip && is_credential_key(key)).then_some((sep, val_start))
 }
 
+fn find_closing_single_quote(bytes: &[u8], body_start: usize) -> Option<usize> {
+    let mut idx = body_start;
+    while idx < bytes.len() {
+        match bytes[idx] {
+            b'\n' => return None,
+            b'\'' if bytes.get(idx + 1) == Some(&b'\'') => idx += 2,
+            b'\'' => return Some(idx + 1),
+            _ => idx += 1,
+        }
+    }
+    None
+}
+
 fn config_quoted_span(body: &str, val_start: usize, quote: u8) -> Option<(usize, usize)> {
-    let close = find_closing_quote(body.as_bytes(), val_start + 1, quote, 0)?;
+    let close = if quote == b'\'' {
+        find_closing_single_quote(body.as_bytes(), val_start + 1)?
+    } else {
+        find_closing_quote(body.as_bytes(), val_start + 1, quote, 0)?
+    };
     let tail = body[close..].trim_start_matches([' ', '\t']);
     let ok = tail.is_empty() || tail.as_bytes().first().is_some_and(|b| b"#,;".contains(b));
     ok.then_some((val_start + 1, close - 1))
