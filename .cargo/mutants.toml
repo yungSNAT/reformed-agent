@@ -23,9 +23,28 @@ exclude_globs = [
 #   mutant stays in the gate.
 # - `+` to `*` in SseBuffer::push leaves the separator at the front of `rest`,
 #   so the loop finds it again for ever. The `+` to `-` mutant stays in the gate.
+# - `==` to `!=` in the webhook read_request_body: at end of input every read
+#   returns 0 at once, so the loop spins and never reaches its deadline.
+# Log-only mutant: the webhook enqueue_outbound `+` to `*` only stops the
+# 'queue is full' warning; gateway tests do not capture logs. The `+` to `-`
+# mutant and the eviction itself stay in the gate.
 exclude_re = [
+    # Equivalent: "local" and an empty target both fall through to Self::local().
+    "delivery/target\\.rs:.*replace \\|\\| with && in DeliveryTarget::parse_with_origin$",
     "error_body_reset\\.rs:.*replace > with >= in positive_duration_until",
     "webhook_replay\\.rs:.*replace match guard .* with true in retry_sqlite_busy",
     "sse_buffer\\.rs:.*replace SseEvents::next -> .* with Some\\(Ok\\(",
     "sse_buffer\\.rs:.*replace \\+ with \\* in SseBuffer::push$",
+    # Equivalent: the fuzz harness returns nothing and panics only on a bug.
+    "platforms/webhook\\.rs:.*replace fuzz_request with \\(\\)$",
+    "webhook/handler\\.rs:.*replace == with != in read_request_body$",
+    "webhook/handler\\.rs:.*replace \\+ with \\* in enqueue_outbound$",
+    # Log-only: `!=` only changes when the 'queue is full' warning is logged.
+    "webhook/handler\\.rs:.*replace == with != in enqueue_outbound$",
+    # Hanging: at end of input every read returns 0 at once, so read_request_head spins.
+    "webhook/handler\\.rs:.*replace read_head_chunk -> .* with Ok\\(true\\)$",
+    # Hanging: at end of input every read returns 0 at once, so read_request_head spins.
+    "webhook/handler\\.rs:.*replace == with != in read_head_chunk$",
+    # Hanging: at end of input every read returns 0 at once, so read_request_head spins.
+    "webhook/handler\\.rs:.*delete ! in read_request_head$",
 ]

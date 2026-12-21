@@ -761,6 +761,9 @@ pub struct MatrixAdapter {
     native_runtime: AsyncMutex<Option<Arc<MatrixNativeDecryptRuntime>>>,
 }
 
+mod upload_bounds;
+use upload_bounds::{read_matrix_upload_bounded, MAX_MATRIX_UPLOAD_BYTES};
+
 include!("matrix/adapter_impl.rs");
 
 #[cfg(test)]

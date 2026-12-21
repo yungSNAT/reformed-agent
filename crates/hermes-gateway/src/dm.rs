@@ -12,6 +12,8 @@ use std::sync::Mutex;
 
 use hermes_config::UnauthorizedDmBehavior;
 
+mod lid_loader;
+
 // ---------------------------------------------------------------------------
 // DmDecision
 // ---------------------------------------------------------------------------
@@ -410,32 +412,34 @@ impl DmManager {
     /// Load WhatsApp LID mapping files from `$HERMES_HOME/whatsapp/session`.
     pub fn load_whatsapp_lid_mappings_from_home(&mut self, home: impl AsRef<Path>) -> usize {
         let session_dir = home.as_ref().join("whatsapp").join("session");
+        self.load_whatsapp_lid_mappings(&session_dir, lid_loader::MAX_WHATSAPP_LID_FILES)
+    }
+
+    /// Load at most `max_files` mapping files; other session files do not count.
+    fn load_whatsapp_lid_mappings(&mut self, session_dir: &Path, max_files: usize) -> usize {
         let Ok(entries) = std::fs::read_dir(session_dir) else {
             return 0;
         };
+        let mappings = entries
+            .flatten()
+            .filter(|entry| entry.file_type().map(|ft| ft.is_file()).unwrap_or(false))
+            .filter_map(|entry| {
+                let path = entry.path();
+                lid_loader::lid_mapping_key(&path).map(|key| (key, path))
+            })
+            .take(max_files);
         let mut loaded = 0;
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+        for (key, path) in mappings {
+            let Some(raw) = lid_loader::read_lid_mapping_file_bounded(
+                &path,
+                lid_loader::MAX_WHATSAPP_LID_FILE_BYTES,
+            ) else {
                 continue;
+            };
+            if let Ok(value) = serde_json::from_str::<String>(&raw) {
+                self.add_user_alias_for_platform("whatsapp", &key, value);
+                loaded += 1;
             }
-            let Some(raw_key) = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .and_then(|name| name.strip_prefix("lid-mapping-"))
-                .and_then(|s| s.strip_suffix(".json"))
-            else {
-                continue;
-            };
-            let key = raw_key.strip_suffix("_reverse").unwrap_or(raw_key);
-            let Ok(raw) = std::fs::read_to_string(&path) else {
-                continue;
-            };
-            let Ok(value) = serde_json::from_str::<String>(&raw) else {
-                continue;
-            };
-            self.add_user_alias_for_platform("whatsapp", key, value);
-            loaded += 1;
         }
         loaded
     }
