@@ -106,9 +106,7 @@ pub fn resolve_credential_link_target(path: &Path) -> std::io::Result<PathBuf> {
 #[derive(Clone, Copy)]
 enum AtomicWriteMode<'a> {
     PreserveExisting,
-    OwnerOnly {
-        create_parent: bool,
-    },
+    OwnerOnly,
     NoFollowExisting {
         identity: Option<crate::FileIdentity>,
         profile: Option<&'a str>,
@@ -118,7 +116,7 @@ enum AtomicWriteMode<'a> {
 impl AtomicWriteMode<'_> {
     fn private_temp(self) -> bool {
         match self {
-            Self::OwnerOnly { .. } => true,
+            Self::OwnerOnly => true,
             Self::PreserveExisting => false,
             Self::NoFollowExisting { profile, .. } => {
                 #[cfg(unix)]
@@ -209,14 +207,7 @@ pub fn check_owner_only_hard_links(path: &Path, target: &Path) -> std::io::Resul
 /// rewritten all the same, as its other names show nothing to anyone else and
 /// another account can hard-link a file it cannot read.
 pub fn atomic_write_owner_only(path: &Path, bytes: &[u8]) -> Result<(), ConfigError> {
-    atomic_write_bytes_with_mode(
-        path,
-        bytes,
-        AtomicWriteMode::OwnerOnly {
-            create_parent: true,
-        },
-        None,
-    )
+    atomic_write_bytes_with_mode(path, bytes, AtomicWriteMode::OwnerOnly, None)
 }
 
 /// Like [`atomic_write_owner_only`], but refuses to recreate a missing parent
@@ -225,14 +216,7 @@ pub fn atomic_write_owner_only_in_existing_dir(
     path: &Path,
     bytes: &[u8],
 ) -> Result<(), ConfigError> {
-    atomic_write_bytes_with_mode(
-        path,
-        bytes,
-        AtomicWriteMode::OwnerOnly {
-            create_parent: false,
-        },
-        None,
-    )
+    atomic_write_bytes_with_parent(path, bytes, AtomicWriteMode::OwnerOnly, None, false)
 }
 
 /// Atomically write bytes to `path` without following a leaf symlink. When
@@ -896,12 +880,23 @@ fn atomic_write_bytes_with_mode(
     bytes: &[u8],
     mode: AtomicWriteMode<'_>,
     // The replaced file, held open until the last identity check.
+    held: Option<std::fs::File>,
+) -> Result<(), ConfigError> {
+    atomic_write_bytes_with_parent(path, bytes, mode, held, true)
+}
+
+fn atomic_write_bytes_with_parent(
+    path: &Path,
+    bytes: &[u8],
+    mode: AtomicWriteMode<'_>,
+    // The replaced file, held open until the last identity check.
     mut held: Option<std::fs::File>,
+    create_parent: bool,
 ) -> Result<(), ConfigError> {
     let owner_only = mode.private_temp();
     let (target_buf, expected_parent, expected_id) = match mode {
         AtomicWriteMode::PreserveExisting => (resolve_symlink_target(path), None, None),
-        AtomicWriteMode::OwnerOnly { .. } => {
+        AtomicWriteMode::OwnerOnly => {
             let resolved = resolve_credential_link_target(path).map_err(io_to_config_error)?;
             (resolved, None, None)
         }
@@ -912,19 +907,12 @@ fn atomic_write_bytes_with_mode(
         }
     };
     let target = target_buf.as_path();
-    if matches!(mode, AtomicWriteMode::OwnerOnly { .. }) {
+    if matches!(mode, AtomicWriteMode::OwnerOnly) {
         check_owner_only_hard_links(path, target)
             .map_err(|e| ConfigError::ParseError(e.to_string()))?;
     }
     let parent = target_parent(target);
-    if expected_parent.is_none()
-        && !matches!(
-            mode,
-            AtomicWriteMode::OwnerOnly {
-                create_parent: false
-            }
-        )
-    {
+    if create_parent && expected_parent.is_none() {
         std::fs::create_dir_all(parent).map_err(io_to_config_error)?;
     }
     // A name already taken, by another writer or a crashed run whose pid and
@@ -985,15 +973,15 @@ fn atomic_write_bytes_with_mode(
         // On Windows an owner-only file is renamed into place with its own
         // DACL: ReplaceFileW, or a copy, would keep the replaced file's.
         let plain_rename = expected_parent.is_some()
-            || (cfg!(windows) && matches!(mode, AtomicWriteMode::OwnerOnly { .. }));
+            || (cfg!(windows) && matches!(mode, AtomicWriteMode::OwnerOnly));
         replace_temp_file(&tmp_path, target, plain_rename)?;
         #[cfg(unix)]
-        if matches!(mode, AtomicWriteMode::OwnerOnly { .. }) {
+        if matches!(mode, AtomicWriteMode::OwnerOnly) {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(target, std::fs::Permissions::from_mode(0o600))
                 .map_err(io_to_config_error)?;
         }
-        if matches!(mode, AtomicWriteMode::OwnerOnly { .. }) {
+        if matches!(mode, AtomicWriteMode::OwnerOnly) {
             let _ = std::fs::File::open(parent).and_then(|dir| dir.sync_all());
         }
         Ok(())
