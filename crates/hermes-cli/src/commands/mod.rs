@@ -118,6 +118,8 @@ async fn read_dir_entries(dir: &Path) -> std::io::Result<Vec<std::fs::DirEntry>>
 pub mod mcp_auth;
 mod review_command;
 mod settings_commands;
+#[path = "command_cli_chat_skills/publish_impl.rs"]
+mod skills_publish;
 
 // The command surface is intentionally split by subsystem. These files are
 // included in the original item order so this refactor changes layout only;

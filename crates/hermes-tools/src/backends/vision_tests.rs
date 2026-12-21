@@ -32,11 +32,16 @@ impl Drop for EnvGuard {
 
 fn test_loopback_backend(uri: String) -> OpenAiVisionBackend {
     OpenAiVisionBackend {
-        client: Ok(Client::builder()
-            .no_proxy()
-            .timeout(std::time::Duration::from_secs(3))
-            .build()
-            .unwrap()),
+        client: VisionClientState::Ready {
+            client: OnceLock::from(
+                Client::builder()
+                    .no_proxy()
+                    .timeout(std::time::Duration::from_secs(3))
+                    .build()
+                    .unwrap(),
+            ),
+            is_loopback: true,
+        },
         api_key: "fixture".into(),
         base_url: uri,
         model: "fixture-model".into(),

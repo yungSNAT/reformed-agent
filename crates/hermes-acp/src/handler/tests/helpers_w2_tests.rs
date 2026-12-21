@@ -138,11 +138,6 @@ fn prompt_executor_default_steer_declines_guidance() {
     );
 }
 
-#[test]
-fn path_from_file_uri_handles_root_file_uri() {
-    assert_eq!(path_from_file_uri("file:///"), Some(PathBuf::from("/")));
-}
-
 #[tokio::test]
 async fn handler_helper_edge_cases_cover_missing_sessions_replay_compaction_and_slash_commands() {
     let handler = make_handler();

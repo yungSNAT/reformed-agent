@@ -174,12 +174,15 @@ fn managed_submit_url_uses_run_path() {
 #[test]
 fn direct_submit_url_uses_fal_run_root() {
     let b = FalImageGenBackend::new("k".into());
+    assert!(b.client.get().is_none());
     assert_eq!(
         b.transport.submit_url("fal-ai/flux/dev"),
         "https://fal.run/fal-ai/flux/dev"
     );
     let (_, value) = b.transport.auth_header();
     assert_eq!(value, "Key k");
+    let _ = b.http_client();
+    assert!(b.client.get().is_some());
 }
 
 #[test]

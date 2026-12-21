@@ -167,6 +167,8 @@ use tokio::sync::mpsc;
 // every item remains in the binary crate-root namespace while the entrypoint is
 // decomposed by subsystem for reviewability and follow-up module extraction.
 include!("main/startup_helpers.rs");
+#[path = "main/fast_help.rs"]
+mod fast_help;
 include!("main/entrypoint.rs");
 include!("main/interactive_resume.rs");
 include!("main/tools_config.rs");

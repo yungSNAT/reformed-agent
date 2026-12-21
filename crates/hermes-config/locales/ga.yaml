@@ -3692,7 +3692,6 @@ tips:
   t094: "Socraigh file_read_max_chars: 200000 chun an t-uasinneachar in aghaidh glao read_file a mhéadú."
   t095: "Socraigh approvals.mode: smart chun ligean do LLM orduithe sábháilte a cheadú go huathoibríoch agus orduithe contúirteacha a dhiúltú go huathoibríoch."
   t096: "Socraigh fallback_model in config.yaml chun titim siar go huathoibríoch ar sholáthraí cúltaca."
-  t097: "Socraigh privacy.redact_pii: true chun IDanna úsáideoirí agus uimhreacha gutháin a haiseáil roimh iad a sheoladh chuig an LLM."
   t098: "Socraigh browser.headed: true chun fuinneog áitiúil Chromium a fheiceáil fad a bhíonn an gníomhaire ag brabhsáil."
   t099: "Socraigh worktree: true in config.yaml chun worktree git a chruthú i gcónaí (mar an gcéanna le hermes -w)."
   t100: "Socraigh security.website_blocklist.enabled: true chun fearainn shonracha a bhlocáil ó uirlisí gréasáin."

@@ -1851,33 +1851,41 @@ pub fn load_config_keeping_env(home_dir: Option<&str>) -> Result<GatewayConfig, 
     normalize_platform_aliases(&mut config);
     normalize_provider_secrets(&mut config);
 
-    // Each path stores the record once, so no reader sees `false` for a file being skipped.
-    if let Some((overlay, overlay_env_sources)) = &load_managed_config_overlay_with_sources() {
-        let mut managed_config = config.clone();
-        let applied =
-            apply_managed_config_overlay(&mut managed_config, overlay, overlay_env_sources)
-                .and_then(|()| {
-                    normalize_platform_aliases(&mut managed_config);
-                    normalize_provider_secrets(&mut managed_config);
-                    validate_config(&managed_config).map_err(|err| err.to_string())
-                });
-        match applied {
-            Ok(()) => {
-                MANAGED_CONFIG_SKIPPED.store(false, Ordering::Relaxed);
-                config = managed_config;
-                bridge_managed_overlay_to_env(&config, overlay);
-            }
-            Err(err) => {
-                MANAGED_CONFIG_SKIPPED.store(true, Ordering::Relaxed);
-                skip_unloadable_config("the managed scope config overlay", Some(overlay), &err)?
+    // Each path stores the record once from the single overlay read, so a concurrent
+    // change to the managed file cannot record the wrong skip state.
+    match try_load_managed_config_overlay() {
+        Ok(Some((overlay, overlay_env_sources))) => {
+            let mut managed_config = config.clone();
+            let applied =
+                apply_managed_config_overlay(&mut managed_config, &overlay, &overlay_env_sources)
+                    .and_then(|()| {
+                        normalize_platform_aliases(&mut managed_config);
+                        normalize_provider_secrets(&mut managed_config);
+                        validate_config(&managed_config).map_err(|err| err.to_string())
+                    });
+            match applied {
+                Ok(()) => {
+                    MANAGED_CONFIG_SKIPPED.store(false, Ordering::Relaxed);
+                    config = managed_config;
+                    bridge_managed_overlay_to_env(&config, &overlay);
+                }
+                Err(err) => {
+                    MANAGED_CONFIG_SKIPPED.store(true, Ordering::Relaxed);
+                    skip_unloadable_config(
+                        "the managed scope config overlay",
+                        Some(&overlay),
+                        &err,
+                    )?
+                }
             }
         }
-    } else {
-        MANAGED_CONFIG_SKIPPED.store(
-            managed_scope_dir()
-                .is_some_and(|dir| crate::managed_config::managed_config_yaml(&dir).is_err()),
-            Ordering::Relaxed,
-        );
+        Ok(None) => {
+            MANAGED_CONFIG_SKIPPED.store(false, Ordering::Relaxed);
+        }
+        Err(err) => {
+            tracing::warn!("managed scope: {err}");
+            MANAGED_CONFIG_SKIPPED.store(true, Ordering::Relaxed);
+        }
     }
 
     // Record the effective home dir
