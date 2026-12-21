@@ -171,6 +171,14 @@ pub fn image_fallback_text(image_url: &str, caption: Option<&str>) -> String {
     }
 }
 
+/// A temporary preview of a streaming turn. Only the gateway commits the final answer.
+pub struct ReplyDraft<'a> {
+    /// Accept ordered text deltas from the agent without blocking it.
+    pub on_chunk: std::sync::Arc<dyn Fn(String) + Send + Sync>,
+    /// Drive ephemeral updates until the handler returns. Safe to drop at any point.
+    pub run: futures::future::BoxFuture<'a, ()>,
+}
+
 /// Trait for platform communication adapters (Telegram, Discord, etc.).
 #[async_trait]
 pub trait PlatformAdapter: Send + Sync {
@@ -179,6 +187,15 @@ pub trait PlatformAdapter: Send + Sync {
 
     /// Stop the platform adapter gracefully.
     async fn stop(&self) -> Result<(), GatewayError>;
+
+    /// Replace the usual streaming anchor and partial sends in a direct chat.
+    fn direct_reply_draft(
+        &self,
+        _chat_id: &str,
+        _thread_id: Option<&str>,
+    ) -> Option<ReplyDraft<'_>> {
+        None
+    }
 
     /// Send a text message to a chat.
     async fn send_message(
