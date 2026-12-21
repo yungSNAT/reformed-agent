@@ -62,7 +62,19 @@ fn an_upgraded_install_keeps_its_earlier_home_and_is_told_how_to_move_it() {
 fn an_empty_default_requires_a_profile_before_starting_but_help_is_available() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
-    for args in [["gateway", "run"], ["mcp", "serve"]] {
+    // `serve` and `gateway run` alone may start on the sole default home: see first_run_server.rs.
+    let commands: [&[&str]; 9] = [
+        &[],
+        &["chat"],
+        &["acp"],
+        &["acp", "start"],
+        &["mcp", "serve"],
+        &["gateway", "start"],
+        &["dashboard", "--no-open"],
+        &["-z", "hi", "serve"],
+        &["-z", "hi", "gateway", "run"],
+    ];
+    for args in commands {
         let refused = hermes(home)
             .env_remove("HERMES_HOME")
             .args(args)
@@ -126,6 +138,29 @@ fn the_compatibility_executable_finds_its_installed_sibling_without_path() {
     assert!(stdout(&version).contains(env!("CARGO_PKG_VERSION")));
 }
 
+// Windows finds its gateway through the control pipe and never trusts a PID file.
+#[cfg(windows)]
+#[test]
+fn gateway_status_and_stop_ignore_pid_files_on_windows() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let pid = gateway_pid_path_in(home);
+    let lock = home.join("gateway.lock");
+    fs::write(&lock, "fixture lock").unwrap();
+    fs::write(&pid, std::process::id().to_string()).unwrap();
+
+    let status = hermes(home).args(["gateway", "status"]).assert().success();
+    assert!(stdout(&status).contains("Gateway status: not running"));
+    let stopped = hermes(home).args(["gateway", "stop"]).assert().success();
+    assert!(stdout(&stopped).contains("no running gateway for this profile"));
+    assert_eq!(
+        fs::read_to_string(&pid).unwrap(),
+        std::process::id().to_string()
+    );
+    assert_eq!(fs::read_to_string(&lock).unwrap(), "fixture lock");
+}
+
+#[cfg(not(windows))]
 #[test]
 fn gateway_status_and_stop_remove_stale_metadata_but_keep_the_lock_file() {
     let dir = tempfile::tempdir().unwrap();

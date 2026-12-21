@@ -1,6 +1,9 @@
 impl Gateway {
-    /// Non-streaming message routing: invoke agent, send complete response.
-    async fn route_non_streaming(&self, turn: TurnDeliveryContext<'_>) -> Result<(), GatewayError> {
+    async fn route_agent_turn(
+        &self,
+        turn: TurnDeliveryContext<'_>,
+        streaming: bool,
+    ) -> Result<(), GatewayError> {
         let TurnDeliveryContext {
             incoming,
             messages,
@@ -16,7 +19,7 @@ impl Gateway {
                 "chat_id": incoming.chat_id,
                 "user_id": incoming.user_id,
                 "session_id": session_key,
-                "streaming": false
+                "streaming": streaming
             }),
         )
         .await;
@@ -30,24 +33,49 @@ impl Gateway {
         let pending_reply = self
             .reply_begin(incoming, session_key, fence.clone())
             .await?;
-        let context_handler = self.message_handler_with_context.read().await.clone();
-        let response_result = if let Some(handler) = context_handler {
-            handler(messages, runtime_context).await
+        let reply_thread_id = Self::reply_thread_id(incoming);
+        let mut notes = Vec::new();
+        let response_result = if streaming {
+            let adapter = self.get_adapter(&incoming.platform).await;
+            let draft = adapter
+                .as_ref()
+                .filter(|_| incoming.is_dm)
+                .and_then(|a| a.direct_reply_draft(&incoming.chat_id, reply_thread_id));
+            if draft.is_none() {
+                if let Err(e) = self
+                    .send_message_with_options(
+                        &incoming.platform,
+                        &incoming.chat_id,
+                        "...",
+                        None,
+                        SendMessageOptions::non_conversational_threaded(reply_thread_id),
+                    )
+                    .await
+                {
+                    self.reply_finish(pending_reply, fence).await;
+                    return Err(e);
+                }
+            }
+            self.stream_agent_reply(incoming, messages, runtime_context, &mut notes, draft)
+                .await
         } else {
-            let handler = self.message_handler.read().await;
-            let Some(handler) = handler.as_ref() else {
-                self.reply_finish(pending_reply, fence.clone()).await;
+            let Some(result) = self
+                .run_message_handler(messages, runtime_context, &mut notes)
+                .await
+            else {
+                self.reply_finish(pending_reply, fence).await;
                 return Err(GatewayError::Platform(
                     "No message handler configured".into(),
                 ));
             };
-            let messages = self.inject_runtime_hints(session_key, messages).await;
-            handler(messages).await
+            result
         };
         let response = match response_result {
             Ok(text) => text,
             Err(e) => {
-                self.reply_finish(pending_reply, fence.clone()).await;
+                // The agent never ran with these notes, so the next turn gets them.
+                self.restore_system_notes(session_key, notes).await;
+                self.reply_finish(pending_reply, fence).await;
                 self.emit_hook_event(
                     "agent:end",
                     serde_json::json!({
@@ -55,7 +83,7 @@ impl Gateway {
                         "chat_id": incoming.chat_id,
                         "user_id": incoming.user_id,
                         "session_id": session_key,
-                        "streaming": false,
+                        "streaming": streaming,
                         "success": false,
                         "error": e.to_string()
                     }),
@@ -65,7 +93,7 @@ impl Gateway {
             }
         };
 
-        // Add assistant response to session
+        let response_chars = response.chars().count();
         if self
             .session_manager
             .update_turn_messages(session_key, generation, |messages| {
@@ -74,22 +102,21 @@ impl Gateway {
             .await
             .is_some()
         {
-            self.bump_output_usage(session_key, response.chars().count())
-                .await;
+            self.bump_output_usage(session_key, response_chars).await;
         }
 
-        // Send response back to the platform
-        self.reply_begin_send_fenced(pending_reply.as_ref(), &response, fence.clone())
+        if !streaming || !response.trim().is_empty() {
+            self.reply_begin_send_fenced(pending_reply.as_ref(), &response, fence.clone())
+                .await?;
+            self.send_notify_message_threaded(
+                &incoming.platform,
+                &incoming.chat_id,
+                &response,
+                None,
+                reply_thread_id,
+            )
             .await?;
-        let reply_thread_id = Self::reply_thread_id(incoming);
-        self.send_notify_message_threaded(
-            &incoming.platform,
-            &incoming.chat_id,
-            &response,
-            None,
-            reply_thread_id,
-        )
-        .await?;
+        }
         self.reply_finish(pending_reply, fence).await;
         self.flush_post_delivery_messages(
             &incoming.platform,
@@ -106,9 +133,9 @@ impl Gateway {
                 "chat_id": incoming.chat_id,
                 "user_id": incoming.user_id,
                 "session_id": session_key,
-                "streaming": false,
+                "streaming": streaming,
                 "success": true,
-                "response_chars": response.chars().count()
+                "response_chars": response_chars
             }),
         )
         .await;
@@ -116,87 +143,44 @@ impl Gateway {
         Ok(())
     }
 
-    /// Streaming message routing: progressively edit messages as tokens arrive.
-    async fn route_streaming(&self, turn: TurnDeliveryContext<'_>) -> Result<(), GatewayError> {
-        let TurnDeliveryContext {
-            incoming,
-            messages,
-            session_key,
-            browser,
-            generation,
-            fence,
-        } = turn;
-        self.emit_hook_event(
-            "agent:start",
-            serde_json::json!({
-                "platform": incoming.platform,
-                "chat_id": incoming.chat_id,
-                "user_id": incoming.user_id,
-                "session_id": session_key,
-                "streaming": true
-            }),
-        )
-        .await;
-        let deferred_messages = Arc::new(StdMutex::new(Vec::new()));
-        let deferred_release = Arc::new(AtomicBool::new(false));
-        let mut runtime_context = self
-            .build_runtime_context(incoming, session_key, browser, generation)
-            .await;
-        runtime_context.deferred_post_delivery_messages = Some(deferred_messages.clone());
-        runtime_context.deferred_post_delivery_released = Some(deferred_release.clone());
-        let context_handler = self.streaming_handler_with_context.read().await.clone();
-        let legacy_messages = self
-            .inject_runtime_hints(session_key, messages.clone())
-            .await;
-
-        // Send an initial streaming anchor message. The anchor and the partial
-        // stream sends below preview the reply; the final send is the reply.
-        let reply_thread_id = Self::reply_thread_id(incoming).map(str::to_string);
-        let pending_reply = self
-            .reply_begin(incoming, session_key, fence.clone())
-            .await?;
-        if let Err(e) = self
-            .send_message_with_options(
-                &incoming.platform,
-                &incoming.chat_id,
-                "...",
-                None,
-                SendMessageOptions::non_conversational_threaded(reply_thread_id.as_deref()),
-            )
-            .await
-        {
-            self.reply_finish(pending_reply, fence.clone()).await;
-            return Err(e);
+    async fn stream_agent_reply(
+        &self,
+        incoming: &IncomingMessage,
+        messages: Vec<Message>,
+        context: GatewayRuntimeContext,
+        notes: &mut Vec<String>,
+        draft: Option<hermes_core::traits::ReplyDraft<'_>>,
+    ) -> Result<String, GatewayError> {
+        if let Some(draft) = draft {
+            let reply = self.run_streaming_handler(messages, context, notes, draft.on_chunk);
+            tokio::pin!(reply);
+            return tokio::select! {
+                biased;
+                response = &mut reply => response,
+                () = draft.run => reply.await,
+            };
         }
-
         let stream_handle = self
             .stream_manager
             .start_stream(&incoming.platform, &incoming.chat_id)
             .await;
         let stream_id = stream_handle.id;
-
-        // Set up the chunk callback that updates the stream and edits the message
         let stream_manager = self.stream_manager.clone();
-        let platform = incoming.platform.clone();
         let chat_id = incoming.chat_id.clone();
-        let thread_id = reply_thread_id.clone();
-        let gateway_adapters = self.adapters.read().await.clone();
+        let thread_id = Self::reply_thread_id(incoming).map(str::to_owned);
+        let adapter = self.adapters.read().await.get(&incoming.platform).cloned();
         let sid = stream_id.clone();
-
         let on_chunk: Arc<dyn Fn(String) + Send + Sync> = Arc::new(move |chunk: String| {
             let sm = stream_manager.clone();
             let sid = sid.clone();
-            let platform = platform.clone();
             let chat_id = chat_id.clone();
             let thread_id = thread_id.clone();
-            let adapters = gateway_adapters.clone();
-
+            let adapter = adapter.clone();
             tokio::spawn(async move {
                 if sm.update_stream(&sid, &chunk).await != Some(true) {
                     return;
                 }
-                if let (Some(content), Some(adapter)) =
-                    (sm.get_stream_content(&sid).await, adapters.get(&platform))
+                if let (Some(content), Some(adapter)) = (sm.get_stream_content(&sid).await, adapter)
                 {
                     let _ = adapter
                         .send_message_with_options(
@@ -210,138 +194,71 @@ impl Gateway {
             });
         });
 
-        // Invoke the streaming handler
-        let response_result = if let Some(handler) = context_handler {
-            handler(messages, runtime_context, on_chunk).await
+        let result = self
+            .run_streaming_handler(messages, context, notes, on_chunk)
+            .await;
+        self.stream_manager.finish_stream(&stream_id).await;
+        result
+    }
+
+    async fn run_streaming_handler(
+        &self,
+        messages: Vec<Message>,
+        context: GatewayRuntimeContext,
+        notes: &mut Vec<String>,
+        on_chunk: Arc<dyn Fn(String) + Send + Sync>,
+    ) -> Result<String, GatewayError> {
+        let contextual = self.streaming_handler_with_context.read().await.clone();
+        if let Some(handler) = contextual {
+            let input = self
+                .handler_messages(messages, &context, false, notes)
+                .await;
+            handler(input, context, on_chunk).await
         } else {
-            let handler = self.streaming_handler.read().await;
-            match handler.as_ref() {
-                Some(handler) => handler(legacy_messages, on_chunk).await,
+            let handler = self.streaming_handler.read().await.clone();
+            match handler {
+                Some(handler) => {
+                    handler(
+                        self.handler_messages(messages, &context, true, notes).await,
+                        on_chunk,
+                    )
+                    .await
+                }
                 None => Err(GatewayError::Platform(
                     "No streaming handler configured".into(),
                 )),
             }
-        };
-        self.stream_manager.finish_stream(&stream_id).await;
-        let response = match response_result {
-            Ok(text) => text,
-            Err(e) => {
-                self.reply_finish(pending_reply, fence.clone()).await;
-                self.emit_hook_event(
-                    "agent:end",
-                    serde_json::json!({
-                        "platform": incoming.platform,
-                        "chat_id": incoming.chat_id,
-                        "user_id": incoming.user_id,
-                        "session_id": session_key,
-                        "streaming": true,
-                        "success": false,
-                        "error": e.to_string()
-                    }),
-                )
-                .await;
-                return Err(e);
-            }
-        };
-
-        // Add assistant response to session
-        if self
-            .session_manager
-            .update_turn_messages(session_key, generation, |messages| {
-                messages.push(Message::assistant(&response));
-            })
-            .await
-            .is_some()
-        {
-            self.bump_output_usage(session_key, response.chars().count())
-                .await;
         }
-        if !response.trim().is_empty() {
-            self.reply_begin_send_fenced(pending_reply.as_ref(), &response, fence.clone())
-                .await?;
-            self.send_notify_message_threaded(
-                &incoming.platform,
-                &incoming.chat_id,
-                &response,
-                None,
-                reply_thread_id.as_deref(),
-            )
-            .await?;
-        }
-        self.reply_finish(pending_reply, fence).await;
-        self.flush_post_delivery_messages(
-            &incoming.platform,
-            &incoming.chat_id,
-            reply_thread_id.as_deref(),
-            deferred_messages,
-            deferred_release,
-        )
-        .await;
-        self.emit_hook_event(
-            "agent:end",
-            serde_json::json!({
-                "platform": incoming.platform,
-                "chat_id": incoming.chat_id,
-                "user_id": incoming.user_id,
-                "session_id": session_key,
-                "streaming": true,
-                "success": true,
-                "response_chars": response.chars().count()
-            }),
-        )
-        .await;
-
-        Ok(())
     }
 
-    async fn inject_runtime_hints(
+    async fn handler_messages(
         &self,
-        session_key: &str,
-        messages: Vec<Message>,
+        mut messages: Vec<Message>,
+        context: &GatewayRuntimeContext,
+        legacy: bool,
+        notes: &mut Vec<String>,
     ) -> Vec<Message> {
-        let default_model = self.default_model.read().await.clone();
-        let (state, pending_system_notes) = {
-            let mut states = self.runtime_state.write().await;
-            let state = states.entry(session_key.to_string()).or_default();
-            let pending = std::mem::take(&mut state.pending_system_notes);
-            (state.clone(), pending)
-        };
-
-        let mut hints = Vec::new();
-        if let Some(model) = state.model.or(default_model) {
-            hints.push(format!("model={}", model));
+        if legacy {
+            let hints: Vec<_> = [
+                ("model", &context.model),
+                ("provider", &context.provider),
+                ("profile", &context.profile),
+                ("branch", &context.branch),
+                ("service_tier", &context.service_tier),
+            ]
+            .into_iter()
+            .filter_map(|(key, value)| value.as_ref().map(|v| format!("{key}={v}")))
+            .collect();
+            if !hints.is_empty() {
+                let hints = format!("[gateway_runtime]\n{}", hints.join("\n"));
+                messages.insert(0, Message::system(hints));
+            }
         }
-        if let Some(provider) = state.provider {
-            hints.push(format!("provider={}", provider));
-        }
-        if let Some(profile) = state.profile {
-            hints.push(format!("profile={}", profile));
-        }
-        if let Some(branch) = state.branch {
-            hints.push(format!("branch={}", branch));
-        }
-        if let Some(service_tier) = state
-            .service_tier
-            .or_else(|| normalize_service_tier(self.config.service_tier.as_deref()))
-        {
-            hints.push(format!("service_tier={service_tier}"));
-        }
-        if hints.is_empty() && pending_system_notes.is_empty() {
-            return messages;
-        }
-
-        let mut out = Vec::with_capacity(messages.len() + 1 + pending_system_notes.len());
-        if !hints.is_empty() {
-            out.push(Message::system(format!(
-                "[gateway_runtime]\n{}",
-                hints.join("\n")
-            )));
-        }
-        for note in pending_system_notes {
-            out.push(Message::system(note));
-        }
-        out.extend(messages);
-        out
+        *notes = self.take_system_notes(context).await;
+        // After the turn's messages: the agent saves its leading system messages as
+        // the session's prompt, and a note is for one turn only.
+        messages.extend(notes.iter().map(Message::system));
+        messages
     }
 
     async fn build_runtime_context(
@@ -1308,9 +1225,7 @@ impl Gateway {
         expired
     }
 
-    fn collect_idle_expiry_join_result(
-        result: Result<usize, tokio::task::JoinError>,
-    ) -> usize {
+    fn collect_idle_expiry_join_result(result: Result<usize, tokio::task::JoinError>) -> usize {
         match result {
             Ok(count) => count,
             Err(error) => {

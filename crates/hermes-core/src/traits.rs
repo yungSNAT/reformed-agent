@@ -163,6 +163,22 @@ impl SendMessageOptions {
     }
 }
 
+/// Plain-text fallback for an image that cannot be sent natively.
+pub fn image_fallback_text(image_url: &str, caption: Option<&str>) -> String {
+    match caption.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(c) => format!("{c}\n{image_url}"),
+        None => image_url.to_string(),
+    }
+}
+
+/// A temporary preview of a streaming turn. Only the gateway commits the final answer.
+pub struct ReplyDraft<'a> {
+    /// Accept ordered text deltas from the agent without blocking it.
+    pub on_chunk: std::sync::Arc<dyn Fn(String) + Send + Sync>,
+    /// Drive ephemeral updates until the handler returns. Safe to drop at any point.
+    pub run: futures::future::BoxFuture<'a, ()>,
+}
+
 /// Trait for platform communication adapters (Telegram, Discord, etc.).
 #[async_trait]
 pub trait PlatformAdapter: Send + Sync {
@@ -171,6 +187,15 @@ pub trait PlatformAdapter: Send + Sync {
 
     /// Stop the platform adapter gracefully.
     async fn stop(&self) -> Result<(), GatewayError>;
+
+    /// Replace the usual streaming anchor and partial sends in a direct chat.
+    fn direct_reply_draft(
+        &self,
+        _chat_id: &str,
+        _thread_id: Option<&str>,
+    ) -> Option<ReplyDraft<'_>> {
+        None
+    }
 
     /// Send a text message to a chat.
     async fn send_message(
@@ -266,10 +291,7 @@ pub trait PlatformAdapter: Send + Sync {
         image_url: &str,
         caption: Option<&str>,
     ) -> Result<(), GatewayError> {
-        let content = match caption.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(c) => format!("{c}\n{image_url}"),
-            None => image_url.to_string(),
-        };
+        let content = image_fallback_text(image_url, caption);
         self.send_message(chat_id, &content, Some(ParseMode::Plain))
             .await
     }
@@ -517,6 +539,134 @@ pub trait SkillProvider: Send + Sync {
 mod tests {
     use super::*;
     use std::sync::Mutex;
+
+    #[test]
+    fn image_fallback_trims_only_the_caption() {
+        let url = "https://example.org/plot.png?width=420#preview";
+        for caption in [None, Some(" \t\n")] {
+            assert_eq!(image_fallback_text(url, caption), url);
+        }
+        assert_eq!(
+            image_fallback_text(url, Some("  Daily chart\n")),
+            format!("Daily chart\n{url}")
+        );
+    }
+
+    struct TextOnlyAdapter {
+        sent: Mutex<Vec<(String, String, Option<ParseMode>)>>,
+    }
+
+    #[async_trait]
+    impl PlatformAdapter for TextOnlyAdapter {
+        async fn start(&self) -> Result<(), GatewayError> {
+            Ok(())
+        }
+
+        async fn stop(&self) -> Result<(), GatewayError> {
+            Ok(())
+        }
+
+        async fn send_message(
+            &self,
+            chat_id: &str,
+            text: &str,
+            parse_mode: Option<ParseMode>,
+        ) -> Result<(), GatewayError> {
+            let entry = (chat_id.to_string(), text.to_string(), parse_mode);
+            self.sent.lock().unwrap().push(entry);
+            Ok(())
+        }
+
+        async fn edit_message(
+            &self,
+            _chat_id: &str,
+            _message_id: &str,
+            _text: &str,
+        ) -> Result<(), GatewayError> {
+            Ok(())
+        }
+
+        async fn send_file(
+            &self,
+            chat_id: &str,
+            file_path: &str,
+            _caption: Option<&str>,
+        ) -> Result<(), GatewayError> {
+            let entry = (chat_id.to_string(), file_path.to_string(), None);
+            self.sent.lock().unwrap().push(entry);
+            Ok(())
+        }
+
+        fn is_running(&self) -> bool {
+            true
+        }
+
+        fn platform_name(&self) -> &str {
+            "text-only"
+        }
+    }
+
+    #[tokio::test]
+    async fn platform_adapter_default_send_image_url_sends_plain_fallback_text() {
+        let adapter = TextOnlyAdapter {
+            sent: Mutex::new(Vec::new()),
+        };
+        let url = "https://example.org/plot.png";
+        adapter
+            .send_image_url("chat-7", url, Some(" Daily chart "))
+            .await
+            .unwrap();
+        let sent = adapter.sent.lock().unwrap();
+        assert_eq!(sent.len(), 1, "the fallback must send exactly one message");
+        assert_eq!(sent[0].0, "chat-7");
+        assert_eq!(sent[0].1, format!("Daily chart\n{url}"));
+        assert_eq!(sent[0].2, Some(ParseMode::Plain));
+    }
+
+    #[tokio::test]
+    async fn platform_adapter_defaults_reach_the_required_sends_and_leave_extras_off() {
+        let stub = TextOnlyAdapter {
+            sent: Mutex::new(Vec::new()),
+        };
+        // The gateway holds adapters as trait objects, so drive the stub through one.
+        let adapter: &dyn PlatformAdapter = &stub;
+        adapter.start().await.unwrap();
+        assert!(adapter.is_running());
+        assert_eq!(adapter.platform_name(), "text-only");
+        let threaded = SendMessageOptions::threaded(Some("topic-1"));
+        adapter
+            .send_message_with_options("chat-1", "hello", None, threaded.clone())
+            .await
+            .unwrap();
+        adapter
+            .send_or_update_status("chat-1", "progress", "working", Some(ParseMode::Html))
+            .await
+            .unwrap();
+        adapter
+            .send_file_with_options("chat-1", "report.pdf", Some("Report"), threaded)
+            .await
+            .unwrap();
+        adapter
+            .edit_message("chat-1", "m-1", "edited")
+            .await
+            .unwrap();
+        assert!(!adapter.delete_message("chat-1", "m-1").await.unwrap());
+        assert!(!adapter.rename_thread("topic-1", "Title").await.unwrap());
+        assert!(!adapter.splits_long_messages());
+        adapter.stop().await.unwrap();
+        assert_eq!(
+            *stub.sent.lock().unwrap(),
+            vec![
+                ("chat-1".to_string(), "hello".to_string(), None),
+                (
+                    "chat-1".to_string(),
+                    "working".to_string(),
+                    Some(ParseMode::Html)
+                ),
+                ("chat-1".to_string(), "report.pdf".to_string(), None),
+            ]
+        );
+    }
 
     struct DummyTerminal {
         written: Mutex<Option<(String, String)>>,

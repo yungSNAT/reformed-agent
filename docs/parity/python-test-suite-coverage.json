@@ -20,7 +20,7 @@
     "guard_test": "crates/hermes-source-parity-tests/tests/python_test_suite_coverage_contract.rs",
     "coverage_kind": "rust_test_suite_contract_or_documented_divergence",
     "rust_only_runtime": true,
-    "deferred_paths": 26,
+    "deferred_paths": 72,
     "not_rechecked_paths": 92
   },
   "entries": [
@@ -52,6 +52,36 @@
       "rust_tests": [],
       "ticket": 3524,
       "ledger": "R2338",
+      "review_date": "2027-02-18"
+    },
+    {
+      "path": "tests/agent/subagents/test_delegate_subagent_timeout_diagnostic.py",
+      "classification_path": "tests/agent",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
+      "coverage_tags": [
+        "test_delegate_subagent_timeout_diagnostic",
+        "repin_v0_23_6"
+      ],
+      "rationale": "Previously tracked as tests/tools/test_delegate_subagent_timeout_diagnostic.py. The Rust equivalent of test_returns_none_on_unwritable_logs_dir remains unverified at v0.23.6.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#tests-moved-in-v0236",
+      "review_date": "2027-02-18"
+    },
+    {
+      "path": "tests/agent/subagents/test_delegate_toolset_scope.py",
+      "classification_path": "tests/agent",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
+      "coverage_tags": [
+        "test_delegate_toolset_scope",
+        "repin_v0_23_6"
+      ],
+      "rationale": "Previously tracked as tests/tools/test_delegate_toolset_scope.py. The Rust equivalent of test_strip_blocked_removes_delegation remains unverified at v0.23.6.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#tests-moved-in-v0236",
       "review_date": "2027-02-18"
     },
     {
@@ -1909,6 +1939,96 @@
       "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
+      "path": "tests/approval/test_slash_confirm.py",
+      "classification_path": "tests",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
+      "coverage_tags": [
+        "test_slash_confirm",
+        "repin_v0_23_6"
+      ],
+      "rationale": "Previously tracked as tests/tools/test_slash_confirm.py. The Rust equivalent of test_clears_stale_entry remains unverified at v0.23.6.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#tests-moved-in-v0236",
+      "review_date": "2027-02-18"
+    },
+    {
+      "path": "tests/browser/test_browser_cdp_override.py",
+      "classification_path": "tests",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
+      "coverage_tags": [
+        "test_browser_cdp_override",
+        "repin_v0_23_6"
+      ],
+      "rationale": "Previously tracked as tests/tools/test_browser_cdp_override.py. The Rust equivalent of test_prefers_env_var_over_config remains unverified at v0.23.6.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#tests-moved-in-v0236",
+      "review_date": "2027-02-18"
+    },
+    {
+      "path": "tests/browser/test_browser_cleanup.py",
+      "classification_path": "tests",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
+      "coverage_tags": [
+        "test_browser_cleanup",
+        "repin_v0_23_6"
+      ],
+      "rationale": "Previously tracked as tests/tools/test_browser_cleanup.py. The Rust equivalent of test_cleanup_browser_clears_tracking_state remains unverified at v0.23.6.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#tests-moved-in-v0236",
+      "review_date": "2027-02-18"
+    },
+    {
+      "path": "tests/browser/test_browser_cloud_provider_cache.py",
+      "classification_path": "tests",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
+      "coverage_tags": [
+        "test_browser_cloud_provider_cache",
+        "repin_v0_23_6"
+      ],
+      "rationale": "Previously tracked as tests/tools/test_browser_cloud_provider_cache.py. The Rust equivalent of test_explicit_local_caches_permanently remains unverified at v0.23.6.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#tests-moved-in-v0236",
+      "review_date": "2027-02-18"
+    },
+    {
+      "path": "tests/browser/test_browser_lightpanda.py",
+      "classification_path": "tests",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
+      "coverage_tags": [
+        "test_browser_lightpanda",
+        "repin_v0_23_6"
+      ],
+      "rationale": "Previously tracked as tests/tools/test_browser_lightpanda.py. The Rust equivalent of test_config_lightpanda remains unverified at v0.23.6.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#tests-moved-in-v0236",
+      "review_date": "2027-02-18"
+    },
+    {
+      "path": "tests/browser/test_browser_supervisor_healthcheck.py",
+      "classification_path": "tests",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
+      "coverage_tags": [
+        "test_browser_supervisor_healthcheck",
+        "repin_v0_23_6"
+      ],
+      "rationale": "Previously tracked as tests/tools/test_browser_supervisor_healthcheck.py. The Rust equivalent of test_cache_hit_returns_same_instance_when_healthy remains unverified at v0.23.6.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#tests-moved-in-v0236",
+      "review_date": "2027-02-18"
+    },
+    {
       "path": "tests/conftest.py",
       "classification_path": "tests",
       "status": "not_rechecked_since_upstream_changed",
@@ -2803,6 +2923,246 @@
       "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
+      "path": "tests/terminal_backends/test_daytona_environment.py",
+      "classification_path": "tests",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
+      "coverage_tags": [
+        "test_daytona_environment",
+        "repin_v0_23_6"
+      ],
+      "rationale": "Previously tracked as tests/tools/test_daytona_environment.py. The Rust equivalent of test_basic_command remains unverified at v0.23.6.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#tests-moved-in-v0236",
+      "review_date": "2027-02-18"
+    },
+    {
+      "path": "tests/terminal_backends/test_docker_environment.py",
+      "classification_path": "tests",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
+      "coverage_tags": [
+        "test_docker_environment",
+        "repin_v0_23_6"
+      ],
+      "rationale": "Previously tracked as tests/tools/test_docker_environment.py. The Rust equivalent of test_auto_mount_host_cwd_adds_volume remains unverified at v0.23.6.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#tests-moved-in-v0236",
+      "review_date": "2027-02-18"
+    },
+    {
+      "path": "tests/terminal_backends/test_docker_find.py",
+      "classification_path": "tests",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
+      "coverage_tags": [
+        "test_docker_find",
+        "repin_v0_23_6"
+      ],
+      "rationale": "Previously tracked as tests/tools/test_docker_find.py. The Rust equivalent of test_docker_preferred_over_podman remains unverified at v0.23.6.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#tests-moved-in-v0236",
+      "review_date": "2027-02-18"
+    },
+    {
+      "path": "tests/terminal_backends/test_file_sync.py",
+      "classification_path": "tests",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
+      "coverage_tags": [
+        "test_file_sync",
+        "repin_v0_23_6"
+      ],
+      "rationale": "Previously tracked as tests/tools/test_file_sync.py. The Rust equivalent of test_new_file_detected remains unverified at v0.23.6.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#tests-moved-in-v0236",
+      "review_date": "2027-02-18"
+    },
+    {
+      "path": "tests/terminal_backends/test_file_sync_back.py",
+      "classification_path": "tests",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
+      "coverage_tags": [
+        "test_file_sync_back",
+        "repin_v0_23_6"
+      ],
+      "rationale": "Previously tracked as tests/tools/test_file_sync_back.py. The Rust equivalent of test_infer_no_matching_prefix remains unverified at v0.23.6.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#tests-moved-in-v0236",
+      "review_date": "2027-02-18"
+    },
+    {
+      "path": "tests/terminal_backends/test_init_session_cwd_respect.py",
+      "classification_path": "tests",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
+      "coverage_tags": [
+        "test_init_session_cwd_respect",
+        "repin_v0_23_6"
+      ],
+      "rationale": "Previously tracked as tests/tools/test_init_session_cwd_respect.py. The Rust equivalent of test_bootstrap_cd_uses_shlex_quote remains unverified at v0.23.6.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#tests-moved-in-v0236",
+      "review_date": "2027-02-18"
+    },
+    {
+      "path": "tests/terminal_backends/test_local_env_cwd_recovery.py",
+      "classification_path": "tests",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
+      "coverage_tags": [
+        "test_local_env_cwd_recovery",
+        "repin_v0_23_6"
+      ],
+      "rationale": "Previously tracked as tests/tools/test_local_env_cwd_recovery.py. The Rust equivalent of test_no_warning_when_cwd_still_exists remains unverified at v0.23.6.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#tests-moved-in-v0236",
+      "review_date": "2027-02-18"
+    },
+    {
+      "path": "tests/terminal_backends/test_managed_modal_environment.py",
+      "classification_path": "tests",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
+      "coverage_tags": [
+        "test_managed_modal_environment",
+        "repin_v0_23_6"
+      ],
+      "rationale": "Previously tracked as tests/tools/test_managed_modal_environment.py. The Rust equivalent of test_managed_modal_execute_polls_until_completed remains unverified at v0.23.6.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#tests-moved-in-v0236",
+      "review_date": "2027-02-18"
+    },
+    {
+      "path": "tests/terminal_backends/test_modal_bulk_upload.py",
+      "classification_path": "tests",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
+      "coverage_tags": [
+        "test_modal_bulk_upload",
+        "repin_v0_23_6"
+      ],
+      "rationale": "Previously tracked as tests/tools/test_modal_bulk_upload.py. The Rust equivalent of test_empty_files_is_noop remains unverified at v0.23.6.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#tests-moved-in-v0236",
+      "review_date": "2027-02-18"
+    },
+    {
+      "path": "tests/terminal_backends/test_modal_snapshot_isolation.py",
+      "classification_path": "tests",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
+      "coverage_tags": [
+        "test_modal_snapshot_isolation",
+        "repin_v0_23_6"
+      ],
+      "rationale": "Previously tracked as tests/tools/test_modal_snapshot_isolation.py. The Rust equivalent of test_resolve_modal_image_uses_snapshot_ids_and_registry_images remains unverified at v0.23.6.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#tests-moved-in-v0236",
+      "review_date": "2027-02-18"
+    },
+    {
+      "path": "tests/terminal_backends/test_ssh_bulk_upload.py",
+      "classification_path": "tests",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
+      "coverage_tags": [
+        "test_ssh_bulk_upload",
+        "repin_v0_23_6"
+      ],
+      "rationale": "Previously tracked as tests/tools/test_ssh_bulk_upload.py. The Rust equivalent of test_empty_files_is_noop remains unverified at v0.23.6.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#tests-moved-in-v0236",
+      "review_date": "2027-02-18"
+    },
+    {
+      "path": "tests/terminal_backends/test_ssh_environment.py",
+      "classification_path": "tests",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
+      "coverage_tags": [
+        "test_ssh_environment",
+        "repin_v0_23_6"
+      ],
+      "rationale": "Previously tracked as tests/tools/test_ssh_environment.py. The Rust equivalent of test_echo remains unverified at v0.23.6.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#tests-moved-in-v0236",
+      "review_date": "2027-02-18"
+    },
+    {
+      "path": "tests/terminal_backends/test_sync_back_backends.py",
+      "classification_path": "tests",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
+      "coverage_tags": [
+        "test_sync_back_backends",
+        "repin_v0_23_6"
+      ],
+      "rationale": "Previously tracked as tests/tools/test_sync_back_backends.py. The Rust equivalent of test_modal_bulk_download_command remains unverified at v0.23.6.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#tests-moved-in-v0236",
+      "review_date": "2027-02-18"
+    },
+    {
+      "path": "tests/terminal_backends/test_terminal_timeout_output.py",
+      "classification_path": "tests",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
+      "coverage_tags": [
+        "test_terminal_timeout_output",
+        "repin_v0_23_6"
+      ],
+      "rationale": "Previously tracked as tests/tools/test_terminal_timeout_output.py. The Rust equivalent of test_timeout_includes_partial_output remains unverified at v0.23.6.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#tests-moved-in-v0236",
+      "review_date": "2027-02-18"
+    },
+    {
+      "path": "tests/terminal_backends/test_threaded_process_handle.py",
+      "classification_path": "tests",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
+      "coverage_tags": [
+        "test_threaded_process_handle",
+        "repin_v0_23_6"
+      ],
+      "rationale": "Previously tracked as tests/tools/test_threaded_process_handle.py. The Rust equivalent of test_unicode_output remains unverified at v0.23.6.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#tests-moved-in-v0236",
+      "review_date": "2027-02-18"
+    },
+    {
+      "path": "tests/terminal_backends/test_vercel_sandbox_environment.py",
+      "classification_path": "tests",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
+      "coverage_tags": [
+        "test_vercel_sandbox_environment",
+        "repin_v0_23_6"
+      ],
+      "rationale": "Previously tracked as tests/tools/test_vercel_sandbox_environment.py. The Rust equivalent of test_create_restores_from_saved_snapshot remains unverified at v0.23.6.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#tests-moved-in-v0236",
+      "review_date": "2027-02-18"
+    },
+    {
       "path": "tests/test_batch_runner_checkpoint.py",
       "classification_path": "tests",
       "status": "not_rechecked_since_upstream_changed",
@@ -3459,6 +3819,306 @@
       "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
+      "path": "tests/tools/mcp/test_mcp_cancelled_error_propagation.py",
+      "classification_path": "tests/tools",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
+      "coverage_tags": [
+        "test_mcp_cancelled_error_propagation",
+        "repin_v0_23_6"
+      ],
+      "rationale": "Previously tracked as tests/tools/test_mcp_cancelled_error_propagation.py. The Rust equivalent of test_shutdown_completes_promptly_when_task_is_cancelled remains unverified at v0.23.6.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#tests-moved-in-v0236",
+      "review_date": "2027-02-18"
+    },
+    {
+      "path": "tests/tools/mcp/test_mcp_circuit_breaker.py",
+      "classification_path": "tests/tools",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
+      "coverage_tags": [
+        "test_mcp_circuit_breaker",
+        "repin_v0_23_6"
+      ],
+      "rationale": "Previously tracked as tests/tools/test_mcp_circuit_breaker.py. The Rust equivalent of test_circuit_breaker_cleared_on_reconnect remains unverified at v0.23.6.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#tests-moved-in-v0236",
+      "review_date": "2027-02-18"
+    },
+    {
+      "path": "tests/tools/mcp/test_mcp_dynamic_discovery.py",
+      "classification_path": "tests/tools",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
+      "coverage_tags": [
+        "test_mcp_dynamic_discovery",
+        "repin_v0_23_6"
+      ],
+      "rationale": "Previously tracked as tests/tools/test_mcp_dynamic_discovery.py. The Rust equivalent of test_nuke_and_repave remains unverified at v0.23.6.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#tests-moved-in-v0236",
+      "review_date": "2027-02-18"
+    },
+    {
+      "path": "tests/tools/mcp/test_mcp_empty_error_message.py",
+      "classification_path": "tests/tools",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
+      "coverage_tags": [
+        "test_mcp_empty_error_message",
+        "repin_v0_23_6"
+      ],
+      "rationale": "Previously tracked as tests/tools/test_mcp_empty_error_message.py. The Rust equivalent of test_exc_str_falls_back_to_repr_when_message_is_empty remains unverified at v0.23.6.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#tests-moved-in-v0236",
+      "review_date": "2027-02-18"
+    },
+    {
+      "path": "tests/tools/mcp/test_mcp_image_content.py",
+      "classification_path": "tests/tools",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
+      "coverage_tags": [
+        "test_mcp_image_content",
+        "repin_v0_23_6"
+      ],
+      "rationale": "Previously tracked as tests/tools/test_mcp_image_content.py. The Rust equivalent of test_handles_jpeg remains unverified at v0.23.6.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#tests-moved-in-v0236",
+      "review_date": "2027-02-18"
+    },
+    {
+      "path": "tests/tools/mcp/test_mcp_oauth.py",
+      "classification_path": "tests/tools",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
+      "coverage_tags": [
+        "test_mcp_oauth",
+        "repin_v0_23_6"
+      ],
+      "rationale": "Previously tracked as tests/tools/test_mcp_oauth.py. The Rust equivalent of test_removes_files remains unverified at v0.23.6.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#tests-moved-in-v0236",
+      "review_date": "2027-02-18"
+    },
+    {
+      "path": "tests/tools/mcp/test_mcp_oauth_bidirectional.py",
+      "classification_path": "tests/tools",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
+      "coverage_tags": [
+        "test_mcp_oauth_bidirectional",
+        "repin_v0_23_6"
+      ],
+      "rationale": "Previously tracked as tests/tools/test_mcp_oauth_bidirectional.py. The Rust equivalent of test_hermes_provider_forwards_401_triggers_refresh remains unverified at v0.23.6.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#tests-moved-in-v0236",
+      "review_date": "2027-02-18"
+    },
+    {
+      "path": "tests/tools/mcp/test_mcp_oauth_cold_load_expiry.py",
+      "classification_path": "tests/tools",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
+      "coverage_tags": [
+        "test_mcp_oauth_cold_load_expiry",
+        "repin_v0_23_6"
+      ],
+      "rationale": "Previously tracked as tests/tools/test_mcp_oauth_cold_load_expiry.py. The Rust equivalent of test_set_tokens_persists_absolute_expires_at remains unverified at v0.23.6.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#tests-moved-in-v0236",
+      "review_date": "2027-02-18"
+    },
+    {
+      "path": "tests/tools/mcp/test_mcp_oauth_metadata.py",
+      "classification_path": "tests/tools",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
+      "coverage_tags": [
+        "test_mcp_oauth_metadata",
+        "repin_v0_23_6"
+      ],
+      "rationale": "Previously tracked as tests/tools/test_mcp_oauth_metadata.py. The Rust equivalent of test_save_and_load_roundtrip remains unverified at v0.23.6.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#tests-moved-in-v0236",
+      "review_date": "2027-02-18"
+    },
+    {
+      "path": "tests/tools/mcp/test_mcp_probe.py",
+      "classification_path": "tests/tools",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
+      "coverage_tags": [
+        "test_mcp_probe",
+        "repin_v0_23_6"
+      ],
+      "rationale": "Previously tracked as tests/tools/test_mcp_probe.py. The Rust equivalent of test_skips_disabled_servers remains unverified at v0.23.6.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#tests-moved-in-v0236",
+      "review_date": "2027-02-18"
+    },
+    {
+      "path": "tests/tools/mcp/test_mcp_reconnect_signal.py",
+      "classification_path": "tests/tools",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
+      "coverage_tags": [
+        "test_mcp_reconnect_signal",
+        "repin_v0_23_6"
+      ],
+      "rationale": "Previously tracked as tests/tools/test_mcp_reconnect_signal.py. The Rust equivalent of test_wait_for_lifecycle_event_shutdown_wins_when_both_set remains unverified at v0.23.6.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#tests-moved-in-v0236",
+      "review_date": "2027-02-18"
+    },
+    {
+      "path": "tests/tools/mcp/test_mcp_sse_transport.py",
+      "classification_path": "tests/tools",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
+      "coverage_tags": [
+        "test_mcp_sse_transport",
+        "repin_v0_23_6"
+      ],
+      "rationale": "Previously tracked as tests/tools/test_mcp_sse_transport.py. The Rust equivalent of test_sse_read_timeout_is_300s_not_tool_timeout remains unverified at v0.23.6.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#tests-moved-in-v0236",
+      "review_date": "2027-02-18"
+    },
+    {
+      "path": "tests/tools/mcp/test_mcp_stability.py",
+      "classification_path": "tests/tools",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
+      "coverage_tags": [
+        "test_mcp_stability",
+        "repin_v0_23_6"
+      ],
+      "rationale": "Previously tracked as tests/tools/test_mcp_stability.py. The Rust equivalent of test_suppresses_event_loop_closed remains unverified at v0.23.6.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#tests-moved-in-v0236",
+      "review_date": "2027-02-18"
+    },
+    {
+      "path": "tests/tools/mcp/test_mcp_structured_content.py",
+      "classification_path": "tests/tools",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
+      "coverage_tags": [
+        "test_mcp_structured_content",
+        "repin_v0_23_6"
+      ],
+      "rationale": "Previously tracked as tests/tools/test_mcp_structured_content.py. The Rust equivalent of test_text_only_result remains unverified at v0.23.6.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#tests-moved-in-v0236",
+      "review_date": "2027-02-18"
+    },
+    {
+      "path": "tests/tools/mcp/test_mcp_tool.py",
+      "classification_path": "tests/tools",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
+      "coverage_tags": [
+        "test_mcp_tool",
+        "repin_v0_23_6"
+      ],
+      "rationale": "Previously tracked as tests/tools/test_mcp_tool.py. The Rust equivalent of test_custom_config remains unverified at v0.23.6.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#tests-moved-in-v0236",
+      "review_date": "2027-02-18"
+    },
+    {
+      "path": "tests/tools/mcp/test_mcp_tool_401_handling.py",
+      "classification_path": "tests/tools",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
+      "coverage_tags": [
+        "test_mcp_tool_401_handling",
+        "repin_v0_23_6"
+      ],
+      "rationale": "Previously tracked as tests/tools/test_mcp_tool_401_handling.py. The Rust equivalent of test_is_auth_error_detects_oauth_flow_error remains unverified at v0.23.6.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#tests-moved-in-v0236",
+      "review_date": "2027-02-18"
+    },
+    {
+      "path": "tests/tools/mcp/test_mcp_tool_issue_948.py",
+      "classification_path": "tests/tools",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
+      "coverage_tags": [
+        "test_mcp_tool_issue_948",
+        "repin_v0_23_6"
+      ],
+      "rationale": "Previously tracked as tests/tools/test_mcp_tool_issue_948.py. The Rust equivalent of test_resolve_stdio_command_keeps_the_child_path_order remains unverified at v0.23.6.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#tests-moved-in-v0236",
+      "review_date": "2027-02-18"
+    },
+    {
+      "path": "tests/tools/mcp/test_mcp_tool_session_expired.py",
+      "classification_path": "tests/tools",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
+      "coverage_tags": [
+        "test_mcp_tool_session_expired",
+        "repin_v0_23_6"
+      ],
+      "rationale": "Previously tracked as tests/tools/test_mcp_tool_session_expired.py. The Rust equivalent of test_is_session_expired_detects_session_not_found remains unverified at v0.23.6.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#tests-moved-in-v0236",
+      "review_date": "2027-02-18"
+    },
+    {
+      "path": "tests/tools/mcp/test_mcp_utility_capability_gating.py",
+      "classification_path": "tests/tools",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
+      "coverage_tags": [
+        "test_mcp_utility_capability_gating",
+        "repin_v0_23_6"
+      ],
+      "rationale": "Previously tracked as tests/tools/test_mcp_utility_capability_gating.py. The Rust equivalent of test_fully_capable_server_gets_all_four_stubs remains unverified at v0.23.6.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#tests-moved-in-v0236",
+      "review_date": "2027-02-18"
+    },
+    {
+      "path": "tests/tools/mcp/test_osv_check.py",
+      "classification_path": "tests/tools",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
+      "coverage_tags": [
+        "test_osv_check",
+        "repin_v0_23_6"
+      ],
+      "rationale": "Previously tracked as tests/tools/test_osv_check.py. The Rust equivalent of test_npx remains unverified at v0.23.6.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#tests-moved-in-v0236",
+      "review_date": "2027-02-18"
+    },
+    {
       "path": "tests/tools/test_accretion_caps.py",
       "classification_path": "tests/tools",
       "status": "not_rechecked_since_upstream_changed",
@@ -3521,6 +4181,21 @@
         }
       ],
       "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
+    },
+    {
+      "path": "tests/tools/test_async_bridge.py",
+      "classification_path": "tests/tools",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
+      "coverage_tags": [
+        "test_async_bridge",
+        "repin_v0_23_6"
+      ],
+      "rationale": "Previously tracked as tests/test_model_tools_async_bridge.py. The Rust equivalent of test_run_async_from_async_context remains unverified at v0.23.6.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#tests-moved-in-v0236",
+      "review_date": "2027-02-18"
     },
     {
       "path": "tests/tools/test_browser_cdp_tool.py",
@@ -6069,6 +6744,21 @@
         }
       ],
       "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
+    },
+    {
+      "path": "tests/utils/test_ansi_strip.py",
+      "classification_path": "tests",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
+      "coverage_tags": [
+        "test_ansi_strip",
+        "repin_v0_23_6"
+      ],
+      "rationale": "Previously tracked as tests/tools/test_ansi_strip.py. The Rust equivalent of test_dcs remains unverified at v0.23.6.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#tests-moved-in-v0236",
+      "review_date": "2027-02-18"
     },
     {
       "path": "tests/website/test_generate_skill_docs.py",

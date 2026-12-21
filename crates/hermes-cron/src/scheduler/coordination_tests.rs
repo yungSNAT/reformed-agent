@@ -150,6 +150,7 @@ async fn cancelled_manual_run_releases_lease_and_recovery_advances_only_a_failed
         executor.clone(),
     );
     let mut failed = due_test_job("recover");
+    failed.schedule = "0 0 1 1 *".into();
     failed.mark_failed();
     let id = sched.create_job(failed).await.unwrap();
     {

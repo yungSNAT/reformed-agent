@@ -92,7 +92,7 @@ The descriptions are the binary's own `--help` text.
 | `reformed whatsapp` | WhatsApp-specific configuration |
 | `reformed pairing` | Device pairing management |
 | `reformed claw` | OpenClaw migration utilities |
-| `reformed acp` | ACP (Agent Communication Protocol) server |
+| `reformed acp` | ACP (Agent Client Protocol) server |
 | `reformed backup` | Backup configuration and sessions |
 | `reformed import` | Import configuration from backup |
 | `reformed import-hermes-sessions` | Convert a Hermes JSONL session export into resumable snapshots in a new profile |
@@ -105,3 +105,7 @@ The descriptions are the binary's own `--help` text.
 | `reformed completion` | Generate shell completion scripts |
 | `reformed uninstall` | Remove the selected profile. HERMES_HOME takes precedence over REFORMED_AGENT_HOME, then ~/.reformed-agent |
 | `reformed lumio` | Lumio API Gateway login and setup |
+
+## Gateway profiles
+
+With `gateway.multiplex_profiles: true`, `reformed gateway status` on the default profile also lists the profiles its gateway runs. The `stop`, `start`, `restart` and `status` subcommands with `--profile <name>` act on that profile's gateway whilst the default profile's gateway runs it. Set `gateway.standalone: true` on any profile that should keep running its own standalone gateway.

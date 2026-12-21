@@ -294,19 +294,19 @@ pub(super) fn confirm(
     let totals = get(
         &format!("measures/component?{query}"),
         &format!(
-            r#".component.measures | map({{key:.metric,value:(.value // .periods[0].value)}})
-           | from_entries | [.{prefix}lines_to_cover, .{prefix}coverage] | @tsv"#
+            r#".component | select(.key == "{KEY}" and (.measures | type) == "array")
+           | .measures | if . == [] then . else map({{key:.metric,value:(.value // .periods[0].value)}})
+           | from_entries | [.{prefix}lines_to_cover, .{prefix}coverage] | @tsv end"#
         ),
     )?;
-    let (lines, percentage) = totals
-        .trim_end_matches('\n')
-        .split_once('\t')
-        .ok_or("missing metrics")?;
-    let lines = lines.parse::<u64>()?;
-    if lines == 0 && percentage.is_empty() && paths.is_empty() && pr_id.is_some() {
+    // SonarCloud can return an empty measures array for a PR containing only excluded files.
+    let totals = totals.trim_end_matches('\n');
+    if pr_id.is_some() && paths.is_empty() && matches!(totals, "0\t" | "[]") {
         verify_revision(revision, pr_id, &get)?;
         return Ok("No new coverable lines".to_owned());
     }
+    let (lines, percentage) = totals.split_once('\t').ok_or("missing metrics")?;
+    let lines = lines.parse::<u64>()?;
     let coverage = percentage.parse::<f64>().unwrap_or_default();
     if lines == 0 || !(coverage > 0.0 && coverage <= 100.0) {
         return Err("missing or empty coverage for measured Rust files".into());

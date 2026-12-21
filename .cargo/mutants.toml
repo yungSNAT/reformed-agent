@@ -9,7 +9,51 @@ exclude_globs = [
     "crates/hermes-config/src/managed_policy/windows.rs",
     "crates/hermes-config/src/pinned_dir/windows.rs",
     "crates/hermes-desktop-gateway/src/chat/image_path_windows.rs",
+    "crates/hermes-parity-tools/src/script_helpers_windows.rs",
     # The Linux runner has no battery hardware and cannot exercise the Windows API.
     # Keep the sysfs and Win32 decoding, caching and status text in the mutation gate.
     "crates/hermes-cli/src/battery/hardware.rs",
+]
+# Equivalent mutant: no input can tell it apart from the original.
+# - positive_duration_until: at target == now the duration is zero, which
+#   clamp_positive rejects.
+# Hanging mutants: the mutated code never finishes, so cargo-mutants times out.
+# - retry_sqlite_busy: an unconditional guard retries permanent errors forever.
+# - SseEvents::next returning a constant event keeps every
+#   `while let Some(..) = events.next().await` reader spinning. The `None`
+#   mutant stays in the gate.
+# - `+` to `*` in SseBuffer::push leaves the separator at the front of `rest`,
+#   so the loop finds it again for ever. The `+` to `-` mutant stays in the gate.
+exclude_re = [
+    "error_body_reset\\.rs:.*replace > with >= in positive_duration_until",
+    "webhook_replay\\.rs:.*replace match guard .* with true in retry_sqlite_busy",
+    "sse_buffer\\.rs:.*replace SseEvents::next -> .* with Some\\(Ok\\(",
+    "sse_buffer\\.rs:.*replace \\+ with \\* in SseBuffer::push$",
+    # Recovery markers. O_NOFOLLOW and O_NONBLOCK share no bits, so `^` equals `|`.
+    # The reparse-point test is in a #[cfg(windows)] block the Linux run never compiles.
+    "attempts\\.rs:.*replace \\| with \\^ in open_regular_no_follow$",
+    "attempts\\.rs:.*replace (\\|\\| with &&|& with [|^]|!= with ==) in is_symlink_or_reparse$",
+    # models_dev/cache.rs (hermes-intelligence):
+    # - unix_no_follow_nonblock_flags: `|` to `^` is equivalent, as O_NOFOLLOW and
+    #   O_NONBLOCK share no bits. Lines 36 (Linux on arm, aarch64 and powerpc) and
+    #   51 (macOS and the BSDs) are not compiled on the x86_64 Linux runner; there
+    #   unix_no_follow_nonblock_flags_sets_both_flags catches their `|` to `&`.
+    # - load: the NotFound guard only decides whether a debug line is logged; every
+    #   read error returns None.
+    "models_dev/cache\\.rs:.*replace \\| with \\^ in unix_no_follow_nonblock_flags$",
+    "models_dev/cache\\.rs:(36|51):.*replace \\| with & in unix_no_follow_nonblock_flags$",
+    "models_dev/cache\\.rs:.*replace match guard e\\.kind\\(\\) == .* with (true|false) in load$",
+    "models_dev/cache\\.rs:.*replace == with != in load$",
+    # Equivalent mutants in the fuzzy-patch similarity helpers:
+    # - sequence_similarity's 2 empty-input `||` checks are fast paths; with `&&`
+    #   the trimmed and LCS paths compute the same ratio for an empty side.
+    # - trivial_threshold_result: an out-of-range threshold is never exactly 0.0.
+    # - lcs_length: swapping outer and inner leaves the LCS length unchanged.
+    "file/similarity\\.rs:.*replace \\|\\| with && in sequence_similarity$",
+    "file/similarity\\.rs:.*replace < with <= in trivial_threshold_result$",
+    "file/similarity\\.rs:.*replace >= with < in lcs_length$",
+    # Slow mutant: upper_bounds_allow exists to skip the quadratic comparison.
+    # Returning true runs that comparison on the 2,000,000-character test input,
+    # so the run passes its time limit whatever the tests assert.
+    "file/similarity\\.rs:.*replace upper_bounds_allow -> bool with true$",
 ]
