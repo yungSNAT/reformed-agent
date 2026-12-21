@@ -31,19 +31,63 @@ pub(super) fn is_numeric_literal(raw: &str) -> bool {
         && raw.parse::<f64>().is_ok()
 }
 
+fn is_single_braced(v: &str) -> bool {
+    if !v.starts_with("${") {
+        return false;
+    }
+    let mut depth = 0usize;
+    for (idx, b) in v.bytes().enumerate().skip(1) {
+        if b == b'{' {
+            depth += 1;
+        } else if b == b'}' {
+            depth -= 1;
+            if depth == 0 {
+                return idx + 1 == v.len();
+            }
+        }
+    }
+    false
+}
+
+fn is_single_mustache(v: &str) -> bool {
+    if !v.starts_with("{{") {
+        return false;
+    }
+    let mut depth = 1usize;
+    let mut skip = false;
+    for (idx, pair) in v.as_bytes()[2..].windows(2).enumerate() {
+        if std::mem::take(&mut skip) {
+            continue;
+        }
+        if pair == b"{{" {
+            depth += 1;
+            skip = true;
+        } else if pair == b"}}" {
+            depth -= 1;
+            skip = true;
+            if depth == 0 {
+                return idx + 4 == v.len();
+            }
+        }
+    }
+    false
+}
+
+fn is_single_redacted_tag(v: &str) -> bool {
+    v.starts_with("[REDACTED") && v.as_bytes().iter().position(|&b| b == b']') == Some(v.len() - 1)
+}
+
 fn is_template_placeholder(v: &str) -> bool {
-    let braced =
-        (v.starts_with("${") && v.ends_with('}')) || (v.starts_with("{{") && v.ends_with("}}"));
     let dollar = v
         .strip_prefix('$')
         .is_some_and(|rest| !rest.is_empty() && rest.as_bytes().iter().all(is_word_byte));
-    braced || dollar
+    is_single_braced(v) || is_single_mustache(v) || dollar
 }
 
 pub(super) fn is_non_secret_value(raw: &str) -> bool {
     let v = raw.trim();
     v.bytes().all(|b| b == b'*')
-        || (v.starts_with("[REDACTED") && v.ends_with(']'))
+        || is_single_redacted_tag(v)
         || is_template_placeholder(v)
         || NON_SECRET_LITERALS
             .split('|')

@@ -58,10 +58,13 @@ fn escaped_quotes_close_at_the_matching_depth() {
         redact_json_fields(r#"{\"token\":\"abcdefghijklmnopqr\"}"#),
         r#"{\"token\":\"abcdef...opqr\"}"#
     );
-    assert_eq!(find_closing_quote(br#"a\"b""#, 0, b'"', 0), Some(5));
-    assert_eq!(find_closing_quote(br#"a\\""#, 0, b'"', 0), Some(4));
-    assert_eq!(find_closing_quote(br#"a\\\"b\""#, 0, b'"', 1), Some(8));
-    assert_eq!(find_closing_quote(b"abc\n\"", 0, b'"', 0), None);
+    assert_eq!(find_closing_quote(br#"a\"b""#, 0, b'"', 0, false), Some(5));
+    assert_eq!(find_closing_quote(br#"a\\""#, 0, b'"', 0, false), Some(4));
+    assert_eq!(
+        find_closing_quote(br#"a\\\"b\""#, 0, b'"', 1, false),
+        Some(8)
+    );
+    assert_eq!(find_closing_quote(b"abc\n\"", 0, b'"', 0, false), None);
     assert_eq!(
         redact_json_fields(r#"{"api_key":"a""token":"b"}"#),
         r#"{"api_key":"***""token":"***"}"#
@@ -146,6 +149,122 @@ fn unicode_hspace_nested_placeholders_and_single_quoted_backslashes_are_handled(
         redact_config_assignments("db_password: 'it''s-secret'"),
         "db_password: '***'"
     );
-    assert_eq!(find_closing_single_quote(b"abc\n'", 0), None);
-    assert_eq!(find_closing_single_quote(b"unclosed", 0), None);
+    assert_eq!(find_closing_single_quote(b"abc\n'", 0, false), None);
+    assert_eq!(find_closing_single_quote(b"unclosed", 0, false), None);
+}
+
+#[test]
+fn compound_placeholders_are_not_skipped_and_nested_ones_stay_intact() {
+    for compound in [
+        "${FIRST} password=canaryValue suffix=${LAST}",
+        "{{FIRST}} password=canaryValue suffix={{LAST}}",
+        "[REDACTED] password=canaryValue suffix=[x]",
+        "${name}x",
+        "{{name}}x",
+        "{{}",
+    ] {
+        assert!(!is_non_secret_value(compound), "{compound}");
+    }
+    for nested in [
+        "${a:-${b}}",
+        "{{a {{b}}}}",
+        "{{{{a}}}}",
+        "{{{{{a}}}}",
+        "[REDACTED_SECRET]",
+    ] {
+        assert!(is_non_secret_value(nested), "{nested}");
+    }
+
+    assert_eq!(
+        redact_password_assignments("password=${FIRST} password=canaryValue suffix=${LAST}"),
+        "[REDACTED_PASSWORD]"
+    );
+    assert_eq!(
+        redact_password_assignments("password={{FIRST}} password=canaryValue suffix={{LAST}}"),
+        "[REDACTED_PASSWORD]"
+    );
+    assert_eq!(
+        redact_password_assignments("password=[REDACTED] password=canaryValue suffix=[x]"),
+        "[REDACTED_PASSWORD]"
+    );
+    assert_eq!(
+        redact_env_assignments("TOKEN=\"${FIRST} TOKEN=canaryValue suffix=${LAST}\""),
+        "TOKEN=\"***\""
+    );
+    assert_eq!(
+        redact_env_assignments("TOKEN=\"{{FIRST}} TOKEN=canaryValue suffix={{LAST}}\""),
+        "TOKEN=\"***\""
+    );
+    assert_eq!(
+        redact_env_assignments("TOKEN=\"[REDACTED] TOKEN=canaryValue suffix=[x]\""),
+        "TOKEN=\"***\""
+    );
+}
+
+#[test]
+fn multiline_quoted_passwords_doubled_quote_previews_and_json_depth_bounds() {
+    assert_eq!(
+        redact_password_assignments("password=\"line1\nline2\""),
+        "[REDACTED_PASSWORD]"
+    );
+    assert_eq!(
+        redact_password_assignments("password=\"abc\ndef\""),
+        "[REDACTED_PASSWORD]"
+    );
+    assert_eq!(
+        redact_password_assignments("passwd=\"ab\\\"cd\nef\""),
+        "[REDACTED_PASSWORD]"
+    );
+    assert_eq!(
+        redact_password_assignments("password: 'hunter2hunter2\ndef'"),
+        "[REDACTED_PASSWORD]"
+    );
+    assert_eq!(
+        redact_password_assignments("password: 'abc\ndef'"),
+        "[REDACTED_PASSWORD]"
+    );
+    assert_eq!(
+        redact_password_assignments("pwd: 'it''s\nsecret'"),
+        "[REDACTED_PASSWORD]"
+    );
+    assert_eq!(
+        redact_password_assignments("password=\"abc\""),
+        "password=\"abc\""
+    );
+    assert_eq!(
+        redact_password_assignments("password=\"${DB_PASS}\""),
+        "password=\"${DB_PASS}\""
+    );
+    assert_eq!(
+        redact_password_assignments("password=\"unclosed\nother=visible"),
+        "[REDACTED_PASSWORD]\nother=visible"
+    );
+
+    // Doubled single quotes in long YAML scalars must never be split by previews.
+    assert_eq!(
+        redact_config_assignments("api_key: 'abcde''abcdefghijklmnop'"),
+        "api_key: '***'"
+    );
+
+    // JSON escape depth boundary: d = 7 is masked, d = 8 is skipped, and distinct depths stay linear.
+    let s7 = "\\".repeat(7);
+    assert_eq!(
+        redact_json_fields(&format!("{s7}\"token{s7}\":{s7}\"secret{s7}\"")),
+        format!("{s7}\"token{s7}\":{s7}\"***{s7}\"")
+    );
+    let s8 = "\\".repeat(8);
+    let too_deep = format!("{s8}\"token{s8}\":{s8}\"secret{s8}\"");
+    assert_eq!(redact_json_fields(&too_deep), too_deep);
+
+    let mut adversarial = String::new();
+    for d in 128..256 {
+        let bs = "\\".repeat(d);
+        adversarial.push_str(&bs);
+        adversarial.push_str("\"token");
+        adversarial.push_str(&bs);
+        adversarial.push_str("\":");
+        adversarial.push_str(&bs);
+        adversarial.push('\'');
+    }
+    assert_eq!(redact_json_fields(&adversarial), adversarial);
 }

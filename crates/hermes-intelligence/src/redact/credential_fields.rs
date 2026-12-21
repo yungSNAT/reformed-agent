@@ -16,6 +16,7 @@ use credential_keys::{
 };
 
 const MAX_KEY_BYTES: usize = 128;
+const MAX_JSON_ESCAPE_SLASHES: usize = 7;
 
 fn take_while_end(bytes: &[u8], start: usize, pred: fn(&u8) -> bool) -> usize {
     start + bytes[start..].iter().take_while(|&&b| pred(&b)).count()
@@ -36,8 +37,9 @@ pub(super) fn mask_token(value: &str) -> String {
 }
 
 fn mask_scalar(value: &str) -> String {
-    // Retaining only part of an escape can invalidate an enclosing JSON string.
+    // Retaining only part of an escape or doubled quote can invalidate an enclosing scalar.
     if value.contains('\\')
+        || value.contains("''")
         || is_numeric_literal(value)
         || value.as_bytes().iter().any(u8::is_ascii_whitespace)
     {
@@ -72,11 +74,17 @@ fn scan_key_end(bytes: &[u8], start: usize) -> usize {
 }
 
 /// Finds the byte offset immediately after the matching closing quote at escape
-/// depth `esc_len`, stopping at newlines.
-fn find_closing_quote(bytes: &[u8], body_start: usize, delim: u8, esc_len: usize) -> Option<usize> {
+/// depth `esc_len`, optionally stopping at newlines.
+fn find_closing_quote(
+    bytes: &[u8],
+    body_start: usize,
+    delim: u8,
+    esc_len: usize,
+    allow_newline: bool,
+) -> Option<usize> {
     let (period, mut slashes) = (2 * (esc_len + 1), 0usize);
     for (offset, &b) in bytes[body_start..].iter().enumerate() {
-        if b == b'\n' {
+        if !allow_newline && b == b'\n' {
             return None;
         }
         if b == b'\\' {
@@ -129,6 +137,7 @@ fn parse_json_key_header(
     let close_slashes = close_q - key_end;
     if key_end == key_start
         || close_slashes > open_slashes
+        || close_slashes > MAX_JSON_ESCAPE_SLASHES
         || bytes.get(close_q) != Some(&key_quote)
         || !is_credential_key(&text[key_start..key_end])
     {
@@ -149,7 +158,7 @@ fn try_redact_json_quoted(text: &str, hdr: &JsonKeyHeader) -> Option<(usize, Str
     {
         return None;
     }
-    let close_end = find_closing_quote(bytes, quote_pos + 1, val_quote, hdr.close_slashes)?;
+    let close_end = find_closing_quote(bytes, quote_pos + 1, val_quote, hdr.close_slashes, false)?;
     let inner = &text[quote_pos + 1..close_end - 1 - hdr.close_slashes];
     if is_skip_value(inner, hdr.key_quote == b'"' && val_quote == b'"') {
         return None;
@@ -223,7 +232,7 @@ pub(super) fn redact_json_fields(text: &str) -> String {
 fn scan_env_value(bytes: &[u8], val_start: usize) -> Option<(usize, usize, usize)> {
     let &first = bytes.get(val_start)?;
     let start = if b"\"'".contains(&first) {
-        if let Some(close_end) = find_closing_quote(bytes, val_start + 1, first, 0) {
+        if let Some(close_end) = find_closing_quote(bytes, val_start + 1, first, 0, false) {
             return Some((val_start + 1, close_end - 1, close_end));
         }
         val_start + 1
@@ -308,6 +317,15 @@ pub(super) fn redact_env_assignments(text: &str) -> String {
     scan_word_replacements(text, match_env_assign)
 }
 
+fn scan_password_quoted(bytes: &[u8], val_start: usize) -> Option<(usize, usize, usize)> {
+    let close_end = match *bytes.get(val_start)? {
+        b'"' => find_closing_quote(bytes, val_start + 1, b'"', 0, true)?,
+        b'\'' => find_closing_single_quote(bytes, val_start + 1, true)?,
+        _ => return None,
+    };
+    Some((val_start + 1, close_end - 1, close_end))
+}
+
 fn match_password_assign(text: &str, start: usize) -> Option<WordMatch> {
     let bytes = text.as_bytes();
     let key_end = take_while_end(bytes, start, u8::is_ascii_alphabetic);
@@ -321,7 +339,9 @@ fn match_password_assign(text: &str, start: usize) -> Option<WordMatch> {
         .strip_suffix('-')
         .unwrap_or(prefix)
         .trim_end_matches([' ', '\t']);
-    let (inner_s, inner_e, total_e) = if !b"\"'#".contains(bytes.get(val_start)?)
+    let (inner_s, inner_e, total_e) = if let Some(span) = scan_password_quoted(bytes, val_start) {
+        span
+    } else if !b"\"'#".contains(bytes.get(val_start)?)
         && (prefix.is_empty() || prefix.ends_with(['\n', '\r']))
     {
         let line = text[val_start..].split(['\n', '\r']).next()?;
@@ -369,7 +389,7 @@ fn strip_config_prefix(body: &str) -> Option<usize> {
 fn parse_config_key(body: &str, start: usize) -> Option<(&str, usize, bool)> {
     let bytes = body.as_bytes();
     if b"\"'".contains(&bytes[start]) {
-        let close = find_closing_quote(bytes, start + 1, bytes[start], 0)?;
+        let close = find_closing_quote(bytes, start + 1, bytes[start], 0, false)?;
         return Some((&body[start + 1..close - 1], close, true));
     }
     (bytes[start].is_ascii_alphabetic() || bytes[start] == b'_').then(|| {
@@ -386,11 +406,15 @@ fn parse_config_assign(body: &str) -> Option<(u8, usize)> {
     (!skip && is_credential_key(key)).then_some((sep, val_start))
 }
 
-fn find_closing_single_quote(bytes: &[u8], body_start: usize) -> Option<usize> {
+fn find_closing_single_quote(
+    bytes: &[u8],
+    body_start: usize,
+    allow_newline: bool,
+) -> Option<usize> {
     let mut iter = bytes.iter().enumerate().skip(body_start);
     while let Some((idx, &byte)) = iter.next() {
         match byte {
-            b'\n' => return None,
+            b'\n' if !allow_newline => return None,
             b'\'' if bytes.get(idx + 1) == Some(&b'\'') => {
                 let _ = iter.next();
             }
@@ -403,9 +427,9 @@ fn find_closing_single_quote(bytes: &[u8], body_start: usize) -> Option<usize> {
 
 fn config_quoted_span(body: &str, val_start: usize, quote: u8) -> Option<(usize, usize)> {
     let close = if quote == b'\'' {
-        find_closing_single_quote(body.as_bytes(), val_start + 1)?
+        find_closing_single_quote(body.as_bytes(), val_start + 1, false)?
     } else {
-        find_closing_quote(body.as_bytes(), val_start + 1, quote, 0)?
+        find_closing_quote(body.as_bytes(), val_start + 1, quote, 0, false)?
     };
     let tail = body[close..].trim_start_matches([' ', '\t']);
     let ok = tail.is_empty() || tail.as_bytes().first().is_some_and(|b| b"#,;".contains(b));
