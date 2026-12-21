@@ -14,6 +14,19 @@ on:
 
 permissions: {}
 
+concurrency:
+  group: >-
+    ${{ github.event_name == 'workflow_run' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event != 'workflow_dispatch' &&
+        format('sonar-{0}-{1}-{2}-{3}',
+          github.event.workflow_run.workflow_id,
+          github.event.workflow_run.event,
+          github.event.workflow_run.head_repository.id || github.run_id,
+          github.event.workflow_run.head_branch || github.run_id) ||
+        format('sonar-{0}-{1}', github.event_name, inputs.run_id || github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event != 'workflow_dispatch' }}
+
 env:
   RUN_ID: ${{ inputs.run_id || github.event.workflow_run.id }}
   MODE: ${{ vars.SONAR_CI_MODE }}
