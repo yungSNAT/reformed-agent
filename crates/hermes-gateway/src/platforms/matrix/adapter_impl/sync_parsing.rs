@@ -200,14 +200,15 @@ impl MatrixAdapter {
     fn kill_process_tree(child: &mut std::process::Child) -> bool {
         let pid = child.id();
         #[cfg(unix)]
-        let killed = Command::new(resolve_unix_kill_path_with(std::path::Path::exists))
-            .env_clear()
-            .args(["-s", "KILL", "--", &format!("-{pid}")])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success());
+        let killed = {
+            use nix::sys::signal::{killpg, Signal};
+            use nix::unistd::Pid;
+
+            // The bridge leads its own group, even if it exits before its pipes close.
+            i32::try_from(pid).is_ok_and(|group| {
+                matches!(group, 2..) && killpg(Pid::from_raw(group), Signal::SIGKILL).is_ok()
+            })
+        };
         #[cfg(windows)]
         let killed = windows_taskkill_command().is_some_and(|mut command| {
             command
@@ -396,27 +397,10 @@ impl MatrixAdapter {
     }
 }
 
-#[cfg(any(unix, test))]
-const UNIX_KILL_CANDIDATES: &[&str] = &["/bin/kill", "/usr/bin/kill"];
-
 #[cfg(windows)]
 fn windows_taskkill_command() -> Option<Command> {
     let system = std::path::PathBuf::from(winsafe::GetSystemDirectory().ok()?);
     let mut command = Command::new(system.join("taskkill.exe"));
     command.env_clear().env("SystemRoot", system.parent()?);
     Some(command)
-}
-
-#[cfg(any(unix, test))]
-fn resolve_unix_kill_path_with<F>(exists: F) -> std::path::PathBuf
-where
-    F: Fn(&std::path::Path) -> bool,
-{
-    for candidate in UNIX_KILL_CANDIDATES {
-        let path = std::path::Path::new(candidate);
-        if exists(path) {
-            return path.to_path_buf();
-        }
-    }
-    std::path::PathBuf::from(UNIX_KILL_CANDIDATES[0])
 }

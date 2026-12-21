@@ -1,4 +1,5 @@
 use super::*;
+#[cfg(windows)]
 use std::path::{Path, PathBuf};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -297,18 +298,35 @@ fn taskkill_uses_the_windows_system_directory() {
     );
 }
 
+#[cfg(unix)]
 #[test]
-fn resolve_unix_kill_path_prefers_bin_then_usr_bin_with_fallback() {
-    assert_eq!(
-        resolve_unix_kill_path_with(|p| p == Path::new("/bin/kill")),
-        PathBuf::from("/bin/kill")
-    );
-    assert_eq!(
-        resolve_unix_kill_path_with(|p| p == Path::new("/usr/bin/kill")),
-        PathBuf::from("/usr/bin/kill")
-    );
-    assert_eq!(
-        resolve_unix_kill_path_with(|_| false),
-        PathBuf::from("/bin/kill")
-    );
+fn bridge_cleanup_kills_the_whole_process_group() {
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+
+    for leader_exited in [false, true] {
+        let mut bridge = Command::new("cat")
+            .stdin(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let group = i32::try_from(bridge.id()).unwrap();
+        let peer = Command::new("sleep")
+            .arg("5")
+            .stdout(Stdio::piped())
+            .process_group(group)
+            .spawn()
+            .unwrap();
+        if leader_exited {
+            // Let the bridge exit whilst its peer still holds a pipe open.
+            drop(bridge.stdin.take());
+            assert!(bridge.wait().unwrap().success());
+        }
+        let killed = MatrixAdapter::kill_process_tree(&mut bridge);
+        let output = peer.wait_with_output().unwrap();
+        assert!(killed);
+        assert_eq!(
+            output.status.signal(),
+            Some(nix::sys::signal::Signal::SIGKILL as i32)
+        );
+    }
 }

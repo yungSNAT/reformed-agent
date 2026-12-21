@@ -561,6 +561,7 @@ mod slash_command_text;
 include!("gateway/slash_command_methods.rs");
 
 include!("gateway/routing_send.rs");
+mod agent_turn;
 mod reply_recovery_methods;
 #[cfg(test)]
 use reply_recovery_methods::*;
