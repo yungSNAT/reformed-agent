@@ -82,6 +82,8 @@ fn validate_base_url_rejects_userinfo_controls_backslashes_and_fragments() {
         "https://api.mem0.ai\n/v1",
         "https://api.mem0.ai\r/v1",
         "https://api.mem0.ai\t/v1",
+        "https://api.mem0.ai/v1\n",
+        "https://api.mem0.ai/a b",
         "https://api.mem0.ai /v1",
         "http://127.0.0.1\\@evil.test",
         "https://api.mem0.ai\\v1",
@@ -114,6 +116,17 @@ fn validate_base_url_rejects_userinfo_controls_backslashes_and_fragments() {
         assert!(
             err.contains("Invalid Mem0 base URL"),
             "unexpected error for {candidate:?}: {err}"
+        );
+    }
+}
+
+#[test]
+fn invalid_bracketed_hosts_fail_before_url_normalisation() {
+    for url in ["https://[]", "https://[[::1]"] {
+        let error = http_guard::validate_base_url(url, "Mem0").unwrap_err();
+        assert!(
+            error.contains("invalid host or embedded userinfo"),
+            "{error}"
         );
     }
 }
@@ -288,6 +301,21 @@ fn memory_json_rejects_invalid_utf8_before_decoding() {
         .expect_err("invalid UTF-8 must not alter stored memory");
     assert!(error.contains("parse error"), "{error}");
     assert!(!error.contains("test-key"), "{error}");
+}
+
+#[test]
+fn memory_responses_allow_four_mib_for_json_and_64_kib_for_errors() {
+    assert_eq!(http_guard::MAX_JSON_RESPONSE_BYTES, 4 * 1024 * 1024);
+    assert_eq!(http_guard::MAX_ERROR_BODY_BYTES, 64 * 1024);
+}
+
+#[test]
+fn redaction_preserves_separators_and_complete_bodies_at_the_limit() {
+    let body = "é BeArEr abc,X-API-key:\t  def; Bearer ";
+    assert_eq!(
+        http_guard::read_bounded_error_reader(body.as_bytes(), body.len(), Some("abc")),
+        "é BeArEr [REDACTED],X-API-key:\t  [REDACTED]; Bearer [REDACTED]"
+    );
 }
 
 #[test]

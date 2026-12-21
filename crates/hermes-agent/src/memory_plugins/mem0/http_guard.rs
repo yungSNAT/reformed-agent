@@ -261,14 +261,17 @@ pub(in crate::memory_plugins) fn pooled_client(
     })
 }
 
-fn redact_prefix_token(input: &str, prefix_lower: &str) -> String {
-    let lower = input.to_ascii_lowercase();
+fn redact_prefix_token(mut input: &str, prefix: &str) -> String {
     let mut out = String::with_capacity(input.len());
-    let mut cursor = 0;
-    while let Some(rel) = lower[cursor..].find(prefix_lower) {
-        let value_start = cursor + rel + prefix_lower.len();
-        out.push_str(&input[cursor..value_start]);
-        let rest = &input[value_start..];
+    while let Some(start) = input
+        .as_bytes()
+        .windows(prefix.len())
+        .position(|window| window.eq_ignore_ascii_case(prefix.as_bytes()))
+    {
+        let (before, matched) = input.split_at(start);
+        let (label, rest) = matched.split_at(prefix.len());
+        out.push_str(before);
+        out.push_str(label);
         let trimmed = rest.trim_start_matches([' ', '\t']);
         let ws_len = rest.len() - trimmed.len();
         out.push_str(&rest[..ws_len]);
@@ -276,9 +279,9 @@ fn redact_prefix_token(input: &str, prefix_lower: &str) -> String {
             .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ';'))
             .unwrap_or(trimmed.len());
         out.push_str("[REDACTED]");
-        cursor = value_start + ws_len + tok_len;
+        input = &trimmed[tok_len..];
     }
-    out.push_str(&input[cursor..]);
+    out.push_str(input);
     out
 }
 
@@ -297,10 +300,7 @@ pub(super) fn truncate_utf8_preview(text: &str, max_bytes: usize) -> String {
     if text.len() <= max_bytes {
         return text.to_string();
     }
-    let mut end = max_bytes;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
+    let end = text.floor_char_boundary(max_bytes);
     format!("{}...[truncated]", &text[..end])
 }
 

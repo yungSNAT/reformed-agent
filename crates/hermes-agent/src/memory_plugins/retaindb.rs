@@ -1341,7 +1341,7 @@ mod tests {
         let path = tmp.path().join("sample.txt");
         let args = json!({"local_path": path});
         let file = std::fs::File::create(&path).unwrap();
-        let limit = http_guard::MAX_FILE_CONTENT_BYTES as u64;
+        let limit = 4 * 1024 * 1024;
         file.set_len(limit).unwrap();
         prepare_upload_form(&args).unwrap();
         file.set_len(limit + 1).unwrap();
@@ -1425,6 +1425,34 @@ mod tests {
         assert!(ingest.starts_with("POST /v1/files/file-1/ingest HTTP/1.1"));
         assert!(ingest.contains("\"user_id\":\"user-1\""));
         assert!(ingest.contains("\"agent_id\":\"agent-1\""));
+    }
+
+    #[test]
+    fn retaindb_context_query_includes_the_current_user_and_session() {
+        let st = state_for("http://127.0.0.1:9".into(), PathBuf::new());
+        assert_eq!(
+            context_query_body(&st, "recent notes"),
+            json!({
+                "project": "proj",
+                "query": "recent notes",
+                "user_id": "user-1",
+                "session_id": "session-1",
+                "include_memories": true,
+                "max_tokens": 1200,
+            })
+        );
+    }
+
+    #[test]
+    fn retaindb_text_limit_counts_characters_and_reports_only_actual_truncation() {
+        let info = json!({"mime_type": "text/plain"});
+        let text = "é".repeat(32_000);
+        let full = format_read_file_result("id", &info, text.as_bytes());
+        assert_eq!(full["content"], text);
+        assert_eq!(full["truncated"], false);
+        let over = format_read_file_result("id", &info, format!("{text}x").as_bytes());
+        assert_eq!(over["content"], text);
+        assert_eq!(over["truncated"], true);
     }
 
     #[test]

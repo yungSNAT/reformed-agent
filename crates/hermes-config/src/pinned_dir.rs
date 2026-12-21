@@ -302,6 +302,10 @@ mod tests {
         ));
         assert!(root.read_regular_file("link").is_err());
         assert!(root.lock_existing_regular_file("link").is_err());
+        let file = outside.join("file");
+        std::fs::write(&file, b"outside").unwrap();
+        std::os::unix::fs::symlink(file, tmp.path().join("file-link")).unwrap();
+        assert!(root.open_regular_file(OsStr::new("file-link")).is_err());
         let entries = root.list_entries_with_stats().unwrap();
         assert!(entries
             .iter()

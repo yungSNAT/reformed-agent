@@ -18,6 +18,13 @@ fn directory_flags(mut flags: libc::c_int) -> libc::c_int {
     flags
 }
 
+fn regular_file_flags(mut flags: libc::c_int) -> libc::c_int {
+    flags |= libc::O_NOFOLLOW;
+    flags |= libc::O_NONBLOCK;
+    flags |= libc::O_CLOEXEC;
+    flags
+}
+
 pub struct PinnedDir {
     dir: File,
 }
@@ -234,7 +241,7 @@ impl PinnedDir {
     }
 
     pub fn lock_existing_regular_file(&self, name: &str) -> io::Result<Option<File>> {
-        let flags = libc::O_RDWR | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
+        let flags = regular_file_flags(libc::O_RDWR);
         let Some(file) = openat_file(self.dir.as_raw_fd(), name, flags)? else {
             return Ok(None);
         };
@@ -278,7 +285,7 @@ impl PinnedDir {
 
     /// Open one regular file relative to this directory without following links.
     pub fn open_regular_file(&self, name: &OsStr) -> io::Result<File> {
-        let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
+        let flags = regular_file_flags(libc::O_RDONLY);
         let file = openat_file_os(self.dir.as_raw_fd(), name, flags)?
             .ok_or_else(|| io::Error::new(ErrorKind::NotFound, "entry disappeared"))?;
         ensure_regular_file(&file)?;
@@ -298,6 +305,16 @@ mod tests {
             libc::O_NONBLOCK | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC
         );
         assert_eq!(directory_flags(flags), flags);
+    }
+
+    #[test]
+    fn regular_file_flags_preserve_the_access_mode() {
+        for mode in [libc::O_RDONLY, libc::O_RDWR] {
+            assert_eq!(
+                regular_file_flags(mode),
+                mode | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC
+            );
+        }
     }
 
     #[test]
