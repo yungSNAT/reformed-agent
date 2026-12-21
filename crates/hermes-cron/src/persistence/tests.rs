@@ -426,6 +426,26 @@ fn sqlite_refuses_directory_sidecar_before_open() {
     assert!(!db_path.exists(), "db file must not be created on refusal");
 }
 
+#[tokio::test]
+async fn sqlite_refuses_hard_linked_databases_and_sidecars_before_open() {
+    let dir = tempdir().unwrap();
+    let original = dir.path().join("unrelated");
+    std::fs::write(&original, b"keep me").unwrap();
+    restrict_fixture_mode(&original).await;
+    let db = dir.path().join("cron.db");
+    for path in sqlite_hardening::sqlite_sidecar_paths(&db)
+        .into_iter()
+        .chain([db.clone()])
+    {
+        std::fs::hard_link(&original, &path).unwrap();
+        let err = sqlite_hardening::prepare_sqlite_path(&db).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        assert_eq!(std::fs::read(&original).unwrap(), b"keep me");
+        std::fs::remove_file(path).unwrap();
+        assert!(!db.exists());
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn sqlite_creates_owner_only_parent_db_and_sidecar_modes() {

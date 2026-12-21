@@ -34,6 +34,12 @@ pub(super) fn open_hardened_connection(db_path: &Path) -> Result<Connection, Cro
 
 /// Verify parent, sidecars, and database file before SQLite opens the path.
 pub(super) fn prepare_sqlite_path(db_path: &Path) -> io::Result<()> {
+    if db_path.as_os_str().is_empty() || db_path.as_os_str() == ":memory:" {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "cron jobs require a persistent SQLite file",
+        ));
+    }
     ensure_owner_only_parent(db_path)?;
     verify_sqlite_sidecars(db_path)?;
     verify_or_create_db_file(db_path)
@@ -177,6 +183,16 @@ fn verify_existing_regular_file(path: &Path, meta: &fs::Metadata) -> io::Result<
         ));
     }
     #[cfg(unix)]
+    let links = Some(std::os::unix::fs::MetadataExt::nlink(meta));
+    #[cfg(windows)]
+    let links = hermes_config::file_identity(path).map(|id| id.links);
+    if links != Some(1) {
+        return Err(perm_denied(format!(
+            "SQLite file must have exactly one hard link: {}",
+            path.display()
+        )));
+    }
+    #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
         validate_unix_file_mode(path, meta.mode())?;
@@ -260,8 +276,14 @@ fn configure_connection(conn: &mut Connection) -> Result<(), CronPersistenceErro
     conn.pragma_update(None, "trusted_schema", "OFF")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.pragma_update(None, "secure_delete", "ON")?;
+    let mode: String =
+        retry_sqlite_busy(|| conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0)))?;
+    if !mode.eq_ignore_ascii_case("wal") {
+        return Err(CronPersistenceError::Sqlite(format!(
+            "cron jobs require WAL mode, SQLite returned {mode}"
+        )));
+    }
     retry_sqlite_busy(|| {
-        conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.execute_batch(CRON_JOBS_SCHEMA_SQL)
     })
@@ -271,6 +293,22 @@ fn configure_connection(conn: &mut Connection) -> Result<(), CronPersistenceErro
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn transient_database_names_are_rejected_before_open() {
+        for name in ["", ":memory:"] {
+            let err = prepare_sqlite_path(Path::new(name)).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        }
+    }
+
+    #[test]
+    fn a_non_wal_connection_must_not_initialise_the_schema() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        let err = configure_connection(&mut conn).unwrap_err();
+        assert!(err.to_string().contains("memory"));
+        assert!(!conn.table_exists(None, "cron_jobs").unwrap());
+    }
 
     #[test]
     fn unix_mode_uid_and_windows_reparse_validators_enforce_invariants() {
