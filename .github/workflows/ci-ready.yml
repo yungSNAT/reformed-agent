@@ -360,7 +360,7 @@ jobs:
             -p hermes-config -p hermes-core -p hermes-environments -p hermes-mcp -p hermes-parity-tools -p hermes-py `
             -p hermes-skills -p hermes-app-runtime -p reformed-desktop
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          foreach ($suite in @(
+          $suites = @(
             @{
               pkg = 'hermes-acp'
               filters = @('handler::file_uri::tests::')
@@ -530,15 +530,46 @@ jobs:
                 'sub_agent_orchestrator::recovery::attempts::tests::'
               )
             }
-          )) {
-            $features = @()
-            if ($suite.features) { $features = @('--features', $suite.features) }
-            $target = @('--lib')
-            if ($suite.bin) { $target = @('--bin', $suite.bin) }
-            $out = cargo llvm-cov --locked --no-report -p $suite.pkg @features @target -- --test-threads=1 @($suite.filters)
-            $rc = $LASTEXITCODE
-            $out | Write-Host
-            if ($rc -ne 0) { exit $rc }
+          )
+          # Share one dependency build. Keep the CLI and credential tests on their own feature graphs.
+          $shared = $suites | Where-Object { !$_.bin -and $_.pkg -notin 'hermes-cli', 'hermes-auth' }
+          $dir = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'coverage-suites')
+          $packages = foreach ($suite in $shared) {
+            $suite.filters | Set-Content (Join-Path $dir "$($suite.pkg).filters")
+            '-p'
+            $suite.pkg
+            if ($suite.features) {
+              '--features'
+              "$($suite.pkg)/$($suite.features)"
+            }
+          }
+          # Cargo runs this once per library with that package's environment and working directory.
+          $runner = Join-Path $dir 'run.ps1'
+          @'
+          param($exe)
+          $ErrorActionPreference = 'Stop'
+          $file = Join-Path $PSScriptRoot $env:CARGO_PKG_NAME
+          $filters = @(Get-Content -LiteralPath "$file.filters")
+          if (!$filters.Count) { throw "No filters for $env:CARGO_PKG_NAME" }
+          & $exe --test-threads=1 @filters | Tee-Object -FilePath "$file.log"
+          exit $LASTEXITCODE
+          '@ | Set-Content $runner
+          $config = "target.x86_64-pc-windows-msvc.runner=['pwsh','-NoProfile','-File',$(ConvertTo-Json $runner)]"
+          cargo llvm-cov test --locked --no-report --lib @packages --config $config
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($suite in $suites) {
+            if ($suite -in $shared) {
+              $out = Get-Content -LiteralPath (Join-Path $dir "$($suite.pkg).log")
+            } else {
+              $features = @()
+              if ($suite.features) { $features = @('--features', $suite.features) }
+              $target = @('--lib')
+              if ($suite.bin) { $target = @('--bin', $suite.bin) }
+              $out = cargo llvm-cov --locked --no-report -p $suite.pkg @features @target -- --test-threads=1 @($suite.filters)
+              $rc = $LASTEXITCODE
+              $out | Write-Host
+              if ($rc -ne 0) { exit $rc }
+            }
             $passed = @(
               $out | ForEach-Object {
                 if ($_ -cmatch '^test (\S+) \.\.\. ok$') { $Matches[1] }
