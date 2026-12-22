@@ -106,6 +106,10 @@ fn every_drawn_pair_meets_its_minimum() {
             &[
                 (v.text_cursor.stroke.color, v.extreme_bg_color),
                 (v.selection.bg_fill, v.extreme_bg_color),
+                (v.selection.stroke.color, v.text_edit_bg_color()),
+                (v.code.stroke.color, v.code.bg_color),
+                (roles.neutral_text, roles.neutral_fill),
+                (roles.neutral_text, canvas),
             ],
         );
     }

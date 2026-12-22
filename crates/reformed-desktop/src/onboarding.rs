@@ -394,7 +394,7 @@ impl OnboardingFlow {
         }
         let mut emitted = None;
         let modal = egui::Modal::new(ui.scope_id().with("onboarding_modal"))
-            .backdrop_color(ui.visuals().panel_fill);
+            .backdrop_color(egui::Color32::TRANSPARENT);
         modal.show(ui.ctx(), |ui| {
             ui.heading("Configure your provider");
             ui.label("Choose how your local agent connects to a model.");

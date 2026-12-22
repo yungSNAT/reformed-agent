@@ -122,6 +122,45 @@ fn assert_button_colours(
 }
 
 #[test]
+fn focused_composer_keeps_its_outline_and_selected_glyphs_in_both_themes() {
+    use eframe::egui::{Modifiers, Shape};
+
+    let mut harness = harness();
+    harness.state_mut().composer = "Quartz".into();
+    for (theme, roles) in [
+        (ThemePreference::Dark, palette::DARK),
+        (ThemePreference::Light, palette::LIGHT),
+    ] {
+        harness.state_mut().theme = theme;
+        harness.run();
+        harness.get_by_label("Message").click();
+        harness.run();
+        harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        harness.run();
+        let bounds = harness.get_by_label("Message").rect();
+        let shapes = &harness.output().shapes;
+        assert!(shapes.iter().any(|shape| matches!(&shape.shape,
+            Shape::Rect(rect) if rect.rect.contains(bounds.center())
+                && rect.stroke.color == roles.text && rect.stroke.width >= 2.0
+        )));
+        let selection = harness.ctx.global_style().visuals.selection;
+        let text = shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                Shape::Text(text) if text.galley.text() == "Quartz" => Some(text),
+                _ => None,
+            })
+            .expect("selected composer text");
+        let row = &text.galley.rows[0];
+        let vertices = &row.visuals.mesh.vertices;
+        assert!(vertices.iter().any(|v| v.color == selection.bg_fill));
+        let glyphs = &vertices[row.visuals.glyph_vertex_range.clone()];
+        assert!(!glyphs.is_empty());
+        assert!(glyphs.iter().all(|v| v.color == selection.stroke.color));
+    }
+}
+
+#[test]
 fn disabled_send_draws_opaque_neutral_colours_in_both_themes() {
     let mut harness = harness();
     for (theme, roles) in [
@@ -135,7 +174,7 @@ fn disabled_send_draws_opaque_neutral_colours_in_both_themes() {
             "Send",
             roles.neutral_fill,
             roles.neutral_text,
-            Some(palette::NEUTRAL_BORDER),
+            Some(roles.neutral_text),
         );
     }
 }

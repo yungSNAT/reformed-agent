@@ -1,6 +1,6 @@
 //! Every colour the app draws, named by role. The values come from the
 //! project's palette. Focus uses a 2-pixel frame that stands 2 pixels off
-//! the widget. Selection reverses the canvas and text colours.
+//! the widget. Text selection shares its text colour with the focus stroke.
 
 use eframe::egui::{
     epaint::Shadow, Button, Color32, Response, RichText, Stroke, Theme, Ui, Visuals,
@@ -81,9 +81,15 @@ pub fn visuals(theme: Theme) -> Visuals {
     visuals.error_fg_color = visuals.warn_fg_color;
     visuals.code.bg_color = roles.neutral_fill;
     visuals.code.text_color = Some(roles.neutral_text);
-    visuals.code.stroke = Stroke::new(1.0, NEUTRAL_BORDER);
-    visuals.selection.bg_fill = roles.text;
-    visuals.selection.stroke.color = roles.canvas;
+    visuals.code.stroke = Stroke::new(1.0, roles.neutral_text);
+    // egui also uses this stroke around a focused text field. It must be
+    // legible on both the selected text background and the unselected field.
+    visuals.selection.bg_fill = if visuals.dark_mode {
+        NEUTRAL_BORDER
+    } else {
+        DARK_GOLD
+    };
+    visuals.selection.stroke = Stroke::new(2.0, roles.text);
     visuals.text_cursor.stroke.color = roles.text;
     visuals.ime_composition.active_underline_stroke.color = roles.text;
     visuals.ime_composition.inactive_underline_stroke.color = roles.frame;
@@ -132,7 +138,7 @@ pub(crate) fn button(ui: &mut Ui, enabled: bool, label: impl Into<String>) -> Re
         let roles = if ui.visuals().dark_mode { DARK } else { LIGHT };
         Button::new(label.color(roles.neutral_text))
             .fill(roles.neutral_fill)
-            .stroke(Stroke::new(1.0, NEUTRAL_BORDER))
+            .stroke(Stroke::new(1.0, roles.neutral_text))
     };
     ui.add_enabled(enabled, button)
 }
