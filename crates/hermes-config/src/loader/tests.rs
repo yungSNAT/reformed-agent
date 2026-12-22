@@ -895,6 +895,20 @@ fn owner_only_write_creates_an_owner_only_file() {
     crate::owner_only::assert_owner_only(&path);
 }
 
+#[test]
+fn owner_only_write_in_existing_dir_refuses_missing_parent_and_writes_existing_parent() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing_dir = dir.path().join("removed-skill");
+    let missing_path = missing_dir.join("config.yaml");
+    assert!(atomic_write_owner_only_in_existing_dir(&missing_path, b"k: 1").is_err());
+    assert!(!missing_dir.exists());
+
+    let existing_path = dir.path().join("config.yaml");
+    atomic_write_owner_only_in_existing_dir(&existing_path, b"k: 2").unwrap();
+    assert_eq!(std::fs::read(&existing_path).unwrap(), b"k: 2");
+    crate::owner_only::assert_owner_only(&existing_path);
+}
+
 #[cfg(windows)]
 #[test]
 fn owner_only_write_narrows_a_file_others_can_read() {

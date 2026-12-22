@@ -218,7 +218,7 @@ async fn contextlattice_reports_invalid_fallback_url_without_connecting() {
         .starts_with("contextlattice: unreachable ("));
     assert_eq!(
         status.preflight_line,
-        "contextlattice preflight: Rust-native memory write endpoint not-an-absolute-url/memory/write"
+        "contextlattice preflight: Rust-native memory write endpoint <invalid-url>/memory/write"
     );
 }
 
@@ -419,7 +419,9 @@ fn format_mission_board_renders_objective_and_oauth_rows() {
 async fn probe_contextlattice_health_reports_client_init_error() {
     let err_client = reqwest::Client::builder().user_agent("\n").build();
     assert!(err_client.is_err());
-    let line = probe_contextlattice_health("http://127.0.0.1:8075", err_client).await;
+    let base = "http://127.0.0.1:8075";
+    let url = reqwest::Url::parse(base).unwrap();
+    let line = probe_contextlattice_health(base, url, err_client).await;
     assert!(line.starts_with("contextlattice: client_error ("), "{line}");
 }
 

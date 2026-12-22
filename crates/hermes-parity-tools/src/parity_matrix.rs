@@ -13,7 +13,7 @@ use crate::git::{
     ensure_remote, fetch_remote_branch, git_text, ls_tree_blobs, python_lines, python_words,
 };
 use crate::py::{self, Py};
-use crate::report_io::{ensure_parent, resolve_argument, write_report};
+use crate::report_io::{ensure_parent, resolve_argument, truth as is_truthy, write_report};
 
 mod markdown;
 
@@ -376,18 +376,6 @@ fn divergence_coverage(
         ]));
     }
     Ok((report, covered.len()))
-}
-
-fn is_truthy(value: &Py) -> bool {
-    match value {
-        Py::Null => false,
-        Py::Bool(value) => *value,
-        Py::Int(value) => *value != 0,
-        Py::Float(value) => *value != 0.0,
-        Py::Str(value) => !value.is_empty(),
-        Py::List(value) => !value.is_empty(),
-        Py::Dict(value) => !value.is_empty(),
-    }
 }
 
 pub fn run(args: ParityMatrixArgs) -> Result<i32, String> {
