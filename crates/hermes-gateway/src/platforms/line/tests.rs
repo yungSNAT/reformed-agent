@@ -333,6 +333,34 @@ async fn recorded_fixture_webhook_rejects_bad_sig_oversized_and_closed_channel()
 }
 
 #[tokio::test]
+async fn allow_all_forwards_each_postback_without_an_event_id() {
+    let adapter = LineAdapter::new(LineConfig {
+        allow_all_users: true,
+        ..fixture_line_config("http://127.0.0.1:9".into())
+    })
+    .expect("allow-all adapter");
+    let (tx, mut rx) = mpsc::channel(2);
+    adapter.set_inbound_sender(tx).await;
+    let body = serde_json::to_vec(&json!({"events": [{
+        "type": "postback", "source": {"type": "user", "userId": "U2"},
+        "postback": {"data": "confirm"}
+    }]}))
+    .expect("postback");
+    let sig = sign_line("line-fixture-secret", &body);
+    for _ in 0..2 {
+        let sent = adapter
+            .handle_webhook_payload(&body, Some(&sig))
+            .await
+            .expect("signed postback");
+        assert_eq!(sent, 1);
+        let message = rx.try_recv().expect("forwarded postback");
+        assert_eq!(message.chat_id, "U2");
+        assert_eq!(message.text, "confirm");
+        assert!(message.message_id.is_none());
+    }
+}
+
+#[tokio::test]
 async fn webhook_fail_closed_allowlists_dedup_and_stop_clears_tx() {
     let deny_all = LineAdapter::new(LineConfig {
         allowed_users: Vec::new(),
