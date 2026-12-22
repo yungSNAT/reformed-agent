@@ -265,6 +265,7 @@ async fn recorded_fixture_loopback_irc_session_lifecycle() {
     let (port, seen, server_task) = spawn_mock_irc_server().await;
     let adapter = fixture_irc_adapter(port, false);
     assert_eq!(adapter.platform_name(), "irc");
+    assert!(adapter.splits_long_messages());
     assert!(adapter
         .send_message("#hermes", "early", None)
         .await

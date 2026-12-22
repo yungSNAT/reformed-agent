@@ -383,6 +383,10 @@ impl PlatformAdapter for IrcAdapter {
         ))
     }
 
+    fn splits_long_messages(&self) -> bool {
+        true
+    }
+
     fn is_running(&self) -> bool {
         self.base.is_running() && !self.reader_done.load(Ordering::Acquire)
     }
