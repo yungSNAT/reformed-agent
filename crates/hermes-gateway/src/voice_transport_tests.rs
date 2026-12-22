@@ -32,6 +32,70 @@ async fn configured_speech_routes_preserve_provider_response_formats() {
             matches!(error, AgentError::LlmApi(message) if message == "OpenAI Whisper error: fixture unavailable")
         );
 
+        // A default gateway must honour local routing before making a hosted request.
+        let config = hermes_config::hermes_home().join("config.yaml");
+        // A missing user-pinned binary works even on hosts without official builds.
+        let mut settings = serde_json::json!({"stt": {"provider": "local", "local": {
+            "model": "small", "binary": hermes_config::hermes_home().join("missing"),
+            "binary_sha256": "0".repeat(64)
+        }}});
+        tokio::fs::write(&config, settings.to_string())
+            .await
+            .unwrap();
+        let err = voice
+            .handle_voice_input(b"fixture audio", "wav")
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("install --model small"), "{err}");
+        tokio::fs::write(&config, "stt: [broken").await.unwrap();
+        let err = voice.transcribe(b"fixture audio", "wav").await.unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("Cannot read speech-to-text settings"),
+            "{err}"
+        );
+        settings["stt"]["provider"] = "openai".into();
+        settings["stt"]["local"]["model"] = "base".into();
+        tokio::fs::write(&config, settings.to_string())
+            .await
+            .unwrap();
+        std::env::set_var("HERMES_STT_PROVIDER", "local");
+        let error = voice.transcribe(b"fixture audio", "wav").await.unwrap_err();
+        assert!(
+            error.to_string().contains("install --model base"),
+            "{error}"
+        );
+        std::env::remove_var("HERMES_STT_PROVIDER");
+
+        voice.config.stt_provider = SttProvider::Local;
+        let error = voice.transcribe(b"fixture audio", "ogg").await.unwrap_err();
+        assert!(
+            matches!(&error, AgentError::LlmApi(message) if message.starts_with("Local STT error: local speech-to-text is not installed; run `reformed stt install --model base`")),
+            "{error:?}"
+        );
+        voice.config.stt_provider = SttProvider::Whisper;
+        settings["stt"].as_object_mut().unwrap().remove("provider");
+        settings["stt"]["local"]["vad"] = false.into();
+        tokio::fs::write(&config, settings.to_string())
+            .await
+            .unwrap();
+        let home = hermes_config::hermes_home();
+        let models = home.join("cache/stt/models");
+        tokio::fs::create_dir_all(&models).await.unwrap();
+        tokio::fs::write(models.join("ggml-base.bin"), b"fixture")
+            .await
+            .unwrap();
+        tokio::fs::write(home.join("missing"), b"invalid engine")
+            .await
+            .unwrap();
+        let err = voice.transcribe(b"fixture audio", "wav").await.unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("does not match its pinned SHA-256"),
+            "{err}"
+        );
+        tokio::fs::remove_file(&config).await.unwrap();
+
         let root = std::env::var(SPEECH_ROOT).unwrap();
         voice.openai_speech_url = format!("{root}/openai/v1/audio/speech").into();
         assert_eq!(

@@ -81,6 +81,8 @@ pub enum SttProvider {
     GroqWhisper,
     MistralVoxtral,
     DeepgramNova,
+    /// The opt-in whisper.cpp engine that `reformed stt install` puts on disk.
+    Local,
     Custom(String),
 }
 
@@ -242,7 +244,20 @@ impl VoiceManager {
     /// Transcribe an audio file to text (STT).
     pub async fn transcribe(&self, audio_data: &[u8], format: &str) -> Result<String, AgentError> {
         match &self.config.stt_provider {
-            SttProvider::Whisper => self.transcribe_whisper(audio_data, format).await,
+            SttProvider::Whisper | SttProvider::Local => {
+                let stt = hermes_tools::tools::transcription_local::load_stt_config()
+                    .map_err(AgentError::LlmApi)?;
+                if self.config.stt_provider == SttProvider::Local
+                    || hermes_tools::tools::transcription::use_local_transcription(
+                        &hermes_config::hermes_home(),
+                        &stt,
+                    )
+                {
+                    self.transcribe_local(audio_data, format, &stt).await
+                } else {
+                    self.transcribe_whisper(audio_data, format).await
+                }
+            }
             SttProvider::GroqWhisper => self.transcribe_groq(audio_data, format).await,
             SttProvider::MistralVoxtral => self.transcribe_mistral(audio_data, format).await,
             SttProvider::DeepgramNova => self.transcribe_deepgram(audio_data, format).await,
@@ -804,6 +819,35 @@ impl VoiceManager {
             .to_string();
 
         Ok(transcript)
+    }
+
+    /// Transcribes with the local engine through a temporary file named for `format`, as
+    /// `whisper-cli` and FFmpeg read files, not memory.
+    async fn transcribe_local(
+        &self,
+        audio_data: &[u8],
+        format: &str,
+        stt: &serde_json::Value,
+    ) -> Result<String, AgentError> {
+        let saving =
+            |e: std::io::Error| AgentError::Io(format!("Local STT cannot save the audio: {e}"));
+        let extension: String = format.chars().filter(char::is_ascii_alphanumeric).collect();
+        let audio = tempfile::Builder::new()
+            .prefix("reformed-voice-")
+            .suffix(&format!(".{extension}"))
+            .tempfile()
+            .map_err(saving)?;
+        tokio::fs::write(audio.path(), audio_data)
+            .await
+            .map_err(saving)?;
+        hermes_tools::tools::transcription_local::transcribe(
+            &hermes_config::hermes_home(),
+            stt,
+            audio.path(),
+            self.config.language.as_deref(),
+        )
+        .await
+        .map_err(|e| AgentError::LlmApi(format!("Local STT error: {e}")))
     }
 
     async fn transcribe_custom(

@@ -53,6 +53,7 @@ The descriptions are the binary's own `--help` text.
 | `reformed portal` | Nous Portal OAuth setup and status |
 | `reformed billing` | Nous Portal billing overview and explicit-confirmation billing actions |
 | `reformed doctor` | Check dependencies and configuration health |
+| `reformed stt` | Install, check or remove the opt-in local speech-to-text engine (whisper.cpp) |
 | `reformed update` | Check for updates, or install the newest verified release with `--apply` |
 | `reformed elite-check` | Run consolidated elite diagnostics and release gates |
 | `reformed systems` | Inspect implemented system surfaces: release, replay, MCP, ACP, handoff, providers, provenance |

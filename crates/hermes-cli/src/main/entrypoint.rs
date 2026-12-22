@@ -514,6 +514,7 @@ async fn run_prepared_cli(
             bundle,
         }) => run_doctor(cli, deep, self_heal, snapshot, snapshot_path, bundle).await,
         CliCommand::Update(UpdateArgs { apply, .. }) => run_update(apply).await,
+        CliCommand::Stt(SttArgs { action }) => hermes_cli::stt_command::run(action).await,
         CliCommand::EliteCheck(EliteCheckArgs { json, strict }) => {
             run_elite_check(cli, json, strict).await
         }

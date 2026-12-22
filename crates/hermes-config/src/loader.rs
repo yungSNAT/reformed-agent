@@ -1731,6 +1731,44 @@ fn parse_config_views(
     Ok(Some((map, config_json(path, text)?)))
 }
 
+/// A broken layer must not silently send a local recording to a hosted provider.
+/// Read the same files in priority order without changing the process environment.
+pub fn load_stt_config() -> Result<serde_json::Value, ConfigError> {
+    let mut stt = serde_json::Value::Null;
+    if !user_config_ignored() {
+        let home = paths::hermes_home();
+        for name in ["gateway.json", "config.yaml", "cli-config.yaml"] {
+            let path = home.join(name);
+            match std::fs::symlink_metadata(&path) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(io_to_config_error(e)),
+                Ok(_) => {}
+            }
+            let layer = if name == "gateway.json" {
+                load_from_json(&path)?
+            } else {
+                load_from_yaml(&path)?
+            };
+            if !layer.stt.is_null() {
+                deep_merge(&mut stt, &layer.stt);
+            }
+        }
+    }
+    if let Some((overlay, _)) =
+        try_load_managed_config_overlay().map_err(ConfigError::ParseError)?
+    {
+        if let Some(settings) = overlay.get("stt") {
+            deep_merge(&mut stt, settings);
+        }
+    }
+    if !(stt.is_null() || stt.is_object()) || stt.get("provider").is_some_and(|p| !p.is_string()) {
+        return Err(ConfigError::ParseError(
+            "invalid speech-to-text settings".into(),
+        ));
+    }
+    Ok(stt)
+}
+
 /// Load raw user config plus managed-scope overlay for standalone runtime readers.
 ///
 /// This intentionally returns a raw value instead of [`GatewayConfig`] so
