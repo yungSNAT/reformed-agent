@@ -135,14 +135,16 @@ impl SqliteSessionSearchBackend {
     }
 
     fn schema_ready(conn: &Connection) -> rusqlite::Result<bool> {
-        let objects: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM sqlite_master WHERE \
-             (type = 'table' AND name IN ('sessions', 'messages', 'messages_fts')) \
-             OR (type = 'index' AND name IN ('idx_messages_session', 'idx_messages_session_active')) \
-             OR (type = 'trigger' AND name IN ('messages_ai', 'messages_ad', 'messages_au'))",
-            [],
-            |row| row.get(0),
-        )?;
+        let objects: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE \
+                 (type = 'table' AND name IN ('sessions', 'messages', 'messages_fts')) \
+                 OR (type = 'index' AND name IN ('idx_messages_session', 'idx_messages_session_active')) \
+                 OR (type = 'trigger' AND name IN ('messages_ai', 'messages_ad', 'messages_au'))",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or_default();
         if objects != 8 {
             return Ok(false);
         }

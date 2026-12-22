@@ -185,14 +185,16 @@ fn create_owner_only(path: &Path) -> std::io::Result<()> {
 }
 
 fn schema_ready(db: &Connection) -> rusqlite::Result<bool> {
-    let objects: i64 = db.query_row(
-        "SELECT COUNT(*) FROM sqlite_master WHERE \
-         (type = 'table' AND name IN \
-          ('desktop_admissions', 'desktop_session_policy', 'desktop_session_defaults')) \
-         OR (type = 'index' AND name = 'desktop_admissions_input')",
-        [],
-        |row| row.get(0),
-    )?;
+    let objects: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE \
+             (type = 'table' AND name IN \
+              ('desktop_admissions', 'desktop_session_policy', 'desktop_session_defaults')) \
+             OR (type = 'index' AND name = 'desktop_admissions_input')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap_or_default();
     if objects != 4 {
         return Ok(false);
     }
