@@ -1,6 +1,8 @@
 //! Opt-in OSC 21337 indicators. Only fixed labels reach the terminal.
 use std::io::Write;
 
+use super::PickerKind;
+
 const IDLE: &str = "indicator=#5b5b63;status=Idle;status-color=";
 const BUSY: &str = "indicator=#9b7735;status=Working…;status-color=";
 const WAITING: &str = "indicator=#005eb8;status=Waiting;status-color=";
@@ -20,7 +22,7 @@ impl<W: Write> TabStatus<W> {
             Some(value) => value == "1",
         };
         let set = |key| env(key).is_some_and(|value| !value.is_empty());
-        let (prefix, suffix) = if !enabled || env("NO_COLOR").is_some() {
+        let (prefix, suffix) = if !enabled || set("NO_COLOR") {
             ("", "")
         } else if set("TMUX") {
             ("\x1bPtmux;\x1b\x1b]", "\x07\x1b\\")
@@ -42,8 +44,8 @@ impl<W: Write> TabStatus<W> {
         }
     }
 
-    pub(super) fn update(&mut self, processing: bool, waiting: bool) {
-        let label = if waiting {
+    pub(super) fn update(&mut self, processing: bool, picker: Option<&PickerKind>) {
+        let label = if matches!(picker, Some(PickerKind::InteractiveQuestion { .. })) {
             WAITING
         } else if processing {
             BUSY
@@ -88,13 +90,21 @@ mod tests {
             let mut tab = TabStatus::new(&mut bytes, |key| {
                 vars.iter().find(|v| v.0 == key).map(|v| v.1.to_owned())
             });
-            tab.update(false, false);
-            tab.update(false, false);
-            tab.update(true, false);
-            tab.update(true, true);
+            let question = PickerKind::InteractiveQuestion {
+                prompt: "Never send question text to the tab".into(),
+            };
+            tab.update(false, None);
+            tab.update(false, None);
+            tab.update(false, Some(&PickerKind::ModelProvider));
+            tab.update(false, Some(&PickerKind::Skin));
+            tab.update(false, Some(&PickerKind::Personality));
+            tab.update(false, Some(&PickerKind::Backtrack));
+            tab.update(true, None);
+            tab.update(true, Some(&PickerKind::Skin));
+            tab.update(true, Some(&question));
             tab.set(None);
             tab.set(None);
-            tab.update(false, true);
+            tab.update(false, Some(&question));
         }
         String::from_utf8(bytes).unwrap()
     }
@@ -108,7 +118,7 @@ mod tests {
             ""
         );
         assert_eq!(
-            sequence(&[("HERMES_TUI_TAB_STATUS", "1"), ("NO_COLOR", "")]),
+            sequence(&[("HERMES_TUI_TAB_STATUS", "1"), ("NO_COLOR", "1")]),
             ""
         );
         let mut unused = Vec::new();
@@ -125,10 +135,10 @@ mod tests {
         let mut tab = TabStatus::new(&mut full[..], |name| {
             (name == "HERMES_TUI_TAB_STATUS").then(|| "1".to_owned())
         });
-        tab.update(true, false);
+        tab.update(true, None);
         assert_eq!(tab.last, None);
         tab.output = &mut spare[..];
-        tab.update(true, false);
+        tab.update(true, None);
         assert_eq!(tab.last, Some(BUSY));
         drop(tab);
         assert!(spare.starts_with(b"\x1b]21337;indicator=#9b7735;status=Working"));
@@ -146,6 +156,7 @@ mod tests {
         );
         let enabled = ("HERMES_TUI_TAB_STATUS", "1");
         assert_eq!(sequence(&[enabled]), expected);
+        assert_eq!(sequence(&[enabled, ("NO_COLOR", "")]), expected);
         assert_eq!(sequence(&[("USER_TYPE", "ant")]), expected);
         assert_eq!(sequence(&[enabled, ("TMUX", ""), ("STY", "")]), expected);
         for term in [

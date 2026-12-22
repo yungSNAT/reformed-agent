@@ -557,7 +557,7 @@ Advanced per-platform knobs for throttling the outbound message batcher. Most us
 | `HERMES_TUI_LIGHT` | Set the TypeScript TUI to light (`1`) or dark (`0`). This setting takes priority over the other theme hints. |
 | `HERMES_TUI_THEME` | Choose `light` or `dark` for the TypeScript TUI. |
 | `HERMES_TUI_BACKGROUND` | Give the TypeScript TUI a 3 or 6 digit hexadecimal background hint such as `E5E4E2` or `000000`. |
-| `HERMES_TUI_TAB_STATUS` | Set to `1` to show activity in a compatible terminal tab during a native Rust TUI session. Set to `0` to disable it. Setting `NO_COLOR` suppresses the indicator. |
+| `HERMES_TUI_TAB_STATUS` | Set to `1` to show activity in a compatible terminal tab during a native Rust TUI session. Set to `0` to disable it. A non-empty `NO_COLOR` value suppresses the indicator. |
 | `HERMES_INFERENCE_MODEL` | Force the model for `hermes -z` / `hermes chat` without mutating `config.yaml`. Pairs with `HERMES_INFERENCE_PROVIDER`. Useful for scripted callers (sweeper, CI, batch runners) that need to override the default model per run. |
 
 ## Session Settings

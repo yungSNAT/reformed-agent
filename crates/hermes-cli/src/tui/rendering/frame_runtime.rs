@@ -219,7 +219,10 @@ fn draw_frame_now(
     state: &mut TuiState,
 ) -> Result<(), AgentError> {
     state.refresh_sticky_prompt(app);
-    tab.update(state.processing, state.modal_active());
+    tab.update(
+        state.processing,
+        state.modal.as_ref().map(|modal| &modal.kind),
+    );
     let active_theme = tui.theme().clone();
     tui.terminal
         .draw(|f| render(f, app, state, &active_theme))

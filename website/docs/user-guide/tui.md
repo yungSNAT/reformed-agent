@@ -123,7 +123,9 @@ export HERMES_TUI_LIGHT=1
 
 Set `HERMES_TUI_TAB_STATUS=1` before launching the native Rust TUI to show an activity dot and a short label in terminals that support OSC 21337. The label changes between `Idle`, `Working…` and `Waiting`. It never includes prompt text. Closing the TUI clears the indicator.
 
-Set `HERMES_TUI_TAB_STATUS=0` to opt out. If the variable is unset, only sessions with `USER_TYPE=ant` opt in. Setting `NO_COLOR` suppresses the indicator even when enabled.
+The tab shows `Waiting` when a question needs an answer. Opening a menu leaves the current activity label in place.
+
+Set `HERMES_TUI_TAB_STATUS=0` to opt out. If the variable is unset, only sessions with `USER_TYPE=ant` opt in. A non-empty `NO_COLOR` value suppresses the indicator even when enabled.
 
 ## Busy indicator styles
 
