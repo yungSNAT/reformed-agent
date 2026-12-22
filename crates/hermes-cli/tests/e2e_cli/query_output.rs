@@ -65,7 +65,8 @@ async fn chat_query_file_escapes_newlines_and_keeps_notices_on_stderr() {
     let reply = "é\n{\"type\":\"tool_complete\"}";
     body["choices"][0]["message"]["content"] = json!(reply);
     let _server = mock_provider(&dir, "", vec![(200, body)]).await;
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_reformed"))
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_reformed"));
+    command
         .current_dir(dir.path())
         .env("HERMES_HOME", dir.path())
         .env("HERMES_QUERY_DISABLE_TOOLS", "1")
@@ -78,9 +79,8 @@ async fn chat_query_file_escapes_newlines_and_keeps_notices_on_stderr() {
             "--yolo",
             "--output-format",
             "jsonl",
-        ])
-        .output()
-        .unwrap();
+        ]);
+    let output = run_query_command(command).await;
     assert!(output.status.success(), "{output:?}");
     let stdout = std::str::from_utf8(&output.stdout).unwrap();
     assert_eq!(stdout.lines().count(), 1);
@@ -150,12 +150,12 @@ async fn structured_queries_do_not_start_interactive_sign_in_or_retry_a_401() {
         let dir = home_with_notes();
         let error = json!({"error":{"message":"401 Unauthorized: auth.openai.com"}});
         let server = mock_provider(&dir, "", vec![(401, error), (200, oneshot_reply())]).await;
-        let output = oneshot_command(dir.path(), &[], &["--output-format", format])
+        let mut command = oneshot_command(dir.path(), &[], &["--output-format", format]);
+        command
             .env("HOME", dir.path())
             .env("USERPROFILE", dir.path())
-            .stdin(Stdio::null())
-            .output()
-            .unwrap();
+            .stdin(Stdio::null());
+        let output = run_query_command(command).await;
         assert_eq!(output.status.code(), Some(1), "{output:?}");
         assert!(output.stdout.is_empty());
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
@@ -176,10 +176,9 @@ async fn failing_stdout_does_not_report_success_or_lose_the_session() {
             vec![(200, read_again_reply()), (200, oneshot_reply())],
         )
         .await;
-        let output = oneshot_command(dir.path(), &[], &["--output-format", format])
-            .stdout(fs::File::create("/dev/full").unwrap())
-            .output()
-            .unwrap();
+        let mut command = oneshot_command(dir.path(), &[], &["--output-format", format]);
+        command.stdout(fs::File::create("/dev/full").unwrap());
+        let output = run_query_command(command).await;
         assert_eq!(output.status.code(), Some(1), "{output:?}");
         assert!(fs::read_dir(dir.path().join("sessions"))
             .unwrap()
