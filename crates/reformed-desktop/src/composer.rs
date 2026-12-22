@@ -85,13 +85,21 @@ pub fn show_composer_with_controls(
         .id_salt("composer_scroll")
         .max_height(max_scroll_height)
         .show(ui, |ui| {
-            ui.add(
-                egui::TextEdit::multiline(draft)
-                    .desired_rows(visible_rows)
-                    .desired_width(f32::INFINITY)
-                    .hint_text("Type a message... (Enter to send, Shift+Enter for newline)"),
-            )
-            .labelled_by(label.id)
+            let mut editor = egui::TextEdit::multiline(draft)
+                .desired_rows(visible_rows)
+                .desired_width(f32::INFINITY)
+                .hint_text("Type a message... (Enter to send, Shift+Enter for newline)");
+            if !ui.is_enabled() {
+                let roles = if ui.visuals().dark_mode {
+                    palette::DARK
+                } else {
+                    palette::LIGHT
+                };
+                editor = editor
+                    .background_color(roles.neutral_fill)
+                    .text_color(roles.neutral_text);
+            }
+            ui.add(editor).labelled_by(label.id)
         })
         .inner;
     *focused = response.has_focus();

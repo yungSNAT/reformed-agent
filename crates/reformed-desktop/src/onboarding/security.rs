@@ -106,7 +106,7 @@ pub(crate) fn masked_secret_input(
 
     let visuals = ui.style().interact(&response);
     let border = if response.has_focus() {
-        ui.visuals().widgets.active.bg_stroke
+        ui.visuals().selection.stroke
     } else {
         visuals.bg_stroke
     };

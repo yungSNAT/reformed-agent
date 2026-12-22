@@ -161,6 +161,61 @@ fn focused_composer_keeps_its_outline_and_selected_glyphs_in_both_themes() {
 }
 
 #[test]
+fn onboarding_mutes_the_draft_and_gives_both_fields_the_same_focus_ring() {
+    use eframe::egui::{accesskit::Role, epaint::Primitive, Shape};
+    use reformed_desktop::onboarding::{OnboardingFlow, ProviderChoice};
+
+    for (theme, roles) in [
+        (ThemePreference::Dark, palette::DARK),
+        (ThemePreference::Light, palette::LIGHT),
+    ] {
+        let mut harness = harness();
+        let state = harness.state_mut();
+        state.theme = theme;
+        state.composer = "Unsent draft".into();
+        state.onboarding = OnboardingFlow::open_if_needed(false, false);
+        state.onboarding.select_provider(ProviderChoice::OpenAi);
+        harness.run();
+
+        for (role, label) in [
+            (Role::PasswordInput, "API key"),
+            (Role::TextInput, "Model (optional)"),
+        ] {
+            harness.get_by_role_and_label(role, label).click();
+            harness.run();
+            let field = harness.get_by_role_and_label(role, label);
+            assert!(field.is_focused(), "{label}");
+            let bounds = field.rect();
+            let focus = harness.ctx.global_style().visuals.selection.stroke;
+            assert!(harness.output().shapes.iter().any(|shape| matches!(&shape.shape,
+                Shape::Rect(rect) if rect.rect.contains(bounds.center()) && rect.stroke == focus
+            )), "{label}");
+        }
+
+        let shapes = &harness.output().shapes;
+        let (draft, pos) = shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                Shape::Text(text) if text.galley.text() == "Unsent draft" => {
+                    Some((shape, text.pos))
+                }
+                _ => None,
+            })
+            .expect("draft behind the modal");
+        assert!(shapes.iter().any(|shape| matches!(&shape.shape,
+            Shape::Rect(rect) if rect.rect.contains(pos) && rect.fill == roles.neutral_fill
+        )));
+        let primitives = harness
+            .ctx
+            .tessellate(vec![draft.clone()], harness.output().pixels_per_point);
+        assert!(primitives.iter().any(|p| matches!(&p.primitive,
+            Primitive::Mesh(mesh) if !mesh.vertices.is_empty()
+                && mesh.vertices.iter().all(|v| v.color == roles.neutral_text)
+        )));
+    }
+}
+
+#[test]
 fn disabled_send_draws_opaque_neutral_colours_in_both_themes() {
     let mut harness = harness();
     for (theme, roles) in [
