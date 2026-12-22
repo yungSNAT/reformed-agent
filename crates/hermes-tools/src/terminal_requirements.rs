@@ -379,7 +379,7 @@ esac
         assert!(!command_success_with_timeout(
             &runner,
             &["slow", pid_file.to_str().unwrap()],
-            Duration::from_millis(250),
+            Duration::from_secs(1),
         ));
         let pid = std::fs::read_to_string(pid_file)
             .expect("slow probe started")

@@ -500,6 +500,9 @@ mod tests {
             "http://localhost:8080/image.png"
         ));
         assert!(!validate_image_url_for_vision("http://127.0.0.1/admin"));
+        for host in ["a.localhost", "localhost.localdomain"] {
+            assert!(!validate_image_url_for_vision(&format!("http://{host}/")));
+        }
         assert!(!validate_image_url_for_vision(
             "http://169.254.169.254/latest"
         ));
@@ -825,3 +828,7 @@ mod ollama_tests;
 #[cfg(test)]
 #[path = "vision_local_security_tests.rs"]
 mod local_security_tests;
+
+#[cfg(test)]
+#[path = "vision_mutants_tests.rs"]
+mod mutants_tests;
