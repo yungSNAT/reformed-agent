@@ -118,6 +118,7 @@ fn config_parsing_and_validation_reject_unsafe_values() {
     };
     let cfg = IrcConfig::from_platform_config(&platform);
     let dbg = format!("{cfg:?}");
+    assert!(dbg.contains("server_password") && dbg.contains("fp="));
     assert!(!dbg.contains("srv-pw") && !dbg.contains("ns-pw"));
     assert_eq!(
         (cfg.port, cfg.use_tls, cfg.max_message_length),
