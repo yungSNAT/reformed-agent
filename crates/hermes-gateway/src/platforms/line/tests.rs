@@ -173,23 +173,30 @@ async fn recorded_fixture_reply_token_preference_and_push_fallback() {
         .expect("push file no caption");
 }
 
-#[tokio::test]
-async fn recorded_fixture_webhook_signature_allowlist_and_dedup() {
-    let adapter = fixture_line_adapter("http://127.0.0.1:9".into());
-    let body = serde_json::to_vec(&json!({
+fn sample_line_webhook() -> Vec<u8> {
+    serde_json::to_vec(&json!({
         "events": [
             {"type": "message", "replyToken": "free-rt-1", "source": {"type": "user", "userId": "U1"}, "message": {"id": "m1", "type": "text", "text": "ping"}},
-            {"type": "message", "replyToken": "blocked-rt", "source": {"type": "user", "userId": "U_BLOCKED"}, "message": {"id": "m2", "type": "text", "text": "nope"}}
+            {"type": "message", "replyToken": "blocked-rt", "source": {"type": "user", "userId": "U_BLOCKED"}, "message": {"id": "m2", "type": "text", "text": "nope"}},
+            {"type": "message", "source": {"type": "group", "groupId": "C1"}, "message": {"id": "m3", "type": "text", "text": "grp"}},
+            {"type": "message", "source": {"type": "room", "roomId": "R1"}, "message": {"id": "m4", "type": "text", "text": "rm"}}
         ]
     }))
-    .unwrap();
+    .unwrap()
+}
+
+#[tokio::test]
+async fn recorded_fixture_webhook_rejects_bad_sig_json_and_closed_channel() {
+    let adapter = fixture_line_adapter("http://127.0.0.1:9".into());
+    let body = sample_line_webhook();
     let sig = sign_line("line-fixture-secret", &body);
     assert!(adapter
         .handle_webhook_payload(&body, Some("bad"))
         .await
         .is_err());
+    let bad_sig = sign_line("line-fixture-secret", b"{bad");
     assert!(adapter
-        .handle_webhook_payload(b"{bad", Some(&sign_line("line-fixture-secret", b"{bad")))
+        .handle_webhook_payload(b"{bad", Some(&bad_sig))
         .await
         .is_err());
     assert_eq!(
@@ -200,14 +207,28 @@ async fn recorded_fixture_webhook_signature_allowlist_and_dedup() {
         0
     );
 
-    let (tx, mut rx) = mpsc::channel::<IncomingMessage>(4);
+    let (tx, rx) = mpsc::channel::<IncomingMessage>(4);
+    adapter.set_inbound_sender(tx).await;
+    drop(rx);
+    assert!(adapter
+        .handle_webhook_payload(&body, Some(&sig))
+        .await
+        .is_err());
+}
+
+#[tokio::test]
+async fn recorded_fixture_webhook_dispatches_allowed_and_deduplicates() {
+    let adapter = fixture_line_adapter("http://127.0.0.1:9".into());
+    let body = sample_line_webhook();
+    let sig = sign_line("line-fixture-secret", &body);
+    let (tx, mut rx) = mpsc::channel::<IncomingMessage>(8);
     adapter.set_inbound_sender(tx).await;
     assert_eq!(
         adapter
             .handle_webhook_payload(&body, Some(&sig))
             .await
             .expect("delivered"),
-        1
+        3
     );
     assert_eq!(
         adapter
@@ -217,15 +238,6 @@ async fn recorded_fixture_webhook_signature_allowlist_and_dedup() {
         0
     );
     assert_eq!(rx.recv().await.expect("msg").text, "ping");
-
-    drop(rx);
-    let body2 = serde_json::to_vec(&json!({
-        "events": [{"type": "message", "source": {"type": "group", "groupId": "C1"}, "message": {"id": "m3", "type": "text", "text": "closed"}}]
-    }))
-    .unwrap();
-    let sig2 = sign_line("line-fixture-secret", &body2);
-    assert!(adapter
-        .handle_webhook_payload(&body2, Some(&sig2))
-        .await
-        .is_err());
+    assert_eq!(rx.recv().await.expect("grp").chat_id, "C1");
+    assert_eq!(rx.recv().await.expect("rm").chat_id, "R1");
 }
