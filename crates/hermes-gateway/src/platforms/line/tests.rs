@@ -28,7 +28,7 @@ fn sign_line(secret: &str, body: &[u8]) -> String {
 }
 
 #[test]
-fn line_signature_markdown_stripping_and_event_parsing_match_protocol() {
+fn line_signature_and_markdown_stripping_match_protocol() {
     let body = br#"{"events":[]}"#;
     let sig = sign_line("line-secret", body);
     assert!(verify_line_signature(body, Some(&sig), "line-secret"));
@@ -42,32 +42,16 @@ fn line_signature_markdown_stripping_and_event_parsing_match_protocol() {
     assert!(plain.contains("Title") && plain.contains("bold") && plain.contains("code"));
     assert!(plain.contains("Docs (https://line.example.test)") && plain.contains("• item"));
     assert!(plain.contains("let x = 1;") && !plain.contains("```"));
+}
 
+#[test]
+fn line_event_parsing_covers_user_group_room_and_postback() {
     let payload = json!({
         "events": [
-            {
-                "type": "message",
-                "replyToken": "rt-1",
-                "source": {"type": "user", "userId": "U1"},
-                "message": {"id": "m1", "type": "text", "text": "hello"}
-            },
-            {
-                "type": "message",
-                "replyToken": "rt-2",
-                "source": {"type": "group", "groupId": "C1", "userId": "U2"},
-                "message": {"id": "m2", "type": "text", "text": "group hi"}
-            },
-            {
-                "type": "postback",
-                "webhookEventId": "ev-3",
-                "source": {"type": "room", "roomId": "R1"},
-                "postback": {"data": "action=fetch"}
-            },
-            {
-                "type": "message",
-                "source": {"type": "user", "userId": "U1"},
-                "message": {"id": "m4", "type": "sticker"}
-            },
+            {"type": "message", "replyToken": "rt-1", "source": {"type": "user", "userId": "U1"}, "message": {"id": "m1", "type": "text", "text": "hello"}},
+            {"type": "message", "replyToken": "rt-2", "source": {"type": "group", "groupId": "C1", "userId": "U2"}, "message": {"id": "m2", "type": "text", "text": "group hi"}},
+            {"type": "postback", "webhookEventId": "ev-3", "source": {"type": "room", "roomId": "R1"}, "postback": {"data": "action=fetch"}},
+            {"type": "message", "source": {"type": "user", "userId": "U1"}, "message": {"id": "m4", "type": "sticker"}},
             {"type": "follow", "source": {"type": "user", "userId": "U1"}}
         ]
     });
@@ -144,8 +128,23 @@ fn config_and_url_validation_cover_extra_fields_and_errors() {
     }
 }
 
+fn fixture_line_adapter(api_base_url: String) -> LineAdapter {
+    LineAdapter::new(LineConfig {
+        channel_access_token: "line-fixture-token".into(),
+        channel_secret: "line-fixture-secret".into(),
+        api_base_url,
+        home_channel: Some("U1".into()),
+        allowed_users: vec!["U1".into()],
+        allowed_groups: vec!["C1".into()],
+        allowed_rooms: vec!["R1".into()],
+        allow_all_users: false,
+        proxy: Default::default(),
+    })
+    .expect("adapter")
+}
+
 #[tokio::test]
-async fn recorded_fixture_reply_token_preference_push_fallback_and_webhook_dispatch() {
+async fn recorded_fixture_reply_token_preference_and_push_fallback() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/v2/bot/message/reply"))
@@ -158,39 +157,33 @@ async fn recorded_fixture_reply_token_preference_push_fallback_and_webhook_dispa
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
         .mount(&server)
         .await;
+    let adapter = fixture_line_adapter(server.uri());
+    adapter.stash_reply_token("U1", "free-rt-1".into()).await;
+    adapter
+        .send_message("U1", "**Reply via token**", Some(ParseMode::Markdown))
+        .await
+        .expect("reply");
+    adapter
+        .send_file("U1", "/tmp/a.pdf", Some("Note"))
+        .await
+        .expect("push file");
+    adapter
+        .send_file("U1", "/tmp/b.pdf", None)
+        .await
+        .expect("push file no caption");
+}
 
-    let adapter = LineAdapter::new(LineConfig {
-        channel_access_token: "line-fixture-token".into(),
-        channel_secret: "line-fixture-secret".into(),
-        api_base_url: server.uri(),
-        home_channel: Some("U1".into()),
-        allowed_users: vec!["U1".into()],
-        allowed_groups: vec!["C1".into()],
-        allowed_rooms: vec!["R1".into()],
-        allow_all_users: false,
-        proxy: Default::default(),
-    })
-    .expect("adapter");
-
+#[tokio::test]
+async fn recorded_fixture_webhook_signature_allowlist_and_dedup() {
+    let adapter = fixture_line_adapter("http://127.0.0.1:9".into());
     let body = serde_json::to_vec(&json!({
         "events": [
-            {
-                "type": "message",
-                "replyToken": "free-rt-1",
-                "source": {"type": "user", "userId": "U1"},
-                "message": {"id": "m1", "type": "text", "text": "ping"}
-            },
-            {
-                "type": "message",
-                "replyToken": "blocked-rt",
-                "source": {"type": "user", "userId": "U_BLOCKED"},
-                "message": {"id": "m2", "type": "text", "text": "nope"}
-            }
+            {"type": "message", "replyToken": "free-rt-1", "source": {"type": "user", "userId": "U1"}, "message": {"id": "m1", "type": "text", "text": "ping"}},
+            {"type": "message", "replyToken": "blocked-rt", "source": {"type": "user", "userId": "U_BLOCKED"}, "message": {"id": "m2", "type": "text", "text": "nope"}}
         ]
     }))
     .unwrap();
     let sig = sign_line("line-fixture-secret", &body);
-
     assert!(adapter
         .handle_webhook_payload(&body, Some("bad"))
         .await
@@ -224,20 +217,6 @@ async fn recorded_fixture_reply_token_preference_push_fallback_and_webhook_dispa
         0
     );
     assert_eq!(rx.recv().await.expect("msg").text, "ping");
-
-    // First send uses free replyToken (/v2/bot/message/reply), second falls back to /push.
-    adapter
-        .send_message("U1", "**Reply via token**", Some(ParseMode::Markdown))
-        .await
-        .expect("reply");
-    adapter
-        .send_file("U1", "/tmp/a.pdf", Some("Note"))
-        .await
-        .expect("push file");
-    adapter
-        .send_file("U1", "/tmp/b.pdf", None)
-        .await
-        .expect("push file no caption");
 
     drop(rx);
     let body2 = serde_json::to_vec(&json!({
