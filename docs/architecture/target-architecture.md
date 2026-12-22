@@ -79,8 +79,9 @@ lease or second store is needed for that.
 SSD; use write-ahead logging if the default journal misses it. The agent still cannot know whether an interrupted
 command took effect. It says so and does not guess.
 
-**Remove first.** The automatic rollback after 3 failed calls in one batch deletes successful results
-from the record. The unused write receipt journal in
+**Remove first.** By default, 3 failed tool calls in a turn trigger a rollback to the last checkpoint.
+Failures count across batches. Restoring the checkpoint can discard successful results recorded since
+then. The unused write receipt journal in
 [`dispatch.rs`](../../crates/hermes-tools/src/dispatch.rs) duplicates this design.
 
 ### 4. One dispatch point for tools

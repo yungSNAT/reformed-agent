@@ -12,15 +12,18 @@ Hermes Agent automatically discovers and loads context files that shape how it b
 
 | File | Purpose | Discovery |
 |------|---------|-----------| 
-| **.hermes.md** / **HERMES.md** | Project instructions (highest priority) | Walks to git root |
-| **AGENTS.md** | Project instructions, conventions, architecture | CWD at startup |
-| **CLAUDE.md** | Claude Code context files (also detected) | CWD at startup |
+| **.hermes.md** / **HERMES.md** | Project instructions (highest priority) | Nearest file from the working directory up to the verified Git root |
+| **AGENTS.md** | Project instructions, conventions and architecture | From the verified Git root down to the working directory at startup |
+| **DESIGN.md** | Design guidance | Working directory at startup |
+| **CLAUDE.md** | Project guidance | Working directory at startup |
 | **SOUL.md** | Global personality and tone customization for this Hermes instance | `HERMES_HOME/SOUL.md` only |
 | **.cursorrules** | Cursor IDE coding conventions | CWD only |
-| **.cursor/rules/*.mdc** | Cursor IDE rule modules | CWD only |
+| `.cursor/rules/*.mdc` | Cursor IDE rule modules | CWD only |
 
 :::info Priority system
-Only **one** project context type is loaded per session (first match wins): `.hermes.md` → `AGENTS.md` → `CLAUDE.md` → `.cursorrules`. **SOUL.md** is always loaded independently as the agent identity (slot #1).
+Reformed Agent uses the first available source in this order. It looks for Hermes project files, then
+`AGENTS.md` files, `DESIGN.md`, `CLAUDE.md` and finally Cursor rules. Without a verified Git root,
+the search stays in the working directory. **SOUL.md** supplies the agent identity separately.
 :::
 
 ## AGENTS.md
@@ -30,7 +33,10 @@ Only **one** project context type is loaded per session (first match wins): `.he
 ### Progressive Subdirectory Discovery
 
 :::note
-Reformed Agent does not do this yet. It loads the file from your working directory only; the rest of this section describes Hermes Agent. The [roadmap](https://github.com/yungSNAT/reformed-agent/blob/main/docs/roadmap.md) tracks the work.
+At startup, Reformed Agent combines applicable `AGENTS.md` files from the verified Git root down
+to your working directory. In each directory, `AGENTS.override.md` takes precedence over `AGENTS.md`.
+Discovery below the working directory is on the [roadmap](https://github.com/yungSNAT/reformed-agent/blob/main/docs/roadmap.md).
+The rest of this section describes the upstream behaviour.
 :::
 
 At session start, Hermes loads the `AGENTS.md` from your working directory into the system prompt. As the agent navigates into subdirectories during the session (via `read_file`, `terminal`, `search_files`, etc.), it **progressively discovers** context files in those directories and injects them into the conversation at the moment they become relevant.
@@ -100,26 +106,21 @@ Important details:
 
 ## .cursorrules
 
-Hermes is compatible with Cursor IDE's `.cursorrules` file and `.cursor/rules/*.mdc` rule modules. If these files exist in your project root and no higher-priority context file (`.hermes.md`, `AGENTS.md`, or `CLAUDE.md`) is found, they're loaded as the project context.
-
-This means your existing Cursor conventions automatically apply when using Hermes.
+If no higher priority project file is available, Reformed Agent reads `.cursorrules` and
+`.cursor/rules/*.mdc` from the working directory. It reads rule modules in filename order.
 
 ## How Context Files Are Loaded
 
 ### At startup (system prompt)
 
-Context files are loaded by `build_context_files_prompt()` in `agent/prompt_builder.py`:
-
-1. **Scan working directory** — checks for `.hermes.md` → `AGENTS.md` → `CLAUDE.md` → `.cursorrules` (first match wins)
-2. **Content is read** — each file is read as UTF-8 text
-3. **Security scan** — content is checked for prompt injection patterns
-4. **Truncation** — files exceeding 20,000 characters are head/tail truncated (70% head, 20% tail, with a marker in the middle)
-5. **Assembly** — all sections are combined under a `# Project Context` header
-6. **Injection** — the assembled content is added to the system prompt
+Reformed Agent follows the [project file order](#supported-context-files). It reads non-empty
+UTF-8 files, scans their text and applies the [size limits](#size-limits) before adding project
+context to the prompt.
 
 ### During the session (progressive discovery)
 
-`SubdirectoryHintTracker` in `agent/subdirectory_hints.py` watches tool call arguments for file paths:
+In upstream Hermes Agent, `SubdirectoryHintTracker` in `agent/subdirectory_hints.py` watches tool
+arguments for file paths. Reformed Agent does not yet load new rules as tools enter subdirectories.
 
 1. **Path extraction** — after each tool call, file paths are extracted from arguments (`path`, `workdir`, shell commands)
 2. **Ancestor walk** — the directory and up to 5 parent directories are checked (stopping at already-visited directories)
@@ -175,10 +176,12 @@ This scanner protects against common injection patterns, but it's not a substitu
 
 | Limit | Value |
 |-------|-------|
-| Max chars per file | 20,000 (~7,000 tokens) |
+| Maximum file size for workspace reads | 1 MiB |
+| Maximum characters per file | 20,000 |
+| Maximum characters across workspace files | 60,000 |
 | Head truncation ratio | 70% |
 | Tail truncation ratio | 20% |
-| Truncation marker | 10% (shows char counts and suggests using file tools) |
+| Truncation marker | Shows how much text remains |
 
 When a file exceeds 20,000 characters, the truncation message reads:
 
@@ -199,7 +202,8 @@ When a file exceeds 20,000 characters, the truncation message reads:
 
 ### Per-Subdirectory Context
 
-For monorepos, put subdirectory-specific instructions in nested AGENTS.md files:
+In a monorepo, start Reformed Agent in the subdirectory whose instructions you need.
+For example, these files can give the frontend and backend different conventions.
 
 ```markdown
 <!-- frontend/AGENTS.md -->

@@ -58,10 +58,13 @@ so check the actual results before review.
 ## The `ultra-feature-*` tools
 
 These 16 tools are in [`ultra_features.rs`](../crates/hermes-tools/src/tools/ultra_features.rs) and
-save state under `ultra_features/`. In chats they are opt-in: enable the `ultra_features` toolset, or set
-`agent.coding_context: focus` in a project whose platform has no `platform_toolsets` entry. `reformed mcp serve`
-lists every built-in tool, including these. The [tool guard](../website/docs/user-guide/security.md#external-tool-guard)
-does not cover them. No benchmark yet shows that they improve task results.
+save state under `ultra_features/`. They are optional in chat. `reformed mcp serve` lists them
+alongside the other built-in tools.
+
+Treat access to this toolset as permission to run code and edit files. Use it only in a trusted
+workspace. Do not rely on a separate approval prompt for each command. The
+[external tool guard](../website/docs/user-guide/security.md#external-tool-guard) does not cover
+these tools. No benchmark yet shows that they improve task results.
 
 | Tool | Purpose |
 | --- | --- |
@@ -93,5 +96,6 @@ cargo test -p hermes-tools --lib ultra_autonomy
 cargo test -p hermes-tools --lib harness_cockpit
 ```
 
-The first command checks that the slash commands other than `/swarm` are registered and runs 5 of their tests.
-`p3_swarm` covers `/swarm`.
+The first command checks registration of `/commands`, `/boot`, `/walkthrough`, `/triage`,
+`/subconscious` and `/integrations`. It runs 5 tests, including a separate check of
+`/compress rules`. The `p3_swarm` tests cover `/swarm`.
