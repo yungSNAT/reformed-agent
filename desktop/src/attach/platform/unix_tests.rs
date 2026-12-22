@@ -181,6 +181,17 @@ fn malformed_and_oversized_replies_are_errors_not_panics() {
 
 #[tokio::test]
 async fn a_peer_that_closes_before_reading_cannot_accept_a_request() {
+    assert_disconnected_request(false).await;
+}
+
+#[tokio::test]
+async fn a_peer_that_closes_during_the_write_cannot_accept_a_request() {
+    assert_disconnected_request(true).await;
+}
+
+async fn assert_disconnected_request(read_first_byte: bool) {
+    use tokio::io::AsyncReadExt;
+
     let (_temp, home, listener) = home_with_socket(0o600);
     listener
         .set_nonblocking(true)
@@ -190,12 +201,20 @@ async fn a_peer_that_closes_before_reading_cannot_accept_a_request() {
     let uid = current_uid().expect("user ID");
     let socket = home.join("gateway.sock");
     let reply = tokio::time::timeout(Duration::from_secs(5), async {
-        // Test a failed write, not a disconnect during peer verification.
+        // Complete peer verification before choosing when to disconnect.
         let stream = super::verified_connection(&socket, uid)
             .await
             .expect("verified peer");
-        drop(listener.accept().await.expect("accept"));
-        super::exchange(stream, &payload).await
+        let (mut peer, _) = listener.accept().await.expect("accept");
+        if !read_first_byte {
+            drop(peer);
+            return super::exchange(stream, &payload).await;
+        }
+        let close = async move {
+            assert_eq!(peer.read_u8().await.expect("first request byte"), b'{');
+        };
+        let (reply, ()) = tokio::join!(super::exchange(stream, &payload), close);
+        reply
     })
     .await
     .expect("request did not finish");
