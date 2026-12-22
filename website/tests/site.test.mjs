@@ -1,8 +1,21 @@
 import assert from 'node:assert/strict';
 import {existsSync, readFileSync} from 'node:fs';
 import test from 'node:test';
+import PrettyError from 'pretty-error';
 import site from '../.docusaurus/docusaurus.config.mjs';
 import {storyFilters} from '../src/components/UserStoriesCollage/filters.mjs';
+
+test('the production search index contains the download guide and its headings', () => {
+  const [pages, headings] = JSON.parse(readFileSync('build/search-index.json', 'utf8'));
+  const guide = pages.documents.find(({u}) => u.endsWith('/getting-started/install-scripts'));
+  assert.ok(guide?.t);
+  assert.ok(headings.documents.some(({u, t}) => u === guide.u && t));
+});
+
+test('the build can still format a documentation error', () => {
+  const text = new PrettyError().render(new Error('Missing guide'), false, false);
+  assert.match(text, /Missing guide/);
+});
 
 test('the production build excludes the local story gallery', () => {
   const [, docs] = site.plugins.find(([name]) => name === '@docusaurus/plugin-content-docs');
