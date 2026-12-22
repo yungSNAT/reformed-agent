@@ -180,6 +180,7 @@ async fn run_gateway_with_config(
                 return Ok(());
             }
             println!("Starting Hermes Gateway...");
+            run_sessions_db_auto_maintenance(&config);
 
             // List enabled platforms
             let enabled: Vec<&String> = config
@@ -203,7 +204,6 @@ async fn run_gateway_with_config(
             }
             let requirement_issues = gateway_requirement_issues(&config);
             if !requirement_issues.is_empty() {
-                run_sessions_db_auto_maintenance(&config);
                 let mut msg = String::from("Gateway requirement check failed:\n");
                 for issue in requirement_issues {
                     msg.push_str("  - ");
@@ -429,7 +429,6 @@ async fn run_gateway_with_config(
             // Startup can still fail after the PID and services are live. Route
             // those failures through the same cleanup as a requested shutdown.
             let mut supervisor = None;
-            let mut maintenance_task = None;
             let stopping = async {
                 supervisor =
                     profile_supervisor_for(&home, &config, token.is_some(), std::env::current_exe)
@@ -438,7 +437,6 @@ async fn run_gateway_with_config(
                 println!("Gateway is ready. Press Ctrl+C to stop.");
                 announce_ready_to_supervisor(token.as_deref(), &mut std::io::stdout())
                     .map_err(|err| AgentError::Io(err.to_string()))?;
-                maintenance_task = spawn_sessions_db_auto_maintenance(&config);
                 await_gateway_shutdown(shutdown).await
             }
             .await;
@@ -461,7 +459,6 @@ async fn run_gateway_with_config(
             for task in sidecar_tasks {
                 let _ = task.await;
             }
-            await_sessions_db_auto_maintenance(maintenance_task).await;
             let stopped_adapters = gateway.stop_all().await;
             let stopped_idle_sweep = idle_browser_sweep.await;
             session_browsers.close_all().await;
@@ -616,24 +613,6 @@ fn finish_gateway_pid_terminate(pid: u32, pid_path: &Path, result: std::io::Resu
             println!("Removed {}.", pid_path.display());
         }
         Err(e) => println!("Gateway stop: failed to signal PID {}: {}", pid, e),
-    }
-}
-
-fn spawn_sessions_db_auto_maintenance(
-    config: &GatewayConfig,
-) -> Option<tokio::task::JoinHandle<()>> {
-    if !config.sessions.auto_prune {
-        return None;
-    }
-    let maintenance_config = config.clone();
-    Some(tokio::task::spawn_blocking(move || {
-        run_sessions_db_auto_maintenance(&maintenance_config);
-    }))
-}
-
-async fn await_sessions_db_auto_maintenance(task: Option<tokio::task::JoinHandle<()>>) {
-    if let Some(handle) = task {
-        let _ = handle.await;
     }
 }
 
@@ -1987,73 +1966,5 @@ mod gateway_command_cov_tests {
         )
         .await
         .expect("preloaded config should bypass redundant load_config");
-    }
-
-    #[tokio::test]
-    async fn await_sessions_db_auto_maintenance_accepts_none_and_awaits_task() {
-        use std::sync::atomic::{AtomicBool, Ordering};
-
-        await_sessions_db_auto_maintenance(None).await;
-
-        let ran = Arc::new(AtomicBool::new(false));
-        let ran_flag = Arc::clone(&ran);
-        let waiter = tokio::spawn(async move {
-            tokio::task::yield_now().await;
-            ran_flag.store(true, Ordering::SeqCst);
-        });
-        await_sessions_db_auto_maintenance(Some(waiter)).await;
-        assert!(
-            ran.load(Ordering::SeqCst),
-            "await_sessions_db_auto_maintenance must await the handle"
-        );
-    }
-
-    #[tokio::test]
-    async fn spawn_sessions_db_auto_maintenance_skips_when_disabled_and_prunes_in_background() {
-        let db_dir = tempfile::tempdir().expect("tempdir for auto-maintenance test");
-        let store = SessionPersistence::new(db_dir.path());
-        store
-            .persist_session(
-                "expired-bg",
-                &[hermes_core::Message::user("old")],
-                None,
-                None,
-                None,
-                None,
-            )
-            .expect("seed expired session");
-        let conn = rusqlite::Connection::open(store.db_path()).expect("open seeded sessions db");
-        conn.execute(
-            "UPDATE sessions SET updated_at = '2020-01-01T00:00:00Z' WHERE id = 'expired-bg'",
-            [],
-        )
-        .expect("backdate seeded session");
-        drop(conn);
-
-        let mut cfg = GatewayConfig {
-            home_dir: Some(db_dir.path().display().to_string()),
-            ..Default::default()
-        };
-        assert!(
-            spawn_sessions_db_auto_maintenance(&cfg).is_none(),
-            "disabled auto_prune must not spawn maintenance"
-        );
-
-        cfg.sessions.auto_prune = true;
-        cfg.sessions.retention_days = 1;
-        cfg.sessions.min_interval_hours = 0;
-        let handle = spawn_sessions_db_auto_maintenance(&cfg);
-        assert!(handle.is_some(), "enabled auto_prune must spawn maintenance");
-        await_sessions_db_auto_maintenance(handle).await;
-
-        let verify = rusqlite::Connection::open(store.db_path()).expect("reopen sessions db");
-        let remaining: i64 = verify
-            .query_row(
-                "SELECT COUNT(*) FROM sessions WHERE id = 'expired-bg'",
-                [],
-                |row| row.get(0),
-            )
-            .expect("count remaining sessions");
-        assert_eq!(remaining, 0);
     }
 }
