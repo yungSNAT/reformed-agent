@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {existsSync, readFileSync} from 'node:fs';
 import test from 'node:test';
 import {parse} from '@easyops-cn/docusaurus-search-local/dist/server/server/utils/parse.js';
+import 'domutils/version.test.mjs';
 import PrettyError from 'pretty-error';
 import site from '../.docusaurus/docusaurus.config.mjs';
 import {storyFilters} from '../src/components/UserStoriesCollage/filters.mjs';
