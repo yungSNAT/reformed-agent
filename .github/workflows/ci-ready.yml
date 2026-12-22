@@ -248,7 +248,7 @@ jobs:
       - name: Run the tests with line coverage
         id: measure_coverage
         if: steps.reuse.outputs.reused != 'true'
-        uses: ./.github/actions/linux-coverage
+        run: bash scripts/ci-linux-coverage.sh
       - name: Identify invalid LLVM raw profiles
         if: ${{ failure() && steps.measure_coverage.outcome == 'failure' }}
         shell: bash
