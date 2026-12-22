@@ -387,13 +387,11 @@
       "ticket": 25
     },
     {
-      "classification": "deferred",
+      "classification": "intentional_divergence",
       "owner": "yungSNAT",
       "path": "plugins/dashboard_auth/basic/__init__.py",
       "ticket": 3524,
-      "rationale": "Compared b51fbc73 with v0.23.2: upstream reworked the dashboard basic-auth provider (session revocation list, token kind and expiry checks, non-interactive mixin). Rust does not run this Python plugin, and no Rust code implements a basic-auth dashboard provider. Deferred until the dashboard auth providers are ported or dropped.",
-      "ledger": "R2338",
-      "review_date": "2027-02-18"
+      "rationale": "Ported to Rust in #1530: crates/hermes-http/src/dashboard_basic.rs (with config, scrypt, tokens, revocation and http_handlers submodules) implements RFC 7914 scrypt password hashing and verification, credential-bound HMAC-SHA256 stateless access/refresh tokens, atomic per-login sid revocation persisted under hermes_home and constant-time unknown-username handling, verified by config_tests.rs, scrypt_tests.rs, provider_tests.rs and http_tests.rs."
     },
     {
       "classification": "intentional_divergence",
