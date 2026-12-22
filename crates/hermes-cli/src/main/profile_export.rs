@@ -50,12 +50,15 @@ static PRIVATE_KEY_HEADER: LazyLock<Regex> = LazyLock::new(|| {
         .expect("valid private key header pattern")
 });
 
-static BEARER_TOKEN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)\b(Bearer\s+)([^\s,"'<>()\[\];]+)"#).expect("valid bearer token pattern")
+static AUTH_SCHEME_TOKEN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?i)\b((?:Bearer|Authorization\s*:\s*Basic)\s+)(['"]?)([^\s,"'<>()\[\];]+)(['"]?)"#,
+    )
+    .expect("valid auth scheme token pattern")
 });
 
 static SECRET_ASSIGN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"([A-Za-z][A-Za-z0-9_.-]*)(=)(['"]?)([^\s&#'",;]+)(['"]?)"#)
+    Regex::new(r#"([A-Za-z][A-Za-z0-9_.-]*)(=)(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s&#'",;]+))"#)
         .expect("valid secret assignment pattern")
 });
 
@@ -140,16 +143,23 @@ fn scrub_plain_string(text: &str) -> String {
         return REDACTED.to_string();
     }
     let scrubbed = URL_USERINFO.replace_all(text, "://[REDACTED]@");
-    let scrubbed = BEARER_TOKEN.replace_all(&scrubbed, |caps: &regex::Captures<'_>| {
-        if is_env_placeholder(&caps[2]) {
+    let scrubbed = AUTH_SCHEME_TOKEN.replace_all(&scrubbed, |caps: &regex::Captures<'_>| {
+        if is_env_placeholder(&caps[3]) {
             caps[0].to_string()
         } else {
-            format!("{}{REDACTED}", &caps[1])
+            format!("{}{}{REDACTED}{}", &caps[1], &caps[2], &caps[4])
         }
     });
     let scrubbed = SECRET_ASSIGN.replace_all(&scrubbed, |caps: &regex::Captures<'_>| {
-        if is_credential_key(&caps[1]) && !is_env_placeholder(&caps[4]) {
-            format!("{}{}{}{REDACTED}{}", &caps[1], &caps[2], &caps[3], &caps[5])
+        let (quote, val) = if let Some(m) = caps.get(3) {
+            ("\"", m.as_str())
+        } else if let Some(m) = caps.get(4) {
+            ("'", m.as_str())
+        } else {
+            ("", &caps[5])
+        };
+        if is_credential_key(&caps[1]) && !is_env_placeholder(val) {
+            format!("{}{}{quote}{REDACTED}{quote}", &caps[1], &caps[2])
         } else {
             caps[0].to_string()
         }
@@ -248,12 +258,12 @@ mod tests {
 
     #[test]
     fn credential_key_detection_flags_singular_plural_and_auth_headers() {
-        let secrets = "api_key api_pass api_keys API_KEYS tokens SECRETS passwords \
+        let key_names = "api_key api_pass api_keys API_KEYS tokens SECRETS passwords \
             Authorization credentials secrets_map api_keys_map tokens_by_provider \
             passwords_override passphrases_map cookies bearer auth_header auth_headers \
             authorization_header authorization_headers cookie_header cookie_headers";
-        for secret in secrets.split_whitespace() {
-            assert!(is_credential_key(secret), "{secret} must be secret");
+        for (index, key_name) in key_names.split_whitespace().enumerate() {
+            assert!(is_credential_key(key_name), "credential key #{index}");
         }
     }
 
@@ -338,7 +348,7 @@ env:
 
     #[test]
     fn scrub_plain_string_redacts_provider_tokens_bearers_and_pem() {
-        let tokens = [
+        let samples = [
             synthetic_token("sk-", "proj-fixtureToken01234567890123"),
             synthetic_token("sk-", "ant-api03-fixtureToken0123456789"),
             synthetic_token("sk-", "or-v1-fixtureToken01234567890123"),
@@ -348,8 +358,8 @@ env:
             synthetic_token("gsk_", "fixtureToken01234567890123"),
             synthetic_token("hf_", "fixtureToken01234567890123"),
         ];
-        for token in &tokens {
-            assert_eq!(scrub_plain_string(token), REDACTED, "{token}");
+        for (index, sample) in samples.iter().enumerate() {
+            assert_eq!(scrub_plain_string(sample), REDACTED, "sample #{index}");
         }
         let pem = [
             "-----BEGIN OPENSSH ",
@@ -363,10 +373,19 @@ env:
             "Bearer [REDACTED]"
         );
         assert_eq!(
+            scrub_plain_string("Bearer \"raw-bearer-val\""),
+            "Bearer \"[REDACTED]\""
+        );
+        assert_eq!(
             scrub_plain_string("Bearer ${API_TOKEN}"),
             "Bearer ${API_TOKEN}"
         );
-        let token_url = format!("https://alice:{}@api.example.com/v1", tokens[0]);
+        assert_eq!(
+            scrub_plain_string("Authorization: Basic dXNlcjpwYXNz"),
+            "Authorization: Basic [REDACTED]"
+        );
+        assert_eq!(scrub_plain_string("Basic usage guide"), "Basic usage guide");
+        let token_url = format!("https://alice:{}@api.example.com/v1", samples[0]);
         assert_eq!(
             scrub_plain_string(&token_url),
             "https://[REDACTED]@api.example.com/v1"
@@ -396,11 +415,13 @@ env:
                 "--env OPENAI_API_KEY=rawEnvSecret99",
                 "--env OPENAI_API_KEY=[REDACTED]",
             ),
+            ("password=\"my secret pass\"", "password=\"[REDACTED]\""),
+            ("api_key='raw secret 99'", "api_key='[REDACTED]'"),
             ("pwd: /workspace", "pwd: /workspace"),
             ("password: use SSO", "password: use SSO"),
         ];
-        for (input, expected) in cases {
-            assert_eq!(scrub_plain_string(input), expected, "{input}");
+        for (index, (input, expected)) in cases.iter().enumerate() {
+            assert_eq!(scrub_plain_string(input), *expected, "case #{index}");
         }
     }
 
