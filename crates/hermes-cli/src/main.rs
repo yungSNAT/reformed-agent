@@ -109,8 +109,6 @@ use hermes_gateway::platforms::email::{EmailAdapter, EmailConfig};
 use hermes_gateway::platforms::feishu::{FeishuAdapter, FeishuConfig};
 #[cfg(feature = "gateway-homeassistant")]
 use hermes_gateway::platforms::homeassistant::{HomeAssistantAdapter, HomeAssistantConfig};
-#[cfg(feature = "gateway-line")]
-use hermes_gateway::platforms::line::{LineAdapter, LineConfig};
 #[cfg(feature = "gateway-matrix")]
 use hermes_gateway::platforms::matrix::{MatrixAdapter, MatrixConfig};
 #[cfg(feature = "gateway-mattermost")]

@@ -18,7 +18,6 @@ use hermes_core::traits::{ParseMode, PlatformAdapter};
 
 use crate::gateway::IncomingMessage;
 
-use super::webhook::{parse_line_events, strip_markdown_preserving_urls, verify_line_signature};
 use super::{LineAdapter, LineConfig};
 
 fn sign_line(secret: &str, body: &[u8]) -> String {
@@ -27,79 +26,8 @@ fn sign_line(secret: &str, body: &[u8]) -> String {
     STANDARD.encode(mac.finalize().into_bytes())
 }
 
-#[test]
-fn line_signature_and_markdown_stripping_match_protocol() {
-    let body = br#"{"events":[]}"#;
-    let sig = sign_line("line-secret", body);
-    assert!(verify_line_signature(body, Some(&sig), "line-secret"));
-    assert!(!verify_line_signature(body, Some("wrong"), "line-secret"));
-    assert!(!verify_line_signature(
-        body,
-        Some(&"a".repeat(65)),
-        "line-secret"
-    ));
-    assert!(!verify_line_signature(body, Some("!!!"), "line-secret"));
-    assert!(!verify_line_signature(body, None, "line-secret"));
-    assert!(!verify_line_signature(body, Some(&sig), "   "));
-
-    assert_eq!(strip_markdown_preserving_urls(""), "");
-    let md = "## Title\n**bold** `**code**` [Docs](https://line.example.test)\n- item\n```rs\n# keep\n- keep\n**keep**\n```";
-    let plain = strip_markdown_preserving_urls(md);
-    assert!(plain.contains("Title") && plain.contains("bold") && plain.contains("**code**"));
-    assert!(plain.contains("Docs (https://line.example.test)") && plain.contains("• item"));
-    assert!(plain.contains("# keep\n- keep\n**keep**"));
-    assert!(!plain.contains("```") && !plain.contains('\x00'));
-    let bomb = "`AAA` `\x00\x020;\x00\x020;` `\x00\x01`";
-    let safe = strip_markdown_preserving_urls(bomb);
-    assert_eq!(safe, "AAA \x00\x020;\x00\x020; \x00\x01");
-}
-
-#[test]
-fn line_event_parsing_covers_user_group_room_postback_and_rejects_unknown() {
-    let payload = json!({
-        "events": [
-            {"type": "message", "replyToken": "rt-1", "source": {"type": "user", "userId": "U1"},
-             "message": {"id": "m1", "type": "text", "text": "hello"}},
-            {"type": "message", "replyToken": "rt-2", "source": {"type": "group", "groupId": "C1", "userId": "U2"},
-             "message": {"id": "m2", "type": "text", "text": "group hi"}},
-            {"type": "postback", "webhookEventId": "ev-3",
-             "source": {"type": "room", "roomId": "R1", "userId": "U3"},
-             "postback": {"data": "action=fetch"}},
-            {"type": "message", "source": {"type": "group", "groupId": "C1"},
-             "message": {"type": "text", "text": "missing sender"}},
-            {"type": "message", "source": {"type": "bot", "userId": "U9"},
-             "message": {"id": "m9", "type": "text", "text": "unknown source"}},
-            {"type": "message", "source": {"type": "user", "userId": "U1"},
-             "message": {"id": "m4", "type": "sticker"}},
-            {"type": "follow", "source": {"type": "user", "userId": "U1"}}
-        ]
-    });
-    let events = parse_line_events(&payload);
-    assert_eq!(events.len(), 3);
-    assert_eq!(
-        (
-            events[0].incoming.chat_id.as_str(),
-            events[0].incoming.is_dm
-        ),
-        ("U1", true)
-    );
-    assert_eq!(events[0].reply_token.as_deref(), Some("rt-1"));
-    assert_eq!(
-        (
-            events[1].incoming.chat_id.as_str(),
-            events[1].incoming.is_dm
-        ),
-        ("C1", false)
-    );
-    assert_eq!(
-        (
-            events[2].incoming.chat_id.as_str(),
-            events[2].incoming.text.as_str()
-        ),
-        ("R1", "action=fetch")
-    );
-    assert!(parse_line_events(&json!({})).is_empty());
-}
+#[path = "webhook_tests.rs"]
+mod webhook_tests;
 
 #[test]
 fn config_and_url_validation_cover_extra_fields_and_errors() {
@@ -123,6 +51,16 @@ fn config_and_url_validation_cover_extra_fields_and_errors() {
     assert!(!dbg.contains("line-tok") && !dbg.contains("sec-1"));
     assert_eq!(cfg.allowed_groups, vec!["C1", "C2"]);
     assert_eq!(cfg.allowed_rooms, vec!["R1"]);
+    let typed = PlatformConfig {
+        home_channel: Some(" U_TYPED ".into()),
+        ..platform
+    };
+    assert_eq!(
+        LineConfig::from_platform_config(&typed)
+            .home_channel
+            .as_deref(),
+        Some("U_TYPED")
+    );
     assert_eq!(
         LineAdapter::new(cfg.clone())
             .expect("adapter")
@@ -408,7 +346,49 @@ async fn webhook_fail_closed_allowlists_dedup_and_stop_clears_tx() {
         source_type: "beacon".into(),
         reply_token: None,
     };
-    assert!(!deny_all.is_event_allowed(&unknown));
+    assert!(!deny_all.is_event_allowed(&unknown, None));
+}
+
+#[tokio::test]
+async fn gateway_direct_access_does_not_override_group_or_room_restrictions() {
+    use crate::DmManager;
+    use hermes_config::UnauthorizedDmBehavior;
+
+    let mut access = DmManager::new(
+        ["U_GLOBAL".to_owned()].into(),
+        Default::default(),
+        UnauthorizedDmBehavior::Ignore,
+    );
+    access.add_admin_for_platform("line", "U_ADMIN");
+    access.authorize_user_for_platform("line", "U_EXTRA");
+    access.authorize_user_for_platform("slack", "U_OTHER");
+    let adapter = fixture_line_adapter("http://127.0.0.1:9".into());
+    let (tx, mut rx) = mpsc::channel(8);
+    adapter.set_inbound_sender(tx).await;
+    let sources = [
+        json!({"type": "user", "userId": "U_GLOBAL"}),
+        json!({"type": "user", "userId": "U_ADMIN"}),
+        json!({"type": "user", "userId": "U_EXTRA"}),
+        json!({"type": "user", "userId": "U_OTHER"}),
+        json!({"type": "user", "userId": "U1"}),
+        json!({"type": "group", "userId": "U_ADMIN", "groupId": "C2"}),
+        json!({"type": "room", "userId": "U_ADMIN", "roomId": "R2"}),
+        json!({"type": "group", "userId": "U_OTHER", "groupId": "C1"}),
+        json!({"type": "room", "userId": "U_EXTRA", "roomId": "R1"}),
+    ];
+    let events = sources
+        .map(|source| json!({"type": "postback", "source": source, "postback": {"data": "check"}}));
+    let body = serde_json::to_vec(&json!({"events": events})).expect("fixture");
+    let sig = sign_line("line-fixture-secret", &body);
+    let sent = adapter
+        .handle_webhook_with_access(&body, Some(&sig), Some(&access))
+        .await
+        .expect("signed fixture");
+    assert_eq!(sent, 4);
+    for chat in ["U_GLOBAL", "U_ADMIN", "U_EXTRA", "R1"] {
+        assert_eq!(rx.try_recv().expect("approved event").chat_id, chat);
+    }
+    assert!(rx.try_recv().is_err(), "unexpected extra event");
 }
 
 #[tokio::test]

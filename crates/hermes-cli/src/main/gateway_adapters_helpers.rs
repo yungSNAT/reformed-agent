@@ -30,13 +30,13 @@ fn spawn_sidecar(
     feature = "gateway-signal",
     feature = "gateway-whatsapp",
     feature = "gateway-feishu",
+    feature = "gateway-line",
     feature = "gateway-wecom",
     feature = "gateway-qqbot",
     feature = "gateway-bluebubbles",
     feature = "gateway-email",
     feature = "gateway-sms",
     feature = "gateway-homeassistant",
-    feature = "gateway-line",
 ))]
 fn log_adapter_init_result<A, E: std::fmt::Display>(
     label: &str,

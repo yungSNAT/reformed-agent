@@ -32,6 +32,9 @@ pub mod dingtalk;
 #[cfg(feature = "feishu")]
 pub mod feishu;
 
+#[cfg(feature = "line")]
+pub mod line;
+
 #[cfg(feature = "wecom")]
 pub mod wecom;
 
@@ -58,9 +61,6 @@ pub mod homeassistant;
 
 #[cfg(feature = "ntfy")]
 pub mod ntfy;
-
-#[cfg(feature = "line")]
-pub mod line;
 
 #[cfg(feature = "api-server")]
 pub mod api_server;

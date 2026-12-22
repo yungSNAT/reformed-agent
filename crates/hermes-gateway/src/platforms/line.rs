@@ -26,6 +26,7 @@ use crate::adapter::{
     describe_secret, AdapterProxyConfig, BasePlatformAdapter, DEFAULT_PROBE_CONNECT_TIMEOUT,
     DEFAULT_PROBE_REQUEST_TIMEOUT,
 };
+use crate::dm::DmManager;
 use crate::gateway::IncomingMessage;
 use crate::platforms::helpers::split_long_message;
 
@@ -150,7 +151,10 @@ impl LineConfig {
             channel_access_token,
             channel_secret,
             api_base_url: extra_str(extra, "api_base_url").unwrap_or_else(default_line_api_base),
-            home_channel: extra_str(extra, "home_channel")
+            home_channel: platform
+                .home_channel
+                .clone()
+                .or_else(|| extra_str(extra, "home_channel"))
                 .or_else(|| std::env::var("LINE_HOME_CHANNEL").ok())
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty()),
@@ -278,6 +282,20 @@ impl LineAdapter {
         raw_body: &[u8],
         signature_header: Option<&str>,
     ) -> Result<usize, GatewayError> {
+        self.handle_webhook_with_access(raw_body, signature_header, None)
+            .await
+    }
+
+    /// Verify and enqueue a webhook using the host's current gateway access rules.
+    ///
+    /// With a manager, it decides direct access. Group and room traffic must also
+    /// pass LINE's local chat filter. Without one, the standalone allowlists apply.
+    pub async fn handle_webhook_with_access(
+        &self,
+        raw_body: &[u8],
+        signature_header: Option<&str>,
+        access: Option<&DmManager>,
+    ) -> Result<usize, GatewayError> {
         let payload = self.verify_and_parse_webhook(raw_body, signature_header)?;
         let Some(tx) = self.inbound_tx.read().await.clone() else {
             return Err(GatewayError::Platform(
@@ -286,7 +304,7 @@ impl LineAdapter {
         };
         let mut forwarded = 0;
         for event in parse_line_events(&payload) {
-            if !self.is_event_allowed(&event) {
+            if !self.is_event_allowed(&event, access) {
                 continue;
             }
             let mut seen = self.seen_ids.lock().await;
@@ -309,7 +327,16 @@ impl LineAdapter {
         Ok(forwarded)
     }
 
-    fn is_event_allowed(&self, event: &LineInboundEvent) -> bool {
+    fn is_event_allowed(&self, event: &LineInboundEvent, access: Option<&DmManager>) -> bool {
+        if let Some(manager) = access {
+            let msg = &event.incoming;
+            if !manager.is_authorized_source("line", &msg.user_id, &msg.chat_id, msg.is_dm) {
+                return false;
+            }
+            if msg.is_dm {
+                return true;
+            }
+        }
         if self.config.allow_all_users {
             return true;
         }
