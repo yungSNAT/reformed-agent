@@ -105,17 +105,25 @@ This is always-on — nothing to configure. Classic CLI keeps the raw TeX.
 
 ## Light-terminal detection
 
-The TUI auto-detects light terminals and swaps to the light theme accordingly. Detection works in three layers:
+The TypeScript TUI uses the first recognised setting in this list.
 
-1. `HERMES_TUI_THEME` env var — highest priority. Values: `light`, `dark`, or a raw 6-char background hex (e.g. `ffffff`, `1a1a2e`).
-2. `COLORFGBG` env var — the classic "what's my background color?" hint used by xterm-derived terminals.
-3. Terminal background probe via OSC 11 — works on modern terminals (Ghostty, Warp, iTerm2, WezTerm, Kitty) that don't set `COLORFGBG`.
+1. `HERMES_TUI_LIGHT` accepts `1`, `true`, `yes` or `on` for light and `0`, `false`, `no` or `off` for dark.
+2. `HERMES_TUI_THEME` accepts `light` or `dark`.
+3. `HERMES_TUI_BACKGROUND` estimates brightness from a 3 or 6 digit hexadecimal background hint. The leading `#` is optional.
+4. The last field of `COLORFGBG` selects light for ANSI slots 7 and 15 and dark for the other slots from 0 to 15.
+5. The default is light for `TERM_PROGRAM=Apple_Terminal` and dark otherwise.
 
-If you want the light theme permanently regardless of terminal:
+To force a light theme in the current shell, run
 
 ```bash
-export HERMES_TUI_THEME=light
+export HERMES_TUI_LIGHT=1
 ```
+
+## Native tab status
+
+Set `HERMES_TUI_TAB_STATUS=1` before launching the native Rust TUI to show an activity dot and a short label in terminals that support OSC 21337. The label changes between `Idle`, `Working…` and `Waiting`. It never includes prompt text. Closing the TUI clears the indicator.
+
+Set `HERMES_TUI_TAB_STATUS=0` to opt out. If the variable is unset, only sessions with `USER_TYPE=ant` opt in. Setting `NO_COLOR` suppresses the indicator even when enabled.
 
 ## Busy indicator styles
 
