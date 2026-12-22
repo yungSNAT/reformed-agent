@@ -192,11 +192,8 @@ impl LineAdapter {
         }
         let parsed = validate_line_base_url(&config.api_base_url)?;
         let api_base = parsed.as_str().trim_end_matches('/').to_owned();
-        let client = build_no_redirect_probe_client(
-            &api_base,
-            DEFAULT_PROBE_CONNECT_TIMEOUT,
-            DEFAULT_PROBE_REQUEST_TIMEOUT,
-        )?;
+        let (ct, rt) = (DEFAULT_PROBE_CONNECT_TIMEOUT, DEFAULT_PROBE_REQUEST_TIMEOUT);
+        let client = build_no_redirect_probe_client(&api_base, ct, rt)?;
         Ok(Self {
             base,
             config,
@@ -325,21 +322,24 @@ impl LineAdapter {
     }
 }
 
-fn classify_transport_error(label: &str, err: reqwest::Error) -> GatewayError {
-    let connect = err.is_connect();
-    let kind = if err.is_timeout() {
+fn classify_transport_flags(label: &str, is_timeout: bool, is_connect: bool) -> GatewayError {
+    let kind = if is_timeout {
         "request timed out"
-    } else if connect {
+    } else if is_connect {
         "connection failed"
     } else {
         "server closed connection before replying"
     };
     let message = format!("{label}: {kind}");
-    if connect {
+    if is_connect {
         GatewayError::ConnectionFailed(message)
     } else {
         GatewayError::SendFailed(message)
     }
+}
+
+fn classify_transport_error(label: &str, err: reqwest::Error) -> GatewayError {
+    classify_transport_flags(label, err.is_timeout(), err.is_connect())
 }
 
 fn classify_status_error(resp: reqwest::Response, label: &str) -> GatewayError {

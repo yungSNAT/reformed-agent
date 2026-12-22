@@ -241,3 +241,17 @@ async fn recorded_fixture_webhook_dispatches_allowed_and_deduplicates() {
     assert_eq!(rx.recv().await.expect("grp").chat_id, "C1");
     assert_eq!(rx.recv().await.expect("rm").chat_id, "R1");
 }
+
+#[tokio::test]
+async fn default_config_timeout_flag_and_dedup_eviction_are_covered() {
+    let defaults = LineConfig::from_platform_config(&PlatformConfig::default());
+    assert_eq!(defaults.api_base_url, super::DEFAULT_LINE_API_BASE);
+    assert!(super::classify_transport_flags("LINE", true, false)
+        .to_string()
+        .contains("timed out"));
+    let adapter = fixture_line_adapter("http://127.0.0.1:9".into());
+    for i in 0..=super::MAX_DEDUP_IDS {
+        assert!(!adapter.is_duplicate(&format!("ev-{i}")).await);
+    }
+    assert!(!adapter.is_duplicate("ev-0").await);
+}
