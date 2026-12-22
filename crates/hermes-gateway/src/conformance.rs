@@ -55,6 +55,10 @@ pub(crate) trait Subject: 'static {
     }
     /// The text a request delivers, or `None` when it is not a text send.
     fn delivered_text(request: &Request) -> Option<String>;
+    /// Individual messages in order when a request batches several sends.
+    fn delivered_texts(request: &Request) -> Vec<String> {
+        Self::delivered_text(request).into_iter().collect()
+    }
     /// The chat a text-send request addresses.
     fn delivered_chat(request: &Request) -> Option<String>;
 }
@@ -90,7 +94,7 @@ async fn texts<S: Subject>(server: &MockServer) -> Vec<String> {
     requests(server)
         .await
         .iter()
-        .filter_map(S::delivered_text)
+        .flat_map(S::delivered_texts)
         .collect()
 }
 

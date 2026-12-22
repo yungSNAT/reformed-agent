@@ -56,14 +56,19 @@ impl Subject for LineSubject {
     }
 
     fn delivered_text(request: &Request) -> Option<String> {
-        let body: Value = serde_json::from_slice(&request.body).ok()?;
-        let messages = body.get("messages").and_then(Value::as_array)?;
-        let texts: Vec<&str> = messages
+        Self::delivered_texts(request).into_iter().next()
+    }
+
+    fn delivered_texts(request: &Request) -> Vec<String> {
+        let body: Value = serde_json::from_slice(&request.body).expect("LINE request JSON");
+        body["messages"]
+            .as_array()
+            .expect("LINE message batch")
             .iter()
             .filter(|m| m.get("type").and_then(Value::as_str) == Some("text"))
             .filter_map(|m| m.get("text").and_then(Value::as_str))
-            .collect();
-        (!texts.is_empty()).then(|| texts.join("\n"))
+            .map(ToOwned::to_owned)
+            .collect()
     }
 
     fn delivered_chat(request: &Request) -> Option<String> {

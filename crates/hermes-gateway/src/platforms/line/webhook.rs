@@ -91,11 +91,10 @@ pub fn verify_line_signature(
     let Ok(decoded) = STANDARD.decode(presented) else {
         return false;
     };
-    let Ok(mut mac) = HmacSha256::new_from_slice(secret.as_bytes()) else {
-        return false;
-    };
-    mac.update(body);
-    mac.verify_slice(&decoded).is_ok()
+    HmacSha256::new_from_slice(secret.as_bytes()).is_ok_and(|mut mac| {
+        mac.update(body);
+        mac.verify_slice(&decoded).is_ok()
+    })
 }
 
 struct StripRegexes {
