@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: ["main", "master", "release/v0.25"]
+    branches: ["main", "master"]
   pull_request:
     # Fast Linux checks run on drafts too; heavier coverage, Windows, desktop,
     # cross-build and macOS jobs live in ci-ready.yml so drafts spare the pool.

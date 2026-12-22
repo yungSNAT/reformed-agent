@@ -2,7 +2,7 @@ name: CI (ready)
 
 on:
   push:
-    branches: ["main", "master", "release/v0.25"]
+    branches: ["main", "master"]
   pull_request:
     # Runs coverage, Windows, desktop, cross-platform builds and macOS jobs once a
     # pull request is ready for review, sparing the shared runner pool on drafts.
