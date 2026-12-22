@@ -256,3 +256,31 @@ async fn tls_mode_against_plain_socket_fails_closed() {
     assert!(!adapter.is_running());
     let _ = dropper.await;
 }
+
+#[tokio::test]
+async fn server_disconnect_marks_adapter_stopped() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let server = tokio::spawn(async move {
+        let Ok((stream, _)) = listener.accept().await else {
+            return;
+        };
+        let (r, mut w) = stream.into_split();
+        let mut lines = BufReader::new(r).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            if line.starts_with("NICK ") {
+                let _ = w.write_all(b":srv 001 hermes :Welcome\r\n").await;
+                let _ = w.shutdown().await;
+                break;
+            }
+        }
+    });
+    let adapter = fixture_irc_adapter(port, false);
+    adapter.start().await.expect("start");
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    while adapter.is_running() && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+    }
+    assert!(!adapter.is_running());
+    let _ = server.await;
+}

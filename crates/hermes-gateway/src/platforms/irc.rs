@@ -204,6 +204,7 @@ struct IrcSession {
 /// Pure-Rust IRC gateway adapter.
 pub struct IrcAdapter {
     base: BasePlatformAdapter,
+    reader_done: Arc<AtomicBool>,
     config: IrcConfig,
     allowed_users_lower: Vec<String>,
     current_nick: Arc<RwLock<String>>,
@@ -223,6 +224,7 @@ impl IrcAdapter {
         let nick = config.nickname.clone();
         Ok(Self {
             base: BasePlatformAdapter::new("irc"),
+            reader_done: Arc::new(AtomicBool::new(false)),
             config,
             allowed_users_lower,
             current_nick: Arc::new(RwLock::new(nick)),
@@ -386,11 +388,13 @@ impl IrcAdapter {
             Self::spawn_io_task(tcp, tls_conn, outbound_rx, line_tx, Arc::clone(&stop_flag));
         let (reg_tx, reg_rx) = oneshot::channel::<()>();
         let (cfg, allowed) = (self.config.clone(), self.allowed_users_lower.clone());
-        let (nick, out_clone, in_clone) = (
+        let (nick, out_clone, in_clone, done_flag) = (
             Arc::clone(&self.current_nick),
             outbound_tx.clone(),
             Arc::clone(&self.inbound_tx),
+            Arc::clone(&self.reader_done),
         );
+        done_flag.store(false, Ordering::Release);
         let reader_task = tokio::spawn(async move {
             let mut pending_reg = Some(reg_tx);
             while let Some(line) = line_rx.recv().await {
@@ -405,6 +409,7 @@ impl IrcAdapter {
                 )
                 .await;
             }
+            done_flag.store(true, Ordering::Release);
         });
         (
             IrcSession {
@@ -514,7 +519,7 @@ impl PlatformAdapter for IrcAdapter {
     }
 
     fn is_running(&self) -> bool {
-        self.base.is_running()
+        self.base.is_running() && !self.reader_done.load(Ordering::Acquire)
     }
 
     fn platform_name(&self) -> &str {

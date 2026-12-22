@@ -63,10 +63,9 @@ pub fn extract_nick(prefix: &str) -> &str {
 /// Reject empty tokens or tokens containing IRC protocol-breaking characters.
 #[must_use]
 pub fn is_valid_irc_token(token: &str) -> bool {
-    let trimmed = token.trim();
-    !trimmed.is_empty()
-        && !trimmed.starts_with(':')
-        && !trimmed
+    !token.is_empty()
+        && !token.starts_with(':')
+        && !token
             .bytes()
             .any(|b| b == b'\r' || b == b'\n' || b == 0 || b == b' ' || b == b'\t')
 }
