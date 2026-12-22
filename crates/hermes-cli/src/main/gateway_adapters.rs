@@ -116,6 +116,7 @@ async fn run_webhook_inbound_loop(gateway: Arc<Gateway>, mut rx: mpsc::Receiver<
 #[cfg(any(
     feature = "gateway-dingtalk",
     feature = "gateway-homeassistant",
+    feature = "gateway-line",
     feature = "gateway-ntfy",
     feature = "gateway-wecom-callback",
     feature = "gateway-weixin"
@@ -129,6 +130,24 @@ async fn run_gateway_incoming_loop(
         if let Err(err) = gateway.route_message(&incoming).await {
             tracing::warn!("Failed to route {} message: {}", platform, err);
         }
+    }
+}
+
+#[cfg(feature = "gateway-line")]
+async fn register_line_adapter(
+    gateway: &Arc<Gateway>,
+    sidecar_tasks: &mut Vec<tokio::task::JoinHandle<()>>,
+    adapter_res: Result<LineAdapter, hermes_core::errors::GatewayError>,
+) {
+    if let Some(adapter) = log_adapter_init_result("LINE", adapter_res) {
+        let adapter = Arc::new(adapter);
+        let (tx, rx) = mpsc::channel::<GatewayIncomingMessage>(512);
+        adapter.set_inbound_sender(tx).await;
+        gateway.register_adapter("line", adapter).await;
+        spawn_sidecar(
+            sidecar_tasks,
+            run_gateway_incoming_loop(gateway.clone(), rx, "line"),
+        );
     }
 }
 
@@ -669,6 +688,12 @@ async fn register_gateway_adapters(
             }
             Err(e) => println!("ntfy enabled but failed to initialize: {}", e),
         }
+    }
+
+    #[cfg(feature = "gateway-line")]
+    if let Some(platform_cfg) = config.platforms.get("line").filter(|c| c.enabled) {
+        let line_cfg = LineConfig::from_platform_config(platform_cfg);
+        register_line_adapter(&gateway, sidecar_tasks, LineAdapter::new(line_cfg)).await;
     }
 
     #[cfg(feature = "gateway-webhook")]

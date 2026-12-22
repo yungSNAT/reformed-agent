@@ -27,6 +27,7 @@ email = []
 sms = []
 homeassistant = []
 ntfy = []
+line = []
 api-server = []
 webhook = ["dep:rusqlite", "dep:nix"]
 # Exposes `platforms::webhook::fuzz_request` to the fuzz target in `fuzz/`.
