@@ -538,7 +538,7 @@ fn assert_deferred_row_is_explained(source: &str, row: &Value) {
 const DEFERRED_SHARED_DIFF: u64 = 1;
 const DEFERRED_MANIFEST_ROWS: [(&str, u64); 3] = [
     ("python-test-suite-coverage.json", 72),
-    ("hermes-cli-test-coverage.json", 33),
+    ("hermes-cli-test-coverage.json", 117),
     ("ui-tui-source-coverage.json", 151),
 ];
 
@@ -597,7 +597,7 @@ fn test_deferred_rows_are_explained_and_match_the_ratchet() {
 /// checks each covered row's cited_upstream_blob against the upstream Git tree.
 const NOT_RECHECKED_MANIFEST_ROWS: [(&str, u64); 3] = [
     ("python-test-suite-coverage.json", 92),
-    ("hermes-cli-test-coverage.json", 111),
+    ("hermes-cli-test-coverage.json", 0),
     ("ui-tui-source-coverage.json", 0),
 ];
 

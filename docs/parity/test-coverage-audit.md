@@ -4,19 +4,19 @@
 
 - Audit gate: **PASS**
 - Critical gaps: `0`
-- Advisory gaps: `8`
+- Advisory gaps: `7`
 
 ## Summary
 
 | Metric | Value |
 | --- | ---: |
 | `tracked_behavior_rows` | 501 |
-| `covered_behavior_rows` | 42 |
-| `tracked_behavior_coverage_ratio` | 0.0838 |
+| `covered_behavior_rows` | 69 |
+| `tracked_behavior_coverage_ratio` | 0.1377 |
 | `coverage_manifest_entries` | 491 |
-| `coverage_manifest_entries_with_valid_rust_tests` | 32 |
-| `coverage_manifest_deferred_entries` | 256 |
-| `coverage_manifest_not_rechecked_entries` | 203 |
+| `coverage_manifest_entries_with_valid_rust_tests` | 59 |
+| `coverage_manifest_deferred_entries` | 340 |
+| `coverage_manifest_not_rechecked_entries` | 92 |
 | `missing_rust_test_refs` | 0 |
 | `queue_pending` | 0 |
 | `queue_total` | 1 |
@@ -28,7 +28,7 @@
 | Manifest | Entries | Valid Rust-test entries | Deferred, not covered | Not rechecked at the pin | Referenced Rust tests | Missing refs |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | `docs/parity/python-test-suite-coverage.json` | 164 | 0 | 72 | 92 | 86 | 0 |
-| `docs/parity/hermes-cli-test-coverage.json` | 144 | 0 | 33 | 111 | 98 | 0 |
+| `docs/parity/hermes-cli-test-coverage.json` | 144 | 27 | 117 | 0 | 169 | 0 |
 | `docs/parity/ui-tui-source-coverage.json` | 183 | 32 | 151 | 0 | 32 | 0 |
 
 ## Test Intent Domains
@@ -55,7 +55,6 @@
 - `coverage_manifest_deferred`: docs/parity/python-test-suite-coverage.json has rows deferred without Rust test coverage
 - `coverage_manifest_not_rechecked`: docs/parity/python-test-suite-coverage.json has rows whose upstream file changed after their Rust tests were cited, so they do not count as covered
 - `coverage_manifest_deferred`: docs/parity/hermes-cli-test-coverage.json has rows deferred without Rust test coverage
-- `coverage_manifest_not_rechecked`: docs/parity/hermes-cli-test-coverage.json has rows whose upstream file changed after their Rust tests were cited, so they do not count as covered
 - `coverage_manifest_deferred`: docs/parity/ui-tui-source-coverage.json has rows deferred without Rust test coverage
 - `nonzero_tree_drift`: max_commits_behind remains nonzero in parity matrix
 - `nonzero_tree_drift`: max_upstream_patch_missing remains nonzero in parity matrix
