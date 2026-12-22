@@ -1,6 +1,6 @@
 # Workstream Status
 
-- Local HEAD: `b4df710508c1a5da5f8003a9342b18e7c83d478e`
+- Local HEAD: `aed75b22927bb99269e6bf1907fc7c67e88e9237`
 - Upstream: `upstream/parity-reference` (`a6d60eda2aa6d0bf59189a79647ca8e35600a141`)
 
 | Workstream | Title | State |
@@ -48,8 +48,8 @@
 
 - State: **in_progress**
 - No separate parity fixture command was detected. Workspace tests can include the fixtures.
-- 281 rows are deferred or not rechecked, so not yet shown to match in Rust (docs/parity/shared-diff-backlog.md and the coverage manifests).
-- Metrics: `{"ci_jobs": 3, "parity_gate_present": false, "rows_not_shown_matching": 281}`
+- 254 rows are deferred or not rechecked, so not yet shown to match in Rust (docs/parity/shared-diff-backlog.md and the coverage manifests).
+- Metrics: `{"ci_jobs": 3, "parity_gate_present": false, "rows_not_shown_matching": 254}`
 
 ## WS7 — Security/secrets/store/webhook parity
 
