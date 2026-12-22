@@ -210,6 +210,10 @@ async fn assert_disconnected_request(read_first_byte: bool) {
             drop(peer);
             return super::write_request(&mut stream, &payload).await;
         }
+        // Keep the request larger than the send buffer even on a tuned host.
+        let socket = socket2::SockRef::from(&stream);
+        socket.set_send_buffer_size(16 * 1024).expect("send buffer");
+        assert!(socket.send_buffer_size().expect("send buffer") < 1 << 20);
         let close = async move {
             assert_eq!(peer.read_u8().await.expect("first request byte"), b'{');
         };
