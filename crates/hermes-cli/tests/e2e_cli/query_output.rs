@@ -68,6 +68,7 @@ async fn chat_query_file_escapes_newlines_and_keeps_notices_on_stderr() {
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_reformed"))
         .current_dir(dir.path())
         .env("HERMES_HOME", dir.path())
+        .env("HERMES_QUERY_DISABLE_TOOLS", "1")
         .env_remove("HERMES_QUORUM_AUTO_ARM")
         .env_remove("HERMES_ONESHOT_APP_RUNTIME")
         .args([
@@ -85,7 +86,9 @@ async fn chat_query_file_escapes_newlines_and_keeps_notices_on_stderr() {
     assert_eq!(stdout.lines().count(), 1);
     let record: Value = serde_json::from_str(stdout).unwrap();
     assert_eq!(record["reply"], reply);
-    assert!(String::from_utf8_lossy(&output.stderr).contains("YOLO mode"));
+    let notices = String::from_utf8_lossy(&output.stderr);
+    assert!(notices.contains("YOLO mode"));
+    assert!(notices.contains("HERMES_QUERY_DISABLE_TOOLS=1"));
 }
 
 #[tokio::test(flavor = "multi_thread")]

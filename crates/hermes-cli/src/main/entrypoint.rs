@@ -293,14 +293,17 @@ async fn run_prepared_cli(
     effective_command: CliCommand,
     runs_before_oneshot: bool,
 ) -> ExitCode {
+    let global_model_override = cli.model.clone();
+    let global_provider_override = cli.provider.clone();
+    let global_allow_tools_override = cli.allow_tools;
     let chat = |query, skill, yolo| {
         hermes_cli::commands::handle_cli_chat_with_output(
             query,
             skill,
             yolo,
-            cli.model.clone(),
-            cli.provider.clone(),
-            cli.allow_tools,
+            global_model_override.clone(),
+            global_provider_override.clone(),
+            global_allow_tools_override,
             cli.output_format,
         )
     };
@@ -324,7 +327,7 @@ async fn run_prepared_cli(
         }
         let loaded_config = load_config(cli.config_dir.as_deref()).ok();
         let oneshot_auth_model_hint = if cli.oneshot.is_some() {
-            cli.model
+            global_model_override
                 .clone()
                 .or_else(|| loaded_config.as_ref().and_then(|cfg| cfg.model.clone()))
         } else {
@@ -391,7 +394,7 @@ async fn run_prepared_cli(
             if let (hermes_cli::cli::QueryOutput::Text, Err(err)) = (cli.output_format, &result) {
                 if let Some(provider) = oneshot_auto_verify_oauth_provider(
                     err,
-                    cli.provider.as_deref(),
+                    global_provider_override.as_deref(),
                     oneshot_auth_model_hint.as_deref(),
                 ) {
                     eprintln!(
@@ -421,7 +424,15 @@ async fn run_prepared_cli(
                             provider, hydrate_err
                         );
                     }
-                    result = chat(cli.oneshot.clone(), None, false).await;
+                    result = hermes_cli::commands::handle_cli_chat(
+                        Some(cli.oneshot.clone().unwrap_or_default()),
+                        None,
+                        false,
+                        global_model_override.clone(),
+                        global_provider_override.clone(),
+                        global_allow_tools_override,
+                    )
+                    .await;
                     if let Some((login_provider, force_fresh)) =
                         result.as_ref().err().and_then(|retry_err| {
                             oneshot_auto_verify_oauth_provider(
@@ -450,7 +461,14 @@ async fn run_prepared_cli(
                                 force_fresh,
                             )
                             .await;
-                            let retry_fut = chat(cli.oneshot.clone(), None, false);
+                            let retry_fut = hermes_cli::commands::handle_cli_chat(
+                                Some(cli.oneshot.clone().unwrap_or_default()),
+                                None,
+                                false,
+                                global_model_override.clone(),
+                                global_provider_override.clone(),
+                                global_allow_tools_override,
+                            );
                             result = finish_oneshot_oauth_login_repair(
                                 &cli,
                                 &login_provider,
