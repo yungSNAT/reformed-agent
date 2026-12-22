@@ -42,7 +42,8 @@ pub fn elide_middle(content: &str, max_bytes: usize) -> String {
         return content[..content.floor_char_boundary(max_bytes)].to_string();
     }
     let avail = max_bytes - max_marker.len();
-    let head_budget = avail.saturating_mul(3) / 5;
+    // Divide before multiplying so even a large 32-bit buffer keeps the same 60/40 split.
+    let head_budget = avail / 5 * 3 + avail % 5 * 3 / 5;
     let tail_budget = avail - head_budget;
     let head_end = content.floor_char_boundary(head_budget);
     let tail_raw = content.len().saturating_sub(tail_budget).max(head_end);
@@ -124,41 +125,36 @@ pub fn enforce_budget_for_calls(
 }
 
 fn cut_to_budget(results: &mut [ToolResult], budget: &BudgetConfig, exempt: &[bool]) {
-    // Step 1: Per-result truncation (exempt results load whole)
-    for (result, _) in results.iter_mut().zip(exempt).filter(|(_, e)| !**e) {
-        result.content = truncate_result(&result.content, budget.max_result_size_chars);
-    }
-
-    // Step 2: Water-filling aggregate fitting across non-exempt results only.
-    // Short siblings stay intact and donate their unused share to oversized
-    // siblings; oversized siblings use middle-elision so head and tail survive
-    // whilst total non-exempt bytes strictly fit `budget.max_aggregate_chars`.
-    let mut active: Vec<usize> = results
-        .iter()
-        .enumerate()
+    let per_result = budget.max_result_size_chars;
+    let mut active: Vec<_> = results
+        .iter_mut()
         .zip(exempt)
-        .filter(|(_, e)| !**e)
-        .map(|((idx, _), _)| idx)
+        .filter(|(_, skip)| !**skip)
+        .map(|(result, _)| {
+            let shown = &mut result.content;
+            // Keep the original until we know whether the round needs a tighter cut.
+            let original = (shown.len() > per_result).then(|| {
+                let capped = truncate_result(shown, per_result);
+                std::mem::replace(shown, capped)
+            });
+            (shown, original)
+        })
         .collect();
-    let total_chars: usize = active.iter().map(|&idx| results[idx].content.len()).sum();
-    if total_chars <= budget.max_aggregate_chars {
+    let mut remaining = budget.max_aggregate_chars;
+    if active.iter().map(|(shown, _)| shown.len()).sum::<usize>() <= remaining {
         return;
     }
 
-    active.sort_by_key(|&idx| (results[idx].content.len(), idx));
-    let mut remaining_budget = budget.max_aggregate_chars;
-    for (pos, &idx) in active.iter().enumerate() {
-        let left = active.len() - pos;
-        let fair_share = remaining_budget / left;
-        let len = results[idx].content.len();
-        if len <= fair_share {
-            remaining_budget = remaining_budget.saturating_sub(len);
-        } else {
-            let bonus = usize::from(!remaining_budget.is_multiple_of(left));
-            let share = fair_share + bonus;
-            results[idx].content = elide_middle(&results[idx].content, share);
-            remaining_budget = remaining_budget.saturating_sub(results[idx].content.len());
+    // Short results donate unused bytes. Break ties in the original call order.
+    active.sort_by_key(|(shown, _)| shown.len());
+    let count = active.len();
+    for (pos, (shown, original)) in active.into_iter().enumerate() {
+        let share = remaining.div_ceil(count - pos);
+        if shown.len() > share {
+            let source = original.as_deref().unwrap_or(shown);
+            *shown = elide_middle(source, share.min(per_result));
         }
+        remaining -= shown.len();
     }
 }
 
@@ -452,11 +448,50 @@ mod tests {
         assert!(exact_marker.contains("[... truncated "), "{exact_marker}");
         assert!(exact_marker.len() <= marker_len);
 
-        let split = elide_middle(&exact_src, marker_len + 53);
-        let (head, tail) = split.split_once(TRUNCATION_MARKER).expect("marker present");
-        let (_, tail_body) = tail.split_once("...]\n\n").expect("marker suffix");
-        assert_eq!(head, "H".repeat(31));
-        assert_eq!(tail_body, "T".repeat(22));
+        for (available, prefix) in [(0, 0), (1, 0), (2, 1), (3, 1), (4, 2), (5, 3), (53, 31)] {
+            let split = elide_middle(&exact_src, marker_len + available);
+            let (head, tail) = split.split_once(TRUNCATION_MARKER).expect("marker present");
+            let (_, tail_body) = tail.split_once("...]\n\n").expect("marker suffix");
+            assert_eq!(head, "H".repeat(prefix));
+            assert_eq!(tail_body, "T".repeat(available - prefix));
+        }
+    }
+
+    #[test]
+    fn combined_caps_keep_the_real_tail_and_count_only_one_omission() {
+        let log = format!("BEGIN {} END failure 42", "日".repeat(300));
+        let mut results = vec![
+            ToolResult::ok("short", "ok"),
+            ToolResult::ok("long", log.clone()),
+        ];
+        let budget = BudgetConfig {
+            max_result_size_chars: 240,
+            max_aggregate_chars: 120,
+        };
+        enforce_budget(&mut results, &budget, None);
+        assert_eq!(results[0].content, "ok");
+        let shown = &results[1].content;
+        assert!(shown.len() <= 118);
+        assert!(shown.starts_with("BEGIN "), "{shown}");
+        assert!(shown.ends_with(" END failure 42"), "{shown}");
+        let (head, rest) = shown.split_once(TRUNCATION_MARKER).unwrap();
+        let (count, tail) = rest.split_once(" characters ...]\n\n").unwrap();
+        let missing = log.chars().count() - head.chars().count() - tail.chars().count();
+        assert_eq!(count, missing.to_string());
+        assert_eq!(shown.matches(TRUNCATION_MARKER).count(), 1);
+    }
+
+    #[test]
+    fn a_roomy_aggregate_share_cannot_restore_bytes_past_the_individual_limit() {
+        let source = format!("{}ERROR", "x".repeat(96));
+        let budget = BudgetConfig {
+            max_result_size_chars: 100,
+            max_aggregate_chars: 119,
+        };
+        let mut result = [ToolResult::ok("call", &source)];
+        enforce_budget(&mut result, &budget, None);
+        assert_eq!(result[0].content, elide_middle(&source, 100));
+        assert!(result[0].content.ends_with("ERROR"));
     }
 
     #[test]
