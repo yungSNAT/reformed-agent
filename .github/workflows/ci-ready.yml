@@ -776,7 +776,6 @@ jobs:
     timeout-minutes: 45
     env:
       CARGO_INCREMENTAL: 0
-      FULL_LTO: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.release_sensitive == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -795,7 +794,8 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: ${{ matrix.target }}-${{ env.FULL_LTO == 'true' && 'release-lto' || 'release-no-lto' }}
+          # Only main saves. PRs can still reuse this target's registry and sources.
+          key: ${{ matrix.target }}-release-lto
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install cross
         run: |
@@ -830,6 +830,8 @@ jobs:
             sleep "$delay"
           done
       - name: Cross build hermes
+        env:
+          FULL_LTO: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.release_sensitive == 'true' }}
         run: |
           if [ "$FULL_LTO" = "true" ]; then
             cross build --locked --release --target ${{ matrix.target }} -p hermes-cli
@@ -854,7 +856,6 @@ jobs:
     timeout-minutes: 60
     env:
       CARGO_INCREMENTAL: 0
-      BUILD_RELEASE: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.release_sensitive == 'true' }}
       CARGO_PROFILE_DEV_DEBUG: "0"
       RUN_RUST: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.rust_changed != 'false' }}
     steps:
@@ -875,10 +876,13 @@ jobs:
         if: env.RUN_RUST == 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: ${{ matrix.target }}-${{ matrix.target == 'x86_64-apple-darwin' && 'check' || env.BUILD_RELEASE == 'true' && 'release' || 'dev' }}
+          # Match the profile main saves, even for a dev build on a pull request.
+          key: ${{ matrix.target }}-${{ matrix.target == 'x86_64-apple-darwin' && 'check' || 'release' }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build hermes
         if: env.RUN_RUST == 'true' && matrix.target == 'aarch64-apple-darwin'
+        env:
+          BUILD_RELEASE: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.release_sensitive == 'true' }}
         run: |
           if [ "$BUILD_RELEASE" = "true" ]; then
             cargo build --locked --release --target ${{ matrix.target }} -p hermes-cli
