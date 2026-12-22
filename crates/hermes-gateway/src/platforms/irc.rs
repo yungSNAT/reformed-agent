@@ -116,7 +116,7 @@ impl IrcAdapter {
                     let _ = tx.send(());
                 }
             }
-            "433" => {
+            "433" if reg_tx.is_some() => {
                 let mut guard = current_nick.write().await;
                 let next = next_collision_nick(&cfg.nickname, &guard);
                 *guard = next.clone();
@@ -173,7 +173,7 @@ impl IrcAdapter {
     ) -> Result<(), GatewayError> {
         if let Some(pass) = self.config.server_password.as_deref() {
             outbound_tx
-                .send(format!("PASS {pass}"))
+                .send(format!("PASS :{pass}"))
                 .await
                 .map_err(|_| GatewayError::ConnectionFailed("IRC outbound closed".into()))?;
         }
@@ -274,11 +274,17 @@ impl IrcAdapter {
         )
     }
 
+    async fn terminate_session(mut session: IrcSession) {
+        session.stop_flag.store(true, Ordering::Release);
+        session.reader_task.abort();
+        let _ = (&mut session.reader_task).await;
+        let _ = (&mut session.io_task).await;
+    }
+
     async fn shutdown_session(&self) {
+        self.base.mark_stopped();
         if let Some(session) = self.session.write().await.take() {
-            session.stop_flag.store(true, Ordering::Release);
-            session.reader_task.abort();
-            let _ = session.io_task.await;
+            Self::terminate_session(session).await;
         }
     }
 }
@@ -300,20 +306,23 @@ impl PlatformAdapter for IrcAdapter {
         .await
         .map_err(|_| GatewayError::ConnectionFailed("IRC connect task cancelled".into()))??;
         let (session, reg_rx) = self.spawn_io_and_reader(tcp, tls_conn);
-        self.send_registration_handshake(&session.outbound_tx)
-            .await?;
+        if let Err(err) = self.send_registration_handshake(&session.outbound_tx).await {
+            Self::terminate_session(session).await;
+            return Err(err);
+        }
         if !matches!(
             tokio::time::timeout(REGISTRATION_TIMEOUT, reg_rx).await,
             Ok(Ok(()))
         ) {
-            session.stop_flag.store(true, Ordering::Release);
-            session.reader_task.abort();
-            let _ = session.io_task.await;
+            Self::terminate_session(session).await;
             return Err(GatewayError::ConnectionFailed(
                 "IRC registration failed before 001 RPL_WELCOME".into(),
             ));
         }
-        self.finish_post_welcome(&session.outbound_tx).await?;
+        if let Err(err) = self.finish_post_welcome(&session.outbound_tx).await {
+            Self::terminate_session(session).await;
+            return Err(err);
+        }
         *self.session.write().await = Some(session);
         self.base.mark_running();
         info!(
@@ -325,7 +334,6 @@ impl PlatformAdapter for IrcAdapter {
 
     async fn stop(&self) -> Result<(), GatewayError> {
         *self.inbound_tx.write().await = None;
-        self.base.mark_stopped();
         self.shutdown_session().await;
         Ok(())
     }

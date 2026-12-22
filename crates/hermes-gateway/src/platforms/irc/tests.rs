@@ -92,6 +92,7 @@ fn inbound_privmsg_filters_channels_ctcp_self_and_allowlist() {
         (dm.chat_id.as_str(), dm.text.as_str(), dm.is_dm),
         ("alice", "* alice waves", true)
     );
+    assert!(parse_inbound_privmsg("alice", "$*", "hi", "bot", &allow, false).is_none());
     assert!(parse_inbound_privmsg("anyone", "bot", "hi", "bot", &allow, true).is_some());
 }
 
@@ -145,6 +146,9 @@ fn config_validation_rejects_unsafe_values() {
         allow_all_users: false,
         max_message_length: 300,
     };
+    let mut ipv6 = cfg.clone();
+    ipv6.server = "::1".into();
+    assert!(IrcAdapter::new(ipv6).is_ok());
     let mut bad = cfg.clone();
     bad.server = "bad host".into();
     assert!(IrcAdapter::new(bad).is_err());
@@ -269,39 +273,51 @@ async fn recorded_fixture_loopback_irc_session_lifecycle() {
     let _ = server_task.await;
 
     let transcript = seen.lock().await.join("\n");
-    assert!(transcript.contains("PASS srv-secret") && transcript.contains("PONG :tok-42"));
+    assert!(transcript.contains("PASS :srv-secret") && transcript.contains("PONG :tok-42"));
     assert!(transcript.contains("PRIVMSG NickServ :IDENTIFY ns-secret"));
     assert!(transcript.contains("JOIN #hermes") && transcript.contains("PRIVMSG #hermes :pong"));
     assert!(transcript.contains("[Attachment: x.txt]") && !transcript.contains("/tmp/"));
     assert!(adapter.inbound_tx.read().await.is_none());
 }
 
+async fn serve_welcome(stream: tokio::net::TcpStream) {
+    let (r, mut w) = stream.into_split();
+    let mut lines = BufReader::new(r).lines();
+    while let Ok(Some(line)) = lines.next_line().await {
+        if line.starts_with("NICK ") {
+            let _ = w.write_all(b":srv 001 hermes2 :Welcome\r\n").await;
+        } else if line.starts_with("QUIT") {
+            break;
+        }
+    }
+}
+
 #[tokio::test]
 async fn restart_replaces_existing_session_and_resets_nick() {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = listener.local_addr().expect("addr").port();
+    let (dropped_tx, dropped_rx) = tokio::sync::oneshot::channel::<()>();
     let srv = tokio::spawn(async move {
-        for _ in 0..2 {
-            let Ok((stream, _)) = listener.accept().await else {
-                break;
-            };
-            let (r, mut w) = stream.into_split();
-            let mut lines = BufReader::new(r).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                if line.starts_with("NICK ") {
-                    let _ = w.write_all(b":srv 001 hermes2 :Welcome\r\n").await;
-                } else if line.starts_with("QUIT") {
-                    break;
-                }
-            }
-        }
+        let Ok((s1, _)) = listener.accept().await else {
+            return;
+        };
+        let t1 = tokio::spawn(serve_welcome(s1));
+        let Ok((s2, _)) = listener.accept().await else {
+            return;
+        };
+        drop(listener);
+        let _ = dropped_tx.send(());
+        serve_welcome(s2).await;
+        let _ = t1.await;
     });
     let adapter = fixture_irc_adapter(port, false);
     adapter.start().await.expect("first start");
     assert_eq!(adapter.current_nick.read().await.as_str(), "hermes2");
     adapter.start().await.expect("second start replaces first");
     assert!(adapter.is_running());
-    adapter.stop().await.expect("stop");
+    let _ = dropped_rx.await;
+    assert!(adapter.start().await.is_err());
+    assert!(!adapter.is_running());
     let _ = srv.await;
 }
 

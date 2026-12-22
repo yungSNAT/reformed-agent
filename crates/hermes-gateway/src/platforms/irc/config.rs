@@ -35,7 +35,7 @@ fn default_max_message_len() -> usize {
 pub struct IrcConfig {
     /// IRC server hostname or IP address.
     pub server: String,
-    /// IRC server port (default `6697` for TLS, `6667` for plain TCP).
+    /// IRC server port (default `6697`).
     #[serde(default = "default_irc_port")]
     pub port: u16,
     /// Bot nickname on IRC.
@@ -181,8 +181,14 @@ impl IrcConfig {
     }
 }
 
+fn is_valid_irc_host(host: &str) -> bool {
+    !host.is_empty()
+        && !host.bytes().any(|b| b <= 0x20 || b == 0x7f || b == b',')
+        && !host.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
 pub(super) fn validate_config(cfg: &IrcConfig) -> Result<(), GatewayError> {
-    if !is_valid_irc_token(&cfg.server) {
+    if !is_valid_irc_host(&cfg.server) {
         return Err(GatewayError::Platform("Invalid IRC server hostname".into()));
     }
     if cfg.port == 0 {

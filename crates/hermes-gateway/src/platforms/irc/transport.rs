@@ -122,7 +122,10 @@ pub(super) fn drive_irc_io<S: Read + Write>(
                 while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
                     let raw = String::from_utf8_lossy(&buf[..pos]).into_owned();
                     buf.drain(..=pos);
-                    if inbound_line_tx.try_send(raw).is_err() {
+                    if let Err(err) = inbound_line_tx.try_send(raw) {
+                        if matches!(err, mpsc::error::TrySendError::Full(_)) {
+                            tracing::warn!("IRC inbound line queue full; disconnecting");
+                        }
                         return;
                     }
                 }

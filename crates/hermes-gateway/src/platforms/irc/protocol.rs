@@ -241,6 +241,8 @@ pub fn parse_inbound_privmsg(
     let is_channel = target.starts_with('#') || target.starts_with('&');
     if is_channel {
         text = strip_channel_addressing(&text, current_nick)?;
+    } else if !target.eq_ignore_ascii_case(current_nick) {
+        return None;
     }
     let text = text.trim().to_owned();
     if text.is_empty() {
