@@ -1,6 +1,6 @@
 # Global Parity Proof
 
-Generated: `2026-12-22T01:42:50.893150+00:00`
+Generated: `2026-12-22T01:54:55.374067+00:00`
 
 ## Gate Status
 
@@ -19,7 +19,7 @@ Generated: `2026-12-22T01:42:50.893150+00:00`
 | `max_unowned_divergences` | 0.0 |
 | `max_divergence_review_overdue` | 0.0 |
 | `min_test_intent_mapping_ratio` | 1.0 |
-| `min_test_coverage_tracked_behavior_ratio` | 0.1377 |
+| `min_test_coverage_tracked_behavior_ratio` | 0.1158 |
 | `max_test_coverage_audit_critical_gaps` | 0.0 |
 | `max_test_coverage_unaccounted_rows` | 0.0 |
 | `max_shared_diff_deferred_rows` | 1.0 |
@@ -63,7 +63,7 @@ Generated: `2026-12-22T01:42:50.893150+00:00`
 ## Test Coverage Audit
 
 - Audit gate: **PASS**
-- Tracked behavior coverage ratio: `0.1377`
+- Tracked behavior coverage ratio: `0.1158`
 - Critical gaps: `0`
 - Missing Rust test refs: `0`
 

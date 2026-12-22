@@ -1,6 +1,6 @@
 {
   "summary": {
-    "covered_paths": 32,
+    "covered_paths": 21,
     "required_backlog_classification_paths": [
       "ui-tui",
       "ui-tui/packages",
@@ -9,7 +9,7 @@
     "guard_test": "crates/hermes-source-parity-tests/tests/ui_tui_source_coverage_contract.rs",
     "rust_primary_tui": "crates/hermes-cli/src/tui.rs",
     "rust_only_runtime": true,
-    "deferred_paths": 151,
+    "deferred_paths": 162,
     "not_rechecked_paths": 0
   },
   "entries": [
@@ -169,25 +169,18 @@
     },
     {
       "path": "ui-tui/packages/hermes-ink/src/ink/components/App.tsx",
-      "status": "covered_by_rust_primary_tui_contracts",
-      "coverage_kind": "rust_primary_tui_or_documented_divergence",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
       "coverage_tags": [
         "rust_primary_tui",
         "package_surface",
         "terminal_rendering"
       ],
-      "rationale": "The approved rust-cli-tui-primary-ux-surface divergence in intentional-divergence.json covers the React/Ink root App component and Ink handleMouseEvent wrapper. The native Ratatui/crossterm runtime handles PTY startup, pasted commands, mouse wheel scrolling and terminal restoration.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-cli/tests/e2e_native_tui.rs",
-          "name": "native_tui_handles_pasted_commands_and_restores_the_terminal_on_interrupt"
-        },
-        {
-          "file": "crates/hermes-cli/tests/e2e_native_tui.rs",
-          "name": "native_tui_mouse_wheel_scrolls_transcript_history"
-        }
-      ],
-      "cited_upstream_blob": "3781b3998a8455100ef0b085e28a7dd3bb9b57fd"
+      "rationale": "Upstream Ink App.tsx implements unported TUI behaviours including a 2 s mouse-mode watchdog, 5 s stdin-resume-gap mode re-assertion, DECRQM/OSC 10/11/XTVERSION terminal queries, Kitty keyboard protocol negotiation, focus-in/out handling, multi-click selection and mouse click/drag/hyperlink dispatch.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#terminal-evidence-at-v0236",
+      "review_date": "2027-03-22"
     },
     {
       "path": "ui-tui/packages/hermes-ink/src/ink/components/Link.tsx",
@@ -207,26 +200,19 @@
     },
     {
       "path": "ui-tui/packages/hermes-ink/src/ink/components/ScrollBox.tsx",
-      "status": "covered_by_rust_primary_tui_contracts",
-      "coverage_kind": "rust_primary_tui_or_documented_divergence",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
       "coverage_tags": [
         "rust_primary_tui",
         "package_surface",
         "terminal_rendering",
         "terminal_input"
       ],
-      "rationale": "The approved rust-cli-tui-primary-ux-surface divergence in intentional-divergence.json covers the React/Ink ScrollBox component. Native transcript window virtualization and mouse-wheel scrolling are tested in Rust.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-cli/src/tui/tests.rs",
-          "name": "test_project_transcript_window_virtualizes_large_offsets"
-        },
-        {
-          "file": "crates/hermes-cli/tests/e2e_native_tui.rs",
-          "name": "native_tui_mouse_wheel_scrolls_transcript_history"
-        }
-      ],
-      "cited_upstream_blob": "456ea5fceb61a0b08c70e3f6e97e2cef4479db51"
+      "rationale": "Upstream ScrollBox.tsx implements stickyScroll, one-shot scrollToElement anchor seek and drag-to-scroll edge geometry not ported in Rust.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#terminal-evidence-at-v0236",
+      "review_date": "2027-03-22"
     },
     {
       "path": "ui-tui/packages/hermes-ink/src/ink/components/Text.test.ts",
@@ -319,24 +305,17 @@
     {
       "path": "ui-tui/packages/hermes-ink/src/ink/events/input-event.ts",
       "classification_path": "ui-tui/packages",
-      "status": "covered_by_rust_primary_tui_contracts",
-      "coverage_kind": "rust_primary_tui_or_documented_divergence",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
       "coverage_tags": [
         "rust_primary_tui",
         "terminal_input"
       ],
-      "rationale": "The approved rust-cli-tui-primary-ux-surface divergence in intentional-divergence.json covers Ink's InputEvent/Key wrapper class. Crossterm events drive the native Rust TUI directly, filtering key releases and preserving mouse kind, coordinates and modifiers.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-cli/src/tui/tests.rs",
-          "name": "tui_events_skip_key_releases"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui/run_loop_coverage_gen.rs",
-          "name": "tui_event_preserves_mouse_kind_position_and_modifiers"
-        }
-      ],
-      "cited_upstream_blob": "b1d3d5d4f1e301ab11d4206c66606909d2be5ee5"
+      "rationale": "Upstream input-event.ts implements Kitty CSI u and xterm modifyOtherKeys decoding, super/Cmd modifier separation, Shift+letter uppercase restoration, X10 mouse row-85 false-match guards, unmapped Kitty functional-key suppression and isControlChord; Rust crossterm KeyEvent handling does not cover these behaviours.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#terminal-evidence-at-v0236",
+      "review_date": "2027-03-22"
     },
     {
       "path": "ui-tui/packages/hermes-ink/src/ink/hit-test.ts",
@@ -371,69 +350,48 @@
     },
     {
       "path": "ui-tui/packages/hermes-ink/src/ink/ink.tsx",
-      "status": "covered_by_rust_primary_tui_contracts",
-      "coverage_kind": "rust_primary_tui_or_documented_divergence",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
       "coverage_tags": [
         "rust_primary_tui",
         "package_surface",
         "terminal_rendering"
       ],
-      "rationale": "The approved rust-cli-tui-primary-ux-surface divergence in intentional-divergence.json covers the React/Ink reconciler runtime and drainStdin loop. Native Ratatui run loop setup, PTY command execution and terminal mode restoration are tested directly.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-cli/tests/e2e_native_tui.rs",
-          "name": "native_tui_handles_pasted_commands_and_restores_the_terminal_on_interrupt"
-        },
-        {
-          "file": "crates/hermes-cli/tests/support/picker_pty.rs",
-          "name": "native_tui_drop_restores_terminal_modes_and_cursor"
-        }
-      ],
-      "cited_upstream_blob": "a574c0807923f51a0cf3310dd8638511f3fd1c80"
+      "rationale": "Upstream Ink runtime orchestrates unported TUI behaviours including mouse click/drag/hover dispatch, multi-click text selection with drag auto-scroll and clipboard copy, in-transcript search highlighting, OSC 8 hyperlink hit-testing/open, alt-screen mouse-tracking presets, Kitty keyboard protocol and FocusManager.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#terminal-evidence-at-v0236",
+      "review_date": "2027-03-22"
     },
     {
       "path": "ui-tui/packages/hermes-ink/src/ink/log-update.test.ts",
-      "status": "covered_by_rust_primary_tui_contracts",
-      "coverage_kind": "rust_primary_tui_or_documented_divergence",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
       "coverage_tags": [
         "rust_primary_tui",
         "package_surface",
         "terminal_rendering"
       ],
-      "rationale": "The approved rust-cli-tui-primary-ux-surface divergence in intentional-divergence.json covers tests for Ink's custom ANSI LogUpdate diff writer and DECSTBM scroll-region patching. Ratatui owns terminal buffer diffing natively; resize anchor stability and zero-size draws are tested directly.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-cli/src/tui/rendering/tests.rs",
-          "name": "rendering_accepts_a_zero_width_or_height"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui/tests.rs",
-          "name": "transcript_keeps_its_anchor_when_resized_with_new_messages"
-        }
-      ],
-      "cited_upstream_blob": "5aefad5979db0ad8eb5d2c9ffc7be4c0c6e487e4"
+      "rationale": "Tests upstream log-update.ts behaviours including OSC 8 hyperlink transitions, VS16 width compensation, DECSTBM gating and SIGCONT reset, which are not ported in Rust.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#terminal-evidence-at-v0236",
+      "review_date": "2027-03-22"
     },
     {
       "path": "ui-tui/packages/hermes-ink/src/ink/log-update.ts",
-      "status": "covered_by_rust_primary_tui_contracts",
-      "coverage_kind": "rust_primary_tui_or_documented_divergence",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
       "coverage_tags": [
         "rust_primary_tui",
         "package_surface",
         "terminal_rendering"
       ],
-      "rationale": "The approved rust-cli-tui-primary-ux-surface divergence in intentional-divergence.json covers Ink's LogUpdate ANSI diff writer. Ratatui's native Terminal::draw cell buffer diffing supersedes it without DECSTBM escape patching.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-cli/src/tui/rendering/tests.rs",
-          "name": "rendering_accepts_a_zero_width_or_height"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui/tests.rs",
-          "name": "transcript_keeps_its_anchor_when_resized_with_new_messages"
-        }
-      ],
-      "cited_upstream_blob": "e4789da676d9d4a704ace30c7dbc0145c49d8330"
+      "rationale": "Upstream log-update.ts implements unported OSC 8 hyperlink transitions (transitionHyperlink), Unicode 12-15/VS16 width compensation (needsWidthCompensation), DECSTBM with DEC 2026 decstbmSafe gating and SIGCONT reset.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#terminal-evidence-at-v0236",
+      "review_date": "2027-03-22"
     },
     {
       "path": "ui-tui/packages/hermes-ink/src/ink/output.ts",
@@ -536,25 +494,18 @@
     },
     {
       "path": "ui-tui/packages/hermes-ink/src/ink/render-node-to-output.ts",
-      "status": "covered_by_rust_primary_tui_contracts",
-      "coverage_kind": "rust_primary_tui_or_documented_divergence",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
       "coverage_tags": [
         "rust_primary_tui",
         "package_surface",
         "terminal_rendering"
       ],
-      "rationale": "The approved rust-cli-tui-primary-ux-surface divergence in intentional-divergence.json covers Ink's Yoga node-tree-to-ANSI layout serializer (ScrollHint, scrollFastPathStats, buildCharToSegmentMap). Ratatui renders native Line/Span buffers directly without a JS DOM/Yoga tree.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-cli/src/tui/rendering/tests.rs",
-          "name": "rendering_accepts_a_zero_width_or_height"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui/tests.rs",
-          "name": "test_project_transcript_window_virtualizes_large_offsets"
-        }
-      ],
-      "cited_upstream_blob": "78a437bfb8185a2accadc3b372689f36616a069c"
+      "rationale": "Upstream render-node-to-output.ts implements unported OSC 8 hyperlink wrapping (wrapWithOsc8Link), FollowScroll selection anchor shifting, adaptive/proportional scroll draining and xterm.js-specific rendering branches.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#terminal-evidence-at-v0236",
+      "review_date": "2027-03-22"
     },
     {
       "path": "ui-tui/packages/hermes-ink/src/ink/root.ts",
@@ -738,24 +689,17 @@
     {
       "path": "ui-tui/packages/hermes-ink/src/ink/termio/tokenize.ts",
       "classification_path": "ui-tui/packages",
-      "status": "covered_by_rust_primary_tui_contracts",
-      "coverage_kind": "rust_primary_tui_or_documented_divergence",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
       "coverage_tags": [
         "rust_primary_tui",
         "terminal_input"
       ],
-      "rationale": "The approved rust-cli-tui-primary-ux-surface divergence in intentional-divergence.json covers Ink's wrapper around @alcalzone/ansi-tokenize for slicing ANSI-encoded strings in JS layout. Ratatui models text natively as styled Span/Line values and strips raw escape bytes in assistant markdown.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-cli/src/tui/rendering/inline_markdown_coverage_gen.rs",
-          "name": "inline_backticks_split_spans_without_rendering_the_delimiters"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui/tests.rs",
-          "name": "assistant_markdown_preserves_unicode_unless_ascii_is_requested"
-        }
-      ],
-      "cited_upstream_blob": "f7a09ac06b015a18e33af475b9d3a44a0ca9b78f"
+      "rationale": "Upstream createTokenizer is a custom streaming stdin escape-sequence boundary tokenizer implementing X10 mouse CSI M + 3 payload disambiguation, legacyAltEnter, partial CSI mouse-report buffering across watchdog flushes and bracketed-paste PASTE_END protection; none of these custom stdin protocol handlers are ported in Rust.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#terminal-evidence-at-v0236",
+      "review_date": "2027-03-22"
     },
     {
       "path": "ui-tui/packages/hermes-ink/src/ink/termio/types.ts",
@@ -1529,7 +1473,7 @@
       "coverage_tags": [
         "rust_primary_tui"
       ],
-      "rationale": "The approved rust-cli-tui-primary-ux-surface divergence in intentional-divergence.json covers TypeScript interfaces and type aliases (OverlayState, GatewayRpc, CompletionItem, BillingOverlayState, SubscriptionOverlayState). It contains no runtime logic and is superseded by native Rust TUI state structs.",
+      "rationale": "The approved rust-cli-tui-primary-ux-surface divergence in intentional-divergence.json covers TypeScript UI interface declarations and indicator-style constant definitions (INDICATOR_STYLES, DEFAULT_INDICATOR_STYLE) for the Ink frontend; the cited Rust TUI state and status-bar tests verify the native terminal's state representation without this TypeScript module.",
       "rust_tests": [
         {
           "file": "crates/hermes-cli/src/tui/tests.rs",
@@ -1733,28 +1677,17 @@
     },
     {
       "path": "ui-tui/src/app/uiStore.ts",
-      "status": "covered_by_rust_primary_tui_contracts",
-      "coverage_kind": "rust_primary_tui_or_documented_divergence",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
       "coverage_tags": [
         "rust_primary_tui",
         "slash_overlay_session"
       ],
-      "rationale": "Pure Nanostores atom container glue ($uiState, getUiState, patchUiState, resetUiState) superseded by Rust's TuiState struct under intentional divergence rust-cli-tui-primary-ux-surface; concrete Rust TUI tests cover default state, mouse env override, and stored theme access.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-cli/src/tui/tests.rs",
-          "name": "test_tui_state_default"
-        },
-        {
-          "file": "crates/hermes-cli/src/app/tests/session_runtime.rs",
-          "name": "test_default_mouse_enabled_respects_env_override"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui/core_coverage_gen.rs",
-          "name": "tui_theme_borrows_the_stored_theme"
-        }
-      ],
-      "cited_upstream_blob": "6645ecb69d259df566b548a235820bfed7dd8ab9"
+      "rationale": "Upstream uiStore.ts reads HERMES_CWD (not present in Rust crates) for sessionCwd and defines bootTheme, destructiveSlashConfirm and paste-collapse defaults (5 lines / 2000 chars) beyond pure state container glue.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#terminal-evidence-at-v0236",
+      "review_date": "2027-03-22"
     },
     {
       "path": "ui-tui/src/app/useComposerState.ts",
@@ -2322,24 +2255,17 @@
     },
     {
       "path": "ui-tui/src/gatewayClient.ts",
-      "status": "covered_by_rust_primary_tui_contracts",
-      "coverage_kind": "rust_primary_tui_or_documented_divergence",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
       "coverage_tags": [
         "rust_primary_tui",
         "gateway_session"
       ],
-      "rationale": "Thin 32-line Ink launcher subclass of @hermes/shared/gateway-client wiring undici WebSocket and HERMES_TUI_GATEWAY_URL/SIDECAR_URL env overrides. Superseded by the direct in-process Rust App runtime under intentional divergence rust-cli-tui-primary-ux-surface; Rust TUI turn dispatch checks are verified by direct_tui_turn_fails_closed_after_tool_snapshot_rebuild_failure and direct_tui_turn_refuses_schema_mismatch_and_runs_when_synced.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-cli/src/tui/tests.rs",
-          "name": "direct_tui_turn_fails_closed_after_tool_snapshot_rebuild_failure"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui/tests.rs",
-          "name": "direct_tui_turn_refuses_schema_mismatch_and_runs_when_synced"
-        }
-      ],
-      "cited_upstream_blob": "1d0a73903c10c550ef860f2b54862922a9053fde"
+      "rationale": "Paired test ui-tui/src/__tests__/gatewayClient.test.ts is deferred and none of the 4 env overrides (HERMES_TUI_GATEWAY_URL, HERMES_TUI_SIDECAR_URL, HERMES_TUI_STARTUP_TIMEOUT_MS, HERMES_TUI_RPC_TIMEOUT_MS) or WS attach-client overrides are implemented in Rust.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#terminal-evidence-at-v0236",
+      "review_date": "2027-03-22"
     },
     {
       "path": "ui-tui/src/hooks/useCompletion.ts",
@@ -2389,40 +2315,17 @@
     },
     {
       "path": "ui-tui/src/hooks/useVirtualHistory.ts",
-      "status": "covered_by_rust_primary_tui_contracts",
-      "coverage_kind": "rust_primary_tui_or_documented_divergence",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
       "coverage_tags": [
         "rust_primary_tui",
         "virtual_history"
       ],
-      "rationale": "React/Yoga virtual-history scroll hook glue superseded by Ratatui transcript window projection under intentional divergence rust-cli-tui-primary-ux-surface; equivalent unbounded scrolling, u16-rebase, and anchor-preserving resize behaviours are directly tested in Rust.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-cli/src/tui/rendering/message_window_coverage_gen.rs",
-          "name": "project_window_rebases_when_intra_offset_exceeds_u16"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui/rendering/message_window_coverage_gen.rs",
-          "name": "project_window_rebase_collects_enough_rows_for_viewport"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui/tests.rs",
-          "name": "test_project_transcript_window_virtualizes_large_offsets"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui/tests.rs",
-          "name": "test_scroll_history_offset_not_capped_to_u16"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui/tests.rs",
-          "name": "test_jump_to_oldest_sets_unbounded_offset"
-        },
-        {
-          "file": "crates/hermes-cli/src/tui/tests.rs",
-          "name": "transcript_keeps_its_anchor_when_resized_with_new_messages"
-        }
-      ],
-      "cited_upstream_blob": "946a293e65e4eba5de1777749363cef172ccfcbe"
+      "rationale": "Upstream useVirtualHistory.ts implements per-item height caching (ensureVirtualItemHeight, pruneVirtualHeightCache), invalid-height quarantine, virtualHistorySnapshotKey, progressive SLIDE_STEP mounting, MAX_MOUNTED cap and FREEZE_RENDERS resize-scale freeze; Rust Ratatui transcript windowing lacks this height-cache and quarantine architecture.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#terminal-evidence-at-v0236",
+      "review_date": "2027-03-22"
     },
     {
       "path": "ui-tui/src/lib/clipboard.ts",

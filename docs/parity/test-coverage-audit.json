@@ -16,7 +16,7 @@
       "message": "docs/parity/hermes-cli-test-coverage.json has rows deferred without Rust test coverage"
     },
     {
-      "count": 151,
+      "count": 162,
       "kind": "coverage_manifest_deferred",
       "message": "docs/parity/ui-tui-source-coverage.json has rows deferred without Rust test coverage"
     },
@@ -392,16 +392,23 @@
         "ui-tui/packages/hermes-ink/src/ink/colorize.test.ts",
         "ui-tui/packages/hermes-ink/src/ink/colorize.ts",
         "ui-tui/packages/hermes-ink/src/ink/components/AlternateScreen.tsx",
+        "ui-tui/packages/hermes-ink/src/ink/components/App.tsx",
         "ui-tui/packages/hermes-ink/src/ink/components/Link.tsx",
+        "ui-tui/packages/hermes-ink/src/ink/components/ScrollBox.tsx",
         "ui-tui/packages/hermes-ink/src/ink/components/Text.test.ts",
         "ui-tui/packages/hermes-ink/src/ink/components/Text.tsx",
         "ui-tui/packages/hermes-ink/src/ink/constants.ts",
         "ui-tui/packages/hermes-ink/src/ink/events/cmd-shortcuts.test.ts",
+        "ui-tui/packages/hermes-ink/src/ink/events/input-event.ts",
         "ui-tui/packages/hermes-ink/src/ink/hit-test.ts",
         "ui-tui/packages/hermes-ink/src/ink/hooks/use-terminal-title.ts",
+        "ui-tui/packages/hermes-ink/src/ink/ink.tsx",
+        "ui-tui/packages/hermes-ink/src/ink/log-update.test.ts",
+        "ui-tui/packages/hermes-ink/src/ink/log-update.ts",
         "ui-tui/packages/hermes-ink/src/ink/parse-keypress.test.ts",
         "ui-tui/packages/hermes-ink/src/ink/parse-keypress.ts",
         "ui-tui/packages/hermes-ink/src/ink/render-border.ts",
+        "ui-tui/packages/hermes-ink/src/ink/render-node-to-output.ts",
         "ui-tui/packages/hermes-ink/src/ink/root.ts",
         "ui-tui/packages/hermes-ink/src/ink/selection.ts",
         "ui-tui/packages/hermes-ink/src/ink/squash-text-nodes.ts",
@@ -410,6 +417,7 @@
         "ui-tui/packages/hermes-ink/src/ink/termio/dec.ts",
         "ui-tui/packages/hermes-ink/src/ink/termio/osc.test.ts",
         "ui-tui/packages/hermes-ink/src/ink/termio/osc.ts",
+        "ui-tui/packages/hermes-ink/src/ink/termio/tokenize.ts",
         "ui-tui/packages/hermes-ink/src/utils/env.ts",
         "ui-tui/src/__tests__/clipboard.test.ts",
         "ui-tui/src/__tests__/createGatewayEventHandler.test.ts",
@@ -468,6 +476,7 @@
         "ui-tui/src/app/slash/registry.ts",
         "ui-tui/src/app/spawnHistoryStore.ts",
         "ui-tui/src/app/turnController.ts",
+        "ui-tui/src/app/uiStore.ts",
         "ui-tui/src/app/useComposerState.ts",
         "ui-tui/src/app/useConfigSync.ts",
         "ui-tui/src/app/useInputHandlers.ts",
@@ -507,9 +516,11 @@
         "ui-tui/src/domain/paths.ts",
         "ui-tui/src/domain/usage.ts",
         "ui-tui/src/entry.tsx",
+        "ui-tui/src/gatewayClient.ts",
         "ui-tui/src/hooks/useCompletion.ts",
         "ui-tui/src/hooks/useInputHistory.ts",
         "ui-tui/src/hooks/useQueue.ts",
+        "ui-tui/src/hooks/useVirtualHistory.ts",
         "ui-tui/src/lib/clipboard.ts",
         "ui-tui/src/lib/editor.test.ts",
         "ui-tui/src/lib/editor.ts",
@@ -546,12 +557,12 @@
       "missing_rust_tests_entries": [],
       "not_rechecked_entries": [],
       "path": "docs/parity/ui-tui-source-coverage.json",
-      "referenced_rust_tests": 32,
+      "referenced_rust_tests": 18,
       "status_counts": {
-        "covered_by_rust_primary_tui_contracts": 32,
-        "deferred_not_covered": 151
+        "covered_by_rust_primary_tui_contracts": 21,
+        "deferred_not_covered": 162
       },
-      "valid_entries_with_rust_tests": 32
+      "valid_entries_with_rust_tests": 21
     }
   ],
   "critical_gaps": [],
@@ -660,11 +671,11 @@
     "upstream_missing_queue": "docs/parity/upstream-missing-queue.json"
   },
   "summary": {
-    "coverage_manifest_deferred_entries": 340,
+    "coverage_manifest_deferred_entries": 351,
     "coverage_manifest_entries": 491,
-    "coverage_manifest_entries_with_valid_rust_tests": 59,
+    "coverage_manifest_entries_with_valid_rust_tests": 48,
     "coverage_manifest_not_rechecked_entries": 92,
-    "covered_behavior_rows": 69,
+    "covered_behavior_rows": 58,
     "divergence_errors": 0,
     "divergence_review_overdue": 0,
     "divergence_unowned": 0,
@@ -674,7 +685,7 @@
     "test_intent_mapping_ratio": 1.0,
     "test_intents_mapped": 10,
     "test_intents_total": 10,
-    "tracked_behavior_coverage_ratio": 0.1377,
+    "tracked_behavior_coverage_ratio": 0.1158,
     "tracked_behavior_rows": 501
   }
 }
