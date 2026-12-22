@@ -214,12 +214,9 @@
   font-family: "JetBrains Mono", monospace;
   font-size: 0.68rem;
   background: var(--paper);
+  color: var(--ink);
   padding: 0.05rem 0.35rem;
   border-radius: 8px;
-}
-
-.srcPillActive .srcCount {
-  color: inherit;
 }
 
 .layout {
@@ -275,7 +272,7 @@
 }
 
 .sidebarClear:hover {
-  color: var(--accent);
+  text-decoration: underline;
 }
 
 .catList {
@@ -301,7 +298,7 @@
 }
 
 .catItem:hover {
-  background: var(--paper);
+  outline: 1px solid var(--ink);
   color: var(--ifm-font-color-base);
 }
 
