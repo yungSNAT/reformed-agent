@@ -70,7 +70,13 @@ fn plain_text_proposal_panel_gates_approve_on_full_diff_and_sanitizes_output() {
 
     harness.state_mut().review.busy = true;
     harness.run();
-    for label in ["Load more", "Load more diff", "Reject"] {
+    for label in [
+        "skill-a (p-01)",
+        "Load more",
+        "Load more diff",
+        "Approve",
+        "Reject",
+    ] {
         assert!(harness.get_by_label(label).accesskit_node().is_disabled());
     }
     harness.state_mut().review.busy = false;
@@ -121,7 +127,18 @@ fn plain_text_proposal_panel_gates_approve_on_full_diff_and_sanitizes_output() {
         None
     ));
     harness.state_mut().last_action = None;
+    harness.state_mut().review.busy = true;
     harness.run();
+    assert!(harness
+        .get_by_label("Approve")
+        .accesskit_node()
+        .is_disabled());
+    harness.state_mut().review.busy = false;
+    harness.run();
+    assert!(!harness
+        .get_by_label("Approve")
+        .accesskit_node()
+        .is_disabled());
     harness.get_by_label("Approve").click();
     harness.run();
     assert_eq!(
