@@ -116,6 +116,7 @@ fn config_and_url_validation_cover_extra_fields_and_errors() {
     };
     let cfg = LineConfig::from_platform_config(&platform);
     let dbg = format!("{cfg:?}");
+    assert!(dbg.contains("channel_access_token") && dbg.contains("fp="));
     assert!(!dbg.contains("line-tok") && !dbg.contains("sec-1"));
     assert_eq!(cfg.allowed_groups, vec!["C1", "C2"]);
     assert_eq!(cfg.allowed_rooms, vec!["R1"]);
