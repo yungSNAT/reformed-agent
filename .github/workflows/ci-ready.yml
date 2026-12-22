@@ -894,16 +894,44 @@ jobs:
           grep -q '^test_installer_starts_restarts_and_stops_both_agents ' "$log"
           grep -q '^test_rust_listener_restarts_and_queues_signed_deliveries ' "$log"
           grep -Fxq OK "$log"
-      - name: Write guard tests
-        run: cargo test --locked -p hermes-tools --lib credential_guard
-      - name: Update tests
-        run: cargo test --locked -p hermes-cli --lib update::tests -- --test-threads=1
+      - name: Write guard, update, home selection and backup tests
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          # Share the library build. Cargo runs each executable in its own package.
+          runner="$RUNNER_TEMP/macos-lib-tests.sh"
+          cat > "$runner" <<'BASH'
+          set -euo pipefail
+          exe=$1
+          log="$RUNNER_TEMP/$CARGO_PKG_NAME.log"
+          run_tests() {
+            "$exe" "$@" | tee "$log" || return $?
+            grep -Eq '^test result: ok\. [1-9][0-9]* passed;' "$log"
+          }
+          case "$CARGO_PKG_NAME" in
+            hermes-tools) run_tests credential_guard ;;
+            hermes-cli)
+              status=0
+              run_tests update::tests --test-threads=1 || status=$?
+              run_tests backup_command
+              exit "$status"
+              ;;
+            hermes-config)
+              linked=paths::tests::an_own_home_linked_into_upstreams_is_refused
+              selection=paths::tests::the_home_is_selected_once_at_start_for_every_state
+              run_tests check_implicit_home "$linked" "$selection"
+              grep -Fxq "test $linked ... ok" "$log"
+              grep -Fxq "test $selection ... ok" "$log"
+              ;;
+            *) echo "Unexpected library: $CARGO_PKG_NAME" >&2; exit 1 ;;
+          esac
+          BASH
+          host=$(rustc -vV | sed -n 's/^host: //p')
+          cargo test --locked --no-fail-fast --lib -p hermes-tools -p hermes-cli -p hermes-config \
+            --config "target.$host.runner=['bash','$runner']"
       - name: Linked-home refusal tests
         if: ${{ !cancelled() }}
-        run: |
-          cargo test --locked -p hermes-config --lib check_implicit_home
-          cargo test --locked -p hermes-cli -p hermes-http -p hermes-eval --test linked_home
-          cargo test --locked -p hermes-cli --lib backup_command
+        run: cargo test --locked -p hermes-cli -p hermes-http -p hermes-eval --test linked_home
       - name: Reply recovery tests with line coverage
         if: ${{ !cancelled() }}
         run: >-
