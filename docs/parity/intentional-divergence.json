@@ -238,6 +238,20 @@
       ]
     },
     {
+      "id": "rust-dashboard-basic-plugin-loading",
+      "status": "approved",
+      "workstream": "WS3",
+      "summary": "Do not import the Python basic sign-in plugin into the dashboard server.",
+      "owner": "yungSNAT",
+      "ticket": 3524,
+      "last_reviewed": "2026-12-22",
+      "review_date": "2027-03-22",
+      "rationale": "ADR 0002 and compatibility decision 3 require a Rust runtime. The server uses crates/hermes-http/src/dashboard_basic.rs directly. The Python module stays reference-only. This decision covers plugin loading alone. Sign-in, refresh, expiry and revocation remain subject to behavioural parity checks.",
+      "path_prefixes": [
+        "plugins/dashboard_auth/basic/__init__.py"
+      ]
+    },
+    {
       "id": "rust-dashboard-oidc-parity",
       "status": "approved",
       "workstream": "WS3",
