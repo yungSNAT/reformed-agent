@@ -1,6 +1,6 @@
 {
-  "generated_at_utc": "2026-12-22T12:43:31+11:00",
-  "head_sha": "b4df710508c1a5da5f8003a9342b18e7c83d478e",
+  "generated_at_utc": "2026-12-22T12:55:20+11:00",
+  "head_sha": "24506e11483c851b9de31b58db90b678d1c751dc",
   "states": {
     "complete": 2,
     "in_progress": 5
@@ -67,12 +67,12 @@
     {
       "evidence": [
         "No separate parity fixture command was detected. Workspace tests can include the fixtures.",
-        "281 rows are deferred or not rechecked, so not yet shown to match in Rust (docs/parity/shared-diff-backlog.md and the coverage manifests)."
+        "250 rows are deferred or not rechecked, so not yet shown to match in Rust (docs/parity/shared-diff-backlog.md and the coverage manifests)."
       ],
       "metrics": {
         "ci_jobs": 3,
         "parity_gate_present": false,
-        "rows_not_shown_matching": 281
+        "rows_not_shown_matching": 250
       },
       "state": "in_progress",
       "title": "Tests and CI parity",
