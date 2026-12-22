@@ -1,6 +1,34 @@
 {
   "items": [
     {
+      "id": "cli-concatenated-environment-assignments",
+      "status": "pending_review",
+      "workstream": "WS2",
+      "summary": "Reconcile how the CLI loads several assignments on one line.",
+      "owner": "yungSNAT",
+      "ticket": 924,
+      "last_reviewed": "2026-12-22",
+      "review_date": "2027-03-22",
+      "rationale": "Rust splits concatenated assignments. The upstream loader preserves the line. The CLI coverage entry stays deferred until the loading rules agree or a different contract is approved.",
+      "path_prefixes": [
+        "tests/hermes_cli/test_env_sanitize_on_load.py"
+      ]
+    },
+    {
+      "id": "cli-deepseek-curated-models",
+      "status": "pending_review",
+      "workstream": "WS5",
+      "summary": "Reconcile the DeepSeek models shown in the CLI picker.",
+      "owner": "yungSNAT",
+      "ticket": 924,
+      "last_reviewed": "2026-12-22",
+      "review_date": "2027-03-22",
+      "rationale": "Rust includes deepseek-v4-flash where the upstream picker limits the list to curated models. The coverage entry stays deferred for this difference and the remaining model discovery and ordering cases.",
+      "path_prefixes": [
+        "tests/hermes_cli/test_models_dev_preferred_merge.py"
+      ]
+    },
+    {
       "id": "ultra-contextlattice-memory-plugin",
       "status": "approved",
       "workstream": "WS3",

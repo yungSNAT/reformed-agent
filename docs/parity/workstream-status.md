@@ -1,6 +1,6 @@
 # Workstream Status
 
-- Local HEAD: `ed6ebb8e024c51de31da72071608ec836ce49145`
+- Local HEAD: `30104b406b3ddad96f2ac69a92e2803b81bd274c`
 - Upstream: `upstream/parity-reference` (`a6d60eda2aa6d0bf59189a79647ca8e35600a141`)
 
 | Workstream | Title | State |
@@ -47,8 +47,8 @@
 
 - State: **in_progress**
 - No separate parity fixture command was detected. Workspace tests can include the fixtures.
-- 308 rows are deferred or not rechecked, so not yet shown to match in Rust (docs/parity/shared-diff-backlog.md and the coverage manifests).
-- Metrics: `{"ci_jobs": 3, "parity_gate_present": false, "rows_not_shown_matching": 308}`
+- 293 rows are deferred or not rechecked, so not yet shown to match in Rust (docs/parity/shared-diff-backlog.md and the coverage manifests).
+- Metrics: `{"ci_jobs": 3, "parity_gate_present": false, "rows_not_shown_matching": 293}`
 
 ## WS7 — Security/secrets/store/webhook parity
 
@@ -63,5 +63,5 @@
 - State: **complete**
 - Compatibility policy defines rust-native default, bounded FFI fallback, and divergence governance.
 - Intentional divergences are codified in docs/parity/intentional-divergence.json.
-- Metrics: `{"divergence_items": 27, "policy_exists": true}`
+- Metrics: `{"divergence_items": 29, "policy_exists": true}`
 

@@ -375,24 +375,10 @@ impl SubAgentOrchestrator {
     ) -> Result<hermes_core::AgentResult, SubAgentError> {
         let child_interrupt = InterruptController::new();
 
-        // Forward parent cancellation to child via a light watcher task.
         let parent_ctrl = self.cfg.parent_interrupt.clone();
-        let child_ctrl = child_interrupt.clone();
-        let watcher_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let watcher_stop_clone = watcher_stop.clone();
-        let watcher = tokio::spawn(async move {
-            while !watcher_stop_clone.load(std::sync::atomic::Ordering::Acquire) {
-                if parent_ctrl.is_interrupted() {
-                    child_ctrl.interrupt(Some("parent cancelled".to_string()));
-                    return;
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        });
-
         let child_config = self.build_child_config(req, sub_agent_id);
         let child_provider = self.child_llm_provider(&child_config)?;
-        let child_interrupt_for_spawn = child_interrupt.clone();
+        let child_ctrl = child_interrupt.clone();
         let tool_registry = self.cfg.tool_registry.clone();
         let child_depth = req.child_depth;
         let inherited_tools = if req.toolset.is_none() && !req.inherited_tool_schemas.is_empty() {
@@ -414,19 +400,22 @@ impl SubAgentOrchestrator {
                 child_config,
                 tool_registry,
                 child_provider,
-                child_interrupt_for_spawn,
+                child_ctrl.clone(),
             )
             .with_delegate_depth(child_depth);
             child_agent.code_index = code_index;
-            child_agent.run(initial, inherited_tools).await
+            // A pending provider call may never reach the next interrupt check.
+            // Signal descendants before dropping the child on parent cancellation.
+            tokio::select! {
+                biased;
+                () = parent_ctrl.interrupted() => child_ctrl.interrupt(Some("parent cancelled".into())),
+                () = child_ctrl.interrupted() => (),
+                result = child_agent.run(initial, inherited_tools) => return result,
+            }
+            Err(AgentError::Interrupted { message: None })
         });
 
-        let result =
-            classify_child_run_outcome(timeout(self.cfg.timeout, join).await, &child_interrupt);
-
-        watcher_stop.store(true, std::sync::atomic::Ordering::Release);
-        let _ = watcher.await;
-        result
+        classify_child_run_outcome(timeout(self.cfg.timeout, join).await, &child_interrupt)
     }
 
     fn build_child_config(&self, req: &SubAgentRequest, sub_agent_id: &str) -> AgentConfig {
@@ -1113,7 +1102,8 @@ mod tests {
         // well before a 5 s timeout.
         let interrupt = InterruptController::new();
         let entered = Arc::new(tokio::sync::Notify::new());
-        let live = endless_provider(Duration::from_millis(150), None, entered.clone());
+        // A completed provider call must not satisfy the two-second interrupt bound.
+        let live = endless_provider(Duration::from_secs(10), None, entered.clone());
         let trigger = tokio::spawn({
             let interrupt = interrupt.clone();
             async move {
@@ -1293,10 +1283,7 @@ mod tests {
             })
             .await;
         let parsed: serde_json::Value = serde_json::from_str(&out).unwrap();
-        // Parent interrupt propagates to child; status should be cancelled or
-        // completed depending on scheduling. We accept either (cancelled most
-        // of the time; completed if watcher missed the window). The lineage
-        // file still must be written.
+        assert_eq!(parsed["status"], "cancelled", "{parsed}");
         assert!(parsed["sub_agent_id"].as_str().is_some());
     }
 

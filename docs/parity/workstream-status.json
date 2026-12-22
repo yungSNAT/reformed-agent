@@ -1,6 +1,6 @@
 {
-  "generated_at_utc": "2026-12-22T15:32:28+11:00",
-  "head_sha": "ed6ebb8e024c51de31da72071608ec836ce49145",
+  "generated_at_utc": "2026-12-22T15:35:51+11:00",
+  "head_sha": "30104b406b3ddad96f2ac69a92e2803b81bd274c",
   "states": {
     "complete": 3,
     "in_progress": 4
@@ -65,12 +65,12 @@
     {
       "evidence": [
         "No separate parity fixture command was detected. Workspace tests can include the fixtures.",
-        "308 rows are deferred or not rechecked, so not yet shown to match in Rust (docs/parity/shared-diff-backlog.md and the coverage manifests)."
+        "293 rows are deferred or not rechecked, so not yet shown to match in Rust (docs/parity/shared-diff-backlog.md and the coverage manifests)."
       ],
       "metrics": {
         "ci_jobs": 3,
         "parity_gate_present": false,
-        "rows_not_shown_matching": 308
+        "rows_not_shown_matching": 293
       },
       "state": "in_progress",
       "title": "Tests and CI parity",
@@ -95,7 +95,7 @@
         "Intentional divergences are codified in docs/parity/intentional-divergence.json."
       ],
       "metrics": {
-        "divergence_items": 27,
+        "divergence_items": 29,
         "policy_exists": true
       },
       "state": "complete",
