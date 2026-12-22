@@ -52,7 +52,7 @@ pub fn elide_middle(content: &str, max_bytes: usize) -> String {
     }
     let total_chars = content.chars().count();
     let max_marker = format!("{TRUNCATION_MARKER}{total_chars}{NOTICE_END}");
-    if max_bytes < max_marker.len() {
+    if max_bytes <= max_marker.len() {
         let tail = content.len() - (max_bytes - SHORT_MARKER.len());
         return format!(
             "{SHORT_MARKER}{}",
@@ -507,18 +507,27 @@ mod tests {
         assert_eq!(elide_middle("ééééé", 7), "[cut]é");
         assert_eq!(elide_middle("ééééé", 10), "ééééé");
 
-        // Exact marker budget keeps the marker; `avail = 53` splits strictly 60/40 (31/22).
+        // Even an exact notice-sized share must leave room for the failure tail.
         let exact_src = format!("{}{}{}", "H".repeat(40), "M".repeat(120), "T".repeat(40));
         let marker_len = format!(
             "{TRUNCATION_MARKER}{} characters ...]\n\n",
             exact_src.chars().count()
         )
         .len();
-        let exact_marker = elide_middle(&exact_src, marker_len);
-        assert!(exact_marker.contains("[... truncated "), "{exact_marker}");
-        assert!(exact_marker.len() <= marker_len);
+        for cap in [marker_len - 1, marker_len] {
+            let cut = elide_middle(&exact_src, cap);
+            assert_eq!(
+                cut,
+                format!("{SHORT_MARKER}{}", "T".repeat(cap - SHORT_MARKER.len()))
+            );
+            assert!(is_shortened(&cut));
+        }
+        let wide = format!("{} exit 42", "日".repeat(192));
+        let cut = elide_middle(&wide, marker_len);
+        assert!(cut.starts_with(SHORT_MARKER) && cut.ends_with(" exit 42"));
+        assert!(cut.len() <= marker_len);
 
-        for (available, prefix) in [(0, 0), (1, 0), (2, 1), (3, 1), (4, 2), (5, 3), (53, 31)] {
+        for (available, prefix) in [(1, 0), (2, 1), (3, 1), (4, 2), (5, 3), (53, 31)] {
             let split = elide_middle(&exact_src, marker_len + available);
             let (head, tail) = split.split_once(TRUNCATION_MARKER).expect("marker present");
             let (_, tail_body) = tail.split_once("...]\n\n").expect("marker suffix");
@@ -549,6 +558,20 @@ mod tests {
         let missing = log.chars().count() - head.chars().count() - tail.chars().count();
         assert_eq!(count, missing.to_string());
         assert_eq!(shown.matches(TRUNCATION_MARKER).count(), 1);
+    }
+
+    #[test]
+    fn an_exact_fit_keeps_its_buffer_when_a_sibling_needs_both_cuts() {
+        let mut results = [ToolResult::ok("a", "日月"), ToolResult::ok("b", "failed!")];
+        let before = results[0].content.as_ptr();
+        let budget = BudgetConfig {
+            max_result_size_chars: 6,
+            max_aggregate_chars: 12,
+        };
+        enforce_budget(&mut results, &budget, None);
+        assert_eq!(results[0].content, "日月");
+        assert_eq!(results[0].content.as_ptr(), before);
+        assert_eq!(results[1].content, "[cut]!");
     }
 
     #[test]
