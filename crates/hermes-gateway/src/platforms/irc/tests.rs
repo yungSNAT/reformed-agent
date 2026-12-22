@@ -40,6 +40,7 @@ fn protocol_parsing_sanitisation_and_utf8_chunking_are_safe() {
         "nick\x07",
         "nick\x7f",
         "nick\u{00a0}x",
+        "nick\u{0080}x",
     ] {
         assert!(!is_valid_irc_token(bad), "{bad:?}");
     }
@@ -63,6 +64,9 @@ fn protocol_parsing_sanitisation_and_utf8_chunking_are_safe() {
     assert!(chunks.len() >= 2 && chunks.iter().all(|c| c.len() <= 11));
     assert_eq!(chunk_utf8_line("      hello", 5), vec!["hello"]);
     assert_eq!(chunk_utf8_line("🎉", 2), vec!["🎉"]);
+    assert_eq!(chunk_utf8_line("🎉ab", 1), ["🎉", "a", "b"]);
+    assert_eq!(chunk_utf8_line("ab cdEF", 6), ["ab cdE", "F"]);
+    assert_eq!(chunk_utf8_line("abc defghi", 6), ["abc", "defghi"]);
     assert_eq!(
         prepare_privmsg_lines("**hi**\n\nline2", "#c", 450, false),
         vec!["hi", "line2"]
@@ -106,6 +110,8 @@ fn inbound_privmsg_filters_channels_ctcp_self_and_allowlist() {
     );
     assert!(parse_inbound_privmsg("alice", "$*", "hi", "bot", &allow, false).is_none());
     assert!(parse_inbound_privmsg("anyone", "bot", "hi", "bot", &allow, true).is_some());
+    assert!(parse_inbound_privmsg("", "bot", "hi", "bot", &allow, true).is_none());
+    assert!(parse_inbound_privmsg("BOT", "bot", "hi", "bot", &allow, true).is_none());
 }
 
 #[test]

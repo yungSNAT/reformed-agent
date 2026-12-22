@@ -38,6 +38,94 @@ fn irc_defaults_and_plain_text() {
 }
 
 #[test]
+fn host_and_password_checks_reject_each_forbidden_character() {
+    for host in [
+        "irc,chat",
+        "irc\u{a0}chat",
+        "irc\u{85}chat",
+        "irc\u{80}chat",
+        "irc\u{7f}chat",
+    ] {
+        assert!(
+            IrcAdapter::new(IrcConfig {
+                server: host.into(),
+                ..minimal_config()
+            })
+            .is_err(),
+            "{host:?}"
+        );
+    }
+    for password in ["a\rb", "a\nb", "a\0b"] {
+        assert!(IrcAdapter::new(IrcConfig {
+            nickserv_password: Some(password.into()),
+            ..minimal_config()
+        })
+        .is_err());
+    }
+}
+
+#[tokio::test]
+async fn dropping_the_session_stops_its_writer_and_aborts_its_reader() {
+    let (tx, _rx) = mpsc::channel(1);
+    let flag = Arc::new(AtomicBool::new(false));
+    let (held, closed) = tokio::sync::oneshot::channel::<()>();
+    let reader_task = tokio::spawn(async move {
+        let _held = held;
+        std::future::pending::<()>().await;
+    });
+    drop(super::IrcSession {
+        outbound_tx: tx,
+        stop_flag: Arc::clone(&flag),
+        reader_task,
+        io_task: tokio::spawn(async {}),
+    });
+    assert!(flag.load(std::sync::atomic::Ordering::Acquire));
+    tokio::time::timeout(Duration::from_secs(2), closed)
+        .await
+        .expect("reader aborted")
+        .expect_err("reader dropped the sender");
+}
+
+#[tokio::test]
+async fn explicit_termination_waits_for_the_writer() {
+    let (tx, _rx) = mpsc::channel(1);
+    let (done, mut observed) = tokio::sync::oneshot::channel();
+    let session = super::IrcSession {
+        outbound_tx: tx,
+        stop_flag: Arc::new(AtomicBool::new(false)),
+        reader_task: tokio::spawn(std::future::pending::<()>()),
+        io_task: tokio::spawn(async move {
+            tokio::task::yield_now().await;
+            let _ = done.send(());
+        }),
+    };
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        IrcAdapter::terminate_session(session),
+    )
+    .await
+    .expect("termination deadline");
+    observed
+        .try_recv()
+        .expect("writer completed before termination returned");
+}
+
+#[test]
+fn full_line_buffer_accepts_a_terminating_newline() {
+    let (_tx, rx) = mpsc::channel(1);
+    let (lines, mut input) = mpsc::channel(1);
+    let mut payload = vec![b'x'; 65535];
+    payload.push(b'\n');
+    drive_irc_io(
+        Cursor::new(payload),
+        rx,
+        lines,
+        Arc::new(AtomicBool::new(false)),
+    );
+    assert_eq!(input.try_recv().expect("line at cap").command.len(), 65535);
+}
+
+#[test]
 fn dual_stack_connection_leaves_time_for_fallback_and_tls() {
     let budget = std::time::Duration::from_secs(10);
     assert_eq!(super::transport::address_timeout(1), budget / 2);
@@ -135,6 +223,8 @@ async fn server_commands_ignore_unknown_blocked_and_disconnected_senders() {
     for raw in [
         "NOTICE hello",
         "001",
+        ":server 433 * hermes-bot :nickname already in use",
+        ":alice!u@h PRIVMSG hermes-bot",
         ":mallory!u@h PRIVMSG hermes-bot :ignored",
         ":alice!u@h PRIVMSG hermes-bot :no receiver",
     ] {

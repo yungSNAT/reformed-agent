@@ -138,10 +138,11 @@ pub fn chunk_utf8_line(line: &str, byte_limit: usize) -> Vec<String> {
             chunks.push(rest.to_owned());
             break;
         }
-        let mut split_at = rest.floor_char_boundary(limit);
-        if split_at == 0 {
-            split_at = rest.chars().next().map_or(rest.len(), char::len_utf8);
-        } else if let Some(space) = rest[..split_at].rfind(' ') {
+        // Always consume at least one character, even when its encoding exceeds the budget.
+        let mut split_at = rest
+            .floor_char_boundary(limit)
+            .max(rest.ceil_char_boundary(1));
+        if let Some(space) = rest[..split_at].rfind(' ') {
             if space > split_at / 3 {
                 split_at = space;
             }
