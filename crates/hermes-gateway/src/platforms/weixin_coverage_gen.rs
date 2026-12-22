@@ -206,7 +206,11 @@ async fn download_and_decrypt_media_via_mock_cdn() {
         .respond_with(ResponseTemplate::new(404).set_body_string("nope"))
         .mount(&server)
         .await;
-    let a = make_adapter(&server.uri());
+    let mut a = make_adapter(&server.uri());
+    Arc::get_mut(&mut a.inner).unwrap().client = Client::builder()
+        .user_agent("platform-api-only")
+        .build()
+        .unwrap();
     let key_b64 = base64::engine::general_purpose::STANDARD.encode(key);
     let out = WeChatAdapter::download_and_decrypt_media(
         &a.inner,
@@ -242,6 +246,12 @@ async fn download_and_decrypt_media_via_mock_cdn() {
     .await
     .unwrap_err();
     assert!(matches!(err, GatewayError::ConnectionFailed(ref m) if m.contains("404")));
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 3);
+    assert!(requests.iter().all(|request| request
+        .headers
+        .get("user-agent")
+        .is_none_or(|value| value != "platform-api-only")));
 }
 
 #[test]

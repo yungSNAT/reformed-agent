@@ -415,7 +415,8 @@ impl WeChatAdapter {
         timeout: Duration,
     ) -> Result<Vec<u8>, GatewayError> {
         let resp = inner
-            .client
+            .base
+            .media_client()?
             .get(url)
             .timeout(timeout)
             .send()

@@ -9,7 +9,7 @@
       "ticket": 1576,
       "last_reviewed": "2026-12-22",
       "review_date": "2027-03-22",
-      "rationale": "The pinned upstream client checks redirect destinations against its URL safety policy. The Rust adapter requires the original origin and rejects targets with embedded user information. Explicit no-redirect clients still stop at the first response.",
+      "rationale": "The pinned upstream client checks redirect destinations against its URL safety policy. The Rust platform API client also rejects changes of origin and targets with embedded user information. Configure the final HTTPS endpoint directly because an HTTP upgrade changes the scheme. Media downloads, including Weixin CDN requests, follow the shared media URL checks. Clients with redirects disabled still stop at the first response.",
       "path_prefixes": [
         "gateway/platforms/base.py"
       ]
