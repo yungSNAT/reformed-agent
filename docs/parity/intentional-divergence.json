@@ -7,8 +7,8 @@
       "summary": "Keep platform API redirects on the original scheme, host and effective port.",
       "owner": "yungSNAT",
       "ticket": 1576,
-      "last_reviewed": "2026-12-23",
-      "review_date": "2027-03-23",
+      "last_reviewed": "2026-12-22",
+      "review_date": "2027-03-22",
       "rationale": "The pinned upstream client checks redirect destinations against its URL safety policy. The Rust adapter requires the original origin and rejects targets with embedded user information. Explicit no-redirect clients still stop at the first response.",
       "path_prefixes": [
         "gateway/platforms/base.py"
