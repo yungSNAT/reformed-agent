@@ -1108,11 +1108,11 @@
         "run_interrupt_test",
         "repin_v0_23_2"
       ],
-      "rationale": "Upstream tests/run_interrupt_test.py is a standalone manual script (0 pytest functions) verifying that interrupting a parent agent whilst a delegated child is in a slow LLM call cancels the child promptly (< 2s before timeout). crates/hermes-agent/src/sub_agent_orchestrator.rs::a_child_without_a_turn_cap_still_stops_on_budget_timeout_and_interrupt directly runs a real SubAgentOrchestrator + AgentLoop child on a slow provider, fires parent InterruptController::interrupt once the child enters the provider call, and asserts cancellation completes in < 2s with status == \"cancelled\".",
+      "rationale": "The upstream script interrupts a delegated child during a slow provider call. The Rust test interrupts the parent after the child enters a 10 s call and requires cancelled status within 2 s, before the 5 s timeout.",
       "rust_tests": [
         {
           "file": "crates/hermes-agent/src/sub_agent_orchestrator.rs",
-          "name": "a_child_without_a_turn_cap_still_stops_on_budget_timeout_and_interrupt"
+          "name": "a_child_without_a_turn_cap_still_stops_on_interrupt"
         }
       ],
       "cited_upstream_blob": "b79d53d819a3ff5e8f9a854c10c9e65c4a858117"
@@ -2348,8 +2348,12 @@
         "rust_contracts",
         "tests_tools"
       ],
-      "rationale": "Both upstream behaviours (whitespace-only FAL_KEY treated as unset and actionable error when neither direct FAL_KEY nor managed gateway is configured) are directly verified by the cited Rust tests.",
+      "rationale": "The constructor treats whitespace-only FAL_KEY as unset. With neither a direct key nor a managed gateway, the image tool reports both configuration options before submitting a request.",
       "rust_tests": [
+        {
+          "file": "crates/hermes-tools/src/backends/image_gen/fal_managed_tests.rs",
+          "name": "image_tool_reports_missing_fal_configuration_before_submitting"
+        },
         {
           "file": "crates/hermes-tools/src/backends/image_gen/fal_managed_tests.rs",
           "name": "empty_direct_key_falls_through_to_error_when_no_managed"

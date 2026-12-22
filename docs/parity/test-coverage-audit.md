@@ -27,7 +27,7 @@
 
 | Manifest | Entries | Valid Rust-test entries | Deferred, not covered | Not rechecked at the pin | Referenced Rust tests | Missing refs |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `docs/parity/python-test-suite-coverage.json` | 164 | 10 | 154 | 0 | 45 | 0 |
+| `docs/parity/python-test-suite-coverage.json` | 164 | 10 | 154 | 0 | 46 | 0 |
 | `docs/parity/hermes-cli-test-coverage.json` | 144 | 5 | 139 | 0 | 11 | 0 |
 | `docs/parity/ui-tui-source-coverage.json` | 183 | 21 | 162 | 0 | 18 | 0 |
 

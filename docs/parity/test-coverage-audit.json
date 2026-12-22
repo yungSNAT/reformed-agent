@@ -232,7 +232,7 @@
       "missing_rust_tests_entries": [],
       "not_rechecked_entries": [],
       "path": "docs/parity/python-test-suite-coverage.json",
-      "referenced_rust_tests": 45,
+      "referenced_rust_tests": 46,
       "status_counts": {
         "covered_by_rust_test_suite_contracts": 10,
         "deferred_not_covered": 154

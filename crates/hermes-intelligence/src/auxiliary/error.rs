@@ -103,6 +103,8 @@ const UNSUPPORTED_PARAM_KEYWORDS: &[&str] = &[
     "unsupported_parameter",
     "not supported",
     "does not support",
+    "doesn't support",
+    "is deprecated for this model",
     "unknown parameter",
     "unrecognized request argument",
     "unrecognized parameter",
@@ -178,6 +180,30 @@ mod tests {
 
     #[test]
     fn detects_unsupported_parameter_errors() {
+        for (parameter, message) in [
+            (
+                "temperature",
+                "This model doesn't support the temperature field.",
+            ),
+            ("temperature", "`temperature` is deprecated for this model."),
+            ("temperature", "This model does not support temperature"),
+            ("max_tokens", "HTTP 400: Unsupported parameter: max_tokens"),
+            (
+                "max_tokens",
+                "Invalid parameter: max_tokens is not supported",
+            ),
+            ("seed", "HTTP 400: unrecognized parameter: seed"),
+            ("top_p", "Error: top_p is not supported for this model"),
+        ] {
+            assert!(
+                is_unsupported_parameter_error(&err(message), parameter),
+                "{message}"
+            );
+        }
+        assert!(!is_unsupported_parameter_error(
+            &err("This model doesn't support the seed field."),
+            "temperature"
+        ));
         assert!(is_unsupported_parameter_error(
             &err("HTTP 400: Unsupported parameter: temperature"),
             "temperature"
