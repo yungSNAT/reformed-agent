@@ -254,48 +254,64 @@ const cleanPromptSymbol = (s: string | undefined, fallback: string) => {
   return cleaned || fallback
 }
 
+const BLACK = '#000000'
+const PLATINUM = '#E5E4E2'
+const ONYX = '#2A2727'
+const MUTED = '#A8A8B4'
+const FRAME = '#9B7735'
+const GOLD = '#FFD32A'
+const TYRIAN = '#66023C'
+const CRIMSON = '#990024'
+const BLUE = '#005EB8'
+const GREY = '#5B5B63'
+
+// Retain the requested highlight on custom skins. Pick contrasting ink for hex fills.
+export function highlightInk(background: string, fallback?: string) {
+  const rgb = parseHex(background)
+
+  if (!rgb) {
+    return fallback
+  }
+
+  const fill = relativeLuminance(...rgb) + 0.05
+
+  return (relativeLuminance(229, 228, 226) + 0.05) / fill > fill / 0.05 ? PLATINUM : BLACK
+}
+
 export const DARK_THEME: Theme = {
   color: {
-    primary: '#FFD700',
-    accent: '#FFBF00',
-    border: '#CD7F32',
-    text: '#FFF8DC',
-    muted: '#CC9B1F',
-    // Bumped from the old `#B8860B` darkgoldenrod (~53% luminance) which
-    // read as barely-visible on dark terminals for long body text.  The
-    // new value sits ~60% luminance — readable without losing the "muted /
-    // secondary" semantic.  Field labels still use `label` (65%) which
-    // stays brighter so hierarchy holds.
-    completionBg: '#1a1a2e',
-    completionCurrentBg: '#333355',
-    completionMetaBg: '#1a1a2e',
-    completionMetaCurrentBg: '#333355',
+    primary: PLATINUM,
+    accent: GOLD,
+    border: FRAME,
+    text: PLATINUM,
+    muted: MUTED,
+    completionBg: ONYX,
+    completionCurrentBg: TYRIAN,
+    completionMetaBg: ONYX,
+    completionMetaCurrentBg: TYRIAN,
 
-    label: '#DAA520',
-    ok: '#4caf50',
-    error: '#ef5350',
-    warn: '#ffa726',
+    label: PLATINUM,
+    ok: PLATINUM,
+    error: PLATINUM,
+    warn: GOLD,
 
-    prompt: '#FFF8DC',
-    // sessionLabel/sessionBorder intentionally track the `dim` value — they
-    // are "same role, same colour" by design.  fromSkin's banner_dim fallback
-    // relies on this pairing (#11300).
-    sessionLabel: '#CC9B1F',
-    sessionBorder: '#CC9B1F',
+    prompt: PLATINUM,
+    sessionLabel: MUTED,
+    sessionBorder: FRAME,
 
-    statusBg: '#1a1a2e',
-    statusFg: '#C0C0C0',
-    statusGood: '#8FBC8F',
-    statusWarn: '#FFD700',
-    statusBad: '#FF8C00',
-    statusCritical: '#FF6B6B',
-    selectionBg: '#3a3a55',
+    statusBg: BLACK,
+    statusFg: PLATINUM,
+    statusGood: MUTED,
+    statusWarn: PLATINUM,
+    statusBad: GOLD,
+    statusCritical: PLATINUM,
+    selectionBg: TYRIAN,
 
-    diffAdded: 'rgb(220,255,220)',
-    diffRemoved: 'rgb(255,220,220)',
-    diffAddedWord: 'rgb(36,138,61)',
-    diffRemovedWord: 'rgb(207,34,46)',
-    shellDollar: '#4dabf7'
+    diffAdded: TYRIAN,
+    diffRemoved: CRIMSON,
+    diffAddedWord: PLATINUM,
+    diffRemovedWord: PLATINUM,
+    shellDollar: GOLD
   },
 
   brand: BRAND,
@@ -304,50 +320,40 @@ export const DARK_THEME: Theme = {
   bannerHero: ''
 }
 
-// Light-terminal palette: darker golds/ambers that stay legible on white
-// backgrounds. Same shape as DARK_THEME so `fromSkin` still layers on top
-// cleanly (#11300).
 export const LIGHT_THEME: Theme = {
+  ...DARK_THEME,
   color: {
-    primary: '#8B6914',
-    accent: '#A0651C',
-    border: '#7A4F1F',
-    text: '#3D2F13',
-    muted: '#7A5A0F',
-    completionBg: '#F5F5F5',
-    completionCurrentBg: mix('#F5F5F5', '#A0651C', 0.25),
-    completionMetaBg: '#F5F5F5',
-    completionMetaCurrentBg: mix('#F5F5F5', '#A0651C', 0.25),
+    ...DARK_THEME.color,
+    primary: TYRIAN,
+    accent: BLUE,
+    text: BLACK,
+    muted: GREY,
+    completionBg: PLATINUM,
+    completionMetaBg: PLATINUM,
 
-    label: '#7A5A0F',
-    ok: '#2E7D32',
-    error: '#C62828',
-    warn: '#E65100',
+    label: BLACK,
+    ok: '#0F4B32',
+    error: CRIMSON,
+    warn: TYRIAN,
 
-    prompt: '#2B2014',
-    sessionLabel: '#7A5A0F',
-    sessionBorder: '#7A5A0F',
-
-    statusBg: '#F5F5F5',
-    statusFg: '#333333',
-    statusGood: '#2E7D32',
-    statusWarn: '#8B6914',
-    statusBad: '#D84315',
-    statusCritical: '#B71C1C',
-    selectionBg: '#D4E4F7',
-
-    diffAdded: 'rgb(200,240,200)',
-    diffRemoved: 'rgb(240,200,200)',
-    diffAddedWord: 'rgb(27,94,32)',
-    diffRemovedWord: 'rgb(183,28,28)',
-    shellDollar: '#1565C0'
-  },
-
-  brand: BRAND,
-
-  bannerLogo: '',
-  bannerHero: ''
+    prompt: BLACK,
+    sessionLabel: GREY,
+    statusBg: PLATINUM,
+    statusFg: BLACK,
+    statusGood: ONYX,
+    statusWarn: CRIMSON,
+    statusBad: TYRIAN,
+    statusCritical: CRIMSON,
+    shellDollar: BLUE
+  }
 }
+
+const builtinColors = new Set([
+  ...Object.values(DARK_THEME.color), ...Object.values(LIGHT_THEME.color), '#702963', '#602F6B', '#E7162F'
+])
+
+const hasCustomColors = (colors: Record<string, string> | ThemeColors) =>
+  Object.values(colors).some(value => typeof value === 'string' && !builtinColors.has(value.toUpperCase()))
 
 const TRUE_RE = /^(?:1|true|yes|on)$/
 const FALSE_RE = /^(?:0|false|no|off)$/
@@ -486,7 +492,7 @@ export function normalizeThemeForAnsiLightTerminal(
   env: NodeJS.ProcessEnv = process.env,
   isLight = detectLightMode(env)
 ): Theme {
-  if (!shouldNormalizeAnsiLightTheme(env, isLight)) {
+  if (!shouldNormalizeAnsiLightTheme(env, isLight) || !hasCustomColors(theme.color)) {
     return theme
   }
 
@@ -523,7 +529,7 @@ export function fromSkin(
 ): Theme {
   const d = DEFAULT_THEME
   const c = (k: string) => colors[k]
-  const hasSkinColors = Object.keys(colors).length > 0
+  const hasSkinColors = hasCustomColors(colors)
 
   const accent = c('ui_accent') ?? c('banner_accent') ?? d.color.accent
   const bannerAccent = c('banner_accent') ?? c('banner_title') ?? d.color.accent
@@ -556,7 +562,7 @@ export function fromSkin(
 
       prompt: c('prompt') ?? c('banner_text') ?? d.color.prompt,
       sessionLabel: c('session_label') ?? muted,
-      sessionBorder: c('session_border') ?? muted,
+      sessionBorder: c('session_border') ?? c('banner_dim') ?? d.color.sessionBorder,
 
       statusBg: d.color.statusBg,
       statusFg: d.color.statusFg,

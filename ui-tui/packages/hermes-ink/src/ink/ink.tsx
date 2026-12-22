@@ -1537,24 +1537,23 @@ export default class Ink {
    * frame; the effect fires before any mouse input so the fallback is
    * unobservable in practice.
    */
-  setSelectionBgColor(color: string): void {
-    // Wrap a NUL marker, then split on it to extract the open/close SGR.
-    // colorize returns the input unchanged if the color string is bad —
-    // no NUL-split then, so fall through to null (inverse fallback).
-    const wrapped = colorize('\0', color, 'background')
-    const nul = wrapped.indexOf('\0')
+  setSelectionBgColor(color: string, foreground?: string): void {
+    const selectionCode = (value: string, layer: 'background' | 'foreground') => {
+      // Split on a NUL marker. Unsupported colours leave it unwrapped.
+      const wrapped = colorize('\0', value, layer)
+      const nul = wrapped.indexOf('\0')
 
-    if (nul <= 0 || nul === wrapped.length - 1) {
-      this.stylePool.setSelectionBg(null)
+      if (nul <= 0 || nul === wrapped.length - 1) {
+        return null
+      }
 
-      return
+      return { type: 'ansi' as const, code: wrapped.slice(0, nul), endCode: wrapped.slice(nul + 1) }
     }
 
-    this.stylePool.setSelectionBg({
-      type: 'ansi',
-      code: wrapped.slice(0, nul),
-      endCode: wrapped.slice(nul + 1) // always \x1b[49m for bg
-    })
+    this.stylePool.setSelectionBg(
+      selectionCode(color, 'background'),
+      foreground ? selectionCode(foreground, 'foreground') : null
+    )
     // No scheduleRender: this is called from a React effect that already
     // runs inside the render cycle, and the bg only matters once a
     // selection exists (which itself triggers a full-damage frame).

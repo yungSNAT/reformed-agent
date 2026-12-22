@@ -152,7 +152,7 @@ declare module '@hermes/ink' {
     readonly shiftSelection: (dRow: number, minRow: number, maxRow: number) => void
     readonly moveFocus: (move: unknown) => void
     readonly captureScrolledRows: (firstRow: number, lastRow: number, side: 'above' | 'below') => void
-    readonly setSelectionBgColor: (color: string) => void
+    readonly setSelectionBgColor: (color: string, foreground?: string) => void
   }
   export function useHasSelection(): boolean
   export function useStdout(): { readonly stdout?: NodeJS.WriteStream }
