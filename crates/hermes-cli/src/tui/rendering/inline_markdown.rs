@@ -327,7 +327,7 @@ fn strict_default_language_output_enabled() -> bool {
             raw.trim().to_ascii_lowercase().as_str(),
             "0" | "false" | "no" | "off"
         ),
-        Err(_) => true,
+        Err(_) => false,
     }
 }
 

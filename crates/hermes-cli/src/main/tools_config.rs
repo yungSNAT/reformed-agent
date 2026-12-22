@@ -390,54 +390,18 @@ fn run_config(
             }
         }
         Some("edit") => {
-            let base: PathBuf = cli
+            let base = cli
                 .config_dir
-                .as_ref()
-                .map(PathBuf::from)
-                .unwrap_or_else(hermes_home);
-            let cfg_path = base.join("config.yaml");
-            let editor = std::env::var("EDITOR").unwrap_or_else(|_| "vi".into());
-            println!("Opening {} with {}...", cfg_path.display(), editor);
-            let status = std::process::Command::new(&editor).arg(&cfg_path).status();
-            match status {
-                Ok(s) if s.success() => println!("Config saved."),
-                Ok(s) => println!("Editor exited with: {}", s),
-                Err(e) => println!("Could not launch editor '{}': {}", editor, e),
-            }
+                .as_deref()
+                .map_or_else(hermes_home, PathBuf::from);
+            config_cmd::run_config_edit(&base)?;
         }
         Some("migrate") => {
-            println!("Config Migration");
-            println!("----------------");
-            let base: PathBuf = cli
+            let base = cli
                 .config_dir
-                .as_ref()
-                .map(PathBuf::from)
-                .unwrap_or_else(hermes_home);
-            let old_json = base.join("config.json");
-            let new_yaml = base.join("config.yaml");
-            if old_json.exists() && !new_yaml.exists() {
-                println!("Found legacy config.json — converting to config.yaml...");
-                match std::fs::read_to_string(&old_json) {
-                    Ok(content) => {
-                        if let Some(yaml) = serde_json::from_str::<serde_json::Value>(&content)
-                            .ok()
-                            .and_then(|val| serde_yaml::to_string(&val).ok())
-                        {
-                            std::fs::write(&new_yaml, &yaml)
-                                .map_err(|e| AgentError::Io(e.to_string()))?;
-                            println!("Migrated config.json -> config.yaml");
-                            println!("The old config.json was preserved.");
-                        } else {
-                            println!("Could not parse config.json as JSON.");
-                        }
-                    }
-                    Err(e) => println!("Could not read config.json: {}", e),
-                }
-            } else if new_yaml.exists() {
-                println!("config.yaml already exists. No migration needed.");
-            } else {
-                println!("No legacy config.json found. Nothing to migrate.");
-            }
+                .as_deref()
+                .map_or_else(hermes_home, PathBuf::from);
+            config_cmd::run_config_migrate(&base)?;
         }
         Some(other) => {
             println!("Unknown config action: '{}'.", other);

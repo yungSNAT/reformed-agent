@@ -32,7 +32,7 @@ jiff = { workspace = true }
 uuid = { workspace = true }
 futures = { workspace = true }
 reqwest = { workspace = true }
-toml = "0.8"
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }

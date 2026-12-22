@@ -387,13 +387,11 @@
       "ticket": 25
     },
     {
-      "classification": "deferred",
+      "classification": "intentional_divergence",
       "owner": "yungSNAT",
       "path": "plugins/dashboard_auth/basic/__init__.py",
       "ticket": 3524,
-      "rationale": "Compared b51fbc73 with v0.23.2: upstream reworked the dashboard basic-auth provider (session revocation list, token kind and expiry checks, non-interactive mixin). Rust does not run this Python plugin, and no Rust code implements a basic-auth dashboard provider. Deferred until the dashboard auth providers are ported or dropped.",
-      "ledger": "R2338",
-      "review_date": "2027-02-18"
+      "rationale": "The rust-dashboard-basic-plugin-loading entry records the ADR 0002 restriction on Python imports. The reference file can differ because #1530 implements the provider in crates/hermes-http/src/dashboard_basic.rs. The config_tests.rs, scrypt_tests.rs, provider_tests.rs and http_tests.rs suites check the Rust implementation. The restriction does not excuse differences in behaviour."
     },
     {
       "classification": "intentional_divergence",
@@ -557,13 +555,11 @@
       "ticket": 3524
     },
     {
-      "classification": "deferred",
+      "classification": "intentional_divergence",
       "owner": "yungSNAT",
       "path": "plugins/hermes-achievements/dashboard/plugin_api.py",
       "ticket": 3524,
-      "rationale": "Compared b51fbc73 with v0.23.2: upstream rewrote the achievements dashboard API (460 lines added, 627 removed). Rust does not run this Python plugin, and no Rust code implements the achievements dashboard. Deferred until that plugin is ported or dropped.",
-      "ledger": "R2338",
-      "review_date": "2027-02-18"
+      "rationale": "Compared b51fbc73 with a6d60eda: upstream rewrote the achievements dashboard FastAPI backend. Reformed Agent has no achievements engine (plugins/hermes-achievements/tests/test_achievement_engine.py is policy_only) and does not execute Python dashboard plugins; tracked in docs/parity/intentional-divergence.json under rust-no-achievements-dashboard-api."
     },
     {
       "classification": "policy_only",
@@ -853,13 +849,11 @@
       "ticket": 25
     },
     {
-      "classification": "deferred",
+      "classification": "intentional_divergence",
       "owner": "yungSNAT",
       "path": "plugins/model-providers/alibaba/__init__.py",
       "ticket": 3524,
-      "rationale": "Compared b51fbc73 with v0.23.2: upstream added the alibaba-cn, alibaba-token-plan and alibaba-token-plan-cn profiles, the aliyun alias and DashScope's preserve-thinking extras. The Rust CLI already maps aliyun to alibaba (crates/hermes-cli/src/main/auth_providers.rs); the Rust provider tables (crates/hermes-agent/src/provider_profiles.rs, crates/hermes-core/src/providers.rs) have none of the 3 profiles or the extras. Deferred until ported.",
-      "ledger": "R2338",
-      "review_date": "2027-02-18"
+      "rationale": "Ported to Rust in #1521: crates/hermes-core/src/providers.rs, crates/hermes-agent/src/provider_profiles.rs and crates/hermes-cli/src/main/auth_providers.rs implement alibaba, alibaba-cn, alibaba-token-plan and alibaba-token-plan-cn with the aliyun and regional aliases, base URLs, env vars and dashscope_preserve_thinking_extras, verified by crates/hermes-agent/src/provider_profiles_dashscope_tests.rs and providers.rs tests."
     },
     {
       "classification": "intentional_divergence",
@@ -1107,13 +1101,11 @@
       "ticket": 304
     },
     {
-      "classification": "deferred",
+      "classification": "intentional_divergence",
       "owner": "yungSNAT",
       "path": "plugins/platforms/discord/voice_mixer.py",
       "ticket": 3524,
-      "rationale": "Compared b51fbc73 with v0.23.2: upstream refactored its Discord voice mixer (child names and the speech flag removed, the mixer now a discord.AudioSource, ffmpeg resolution added). This tree's Rust mixer (crates/hermes-gateway/src/voice_mixer.rs) ports the b51fbc73 design; whether the mixing behaviour changed was not established. Deferred until compared.",
-      "ledger": "R2338",
-      "review_date": "2027-02-18"
+      "rationale": "Compared b51fbc73 with a6d60eda: upstream inherited discord.AudioSource, dropped unused name/is_speech slots and resolved ffmpeg via resolve_ffmpeg_executable without changing mixing math. crates/hermes-gateway/src/voice_mixer.rs matches the 48 kHz stereo s16le 20 ms frame geometry, padding, fade-in, ducking, duck-release ramp and clamping/truncation towards zero, and provides synth_ambient_pcm (11 unit tests); Python decode_to_pcm and discord.AudioSource glue stay outside the dependency-free Rust mixer."
     },
     {
       "classification": "intentional_divergence",
@@ -1207,13 +1199,11 @@
       "ticket": 304
     },
     {
-      "classification": "deferred",
+      "classification": "intentional_divergence",
       "owner": "yungSNAT",
       "path": "plugins/platforms/teams/plugin.yaml",
       "ticket": 3524,
-      "rationale": "Compared b51fbc73 with v0.23.2: upstream declares 4 new Teams settings (TEAMS_HOST, TEAMS_REQUIRE_MENTION, TEAMS_INCOMING_WEBHOOK_URL and TEAMS_GRAPH_ACCESS_TOKEN). Rust reads TEAMS_INCOMING_WEBHOOK_URL and TEAMS_GRAPH_ACCESS_TOKEN for the meeting pipeline only (crates/hermes-cli/src/teams_pipeline_cli.rs, crates/hermes-tools/src/teams_pipeline/graph_backend.rs), and neither TEAMS_HOST nor TEAMS_REQUIRE_MENTION. Deferred until ported.",
-      "ledger": "R2338",
-      "review_date": "2027-02-18"
+      "rationale": "Compared b51fbc73 with a6d60eda: Rust reads TEAMS_GRAPH_ACCESS_TOKEN in crates/hermes-cli/src/teams_pipeline_cli.rs and crates/hermes-tools/src/teams_pipeline/graph_backend/auth.rs and validates YAML platforms.teams.extra.incoming_webhook_url in teams_pipeline_cli.rs; TEAMS_INCOMING_WEBHOOK_URL env/webhook delivery (summary_writer.py), TEAMS_HOST and TEAMS_REQUIRE_MENTION (adapter.py) belong to the unported Python plugins/platforms/teams/ plugin tracked under python-plugins-not-ported in docs/parity/intentional-divergence.json."
     },
     {
       "classification": "policy_only",

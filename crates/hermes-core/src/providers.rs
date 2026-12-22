@@ -24,7 +24,10 @@ pub const KNOWN_PROVIDERS: &[&str] = &[
     "copilot-acp",
     "ai-gateway",
     "alibaba",
+    "alibaba-cn",
     "alibaba-coding-plan",
+    "alibaba-token-plan",
+    "alibaba-token-plan-cn",
     "arcee",
     "azure-foundry",
     "bf16",
@@ -109,6 +112,9 @@ pub fn oauth_capable_providers() -> Vec<&'static str> {
 /// Providers whose aliases every provider-name normaliser shares: the
 /// canonical id, then its aliases. Each normaliser falls back to this table.
 pub const PROVIDER_ALIASES: &[(&str, &[&str])] = &[
+    ("alibaba-cn", &["dashscope-cn", "alibaba-cloud-cn"]),
+    ("alibaba-token-plan", &["dashscope-token-plan"]),
+    ("alibaba-token-plan-cn", &["dashscope-token-plan-cn"]),
     ("deepinfra", &["deep-infra", "deepinfra-ai"]),
     ("fireworks", &["fireworks-ai", "fw"]),
     ("upstage", &["solar"]),
@@ -133,6 +139,24 @@ pub fn provider_aliases(id: &str) -> &'static [&'static str] {
         .map_or(&[], |(_, aliases)| aliases)
 }
 
+const QWEN_DASHSCOPE_ALIASES: &[&str] = &[
+    "alibaba",
+    "alibaba-coding-plan",
+    "dashscope",
+    "alibaba-cloud",
+    "qwen-dashscope",
+    "aliyun",
+];
+
+const ALIBABA_TOKEN_PLAN_CN_KEYS: &[&str] = &[
+    "ALIBABA_TOKEN_PLAN_CN_API_KEY",
+    "ALIBABA_TOKEN_PLAN_API_KEY",
+];
+
+fn is_qwen_dashscope_alias(provider: &str) -> bool {
+    QWEN_DASHSCOPE_ALIASES.contains(&provider)
+}
+
 pub fn canonical_provider_id(provider: &str) -> String {
     let normalized = provider.trim().to_ascii_lowercase();
     match normalized.as_str() {
@@ -147,7 +171,7 @@ pub fn canonical_provider_id(provider: &str) -> String {
         "azure" | "azure-ai-foundry" | "azure_ai_foundry" => "azure-foundry".to_string(),
         "step" | "step-plan" => "stepfun".to_string(),
         "moonshot" | "kimi-coding" | "kimi-coding-cn" => "kimi".to_string(),
-        "alibaba" | "alibaba-coding-plan" => "qwen".to_string(),
+        name if is_qwen_dashscope_alias(name) => "qwen".to_string(),
         "minimax_cn" => "minimax-cn".to_string(),
         "novita-ai" | "novitaai" => "novita".to_string(),
         "glm" | "z-ai" | "z_ai" | "zhipu" => "zai".to_string(),
@@ -262,6 +286,8 @@ pub fn provider_api_key_env_vars(configured: &str, canonical: &str) -> &'static 
         "kimi-coding" => return &["KIMI_CODING_API_KEY", "KIMI_API_KEY", "MOONSHOT_API_KEY"],
         "kimi-coding-cn" => return &["KIMI_CN_API_KEY", "KIMI_API_KEY", "MOONSHOT_API_KEY"],
         "minimax-cn" | "minimax_cn" => return &["MINIMAX_CN_API_KEY", "MINIMAX_API_KEY"],
+        "alibaba-token-plan" | "dashscope-token-plan" => return &["ALIBABA_TOKEN_PLAN_API_KEY"],
+        "alibaba-token-plan-cn" | "dashscope-token-plan-cn" => return ALIBABA_TOKEN_PLAN_CN_KEYS,
         _ => {}
     }
     match canonical {
@@ -280,7 +306,9 @@ pub fn provider_api_key_env_vars(configured: &str, canonical: &str) -> &'static 
             "GEMINI_API_KEY",
         ],
         "openrouter" => &["OPENROUTER_API_KEY"],
-        "qwen" => &["DASHSCOPE_API_KEY"],
+        "qwen" | "alibaba-cn" => &["DASHSCOPE_API_KEY"],
+        "alibaba-token-plan" => &["ALIBABA_TOKEN_PLAN_API_KEY"],
+        "alibaba-token-plan-cn" => ALIBABA_TOKEN_PLAN_CN_KEYS,
         "qwen-oauth" => &["HERMES_QWEN_OAUTH_API_KEY", "DASHSCOPE_API_KEY"],
         "kimi" => &[
             "KIMI_API_KEY",
@@ -398,6 +426,69 @@ mod tests {
             "together"
         );
         assert_eq!(provider_capability_for("bf16.ai").unwrap().id, "bf16");
+    }
+
+    #[test]
+    fn alibaba_dashscope_qwen_aliases_resolve_ids_and_api_keys() {
+        assert_eq!(
+            super::provider_api_key_env_vars("openrouter", "openrouter"),
+            &["OPENROUTER_API_KEY"]
+        );
+        for alias in [
+            "alibaba",
+            "alibaba-coding-plan",
+            "dashscope",
+            "alibaba-cloud",
+            "qwen-dashscope",
+            "aliyun",
+        ] {
+            assert_eq!(canonical_provider_id(alias), "qwen", "{alias}");
+            assert_eq!(
+                super::provider_api_key_env_vars(alias, "qwen"),
+                &["DASHSCOPE_API_KEY"],
+                "{alias}"
+            );
+        }
+    }
+
+    #[test]
+    fn alibaba_dashscope_regional_and_token_plan_profiles_resolve_keys() {
+        let cn_keys: &[&str] = &["DASHSCOPE_API_KEY"];
+        let plan_keys: &[&str] = &["ALIBABA_TOKEN_PLAN_API_KEY"];
+        let plan_cn_keys: &[&str] = &[
+            "ALIBABA_TOKEN_PLAN_CN_API_KEY",
+            "ALIBABA_TOKEN_PLAN_API_KEY",
+        ];
+        for (configured, canonical, expected_keys) in [
+            ("alibaba-cn", "alibaba-cn", cn_keys),
+            ("dashscope-cn", "alibaba-cn", cn_keys),
+            ("alibaba-cloud-cn", "alibaba-cn", cn_keys),
+            ("alibaba-token-plan", "alibaba-token-plan", plan_keys),
+            ("dashscope-token-plan", "alibaba-token-plan", plan_keys),
+            (
+                "alibaba-token-plan-cn",
+                "alibaba-token-plan-cn",
+                plan_cn_keys,
+            ),
+            (
+                "dashscope-token-plan-cn",
+                "alibaba-token-plan-cn",
+                plan_cn_keys,
+            ),
+        ] {
+            assert_eq!(canonical_provider_id(configured), canonical, "{configured}");
+            assert!(known_providers().contains(&canonical), "{canonical}");
+            assert_eq!(
+                super::provider_api_key_env_vars(configured, "qwen"),
+                expected_keys,
+                "{configured} (via qwen runtime)"
+            );
+            assert_eq!(
+                super::provider_api_key_env_vars("other", canonical),
+                expected_keys,
+                "{canonical} (via canonical)"
+            );
+        }
     }
 
     #[test]
