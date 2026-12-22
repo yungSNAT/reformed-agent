@@ -79,9 +79,9 @@ lease or second store is needed for that.
 SSD; use write-ahead logging if the default journal misses it. The agent still cannot know whether an interrupted
 command took effect. It says so and does not guess.
 
-**Remove first.** By default, 3 failed tool calls in a turn trigger a rollback to the last checkpoint.
-Failures count across batches. Restoring the checkpoint can discard successful results recorded since
-then. The unused write receipt journal in
+**Remove first.** With the default threshold and a saved checkpoint, 3 or more failed tool calls in
+one batch restore that checkpoint. The count starts again for each batch. Restoring the checkpoint
+can discard later successful results. The unused write receipt journal in
 [`dispatch.rs`](../../crates/hermes-tools/src/dispatch.rs) duplicates this design.
 
 ### 4. One dispatch point for tools
@@ -163,8 +163,8 @@ should run commands in Docker.
 3. Every model tool call passes one dispatch point and gets exactly one result.
 4. A stop ends a running cancellable tool and its child processes within 2 seconds. No host reports
    'stopped' before that.
-5. A finished tool result survives a kill at any later point. An unfinished call is never presented as
-   finished or repeated automatically.
+5. A committed result survives a kill. If the tool returned before the commit and the process died
+   in between, recovery treats the call as unanswered. It never reports success or repeats the call.
 6. Between compactions, each request begins with the whole of the previous request. The one exception is
    archiving old tool results after the provider's cache has expired.
 7. Nothing specific to one turn is written to process-wide state once the runtime has started.

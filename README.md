@@ -856,7 +856,9 @@ Reformed Agent loads project and persona context:
 - `.hermes.md` / `HERMES.md`
 - `MEMORY.md` / `USER.md`
 
-Instruction files in subfolders are not loaded yet; see [roadmap](./docs/roadmap.md#milestone-3-less-context-better-used) item 3.6.
+At startup the search runs from the verified Git root to the working directory, or just in the
+working directory without a verified root. A matching Hermes project file takes priority over
+`AGENTS.md`. Discovery **below** the working directory is [roadmap item 3.6](./docs/roadmap.md#milestone-3-less-context-better-used).
 
 ### Perplexity web search
 

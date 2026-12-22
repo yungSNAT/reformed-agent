@@ -86,7 +86,7 @@ on `main` does not count.
 | Test | Pass mark | 22 December 2026 |
 | --- | --- | --- |
 | Cost per solved task | At least 20% below Hermes Agent on all 63 Terminal-Bench 4.1 CPU tasks, with the 95% interval wholly below equal cost, and a success rate no more than 10 points lower at the interval's lower end | Not measured |
-| Lost or repeated work | 0 lost finished results and 0 repeated side effects at every fault point in the [kill tests](#kill-tests) | Not met |
+| Lost or repeated work | 0 lost committed results, 0 repeated side effects and 0 unconfirmed writes reported as complete in the [kill tests](#kill-tests) | Not met |
 | First reply | At most 2 commands from a clean Linux, macOS or Windows machine | Not met |
 | Request size | Default first request under 4,500 tokens, and at least 90% of input tokens cached after the first request of a 20-step turn | Not met (about 11,050 tokens) |
 | Footprint | Smallest installed size, fastest `--version` and lowest idle memory of the tools in the [footprint benchmark](../installed-footprint-benchmark.md) | Partly met; idle memory is measured against one port only |
@@ -110,7 +110,7 @@ Linux x86-64, with one run of each behaviour test, so they describe behaviour an
 | [1.1](../roadmap.md#milestone-1-every-turn-behaves) One system prompt | 4 short interactive turns | Up to 5 copies of the identity prompt in one request | 1 copy, always | None; this is a repair |
 | [1.2](../roadmap.md#milestone-1-every-turn-behaves) Accept finished answers | One file edit answered 'Fixed the off-by-one error in the loop bound.' | 5 model requests | 2 | Lower cost per solved task |
 | [1.4](../roadmap.md#milestone-1-every-turn-behaves) Schedules continue | Job due each minute whose first run fails | No second run in 3 minutes | Next run on time | None; this is a repair |
-| [2.1](../roadmap.md#milestone-2-no-lost-work) Save each step | Kill tests | 0 messages kept | Prompt, calls and finished results kept | A published matrix with 0 lost and 0 repeated |
+| [2.1](../roadmap.md#milestone-2-no-lost-work) Save each step | Kill tests | 0 messages kept | Prompt, calls and committed results kept | A published matrix with 0 lost commits and 0 repeated effects |
 | [3.1](../roadmap.md#milestone-3-less-context-better-used) Smaller default tool list | Size of the first request | 64 tools, 51,670 bytes, about 11,050 tokens | 16 tools, under 4,500 tokens (4,380 calculated) | Smallest list that keeps web, memory and subagents |
 | [3.2](../roadmap.md#milestone-3-less-context-better-used) Append-only requests | Share of each request that repeats the last one, then cached tokens on a real provider | 100% in one short run; not measured with code diagnostics or a real provider | 100%, and 90% cached | Lower cost per solved task |
 | [3.3](../roadmap.md#milestone-3-less-context-better-used) Context fits the model | 14 reads of about 51,000 characters, then a question about each | 2 or 3 results visible from the fifth request | Every result visible until 75% of the model's window is used | Higher recall at equal cost |
@@ -147,7 +147,9 @@ Run the program in its own process group and kill the whole group with `SIGKILL`
 7. during delivery to a chat platform.
 
 Do 100 trials at each point on the command line, API server, messaging gateway and desktop. After a
-restart, count the stored prompts, calls and results, the side effects and any call not marked 'outcome unknown'.
+restart, count stored prompts, calls and results. Compare them with the commit log and count every
+side effect. At point 3, require 'outcome unknown' for the write, even if the tool already returned.
+At point 4, require the committed result. Neither restart may repeat the write.
 
 ### Rules for comparisons
 

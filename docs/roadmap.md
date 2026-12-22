@@ -90,12 +90,12 @@ accept 2.1, so build their first points beside it.
 
 | Item | Change | Parts affected | Accepted when | Regression test |
 | --- | --- | --- | --- | --- |
-| 2.1 | Turn off automatic rollback. Save the prompt, then the tool call row before dispatch, then each result as it finishes. Save compacted turns when compaction happens. | `hermes-agent` (`run_core/`, `session_persistence/`), every host | After a kill at any point, everything finished before it is stored; saving a step takes under 5 ms at the 95th percentile | Kill tests, points 1 to 6 |
+| 2.1 | Turn off automatic rollback. Save the prompt, then the tool call row before dispatch, then each result as it finishes. Save compacted turns when compaction happens. | `hermes-agent` (`run_core/`, `session_persistence/`), every host | Every commit survives a kill. A write without a committed result has an unknown outcome. Saving a step takes under 5 ms at the 95th percentile | Kill tests, points 1 to 6 |
 | 2.2 | Resume the command line from `sessions.db`. Reload chats after a gateway restart. Give each unanswered call an 'outcome unknown' result on load. Add `--resume` for one-shot runs. Say in the restart notice that some actions may have finished. | `hermes-cli` (`interactive_resume.rs`), `hermes-gateway`, `hermes-agent` | A killed session resumes on each host, the provider accepts its history and the model is told which calls are uncertain | `resume_marks_unanswered_call_unknown` |
 | 2.3 | Do not run a whole turn again after an error once a tool has run. This affects quorum turns, `/retry`, skill commands and sign-in failures in one-shot runs. Ordinary turns already stop correctly. | `hermes-cli` (`app_impl_interaction.rs`, `entrypoint.rs`) | The side effect happens once on every path | `failed_turn_does_not_repeat_tools` |
 | 2.4 | Give streaming requests the same error classes, delays and fallback as other requests. Follow `Retry-After` up to a limit, and let a stop end the wait. Add the longer outage wait afterwards. | `hermes-agent` (`methods_prompt_llm.rs`, `provider/`) | 2 `429` replies with `Retry-After: 2` and then success finish the turn, streaming or not | `streaming_retry_matches_blocking_retry` |
 | 2.5 | Save each job result as a pending reply before sending it. Replace the 64-event channel. Sync job files to disk. | `hermes-cron`, `hermes-gateway` (`reply_recovery.rs`), `hermes-cli` (`gateway_command.rs`, `cron_webhook.rs`) | A result survives a gateway restart and is sent once the platform returns; kill test point 7 passes | `cron_result_survives_restart` |
-| 2.6 | Add the scripted model and the [kill tests](competitive/README.md#kill-tests) to `hermes-eval` for every host, starting with points 2 to 4 on the command line and gateway. Point 7 comes with 2.5. | `hermes-eval`, CI | 100 trials at each of points 1 to 6 lose 0 finished results and repeat 0 side effects | The suite itself, short in CI and full before a release |
+| 2.6 | Add the scripted model and the [kill tests](competitive/README.md#kill-tests) to `hermes-eval` for every host, starting with points 2 to 4 on the command line and gateway. Point 7 comes with 2.5. | `hermes-eval`, CI | 100 trials at each of points 1 to 6 lose 0 committed results, repeat 0 side effects and flag every uncertain write | The suite itself, short in CI and full before a release |
 
 Existing work: [#1578](https://github.com/yungSNAT/reformed-agent/pull/1578) saves messages incrementally
 and is the base for 2.1. [#1243](https://github.com/yungSNAT/reformed-agent/pull/1243) drops unanswered
@@ -159,10 +159,10 @@ Reformed Agent follows what Hermes Agent does for users, not how its files are a
 
 1. **Keep one pinned revision** for the existing gates, as [decision 0001](decisions/0001-pinned-upstream-parity-reference.md) requires.
 2. **Compare contracts.** Hermes Agent publishes its gateway contract as an OpenRPC file. Store that file with its tag, and give each method one state: served, planned or declined. A test fails if a method has no state. Next, check requests and replies against the schema for each served method.
-3. **Review each stable tag, not each commit.** Compare the contract file, then port fixes for security, data loss and the agent loop. Each port needs a test that fails first.
+3. **Review every commit in the daily queue.** Process the queue before release as the [compatibility policy](parity/compatibility-policy.md) requires. At each stable tag, also compare the contract and check for missed fixes to security, data loss and the agent loop. Each port needs a test that fails first.
 4. **Decline whole areas once.** Record billing, cloud accounts, the web app and similar areas in [`intentional-divergence.json`](parity/intentional-divergence.json), with the reason.
 5. **Test real migrations.** Run `reformed migrate` against homes created by each supported Hermes Agent release.
-6. **Say what is counted.** The [coverage audit](parity/test-coverage-audit.md) counts 501 rows, of which 491 are upstream files; 46 are covered. It does not measure how much of the product works. Publish 'needs review' beside 'pending' in the daily audit: on 21 December they were 5,883 and 2,766 commits.
+6. **Say what is counted.** At `92c6c5dd` the [coverage audit](parity/test-coverage-audit.md) covered 47 of 502 tracked rows. The manifest listed 492 upstream files. The ratio measures recorded evidence. Report both 'needs review' and 'pending' in the daily audit. On 21 December the counts were 5,883 and 2,766 commits respectively.
 7. **Lead on purpose.** A feature that Hermes Agent lacks needs a user problem and a benchmark before it is built.
 
 The release rule for parity stays as it is until the maintainer changes it. The [sync guide](upstream-sync.md)
@@ -172,7 +172,7 @@ covers the commands.
 
 | Decision | Recommendation |
 | --- | --- |
-| May patch releases ship before the parity gate passes? | Yes, from the last stable tag. Keep the gate for feature releases. |
+| When can the next release from `main` ship? | Keep the full parity gate. A patch from a stable tag needs a separate release decision. |
 | Do parity rows under an approved divergence count as settled? | Yes. That settles the inherited terminal interface files without writing tests for code that does not ship. |
 | May the inherited `ui-tui/` tree be deleted? | After its 2 live gateway tests move to another client. |
 | Pay for the task benchmark? | Approve the 20-task check first and the full run once 1.2, 3.1 and 3.2 are released. |

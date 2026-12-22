@@ -33,8 +33,11 @@ the search stays in the working directory. **SOUL.md** supplies the agent identi
 ### Progressive Subdirectory Discovery
 
 :::note
-At startup, Reformed Agent combines applicable `AGENTS.md` files from the verified Git root down
-to your working directory. In each directory, `AGENTS.override.md` takes precedence over `AGENTS.md`.
+Reformed Agent first looks for `.hermes.md` or `HERMES.md` from the working directory up to the
+verified Git root. A non-empty match takes priority over all `AGENTS.md` files. Otherwise, it combines
+applicable instructions from the root down to the working directory. In each directory,
+`AGENTS.override.md` takes precedence over `AGENTS.md`. Without a verified root, only the working
+directory is searched.
 Discovery below the working directory is on the [roadmap](https://github.com/yungSNAT/reformed-agent/blob/main/docs/roadmap.md).
 The rest of this section describes the upstream behaviour.
 :::
@@ -202,8 +205,10 @@ When a file exceeds 20,000 characters, the truncation message reads:
 
 ### Per-Subdirectory Context
 
-In a monorepo, start Reformed Agent in the subdirectory whose instructions you need.
-For example, these files can give the frontend and backend different conventions.
+In a monorepo, start Reformed Agent in the subdirectory whose instructions you need. Check the
+directories up to the Git root for a Hermes project file first. For example, a non-empty root
+`HERMES.md` takes priority over `frontend/AGENTS.md` even when you start in `frontend`.
+Without a matching Hermes project file, these files can give the frontend and backend different conventions.
 
 ```markdown
 <!-- frontend/AGENTS.md -->

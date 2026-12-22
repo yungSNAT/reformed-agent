@@ -17,7 +17,7 @@ State files are under the Reformed Agent home, `~/.reformed-agent` by default.
 | `/integrations` | `status`, `all`, `auth\|providers\|gateway\|memory`, `repair`, `snapshot` | Shows integration health. `repair` prints a plan; `snapshot` writes `logs/integrations-snapshot-<session>-<ts>.json`. |
 | `/triage` | `status`, `list`, `eval <source> <payload>`, `queue <source> <payload>`, `feedback <source> <outcome> <payload>` | Scores an event and chooses `drop`, `notify`, `agent-run` or `escalate`. `eval` only reports. `queue` also acts: `agent-run` starts a background agent and `escalate` adds a task to `/subconscious` for approval. Feedback shifts later scores from that source, and of events that repeat the same text, by at most 3. It is saved in `triage/learning.json`. |
 | `/subconscious` | `status`, `add <prompt>`, `approve <id>`, `reject <id>`, `run [n] [--dry-run] [profile=<name>]`, `profile [status\|list\|strict\|balanced\|dev\|clear]`, `clear` | Queues background tasks in `subconscious/queue.json`. Medium and high-risk tasks wait for `approve`. `run` starts 1 task by default and at most 8. `strict` runs low-risk tasks only, `balanced` (default) blocks high-risk tasks and `dev` allows all. |
-| `/swarm`, `/swarms` | `status`, `plan [concurrent\|sequential\|graph]`, `run [passes] [mode]`, `cancel`, `artifact`, `on\|off\|voters\|models` | Front end to [quorum runs](QUORUM_AGENTS.md). Run `/swarm on` first. Each voter makes 6 passes by default and at most 16, whatever cap the command prints; set the number in `run` or in `HERMES_QUORUM_VOTER_PASSES`. A result needs a majority of voters. The mode appears in the plan and the confirmation only: voters always run one after another. |
+| `/swarm`, `/swarms` | `status`, `plan [concurrent\|sequential\|graph]`, `run [passes] [mode]`, `cancel`, `artifact`, `on\|off\|voters\|models` | For [quorum runs](QUORUM_AGENTS.md), set at least 2 distinct models and run `/swarm on`. If fewer than 2 resolve, the prompt runs normally. Each voter makes 6 passes by default and at most 16. Set the number in `run` or `HERMES_QUORUM_VOTER_PASSES`. A result needs a majority. The mode affects the plan and confirmation only. Voters run one after another. |
 
 A profile set by `/boot` or `/subconscious` lasts until you exit. To keep one, set `HERMES_BOOT_PROFILE` or
 `HERMES_SUBCONSCIOUS_PROFILE`. `profile=` on `/subconscious run` takes priority.
@@ -41,10 +41,10 @@ so check the actual results before review.
 | `loop_evaluate` | Detects identical tool loops, repeated failures, turns with no action and repeated output. |
 | `loop_record` | Saves a tool call for `loop_evaluate`. |
 | `board_*` | Task boards in JSON with dependencies, blocked and question states, comments, attachments and token budgets. |
-| `events` | Board, memory, objective and subagent events for a dashboard or gateway. |
+| `events` | Lists supported event names, consumers and purposes. It supplies no live updates. |
 | `resource_plan` | Decides how many subagents to admit from CPU, memory, tokens and user overrides. |
-| `memory_lifecycle` | Sorts provider memory into hot, warm and archive. ContextLattice ranks first. |
-| `memory_resolve` | Reinforces memories, replaces conflicting ones and records their source. |
+| `memory_lifecycle` | Classifies supplied or default provider signals into hot, warm and archive groups. Stored memories stay in place. |
+| `memory_resolve` | Proposes an action, retained content and a source note. It writes nothing to memory. |
 | `channel_surface` | Maps skills, status and permissions across CLI, dashboard, gateway and Telegram. |
 | `objective_bridge` | Turns objectives into board cards with dependencies and checks. |
 | `outcome_rehearsal` | Scores the plan, tool use, verification, checkpoint and recovery evidence. |
