@@ -25,6 +25,28 @@ async fn temp_store() -> (tempfile::TempDir, FileTokenStore) {
 }
 
 #[tokio::test]
+async fn cancelled_caller_still_publishes_a_committed_save() {
+    let (_dir, store) = temp_store().await;
+    let reader = store.cache.read().await;
+    let writer = store.clone();
+    let task = tokio::spawn(async move { writer.upsert(cred("saved", "new", None, 3600)).await });
+    // Hold back cache publication until the atomic replacement is visible on disk.
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while !store.path.try_exists().unwrap() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("store was not written");
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    drop(reader);
+    let _lock = crate::lock_store_file(&store.path).await.unwrap();
+    assert_eq!(store.list_providers().await, ["saved"]);
+    assert_eq!(store.get("saved").await.unwrap().access_token, "new");
+}
+
+#[tokio::test]
 async fn failed_update_never_publishes_an_unwritten_value() {
     let (dir, store) = temp_store().await;
     store

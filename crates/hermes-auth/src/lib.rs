@@ -141,10 +141,10 @@ impl FileTokenStore {
     /// the agent's OAuth refresh takes (`tokens.json.lock` beside the resolved store), so a token
     /// another process saved since this store was opened is kept.
     async fn update(&self, change: impl FnOnce(&mut TokenCache)) -> Result<(), AgentError> {
-        let _lock = lock_store_file(&self.path).await?;
+        let lock = lock_store_file(&self.path).await?;
         let (mut current, _) = load_token_cache(&self.path, &self.key).await?;
         change(&mut current);
-        self.save(current).await
+        self.save(current, lock).await
     }
 
     /// Takes a per-provider cross-process refresh lock beside the resolved store
@@ -183,11 +183,11 @@ impl FileTokenStore {
         expected: &OAuthCredential,
         replacement: OAuthCredential,
     ) -> Result<Option<OAuthCredential>, AgentError> {
-        let _lock = lock_store_file(&self.path).await?;
+        let lock = lock_store_file(&self.path).await?;
         let (mut current, _) = load_token_cache(&self.path, &self.key).await?;
         if current.get(provider) == Some(expected) {
             current.insert(provider.to_string(), replacement.clone());
-            self.save(current).await?;
+            self.save(current, lock).await?;
             Ok(Some(replacement))
         } else {
             Ok(self.adopt_provider(provider, current).await)
@@ -200,15 +200,23 @@ impl FileTokenStore {
         providers
     }
 
-    /// The caller holds the store lock. Readers keep the committed cache if the write fails.
-    async fn save(&self, current: TokenCache) -> Result<(), AgentError> {
+    /// Once the write starts, cancellation must not release the file lock or skip publication.
+    async fn save(&self, current: TokenCache, lock: std::fs::File) -> Result<(), AgentError> {
         register_secrets(&current);
         let envelope = encrypt_token_cache(&self.key, &current)?;
         let content =
             serde_json::to_vec_pretty(&envelope).map_err(|e| AgentError::Config(e.to_string()))?;
-        write_file_private(&self.path, &content).await?;
-        *self.cache.write().await = current;
-        Ok(())
+        let path = self.path.clone();
+        let cache = Arc::clone(&self.cache);
+        tokio::task::spawn_blocking(move || {
+            hermes_config::atomic_write_owner_only(&path, &content)
+                .map_err(|e| AgentError::Io(e.to_string()))?;
+            *cache.blocking_write() = current;
+            drop(lock);
+            Ok(())
+        })
+        .await
+        .map_err(|e| AgentError::Io(e.to_string()))?
     }
 }
 
