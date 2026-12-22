@@ -1,6 +1,13 @@
 # Reformed Agent documentation
 
 Use Node.js 26 to match the [Docs workflow](../.github/workflows/docs.yml).
+The minimum version is 22.12.0. For a sparse checkout, include the
+[shared HTML adapter](../plugins/platforms/photon/sidecar/domutils-compat/).
+It lives with Photon so the sidecar can install on its own. Both packages
+use it for older HTML selectors. Update both lockfiles together and run
+the site and [sidecar tests](../plugins/platforms/photon/sidecar/metadata.test.mjs)
+when changing it.
+
 From `website/`, install the locked dependencies and start the local site.
 
 ```sh

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {existsSync, readFileSync} from 'node:fs';
 import test from 'node:test';
+import {parse} from '@easyops-cn/docusaurus-search-local/dist/server/server/utils/parse.js';
 import PrettyError from 'pretty-error';
 import site from '../.docusaurus/docusaurus.config.mjs';
 import {storyFilters} from '../src/components/UserStoriesCollage/filters.mjs';
@@ -9,7 +10,15 @@ test('the production search index contains the download guide and its headings',
   const [pages, headings] = JSON.parse(readFileSync('build/search-index.json', 'utf8'));
   const guide = pages.documents.find(({u}) => u.endsWith('/getting-started/install-scripts'));
   assert.ok(guide?.t);
-  assert.ok(headings.documents.some(({u, t}) => u === guide.u && t));
+  // Run the plugin's parser again on the current Node version, including 22.12.
+  const html = readFileSync('build/getting-started/install-scripts/index.html', 'utf8');
+  const {pageTitle, sections} = parse(html, 'docs', guide.u, {});
+  assert.equal(pageTitle, guide.t);
+  const indexed = headings.documents.filter(({u}) => u === guide.u);
+  assert.ok(indexed.length > 0);
+  for (const {t} of indexed) {
+    assert.ok(sections.some(({title}) => title === t), t);
+  }
 });
 
 test('the build can still format a documentation error', () => {
