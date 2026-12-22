@@ -18,10 +18,17 @@ cat > "$tools/verify" <<'VERIFY'
 set -euo pipefail
 dir=${0%/*}
 bash "$dir/inventory" > "$dir/after"
-test -s "$dir/before"
+if [[ ! -s "$dir/before" ]]; then
+  echo "::error::No raw profiles were recorded before the merge." >&2
+  exit 1
+fi
 diff -U0 "$dir/before" "$dir/after"
+shopt -s nullglob
 lists=("$PROFILES"/*-profraw-list)
-test "${#lists[@]}" -eq 1
+if ((${#lists[@]} != 1)); then
+  echo "::error::Expected one profile list, found ${#lists[@]}." >&2
+  exit 1
+fi
 LC_ALL=C sort < "${lists[0]}" > "$dir/merged"
 cut -f1 "$dir/before" > "$dir/expected"
 diff -U0 "$dir/expected" "$dir/merged"
@@ -88,6 +95,9 @@ cmp "$tools/times" "$tools/probe"
 with_timings xvfb-run -a cargo llvm-cov nextest --locked --workspace --no-fail-fast --lcov --output-path coverage-rust.lcov \
   2>&1 | tee "$RUNNER_TEMP/reformed-coverage.log"
 
-test "$(wc -l < "$tools/times")" -eq 2
+if [[ $(cut -d' ' -f1,2 "$tools/times") != $'llvm-profdata merge\nllvm-cov export' ]]; then
+  echo "::error::Expected one llvm-profdata merge followed by one llvm-cov export." >&2
+  exit 1
+fi
 bash "$tools/verify"
 echo "Verified $(wc -l < "$tools/merged") raw profiles."
