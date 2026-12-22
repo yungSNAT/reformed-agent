@@ -164,16 +164,16 @@ pub(crate) async fn run<S: Subject>(known_failures: &[&str]) {
         format!("send returned {sent:?}, part sizes {sizes:?}, content kept {kept}"),
     );
 
-    let image_url = format!("{}/conformance.png", server.uri());
+    let image_url = "https://media.example.test/conformance.png";
     fresh::<S>(&server).await;
     let sent = adapter
-        .send_image_url(S::CHAT, &image_url, Some("Caption"))
+        .send_image_url(S::CHAT, image_url, Some("Caption"))
         .await;
     let seen = requests(&server).await;
     let ok = if caps.native_image_url {
         seen.iter().any(|r| {
             let body = String::from_utf8_lossy(&r.body);
-            body.contains(&image_url) && body.contains("Caption")
+            body.contains(image_url) && body.contains("Caption")
         })
     } else {
         texts::<S>(&server).await == [format!("Caption\n{image_url}")]
