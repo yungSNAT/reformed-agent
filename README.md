@@ -505,7 +505,7 @@ let reply = agent.ask("What time is it?").await?; // reply.text, reply.ending
 
 ## Against Hermes Agent
 
-What Reformed has against [Hermes Agent v0.23.1](https://github.com/NousResearch/hermes-agent/releases/tag/v0.23.1) (`3b421578`, released 10 November 2026), checked on 16 November 2026 against this repository's `main` and Hermes's source at that tag. Each cell links its evidence.
+What Reformed has against [Hermes Agent v0.23.1](https://github.com/NousResearch/hermes-agent/releases/tag/v0.23.1) (`3b421578`, released 10 November 2026), checked on 16 November 2026 against this repository's `main` and Hermes's source at that tag. Each cell links its evidence. The [competitive position](./docs/competitive/README.md) compares both projects as of 22 December 2026, including where Reformed is behind.
 
 | Area | Reformed Agent | Hermes Agent v0.23.1 |
 | --- | --- | --- |
@@ -627,6 +627,7 @@ Guides for this fork live in the repository, and the documentation site is at [y
 - [Demo and readiness](./docs/demo.md): the source-tree proof path and the release smoke evidence.
 - [Parity reports](./docs/parity/README.md) and [upstream sync](./docs/upstream-sync.md): how parity is measured and upstream changes are brought in.
 - [How a turn runs](./docs/architecture/how-a-turn-runs.md): from a prompt to the answer, with the file that owns each step.
+- [Competitive position](./docs/competitive/README.md), [target architecture](./docs/architecture/target-architecture.md) and [roadmap](./docs/roadmap.md): where Reformed leads and trails, and what comes next.
 - [Decision records](./docs/decisions/README.md): the pinned upstream parity reference and the Rust runtime without Python.
 - [CONTRIBUTING.md](./CONTRIBUTING.md): development setup, PR rules and the no-stub gate.
 
@@ -696,7 +697,7 @@ Reformed Agent keeps parity work separate from intentional extensions.
 - `Memory fusion`: ContextLattice + external memory providers with scoring/fusion logic
 - `One-true-harness cockpit`: `/harness` and `harness_cockpit` unify skills, proof, OIDC, replay, objectives, onboarding, and chaos probes
 - `Ultra autonomy cockpit`: `ultra_autonomy`, `/harness autonomy`, and `harness.autonomy` expose task boards, loop detection, resource-governed subagents, ContextLattice-first memory lifecycle, channel surfaces, and objective-to-board planning
-- `One-command always-on UX`: `reformed up` composes gateway service install/start/status into a single operator command
+- `One-command gateway service`: `reformed up` installs, starts and reports the gateway service on macOS; on Linux and Windows it prints how to start the gateway instead
 - `Advanced sync gates`: differential parity checks, red-team/adversarial gating, elite sync gate
 - `Operational tooling`: deep doctor snapshots, replay traces, queue-based upstream webhook sync
 - `Rust-only implementation strategy`: parity in Rust first; no direct Python runtime vendoring
@@ -847,7 +848,7 @@ Reformed Agent loads project and persona context:
 - `.hermes.md` / `HERMES.md`
 - `MEMORY.md` / `USER.md`
 
-Subdirectory discovery is enabled so context follows the code path being edited.
+Instruction files in subfolders are not loaded yet; see [roadmap](./docs/roadmap.md#milestone-3-less-context-better-used) item 3.6.
 
 ### Perplexity web search
 
@@ -880,7 +881,7 @@ one-true-harness index, including Matt Pocock `teach`, `domain-modeling`,
 Use `/harness autonomy` or the `ultra_autonomy` tool for board execution,
 loop detection, resource admission, ContextLattice-first memory lifecycle, and
 objective-to-board planning. Dashboard clients can call `harness.autonomy` via
-`/v1/rpc`; see [Ultra Autonomy Surfaces](./docs/ultra-autonomy-surfaces.md).
+`/v1/rpc`; see the [operator reference](./docs/operator-surfaces.md#the-ultra_autonomy-tool).
 
 ### Dashboard OIDC
 
@@ -902,13 +903,7 @@ Optional env includes `HERMES_DASHBOARD_OIDC_CLIENT_SECRET`,
 `HERMES_DASHBOARD_COOKIE_SECURE`, and explicit authorization/token/JWKS endpoint
 overrides.
 
-OpenHuman runbooks and matrices:
-- `docs/implementation/openhuman-p0-p1-runbook.md`
-- `docs/implementation/openhuman-p0-p1-surface-matrix.md`
-- `docs/implementation/openhuman-p2a-p2b-runbook.md`
-- `docs/implementation/openhuman-p2a-p2b-surface-matrix.md`
-- `docs/implementation/openhuman-p3-swarms-runbook.md`
-- `docs/implementation/openhuman-p3-swarms-surface-matrix.md`
+The [operator reference](./docs/operator-surfaces.md) lists the operator slash commands and tools.
 
 ### Security Posture
 

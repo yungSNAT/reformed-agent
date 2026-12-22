@@ -14,10 +14,10 @@ A turn is one user prompt and the agent's answer. This page follows it from inta
 
 6. **Tool guard.** When the profile sets `security.tool_guard`, every local `terminal` command, `write_file` and `patch` asks that program first and runs only on a clean allow. The check is [`crates/hermes-config/src/tool_guard.rs`](../../crates/hermes-config/src/tool_guard.rs); the user guide is [`website/docs/user-guide/security.md`](../../website/docs/user-guide/security.md).
 
-7. **Tool execution.** [`crates/hermes-tools/src/dispatch.rs`](../../crates/hermes-tools/src/dispatch.rs) sends a batch of tool calls through the registry in [`registry.rs`](../../crates/hermes-tools/src/registry.rs), in parallel with a concurrency limit. MCP servers are covered in [`docs/mcp.md`](../mcp.md).
+7. **Tool execution.** [`run_core/tool_step.rs`](../../crates/hermes-agent/src/agent_loop/run_core/tool_step.rs) passes a batch of tool calls to `execute_tool_calls` in [`methods_tools_background.rs`](../../crates/hermes-agent/src/agent_loop/methods_tools_background.rs), which runs them through the registry in [`registry.rs`](../../crates/hermes-tools/src/registry.rs), in parallel with a concurrency limit. The batch functions in [`dispatch.rs`](../../crates/hermes-tools/src/dispatch.rs) have no production caller. MCP servers are covered in [`docs/mcp.md`](../mcp.md).
 
-8. **Persistence.** [`crates/hermes-agent/src/session_persistence.rs`](../../crates/hermes-agent/src/session_persistence.rs) saves and loads the conversation in SQLite, with optional full-text search, a readable Markdown log and a trajectory format.
+8. **Persistence.** [`crates/hermes-agent/src/session_persistence.rs`](../../crates/hermes-agent/src/session_persistence.rs) saves and loads the conversation in SQLite, with optional full-text search, a readable Markdown log and a trajectory format. The transcript is saved when the turn ends, so a process killed during a turn leaves no record of its tool calls or results; [roadmap](../roadmap.md#milestone-2-no-lost-work) item 2.1 changes that.
 
 The model then gets the tool results back in step 3, so steps 3 to 7 repeat within one turn. The answer goes to the terminal or, for a chat, back through the adapter in step 1.
 
-See also: [security policy](../../SECURITY.md) and [decision records](../decisions/README.md).
+See also: [target architecture](target-architecture.md), [security policy](../../SECURITY.md) and [decision records](../decisions/README.md).
