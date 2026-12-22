@@ -1,13 +1,9 @@
-use std::path::PathBuf;
+use std::path::Path;
 
 use serde_json::Value;
 
 mod support;
-use support::RustTests;
-
-fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
+use support::{repo_root, RustTests};
 
 fn read_json(path: &str) -> Value {
     let full = repo_root().join(path);
@@ -413,6 +409,35 @@ fn test_divergence_registry_has_ownership_and_review_fields() {
 }
 
 #[test]
+fn cleared_dashboard_auth_differences_have_a_registered_runtime_boundary() {
+    let backlog = read_json("docs/parity/shared-diff-backlog.json");
+    let registry = read_json("docs/parity/intentional-divergence.json");
+    let items = registry["items"].as_array().expect("divergences");
+    for entry in backlog["entries"].as_array().expect("shared differences") {
+        let path = entry["path"].as_str().expect("shared path");
+        if !path.starts_with("plugins/dashboard_auth/")
+            || entry["status"] != "cleared_intentional_divergence"
+        {
+            continue;
+        }
+        assert!(
+            items.iter().any(|item| {
+                item["status"] == "approved"
+                    && item["owner"] == entry["owner"]
+                    && item["ticket"] == entry["ticket"]
+                    && item["path_prefixes"].as_array().is_some_and(|paths| {
+                        paths
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .any(|prefix| !prefix.is_empty() && Path::new(path).starts_with(prefix))
+                    })
+            }),
+            "unregistered dashboard auth difference: {path}"
+        );
+    }
+}
+
+#[test]
 fn test_shared_diff_classification_covers_matrix_items() {
     let matrix = read_json("docs/parity/parity-matrix.json");
     let classification = read_json("docs/parity/shared-different-classification.json");
@@ -535,9 +560,9 @@ fn assert_deferred_row_is_explained(source: &str, row: &Value) {
 /// Deferred rows allowed at the v0.23.6 pin. Each count must equal the rows left deferred:
 /// a change that resolves rows lowers its number here, and one that raises a number is a
 /// governance change reviewers see in this file.
-const DEFERRED_SHARED_DIFF: u64 = 1;
+const DEFERRED_SHARED_DIFF: u64 = 0;
 const DEFERRED_MANIFEST_ROWS: [(&str, u64); 3] = [
-    ("python-test-suite-coverage.json", 72),
+    ("python-test-suite-coverage.json", 154),
     ("hermes-cli-test-coverage.json", 139),
     ("ui-tui-source-coverage.json", 162),
 ];
@@ -596,7 +621,7 @@ fn test_deferred_rows_are_explained_and_match_the_ratchet() {
 /// a recheck removes the field and lowers its number here. The pinned workstream report
 /// checks each covered row's cited_upstream_blob against the upstream Git tree.
 const NOT_RECHECKED_MANIFEST_ROWS: [(&str, u64); 3] = [
-    ("python-test-suite-coverage.json", 92),
+    ("python-test-suite-coverage.json", 0),
     ("hermes-cli-test-coverage.json", 0),
     ("ui-tui-source-coverage.json", 0),
 ];

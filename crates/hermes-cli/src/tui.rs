@@ -48,6 +48,7 @@ use hermes_cli_ui::tool_preview::{build_tool_preview_from_value, tool_emoji};
 include!("tui/core.rs");
 include!("tui/state.rs");
 mod backtrack;
+mod tab_status;
 use backtrack::BacktrackEdit;
 include!("tui/rendering.rs");
 include!("tui/run_loop.rs");

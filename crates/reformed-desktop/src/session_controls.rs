@@ -4,7 +4,7 @@
 //! session defaults for subsequent prompt admissions (`applies_from: "next_admission"`) without
 //! interrupting the in-flight turn or clearing the composer draft.
 
-use eframe::egui::{self, Ui};
+use eframe::egui::Ui;
 
 use crate::palette;
 
@@ -111,10 +111,12 @@ pub fn show_session_controls(
         .unwrap_or("Auto");
 
     ui.horizontal_wrapped(|ui| {
-        let model_btn = pill_button(format!("Model: {model_label}"));
-        if ui
-            .add_enabled(enabled && !defaults.available_models.is_empty(), model_btn)
-            .clicked()
+        if palette::button(
+            ui,
+            enabled && !defaults.available_models.is_empty(),
+            format!("Model: {model_label}"),
+        )
+        .clicked()
         {
             *model_picker_open = !*model_picker_open;
             if *model_picker_open {
@@ -122,13 +124,12 @@ pub fn show_session_controls(
             }
         }
 
-        let effort_btn = pill_button(format!("Effort: {effort_label}"));
-        if ui
-            .add_enabled(
-                enabled && !defaults.available_efforts.is_empty(),
-                effort_btn,
-            )
-            .clicked()
+        if palette::button(
+            ui,
+            enabled && !defaults.available_efforts.is_empty(),
+            format!("Effort: {effort_label}"),
+        )
+        .clicked()
         {
             *effort_picker_open = !*effort_picker_open;
             if *effort_picker_open {
@@ -145,12 +146,12 @@ pub fn show_session_controls(
 
     if *model_picker_open && enabled {
         ui.horizontal_wrapped(|ui| {
-            if ui.add(pill_button("Default")).clicked() {
+            if palette::button(ui, true, "Default").clicked() {
                 *model_picker_open = false;
                 patch = Some(SessionDefaultsPatch::clear_model());
             }
             for candidate in &defaults.available_models {
-                if ui.add(pill_button(candidate.clone())).clicked() {
+                if palette::button(ui, true, candidate.clone()).clicked() {
                     *model_picker_open = false;
                     patch = Some(SessionDefaultsPatch::set_model(candidate.clone()));
                 }
@@ -160,12 +161,12 @@ pub fn show_session_controls(
 
     if *effort_picker_open && enabled {
         ui.horizontal_wrapped(|ui| {
-            if ui.add(pill_button("Auto")).clicked() {
+            if palette::button(ui, true, "Auto").clicked() {
                 *effort_picker_open = false;
                 patch = Some(SessionDefaultsPatch::set_effort(None));
             }
             for candidate in &defaults.available_efforts {
-                if ui.add(pill_button(candidate.clone())).clicked() {
+                if palette::button(ui, true, candidate.clone()).clicked() {
                     *effort_picker_open = false;
                     patch = Some(SessionDefaultsPatch::set_effort(Some(candidate.clone())));
                 }
@@ -178,9 +179,4 @@ pub fn show_session_controls(
     }
 
     patch
-}
-
-fn pill_button(label: impl Into<String>) -> egui::Button<'static> {
-    egui::Button::new(egui::RichText::new(label.into()).color(palette::PLATINUM))
-        .fill(palette::TYRIAN_PURPLE)
 }

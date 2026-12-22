@@ -1303,6 +1303,10 @@ impl SessionPersistence {
         self.ensure_db()?;
         let conn = Self::connect(&self.db_path)
             .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
+        Self::truncate_wal_on(&conn)
+    }
+
+    fn truncate_wal_on(conn: &rusqlite::Connection) -> Result<(), AgentError> {
         let (busy, log_frames, checkpointed_frames): (i64, i64, i64) = conn
             .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?))
@@ -1764,9 +1768,18 @@ mod coverage_extra {
             [],
         )
         .unwrap();
-        sp.truncate_wal_checkpoint().unwrap();
+        // The reader cannot commit until this call returns. Exercise the busy
+        // checkpoint on a real connection without waiting out the production timeout.
+        let checkpoint = SessionPersistence::connect(&sp.db_path).unwrap();
+        checkpoint.busy_timeout(Duration::ZERO).unwrap();
+        SessionPersistence::truncate_wal_on(&checkpoint).unwrap();
+        let wal = sp.db_path.with_extension("db-wal");
+        assert!(wal.metadata().unwrap().len() > 0);
         reader.execute_batch("COMMIT;").unwrap();
         drop(reader);
+        drop(checkpoint);
+        sp.truncate_wal_checkpoint().unwrap();
+        assert_eq!(wal.metadata().unwrap().len(), 0);
 
         // Concurrent install_fts_delete_triggers race: triggers installed before second tx acquires lock
         conn.execute_batch(
