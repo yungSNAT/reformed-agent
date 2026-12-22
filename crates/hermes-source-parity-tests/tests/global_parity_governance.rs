@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
@@ -429,9 +429,12 @@ fn cleared_dashboard_auth_differences_have_a_registered_runtime_boundary() {
                 item["status"] == "approved"
                     && item["owner"] == entry["owner"]
                     && item["ticket"] == entry["ticket"]
-                    && item["path_prefixes"]
-                        .as_array()
-                        .is_some_and(|paths| paths.iter().any(|p| p == path))
+                    && item["path_prefixes"].as_array().is_some_and(|paths| {
+                        paths
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .any(|prefix| !prefix.is_empty() && Path::new(path).starts_with(prefix))
+                    })
             }),
             "unregistered dashboard auth difference: {path}"
         );
