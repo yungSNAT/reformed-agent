@@ -22,6 +22,20 @@ pub fn bridge_offered_tools(tools: &ToolRegistry, offered: &[ToolSchema]) -> Age
     bridge_offered_tools_with(tools, offered, hermes_tools::ToolOverrides::new())
 }
 
+/// Capture the selected tree in this session's bridge, including its delegated calls.
+fn bridge_worktree_tools(
+    tools: &ToolRegistry,
+    offered: &[ToolSchema],
+    root: PathBuf,
+) -> AgentToolRegistry {
+    let local = tools.clone();
+    let mut registry = bridge_tool_schemas(tools, &[], move |name, params| {
+        hermes_core::traits::with_tool_worktree(root.clone(), || Ok(local.dispatch(name, params)))
+    });
+    registry.retain_offered(offered);
+    registry
+}
+
 /// The MCP tools a cron run's gateway may reach under `config`.
 fn cron_mcp_gateway_scope(config: &GatewayConfig) -> hermes_tools::mcp_gateway::McpGatewayScope {
     let config = config.clone();

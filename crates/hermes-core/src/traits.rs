@@ -71,6 +71,18 @@ pub trait ToolHandler: Send + Sync {
 
 tokio::task_local! {
     static TOOL_CALL_DELEGATE_DEPTH: u32;
+    static TOOL_WORKTREE: std::path::PathBuf;
+}
+
+/// Resolve local paths inside this tool dispatch without changing the host process.
+pub fn with_tool_worktree<R>(root: std::path::PathBuf, call: impl FnOnce() -> R) -> R {
+    TOOL_WORKTREE.sync_scope(root, call)
+}
+
+/// The local working tree selected by this call's interactive session.
+#[must_use]
+pub fn tool_worktree() -> Option<std::path::PathBuf> {
+    TOOL_WORKTREE.try_with(Clone::clone).ok()
 }
 
 /// Run `call` as a tool call of the agent at `depth` delegations below the

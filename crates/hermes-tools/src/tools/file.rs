@@ -727,17 +727,29 @@ impl ReadFileHandler {
         lister: impl LocalDirLister,
     ) -> Result<(String, Option<String>), ToolError> {
         let raw_path = path.to_owned();
+        let root = hermes_core::traits::tool_worktree();
         tokio::task::spawn_blocking(move || {
-            let guard = CredentialGuard::new();
-            let safety = hermes_config::file_safety::ReadSafetyGuard::new();
-            let effective_path =
-                check_read_path_access_with(&raw_path, is_local, cfg!(windows), &guard, &safety)?;
-            let listing = if is_local {
-                lister(&effective_path, &guard, &safety)?
-            } else {
-                None
+            let preflight = || {
+                let guard = CredentialGuard::new();
+                let safety = hermes_config::file_safety::ReadSafetyGuard::new();
+                let effective_path = check_read_path_access_with(
+                    &raw_path,
+                    is_local,
+                    cfg!(windows),
+                    &guard,
+                    &safety,
+                )?;
+                let listing = if is_local {
+                    lister(&effective_path, &guard, &safety)?
+                } else {
+                    None
+                };
+                Ok((effective_path, listing))
             };
-            Ok((effective_path, listing))
+            match root {
+                Some(root) => hermes_core::traits::with_tool_worktree(root, preflight),
+                None => preflight(),
+            }
         })
         .await
         .unwrap_or_else(|e| Err(ToolError::ExecutionFailed(e.to_string())))

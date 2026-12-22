@@ -96,17 +96,12 @@ pub(super) fn build_init_prompt(existing: Option<&str>, extra: &str) -> String {
 }
 
 /// `/init [notes]`: asks the agent to write or update AGENTS.md for the
-/// working directory, as the next turn: `TERMINAL_CWD` when set, which the
-/// file tools resolve `AGENTS.md` against, else the process's.
+/// session working directory, matching the next turn's file tools.
 pub(super) fn handle_init_command(
     app: &mut App,
     args: &[&str],
 ) -> Result<CommandResult, AgentError> {
-    handle_init_with_cwd(
-        app,
-        super::diff_command::diff_cwd(std::env::var_os("TERMINAL_CWD")),
-        args,
-    );
+    handle_init_with_cwd(app, super::diff_command::session_cwd(app), args);
     Ok(CommandResult::Handled)
 }
 

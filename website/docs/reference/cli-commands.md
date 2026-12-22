@@ -15,6 +15,12 @@ reformed <command> --help
 
 Run `reformed` with no command to start an interactive session.
 
+### Work in a separate Git tree
+
+In a local session, run `/worktree new fix-login` to create `.worktrees/fix-login` on branch `hermes/fix-login` from the current commit. Terminal, file and project tools now use that folder. A relative `cwd` starts there. Run `/worktree` to check the selection or `/worktree list` to see all trees.
+
+Run `/worktree prune --dry-run` to preview cleanup. Stop any programs writing to the trees before running `/worktree prune`. It skips trees in use by other sessions and keeps changed, untracked or ignored files it detects. Only clean, merged trees created by `/worktree new` qualify.
+
 ## Global options
 
 These work before or after any command.

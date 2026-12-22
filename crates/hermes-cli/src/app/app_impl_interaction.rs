@@ -111,6 +111,7 @@ impl App {
             old_has_session_objective,
         );
         self.session_id = Uuid::new_v4().to_string();
+        self.active_worktree = None;
         self.notify_memory_session_switch(&self.session_id, &old_session_id, false);
         self.messages.clear();
         self.ui_messages.clear();
@@ -449,6 +450,9 @@ impl App {
     /// Continue `session_id`: the agent and its sub-agent orchestrator are
     /// rebuilt for it, so they read and write that session's records.
     pub fn resume_session_id(&mut self, session_id: String) {
+        if self.session_id != session_id {
+            self.active_worktree = None;
+        }
         self.session_id = session_id;
         if self.config.agent.max_session_cost_usd.is_some() {
             match SessionPersistence::new(&self.state_root).session_spend_usd(&self.session_id) {
@@ -459,6 +463,26 @@ impl App {
             }
         }
         self.rebuild_agent_for_active_session();
+    }
+
+    pub(crate) fn enter_worktree(
+        &mut self,
+        tree: crate::commands::worktree_command::Active,
+    ) -> Result<(), AgentError> {
+        if !tree.path.is_dir() {
+            return Err(AgentError::Io("worktree directory is unavailable".into()));
+        }
+        let previous = self.active_worktree.replace(tree);
+        match self.build_agent_for_model(&self.current_model) {
+            Ok(agent) => {
+                self.agent = agent;
+                Ok(())
+            }
+            Err(err) => {
+                self.active_worktree = previous;
+                Err(err)
+            }
+        }
     }
 
     fn rebuild_agent_for_active_session(&mut self) {
@@ -500,8 +524,16 @@ impl App {
             let provider = build_provider(&self.config, provider_model);
             let mut agent_config = build_agent_config(&self.config, provider_model);
             agent_config.session_id = Some(self.session_id.clone());
-            let agent_tool_registry =
-                Arc::new(bridge_offered_tools(&self.tool_registry, tool_schemas));
+            let agent_tool_registry = if let Some(tree) = &self.active_worktree {
+                agent_config.workspace_dir = Some(tree.path.clone());
+                Arc::new(bridge_worktree_tools(
+                    &self.tool_registry,
+                    tool_schemas,
+                    tree.path.clone(),
+                ))
+            } else {
+                Arc::new(bridge_offered_tools(&self.tool_registry, tool_schemas))
+            };
 
             let agent_inner = hermes_agent::attach_discovered_memory(AgentLoop::new(
                 agent_config,
@@ -655,6 +687,14 @@ impl App {
     }
 
     pub(crate) fn check_tool_snapshot_sync(&self, include_tools: bool) -> Result<(), AgentError> {
+        // A failed rebuild can leave the previous session's bridge installed.
+        if self.agent.config.workspace_dir.as_ref()
+            != self.active_worktree.as_ref().map(|tree| &tree.path)
+        {
+            return Err(AgentError::Config(
+                "agent workspace is out of sync with the active session".into(),
+            ));
+        }
         if let Some(err) = &self.tool_snapshot_sync_error {
             return Err(AgentError::Config(err.clone()));
         }

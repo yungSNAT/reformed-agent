@@ -182,7 +182,7 @@ impl AgentLoop {
         }
         let runtime_mode = resolve_runtime_mode(
             self.config.platform.as_deref(),
-            None,
+            self.config.workspace_dir.as_deref(),
             Some(&self.config.coding_context),
             Some(model_for_prompt),
         );
@@ -240,10 +240,12 @@ impl AgentLoop {
             if let Some(block) = user_block {
                 builder = builder.with_block(&block);
             }
-            let workspace_root = std::env::var("TERMINAL_CWD")
-                .ok()
-                .filter(|s| !s.trim().is_empty())
-                .map(std::path::PathBuf::from);
+            let workspace_root = self.config.workspace_dir.clone().or_else(|| {
+                std::env::var("TERMINAL_CWD")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(std::path::PathBuf::from)
+            });
             if let Some(project_block) =
                 crate::context::load_project_memory_snapshot(workspace_root.as_deref())
             {

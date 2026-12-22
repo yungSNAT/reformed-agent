@@ -243,6 +243,7 @@ pub struct App {
 
     /// Unique identifier for the current session.
     pub session_id: String,
+    pub(crate) active_worktree: Option<crate::commands::worktree_command::Active>,
 
     /// Whether the application loop is still running.
     pub running: bool,
@@ -354,6 +355,7 @@ impl Clone for App {
             messages: self.messages.clone(),
             ui_messages: self.ui_messages.clone(),
             session_id: self.session_id.clone(),
+            active_worktree: self.active_worktree.clone(),
             running: self.running,
             current_model: self.current_model.clone(),
             last_usage: self.last_usage.clone(),

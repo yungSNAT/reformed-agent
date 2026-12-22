@@ -217,8 +217,9 @@ fn optional_path(params: &Value, key: &str) -> Option<PathBuf> {
 }
 
 fn resolve_cwd(cwd: Option<&Path>) -> PathBuf {
-    let raw = cwd
-        .map(Path::to_path_buf)
+    let raw = hermes_core::traits::tool_worktree()
+        .map(|root| root.join(cwd.unwrap_or_else(|| Path::new("."))))
+        .or_else(|| cwd.map(Path::to_path_buf))
         .or_else(|| std::env::var_os("TERMINAL_CWD").map(PathBuf::from))
         .or_else(|| std::env::current_dir().ok())
         .unwrap_or_else(|| PathBuf::from("."));
@@ -804,5 +805,23 @@ mod tests {
             assert!(kinds.contains(&"symlink"));
             assert!(kinds.contains(&"other"));
         }
+    }
+
+    #[test]
+    fn resolve_cwd_honours_scoped_tool_worktree() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let expected = tmp.path().canonicalize().expect("canonical tempdir");
+        let sub = expected.join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        hermes_core::traits::with_tool_worktree(tmp.path().to_path_buf(), || {
+            assert_eq!(resolve_cwd(None), expected);
+            assert_eq!(resolve_cwd(Some(Path::new("."))), expected);
+            assert_eq!(resolve_cwd(Some(Path::new("sub"))), sub);
+            assert_eq!(
+                resolve_cwd(Some(outside.path())),
+                outside.path().canonicalize().unwrap()
+            );
+        });
     }
 }

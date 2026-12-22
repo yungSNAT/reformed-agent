@@ -280,6 +280,14 @@ fn setup_unreadable_profiles_tree(tmp: &Path) -> (PathBuf, PathBuf, PathBuf, Pat
 fn unreadable_profiles_block_dotdot_symlink_escapes_and_dot_listings_on_local_backend() {
     use std::os::unix::fs::PermissionsExt;
 
+    // Other file handlers also consult the process-wide profile directory.
+    if crate::test_env::run_isolated_test(
+        module_path!(),
+        "unreadable_profiles_block_dotdot_symlink_escapes_and_dot_listings_on_local_backend",
+    ) {
+        return;
+    }
+
     struct RestoreDirMode(PathBuf);
     impl Drop for RestoreDirMode {
         fn drop(&mut self) {

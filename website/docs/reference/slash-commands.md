@@ -43,6 +43,7 @@ Type `/` in the CLI to open the autocomplete menu. Built-in commands are case-in
 | `/agents` (alias: `/tasks`) | Show active agents and running tasks across the current session. |
 | `/background <prompt>` (alias: `/bg`, `/btw`) | Run a prompt in a separate background session. The agent processes your prompt independently — your current session stays free for other work. Results appear as a panel when the task finishes. See [CLI Background Sessions](/user-guide/cli#background-sessions). |
 | `/branch [name]` (alias: `/fork`) | Branch the current session (explore a different path) |
+| `/worktree [new [name]\|list\|prune [--dry-run]]` | Show the session's worktree, or work with isolated git worktrees. `new` adds `.worktrees/<name>` on branch `hermes/<name>` from HEAD and moves the session's terminal and file tools into it; the name keeps only letters, digits, `.`, `_` and `-`, and a random `hermes-` name is used without one. `list` runs `git worktree list`. `prune` removes only trees `new` made in `.worktrees/` that are clean and have no commits beyond the trunk, and the branch `new` made for each when git calls it merged; `--dry-run` (or `-n`) only lists them. Trees with changed, untracked or ignored files, unmerged commits or a lock, trees made by hand and anything reached through a link are kept, and nothing is forced. |
 | `/refine [focus]` | Run the memory and skill review on this conversation now, in the background, instead of waiting for the session to end. Any focus text is put before the review's general instructions. The skill review runs only when the `skill_manage` tool is available. |
 
 ### Configuration
@@ -173,6 +174,14 @@ User aliases take precedence over built-in short names, so naming an alias `sonn
 
 Commands support prefix matching: typing `/h` resolves to `/help`, `/mod` resolves to `/model`. When a prefix is ambiguous (matches multiple commands), the first match in registry order wins. Full command names and registered aliases always take priority over prefix matches.
 
+### Worktree scope
+
+A session keeps its worktree in use until it switches trees, starts another session or closes. Pruning skips trees in use by other sessions. It reports files or Git records it cannot check. Stop other programs writing to a tree before pruning it. Git can delete ignored files created after the final status check.
+
+Relative paths for project tools, including `cwd: "."`, start in the selected tree. Absolute paths still select the folder you name. The integrations, ops, harness and telemetry snapshots still describe the process folder.
+
+Desktop chats that allow workspace instructions also use their selected workspace for automatic coding mode, project memory and the code index. With coding tools available, a recognised project enables coding guidance and filters the skills shown.
+
 ## Messaging slash commands
 
 The messaging gateway supports the following built-in commands inside Telegram, Discord, Slack, WhatsApp, Signal, Email, Home Assistant, and Teams chats:
@@ -218,7 +227,7 @@ The messaging gateway supports the following built-in commands inside Telegram, 
 
 ## Notes
 
-- `/skin`, `/snapshot`, `/gquota`, `/reload`, `/tools`, `/toolsets`, `/browser`, `/config`, `/cron`, `/skills`, `/platforms`, `/paste`, `/image`, `/statusbar`, `/battery`, `/approvals`, `/autoprune`, `/refine`, `/plugins`, `/busy`, `/indicator`, `/redraw`, `/clear`, `/history`, `/save`, `/copy`, and `/quit` are **CLI-only** commands.
+- `/skin`, `/snapshot`, `/worktree`, `/gquota`, `/reload`, `/tools`, `/toolsets`, `/browser`, `/config`, `/cron`, `/skills`, `/platforms`, `/paste`, `/image`, `/statusbar`, `/battery`, `/approvals`, `/autoprune`, `/refine`, `/plugins`, `/busy`, `/indicator`, `/redraw`, `/clear`, `/history`, `/save`, `/copy`, and `/quit` are **CLI-only** commands.
 - `/verbose` is **CLI-only by default**, but can be enabled for messaging platforms by setting `display.tool_progress_command: true` in `config.yaml`. When enabled, it cycles the `display.tool_progress` mode and saves to config.
 - `/sethome`, `/update`, `/restart`, `/approve`, `/deny`, `/topic`, and `/commands` are **messaging-only** commands.
 - `/status`, `/background`, `/queue`, `/steer`, `/voice`, `/reload-mcp`, `/reload-skills`, `/rollback`, `/debug`, `/fast`, `/footer`, `/curator`, `/kanban`, `/sessions`, and `/yolo` work in **both** the CLI and the messaging gateway.

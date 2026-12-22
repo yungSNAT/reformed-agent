@@ -460,7 +460,10 @@ impl SearchBackend for LocalSearchBackend {
 
         let mut found = ContentMatches::default();
 
-        let path = std::path::Path::new(path);
+        let scoped = hermes_core::traits::tool_worktree().map(|root| root.join(path));
+        let path = scoped
+            .as_deref()
+            .unwrap_or_else(|| std::path::Path::new(path));
         if !path.exists() {
             return Err(ToolError::ExecutionFailed(format!(
                 "Path '{}' does not exist",
@@ -512,7 +515,10 @@ impl SearchBackend for LocalSearchBackend {
         offset: Option<usize>,
     ) -> Result<String, ToolError> {
         let mut results: Vec<Value> = Vec::new();
-        let base = std::path::Path::new(path);
+        let scoped = hermes_core::traits::tool_worktree().map(|root| root.join(path));
+        let base = scoped
+            .as_deref()
+            .unwrap_or_else(|| std::path::Path::new(path));
 
         if !base.exists() {
             return Err(ToolError::ExecutionFailed(format!(

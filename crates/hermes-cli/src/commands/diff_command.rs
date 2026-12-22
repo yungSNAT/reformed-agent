@@ -30,8 +30,9 @@ pub(super) async fn handle_diff_command(
             return Ok(CommandResult::Handled);
         }
     };
+    let cwd = session_cwd(app);
     let text = tokio::task::spawn_blocking(move || {
-        let cwd = diff_cwd(std::env::var_os("TERMINAL_CWD"))?;
+        let cwd = cwd?;
         let diff = collect_working_diff(&cwd, &request)?;
         Ok::<_, String>(render_working_diff(&request, &diff))
     })
@@ -42,7 +43,14 @@ pub(super) async fn handle_diff_command(
     Ok(CommandResult::Handled)
 }
 
-/// The folder `/diff` reads and `/init` writes AGENTS.md in: `TERMINAL_CWD`
+pub(super) fn session_cwd(app: &App) -> Result<PathBuf, String> {
+    match &app.active_worktree {
+        Some(tree) => Ok(tree.path.clone()),
+        None => diff_cwd(std::env::var_os("TERMINAL_CWD")),
+    }
+}
+
+/// The fallback when no worktree is active: `TERMINAL_CWD`
 /// when set, as for the terminal tool, else the process's working directory.
 pub(super) fn diff_cwd(terminal_cwd: Option<OsString>) -> Result<PathBuf, String> {
     match terminal_cwd.filter(|cwd| !cwd.is_empty()) {

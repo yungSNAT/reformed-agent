@@ -102,6 +102,7 @@ mod init_command;
 mod query_output;
 mod skill_config_cmd;
 mod skills_cli_runner;
+pub(crate) mod worktree_command;
 pub use hermes_migrate::{default_hermes_home, migrate_hermes, MigrateReport, MigrateRequest};
 
 /// `std::fs::read_dir(dir)` with its unreadable entries skipped, listed on the

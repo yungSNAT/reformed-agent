@@ -161,7 +161,10 @@ async fn guard_command(
     command: &str,
     workdir: Option<&str>,
 ) -> Result<Option<PathBuf>, AgentError> {
-    let workdir = workdir.map(resolve_path).transpose()?;
+    let workdir = workdir
+        .map(resolve_path)
+        .transpose()?
+        .or_else(hermes_core::traits::tool_worktree);
     let cwd = workdir.clone().unwrap_or_else(|| PathBuf::from("."));
     hermes_config::tool_guard::check_command(command, &cwd)
         .await
@@ -205,8 +208,12 @@ fn resolve_path(input: &str) -> Result<PathBuf, AgentError> {
         if path.is_absolute() {
             return Ok(path);
         }
-        if let Some(cwd) = std::env::var_os("TERMINAL_CWD").filter(|cwd| !cwd.is_empty()) {
-            return Ok(PathBuf::from(cwd).join(path));
+        if let Some(cwd) = hermes_core::traits::tool_worktree().or_else(|| {
+            std::env::var_os("TERMINAL_CWD")
+                .filter(|cwd| !cwd.is_empty())
+                .map(PathBuf::from)
+        }) {
+            return Ok(cwd.join(path));
         }
         return Ok(path);
     }

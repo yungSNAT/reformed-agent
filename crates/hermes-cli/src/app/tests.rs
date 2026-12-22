@@ -158,6 +158,7 @@ mod tests {
             pet_settings: PetSettings::default(),
             tool_snapshot_sync_error: None,
             fail_model_rebuild_for: None,
+            active_worktree: None,
         }
     }
 

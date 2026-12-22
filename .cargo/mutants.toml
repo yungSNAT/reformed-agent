@@ -32,6 +32,8 @@ exclude_re = [
     # Recovery markers. O_NOFOLLOW and O_NONBLOCK share no bits, so `^` equals `|`.
     # The reparse-point test is in a #[cfg(windows)] block the Linux run never compiles.
     "attempts\\.rs:.*replace \\| with \\^ in open_regular_no_follow$",
+    # The same disjoint flags guard .gitignore. Keep the & mutation and the dangling-link test.
+    "worktree_command\\.rs:.*replace \\| with \\^ in ignore_worktrees$",
     "attempts\\.rs:.*replace (\\|\\| with &&|& with [|^]|!= with ==) in is_symlink_or_reparse$",
     # models_dev/cache.rs (hermes-intelligence):
     # - unix_no_follow_nonblock_flags: `|` to `^` is equivalent, as O_NOFOLLOW and

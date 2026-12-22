@@ -352,9 +352,10 @@ impl AgentLoop {
         if !config.code_index_enabled {
             return None;
         }
-        let workspace_root = std::env::var("TERMINAL_CWD")
-            .ok()
-            .map(PathBuf::from)
+        let workspace_root = config
+            .workspace_dir
+            .clone()
+            .or_else(|| std::env::var("TERMINAL_CWD").ok().map(PathBuf::from))
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_else(|| PathBuf::from("."));
         if !workspace_root.exists() {

@@ -2000,6 +2000,7 @@ fn test_unknown_personality_name_does_not_add_overlay_block() {
 
 #[test]
 fn test_build_system_prompt_includes_workspace_project_memory_snapshot() {
+    let _lock = env_test_lock();
     let home = tempfile::tempdir().expect("tempdir");
     let ws = tempfile::tempdir().expect("workspace");
     let pm_dir = ws.path().join(".hermes").join("project-memory");
@@ -2017,6 +2018,39 @@ fn test_build_system_prompt_includes_workspace_project_memory_snapshot() {
     );
     let prompt = agent.build_system_prompt("", &[], "gpt-4o");
     assert!(prompt.contains("Project invariant alpha"));
+
+    let selected = tempfile::tempdir().expect("selected tempdir");
+    let memory = selected.path().join(".hermes/project-memory");
+    std::fs::create_dir_all(&memory).expect("create selected memory dir");
+    std::fs::write(memory.join("MEMORY.md"), "Worktree invariant beta")
+        .expect("write selected memory");
+    let mut config = agent.config.clone();
+    // Desktop chats that allow workspace instructions supply this folder.
+    std::fs::write(selected.path().join("Cargo.toml"), "[workspace]\n").unwrap();
+    config.platform = Some("desktop".into());
+    config.coding_context = "auto".into();
+    config.workspace_dir = Some(selected.path().to_owned());
+    config.code_index_enabled = true;
+    let mut scoped = AgentLoop::new(
+        config,
+        Arc::new(ToolRegistry::new()),
+        Arc::new(DummyProvider),
+    );
+    let index = scoped.reuse_code_index(None).expect("reuse code index");
+    assert_eq!(
+        index.lock().expect("lock code index").workspace_root(),
+        selected.path()
+    );
+    let tools = [ToolSchema::new(
+        "read_file",
+        "Read",
+        JsonSchema::new("object"),
+    )];
+    let prompt = scoped.build_system_prompt("", &tools, "gpt-4o");
+    assert!(prompt.contains("You are a coding agent pairing"));
+    assert!(prompt.contains("Cargo.toml"));
+    assert!(prompt.contains("Worktree invariant beta"));
+    assert!(!prompt.contains("Project invariant alpha"));
 }
 
 #[test]
