@@ -698,41 +698,43 @@ async fn get_updates_ok_and_invalid_json() {
     assert!(matches!(err, GatewayError::ConnectionFailed(ref m) if m.contains("weixin JSON")));
 }
 
-async fn ran_in_temporary_home(name: &str) -> bool {
-    const FIXTURE: &str = "REFORMED_WEIXIN_POLL_FIXTURE";
-    if std::env::var(FIXTURE).as_deref() != Ok(name) {
-        let home = tempfile::tempdir().unwrap();
-        let module = module_path!().split_once("::").unwrap().1;
-        let test = format!("{module}::{name}");
-        let mut child = tokio::process::Command::new(std::env::current_exe().unwrap());
-        child
-            .env_clear()
-            .env(FIXTURE, name)
-            .env("HERMES_HOME", home.path())
-            .env("TMPDIR", home.path())
-            .env("TMP", home.path())
-            .env("TEMP", home.path())
-            .envs(Some("SystemRoot").zip(std::env::var_os("SystemRoot")))
-            .envs(Some("LLVM_PROFILE_FILE").zip(std::env::var_os("LLVM_PROFILE_FILE")))
-            .current_dir(home.path())
-            .kill_on_drop(true)
-            .args(["--exact", &test]);
-        let child = tokio::time::timeout(Duration::from_secs(20), child.output())
-            .await
-            .expect("isolated polling fixture timed out")
-            .expect("run polling fixture in an isolated home");
-        assert!(child.status.success(), "{child:?}");
-        assert!(String::from_utf8_lossy(&child.stdout).contains("1 passed"));
-        return true;
-    }
-    false
+const POLL_FIXTURE: &str = "REFORMED_WEIXIN_POLL_FIXTURE";
+
+async fn run_in_temporary_home(name: &str) -> std::process::Output {
+    let home = tempfile::tempdir().unwrap();
+    let module = module_path!().split_once("::").unwrap().1;
+    let test = format!("{module}::{name}");
+    let mut child = tokio::process::Command::new(std::env::current_exe().unwrap());
+    child
+        .env_clear()
+        .env(POLL_FIXTURE, name)
+        .env("HERMES_HOME", home.path())
+        .env("TMPDIR", home.path())
+        .env("TMP", home.path())
+        .env("TEMP", home.path())
+        .envs(Some("SystemRoot").zip(std::env::var_os("SystemRoot")))
+        .envs(Some("LLVM_PROFILE_FILE").zip(std::env::var_os("LLVM_PROFILE_FILE")))
+        .current_dir(home.path())
+        .kill_on_drop(true)
+        .args(["--exact", &test, "--format", "pretty"]);
+    let child = tokio::time::timeout(Duration::from_secs(20), child.output())
+        .await
+        .expect("isolated polling fixture timed out")
+        .expect("run polling fixture in an isolated home");
+    let stdout = String::from_utf8_lossy(&child.stdout);
+    assert!(stdout.contains(&format!("test {test} ... ok")), "{child:?}");
+    child
 }
 
 #[tokio::test]
 async fn polling_reuses_the_cursor_after_failed_updates() {
-    if ran_in_temporary_home("polling_reuses_the_cursor_after_failed_updates").await {
+    const NAME: &str = "polling_reuses_the_cursor_after_failed_updates";
+    let Some(fixture) = std::env::var_os(POLL_FIXTURE) else {
+        let child = run_in_temporary_home(NAME).await;
+        assert!(child.status.success(), "{child:?}");
         return;
-    }
+    };
+    assert_eq!(fixture, NAME);
 
     let server = MockServer::start().await;
     let adapter = make_adapter(&server.uri());
@@ -825,11 +827,13 @@ async fn polling_reuses_the_cursor_after_failed_updates() {
 
 #[tokio::test]
 async fn weixin_persisted_token_invalid_files_poll_exit_and_cdn_put_error() {
-    if ran_in_temporary_home("weixin_persisted_token_invalid_files_poll_exit_and_cdn_put_error")
-        .await
-    {
+    const NAME: &str = "weixin_persisted_token_invalid_files_poll_exit_and_cdn_put_error";
+    let Some(fixture) = std::env::var_os(POLL_FIXTURE) else {
+        let child = run_in_temporary_home(NAME).await;
+        assert!(child.status.success(), "{child:?}");
         return;
-    }
+    };
+    assert_eq!(fixture, NAME);
     let unique = format!("cov-wx-{}", Uuid::new_v4().simple());
 
     // new() with empty token and no saved file -> error (lines 338-340, 385-387)
