@@ -8,7 +8,14 @@ use std::collections::HashMap;
 use hermes_core::{BudgetConfig, ToolCall, ToolResult};
 use hermes_skills::MAX_SKILL_CONTENT_CHARS;
 
-pub(crate) const TRUNCATION_MARKER: &str = "\n\n[... truncated ";
+const TRUNCATION_MARKER: &str = "\n\n[... truncated ";
+const SHORT_MARKER: &str = "[...]";
+
+pub(crate) fn is_shortened(body: &str) -> bool {
+    body.contains(TRUNCATION_MARKER)
+        || body.starts_with(SHORT_MARKER)
+        || matches!(body, "" | "." | ".." | "..." | "....")
+}
 
 /// Truncate a single result string to a UTF-8 boundary within `max_chars` bytes.
 ///
@@ -29,17 +36,24 @@ pub fn truncate_result(content: &str, max_chars: usize) -> String {
 /// Elide the middle of `content` so the returned UTF-8 string never exceeds `max_bytes`.
 ///
 /// Preserves both the start (context/headers) and end (failure summaries, exit codes,
-/// final stack frames) of tool output. Falls back to a safe prefix when `max_bytes`
-/// is too small to hold the truncation marker itself.
+/// final stack frames) of tool output. For tight limits keep a short marker and
+/// as much of the final line as fits, down to dots for a sub-5-byte share.
 #[must_use]
 pub fn elide_middle(content: &str, max_bytes: usize) -> String {
     if content.len() <= max_bytes {
         return content.to_string();
     }
+    if max_bytes < SHORT_MARKER.len() {
+        return ".".repeat(max_bytes);
+    }
     let total_chars = content.chars().count();
     let max_marker = format!("{TRUNCATION_MARKER}{total_chars} characters ...]\n\n");
     if max_bytes < max_marker.len() {
-        return content[..content.floor_char_boundary(max_bytes)].to_string();
+        let tail = content.len() - (max_bytes - SHORT_MARKER.len());
+        return format!(
+            "{SHORT_MARKER}{}",
+            &content[content.ceil_char_boundary(tail)..]
+        );
     }
     let avail = max_bytes - max_marker.len();
     // Divide before multiplying so even a large 32-bit buffer keeps the same 60/40 split.
@@ -421,6 +435,38 @@ mod tests {
     }
 
     #[test]
+    fn short_shares_do_not_make_an_oversized_skill_look_complete() {
+        use crate::agent_loop::is_complete_skill_view;
+
+        let args = r#"{"name":"big"}"#;
+        let calls = [make_call("big", "skill_view", args)];
+        let source = format!("{}END", "日".repeat(MAX_SKILL_CONTENT_CHARS / 3 + 1));
+        for cap in [0, 1, 2, 3, 4, 5, 6, 8, 10, 11, 35, 50, 100] {
+            let mut result = [ToolResult::ok("big", &source)];
+            let limits = BudgetConfig {
+                max_result_size_chars: 100,
+                max_aggregate_chars: cap,
+            };
+            enforce_budget_for_calls(&mut result, &calls, &limits, None);
+            let shown = &result[0].content;
+            assert!(shown.len() <= cap, "{cap}: {shown}");
+            assert!(
+                !is_complete_skill_view("big", "skill_view", args, shown),
+                "{cap}: {shown}"
+            );
+            if cap >= 8 {
+                assert!(shown.ends_with("END"), "{cap}: {shown}");
+            }
+        }
+        assert!(is_complete_skill_view(
+            "big",
+            "skill_view",
+            args,
+            "Run the tests."
+        ));
+    }
+
+    #[test]
     fn elide_middle_preserves_head_tail_utf8_and_strict_byte_cap() {
         assert_eq!(elide_middle("short", 100), "short");
 
@@ -433,9 +479,11 @@ mod tests {
 
         // Tiny budgets smaller than the marker itself stay within max_bytes and UTF-8 safe.
         assert_eq!(elide_middle("ééééé", 0), "");
-        let tiny = elide_middle("ééééé", 5);
-        assert_eq!(tiny, "éé");
-        assert!(tiny.len() <= 5);
+        assert_eq!(elide_middle("ééééé", 4), "....");
+        assert_eq!(elide_middle("ééééé", 5), "[...]");
+        assert_eq!(elide_middle("ééééé", 6), "[...]");
+        assert_eq!(elide_middle("ééééé", 7), "[...]é");
+        assert_eq!(elide_middle("ééééé", 10), "ééééé");
 
         // Exact marker budget keeps the marker; `avail = 53` splits strictly 60/40 (31/22).
         let exact_src = format!("{}{}{}", "H".repeat(40), "M".repeat(120), "T".repeat(40));
@@ -552,6 +600,7 @@ mod tests {
         enforce_budget(&mut results, &budget, None);
         let total: usize = results.iter().map(|r| r.content.len()).sum();
         assert!(total <= budget.max_aggregate_chars, "total={total}");
+        assert!(results.iter().all(|r| r.content == "[...]xxxxx"));
 
         // Remainder byte (+1 bonus) goes to earlier oversized sibling rather than subtracting.
         let mut pair = vec![
@@ -563,7 +612,7 @@ mod tests {
             max_aggregate_chars: 11,
         };
         enforce_budget(&mut pair, &odd_budget, None);
-        assert_eq!(pair[0].content, "aaaaaa");
-        assert_eq!(pair[1].content, "bbbbb");
+        assert_eq!(pair[0].content, "[...]a");
+        assert_eq!(pair[1].content, "[...]");
     }
 }
