@@ -1336,6 +1336,7 @@ name = "hermes-config"
 version = "0.25.2"
 dependencies = [
  "directories",
+ "flate2",
  "hermes-core",
  "indexmap",
  "jiff",
@@ -2529,6 +2530,7 @@ dependencies = [
  "hermes-config",
  "serde",
  "serde_json",
+ "socket2",
  "tauri",
  "tauri-build",
  "tempfile",

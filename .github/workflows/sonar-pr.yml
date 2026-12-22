@@ -44,7 +44,7 @@ jobs:
           # Reuse a ready merge only for identical trees with no reader changes.
           if [[ "$reader" == false && "$READY_LOCAL" == true ]] && git merge-base --is-ancestor "$BASE_SHA" HEAD; then
             echo 'rust=false' >> "$GITHUB_OUTPUT"
-          elif git diff --quiet "$BASE_SHA...HEAD" -- 'crates/*.rs'; then
+          elif git diff --quiet "$BASE_SHA...HEAD" -- 'crates/*.rs' 'scripts/ci-linux-coverage.sh'; then
             echo 'rust=false' >> "$GITHUB_OUTPUT"
           else
             [[ $? == 1 ]]
@@ -76,7 +76,7 @@ jobs:
             xvfb libegl1 libgl1-mesa-dri libxkbcommon-x11-0 mesa-vulkan-drivers mold clang
           echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang" >> "$GITHUB_ENV"
           echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
-      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         if: steps.changes.outputs.rust == 'true'
         with:
           tool: cargo-llvm-cov@0.9.1,cargo-nextest@0.9.150
@@ -85,16 +85,10 @@ jobs:
         if: steps.changes.outputs.rust == 'true'
         with:
           save-if: "false"
-      # CI (ready) hands this report to Codecov when the head is ready unchanged,
-      # so keep the command and environment the same as its coverage job's.
+      # CI (ready) can reuse this report for an identical merge tree.
       - name: Measure the PR head under the workspace feature set
         if: steps.changes.outputs.rust == 'true'
-        env:
-          REFORMED_TEST_REQUIRE_DISPLAY: '1'
-          REFORMED_TEST_REQUIRE_ENGINE: '1'
-        run: |
-          xvfb-run -a cargo llvm-cov nextest --locked --workspace --no-fail-fast \
-            --lcov --output-path coverage-rust.lcov
+        run: bash scripts/ci-linux-coverage.sh
       - name: Include the reader's own coverage
         if: steps.changes.outputs.reader == 'true'
         run: cat "$RUNNER_TEMP/reader.lcov" >> coverage-rust.lcov
