@@ -9,7 +9,7 @@ use super::config::{
 use super::scrypt::{hash_password_with_params, ScryptParams};
 use crate::dashboard_oidc::{DashboardAuthConfig, DashboardAuthMode};
 
-const SUBPROC_ENV_VARS: [&str; 10] = [
+const SUBPROC_ENV_VARS: [&str; 12] = [
     "HERMES_DASHBOARD_AUTH_PROVIDER",
     "HERMES_DASHBOARD_AUTH_MODE",
     "HERMES_DASHBOARD_OIDC_ISSUER",
@@ -20,16 +20,26 @@ const SUBPROC_ENV_VARS: [&str; 10] = [
     "HERMES_DASHBOARD_BASIC_AUTH_SECRET",
     "HERMES_DASHBOARD_BASIC_AUTH_TTL_SECONDS",
     "HERMES_DASHBOARD_COOKIE_SECURE",
+    "TEST_DASH_YAML_PASS",
+    "TEST_DASH_UNEXPANDED_PW",
 ];
 
+fn random_test_value() -> String {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).expect("OS CSPRNG available for test fixture");
+    hex::encode(bytes)
+}
+
 fn fast_hash(input: &str) -> String {
+    let mut salt = [0u8; 16];
+    getrandom::fill(&mut salt).expect("OS CSPRNG available for test salt");
     let params = ScryptParams {
         n: 16,
         r: 1,
         p: 1,
         dklen: 32,
     };
-    hash_password_with_params(input, b"0123456789abcdef", params).expect("fast hash")
+    hash_password_with_params(input, &salt, params).expect("fast hash")
 }
 
 #[test]
@@ -86,7 +96,8 @@ fn settings_resolution_enforces_precedence_and_yaml_loading() {
     std::fs::write(dir.path().join("config.yaml"), "other: 1\n").unwrap();
     assert!(load_config_section(dir.path()).username.is_none());
 
-    let cfg_hash = fast_hash("cfg-pass");
+    let cfg_pass = random_test_value();
+    let cfg_hash = fast_hash(&cfg_pass);
     let yaml = format!(
         "dashboard:\n  basic_auth:\n    username: cfg-admin\n    password_hash: \"{cfg_hash}\"\n    session_ttl_seconds: 900\n    secret: true\n"
     );
@@ -264,11 +275,14 @@ fn run_yaml_env_child_case(case: &str, auth: DashboardAuthConfig) {
             assert_eq!(auth.mode, DashboardAuthMode::Basic);
             let provider = auth.basic.expect("yaml basic provider");
             assert!(auth.config_error.is_none());
+            let expected_pw = std::env::var("TEST_DASH_YAML_PASS").expect("expanded test pass");
+            let unexpanded_pw =
+                std::env::var("TEST_DASH_UNEXPANDED_PW").expect("unexpanded test ref");
             assert!(provider
-                .complete_password_login_at("yaml-alice", "expanded-pw-42", 1_000)
+                .complete_password_login_at("yaml-alice", &expected_pw, 1_000)
                 .is_ok());
             assert!(provider
-                .complete_password_login_at("yaml-alice", "${TEST_DASH_YAML_PASS}", 1_000)
+                .complete_password_login_at("yaml-alice", &unexpanded_pw, 1_000)
                 .is_err());
         }
         "yaml_auto_basic_bad_pw" => {
@@ -379,7 +393,8 @@ fn dashboard_auth_config_from_env_handles_basic_mode_subprocesses() {
     }
     let dir = TempDir::new().expect("tempdir");
     let home = dir.path().to_string_lossy().to_string();
-    let hash = fast_hash("subproc-pass");
+    let subproc_pass = random_test_value();
+    let hash = fast_hash(&subproc_pass);
     let (_, module) = module_path!().split_once("::").expect("module path");
     let test_name =
         format!("{module}::dashboard_auth_config_from_env_handles_basic_mode_subprocesses");
@@ -397,13 +412,15 @@ fn run_yaml_env_subprocess_cases(test_name: &str) {
     )
     .unwrap();
     let ok_home = ok_dir.path().to_string_lossy().to_string();
+    let yaml_pass = random_test_value();
     let yaml_secret = "s".repeat(32);
     invoke_env_subprocess(
         test_name,
         "yaml_auto_basic_env_expanded",
         &[
             ("HERMES_HOME", &ok_home),
-            ("TEST_DASH_YAML_PASS", "expanded-pw-42"),
+            ("TEST_DASH_YAML_PASS", &yaml_pass),
+            ("TEST_DASH_UNEXPANDED_PW", "${TEST_DASH_YAML_PASS}"),
             ("TEST_DASH_YAML_SECRET", &yaml_secret),
         ],
     );

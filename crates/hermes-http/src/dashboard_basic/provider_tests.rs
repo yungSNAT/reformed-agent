@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 use base64::engine::general_purpose::URL_SAFE;
 use base64::Engine;
@@ -14,6 +15,21 @@ use super::tokens::{
 };
 use super::{BasicAuthError, BasicAuthProvider, ResolvedBasicAuthSettings};
 
+fn test_salt() -> &'static [u8; 16] {
+    static SALT: OnceLock<[u8; 16]> = OnceLock::new();
+    SALT.get_or_init(|| {
+        let mut salt = [0u8; 16];
+        getrandom::fill(&mut salt).expect("OS CSPRNG available for test salt");
+        salt
+    })
+}
+
+fn random_test_value() -> String {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).expect("OS CSPRNG available for test fixture");
+    hex::encode(bytes)
+}
+
 fn fast_hash(input: &str) -> String {
     let params = ScryptParams {
         n: 16,
@@ -21,7 +37,7 @@ fn fast_hash(input: &str) -> String {
         p: 1,
         dklen: 32,
     };
-    hash_password_with_params(input, b"0123456789abcdef", params).expect("fast hash")
+    hash_password_with_params(input, test_salt(), params).expect("fast hash")
 }
 
 fn sample_secret() -> Zeroizing<Vec<u8>> {
@@ -117,9 +133,10 @@ fn unsign_token_rejects_malformed_tampered_and_empty_sid_tokens() {
 fn provider_constructor_validates_inputs_and_clamps_ttl() {
     let dir = TempDir::new().expect("tempdir");
     let path = dir.path().join("rev.json");
+    let pw = random_test_value();
     let base = ResolvedBasicAuthSettings {
         username: "admin".to_string(),
-        password_hash: fast_hash("pass-1"),
+        password_hash: fast_hash(&pw),
         secret: sample_secret(),
         ttl_seconds: 10,
         credential_id: String::new(),
@@ -141,7 +158,7 @@ fn provider_constructor_validates_inputs_and_clamps_ttl() {
     assert!(BasicAuthProvider::new(empty_user.clone(), path.clone()).is_err());
     empty_user.password_hash = "bad-hash".to_string();
     assert!(BasicAuthProvider::new(empty_user.clone(), path.clone()).is_err());
-    empty_user.password_hash = fast_hash("pass-1");
+    empty_user.password_hash = fast_hash(&pw);
     empty_user.secret = Zeroizing::new(vec![b'x'; 15]);
     assert!(BasicAuthProvider::new(empty_user, path).is_err());
 }
@@ -149,7 +166,9 @@ fn provider_constructor_validates_inputs_and_clamps_ttl() {
 #[test]
 fn provider_login_and_non_interactive_errors() {
     let dir = TempDir::new().expect("tempdir");
-    let p1 = make_provider(&dir, "alice", "alpha-pass", 300);
+    let alpha = random_test_value();
+    let wrong = random_test_value();
+    let p1 = make_provider(&dir, "alice", &alpha, 300);
     assert!(matches!(
         p1.start_login(),
         Err(BasicAuthError::NonInteractive(_))
@@ -164,19 +183,19 @@ fn provider_login_and_non_interactive_errors() {
         .to_string()
         .contains("/auth/password-login"));
     assert!(matches!(
-        p1.complete_password_login_at("bob", "alpha-pass", 1_000),
+        p1.complete_password_login_at("bob", &alpha, 1_000),
         Err(BasicAuthError::InvalidCredentials(_))
     ));
     assert!(matches!(
-        p1.complete_password_login_at("alice", "wrong-pass", 1_000),
+        p1.complete_password_login_at("alice", &wrong, 1_000),
         Err(BasicAuthError::InvalidCredentials(_))
     ));
 
     let s1 = p1
-        .complete_password_login_at("alice", "alpha-pass", 1_000)
+        .complete_password_login_at("alice", &alpha, 1_000)
         .expect("login 1");
     let s2 = p1
-        .complete_password_login_at("alice", "alpha-pass", 1_000)
+        .complete_password_login_at("alice", &alpha, 1_000)
         .expect("login 2");
     assert_ne!(s1.access_token, s2.access_token);
     assert_eq!(s1.expires_at, 1_300);
@@ -190,9 +209,10 @@ fn provider_login_and_non_interactive_errors() {
 #[test]
 fn provider_verify_and_refresh_session() {
     let dir = TempDir::new().expect("tempdir");
-    let p1 = make_provider(&dir, "alice", "alpha-pass", 300);
+    let alpha = random_test_value();
+    let p1 = make_provider(&dir, "alice", &alpha, 300);
     let s1 = p1
-        .complete_password_login_at("alice", "alpha-pass", 1_000)
+        .complete_password_login_at("alice", &alpha, 1_000)
         .expect("login");
     let verified = p1
         .verify_session_at(&s1.access_token, 1_299)
@@ -219,11 +239,12 @@ fn provider_verify_and_refresh_session() {
 #[test]
 fn provider_empty_sub_fallback_and_credential_binding() {
     let dir = TempDir::new().expect("tempdir");
-    let p1 = make_provider(&dir, "alice", "alpha-pass", 300);
+    let (alpha, beta) = (random_test_value(), random_test_value());
+    let p1 = make_provider(&dir, "alice", &alpha, 300);
     let s1 = p1
-        .complete_password_login_at("alice", "alpha-pass", 1_000)
+        .complete_password_login_at("alice", &alpha, 1_000)
         .expect("login");
-    let key = derive_session_key(&sample_secret(), "alice", &fast_hash("alpha-pass"));
+    let key = derive_session_key(&sample_secret(), "alice", &fast_hash(&alpha));
     let empty_sub_refresh = sign_token(
         &TokenPayload {
             sub: String::new(),
@@ -239,11 +260,11 @@ fn provider_empty_sub_fallback_and_credential_binding() {
         .expect("empty sub fallback");
     assert_eq!(renewed.user_id, "alice");
 
-    let p_changed_pwd = make_provider(&dir, "alice", "beta-pass", 300);
+    let p_changed_pwd = make_provider(&dir, "alice", &beta, 300);
     assert!(p_changed_pwd
         .verify_session_at(&s1.access_token, 1_100)
         .is_none());
-    let p_changed_user = make_provider(&dir, "alice2", "alpha-pass", 300);
+    let p_changed_user = make_provider(&dir, "alice2", &alpha, 300);
     assert!(p_changed_user
         .verify_session_at(&s1.access_token, 1_100)
         .is_none());
@@ -252,7 +273,7 @@ fn provider_empty_sub_fallback_and_credential_binding() {
     let with_cred = |cred: &str| {
         let settings = ResolvedBasicAuthSettings {
             username: "alice".to_string(),
-            password_hash: fast_hash("alpha-pass"),
+            password_hash: fast_hash(&alpha),
             secret: sample_secret(),
             ttl_seconds: 300,
             credential_id: cred.to_string(),
@@ -260,10 +281,9 @@ fn provider_empty_sub_fallback_and_credential_binding() {
         };
         BasicAuthProvider::new(settings, dir.path().join("dashboard_auth/revoked.json")).unwrap()
     };
-    let c1 = with_cred("cred-v1");
-    let c2 = with_cred("cred-v2");
+    let (c1, c2) = (with_cred("cred-v1"), with_cred("cred-v2"));
     let tok_c1 = c1
-        .complete_password_login_at("alice", "alpha-pass", 1_000)
+        .complete_password_login_at("alice", &alpha, 1_000)
         .unwrap();
     assert!(c1.verify_session_at(&tok_c1.access_token, 1_050).is_some());
     assert!(c2.verify_session_at(&tok_c1.access_token, 1_050).is_none());
@@ -272,17 +292,18 @@ fn provider_empty_sub_fallback_and_credential_binding() {
 #[test]
 fn revocation_ends_chain_across_processes_and_preserves_other_logins() {
     let dir = TempDir::new().expect("tempdir");
-    let p1 = make_provider(&dir, "alice", "alpha-pass", 300);
-    let p2 = make_provider(&dir, "alice", "alpha-pass", 300);
+    let alpha = random_test_value();
+    let p1 = make_provider(&dir, "alice", &alpha, 300);
+    let p2 = make_provider(&dir, "alice", &alpha, 300);
 
     let login_a = p1
-        .complete_password_login_at("alice", "alpha-pass", 1_000)
+        .complete_password_login_at("alice", &alpha, 1_000)
         .expect("login a");
     let login_a_renewed = p1
         .refresh_session_at(&login_a.refresh_token, 1_050)
         .expect("renew a");
     let login_b = p1
-        .complete_password_login_at("alice", "alpha-pass", 1_000)
+        .complete_password_login_at("alice", &alpha, 1_000)
         .expect("login b");
 
     p1.revoke_session_at("invalid-refresh", 1_100);
@@ -367,11 +388,12 @@ fn revocation_retains_long_token_expiry_across_ttl_reduction_and_re_revocation()
     let dir = TempDir::new().expect("tempdir");
     let sixty_days = 60 * 24 * 60 * 60;
     let thirty_five_days = 35 * 24 * 60 * 60;
-    let p_long = make_provider(&dir, "alice", "alpha-pass", sixty_days);
-    let p_short = make_provider(&dir, "alice", "alpha-pass", 600);
+    let alpha = random_test_value();
+    let p_long = make_provider(&dir, "alice", &alpha, sixty_days);
+    let p_short = make_provider(&dir, "alice", &alpha, 600);
 
     let session_a = p_long
-        .complete_password_login_at("alice", "alpha-pass", 1_000)
+        .complete_password_login_at("alice", &alpha, 1_000)
         .expect("login a");
     p_short.revoke_access_session_at(&session_a.access_token, 1_100);
     assert!(p_long
@@ -379,7 +401,7 @@ fn revocation_retains_long_token_expiry_across_ttl_reduction_and_re_revocation()
         .is_none());
 
     let session_b = p_long
-        .complete_password_login_at("alice", "alpha-pass", 1_000)
+        .complete_password_login_at("alice", &alpha, 1_000)
         .expect("login b");
     p_long.revoke_access_session_at(&session_b.access_token, 1_100);
     p_short.revoke_session_at(&session_b.refresh_token, 1_200);

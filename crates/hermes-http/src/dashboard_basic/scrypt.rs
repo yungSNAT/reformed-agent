@@ -8,7 +8,7 @@ use base64::Engine;
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -251,15 +251,14 @@ pub fn verify_password(password: &str, encoded: &str) -> bool {
     bool::from(actual.as_slice().ct_eq(parsed.dk.as_slice()))
 }
 
-/// Fixed dummy hash verified on unknown usernames to prevent timing enumeration.
+/// Per-process random dummy hash verified on unknown usernames to prevent timing enumeration.
 pub(super) fn dummy_hash() -> &'static str {
     static DUMMY: OnceLock<String> = OnceLock::new();
     DUMMY.get_or_init(|| {
-        hash_password_with_params(
-            "dummy-input-for-constant-time-verify",
-            b"hermes-dummy-slt",
-            ScryptParams::default(),
-        )
-        .expect("default scrypt dummy parameters are valid")
+        let mut entropy = [0u8; 32];
+        getrandom::fill(&mut entropy).expect("OS CSPRNG available for dummy scrypt input");
+        let candidate = Zeroizing::new(hex::encode(entropy));
+        entropy.zeroize();
+        hash_password(&candidate)
     })
 }

@@ -7,6 +7,16 @@ use super::scrypt::{
     DEFAULT_SCRYPT_N, DEFAULT_SCRYPT_P, DEFAULT_SCRYPT_R, MAX_SCRYPT_DKLEN,
 };
 
+fn random_test_bytes() -> [u8; 16] {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).expect("OS CSPRNG available for test fixture");
+    bytes
+}
+
+fn random_test_value() -> String {
+    hex::encode(random_test_bytes())
+}
+
 fn assert_rfc7914_vector(pwd: &[u8], salt: &[u8], params: ScryptParams, ends: (&str, &str)) {
     let dk = scrypt_kdf(pwd, salt, params).expect("RFC 7914 vector derives");
     assert_eq!(dk.len(), params.dklen);
@@ -78,7 +88,8 @@ fn scrypt_hash_matches_python_hashlib_wire_format() {
 
 #[test]
 fn hash_password_generates_distinct_salts_and_verifies() {
-    let input = ["sample", "pass", "91"].join("-");
+    let input = random_test_value();
+    let other = random_test_value();
     let h1 = hash_password(&input);
     let h2 = hash_password(&input);
     assert_ne!(h1, h2);
@@ -89,11 +100,13 @@ fn hash_password_generates_distinct_salts_and_verifies() {
     assert_eq!(parsed.params.dklen, DEFAULT_SCRYPT_DKLEN);
     assert_eq!(parsed.salt.len(), 16);
     assert!(verify_password(&input, &h1));
-    assert!(!verify_password("other-input", &h1));
+    assert!(!verify_password(&other, &h1));
 }
 
 #[test]
 fn scrypt_kdf_rejects_invalid_and_over_cap_parameters() {
+    let input = random_test_bytes();
+    let salt = random_test_bytes();
     let bad_tuples = [
         (0, 1, 1, 32),
         (1, 1, 1, 32),
@@ -107,12 +120,14 @@ fn scrypt_kdf_rejects_invalid_and_over_cap_parameters() {
     ];
     for (n, r, p, dklen) in bad_tuples {
         let params = ScryptParams { n, r, p, dklen };
-        assert!(scrypt_kdf(b"pw", b"salt", params).is_err(), "{params:?}");
+        assert!(scrypt_kdf(&input, &salt, params).is_err(), "{params:?}");
     }
 }
 
 #[test]
 fn scrypt_validate_params_enforces_exact_rfc_and_memory_boundaries() {
+    let input = random_test_bytes();
+    let salt = random_test_bytes();
     let min_n = ScryptParams {
         n: 2,
         r: 1,
@@ -120,7 +135,7 @@ fn scrypt_validate_params_enforces_exact_rfc_and_memory_boundaries() {
         dklen: MAX_SCRYPT_DKLEN,
     };
     assert_eq!(
-        scrypt_kdf(b"pw", b"salt", min_n).unwrap().len(),
+        scrypt_kdf(&input, &salt, min_n).unwrap().len(),
         MAX_SCRYPT_DKLEN
     );
     let exact_mem = ScryptParams {
@@ -175,15 +190,16 @@ fn parse_validate_and_verify_reject_malformed_and_over_cap_hashes() {
         "scrypt$16$1$1$AAAA$!!!",
         "scrypt$16$1$1$AAAA$",
     ];
+    let candidate = random_test_value();
     for raw in malformed {
         assert!(parse_password_hash(raw).is_none(), "{raw:?} must not parse");
         assert!(!validate_password_hash(raw), "{raw:?} must not validate");
-        assert!(!verify_password("anything", raw), "{raw:?} must not verify");
+        assert!(!verify_password(&candidate, raw), "{raw:?} must not verify");
     }
     let over_cap = format!("scrypt$32768$8$1${salt_b64}${dk_b64}");
     assert!(parse_password_hash(&over_cap).is_some());
     assert!(!validate_password_hash(&over_cap));
-    assert!(!verify_password("anything", &over_cap));
+    assert!(!verify_password(&candidate, &over_cap));
     assert!(validate_password_hash(dummy_hash()));
-    assert!(!verify_password("wrong-candidate", dummy_hash()));
+    assert!(!verify_password(&candidate, dummy_hash()));
 }

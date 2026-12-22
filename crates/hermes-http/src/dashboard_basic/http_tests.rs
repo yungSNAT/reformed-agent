@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use axum::body::Body;
 use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, COOKIE, SET_COOKIE};
@@ -27,27 +27,34 @@ use crate::dashboard_oidc::{
 use crate::security::{request_guard, HttpSecurity, RateLimiter};
 
 fn fast_hash(input: &str) -> String {
+    let mut salt = [0u8; 16];
+    getrandom::fill(&mut salt).expect("OS CSPRNG available for test salt");
     let params = ScryptParams {
         n: 16,
         r: 1,
         p: 1,
         dklen: 32,
     };
-    hash_password_with_params(input, b"0123456789abcdef", params).expect("fast hash")
+    hash_password_with_params(input, &salt, params).expect("fast hash")
 }
 
 fn login_payload(user: &str, input: &str) -> String {
     serde_json::json!({ "username": user, "password": input }).to_string()
 }
 
-fn sample_input() -> String {
-    ["dash", "sample", "42"].join("-")
+fn sample_input() -> &'static str {
+    static INPUT: OnceLock<String> = OnceLock::new();
+    INPUT.get_or_init(|| {
+        let mut bytes = [0u8; 16];
+        getrandom::fill(&mut bytes).expect("OS CSPRNG available for test input");
+        hex::encode(bytes)
+    })
 }
 
 fn build_basic_security(dir: &TempDir, cookie_secure: bool, api_key: Option<&str>) -> HttpSecurity {
     let settings = ResolvedBasicAuthSettings {
         username: "admin".to_string(),
-        password_hash: fast_hash(&sample_input()),
+        password_hash: fast_hash(sample_input()),
         secret: Zeroizing::new(b"0123456789abcdef0123456789abcdef".to_vec()),
         ttl_seconds: 600,
         credential_id: String::new(),
@@ -157,7 +164,7 @@ async fn send_with_cookie(
 }
 
 async fn login_admin(app: &Router) -> (String, String) {
-    let body = login_payload("admin", &sample_input());
+    let body = login_payload("admin", sample_input());
     let login = post_json(app, "/auth/password-login", &body).await;
     assert_eq!(login.status(), StatusCode::OK);
     (
@@ -215,7 +222,7 @@ async fn password_login_validates_credentials_and_sets_secure_cookies() {
     let ok = post_json(
         &app,
         "/auth/password-login",
-        &login_payload("admin", &sample_input()),
+        &login_payload("admin", sample_input()),
     )
     .await;
     assert_eq!(ok.status(), StatusCode::OK);
