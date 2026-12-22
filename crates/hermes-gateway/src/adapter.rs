@@ -135,8 +135,8 @@ pub fn platform_http_client_builder() -> ClientBuilder {
         .pool_max_idle_per_host(limits.max_keepalive_connections)
 }
 
-/// Maximum number of same-origin HTTP redirects followed by platform API clients.
-const MAX_SAME_ORIGIN_REDIRECTS: usize = 10;
+/// Maximum hops for platform API requests and individually checked media downloads.
+pub(crate) const MAX_PLATFORM_REDIRECTS: usize = 10;
 
 /// Compare every redirect with the initial request, including its effective port.
 fn allows_redirect(previous: &[url::Url], target: &url::Url) -> bool {
@@ -156,8 +156,8 @@ fn same_origin_redirect_policy() -> reqwest::redirect::Policy {
             return attempt.error("cross-origin redirect refused");
         }
         // `previous` includes the initial URL, so `Policy::limited` allows
-        // `MAX_SAME_ORIGIN_REDIRECTS` hops and rejects the 11th.
-        reqwest::redirect::Policy::limited(MAX_SAME_ORIGIN_REDIRECTS).redirect(attempt)
+        // `MAX_PLATFORM_REDIRECTS` hops and rejects the 11th.
+        reqwest::redirect::Policy::limited(MAX_PLATFORM_REDIRECTS).redirect(attempt)
     })
 }
 

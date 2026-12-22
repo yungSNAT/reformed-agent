@@ -206,6 +206,8 @@ fn media_validation_yields_and_uses_the_download_deadline() {
         .unwrap();
     runtime.block_on(async {
         let adapter = make_adapter(MOCK_CDN);
+        let checks = &adapter.inner.media_checks;
+        let capacity = checks.available_permits();
         // Occupy the only blocking worker. Validation must queue without
         // blocking the runtime and time out before it gets this worker.
         let (release, wait) = std::sync::mpsc::channel::<()>();
@@ -215,8 +217,10 @@ fn media_validation_yields_and_uses_the_download_deadline() {
             WeChatAdapter::download_bytes_http(&adapter.inner, "invalid media URL", budget);
         tokio::pin!(request);
         assert!(futures::poll!(request.as_mut()).is_pending());
+        assert_eq!(checks.available_permits(), capacity - 1);
         tokio::time::advance(budget).await;
         let result = futures::poll!(request.as_mut());
+        assert_eq!(checks.available_permits(), capacity - 1);
         drop(release);
         busy.await.unwrap().unwrap_err();
         assert!(matches!(
@@ -224,6 +228,17 @@ fn media_validation_yields_and_uses_the_download_deadline() {
             std::task::Poll::Ready(Err(GatewayError::ConnectionFailed(reason)))
                 if reason.contains("timed out")
         ));
+        let all = checks.acquire_many(capacity as u32).await.unwrap();
+        let blocked = WeChatAdapter::download_bytes_http(&adapter.inner, MOCK_CDN, budget);
+        assert!(blocked.await.unwrap_err().to_string().contains("timed out"));
+        drop(all);
+        checks.close();
+        let rejected = WeChatAdapter::download_bytes_http(&adapter.inner, MOCK_CDN, budget);
+        assert!(rejected
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("failed validation"));
     });
 }
 
@@ -244,6 +259,37 @@ async fn media_transport_errors_omit_the_download_url() {
     let reason = error.to_string();
     assert!(reason.contains("weixin GET"), "{reason}");
     assert!(!reason.contains("example") && !reason.contains("private"));
+}
+
+#[tokio::test]
+async fn media_errors_omit_the_url_and_remote_body() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    for (response, expected) in [
+        ("200 OK\r\nContent-Length: 20", "weixin read body"),
+        ("403 Forbidden\r\nContent-Length: 7", "weixin CDN HTTP 403"),
+    ] {
+        let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut config = test_config(MOCK_CDN);
+        config.proxy.http_proxy = Some(format!("http://{}", proxy.local_addr().unwrap()));
+        let adapter = WeChatAdapter::new(config).unwrap();
+        let send = tokio::spawn(async move {
+            let (mut stream, _) = proxy.accept().await.unwrap();
+            stream.read_exact(&mut [0; 4]).await.unwrap();
+            let bytes = format!("HTTP/1.1 {response}\r\nConnection: close\r\n\r\nprivate");
+            stream.write_all(bytes.as_bytes()).await.unwrap();
+            stream.shutdown().await.unwrap();
+        });
+        let url = format!("{MOCK_CDN}/example?synthetic=private");
+        let error =
+            WeChatAdapter::download_bytes_http(&adapter.inner, &url, Duration::from_secs(5))
+                .await
+                .unwrap_err();
+        send.await.unwrap();
+        let reason = error.to_string();
+        assert!(reason.contains(expected), "{reason}");
+        assert!(!reason.contains("example") && !reason.contains("private"));
+    }
 }
 
 #[tokio::test]
@@ -652,34 +698,39 @@ async fn get_updates_ok_and_invalid_json() {
     assert!(matches!(err, GatewayError::ConnectionFailed(ref m) if m.contains("weixin JSON")));
 }
 
-#[tokio::test]
-async fn polling_reuses_the_cursor_after_failed_updates() {
+async fn ran_in_temporary_home(name: &str) -> bool {
     const FIXTURE: &str = "REFORMED_WEIXIN_POLL_FIXTURE";
-    if std::env::var_os(FIXTURE).is_none() {
+    if std::env::var(FIXTURE).as_deref() != Ok(name) {
         let home = tempfile::tempdir().unwrap();
-        let test = concat!(
-            module_path!(),
-            "::polling_reuses_the_cursor_after_failed_updates"
-        )
-        .split_once("::")
-        .unwrap()
-        .1;
+        let module = module_path!().split_once("::").unwrap().1;
+        let test = format!("{module}::{name}");
         let mut child = tokio::process::Command::new(std::env::current_exe().unwrap());
         child
             .env_clear()
-            .env(FIXTURE, "1")
+            .env(FIXTURE, name)
             .env("HERMES_HOME", home.path())
+            .env("TMPDIR", home.path())
+            .env("TMP", home.path())
+            .env("TEMP", home.path())
             .envs(Some("SystemRoot").zip(std::env::var_os("SystemRoot")))
             .envs(Some("LLVM_PROFILE_FILE").zip(std::env::var_os("LLVM_PROFILE_FILE")))
             .current_dir(home.path())
             .kill_on_drop(true)
-            .args(["--exact", test]);
+            .args(["--exact", &test]);
         let child = tokio::time::timeout(Duration::from_secs(20), child.output())
             .await
             .expect("isolated polling fixture timed out")
             .expect("run polling fixture in an isolated home");
         assert!(child.status.success(), "{child:?}");
         assert!(String::from_utf8_lossy(&child.stdout).contains("1 passed"));
+        return true;
+    }
+    false
+}
+
+#[tokio::test]
+async fn polling_reuses_the_cursor_after_failed_updates() {
+    if ran_in_temporary_home("polling_reuses_the_cursor_after_failed_updates").await {
         return;
     }
 
@@ -774,6 +825,11 @@ async fn polling_reuses_the_cursor_after_failed_updates() {
 
 #[tokio::test]
 async fn weixin_persisted_token_invalid_files_poll_exit_and_cdn_put_error() {
+    if ran_in_temporary_home("weixin_persisted_token_invalid_files_poll_exit_and_cdn_put_error")
+        .await
+    {
+        return;
+    }
     let unique = format!("cov-wx-{}", Uuid::new_v4().simple());
 
     // new() with empty token and no saved file -> error (lines 338-340, 385-387)

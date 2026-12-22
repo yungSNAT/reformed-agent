@@ -13,7 +13,7 @@ use base64::Engine;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tokio::sync::{mpsc, Mutex, Notify, RwLock};
+use tokio::sync::{mpsc, Mutex, Notify, RwLock, Semaphore};
 use tracing::{debug, info, warn};
 use url::Url;
 use uuid::Uuid;
@@ -25,7 +25,7 @@ use aes::Aes128;
 use hermes_core::errors::GatewayError;
 use hermes_core::traits::{image_fallback_text, ParseMode, PlatformAdapter};
 
-use crate::adapter::{AdapterProxyConfig, BasePlatformAdapter};
+use crate::adapter::{AdapterProxyConfig, BasePlatformAdapter, MAX_PLATFORM_REDIRECTS};
 use crate::gateway::IncomingMessage;
 use crate::platforms::helpers::{download_media_url, split_long_message};
 use crate::platforms::remote_image::*;
@@ -307,6 +307,7 @@ struct WeixinInner {
     config: WeixinConfig,
     client: Client,
     media: Client,
+    media_checks: Arc<Semaphore>,
     base: BasePlatformAdapter,
     context_tokens: Mutex<HashMap<String, String>>,
     seen: Mutex<HashMap<String, Instant>>,
@@ -346,6 +347,7 @@ impl WeChatAdapter {
             config,
             client,
             media,
+            media_checks: Arc::new(Semaphore::new(4)),
             base,
             context_tokens: Mutex::new(HashMap::new()),
             seen: Mutex::new(HashMap::new()),
@@ -419,33 +421,38 @@ impl WeChatAdapter {
         url: &str,
         timeout: Duration,
     ) -> Result<Vec<u8>, GatewayError> {
-        tokio::time::timeout(timeout, Self::fetch_media(&inner.media, url))
+        tokio::time::timeout(timeout, Self::fetch_media(inner, url))
             .await
             .map_err(|_| GatewayError::ConnectionFailed("Weixin media download timed out".into()))?
     }
 
-    async fn fetch_media(client: &Client, url: &str) -> Result<Vec<u8>, GatewayError> {
+    async fn fetch_media(inner: &WeixinInner, url: &str) -> Result<Vec<u8>, GatewayError> {
         let invalid =
             || GatewayError::ConnectionFailed("Weixin media URL failed validation".into());
         let mut target = url.to_owned();
         let mut redirects = 0;
+        let mut checks = tokio::task::JoinSet::new();
         let resp = loop {
-            // The shared URL check can block on DNS. A timed-out check must
-            // never start a request, even if its worker finishes later.
-            let checked = tokio::task::spawn_blocking(move || {
-                crate::media::check_media_url(&target).map(|()| target)
-            })
-            .await;
-            let Ok(Ok(url)) = checked else {
+            // The redirect callback cannot await DNS. Dropping the set cancels
+            // queued checks. A running lookup keeps its permit until it ends.
+            let permit = inner.media_checks.clone().acquire_owned().await;
+            let Ok(permit) = permit else {
                 return Err(invalid());
             };
-            let resp = client.get(url).send().await.map_err(|e| {
+            checks.spawn_blocking(move || {
+                let _permit = permit;
+                crate::media::check_media_url(&target).map(|()| target)
+            });
+            let Some(Ok(Ok(url))) = checks.join_next().await else {
+                return Err(invalid());
+            };
+            let resp = inner.media.get(url).send().await.map_err(|e| {
                 GatewayError::ConnectionFailed(format!("weixin GET: {}", e.without_url()))
             })?;
             if !matches!(resp.status().as_u16(), 301..=303 | 307 | 308) {
                 break resp;
             }
-            if redirects == 10 {
+            if redirects == MAX_PLATFORM_REDIRECTS {
                 return Err(GatewayError::ConnectionFailed(
                     "Weixin media: too many redirects".into(),
                 ));
@@ -459,16 +466,14 @@ impl WeChatAdapter {
             redirects += 1;
         };
         let status = resp.status();
-        let bytes = resp
-            .bytes()
-            .await
-            .map_err(|e| GatewayError::ConnectionFailed(format!("weixin read body: {e}")))?;
         if !status.is_success() {
-            let head = String::from_utf8_lossy(&bytes[..bytes.len().min(200)]);
             return Err(GatewayError::ConnectionFailed(format!(
-                "weixin CDN HTTP {status}: {head}"
+                "weixin CDN HTTP {status}"
             )));
         }
+        let bytes = resp.bytes().await.map_err(|e| {
+            GatewayError::ConnectionFailed(format!("weixin read body: {}", e.without_url()))
+        })?;
         Ok(bytes.to_vec())
     }
 

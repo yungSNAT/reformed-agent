@@ -6,7 +6,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 use url::Url;
 
-use super::{allows_redirect, BasePlatformAdapter, MAX_SAME_ORIGIN_REDIRECTS};
+use super::{allows_redirect, BasePlatformAdapter, MAX_PLATFORM_REDIRECTS};
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(2);
 const API_KEY_VALUE: &str = "fixture-api-key-value";
@@ -252,7 +252,7 @@ async fn build_client_allows_max_same_origin_hops_and_rejects_excess() {
         .build_client()
         .expect("build client");
 
-    let (ok_base, ok_server) = spawn_redirect_chain_server(MAX_SAME_ORIGIN_REDIRECTS).await;
+    let (ok_base, ok_server) = spawn_redirect_chain_server(MAX_PLATFORM_REDIRECTS).await;
     let resp = tokio::time::timeout(TEST_TIMEOUT, client.get(format!("{ok_base}/hop/0")).send())
         .await
         .expect("send timeout")
@@ -261,7 +261,7 @@ async fn build_client_allows_max_same_origin_hops_and_rejects_excess() {
     assert_eq!(resp.text().await.expect("body"), "reached");
     ok_server.await.expect("ok chain task");
 
-    let (over_base, over_server) = spawn_redirect_chain_server(MAX_SAME_ORIGIN_REDIRECTS + 1).await;
+    let (over_base, over_server) = spawn_redirect_chain_server(MAX_PLATFORM_REDIRECTS + 1).await;
     let err = tokio::time::timeout(
         TEST_TIMEOUT,
         client.get(format!("{over_base}/hop/0")).send(),
