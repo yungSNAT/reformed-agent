@@ -9,13 +9,11 @@
                 // Set or get a config key
                 let parts: Vec<&str> = key.splitn(2, '=').collect();
                 if parts.len() == 2 {
-                    let mut config: serde_json::Value = if config_file.exists() {
-                        let c = std::fs::read_to_string(&config_file).unwrap_or_default();
-                        serde_json::from_str(&c).unwrap_or(serde_json::json!({}))
-                    } else {
-                        serde_json::json!({})
-                    };
-                    config[parts[0]] = serde_json::Value::String(parts[1].to_string());
+                    let mut config = read_json_object(&config_file)?;
+                    config.insert(
+                        parts[0].to_string(),
+                        serde_json::Value::String(parts[1].to_string()),
+                    );
                     let json = serde_json::to_string_pretty(&config)
                         .expect("JSON Value serialization is infallible");
                     std::fs::write(&config_file, json)
@@ -24,9 +22,7 @@
                 } else {
                     // Get value
                     if config_file.exists() {
-                        let c = std::fs::read_to_string(&config_file).unwrap_or_default();
-                        let config: serde_json::Value =
-                            serde_json::from_str(&c).unwrap_or(serde_json::json!({}));
+                        let config = read_json_object(&config_file)?;
                         match config.get(&key) {
                             Some(v) => println!("{} = {}", key, v),
                             None => println!("Key '{}' not found in skill config.", key),
