@@ -169,6 +169,26 @@ fn snapshot_rejects_missing_and_damaged_gzip_trailers_before_publish() {
     }
 }
 
+#[cfg(windows)]
+#[test]
+fn import_replaces_a_skill_that_cannot_be_hard_linked() {
+    let dir = tempfile::tempdir().expect("root");
+    let skills = dir.path().join("skills");
+    fs::create_dir(&skills).expect("skills");
+    let file = skills.join("SKILL.md");
+    fs::write(&file, "replacement").expect("write input");
+    let archive = dir.path().join("skills.tar.gz");
+    export_snapshot(&skills, &archive).expect("export");
+    fs::write(&file, "original").expect("write original");
+    // NTFS allows 1024 links to one file.
+    for idx in 1..1024 {
+        fs::hard_link(&file, dir.path().join(format!("link-{idx}"))).expect("link");
+    }
+    fs::hard_link(&file, dir.path().join("over")).expect_err("the link limit is reached");
+    import_snapshot(&skills, &archive).expect("import without a hard link");
+    assert_eq!(fs::read(&file).expect("read skill"), b"replacement");
+}
+
 #[test]
 fn snapshot_rolls_back_replacements_and_new_paths_after_a_late_publish_error() {
     let dir = tempfile::tempdir().expect("root");

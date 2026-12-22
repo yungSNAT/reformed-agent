@@ -475,7 +475,9 @@ fn commit_staged_snapshot(
                     ensure_real_dir_chain(backups.path(), parent, |_| {})?;
                 }
                 let path = backups.path().join(rel_file);
-                fs::hard_link(&destination, &path)?;
+                // Android and exFAT have no hard links.
+                fs::hard_link(&destination, &path)
+                    .or_else(|_| fs::copy(&destination, &path).map(drop))?;
                 Some(path)
             } else {
                 None
