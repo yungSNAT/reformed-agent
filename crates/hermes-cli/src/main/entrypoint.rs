@@ -197,8 +197,8 @@ fn prepare_cli(cli: &mut Cli) -> Result<(CliCommand, bool), ExitCode> {
             CliCommand::Chat(args) if args.query.is_some() || args.query_file.is_some()
         )
     {
-        refuse_run_limits(
-            cli.run_limits,
+        refuse_query_options(
+            cli,
             "apply only to query runs (`-z`, `chat --query` or `chat --query-file`)",
         );
     }
@@ -293,13 +293,20 @@ async fn run_prepared_cli(
     effective_command: CliCommand,
     runs_before_oneshot: bool,
 ) -> ExitCode {
-    let global_model_override = cli.model.clone();
-    let global_provider_override = cli.provider.clone();
-    let global_allow_tools_override = cli.allow_tools;
+    let chat = |query, skill, yolo| {
+        hermes_cli::commands::handle_cli_chat_with_output(
+            query,
+            skill,
+            yolo,
+            cli.model.clone(),
+            cli.provider.clone(),
+            cli.allow_tools,
+            cli.output_format,
+        )
+    };
     let mut preloaded_gateway_config = None;
     if !runs_before_oneshot {
-        let run_limits = cli.run_limits;
-        run_limits.install();
+        cli.run_limits.install();
         // Load `.env` before tracing and vault hydration so telemetry and proxy
         // settings in `.env` take effect before either initializes.
         hermes_config::loader::load_dotenv();
@@ -317,7 +324,7 @@ async fn run_prepared_cli(
         }
         let loaded_config = load_config(cli.config_dir.as_deref()).ok();
         let oneshot_auth_model_hint = if cli.oneshot.is_some() {
-            global_model_override
+            cli.model
                 .clone()
                 .or_else(|| loaded_config.as_ref().and_then(|cfg| cfg.model.clone()))
         } else {
@@ -358,8 +365,8 @@ async fn run_prepared_cli(
                 }
             }
             if oneshot_should_use_app_runtime(&prompt) {
-                refuse_run_limits(
-                    run_limits,
+                refuse_query_options(
+                    &cli,
                     "do not apply to one-shot runs that HERMES_ONESHOT_APP_RUNTIME or HERMES_QUORUM_AUTO_ARM sends to the app runtime. Unset them to use the flags",
                 );
                 let mut app = match App::new(cli.clone()).await {
@@ -379,19 +386,12 @@ async fn run_prepared_cli(
                 print_app_oneshot_result(&app);
                 return ExitCode::SUCCESS;
             }
-            let mut result = hermes_cli::commands::handle_cli_chat(
-                Some(prompt),
-                None,
-                false,
-                global_model_override.clone(),
-                global_provider_override.clone(),
-                global_allow_tools_override,
-            )
-            .await;
-            if let Err(err) = &result {
+            let mut result = chat(Some(prompt), None, false).await;
+            // Interactive auth repair can prompt and write human-readable output.
+            if let (hermes_cli::cli::QueryOutput::Text, Err(err)) = (cli.output_format, &result) {
                 if let Some(provider) = oneshot_auto_verify_oauth_provider(
                     err,
-                    global_provider_override.as_deref(),
+                    cli.provider.as_deref(),
                     oneshot_auth_model_hint.as_deref(),
                 ) {
                     eprintln!(
@@ -421,15 +421,7 @@ async fn run_prepared_cli(
                             provider, hydrate_err
                         );
                     }
-                    result = hermes_cli::commands::handle_cli_chat(
-                        Some(cli.oneshot.clone().unwrap_or_default()),
-                        None,
-                        false,
-                        global_model_override.clone(),
-                        global_provider_override.clone(),
-                        global_allow_tools_override,
-                    )
-                    .await;
+                    result = chat(cli.oneshot.clone(), None, false).await;
                     if let Some((login_provider, force_fresh)) =
                         result.as_ref().err().and_then(|retry_err| {
                             oneshot_auto_verify_oauth_provider(
@@ -458,14 +450,7 @@ async fn run_prepared_cli(
                                 force_fresh,
                             )
                             .await;
-                            let retry_fut = hermes_cli::commands::handle_cli_chat(
-                                Some(cli.oneshot.clone().unwrap_or_default()),
-                                None,
-                                false,
-                                global_model_override.clone(),
-                                global_provider_override.clone(),
-                                global_allow_tools_override,
-                            );
+                            let retry_fut = chat(cli.oneshot.clone(), None, false);
                             result = finish_oneshot_oauth_login_repair(
                                 &cli,
                                 &login_provider,
@@ -528,32 +513,14 @@ async fn run_prepared_cli(
             yolo,
             ..
         }) => {
-            if let Some(prompt) = query.clone() {
-                match handle_local_slash_query(cli.clone(), &prompt).await {
-                    Ok(true) => Ok(()),
-                    Ok(false) => hermes_cli::commands::handle_cli_chat(
-                        query,
-                        preload_skill,
-                        yolo,
-                        global_model_override.clone(),
-                        global_provider_override.clone(),
-                        global_allow_tools_override,
-                    )
-                    .await
-                    .map(exit_on_run_limit),
-                    Err(err) => Err(err),
-                }
-            } else {
-                hermes_cli::commands::handle_cli_chat(
-                    query,
-                    preload_skill,
-                    yolo,
-                    global_model_override.clone(),
-                    global_provider_override.clone(),
-                    global_allow_tools_override,
-                )
-                .await
-                .map(exit_on_run_limit)
+            let slash = match query.as_deref() {
+                Some(prompt) => handle_local_slash_query(cli.clone(), prompt).await,
+                None => Ok(false),
+            };
+            match slash {
+                Ok(true) => Ok(()),
+                Ok(false) => chat(query, preload_skill, yolo).await.map(exit_on_run_limit),
+                Err(err) => Err(err),
             }
         }
         CliCommand::Model(ModelArgs {

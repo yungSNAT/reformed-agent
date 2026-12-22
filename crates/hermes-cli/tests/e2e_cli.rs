@@ -585,6 +585,9 @@ fn e2e_cli_runs_with_one_mib_main_thread_stack() {
     );
 }
 
+#[path = "e2e_cli/query_output.rs"]
+mod query_output;
+
 /// Run `hermes -z <prompt>` with HERMES_HOME `dir` and `env` against a mock
 /// `/chat/completions` that answers with `status` and `body`. stdout is
 /// captured; stderr goes to `stderr`.
