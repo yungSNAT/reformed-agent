@@ -133,6 +133,7 @@ async fn run_gateway_incoming_loop(
     }
 }
 
+// Inbound HTTP webhook ingress routing is deferred to a follow-up change.
 #[cfg(feature = "gateway-line")]
 async fn register_line_adapter(
     gateway: &Arc<Gateway>,
