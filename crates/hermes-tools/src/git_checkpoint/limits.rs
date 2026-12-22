@@ -6,6 +6,9 @@ use std::process::{Command, Output, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+pub(crate) use hermes_core::git::apply_scrubbed_subprocess_env;
+#[cfg(test)]
+pub(crate) use hermes_core::git::{filter_scrubbed_env, is_allowed_subprocess_env_key};
 use hermes_core::git::{lazy_fetch_guard, LazyFetchGuard};
 use hermes_core::subprocess::CommandNoWindowExt;
 use tempfile::TempDir;
@@ -20,21 +23,26 @@ const MAX_STDERR_BYTES: u64 = 64 * 1024;
 /// Default maximum stdout bytes for metadata Git commands (4 MiB).
 pub(crate) const MAX_META_STDOUT_BYTES: u64 = 4 * 1024 * 1024;
 
-/// Inherited Git environment variables cleared before every internal Git call.
-const CLEARED_GIT_ENV: [&str; 13] = [
-    "GIT_DIR",
-    "GIT_WORK_TREE",
-    "GIT_INDEX_FILE",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    "GIT_COMMON_DIR",
-    "GIT_CONFIG_GLOBAL",
-    "GIT_CONFIG_PARAMETERS",
-    "GIT_CONFIG_COUNT",
-    "GIT_GRAFT_FILE",
-    "GIT_REPLACE_REF_BASE",
-    "GIT_NAMESPACE",
-    "GIT_EXEC_PATH",
+/// Static Git hardening flags passed on every internal checkpoint invocation.
+const HARDENED_GIT_FLAGS: [&str; 18] = [
+    "--no-replace-objects",
+    "--no-optional-locks",
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "core.autocrlf=false",
+    "-c",
+    "core.safecrlf=false",
+    "-c",
+    "core.symlinks=false",
+    "-c",
+    "diff.external=",
+    "-c",
+    "diff.textconv=false",
+    "-c",
+    "protocol.allow=never",
+    "-c",
+    "core.sshCommand=false",
 ];
 
 /// Windows reserved device base names rejected in relative checkpoint paths.
@@ -268,8 +276,9 @@ pub(crate) fn empty_hooks_dir() -> Result<TempDir, CheckpointError> {
     Ok(TempDir::new()?)
 }
 
-/// Builds a hardened internal Git command with cleared `GIT_*` env, empty hooks dir,
-/// disabled fsmonitor/filters/external diff/network protocols and `--no-lazy-fetch`.
+/// Builds a hardened internal Git command with a scrubbed minimal environment,
+/// empty hooks dir, disabled fsmonitor/filters/external diff/network protocols,
+/// `GIT_NO_LAZY_FETCH=1` and `--no-lazy-fetch` where supported.
 pub(crate) fn hardened_git_cmd(
     worktree_root: &Path,
     hooks_dir: &Path,
@@ -277,9 +286,7 @@ pub(crate) fn hardened_git_cmd(
 ) -> Result<Command, CheckpointError> {
     let guard = lazy_fetch_guard().ok_or(CheckpointError::UnsupportedGitVersion)?;
     let mut cmd = Command::new("git");
-    for key in CLEARED_GIT_ENV {
-        cmd.env_remove(key);
-    }
+    apply_scrubbed_subprocess_env(&mut cmd);
     let now_epoch = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(1_700_000_000, |d| d.as_secs());
@@ -288,6 +295,7 @@ pub(crate) fn hardened_git_cmd(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        .env("GIT_NO_LAZY_FETCH", "1")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_ASKPASS", "true")
         .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -301,28 +309,8 @@ pub(crate) fn hardened_git_cmd(
     if guard == LazyFetchGuard::Flag {
         cmd.arg("--no-lazy-fetch");
     }
-    cmd.args([
-        "--no-replace-objects",
-        "--no-optional-locks",
-        "-c",
-        "core.fsmonitor=false",
-        "-c",
-        &format!("core.hooksPath={}", hooks_dir.display()),
-        "-c",
-        "core.autocrlf=false",
-        "-c",
-        "core.safecrlf=false",
-        "-c",
-        "core.symlinks=false",
-        "-c",
-        "diff.external=",
-        "-c",
-        "diff.textconv=false",
-        "-c",
-        "protocol.allow=never",
-        "-c",
-        "core.sshCommand=false",
-    ]);
+    cmd.args(HARDENED_GIT_FLAGS)
+        .args(["-c", &format!("core.hooksPath={}", hooks_dir.display())]);
     if let Some(idx) = index_file {
         cmd.env("GIT_INDEX_FILE", idx);
     }

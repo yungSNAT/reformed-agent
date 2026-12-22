@@ -27,7 +27,8 @@ mod store_records;
 mod subscriptions;
 
 pub use graph_backend::{
-    select_preferred_transcript, MicrosoftGraphClient, MicrosoftGraphTeamsBackend,
+    select_preferred_transcript, GraphDownloadResult, MicrosoftGraphClient,
+    MicrosoftGraphTeamsBackend, DEFAULT_GRAPH_MAX_RETRIES, DEFAULT_TOKEN_SKEW_SECONDS,
 };
 pub use store_records::{
     MeetingArtifact, TeamsMeetingPipelineJob, TeamsMeetingRef, TeamsMeetingSummaryPayload,

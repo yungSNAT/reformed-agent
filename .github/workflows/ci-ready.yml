@@ -248,13 +248,7 @@ jobs:
       - name: Run the tests with line coverage
         id: measure_coverage
         if: steps.reuse.outputs.reused != 'true'
-        shell: bash
-        env:
-          REFORMED_TEST_REQUIRE_DISPLAY: '1'
-          REFORMED_TEST_REQUIRE_ENGINE: '1'
-        run: |
-          xvfb-run -a cargo llvm-cov nextest --locked --workspace --no-fail-fast --lcov --output-path coverage-rust.lcov \
-            2>&1 | tee "$RUNNER_TEMP/reformed-coverage.log"
+        run: bash scripts/ci-linux-coverage.sh
       - name: Identify invalid LLVM raw profiles
         if: ${{ failure() && steps.measure_coverage.outcome == 'failure' }}
         shell: bash
@@ -360,7 +354,11 @@ jobs:
             -p hermes-config -p hermes-core -p hermes-environments -p hermes-mcp -p hermes-parity-tools -p hermes-py `
             -p hermes-skills -p hermes-app-runtime -p reformed-desktop
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          foreach ($suite in @(
+          $suites = @(
+            @{
+              pkg = 'hermes-acp'
+              filters = @('handler::file_uri::tests::')
+            },
             @{
               pkg = 'hermes-desktop-gateway'
               filters = @(
@@ -423,7 +421,14 @@ jobs:
                 'try_run_command_bounded_kills_hung_child',
                 'configured_home_keeps_the_channel_cache_and_provider_discovery_local',
                 'a_start_takes_over_only_records_that_stopped_processes_left',
-                'windows_reaps_a_running_bridge_child'
+                'windows_reaps_a_running_bridge_child',
+                'stop_child_kills_descendant_process_tree',
+                'stop_child_kills_descendant_after_graceful_exit',
+                'hooks::exec_guard_tests::collect_and_timeout_resolution_cover_wait_and_timeout_cleanup',
+                'hooks::exec_guard_tests::run_bounded_command_captures_stdin_stdout_and_stderr',
+                'hooks::exec_guard_tests::run_bounded_command_kills_child_on_timeout_and_on_spawn_error',
+                'hooks::exec_guard_tests::run_bounded_command_returns_when_leader_exits_with_detached_background_descendant',
+                'hooks::exec_guard_tests::run_bounded_command_kills_child_when_future_is_dropped'
               )
             },
             @{
@@ -432,6 +437,7 @@ jobs:
               filters = @(
                 'gateway_pid_repair_tests',
                 'gateway_service_cov_tests',
+                'gateway_supervise_tests',
                 'absent_streams_are_skipped_and_an_unusable_one_is_reported',
                 'windows_local_mode_off_',
                 'isolated_test_profile',
@@ -448,6 +454,7 @@ jobs:
                 'read_provider_auth_state_falls_back_to_global_store_when_primary_missing_provider',
                 'read_valid_nous_auth_state_ignores_malformed_fallback_store',
                 'cli_backup_import_round_trips_openviking_external_state',
+                'backup_external_restore::',
                 'windows_profiles_reject_invalid_names_and_existing_destinations',
                 'windows_migration_resolves_local_app_data_and_fallback',
                 'windows_prompt_uses_notepad_without_editor_overrides',
@@ -482,6 +489,7 @@ jobs:
                 'apply_moves_every_item_privately',
                 'state_db_sessions_match_the_jsonl_import',
                 'test_generate_shared_secret_length',
+                'fs_bounded::tests::bounded_reader_checks_exact_limit_utf8_and_links',
                 'handle_cli_policy_dispatches_validate_end_to_end',
                 'status_reports_absent_active_and_fails_closed_on_error',
                 'validate_accepts_valid_file_and_rejects_unsafe_or_invalid_inputs',
@@ -512,18 +520,50 @@ jobs:
                 'memory_plugins::honcho::coverage_gen::persist_oauth_replaces_non_object_hosts',
                 'memory_plugins::honcho::coverage_gen::config_refresh_lock_acquires_and_fails_gracefully',
                 'memory_plugins::honcho::config_refresh_lock_handles_parentless_invalid_path',
-                'memory_plugins::tests::'
+                'memory_plugins::tests::',
+                'sub_agent_orchestrator::recovery::attempts::tests::'
               )
             }
-          )) {
-            $features = @()
-            if ($suite.features) { $features = @('--features', $suite.features) }
-            $target = @('--lib')
-            if ($suite.bin) { $target = @('--bin', $suite.bin) }
-            $out = cargo llvm-cov --locked --no-report -p $suite.pkg @features @target -- --test-threads=1 @($suite.filters)
-            $rc = $LASTEXITCODE
-            $out | Write-Host
-            if ($rc -ne 0) { exit $rc }
+          )
+          # Share one dependency build. Keep the CLI and credential tests on their own feature graphs.
+          $shared = $suites | Where-Object { !$_.bin -and $_.pkg -notin 'hermes-cli', 'hermes-auth' }
+          $dir = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'coverage-suites')
+          $packages = foreach ($suite in $shared) {
+            $suite.filters | Set-Content (Join-Path $dir "$($suite.pkg).filters")
+            '-p'
+            $suite.pkg
+            if ($suite.features) {
+              '--features'
+              "$($suite.pkg)/$($suite.features)"
+            }
+          }
+          # Cargo runs this once per library with that package's environment and working directory.
+          $runner = Join-Path $dir 'run.ps1'
+          @'
+          param($exe)
+          $ErrorActionPreference = 'Stop'
+          $file = Join-Path $PSScriptRoot $env:CARGO_PKG_NAME
+          $filters = @(Get-Content -LiteralPath "$file.filters")
+          if (!$filters.Count) { throw "No filters for $env:CARGO_PKG_NAME" }
+          & $exe --test-threads=1 @filters | Tee-Object -FilePath "$file.log"
+          exit $LASTEXITCODE
+          '@ | Set-Content $runner
+          $config = "target.x86_64-pc-windows-msvc.runner=['pwsh','-NoProfile','-File',$(ConvertTo-Json $runner)]"
+          cargo llvm-cov test --locked --no-report --lib @packages --config $config
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($suite in $suites) {
+            if ($suite -in $shared) {
+              $out = Get-Content -LiteralPath (Join-Path $dir "$($suite.pkg).log")
+            } else {
+              $features = @()
+              if ($suite.features) { $features = @('--features', $suite.features) }
+              $target = @('--lib')
+              if ($suite.bin) { $target = @('--bin', $suite.bin) }
+              $out = cargo llvm-cov --locked --no-report -p $suite.pkg @features @target -- --test-threads=1 @($suite.filters)
+              $rc = $LASTEXITCODE
+              $out | Write-Host
+              if ($rc -ne 0) { exit $rc }
+            }
             $passed = @(
               $out | ForEach-Object {
                 if ($_ -cmatch '^test (\S+) \.\.\. ok$') { $Matches[1] }
@@ -564,7 +604,7 @@ jobs:
             --ignore-filename-regex '(^|[/\\])tests[/\\]|[/\\](tests\.rs|[0-9a-zA-Z_-]+[_-]tests\.rs)$' `
             -p hermes-config -p hermes-core -p hermes-environments -p hermes-mcp -p hermes-parity-tools -p hermes-py `
             -p hermes-skills -p hermes-app-runtime -p hermes-auth -p hermes-desktop-gateway -p hermes-tools -p hermes-agent `
-            -p hermes-cron -p hermes-gateway -p hermes-cli -p reformed-desktop
+            -p hermes-cron -p hermes-gateway -p hermes-cli -p hermes-acp -p reformed-desktop
           exit $LASTEXITCODE
       - name: Native documentation tests
         if: ${{ !cancelled() && env.RUN_RUST == 'true' && (steps.windows_coverage.outcome == 'success' || steps.windows_coverage.outcome == 'failure') }}
@@ -748,6 +788,8 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          # Only main saves. PRs can still reuse this target's registry and sources.
+          key: ${{ matrix.target }}-release-lto
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install cross
         run: |
@@ -828,6 +870,8 @@ jobs:
         if: env.RUN_RUST == 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          # Match the profile main saves, even for a dev build on a pull request.
+          key: ${{ matrix.target }}-${{ matrix.target == 'x86_64-apple-darwin' && 'check' || 'release' }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build hermes
         if: env.RUN_RUST == 'true' && matrix.target == 'aarch64-apple-darwin'
@@ -879,21 +923,50 @@ jobs:
           grep -q '^test_installer_starts_restarts_and_stops_both_agents ' "$log"
           grep -q '^test_rust_listener_restarts_and_queues_signed_deliveries ' "$log"
           grep -Fxq OK "$log"
-      - name: Write guard tests
-        run: cargo test --locked -p hermes-tools --lib credential_guard
-      - name: Update tests
-        run: cargo test --locked -p hermes-cli --lib update::tests -- --test-threads=1
-      - name: Linked-home refusal tests
+      - name: Write guard, update, home selection, backup and linked-home tests
         if: ${{ !cancelled() }}
+        shell: bash
         run: |
-          cargo test --locked -p hermes-config --lib check_implicit_home
-          cargo test --locked -p hermes-cli -p hermes-http -p hermes-eval --test linked_home
-          cargo test --locked -p hermes-cli --lib backup_command
-      - name: Reply recovery tests with line coverage
+          # Build the libraries and all 3 linked-home integration tests together.
+          runner="$RUNNER_TEMP/macos-tests.sh"
+          cat > "$runner" <<'BASH'
+          set -euo pipefail
+          exe=$1
+          log="$RUNNER_TEMP/$CARGO_PKG_NAME.log"
+          run_tests() {
+            "$exe" "$@" | tee "$log" || return $?
+            grep -Eq '^test result: ok\. [1-9][0-9]* passed;' "$log"
+          }
+          case "$CARGO_PKG_NAME:${exe##*/}" in
+            hermes-cli:linked_home-*|hermes-http:linked_home-*|hermes-eval:linked_home-*) run_tests ;;
+            hermes-http:hermes_http-*|hermes-eval:hermes_eval-*) run_tests ;;
+            hermes-tools:hermes_tools-*) run_tests credential_guard ;;
+            hermes-cli:hermes_cli-*)
+              status=0
+              run_tests update::tests --test-threads=1 || status=$?
+              run_tests backup_command
+              exit "$status"
+              ;;
+            hermes-config:hermes_config-*)
+              linked=paths::tests::an_own_home_linked_into_upstreams_is_refused
+              selection=paths::tests::the_home_is_selected_once_at_start_for_every_state
+              run_tests check_implicit_home "$linked" "$selection"
+              grep -Fxq "test $linked ... ok" "$log"
+              grep -Fxq "test $selection ... ok" "$log"
+              ;;
+            *) echo "Unexpected target: $CARGO_PKG_NAME $exe" >&2; exit 1 ;;
+          esac
+          BASH
+          host=$(rustc -vV | sed -n 's/^host: //p')
+          cargo test --locked --no-fail-fast --lib -p hermes-tools -p hermes-cli -p hermes-config \
+            -p hermes-http -p hermes-eval --test linked_home \
+            --config "target.$host.runner=['bash','$runner']"
+      - name: Reply recovery and media cache tests with line coverage
         if: ${{ !cancelled() }}
         run: >-
           cargo llvm-cov --locked --remap-path-prefix --lcov --output-path coverage-rust-macos-reply.lcov
-          -p hermes-gateway --lib -- reply_recovery
+          -p hermes-gateway --lib -- reply_recovery a_separate_tool_group_ends_on_
+          media::tests::cache_expired_ttl_falls_through_and_cleanup_skips_dangling_symlink
       - name: Native tests with line coverage
         id: macos_coverage
         if: ${{ !cancelled() }}

@@ -64,12 +64,23 @@ pub mod api_server;
 
 #[cfg(feature = "webhook")]
 pub mod webhook;
-#[cfg(feature = "webhook")]
+#[cfg(any(feature = "webhook", feature = "api-server"))]
 pub mod webhook_auth;
 #[cfg(feature = "webhook")]
 pub mod webhook_replay;
 
 pub mod helpers;
+
+#[cfg(any(
+    feature = "bluebubbles",
+    feature = "feishu",
+    feature = "matrix",
+    feature = "mattermost",
+    feature = "wecom",
+    feature = "wecom-callback",
+    feature = "weixin",
+))]
+mod remote_image;
 
 #[cfg(any(feature = "webhook", feature = "wecom-callback"))]
 mod listener;

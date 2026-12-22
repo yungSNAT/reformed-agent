@@ -46,6 +46,7 @@ async fn connects_authenticates_and_multiplexes_rpc_requests() {
             .await
             .expect("authenticated connect should succeed");
     assert_eq!(epoch, "epoch-mock-1");
+    assert_eq!(client.replay_epoch(), epoch);
 
     let pong: Value = client
         .request("test.ping", Value::Null)
@@ -282,11 +283,14 @@ async fn enforces_pending_limit_pruning_and_request_timeout() {
 
 #[tokio::test]
 async fn handles_refused_port_close_frame_dropped_socket_and_ws_mapping() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind ephemeral port");
-    let unused_port = listener.local_addr().expect("addr").port();
-    drop(listener);
+    let reserved = tokio::net::TcpSocket::new_v4().expect("socket");
+    reserved
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("bind");
+    let unused_port = reserved.local_addr().expect("addr").port();
+    // macOS drops, not refuses, a connection to a port that is not listening.
+    #[cfg(target_os = "macos")]
+    drop(reserved);
     let dead_tgt =
         resolve_loopback_target(&format!("ws://127.0.0.1:{unused_port}/api/ws")).expect("target");
     assert!(matches!(

@@ -11,7 +11,7 @@ use clap::Args;
 
 use crate::decimal_limit::decimal_digit;
 use crate::py::{self, Py};
-use crate::report_io::{resolve_argument, write_reports};
+use crate::report_io::{resolve_argument, truth, write_reports};
 use gate::{apply_ci_rules, Gate};
 
 type Metrics = Vec<(&'static str, f64)>;
@@ -108,18 +108,6 @@ fn items(value: &Py, field: &str) -> Result<Vec<Py>, String> {
             .collect(),
         _ => return Err(format!("{field} must be iterable")),
     })
-}
-
-fn truth(value: &Py) -> bool {
-    match value {
-        Py::Null => false,
-        Py::Bool(value) => *value,
-        Py::Int(value) => *value != 0,
-        Py::Float(value) => *value != 0.0,
-        Py::Str(value) => !value.is_empty(),
-        Py::List(value) => !value.is_empty(),
-        Py::Dict(value) => !value.is_empty(),
-    }
 }
 
 fn number(value: &Py) -> Result<f64, String> {

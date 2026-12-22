@@ -388,11 +388,9 @@ mod tests {
 
         // With an adapter registered, the approval notification sends (`Ok(()) => true`),
         // returns the approval-required error, and leaves a pending request that deny() resolves.
+        let (delivery_tx, mut delivery_rx) = tokio::sync::mpsc::unbounded_channel();
         gateway
-            .register_adapter(
-                "telegram",
-                Arc::new(ApiServerAdapter::new(ApiServerConfig::default())),
-            )
+            .register_adapter("telegram", Arc::new(DeliveryRecorder(delivery_tx)))
             .await;
         let err = tokio::time::timeout(
             std::time::Duration::from_secs(5),
@@ -411,6 +409,9 @@ mod tests {
             gateway_approval::deny("telegram:cli-turn", "4242"),
             Resolution::Resolved
         );
+
+        let (recipient, _, _) = delivery_rx.try_recv().expect("approval notification");
+        assert_eq!(recipient, "cli-turn");
 
         let mut without_generation = ctx("telegram", "4242");
         without_generation.session_generation = None;
@@ -800,7 +801,7 @@ mod tests {
         assert_eq!(cron_platform_delivery_text(&silent), None);
     }
 
-    struct CronDeliveryRecorder(
+    struct DeliveryRecorder(
         tokio::sync::mpsc::UnboundedSender<(
             String,
             String,
@@ -809,7 +810,7 @@ mod tests {
     );
 
     #[async_trait::async_trait]
-    impl hermes_gateway::PlatformAdapter for CronDeliveryRecorder {
+    impl hermes_gateway::PlatformAdapter for DeliveryRecorder {
         async fn start(&self) -> Result<(), hermes_gateway::GatewayError> {
             Ok(())
         }
@@ -870,7 +871,7 @@ mod tests {
         let gateway = make_gateway();
         let (delivery_tx, mut deliveries) = tokio::sync::mpsc::unbounded_channel();
         gateway
-            .register_adapter("telegram", Arc::new(CronDeliveryRecorder(delivery_tx)))
+            .register_adapter("telegram", Arc::new(DeliveryRecorder(delivery_tx)))
             .await;
 
         let mut job = hermes_cron::CronJob::new("0 * * * *", "check inventory");
@@ -1606,6 +1607,8 @@ mod tests {
     include!("tests/uninstall.rs");
 
     include!("tests/storage_cli_contract.rs");
+
+    include!("tests/runtime_startup.rs");
 
     mod env_profile_diagnostics;
 }

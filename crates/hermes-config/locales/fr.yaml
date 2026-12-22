@@ -4005,7 +4005,6 @@ tips:
   t094: "Définissez file_read_max_chars: 200000 pour augmenter le contenu maximal par appel read_file."
   t095: "Définissez approvals.mode: smart pour laisser un LLM approuver automatiquement les commandes sûres et refuser les dangereuses."
   t096: "Définissez fallback_model dans config.yaml pour basculer automatiquement vers un fournisseur de secours."
-  t097: "Définissez privacy.redact_pii: true pour hacher les identifiants utilisateur et numéros de téléphone avant l'envoi au LLM."
   t098: "Définissez browser.headed: true pour voir la fenêtre Chromium locale pendant que l'agent navigue."
   t099: "Définissez worktree: true dans config.yaml pour toujours créer un worktree git (équivalent de hermes -w)."
   t100: "Définissez security.website_blocklist.enabled: true pour bloquer certains domaines dans les outils web."

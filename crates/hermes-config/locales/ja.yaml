@@ -3692,7 +3692,6 @@ tips:
   t094: "file_read_max_chars: 200000 を設定すると、read_file 呼び出し 1 回あたりの最大コンテンツ量が増えます。"
   t095: "approvals.mode: smart を設定すると、LLM が安全なコマンドを自動承認し、危険なコマンドを自動拒否します。"
   t096: "config.yaml で fallback_model を設定すると、バックアップのプロバイダーへ自動でフェイルオーバーします。"
-  t097: "privacy.redact_pii: true を設定すると、LLM に送信する前にユーザー ID と電話番号をハッシュ化します。"
   t098: "browser.headed: true を設定すると、エージェントが閲覧している間のローカル Chromium ウィンドウを表示できます。"
   t099: "config.yaml で worktree: true を設定すると、常に git worktree を作成します（hermes -w と同じ）。"
   t100: "security.website_blocklist.enabled: true を設定すると、Web ツールから特定のドメインをブロックします。"

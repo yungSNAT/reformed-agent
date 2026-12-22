@@ -27,10 +27,15 @@ use hermes_tools::{ToolRegistry, ToolsetManager};
 use crate::adapter::BasePlatformAdapter;
 
 mod peer_owner;
+mod run_persistence;
 
 use peer_owner::validate_bind_auth_token;
 #[cfg(test)]
 use peer_owner::{is_network_accessible, is_network_accessible_with_lookup};
+use run_persistence::{
+    default_run_store_path, handle_get_run_events, validate_or_bad_request,
+    DEFAULT_MAX_PERSISTED_RUNS,
+};
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -286,7 +291,7 @@ pub struct ChatChoice {
     pub finish_reason: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct UsageInfo {
     pub prompt_tokens: u32,
     pub completion_tokens: u32,
@@ -344,6 +349,7 @@ pub struct ApiServerAdapter {
     response_store: Arc<RwLock<ResponseStore>>,
     run_cancels: Arc<RwLock<RunCancelRegistry>>,
     run_store: Arc<RwLock<RunStore>>,
+    run_store_path: std::path::PathBuf,
     cron_scheduler: Arc<CronScheduler>,
     inbound_tx: Arc<RwLock<Option<mpsc::Sender<ApiInboundRequest>>>>,
 }
@@ -365,11 +371,19 @@ impl ApiServerAdapter {
             response_store: Arc::new(RwLock::new(ResponseStore::default())),
             run_cancels: Arc::new(RwLock::new(RunCancelRegistry::default())),
             run_store: Arc::new(RwLock::new(RunStore::default())),
+            run_store_path: default_run_store_path(),
             cron_scheduler: Arc::new(hermes_cron::cron_scheduler_for_data_dir(
                 hermes_config::paths::cron_dir(),
             )),
             inbound_tx: Arc::new(RwLock::new(None)),
         }
+    }
+
+    #[cfg(test)]
+    fn with_run_store_path(config: ApiServerConfig, run_store_path: std::path::PathBuf) -> Self {
+        let mut adapter = Self::new(config);
+        adapter.run_store_path = run_store_path;
+        adapter
     }
 
     pub fn config(&self) -> &ApiServerConfig {
@@ -446,6 +460,35 @@ impl ApiServerAdapter {
     }
 }
 
+async fn serve_listener(
+    addr: SocketAddr,
+    run_store_path: std::path::PathBuf,
+    runtime: ApiServerRuntime,
+    mut shutdown_rx: tokio::sync::oneshot::Receiver<()>,
+) {
+    let listener = match tokio::net::TcpListener::bind(addr).await {
+        Ok(l) => l,
+        Err(e) => {
+            error!("API server failed to bind: {e}");
+            return;
+        }
+    };
+    *runtime.run_store.write().await =
+        RunStore::load_from_path(run_store_path, DEFAULT_MAX_PERSISTED_RUNS);
+    info!("API server listening on {addr}");
+    loop {
+        tokio::select! {
+            accept = listener.accept() => {
+                handle_api_accept_result(accept, &runtime);
+            }
+            _ = &mut shutdown_rx => {
+                info!("API server shutting down");
+                break;
+            }
+        }
+    }
+}
+
 #[async_trait]
 impl PlatformAdapter for ApiServerAdapter {
     async fn start(&self) -> Result<(), GatewayError> {
@@ -483,32 +526,9 @@ impl PlatformAdapter for ApiServerAdapter {
 
         let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
         *self.shutdown_tx.write().await = Some(shutdown_tx);
+        let run_store_path = self.run_store_path.clone();
 
-        tokio::spawn(async move {
-            let listener = match tokio::net::TcpListener::bind(addr).await {
-                Ok(l) => l,
-                Err(e) => {
-                    error!("API server failed to bind: {e}");
-                    return;
-                }
-            };
-
-            info!("API server listening on {addr}");
-
-            let mut shutdown_rx = shutdown_rx;
-
-            loop {
-                tokio::select! {
-                    accept = listener.accept() => {
-                        handle_api_accept_result(accept, &runtime);
-                    }
-                    _ = &mut shutdown_rx => {
-                        info!("API server shutting down");
-                        break;
-                    }
-                }
-            }
-        });
+        tokio::spawn(serve_listener(addr, run_store_path, runtime, shutdown_rx));
 
         self.base.mark_running();
         Ok(())
@@ -660,21 +680,6 @@ fn run_response_body(record: &RunRecord) -> serde_json::Value {
         body["completed_at"] = serde_json::json!(completed_at);
     }
     body
-}
-
-fn run_events_sse_body(record: &RunRecord) -> String {
-    let mut out = String::new();
-    for event in &record.events {
-        let event_type = event["type"].as_str().unwrap_or("run.event");
-        out.push_str("event: ");
-        out.push_str(event_type);
-        out.push('\n');
-        out.push_str("data: ");
-        out.push_str(&event.to_string());
-        out.push_str("\n\n");
-    }
-    out.push_str("data: [DONE]\n\n");
-    out
 }
 
 async fn wait_for_run_event_snapshot(
@@ -1514,8 +1519,8 @@ mod cov_tests {
             body
         );
         let resp = roundtrip_http(rt.clone(), req.as_bytes()).await;
+        assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
         responder.await.unwrap();
-        assert!(resp.starts_with("HTTP/1.1 200 OK"));
 
         // wait_for_run_event_snapshot missing notifier + timeout
         let store = Arc::new(RwLock::new(RunStore::default()));
