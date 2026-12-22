@@ -160,6 +160,9 @@ pub use platforms::homeassistant::HomeAssistantAdapter;
 #[cfg(feature = "ntfy")]
 pub use platforms::ntfy::NtfyAdapter;
 
+#[cfg(feature = "irc")]
+pub use platforms::irc::IrcAdapter;
+
 #[cfg(feature = "api-server")]
 pub use platforms::api_server::ApiServerAdapter;
 

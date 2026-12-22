@@ -1,0 +1,258 @@
+//! Recorded-fixture unit and loopback TCP server tests for the pure-Rust IRC adapter.
+//!
+//! Explicitly not live-tested against a hosted IRC network.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use serde_json::json;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpListener;
+use tokio::sync::{mpsc, Mutex};
+
+use hermes_config::PlatformConfig;
+use hermes_core::traits::{ParseMode, PlatformAdapter};
+
+use crate::gateway::IncomingMessage;
+
+use super::protocol::{
+    chunk_utf8_line, extract_nick, is_valid_irc_token, next_collision_nick, parse_inbound_privmsg,
+    parse_irc_message, prepare_privmsg_lines, strip_irc_control_chars, strip_markdown,
+};
+use super::{build_tls_connection, IrcAdapter, IrcConfig};
+
+#[test]
+fn protocol_parsing_sanitisation_and_utf8_chunking_are_safe() {
+    let msg = parse_irc_message(":alice!u@h PRIVMSG #hermes :hello world\r\n");
+    assert_eq!(extract_nick(&msg.prefix), "alice");
+    assert_eq!(msg.command, "PRIVMSG");
+    assert_eq!(msg.params, vec!["#hermes", "hello world"]);
+    assert_eq!(parse_irc_message(":onlyprefix").command, "");
+
+    assert!(is_valid_irc_token("#hermes") && !is_valid_irc_token("#bad\r\nQUIT"));
+    assert!(!is_valid_irc_token(":leading") && !is_valid_irc_token("has space"));
+    assert_eq!(strip_irc_control_chars("a\rb\nc\0d"), "abcd");
+    assert_eq!(strip_markdown(""), "");
+    let plain =
+        strip_markdown("**hi** *there* `x` ![alt](https://i.test/a.png) [doc](https://d.test)");
+    assert!(plain.contains("hi there x") && plain.contains("https://i.test/a.png"));
+    assert!(plain.contains("doc (https://d.test)"));
+
+    assert_eq!(next_collision_nick("bot", "bot"), "bot_");
+    assert_eq!(next_collision_nick("bot", "bot_"), "bot_1");
+    assert_eq!(next_collision_nick("bot", "bot_1"), "bot_2");
+
+    let chunks = chunk_utf8_line("alpha beta gamma delta", 11);
+    assert!(chunks.len() >= 2 && chunks.iter().all(|c| c.len() <= 11));
+    assert_eq!(chunk_utf8_line("🎉", 2), vec!["🎉"]);
+    assert_eq!(
+        prepare_privmsg_lines("**hi**\n\nline2", "#c", 450, false),
+        vec!["hi", "line2"]
+    );
+}
+
+#[test]
+fn inbound_privmsg_filters_channels_ctcp_self_and_allowlist() {
+    let allow = vec!["alice".to_owned()];
+    assert!(parse_inbound_privmsg("bot", "#c", "bot: hi", "bot", &allow, false).is_none());
+    assert!(
+        parse_inbound_privmsg("alice", "#c", "\x01VERSION\x01", "bot", &allow, false).is_none()
+    );
+    assert!(parse_inbound_privmsg("alice", "#c", "unaddressed", "bot", &allow, false).is_none());
+    assert!(parse_inbound_privmsg("mallory", "bot", "hi", "bot", &allow, false).is_none());
+
+    let chan = parse_inbound_privmsg("Alice", "#hermes", "BOT: status", "bot", &allow, false)
+        .expect("addressed channel");
+    assert_eq!(
+        (chan.chat_id.as_str(), chan.text.as_str(), chan.is_dm),
+        ("#hermes", "status", false)
+    );
+    let dm = parse_inbound_privmsg("alice", "bot", "\x01ACTION waves\x01", "bot", &allow, false)
+        .expect("dm action");
+    assert_eq!(
+        (dm.chat_id.as_str(), dm.text.as_str(), dm.is_dm),
+        ("alice", "* alice waves", true)
+    );
+    assert!(parse_inbound_privmsg("anyone", "bot", "hi", "bot", &allow, true).is_some());
+}
+
+#[test]
+fn config_parsing_and_validation_reject_unsafe_values() {
+    let mut extra = HashMap::new();
+    extra.insert("server".into(), json!("127.0.0.1"));
+    extra.insert("port".into(), json!(6667));
+    extra.insert("nickname".into(), json!("hermes"));
+    extra.insert("channel".into(), json!("#a, #b"));
+    extra.insert("use_tls".into(), json!(false));
+    extra.insert("server_password".into(), json!("srv-pw"));
+    extra.insert("nickserv_password".into(), json!("ns-pw"));
+    extra.insert("allow_all_users".into(), json!(true));
+    extra.insert("max_message_length".into(), json!(300));
+    let platform = PlatformConfig {
+        enabled: true,
+        allowed_users: vec!["alice".into()],
+        extra,
+        ..Default::default()
+    };
+    let cfg = IrcConfig::from_platform_config(&platform);
+    assert_eq!(
+        (cfg.port, cfg.use_tls, cfg.max_message_length),
+        (6667, false, 300)
+    );
+    assert_eq!(
+        IrcAdapter::new(cfg.clone()).unwrap().config().nickname,
+        "hermes"
+    );
+
+    let mut bad = cfg.clone();
+    bad.server = "bad host".into();
+    assert!(IrcAdapter::new(bad).is_err());
+    let mut bad_port = cfg.clone();
+    bad_port.port = 0;
+    assert!(IrcAdapter::new(bad_port).is_err());
+    let mut bad_nick = cfg.clone();
+    bad_nick.nickname = "a\nb".into();
+    assert!(IrcAdapter::new(bad_nick).is_err());
+    let mut bad_chan = cfg.clone();
+    bad_chan.channel = "".into();
+    assert!(IrcAdapter::new(bad_chan).is_err());
+    let mut bad_pw = cfg;
+    bad_pw.server_password = Some("ok\r\nQUIT".into());
+    assert!(IrcAdapter::new(bad_pw).is_err());
+    assert!(build_tls_connection("irc.example.test").is_ok());
+    assert!(build_tls_connection("invalid host name!").is_err());
+}
+
+async fn spawn_mock_irc_server() -> (u16, Arc<Mutex<Vec<String>>>, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen_bg = Arc::clone(&seen);
+    let task = tokio::spawn(async move {
+        let Ok((stream, _)) = listener.accept().await else {
+            return;
+        };
+        let (r, mut w) = stream.into_split();
+        let mut lines = BufReader::new(r).lines();
+        let mut collided = false;
+        while let Ok(Some(line)) = lines.next_line().await {
+            seen_bg.lock().await.push(line.clone());
+            if line.starts_with("NICK ") && !collided {
+                collided = true;
+                let _ = w.write_all(b":srv 433 * hermes :Nickname in use\r\n").await;
+            } else if line.starts_with("NICK ") {
+                let nick = line.trim_start_matches("NICK ").trim();
+                let _ = w
+                    .write_all(format!(":srv 001 {nick} :Welcome\r\n").as_bytes())
+                    .await;
+                let _ = w.write_all(b"PING :tok-42\r\n").await;
+                let _ = w
+                    .write_all(format!(":{nick}!b@h NICK {nick}2\r\n").as_bytes())
+                    .await;
+            } else if line.starts_with("JOIN ") {
+                let _ = w
+                    .write_all(b":alice!u@h PRIVMSG #hermes :hermes_2: ping\r\n")
+                    .await;
+            } else if line.starts_with("QUIT") {
+                break;
+            }
+        }
+    });
+    (port, seen, task)
+}
+
+fn fixture_irc_adapter(port: u16, use_tls: bool) -> IrcAdapter {
+    IrcAdapter::new(IrcConfig {
+        server: "127.0.0.1".into(),
+        port,
+        nickname: "hermes".into(),
+        channel: "#hermes".into(),
+        use_tls,
+        server_password: Some("srv-secret".into()),
+        nickserv_password: Some("ns-secret".into()),
+        allowed_users: vec!["alice".into()],
+        allow_all_users: false,
+        max_message_length: 400,
+    })
+    .expect("adapter")
+}
+
+#[tokio::test]
+async fn recorded_fixture_loopback_irc_session_lifecycle() {
+    let (port, seen, server_task) = spawn_mock_irc_server().await;
+    let adapter = fixture_irc_adapter(port, false);
+    assert_eq!(adapter.platform_name(), "irc");
+    assert!(adapter
+        .send_message("#hermes", "early", None)
+        .await
+        .is_err());
+
+    let (tx, mut rx) = mpsc::channel::<IncomingMessage>(8);
+    adapter.set_inbound_sender(tx).await;
+    adapter.start().await.expect("start irc");
+    assert!(adapter.is_running());
+
+    let inbound = tokio::time::timeout(std::time::Duration::from_secs(3), rx.recv())
+        .await
+        .expect("inbound timeout")
+        .expect("inbound msg");
+    assert_eq!(
+        (inbound.chat_id.as_str(), inbound.text.as_str()),
+        ("#hermes", "ping")
+    );
+
+    adapter
+        .send_message("#hermes", "**pong**", Some(ParseMode::Markdown))
+        .await
+        .expect("send");
+    adapter
+        .edit_message("#hermes", "1", "noop")
+        .await
+        .expect("edit noop");
+    adapter
+        .send_file("#hermes", "/tmp/x.txt", Some("Note"))
+        .await
+        .expect("file");
+    adapter
+        .send_file("#hermes", "/tmp/y.txt", None)
+        .await
+        .expect("file plain");
+    assert!(adapter.send_message("#bad\r\n", "x", None).await.is_err());
+
+    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    adapter.stop().await.expect("stop");
+    assert!(!adapter.is_running());
+    let _ = server_task.await;
+
+    let transcript = seen.lock().await.join("\n");
+    assert!(transcript.contains("PASS srv-secret") && transcript.contains("PONG :tok-42"));
+    assert!(transcript.contains("PRIVMSG NickServ :IDENTIFY ns-secret"));
+    assert!(transcript.contains("JOIN #hermes") && transcript.contains("PRIVMSG #hermes :pong"));
+}
+
+#[tokio::test]
+async fn tls_mode_against_plain_socket_fails_closed() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let dropper = tokio::spawn(async move {
+        if let Ok((mut s, _)) = listener.accept().await {
+            let _ = s.write_all(b"NOT-TLS\r\n").await;
+        }
+    });
+    let adapter = IrcAdapter::new(IrcConfig {
+        server: "127.0.0.1".into(),
+        port,
+        nickname: "hermes".into(),
+        channel: "#hermes".into(),
+        use_tls: true,
+        server_password: None,
+        nickserv_password: None,
+        allowed_users: Vec::new(),
+        allow_all_users: true,
+        max_message_length: 400,
+    })
+    .expect("tls adapter");
+    assert!(adapter.start().await.is_err());
+    assert!(!adapter.is_running());
+    let _ = dropper.await;
+}

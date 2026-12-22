@@ -36,6 +36,7 @@ fn spawn_sidecar(
     feature = "gateway-email",
     feature = "gateway-sms",
     feature = "gateway-homeassistant",
+    feature = "gateway-irc",
 ))]
 fn log_adapter_init_result<A, E: std::fmt::Display>(
     label: &str,

@@ -67,6 +67,7 @@ async fn gateway_registration_skips_incomplete_configs_and_keeps_configured_adap
             "email",
             "sms",
             "homeassistant",
+            "irc",
             "ntfy",
             "webhook",
         ]
@@ -205,6 +206,20 @@ async fn gateway_registration_skips_incomplete_configs_and_keeps_configured_adap
             }),
         ),
         (
+            "irc",
+            "irc",
+            cfg!(feature = "gateway-irc"),
+            serde_json::json!({
+                "extra": {
+                    "server": "127.0.0.1",
+                    "port": 6667,
+                    "nickname": "hermes-fixture",
+                    "channel": "#fixture",
+                    "use_tls": false,
+                },
+            }),
+        ),
+        (
             "ntfy",
             "ntfy",
             cfg!(feature = "gateway-ntfy"),
@@ -340,6 +355,7 @@ async fn gateway_registration_skips_incomplete_configs_and_keeps_configured_adap
             + usize::from(cfg!(feature = "gateway-api-server"))
             + usize::from(cfg!(feature = "gateway-dingtalk"))
             + usize::from(cfg!(feature = "gateway-homeassistant"))
+            + usize::from(cfg!(feature = "gateway-irc"))
             + usize::from(cfg!(feature = "gateway-ntfy"))
             + usize::from(cfg!(feature = "gateway-telegram"))
             + usize::from(cfg!(feature = "gateway-weixin"))

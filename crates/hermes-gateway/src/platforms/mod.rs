@@ -59,6 +59,9 @@ pub mod homeassistant;
 #[cfg(feature = "ntfy")]
 pub mod ntfy;
 
+#[cfg(feature = "irc")]
+pub mod irc;
+
 #[cfg(feature = "api-server")]
 pub mod api_server;
 
