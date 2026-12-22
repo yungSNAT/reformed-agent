@@ -280,22 +280,6 @@ fn provider_vision_api_key(provider: &str) -> Option<String> {
     env_nonempty(keys)
 }
 
-#[cfg(test)]
-pub(crate) fn determine_image_mime_type(path: &std::path::Path) -> &'static str {
-    match path
-        .extension()
-        .and_then(|v| v.to_str())
-        .map(|v| v.to_ascii_lowercase())
-        .as_deref()
-    {
-        Some("png") => "image/png",
-        Some("gif") => "image/gif",
-        Some("webp") => "image/webp",
-        Some("jpg") | Some("jpeg") => "image/jpeg",
-        _ => "image/jpeg",
-    }
-}
-
 pub(crate) fn vision_response_content(data: &Value) -> String {
     data["choices"][0]["message"]["content"]
         .as_str()
@@ -366,7 +350,6 @@ impl VisionBackend for OpenAiVisionBackend {
 mod tests {
     use super::*;
     use base64::Engine;
-    use std::path::Path;
 
     fn validate_image_url_for_vision(image_url: &str) -> bool {
         extract_url_scheme(image_url)
@@ -501,34 +484,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn image_mime_type_matches_upstream_defaults() {
-        assert_eq!(
-            determine_image_mime_type(Path::new("photo.jpg")),
-            "image/jpeg"
-        );
-        assert_eq!(
-            determine_image_mime_type(Path::new("photo.jpeg")),
-            "image/jpeg"
-        );
-        assert_eq!(
-            determine_image_mime_type(Path::new("image.png")),
-            "image/png"
-        );
-        assert_eq!(
-            determine_image_mime_type(Path::new("anim.gif")),
-            "image/gif"
-        );
-        assert_eq!(
-            determine_image_mime_type(Path::new("modern.webp")),
-            "image/webp"
-        );
-        assert_eq!(
-            determine_image_mime_type(Path::new("unknown.bin")),
-            "image/jpeg"
-        );
     }
 
     #[test]
