@@ -8990,7 +8990,7 @@
       "classification": "policy_only",
       "classification_path": "website/docs",
       "existing_coverage": "claimed_by_shared_diff_classification",
-      "local_blob": "6fab014b383c390b4947bfb920ae185a1a6d9565",
+      "local_blob": "93b32e13367a263241571100160555f3d362ac0b",
       "necessity": "not_runtime_required",
       "owner": "sheawinkler",
       "path": "website/docs/reference/environment-variables.md",
@@ -12290,7 +12290,7 @@
       "classification": "policy_only",
       "classification_path": "website/docs",
       "existing_coverage": "claimed_by_shared_diff_classification",
-      "local_blob": "e7452305839102e9b90de025f40b7e83f3bccd18",
+      "local_blob": "d28f76a6bf0d74bd55c8d534758f23ebbf61ceaa",
       "necessity": "not_runtime_required",
       "owner": "sheawinkler",
       "path": "website/docs/user-guide/tui.md",
@@ -12541,10 +12541,10 @@
       "workstream": "WS5"
     }
   ],
-  "generated_at_utc": "2026-12-22T14:13:08.320308+00:00",
+  "generated_at_utc": "2026-12-22T14:18:15.289912+00:00",
   "refs": {
     "local_ref": "HEAD",
-    "local_sha": "9bf202b3caa3e0acadb4a13a89bdcc532ae8af5d",
+    "local_sha": "b88d7c6126d7b11f180eec1b86448584ece680a4",
     "upstream_ref": "upstream/parity-reference",
     "upstream_sha": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
   },

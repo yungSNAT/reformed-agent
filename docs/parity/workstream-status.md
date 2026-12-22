@@ -1,6 +1,6 @@
 # Workstream Status
 
-- Local HEAD: `9bf202b3caa3e0acadb4a13a89bdcc532ae8af5d`
+- Local HEAD: `b88d7c6126d7b11f180eec1b86448584ece680a4`
 - Upstream: `upstream/parity-reference` (`a6d60eda2aa6d0bf59189a79647ca8e35600a141`)
 
 | Workstream | Title | State |
