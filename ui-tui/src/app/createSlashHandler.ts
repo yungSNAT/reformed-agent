@@ -89,7 +89,7 @@ export function createSlashHandler(ctx: SlashHandlerContext): (cmd: string) => b
 
     const needle = `/${parsed.name}`
 
-    const expandTo = (target: string, nextViaAlias = false): boolean | null => {
+    const expandTo = (target: string, nextViaAlias: boolean): boolean | null => {
       const trimmed = target.trim()
 
       if (!trimmed.startsWith('/')) {
@@ -118,7 +118,7 @@ export function createSlashHandler(ctx: SlashHandlerContext): (cmd: string) => b
       }
 
       if (resolved?.kind === 'expand') {
-        const result = expandTo(resolved.target)
+        const result = expandTo(resolved.target, viaAlias)
 
         if (result !== null) {
           return result

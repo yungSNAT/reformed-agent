@@ -4,19 +4,19 @@
 
 - Audit gate: **PASS**
 - Critical gaps: `0`
-- Advisory gaps: `9`
+- Advisory gaps: `8`
 
 ## Summary
 
 | Metric | Value |
 | --- | ---: |
 | `tracked_behavior_rows` | 501 |
-| `covered_behavior_rows` | 13 |
-| `tracked_behavior_coverage_ratio` | 0.0259 |
+| `covered_behavior_rows` | 31 |
+| `tracked_behavior_coverage_ratio` | 0.0619 |
 | `coverage_manifest_entries` | 491 |
-| `coverage_manifest_entries_with_valid_rust_tests` | 3 |
-| `coverage_manifest_deferred_entries` | 189 |
-| `coverage_manifest_not_rechecked_entries` | 299 |
+| `coverage_manifest_entries_with_valid_rust_tests` | 21 |
+| `coverage_manifest_deferred_entries` | 267 |
+| `coverage_manifest_not_rechecked_entries` | 203 |
 | `missing_rust_test_refs` | 0 |
 | `queue_pending` | 0 |
 | `queue_total` | 1 |
@@ -29,7 +29,7 @@
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | `docs/parity/python-test-suite-coverage.json` | 164 | 0 | 72 | 92 | 86 | 0 |
 | `docs/parity/hermes-cli-test-coverage.json` | 144 | 0 | 33 | 111 | 98 | 0 |
-| `docs/parity/ui-tui-source-coverage.json` | 183 | 3 | 84 | 96 | 63 | 0 |
+| `docs/parity/ui-tui-source-coverage.json` | 183 | 21 | 162 | 0 | 18 | 0 |
 
 ## Test Intent Domains
 
@@ -57,7 +57,6 @@
 - `coverage_manifest_deferred`: docs/parity/hermes-cli-test-coverage.json has rows deferred without Rust test coverage
 - `coverage_manifest_not_rechecked`: docs/parity/hermes-cli-test-coverage.json has rows whose upstream file changed after their Rust tests were cited, so they do not count as covered
 - `coverage_manifest_deferred`: docs/parity/ui-tui-source-coverage.json has rows deferred without Rust test coverage
-- `coverage_manifest_not_rechecked`: docs/parity/ui-tui-source-coverage.json has rows whose upstream file changed after their Rust tests were cited, so they do not count as covered
 - `nonzero_tree_drift`: max_commits_behind remains nonzero in parity matrix
 - `nonzero_tree_drift`: max_upstream_patch_missing remains nonzero in parity matrix
 - `nonzero_tree_drift`: max_files_only_upstream remains nonzero in parity matrix

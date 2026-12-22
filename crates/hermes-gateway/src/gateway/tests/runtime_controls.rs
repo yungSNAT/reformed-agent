@@ -656,6 +656,54 @@ async fn gateway_mute_silences_the_pairing_challenge_in_a_muted_dm() {
 }
 
 #[tokio::test]
+async fn gateway_mute_unpaired_slash_mute_gets_pairing_challenge_without_unmuting() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let _home = HermesHomeEnvGuard::set(tmp.path());
+    let (gateway, adapter) = gateway_with_recorded_replies(GatewayConfig::default()).await;
+    let muted = crate::chat_mute::chat_key("test", "muted-dm");
+    crate::chat_mute::set_mute(tmp.path(), &muted, None, 0.0).expect("mute dm");
+
+    // Slash commands bypass the mute filter, so an unpaired sender's `/mute`
+    // gets the pairing challenge without lifting the mute.
+    let mut incoming = IncomingMessage {
+        chat_id: "muted-dm".into(),
+        user_id: "stranger".into(),
+        ..test_incoming("/mute")
+    };
+    gateway.route_message(&incoming).await.expect("route /mute");
+
+    {
+        let replies = adapter.messages.lock().expect("messages lock");
+        assert_eq!(replies.len(), 1, "expected pairing challenge: {replies:?}");
+        let (chat, reply) = &replies[0];
+        assert_eq!(chat, "muted-dm", "unexpected reply chat: {replies:?}");
+        assert!(
+            reply.contains("pairing code"),
+            "unexpected reply: {reply:?}"
+        );
+        assert!(
+            !reply.contains("Unmuted") && !reply.contains("Muted."),
+            "ran mute: {reply:?}"
+        );
+    }
+    let now = crate::chat_mute::now();
+    assert!(
+        crate::chat_mute::is_muted(tmp.path(), &muted, now),
+        "mute must stay active"
+    );
+
+    // Ordinary text from the same unpaired sender remains silenced.
+    incoming.text = "hello".into();
+    gateway.route_message(&incoming).await.expect("route hello");
+    let replies = adapter.messages.lock().expect("messages lock");
+    assert_eq!(
+        replies.len(),
+        1,
+        "muted ordinary message replied: {replies:?}"
+    );
+}
+
+#[tokio::test]
 async fn gateway_mute_keeps_a_dropped_message_suppressed_after_unmute() {
     let tmp = tempfile::tempdir().unwrap();
     let _home = HermesHomeEnvGuard::set(tmp.path());

@@ -1821,20 +1821,7 @@ async fn run_profile(
             let source = resolve_profile_yaml_path(&profiles_dir, &target)
                 .ok_or_else(|| AgentError::Config(format!("Profile '{}' not found", target)))?;
             let out = output.unwrap_or_else(|| format!("{}.profile.yaml", target));
-            // An existing file at the output path is refused, not overwritten.
-            let copied = async {
-                let mut src = tokio::fs::File::open(&source).await?;
-                let mut dst = tokio::fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&out)
-                    .await?;
-                tokio::io::copy(&mut src, &mut dst).await?;
-                tokio::io::AsyncWriteExt::flush(&mut dst).await
-            };
-            copied.await.map_err(|e| {
-                AgentError::Io(format!("copy {} -> {}: {}", source.display(), out, e))
-            })?;
+            profile_export::export_profile_yaml(&source, Path::new(&out)).await?;
             println!("Exported profile '{}' to {}", target, out);
         }
         "import" => {
@@ -1914,6 +1901,9 @@ async fn run_profile(
     }
     Ok(())
 }
+
+#[path = "profile_export.rs"]
+mod profile_export;
 
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "status_debug_profile_coverage_gen.rs"]

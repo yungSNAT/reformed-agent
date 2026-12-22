@@ -702,6 +702,23 @@ describe('createSlashHandler', () => {
     expect(ctx.session.die).not.toHaveBeenCalled()
   })
 
+  it('keeps an alias exact through a catalogue redirect', async () => {
+    const request = vi.fn((method: string, params?: { name?: string }) =>
+      method === 'command.dispatch' && params?.name === 'x'
+        ? Promise.resolve({ target: 'ab', type: 'alias' })
+        : Promise.reject(new Error(`unknown command: ${params?.name ?? method}`))
+    )
+
+    const ctx = buildCtx({
+      gateway: { gw: { getLogTail: vi.fn(() => ''), request } },
+      local: { catalog: { canon: { '/ab': '/abc', '/abc-tool': '/abc-tool' } } }
+    })
+
+    expect(createSlashHandler(ctx)('/x notes')).toBe(true)
+    await vi.waitFor(() => expect(request).toHaveBeenCalledWith('slash.exec', { command: 'abc notes', session_id: null }))
+    expect(request).not.toHaveBeenCalledWith('slash.exec', { command: 'abc-tool notes', session_id: null })
+  })
+
   it('sends an unserved gateway name as typed, and any name while the catalogue is missing', () => {
     for (const catalog of [{ canon: { '/redr': '/redr' } }, null]) {
       const ctx = buildCtx({ local: { catalog } })
