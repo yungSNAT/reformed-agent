@@ -270,3 +270,70 @@ async fn modern_http_applies_configured_headers_and_keeps_unique_named_tools() {
     .await
     .expect("modern HTTP fixture timed out");
 }
+
+#[tokio::test]
+async fn http_transports_redact_rejection_bodies_before_truncating() {
+    let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", server.local_addr().unwrap());
+    let mut http = HttpTransport::new(&url, None);
+    let mut sse = HttpSseTransport::new(&url, None);
+    let request = serde_json::json!({"jsonrpc": "2.0", "id": 8, "method": "tools/call"});
+
+    let bearer_body = "Unauthorized: Bearer secret-token-123\u{202E}";
+    let bearer_reply = format!(
+        "HTTP/1.1 401 Unauthorized\r\nContent-Length: {}\r\n\r\n{bearer_body}",
+        bearer_body.len()
+    );
+    let long_token = "0123456789abcdef".repeat(20);
+    let straddling_body = format!(
+        r#"{{"error": "{}", "access_token": "{}"}}"#,
+        "x".repeat(200),
+        long_token
+    );
+    let straddling_reply = format!(
+        "HTTP/1.1 429 Too Many Requests\r\nContent-Length: {}\r\n\r\n{straddling_body}",
+        straddling_body.len()
+    );
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let (started, _) = tokio::join!(http.start(), answer_once(&server, json_reply("{}")));
+        started.unwrap();
+
+        let (err_401, _) = tokio::join!(
+            http.send(request.clone()),
+            answer_once(&server, bearer_reply),
+        );
+        match err_401 {
+            Err(McpError::Auth(msg)) => {
+                assert!(!msg.contains("secret-token-123"));
+                assert!(!msg.contains('\u{202E}'));
+                assert!(msg.contains("Bearer [REDACTED]"));
+            }
+            other => panic!("expected Auth error, got {other:?}"),
+        }
+
+        let (started_sse, _) = tokio::join!(sse.start(), answer_once(&server, json_reply("{}")));
+        started_sse.unwrap();
+        let serve_sse_429 = async {
+            let _ = answer_once(&server, straddling_reply).await;
+            // `post_with_legacy_fallback` probes legacy SSE on non-401/403 4xx before failing.
+            let _ = answer_once(
+                &server,
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".into(),
+            )
+            .await;
+        };
+        let (err_429, _) = tokio::join!(sse.send(request), serve_sse_429);
+        match err_429 {
+            Err(McpError::ConnectionError(msg)) => {
+                assert!(!msg.contains(&long_token[40..80]));
+                assert!(msg.contains("012345...cdef"));
+                let body_part = msg.split_once(": ").map(|(_, rest)| rest).unwrap_or("");
+                assert!(body_part.chars().count() <= 300);
+            }
+            other => panic!("expected ConnectionError, got {other:?}"),
+        }
+    })
+    .await
+    .expect("rejection body redaction test timed out");
+}

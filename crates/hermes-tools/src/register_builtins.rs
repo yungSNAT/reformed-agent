@@ -700,13 +700,14 @@ pub fn register_builtin_tools_with_data_dir(
     }
 
     // -- TTS -----------------------------------------------------------------
+    let tts_backend = Arc::new(crate::backends::tts::MultiTtsBackend::new());
     reg(
         registry,
         "tts",
         Arc::new(HostOnly(
-            Arc::new(crate::tools::tts::TextToSpeechHandler::new(Arc::new(
-                crate::backends::tts::MultiTtsBackend::new(),
-            ))),
+            Arc::new(crate::tools::tts::TextToSpeechHandler::new(
+                tts_backend.clone(),
+            )),
             &[HostParam::Path("output_path")],
         )),
         "🔊",
@@ -763,7 +764,9 @@ pub fn register_builtin_tools_with_data_dir(
     reg(
         registry,
         "tts",
-        Arc::new(crate::tools::tts_premium::TtsPremiumHandler::default()),
+        Arc::new(crate::tools::tts_premium::TtsPremiumHandler::new(
+            tts_backend,
+        )),
         "🎵",
         vec!["ELEVENLABS_API_KEY".into()],
     );
