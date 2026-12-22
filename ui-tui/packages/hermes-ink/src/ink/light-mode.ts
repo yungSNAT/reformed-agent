@@ -28,7 +28,7 @@ function backgroundLuminance(raw: string): null | number {
     return null
   }
 
-  // Rec. 709 luma — close enough for "is this background bright".
+  // Estimate background brightness using Rec. 709 luma.
   return (0.2126 * rgb[0]! + 0.7152 * rgb[1]! + 0.0722 * rgb[2]!) / 255
 }
 
@@ -66,10 +66,8 @@ export function detectLightMode(
   const colorfgbg = (env.COLORFGBG ?? '').trim()
 
   if (colorfgbg) {
-    // Validate as a decimal integer before coercing — `Number('')` is 0,
-    // so a malformed `COLORFGBG='15;'` would otherwise look like an
-    // authoritative dark slot and incorrectly block the TERM_PROGRAM
-    // allow-list.  Anything that isn't pure digits falls through.
+    // Require digits before conversion. Number('') is 0, so a trailing
+    // separator would otherwise suppress the TERM_PROGRAM fallback.
     const lastField = colorfgbg.split(';').at(-1) ?? ''
 
     if (/^\d+$/.test(lastField)) {
@@ -79,9 +77,7 @@ export function detectLightMode(
         return true
       }
 
-      // Slots 0–6 and 8–14 are the dark half of the 0–15 ANSI range.
-      // When COLORFGBG is set we trust it as authoritative — a non-light
-      // value here shouldn't get overridden by the TERM_PROGRAM allow-list.
+      // The remaining ANSI slots take precedence over TERM_PROGRAM.
       if (bg >= 0 && bg < 16) {
         return false
       }
