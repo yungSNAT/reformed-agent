@@ -25,6 +25,7 @@ import { FocusManager } from './focus.js'
 import { emptyFrame, type Frame, type FrameEvent } from './frame.js'
 import { dispatchClick, dispatchHover, dispatchMouse } from './hit-test.js'
 import instances from './instances.js'
+import { highlightInk } from './light-mode.js'
 import { LogUpdate } from './log-update.js'
 import { nodeCache } from './node-cache.js'
 import { optimize } from './optimizer.js'
@@ -1537,7 +1538,9 @@ export default class Ink {
    * frame; the effect fires before any mouse input so the fallback is
    * unobservable in practice.
    */
-  setSelectionBgColor(color: string, foreground?: string): void {
+  setSelectionBgColor(color: string): void {
+    const foreground = highlightInk(color)
+
     const selectionCode = (value: string, layer: 'background' | 'foreground') => {
       // Split on a NUL marker. Unsupported colours leave it unwrapped.
       const wrapped = colorize('\0', value, layer)

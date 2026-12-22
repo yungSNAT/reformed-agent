@@ -23,7 +23,6 @@ import { asRpcResult, rpcErrorMessage } from '../lib/rpc.js'
 import { terminalParityHints } from '../lib/terminalParity.js'
 import { buildToolTrailLine, sameToolTrailGroup, toolTrailLabel } from '../lib/text.js'
 import { estimatedMsgHeight, messageHeightKey } from '../lib/virtualHeights.js'
-import { highlightInk } from '../theme.js'
 import type { Msg, PanelSection, SlashCatalog } from '../types.js'
 
 import { createGatewayEventHandler } from './createGatewayEventHandler.js'
@@ -168,9 +167,7 @@ export function useMainApp(gw: GatewayClient) {
   const lastCopiedVersionRef = useRef(-1)
 
   useEffect(() => {
-    const fill = ui.theme.color.selectionBg
-
-    selection.setSelectionBgColor(fill, highlightInk(fill))
+    selection.setSelectionBgColor(ui.theme.color.selectionBg)
   }, [selection, ui.theme.color.selectionBg])
 
   // macOS Terminal.app does not forward Cmd+C to fullscreen TUIs that enable

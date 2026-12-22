@@ -1,6 +1,6 @@
-import { detectLightMode } from '@hermes/ink'
+import { detectLightMode, highlightInk, parseHex, relativeLuminance } from '@hermes/ink'
 
-export { detectLightMode }
+export { detectLightMode, highlightInk }
 
 export interface ThemeColors {
   primary: string
@@ -57,18 +57,6 @@ export interface Theme {
 
 // ── Color math ───────────────────────────────────────────────────────
 
-function parseHex(h: string): [number, number, number] | null {
-  const m = /^#?([0-9a-f]{6})$/i.exec(h)
-
-  if (!m) {
-    return null
-  }
-
-  const n = parseInt(m[1]!, 16)
-
-  return [(n >> 16) & 0xff, (n >> 8) & 0xff, n & 0xff]
-}
-
 function mix(a: string, b: string, t: number) {
   const pa = parseHex(a)
   const pb = parseHex(b)
@@ -123,16 +111,6 @@ function xtermEightBitRgb(colorNumber: number): [number, number, number] {
   }
 
   return [0, 0, 0]
-}
-
-function channelLuminance(value: number): number {
-  const normalized = value / 255
-
-  return normalized <= 0.03928 ? normalized / 12.92 : ((normalized + 0.055) / 1.055) ** 2.4
-}
-
-function relativeLuminance(red: number, green: number, blue: number): number {
-  return 0.2126 * channelLuminance(red) + 0.7152 * channelLuminance(green) + 0.0722 * channelLuminance(blue)
 }
 
 function rgbToHsl(red: number, green: number, blue: number): [number, number, number] {
@@ -268,19 +246,6 @@ const TYRIAN = '#66023C'
 const CRIMSON = '#990024'
 const BLUE = '#005EB8'
 const GREY = '#5B5B63'
-
-// Retain the requested highlight on custom skins. Pick contrasting ink for hex fills.
-export function highlightInk(background: string, fallback?: string) {
-  const rgb = parseHex(background)
-
-  if (!rgb) {
-    return fallback
-  }
-
-  const fill = relativeLuminance(...rgb) + 0.05
-
-  return (relativeLuminance(229, 228, 226) + 0.05) / fill > fill / 0.05 ? PLATINUM : BLACK
-}
 
 export const DARK_THEME: Theme = {
   color: {

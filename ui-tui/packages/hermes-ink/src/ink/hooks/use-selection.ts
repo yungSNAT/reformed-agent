@@ -34,7 +34,7 @@ export function useSelection(): {
   /** Set the selection highlight bg color (theme-piping; solid bg
    *  replaces the old SGR-7 inverse so syntax highlighting stays readable
    *  under selection). Call once on mount + whenever theme changes. */
-  setSelectionBgColor: (color: string, foreground?: string) => void
+  setSelectionBgColor: (color: string) => void
   /** Monotonic counter incremented on every selection mutation. */
   version: () => number
 } {
@@ -76,7 +76,7 @@ export function useSelection(): {
       shiftSelection: (dRow, minRow, maxRow) => ink.shiftSelectionForScroll(dRow, minRow, maxRow),
       moveFocus: (move: FocusMove) => ink.moveSelectionFocus(move),
       captureScrolledRows: (firstRow, lastRow, side) => ink.captureScrolledRows(firstRow, lastRow, side),
-      setSelectionBgColor: (color: string, foreground?: string) => ink.setSelectionBgColor(color, foreground),
+      setSelectionBgColor: (color: string) => ink.setSelectionBgColor(color),
       version: () => ink.getSelectionVersion()
     }
   }, [ink])

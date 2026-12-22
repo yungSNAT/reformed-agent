@@ -80,6 +80,9 @@ describe('DEFAULT_THEME', () => {
     }
 
     expect(highlightInk('#E5E4E2')).toBe('#000000')
+    expect(highlightInk('#000')).toBe('#E5E4E2')
+    expect(highlightInk('#00x')).toBeUndefined()
+    expect(highlightInk('#E5E4E2xx')).toBeUndefined()
     expect(highlightInk('ansi256(245)', 'custom')).toBe('custom')
     expect(highlightInk('ansi256(245)')).toBeUndefined()
   })

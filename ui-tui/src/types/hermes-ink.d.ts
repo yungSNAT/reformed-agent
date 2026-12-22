@@ -2,6 +2,9 @@ import type * as React from 'react'
 
 declare module '@hermes/ink' {
   export function detectLightMode(env?: NodeJS.ProcessEnv, lightDefaultTermPrograms?: ReadonlySet<string>): boolean
+  export function highlightInk(background: string, fallback?: string): string | undefined
+  export function parseHex(raw: string): [number, number, number] | null
+  export function relativeLuminance(red: number, green: number, blue: number): number
 
   export type Key = {
     readonly ctrl: boolean
@@ -154,7 +157,7 @@ declare module '@hermes/ink' {
     readonly shiftSelection: (dRow: number, minRow: number, maxRow: number) => void
     readonly moveFocus: (move: unknown) => void
     readonly captureScrolledRows: (firstRow: number, lastRow: number, side: 'above' | 'below') => void
-    readonly setSelectionBgColor: (color: string, foreground?: string) => void
+    readonly setSelectionBgColor: (color: string) => void
   }
   export function useHasSelection(): boolean
   export function useStdout(): { readonly stdout?: NodeJS.WriteStream }

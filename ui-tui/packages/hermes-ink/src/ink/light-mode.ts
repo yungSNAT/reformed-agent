@@ -6,30 +6,52 @@ const LIGHT_DEFAULT_TERM_PROGRAMS = new Set<string>(['Apple_Terminal'])
 const LUMA_LIGHT_THRESHOLD = 0.6
 
 // Reject the entire value when parseInt would only accept a prefix.
-const HEX_3_RE = /^[0-9a-f]{3}$/
-const HEX_6_RE = /^[0-9a-f]{6}$/
+export function parseHex(raw: string): [number, number, number] | null {
+  let hex = raw.startsWith('#') ? raw.slice(1) : raw
 
-function backgroundLuminance(raw: string): null | number {
-  const v = raw.trim().toLowerCase()
-
-  if (!v) {
+  if (/^[0-9a-f]{3}$/i.test(hex)) {
+    hex = hex.replace(/./g, '$&$&')
+  } else if (!/^[0-9a-f]{6}$/i.test(hex)) {
     return null
   }
 
-  const hex = v.startsWith('#') ? v.slice(1) : v
+  const n = parseInt(hex, 16)
 
-  const rgb = HEX_6_RE.test(hex)
-    ? [parseInt(hex.slice(0, 2), 16), parseInt(hex.slice(2, 4), 16), parseInt(hex.slice(4, 6), 16)]
-    : HEX_3_RE.test(hex)
-      ? [parseInt(hex[0]! + hex[0]!, 16), parseInt(hex[1]! + hex[1]!, 16), parseInt(hex[2]! + hex[2]!, 16)]
-      : null
+  return [(n >> 16) & 0xff, (n >> 8) & 0xff, n & 0xff]
+}
+
+function channelLuminance(value: number): number {
+  const normalized = value / 255
+
+  return normalized <= 0.04045 ? normalized / 12.92 : ((normalized + 0.055) / 1.055) ** 2.4
+}
+
+export function relativeLuminance(red: number, green: number, blue: number): number {
+  return 0.2126 * channelLuminance(red) + 0.7152 * channelLuminance(green) + 0.0722 * channelLuminance(blue)
+}
+
+// Keep a custom highlight fill and choose the higher contrast palette text.
+export function highlightInk(background: string, fallback?: string) {
+  const rgb = parseHex(background)
+
+  if (!rgb) {
+    return fallback
+  }
+
+  const fill = relativeLuminance(...rgb) + 0.05
+
+  return (relativeLuminance(229, 228, 226) + 0.05) / fill > fill / 0.05 ? '#E5E4E2' : '#000000'
+}
+
+function backgroundLuminance(raw: string): null | number {
+  const rgb = parseHex(raw.trim())
 
   if (!rgb) {
     return null
   }
 
   // Estimate background brightness using Rec. 709 luma.
-  return (0.2126 * rgb[0]! + 0.7152 * rgb[1]! + 0.0722 * rgb[2]!) / 255
+  return (0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]) / 255
 }
 
 // An explicit mode takes precedence over background hints and terminal defaults.
