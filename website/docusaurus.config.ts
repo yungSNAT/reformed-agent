@@ -125,6 +125,8 @@ const config: Config = {
           '**/_*/**',
           '**/*.test.{js,jsx,ts,tsx}',
           '**/__tests__/**',
+          // A local filter check must never publish the excluded story gallery.
+          ...(isProd ? ['guides/story-filters.{md,mdx}'] : []),
           // Pages left out of the build; see excludedDocs.ts.
           ...excludedDocs.map((id) => `${id}.{md,mdx}`),
         ],

@@ -19,7 +19,8 @@ The published site excludes the story gallery. For a local check, copy
 `tests/story-filters.mdx` into `docs/guides/` and run `npm start`. Open
 `/reformed-agent/guides/story-filters` and select **Check filters** in each theme. The
 check selects and resets both filters, then verifies the pressed state
-and rendered colours. Remove the copy after testing.
+and rendered colours. Tab through the selected filters to check the focus
+outline. Remove the copy afterwards. The production build excludes it.
 
 ## Update a skill page
 
