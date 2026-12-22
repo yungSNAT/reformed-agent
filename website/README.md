@@ -15,7 +15,8 @@ with `npm run serve`. The prebuild script copies the installers from
 
 ## Check story filters
 
-The published site excludes the story gallery. For a local check, copy
+The production build tests filter selection, resets and the selected palette. It excludes
+the gallery and the interactive check. To test both themes in a browser, copy
 `tests/story-filters.mdx` into `docs/guides/` and run `npm start`. Open
 `/reformed-agent/guides/story-filters` and select **Check filters** in each theme. The
 check selects and resets both filters, then verifies the pressed state

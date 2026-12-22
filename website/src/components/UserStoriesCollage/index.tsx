@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import React, { useState } from 'react';
+import {storyFilters} from './filters.mjs';
 import stories from '@site/src/data/userStories.json';
 import styles from './styles.module.css';
 
@@ -48,29 +49,16 @@ const SOURCE_LABELS: Record<string, string> = {
   producthunt: 'Product Hunt',
 };
 
+const filters = storyFilters(allStories, CATEGORIES, SOURCE_LABELS);
+
 export default function UserStoriesCollage(): React.ReactElement {
   const [activeCategory, setActiveCategory] = useState<string>('all');
   const [activeSource, setActiveSource] = useState<string>('all');
 
-  const categoryCounts = useMemo(() => {
-    const counts: Record<string, number> = {};
-    for (const s of allStories) counts[s.category] = (counts[s.category] ?? 0) + 1;
-    return counts;
-  }, []);
-
-  const sourceCounts = useMemo(() => {
-    const counts: Record<string, number> = {};
-    for (const s of allStories) counts[s.source] = (counts[s.source] ?? 0) + 1;
-    return counts;
-  }, []);
-
-  const visible = useMemo(() => {
-    return allStories.filter((s) => {
-      if (activeCategory !== 'all' && s.category !== activeCategory) return false;
-      if (activeSource !== 'all' && s.source !== activeSource) return false;
-      return true;
-    });
-  }, [activeCategory, activeSource]);
+  const {groups, visible} = filters.select(
+    {active: activeCategory, select: setActiveCategory},
+    {active: activeSource, select: setActiveSource},
+  );
 
   return (
     <div className={styles.wrap}>
@@ -84,63 +72,21 @@ export default function UserStoriesCollage(): React.ReactElement {
         </p>
         <div className={styles.meta}>
           <span><strong>{allStories.length}</strong> stories</span>
-          <span><strong>{Object.keys(categoryCounts).length}</strong> categories</span>
-          <span><strong>{Object.keys(sourceCounts).length}</strong> sources</span>
+          <span><strong>{filters.categoryCount}</strong> categories</span>
+          <span><strong>{filters.sourceCount}</strong> sources</span>
         </div>
       </div>
 
-      {/* Category filters */}
-      <div className={styles.filters}>
-        <button
-          type="button"
-          className={styles.filterBtn}
-          aria-pressed={activeCategory === 'all'}
-          onClick={() => setActiveCategory('all')}
-        >
-          All<span className={styles.filterCount}>{allStories.length}</span>
-        </button>
-        {Object.entries(CATEGORIES)
-          .filter(([key]) => categoryCounts[key])
-          .sort((a, b) => (categoryCounts[b[0]] ?? 0) - (categoryCounts[a[0]] ?? 0))
-          .map(([key, label]) => (
-            <button
-              key={key}
-              type="button"
-              className={styles.filterBtn}
-              aria-pressed={activeCategory === key}
-              onClick={() => setActiveCategory(key)}
-            >
+      {groups.map(({name, buttons}) => (
+        <div className={styles.filters} key={name} role="group" aria-label={name}>
+          {buttons.map(({key, label, count, props}) => (
+            <button key={key} type="button" className={styles.filterBtn} {...props}>
               {label}
-              <span className={styles.filterCount}>{categoryCounts[key]}</span>
+              {count != null && <span className={styles.filterCount}>{count}</span>}
             </button>
           ))}
-      </div>
-
-      {/* Source filters */}
-      <div className={styles.filters}>
-        <button
-          type="button"
-          className={styles.filterBtn}
-          aria-pressed={activeSource === 'all'}
-          onClick={() => setActiveSource('all')}
-        >
-          All sources
-        </button>
-        {Object.entries(SOURCE_LABELS)
-          .filter(([key]) => sourceCounts[key])
-          .map(([key, label]) => (
-            <button
-              key={key}
-              type="button"
-              className={styles.filterBtn}
-              aria-pressed={activeSource === key}
-              onClick={() => setActiveSource(key)}
-            >
-              {label}
-              <span className={styles.filterCount}>{sourceCounts[key]}</span>
-            </button>
-          ))}
-      </div>
+        </div>
+      ))}
 
       {/* Collage grid */}
       {visible.length === 0 ? (
