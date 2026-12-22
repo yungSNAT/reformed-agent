@@ -35,6 +35,13 @@ fn irc_defaults_and_plain_text() {
     assert!(parse_inbound_privmsg("alice", "#c", "bot: ", "bot", &[], true).is_none());
 }
 
+#[test]
+fn dual_stack_connection_leaves_time_for_fallback_and_tls() {
+    let budget = std::time::Duration::from_secs(10);
+    assert_eq!(super::transport::address_timeout(1), budget / 2);
+    assert_eq!(super::transport::address_timeout(2), budget / 3);
+}
+
 #[tokio::test]
 async fn cancelled_or_stalled_setup_returns_a_connection_error() {
     use hermes_core::errors::GatewayError;

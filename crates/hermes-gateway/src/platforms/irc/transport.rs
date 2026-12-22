@@ -35,14 +35,21 @@ pub(super) fn build_tls_connection(server: &str) -> Result<rustls::ClientConnect
         .map_err(|e| GatewayError::ConnectionFailed(format!("IRC TLS init failed: {e}")))
 }
 
+// Reserve one share of the setup deadline for TLS after trying the resolved addresses.
+pub(super) fn address_timeout(count: usize) -> Duration {
+    let attempts = u32::try_from(count).unwrap_or(u32::MAX);
+    CONNECT_TIMEOUT / attempts.saturating_add(1)
+}
+
 /// Connect a TCP socket trying all resolved addresses with bounded connect and write timeouts.
 pub(super) fn connect_tcp(server: &str, port: u16) -> Result<TcpStream, GatewayError> {
     let addrs = (server, port)
         .to_socket_addrs()
         .map_err(|e| GatewayError::ConnectionFailed(format!("IRC DNS failed: {e}")))?;
+    let attempt = address_timeout(addrs.len());
     let mut last_err = GatewayError::ConnectionFailed("IRC address resolution empty".into());
     for addr in addrs {
-        let result = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT).and_then(|stream| {
+        let result = TcpStream::connect_timeout(&addr, attempt).and_then(|stream| {
             stream.set_read_timeout(Some(CONNECT_TIMEOUT))?;
             stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
             Ok(stream)

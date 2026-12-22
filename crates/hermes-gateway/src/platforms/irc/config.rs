@@ -52,10 +52,12 @@ pub struct IrcConfig {
     /// Optional `NickServ IDENTIFY` credential.
     #[serde(default)]
     pub nickserv_password: Option<String>,
-    /// Allowed IRC nicknames (case-insensitive; empty denies all unless `allow_all_users` is true).
+    /// Local nickname filter. Empty denies all unless `allow_all_users` is true.
+    /// Nicknames do not authenticate users. The gateway also checks its own access
+    /// policy, which `IRC_ALLOWED_USERS` and `IRC_ALLOW_ALL_USERS` cannot override.
     #[serde(default)]
     pub allowed_users: Vec<String>,
-    /// Allow any nick to talk to the bot regardless of `allowed_users`.
+    /// Skip the local nickname filter without bypassing gateway access checks.
     #[serde(default)]
     pub allow_all_users: bool,
     /// Maximum payload bytes per `PRIVMSG` line (clamped to RFC 1459 wire budget).
