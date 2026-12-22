@@ -170,8 +170,8 @@ export default function UserStoriesCollage(): React.ReactElement {
                 <span className={styles.author}>
                   {s.author}
                   {s.date ? <> &middot; {s.date}</> : null}
+                  <span className={styles.external} aria-hidden="true">↗</span>
                 </span>
-                <span className={styles.external} aria-hidden="true">↗</span>
               </a>
             );
           })}

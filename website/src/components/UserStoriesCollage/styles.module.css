@@ -125,6 +125,7 @@
 /* Tile body */
 .badgeRow {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
   gap: 0.5rem;
@@ -186,9 +187,8 @@
 }
 
 .external {
-  position: absolute;
-  top: 0.9rem;
-  right: 0.9rem;
+  display: inline-block;
+  margin-inline-start: 0.35rem;
   font-size: 0.85rem;
   color: var(--accent);
 }

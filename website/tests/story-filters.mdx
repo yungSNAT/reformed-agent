@@ -3,6 +3,7 @@ title: Story filter checks
 ---
 
 import Stories from '@site/src/components/UserStoriesCollage';
+import styles from '@site/src/components/UserStoriesCollage/styles.module.css';
 import {useRef, useState} from 'react';
 
 export function FilterCheck() {
@@ -31,6 +32,16 @@ export function FilterCheck() {
         if (count && getComputedStyle(count).color !== style.color) {
           return setResult('Unreadable count for ' + selected.textContent);
         }
+      }
+    }
+    const tiles = stories.current.getElementsByClassName(styles.tile);
+    if (!tiles.length) return setResult('No stories after reset');
+    for (const tile of tiles) {
+      const tag = tile.getElementsByClassName(styles.catTag)[0].getBoundingClientRect();
+      const arrow = tile.getElementsByClassName(styles.external)[0].getBoundingClientRect();
+      if (tag.left < arrow.right && arrow.left < tag.right &&
+          tag.top < arrow.bottom && arrow.top < tag.bottom) {
+        return setResult('Arrow obscures a category');
       }
     }
     setResult('Both filters passed');
