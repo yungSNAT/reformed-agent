@@ -300,12 +300,11 @@ impl PlatformAdapter for IrcAdapter {
             self.config.port,
             self.config.use_tls,
         );
-        let (tcp, tls_conn) = tokio::task::spawn_blocking(move || {
+        let setup = tokio::task::spawn_blocking(move || {
             let tcp = connect_tcp(&server, port)?;
             handshake_and_set_poll(tcp, use_tls, &server)
-        })
-        .await
-        .map_err(|_| GatewayError::ConnectionFailed("IRC connect task cancelled".into()))??;
+        });
+        let (tcp, tls_conn) = transport::wait_for_connection(setup).await?;
         let (session, reg_rx) = self.spawn_io_and_reader(tcp, tls_conn);
         if let Err(err) = self.send_registration_handshake(&session.outbound_tx).await {
             Self::terminate_session(session).await;
@@ -396,3 +395,7 @@ impl PlatformAdapter for IrcAdapter {
 #[cfg(test)]
 #[path = "irc/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "irc/transport_tests.rs"]
+mod transport_tests;

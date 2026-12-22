@@ -15,6 +15,16 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 const IO_POLL_TIMEOUT: Duration = Duration::from_millis(25);
 const MAX_LINE_BUFFER_BYTES: usize = 64 * 1024;
 
+/// Bound the complete setup, including DNS, address retries and the TLS handshake.
+pub(super) async fn wait_for_connection<T>(
+    task: tokio::task::JoinHandle<Result<T, GatewayError>>,
+) -> Result<T, GatewayError> {
+    tokio::time::timeout(CONNECT_TIMEOUT, task)
+        .await
+        .map_err(|_| GatewayError::ConnectionFailed("IRC setup timed out".into()))?
+        .map_err(|err| GatewayError::ConnectionFailed(format!("IRC setup failed: {err}")))?
+}
+
 /// Build a platform-verified `rustls::ClientConnection` for `server`.
 pub(super) fn build_tls_connection(server: &str) -> Result<rustls::ClientConnection, GatewayError> {
     let tls_cfg = hermes_tools::tls::platform_tls_client_config()
@@ -30,33 +40,21 @@ pub(super) fn connect_tcp(server: &str, port: u16) -> Result<TcpStream, GatewayE
     let addrs = (server, port)
         .to_socket_addrs()
         .map_err(|e| GatewayError::ConnectionFailed(format!("IRC DNS failed: {e}")))?;
-    let mut last_err = None;
+    let mut last_err = GatewayError::ConnectionFailed("IRC address resolution empty".into());
     for addr in addrs {
-        match TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) {
-            Ok(stream) => {
-                stream
-                    .set_read_timeout(Some(CONNECT_TIMEOUT))
-                    .map_err(|e| {
-                        GatewayError::ConnectionFailed(format!(
-                            "IRC read timeout config failed: {e}"
-                        ))
-                    })?;
-                stream.set_write_timeout(Some(WRITE_TIMEOUT)).map_err(|e| {
-                    GatewayError::ConnectionFailed(format!("IRC write timeout config failed: {e}"))
-                })?;
-                return Ok(stream);
+        let result = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT).and_then(|stream| {
+            stream.set_read_timeout(Some(CONNECT_TIMEOUT))?;
+            stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
+            Ok(stream)
+        });
+        match result {
+            Ok(stream) => return Ok(stream),
+            Err(err) => {
+                last_err = GatewayError::ConnectionFailed(format!("IRC TCP setup failed: {err}"))
             }
-            Err(err) => last_err = Some(err),
         }
     }
-    match last_err {
-        Some(err) => Err(GatewayError::ConnectionFailed(format!(
-            "IRC TCP connect failed: {err}"
-        ))),
-        None => Err(GatewayError::ConnectionFailed(
-            "IRC address resolution empty".into(),
-        )),
-    }
+    Err(last_err)
 }
 
 /// Complete any TLS handshake under `CONNECT_TIMEOUT`, then lower `read_timeout` for polling.
@@ -65,17 +63,14 @@ pub(super) fn handshake_and_set_poll(
     use_tls: bool,
     server: &str,
 ) -> Result<(TcpStream, Option<rustls::ClientConnection>), GatewayError> {
-    let tls_conn = if use_tls {
-        let mut conn = build_tls_connection(server)?;
+    let mut tls_conn = use_tls.then(|| build_tls_connection(server)).transpose()?;
+    if let Some(conn) = &mut tls_conn {
         while conn.is_handshaking() {
             conn.complete_io(&mut tcp).map_err(|e| {
                 GatewayError::ConnectionFailed(format!("IRC TLS handshake failed: {e}"))
             })?;
         }
-        Some(conn)
-    } else {
-        None
-    };
+    }
     tcp.set_read_timeout(Some(IO_POLL_TIMEOUT))
         .map_err(|e| GatewayError::ConnectionFailed(format!("IRC timeout config failed: {e}")))?;
     Ok((tcp, tls_conn))
