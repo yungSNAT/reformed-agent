@@ -209,6 +209,10 @@
   border: 1px solid var(--frame);
 }
 
+th code {
+  color: var(--ink);
+}
+
 .theme-code-block-highlighted-line {
   box-shadow: inset 3px 0 var(--connector);
 }
