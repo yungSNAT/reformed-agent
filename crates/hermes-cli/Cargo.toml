@@ -207,9 +207,9 @@ rand = "0.10.1"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 shlex = "1.3.0"
 arboard = { version = "3.4", default-features = false }
-unicode-width = "0.1"
+unicode-width = "0.2"
 tempfile = "3"
-toml = "0.8"
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 rusqlite = { workspace = true, features = ["backup"] }
 
 [target.'cfg(unix)'.dependencies]
@@ -228,6 +228,7 @@ windows-sys = { version = "0.61", features = [
 
 [dev-dependencies]
 assert_cmd = "2"
+tokio = { workspace = true, features = ["test-util"] }
 wiremock = "0.6"
 jiff = { workspace = true }
 hermes-core = { workspace = true }
