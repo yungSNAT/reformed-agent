@@ -3,7 +3,7 @@
 
 use std::net::Ipv4Addr;
 
-use eframe::egui::{self, Event, Key, Sense, Stroke, Ui};
+use eframe::egui::{self, Event, Key, Sense, Ui};
 use zeroize::{Zeroize as _, Zeroizing};
 
 /// Zeroization-aware credential buffer that explicitly zeroizes the previous
@@ -106,7 +106,7 @@ pub(crate) fn masked_secret_input(
 
     let visuals = ui.style().interact(&response);
     let border = if response.has_focus() {
-        Stroke::new(1.5, ui.visuals().selection.stroke.color)
+        ui.visuals().widgets.active.bg_stroke
     } else {
         visuals.bg_stroke
     };

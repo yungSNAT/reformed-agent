@@ -392,19 +392,17 @@ impl OnboardingFlow {
         if !self.is_active() {
             return None;
         }
-        let styled_btn = |label: &str| {
-            egui::Button::new(egui::RichText::new(label).color(palette::PLATINUM))
-                .fill(palette::TYRIAN_PURPLE)
-        };
         let mut emitted = None;
-        egui::Modal::new(ui.scope_id().with("onboarding_modal")).show(ui.ctx(), |ui| {
+        let modal = egui::Modal::new(ui.scope_id().with("onboarding_modal"))
+            .backdrop_color(ui.visuals().panel_fill);
+        modal.show(ui.ctx(), |ui| {
             ui.heading("Configure your provider");
             ui.label("Choose how your local agent connects to a model.");
             ui.separator();
 
             if matches!(self.state, OnboardingState::SelectProvider) {
                 for choice in ProviderChoice::ALL {
-                    if ui.add(styled_btn(choice.label())).clicked() {
+                    if palette::button(ui, true, choice.label()).clicked() {
                         self.select_provider(choice);
                     }
                 }
@@ -441,13 +439,10 @@ impl OnboardingFlow {
                 }
 
                 ui.horizontal(|ui| {
-                    if ui.add(styled_btn("Back")).clicked() {
+                    if palette::button(ui, true, "Back").clicked() {
                         self.go_back();
                     }
-                    if ui
-                        .add_enabled(self.can_verify(), styled_btn("Verify & continue"))
-                        .clicked()
-                    {
+                    if palette::button(ui, self.can_verify(), "Verify & continue").clicked() {
                         emitted = self.begin_verify();
                     }
                 });

@@ -1,10 +1,10 @@
 //! Every colour the app draws, named by role. The values come from the
-//! project's palette; a new colour needs a role here first. Focus uses the
-//! frame colour as a 2-pixel stroke that also stands 2 pixels off the widget;
-//! the owner has yet to settle a colour for it. Link, error, warning and
-//! selection colours have no role yet, and no widget in the app uses them.
+//! project's palette. Focus uses a 2-pixel frame that stands 2 pixels off
+//! the widget. Selection reverses the canvas and text colours.
 
-use eframe::egui::{Color32, Stroke, Theme, Visuals};
+use eframe::egui::{
+    epaint::Shadow, Button, Color32, Response, RichText, Stroke, Theme, Ui, Visuals,
+};
 
 pub const BLACK: Color32 = Color32::from_rgb(0x00, 0x00, 0x00);
 pub const PLATINUM: Color32 = Color32::from_rgb(0xE5, 0xE4, 0xE2);
@@ -13,7 +13,7 @@ pub const DARK_GOLD: Color32 = Color32::from_rgb(0x9B, 0x77, 0x35);
 /// Our own components: primary buttons and the user's messages.
 pub const TYRIAN_PURPLE: Color32 = Color32::from_rgb(0x66, 0x02, 0x3C);
 /// Replies from an outside source, the model provider.
-pub const ST_PATRICKS_BLUE: Color32 = Color32::from_rgb(0x23, 0x29, 0x7A);
+pub const NHS_BLUE: Color32 = Color32::from_rgb(0x00, 0x5E, 0xB8);
 /// Approval card border. Strokes only, never text.
 pub const DECISION_RED: Color32 = Color32::from_rgb(0xE7, 0x16, 0x2F);
 /// Approval heading band and the emphasis on 'Deny'.
@@ -22,6 +22,7 @@ pub const CRIMSON: Color32 = Color32::from_rgb(0x99, 0x00, 0x24);
 pub const RHODESIAN_GREEN: Color32 = Color32::from_rgb(0x0F, 0x4B, 0x32);
 /// Disabled controls and archived sessions: fill and text.
 pub const ONYX: Color32 = Color32::from_rgb(0x2A, 0x27, 0x27);
+pub const NEUTRAL_BORDER: Color32 = Color32::from_rgb(0x5B, 0x5B, 0x63);
 pub const NEUTRAL_TEXT: Color32 = Color32::from_rgb(0xA8, 0xA8, 0xB4);
 /// Separators and connectors on the dark theme only: on platinum it fails.
 pub const BRIGHT_GOLD: Color32 = Color32::from_rgb(0xFF, 0xD3, 0x2A);
@@ -64,14 +65,40 @@ pub fn visuals(theme: Theme) -> Visuals {
     visuals.panel_fill = roles.canvas;
     visuals.window_fill = roles.canvas;
     visuals.window_stroke = Stroke::new(1.0, roles.frame);
+    visuals.window_shadow = Shadow::NONE;
+    visuals.popup_shadow = Shadow::NONE;
+    visuals.window_highlight_topmost = false;
+    visuals.disabled_alpha = 1.0;
+    visuals.faint_bg_color = roles.neutral_fill;
+    visuals.extreme_bg_color = roles.canvas;
+    visuals.weak_text_color = Some(roles.neutral_text);
+    visuals.hyperlink_color = if visuals.dark_mode {
+        PLATINUM
+    } else {
+        NHS_BLUE
+    };
+    visuals.warn_fg_color = if visuals.dark_mode { PLATINUM } else { CRIMSON };
+    visuals.error_fg_color = visuals.warn_fg_color;
+    visuals.code.bg_color = roles.neutral_fill;
+    visuals.code.text_color = Some(roles.neutral_text);
+    visuals.code.stroke = Stroke::new(1.0, NEUTRAL_BORDER);
+    visuals.selection.bg_fill = roles.text;
+    visuals.selection.stroke.color = roles.canvas;
+    visuals.text_cursor.stroke.color = roles.text;
+    visuals.ime_composition.active_underline_stroke.color = roles.text;
+    visuals.ime_composition.inactive_underline_stroke.color = roles.frame;
 
+    style_widgets(&mut visuals, roles);
+    visuals
+}
+
+fn style_widgets(visuals: &mut Visuals, roles: Roles) {
     let widgets = &mut visuals.widgets;
     widgets.noninteractive.bg_fill = roles.canvas;
     widgets.noninteractive.weak_bg_fill = roles.canvas;
     widgets.noninteractive.bg_stroke = Stroke::new(1.0, roles.connector);
     // Text is the theme's text colour in every state, so strong text is
-    // readable on the canvas; buttons draw PLATINUM on their own fill (see
-    // `ui::button`).
+    // readable on the canvas. Buttons supply their own text and fill.
     for (style, stroke, expansion) in [
         (&mut widgets.inactive, Stroke::new(1.0, roles.frame), 0.0),
         // Hover and focus differ from idle on both themes without a new
@@ -94,5 +121,27 @@ pub fn visuals(theme: Theme) -> Visuals {
     ] {
         style.fg_stroke.color = roles.text;
     }
-    visuals
+}
+
+/// Keep disabled controls distinct without blending colours into the canvas.
+pub(crate) fn button(ui: &mut Ui, enabled: bool, label: impl Into<String>) -> Response {
+    let label = RichText::new(label.into());
+    let button = if enabled && ui.is_enabled() {
+        Button::new(label.color(PLATINUM)).fill(TYRIAN_PURPLE)
+    } else {
+        let roles = if ui.visuals().dark_mode { DARK } else { LIGHT };
+        Button::new(label.color(roles.neutral_text))
+            .fill(roles.neutral_fill)
+            .stroke(Stroke::new(1.0, NEUTRAL_BORDER))
+    };
+    ui.add_enabled(enabled, button)
+}
+
+/// Secondary actions keep the canvas fill when enabled.
+pub(crate) fn secondary(ui: &mut Ui, enabled: bool, label: &str) -> Response {
+    if enabled && ui.is_enabled() {
+        ui.button(label)
+    } else {
+        button(ui, false, label)
+    }
 }

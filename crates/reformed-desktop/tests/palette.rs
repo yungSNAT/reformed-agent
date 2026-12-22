@@ -43,6 +43,7 @@ fn contrast_formula_matches_wcag() {
 
 #[test]
 fn every_palette_pair_meets_its_minimum() {
+    assert_eq!(palette::NHS_BLUE, Color32::from_rgb(0, 94, 184));
     for r in [palette::DARK, palette::LIGHT] {
         check(
             TEXT,
@@ -53,7 +54,7 @@ fn every_palette_pair_meets_its_minimum() {
     }
     let fills = [
         palette::TYRIAN_PURPLE,
-        palette::ST_PATRICKS_BLUE,
+        palette::NHS_BLUE,
         palette::CRIMSON,
         palette::RHODESIAN_GREEN,
     ];
@@ -88,8 +89,25 @@ fn every_drawn_pair_meets_its_minimum() {
         }
         // Keyboard focus: a 2-pixel ring in the frame colour.
         assert_eq!(w.active.bg_stroke, Stroke::new(2.0, palette::DARK_GOLD));
-        // Strong text is drawn on the canvas as well.
-        check(TEXT, &[(v.strong_text_color(), canvas)]);
+        check(
+            TEXT,
+            &[
+                (v.strong_text_color(), canvas),
+                (v.weak_text_color(), canvas),
+                (v.text_color(), v.extreme_bg_color),
+                (v.selection.stroke.color, v.selection.bg_fill),
+                (v.hyperlink_color, canvas),
+                (v.warn_fg_color, canvas),
+                (v.error_fg_color, canvas),
+            ],
+        );
+        check(
+            NON_TEXT,
+            &[
+                (v.text_cursor.stroke.color, v.extreme_bg_color),
+                (v.selection.bg_fill, v.extreme_bg_color),
+            ],
+        );
     }
 }
 
@@ -100,7 +118,8 @@ fn every_colour_a_widget_can_draw_is_a_palette_constant() {
         PLATINUM,
         palette::DARK_GOLD,
         palette::TYRIAN_PURPLE,
-        palette::ST_PATRICKS_BLUE,
+        palette::NHS_BLUE,
+        palette::NEUTRAL_BORDER,
         palette::DECISION_RED,
         palette::CRIMSON,
         palette::RHODESIAN_GREEN,
@@ -111,7 +130,26 @@ fn every_colour_a_widget_can_draw_is_a_palette_constant() {
     for theme in [Theme::Dark, Theme::Light] {
         let v = palette::visuals(theme);
         let w = &v.widgets;
-        let mut drawn = vec![v.panel_fill, v.window_fill, v.window_stroke.color];
+        let mut drawn = vec![
+            v.panel_fill,
+            v.window_fill,
+            v.window_stroke.color,
+            v.weak_text_color(),
+            v.hyperlink_color,
+            v.warn_fg_color,
+            v.error_fg_color,
+            v.faint_bg_color,
+            v.extreme_bg_color,
+            v.text_edit_bg_color.unwrap_or(v.extreme_bg_color),
+            v.text_cursor.stroke.color,
+            v.ime_composition.active_underline_stroke.color,
+            v.ime_composition.inactive_underline_stroke.color,
+            v.code.bg_color,
+            v.code.stroke.color,
+            v.code.text_color.unwrap_or(v.text_color()),
+            v.selection.bg_fill,
+            v.selection.stroke.color,
+        ];
         for s in [w.noninteractive, w.inactive, w.hovered, w.active, w.open] {
             drawn.extend([
                 s.bg_fill,
@@ -123,6 +161,9 @@ fn every_colour_a_widget_can_draw_is_a_palette_constant() {
         for colour in drawn {
             assert!(constants.contains(&colour), "{theme:?}: {colour:?}");
         }
+        assert_eq!(v.disabled_alpha(), 1.0);
+        assert_eq!(v.window_shadow, eframe::egui::epaint::Shadow::NONE);
+        assert_eq!(v.popup_shadow, eframe::egui::epaint::Shadow::NONE);
     }
 }
 

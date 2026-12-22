@@ -93,33 +93,66 @@ fn every_widget_on_every_screen_has_an_accessible_name() {
     assert!(harness.unnamed_widgets().is_empty());
 }
 
-#[test]
-fn light_theme_buttons_draw_platinum_text_on_purple() {
+fn assert_button_colours(
+    harness: &Harness<'_, AppState>,
+    name: &str,
+    fill: eframe::egui::Color32,
+    text: eframe::egui::Color32,
+    border: Option<eframe::egui::Color32>,
+) {
     use eframe::egui::{epaint::Primitive, Shape};
 
-    let mut harness = harness();
-    harness.state_mut().theme = ThemePreference::Light;
-    harness.run();
-    assert_eq!(harness.ctx.theme(), eframe::egui::Theme::Light);
-    let bounds = harness.get_by_label("About").rect();
+    let bounds = harness.get_by_label(name).rect();
     let shapes = &harness.output().shapes;
     assert!(shapes.iter().any(|shape| matches!(&shape.shape,
-        Shape::Rect(rect) if rect.rect.contains(bounds.center()) && rect.fill == palette::TYRIAN_PURPLE
+        Shape::Rect(rect) if rect.rect.contains(bounds.center()) && rect.fill == fill
+            && border.is_none_or(|colour| rect.stroke.color == colour)
     )));
     let label = shapes
         .iter()
-        .find(|shape| {
-            matches!(&shape.shape,
-                Shape::Text(text) if text.galley.text() == "About"
-            )
-        })
-        .expect("About button text");
+        .find(|shape| matches!(&shape.shape, Shape::Text(text) if text.galley.text() == name))
+        .expect("button text");
     let primitives = harness
         .ctx
         .tessellate(vec![label.clone()], harness.output().pixels_per_point);
     assert!(primitives.iter().any(|p| matches!(&p.primitive,
-        Primitive::Mesh(mesh) if !mesh.vertices.is_empty() && mesh.vertices.iter().all(|v| v.color == palette::PLATINUM)
+        Primitive::Mesh(mesh) if !mesh.vertices.is_empty()
+            && mesh.vertices.iter().all(|v| v.color == text)
     )));
+}
+
+#[test]
+fn disabled_send_draws_opaque_neutral_colours_in_both_themes() {
+    let mut harness = harness();
+    for (theme, roles) in [
+        (ThemePreference::Dark, palette::DARK),
+        (ThemePreference::Light, palette::LIGHT),
+    ] {
+        harness.state_mut().theme = theme;
+        harness.run();
+        assert_button_colours(
+            &harness,
+            "Send",
+            roles.neutral_fill,
+            roles.neutral_text,
+            Some(palette::NEUTRAL_BORDER),
+        );
+    }
+}
+
+#[test]
+fn light_theme_buttons_draw_platinum_text_on_purple() {
+    let mut harness = harness();
+    harness.state_mut().theme = ThemePreference::Light;
+    harness.run();
+    assert_eq!(harness.ctx.theme(), eframe::egui::Theme::Light);
+    assert_button_colours(
+        &harness,
+        "About",
+        palette::TYRIAN_PURPLE,
+        palette::PLATINUM,
+        None,
+    );
 }
 
 #[test]

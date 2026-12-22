@@ -7,11 +7,12 @@
   --color-platinum: #e5e4e2;
   --color-dark-gold: #9b7735;
   --color-tyrian-purple: #66023c;
-  --color-st-patricks-blue: #23297a;
+  --color-nhs-blue: #005eb8;
   --color-decision-red: #e7162f;
   --color-crimson: #990024;
   --color-rhodesian-green: #0f4b32;
   --color-onyx: #2a2727;
+  --color-neutral-border: #5b5b63;
   --color-neutral-text: #a8a8b4;
   --color-bright-gold: #ffd32a;
 
@@ -88,6 +89,16 @@ body {
   display: flex;
   flex-direction: column;
   min-height: 100vh;
+}
+
+::selection {
+  background-color: var(--text);
+  color: var(--canvas);
+}
+
+::placeholder {
+  color: var(--neutral-text);
+  opacity: 1;
 }
 
 :focus-visible {
@@ -194,13 +205,13 @@ button {
   font-size: 0.9375rem;
   font-weight: 600;
   cursor: pointer;
-  transition: transform 150ms ease, border-color 150ms ease;
+  transition: transform 150ms ease;
 }
 
 button:disabled {
   background-color: var(--neutral-fill);
   color: var(--neutral-text);
-  border: 1px solid var(--frame);
+  border: 1px solid var(--color-neutral-border);
   cursor: not-allowed;
 }
 
@@ -251,7 +262,7 @@ button:disabled {
   padding: var(--space-4);
   border: 1px solid var(--frame);
   border-radius: var(--radius);
-  background-color: var(--color-st-patricks-blue);
+  background-color: var(--color-nhs-blue);
   color: var(--color-platinum);
 }
 
@@ -413,7 +424,7 @@ button:disabled {
 }
 
 .chat-message.role-assistant {
-  border-inline-start: 4px solid var(--color-st-patricks-blue);
+  border-inline-start: 4px solid var(--color-nhs-blue);
 }
 
 .chat-message.role-system {
@@ -545,20 +556,21 @@ textarea {
 }
 
 .badge-external {
-  background-color: var(--color-st-patricks-blue);
+  background-color: var(--color-nhs-blue);
   color: var(--color-platinum);
 }
 
 .badge-neutral {
   background-color: var(--neutral-fill);
   color: var(--neutral-text);
+  border-color: var(--color-neutral-border);
 }
 
 .banner {
   padding: var(--space-3) var(--space-4);
   border: 1px solid var(--frame);
   border-radius: var(--radius);
-  background-color: var(--color-st-patricks-blue);
+  background-color: var(--color-nhs-blue);
   color: var(--color-platinum);
 }
 
@@ -621,7 +633,7 @@ textarea {
   padding: var(--space-3) var(--space-4);
   border: 1px solid var(--frame);
   border-radius: var(--radius);
-  background-color: var(--color-st-patricks-blue);
+  background-color: var(--color-nhs-blue);
   color: var(--color-platinum);
   font-style: italic;
 }
@@ -700,7 +712,7 @@ textarea {
 }
 
 .prose th {
-  background-color: var(--color-st-patricks-blue);
+  background-color: var(--color-nhs-blue);
   color: var(--color-platinum);
 }
 

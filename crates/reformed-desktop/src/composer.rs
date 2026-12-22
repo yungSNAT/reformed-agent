@@ -9,7 +9,7 @@
 //! - Visual height grows across wrapped lines from 1 to 6 rows and scrolls
 //!   internally beyond 6 visual rows.
 
-use eframe::egui::{self, Color32, Event, Key, Modifiers, TextStyle, Ui};
+use eframe::egui::{self, Event, Key, Modifiers, TextStyle, Ui};
 
 use crate::palette;
 
@@ -25,8 +25,8 @@ pub fn visual_row_count(ui: &Ui, text: &str, wrap_width: f32) -> usize {
     }
     let font_id = TextStyle::Body.resolve(ui.style());
     let width = wrap_width.max(40.0);
-    let galley =
-        ui.fonts_mut(|fonts| fonts.layout(text.to_owned(), font_id, Color32::WHITE, width));
+    let colour = ui.visuals().text_color();
+    let galley = ui.fonts_mut(|fonts| fonts.layout(text.to_owned(), font_id, colour, width));
     galley.rows.len().max(MIN_COMPOSER_ROWS)
 }
 
@@ -97,11 +97,9 @@ pub fn show_composer_with_controls(
     *focused = response.has_focus();
 
     let can_send = chat_ready && !draft.trim().is_empty();
-    let send_btn = egui::Button::new(egui::RichText::new("Send").color(palette::PLATINUM))
-        .fill(palette::TYRIAN_PURPLE);
     let mut send_clicked = false;
     ui.horizontal_wrapped(|ui| {
-        send_clicked = ui.add_enabled(can_send, send_btn).clicked();
+        send_clicked = palette::button(ui, can_send, "Send").clicked();
         controls(ui);
     });
 
