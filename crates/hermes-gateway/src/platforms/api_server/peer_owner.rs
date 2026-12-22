@@ -146,7 +146,7 @@ pub(super) fn validate_bind_auth_token(host: &str, auth_token: Option<&str>) -> 
     if trimmed.is_empty() {
         return if is_network_accessible(host) {
             Err(format!(
-                "Refusing to bind API server to '{host}' without auth token. Set api_server.auth_token (or API_SERVER_KEY) or bind to loopback."
+                "Refusing to bind API server to '{host}' without auth token. Set platforms.api_server.auth_token in config.yaml or bind to loopback."
             ))
         } else {
             Ok(())
@@ -199,7 +199,7 @@ const HTTP_FORBIDDEN: super::HttpStatus = super::HttpStatus {
     reason: "Forbidden",
 };
 
-pub(super) const PEER_FORBIDDEN_BODY: &str = r#"{"error":{"code":"403","message":"Without API_SERVER_KEY this server accepts only connections it can verify come from the user it runs as; set API_SERVER_KEY and send it as a Bearer token to connect as another user.","type":"auth_error"}}"#;
+pub(super) const PEER_FORBIDDEN_BODY: &str = r#"{"error":{"code":"403","message":"Without platforms.api_server.auth_token in config.yaml this server accepts only connections it can verify come from the user it runs as; set that token and send it as a Bearer token to connect as another user.","type":"auth_error"}}"#;
 
 pub(super) async fn write_peer_forbidden(stream: &mut tokio::net::TcpStream) {
     use tokio::io::AsyncWriteExt;
