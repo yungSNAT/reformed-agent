@@ -9,11 +9,15 @@ use hermes_core::{BudgetConfig, ToolCall, ToolResult};
 use hermes_skills::MAX_SKILL_CONTENT_CHARS;
 
 const TRUNCATION_MARKER: &str = "\n\n[... truncated ";
-const SHORT_MARKER: &str = "[...]";
+const SHORT_MARKER: &str = "[cut]";
+const NOTICE_END: &str = " characters ...]\n\n";
 
 pub(crate) fn is_shortened(body: &str) -> bool {
+    // Only a share too small for a full notice can contain a compact cut.
+    const LONGEST_NOTICE: usize =
+        TRUNCATION_MARKER.len() + usize::MAX.ilog10() as usize + 1 + NOTICE_END.len();
     body.contains(TRUNCATION_MARKER)
-        || body.starts_with(SHORT_MARKER)
+        || (body.len() < LONGEST_NOTICE && body.starts_with(SHORT_MARKER))
         || matches!(body, "" | "." | ".." | "..." | "....")
 }
 
@@ -47,7 +51,7 @@ pub fn elide_middle(content: &str, max_bytes: usize) -> String {
         return ".".repeat(max_bytes);
     }
     let total_chars = content.chars().count();
-    let max_marker = format!("{TRUNCATION_MARKER}{total_chars} characters ...]\n\n");
+    let max_marker = format!("{TRUNCATION_MARKER}{total_chars}{NOTICE_END}");
     if max_bytes < max_marker.len() {
         let tail = content.len() - (max_bytes - SHORT_MARKER.len());
         return format!(
@@ -65,7 +69,7 @@ pub fn elide_middle(content: &str, max_bytes: usize) -> String {
     let removed = content[head_end..tail_start].chars().count();
     let head = &content[..head_end];
     let tail = &content[tail_start..];
-    format!("{head}{TRUNCATION_MARKER}{removed} characters ...]\n\n{tail}")
+    format!("{head}{TRUNCATION_MARKER}{removed}{NOTICE_END}{tail}")
 }
 
 /// Enforce budget on a batch of tool results.
@@ -435,6 +439,24 @@ mod tests {
     }
 
     #[test]
+    fn a_literal_ellipsis_does_not_mark_a_complete_skill_as_shortened() {
+        use crate::agent_loop::is_complete_skill_view;
+
+        let complete =
+            |body: &str| is_complete_skill_view("s", "skill_view", r#"{"name":"s"}"#, body);
+        assert!(complete("[...] keep the whole section"));
+        let longest = format!("{TRUNCATION_MARKER}{}{NOTICE_END}", usize::MAX).len();
+        for bytes in [longest, 9_000] {
+            for marker in ["[...]", "[cut]"] {
+                let original = format!("{marker}{}", "x".repeat(bytes - marker.len()));
+                assert!(complete(&original));
+            }
+        }
+        let compact = format!("[cut]{}", "x".repeat(longest - 6));
+        assert!(!complete(&compact));
+    }
+
+    #[test]
     fn short_shares_do_not_make_an_oversized_skill_look_complete() {
         use crate::agent_loop::is_complete_skill_view;
 
@@ -480,9 +502,9 @@ mod tests {
         // Tiny budgets smaller than the marker itself stay within max_bytes and UTF-8 safe.
         assert_eq!(elide_middle("ééééé", 0), "");
         assert_eq!(elide_middle("ééééé", 4), "....");
-        assert_eq!(elide_middle("ééééé", 5), "[...]");
-        assert_eq!(elide_middle("ééééé", 6), "[...]");
-        assert_eq!(elide_middle("ééééé", 7), "[...]é");
+        assert_eq!(elide_middle("ééééé", 5), "[cut]");
+        assert_eq!(elide_middle("ééééé", 6), "[cut]");
+        assert_eq!(elide_middle("ééééé", 7), "[cut]é");
         assert_eq!(elide_middle("ééééé", 10), "ééééé");
 
         // Exact marker budget keeps the marker; `avail = 53` splits strictly 60/40 (31/22).
@@ -600,7 +622,7 @@ mod tests {
         enforce_budget(&mut results, &budget, None);
         let total: usize = results.iter().map(|r| r.content.len()).sum();
         assert!(total <= budget.max_aggregate_chars, "total={total}");
-        assert!(results.iter().all(|r| r.content == "[...]xxxxx"));
+        assert!(results.iter().all(|r| r.content == "[cut]xxxxx"));
 
         // Remainder byte (+1 bonus) goes to earlier oversized sibling rather than subtracting.
         let mut pair = vec![
@@ -612,7 +634,7 @@ mod tests {
             max_aggregate_chars: 11,
         };
         enforce_budget(&mut pair, &odd_budget, None);
-        assert_eq!(pair[0].content, "[...]a");
-        assert_eq!(pair[1].content, "[...]");
+        assert_eq!(pair[0].content, "[cut]a");
+        assert_eq!(pair[1].content, "[cut]");
     }
 }
