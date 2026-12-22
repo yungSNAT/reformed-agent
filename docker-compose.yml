@@ -16,7 +16,8 @@
 #   - Without platforms.api_server.auth_token in config.yaml, the API server on
 #     Linux answers only clients running as HERMES_UID. Host tools running as
 #     another user, root and health checks get 403 Forbidden: set that token and
-#     send it as a Bearer token.
+#     send it as a Bearer token. On every system, requests addressed to a host
+#     other than localhost or a loopback IP address also need that token.
 #
 services:
   gateway:

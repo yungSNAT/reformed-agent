@@ -26,7 +26,7 @@ The API server is a **Hermes agent runtime**, not a pure LLM proxy. For each req
 For example, if a laptop points Open WebUI or another OpenAI-compatible client at a Hermes API server on a remote machine, `pwd`, file tools, browser tools, local MCP tools, and other workspace tools run on the remote API-server host, not on the laptop.
 :::
 
-Open WebUI talks to Hermes server-to-server, so you do not need `API_SERVER_CORS_ORIGINS` for this integration.
+Open WebUI talks to Hermes server-to-server, so it does not need browser CORS access.
 
 ## Quick Setup
 
@@ -70,12 +70,28 @@ OPEN_WEBUI_ENABLE_SERVICE=false bash scripts/setup_open_webui.sh
 
 ### 1. Enable the API server
 
+Generate a key with `openssl rand -hex 32` and add it to `.env` in the agent's home folder (`~/.reformed-agent` by default):
+
 ```bash
-hermes config set API_SERVER_ENABLED true
-hermes config set API_SERVER_KEY your-secret-key
+API_SERVER_KEY=your-secret-key
 ```
 
-`hermes config set` auto-routes the flag to `config.yaml` and the secret to `~/.hermes/.env`. If the gateway is already running, restart it so the change takes effect:
+Then add the server to `config.yaml` in the same folder:
+
+```yaml
+platforms:
+  api_server:
+    enabled: true
+    port: 8642
+    auth_token: ${API_SERVER_KEY} # from the environment or .env
+    allowed_users: [api-client]
+```
+
+- `port` is needed because the default is 8090 and this guide uses 8642.
+- `auth_token` lets Open WebUI in. Without a token, the server answers `403 Forbidden` to requests addressed to `host.docker.internal` ([details](/user-guide/features/api-server#without-an-auth-token)). If `platforms.api_server.token` is also set, the server uses that value instead.
+- `allowed_users` lets the gateway run chats. A request that names no `user` arrives as `api-client`.
+
+The server does not read `API_SERVER_ENABLED`, `API_SERVER_PORT` or `API_SERVER_HOST`. If the gateway is already running, restart it so the change takes effect:
 
 ```bash
 hermes gateway stop && hermes gateway
@@ -96,14 +112,14 @@ You should see:
 ### 3. Verify the API server is reachable
 
 ```bash
-curl -s http://127.0.0.1:8642/health
+curl -s -H "Authorization: Bearer your-secret-key" http://127.0.0.1:8642/health
 # {"status": "ok", ...}
 
 curl -s -H "Authorization: Bearer your-secret-key" http://127.0.0.1:8642/v1/models
 # {"object":"list","data":[{"id":"hermes-agent", ...}]}
 ```
 
-If `/health` fails, the gateway didn't pick up `API_SERVER_ENABLED=true` — restart it. If `/v1/models` returns `401`, your `Authorization` header doesn't match `API_SERVER_KEY`.
+If the connection fails, check that `config.yaml` has the block above and restart the gateway. If either request returns `401`, your `Authorization` header doesn't match `API_SERVER_KEY`.
 
 ### 4. Start Open WebUI
 
@@ -229,12 +245,14 @@ With streaming enabled (the default), you'll see brief inline indicators as tool
 
 ### Hermes Agent (API server)
 
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `API_SERVER_ENABLED` | `false` | Enable the API server |
-| `API_SERVER_PORT` | `8642` | HTTP server port |
-| `API_SERVER_HOST` | `127.0.0.1` | Bind address |
-| `API_SERVER_KEY` | _(required)_ | Bearer token for auth. Match `OPENAI_API_KEY`. |
+Set these under `platforms.api_server` in `config.yaml`:
+
+| Setting | Default | Description |
+|---------|---------|-------------|
+| `enabled` | `false` | Enable the API server |
+| `port` | `8090` | HTTP server port |
+| `host` | `127.0.0.1` | Bind address |
+| `auth_token` | _(none)_ | Bearer token for auth. Match `OPENAI_API_KEY`. A bind address other than loopback needs at least 32 bytes. |
 
 ### Open WebUI
 
@@ -248,7 +266,7 @@ With streaming enabled (the default), you'll see brief inline indicators as tool
 ### No models appear in the dropdown
 
 - **Check the URL has `/v1` suffix**: `http://host.docker.internal:8642/v1` (not just `:8642`)
-- **Verify the gateway is running**: `curl http://localhost:8642/health` should return `{"status": "ok"}`
+- **Verify the gateway is running**: `curl -H "Authorization: Bearer your-secret-key" http://localhost:8642/health` should return `{"status": "ok"}`
 - **Check model listing**: `curl -H "Authorization: Bearer your-secret-key" http://localhost:8642/v1/models` should return a list with `hermes-agent`
 - **Docker networking**: From inside Docker, `localhost` means the container, not your host. Use `host.docker.internal` or `--network=host`.
 - **Empty Ollama backend shadowing the picker**: If you omitted `ENABLE_OLLAMA_API=false`, Open WebUI shows an empty Ollama section above your Hermes models. Restart the container with `-e ENABLE_OLLAMA_API=false` or disable Ollama in **Admin Settings → Connections**.
@@ -275,22 +293,22 @@ To run separate Hermes instances per user — each with their own config, memory
 
 ### 1. Create profiles and configure API servers
 
-`API_SERVER_*` are env vars, not YAML config keys, so write them to each profile's `.env`. Pick ports outside the default-platform range (`8644` is the webhook adapter, `8645` is wecom-callback, `8646` is msgraph-webhook), e.g. `8650+`:
+Give each profile its own key in `.env` and its own port in `config.yaml`. Pick ports outside the default-platform range (`8644` is the webhook adapter, `8645` is wecom-callback, `8646` is msgraph-webhook), e.g. `8650+`:
 
 ```bash
 hermes profile create alice
-cat >> ~/.hermes/profiles/alice/.env <<EOF
-API_SERVER_ENABLED=true
-API_SERVER_PORT=8650
-API_SERVER_KEY=alice-secret
-EOF
-
 hermes profile create bob
-cat >> ~/.hermes/profiles/bob/.env <<EOF
-API_SERVER_ENABLED=true
-API_SERVER_PORT=8651
-API_SERVER_KEY=bob-secret
-EOF
+```
+
+Add `API_SERVER_KEY=alice-secret` to Alice's `.env` and this block to her `config.yaml`. Do the same for Bob with `API_SERVER_KEY=bob-secret` and port 8651:
+
+```yaml
+platforms:
+  api_server:
+    enabled: true
+    port: 8650
+    auth_token: ${API_SERVER_KEY}
+    allowed_users: [api-client]
 ```
 
 ### 2. Start each gateway
@@ -332,3 +350,5 @@ docker run --network=host -e OPENAI_API_BASE_URL=http://localhost:8642/v1 ...
 # Option 3: Use Docker bridge IP
 docker run -e OPENAI_API_BASE_URL=http://172.17.0.1:8642/v1 ...
 ```
+
+Options 1 and 3 reach the host through the Docker bridge, not loopback. For those, also set `host: 172.17.0.1` (your bridge address) under `platforms.api_server` and use a key of at least 32 bytes. Address the checks in step 3 to `172.17.0.1` as well.

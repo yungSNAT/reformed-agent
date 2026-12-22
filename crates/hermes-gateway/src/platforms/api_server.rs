@@ -26,6 +26,7 @@ use hermes_tools::{ToolRegistry, ToolsetManager};
 
 use crate::adapter::BasePlatformAdapter;
 
+mod origin_guard;
 mod peer_owner;
 
 use peer_owner::validate_bind_auth_token;
@@ -1293,6 +1294,8 @@ fn map_cron_fire_result(
 include!("api_server/http_runtime.rs");
 include!("api_server/http_runtime_handlers.rs");
 
+#[cfg(test)]
+mod origin_guard_tests;
 #[cfg(test)]
 mod peer_owner_refusal_tests;
 #[cfg(test)]
