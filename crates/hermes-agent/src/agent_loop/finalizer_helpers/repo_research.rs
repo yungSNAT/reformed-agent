@@ -43,47 +43,64 @@ fn explicit_task_anchors(messages: &[Message]) -> Vec<String> {
     anchors
 }
 
-// With "Use read_file on sample.txt", the only lexical anchor is the tool
-// name. An answer can instead name the exact file the user asked us to read.
-// Record reads at execution. Rewrites and compression can remove or repeat user messages.
-fn completed_read_path(calls: &[ToolCall], result: &Message) -> Option<String> {
-    if result.role != MessageRole::Tool || result.name.as_deref() != Some("read_file") {
+// Record completed work when it runs. A rewrite or compaction can remove or repeat messages.
+enum CompletedFile {
+    Read(String),
+    Patch(String),
+}
+
+fn completed_file(calls: &[ToolCall], result: &Message) -> Option<CompletedFile> {
+    if result.role != MessageRole::Tool {
+        return None;
+    }
+    let name = result.name.as_deref()?;
+    if !matches!(name, "read_file" | "patch") {
         return None;
     }
     let id = result.tool_call_id.as_ref()?;
     let call = calls
         .iter()
-        .find(|call| &call.id == id && call.function.name == "read_file")?;
+        .find(|call| &call.id == id && call.function.name == name)?;
     let body: Value = serde_json::from_str(result.content.as_deref()?).ok()?;
-    if body.get("error").is_some() || !body["result"].is_string() {
+    if body.get("error").is_some() {
         return None;
     }
     let args: Value = serde_json::from_str(&call.function.arguments).ok()?;
-    let path = args["path"].as_str()?;
-    (!path.trim().is_empty()).then(|| path.to_owned())
+    let path = args["path"]
+        .as_str()
+        .filter(|path| !path.trim().is_empty())?;
+    match name {
+        "read_file" if body["result"].is_string() => Some(CompletedFile::Read(path.to_owned())),
+        "patch" if body["status"] == "ok" => Some(CompletedFile::Patch(path.to_owned())),
+        _ => None,
+    }
 }
 
-fn answer_names_requested_read(task: &[Message], reads: &[String], answer: &str) -> bool {
-    let user = latest_user_content(task).unwrap_or_default();
-    let names_file = |text: &str, path: &str| {
-        text.match_indices(path).any(|(at, _)| {
-            // Keep leading dots and internal spaces, even inside quotes or
-            // asterisk emphasis. An underscore can begin or end a file name.
-            let before = text[..at].trim_end_matches(['`', '\'', '"', '(', '[', '*']);
-            let after = text[at + path.len()..]
-                .trim_start_matches(['`', '\'', '"', ')', ']', ',', ';', ':', '.', '?', '!', '*']);
-            before.chars().next_back().is_none_or(char::is_whitespace)
-                && after.chars().next().is_none_or(char::is_whitespace)
-        })
+fn names_file(text: &str, path: &str) -> bool {
+    text.match_indices(path).any(|(at, _)| {
+        // Keep leading dots and internal spaces, even inside quotes or
+        // asterisk emphasis. An underscore can begin or end a file name.
+        let before = text[..at].trim_end_matches(['`', '\'', '"', '(', '[', '*']);
+        let after = text[at + path.len()..]
+            .trim_start_matches(['`', '\'', '"', ')', ']', ',', ';', ':', '.', '?', '!', '*']);
+        before.chars().next_back().is_none_or(char::is_whitespace)
+            && after.chars().next().is_none_or(char::is_whitespace)
+    })
+}
+
+fn completed_requested_edit(messages: &[Message], files: &[CompletedFile]) -> bool {
+    let Some(user) = latest_user_content(messages) else {
+        return false;
     };
-    reads
+    files
         .iter()
-        .any(|path| names_file(&user, path) && names_file(answer, path))
+        .any(|file| matches!(file, CompletedFile::Patch(path) if names_file(&user, path)))
+        && !detect_research_evidence_intent(messages)
 }
 
 fn finalizer_task_focus_requires_retry(
     task: &[Message],
-    reads: &[String],
+    files: &[CompletedFile],
     assistant_text: &str,
     retry_count: u32,
 ) -> bool {
@@ -97,10 +114,22 @@ fn finalizer_task_focus_requires_retry(
     if anchors.is_empty() {
         return false;
     }
+    let user = latest_user_content(task).unwrap_or_default();
+    // The action itself ties a reply to the requested file. A concise answer need not
+    // repeat the path. Reading a file alone is insufficient evidence of an edit.
+    if files.iter().any(|file| match file {
+        CompletedFile::Read(path) => {
+            names_file(&user, path)
+                && ((anchors.as_slice() == ["read_file"] && names_file(assistant_text, path))
+                    || (anchors.contains(&path.to_ascii_lowercase())
+                        && !detect_execution_required_intent(task)))
+        }
+        CompletedFile::Patch(path) => names_file(&user, path),
+    }) {
+        return false;
+    }
     let lower = assistant_text.to_ascii_lowercase();
-    if (anchors.as_slice() == ["read_file"]
-        && answer_names_requested_read(task, reads, assistant_text))
-        || lower.contains("blocked")
+    if lower.contains("blocked")
         || lower.contains("unproven")
         || lower.contains("cannot verify")
         || lower.contains("not authenticated")

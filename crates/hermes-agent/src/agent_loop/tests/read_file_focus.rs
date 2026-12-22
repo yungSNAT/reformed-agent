@@ -35,7 +35,7 @@ fn retry(messages: &[Message], reply: &str) -> bool {
     let turn = &messages[start..];
     let reads = turn
         .windows(2)
-        .filter_map(|pair| super::completed_read_path(pair[0].tool_calls.as_deref()?, &pair[1]))
+        .filter_map(|pair| super::completed_file(pair[0].tool_calls.as_deref()?, &pair[1]))
         .collect::<Vec<_>>();
     finalizer_task_focus_requires_retry(&turn[..1], &reads, reply, 0)
 }
@@ -138,15 +138,71 @@ fn a_read_result_without_call_id_or_content_does_not_count() {
 }
 
 #[test]
+fn a_completed_edit_does_not_replace_requested_verification() {
+    use super::{completed_requested_edit, CompletedFile};
+
+    let prompt = [Message::user("Fix the heading in src/lib.rs.")];
+    let patch = [CompletedFile::Patch("src/lib.rs".into())];
+    assert!(completed_requested_edit(&prompt, &patch));
+    assert!(!completed_requested_edit(&[], &patch));
+    assert!(!completed_requested_edit(&prompt, &[]));
+    assert!(!completed_requested_edit(
+        &prompt,
+        &[CompletedFile::Read("src/lib.rs".into())],
+    ));
+    assert!(!completed_requested_edit(
+        &prompt,
+        &[CompletedFile::Patch("lib.rs".into())],
+    ));
+    let evidence = [Message::user(
+        "Fix the heading in src/lib.rs with evidence.",
+    )];
+    assert!(!completed_requested_edit(&evidence, &patch));
+}
+
+#[test]
+fn completed_work_must_belong_to_the_requested_file() {
+    let mut messages = turn();
+    messages[0] = Message::user("Read /tmp/note.txt and add 2 to the number.");
+    let args = json!({"path": "/tmp/note.txt"}).to_string();
+    messages[1].tool_calls.as_mut().unwrap()[0]
+        .function
+        .arguments = args;
+    assert!(!retry(&messages, "The answer is 4."));
+    messages[0] = Message::user("Read /tmp/note.txt.bak and add 2 to the number.");
+    assert!(retry(&messages, "The answer is 4."));
+    messages[0] = Message::user("Fix the heading in /tmp/note.txt.");
+    assert!(retry(&messages, "Fixed the heading."));
+    messages[1].tool_calls.as_mut().unwrap()[0].function.name = "patch".to_owned();
+    for (id, body, expected) in [
+        ("read1", r#"{"status":"ok","replacements":1}"#, false),
+        ("other", r#"{"status":"ok"}"#, true),
+        ("read1", r#"{"status":"ok","error":"failed"}"#, true),
+        ("read1", r#"{"result":"ok"}"#, true),
+        ("read1", r#"{"status":"failed"}"#, true),
+    ] {
+        messages[2] = Message::tool_result_with_name(id, "patch", body);
+        assert_eq!(
+            retry(&messages, "Fixed the heading."),
+            expected,
+            "{id}, {body}"
+        );
+    }
+    messages[0] = Message::user("Fix the heading in /tmp/other.txt.");
+    messages[2] = Message::tool_result_with_name("read1", "patch", r#"{"status":"ok"}"#);
+    assert!(retry(&messages, "Fixed the heading."));
+}
+
+#[test]
 fn a_rewrite_keeps_only_reads_from_the_opening_request() {
     let mut messages = turn();
     let first = crate::steer::TurnSteers::new(&messages);
-    let path = super::completed_read_path(messages[1].tool_calls.as_deref().unwrap(), &messages[2])
-        .unwrap();
+    let path =
+        super::completed_file(messages[1].tool_calls.as_deref().unwrap(), &messages[2]).unwrap();
     messages.push(Message::user("Re-issue the final response now."));
     messages.push(Message::user(PROMPT));
     let second = crate::steer::TurnSteers::new(&messages);
-    let retry = |turn: &crate::steer::TurnSteers, reads: &[String]| {
+    let retry = |turn: &crate::steer::TurnSteers, reads: &[super::CompletedFile]| {
         finalizer_task_focus_requires_retry(turn.turn_user.as_slice(), reads, ANSWER, 0)
     };
     messages.clear();

@@ -47,7 +47,8 @@ impl AgentLoop {
     }
 
     fn finalizer_visible_text(state: &mut RunLoopState, assistant_msg: &Message) -> String {
-        let visible = strip_think_blocks_for_ack(assistant_msg.content.as_deref().unwrap_or_default());
+        let visible =
+            strip_think_blocks_for_ack(assistant_msg.content.as_deref().unwrap_or_default());
         if visible.trim().is_empty() {
             if let Some(fallback) = state.last_content_with_tools.take() {
                 if let Some(last) = state.ctx.get_messages_mut().last_mut() {
@@ -84,6 +85,7 @@ impl AgentLoop {
 
     fn maybe_retry_evidence_finalizer(&self, state: &mut RunLoopState, content: &str) -> bool {
         if self.config.isolated
+            || completed_requested_edit(state.ctx.get_messages(), &state.completed_files)
             || !finalizer_claim_requires_evidence_retry(
                 state.ctx.get_messages(),
                 content,

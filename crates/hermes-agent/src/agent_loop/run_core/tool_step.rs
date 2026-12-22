@@ -353,11 +353,11 @@ impl AgentLoop {
         {
             return false;
         }
-        let Some((snapshot, read_count)) = state.last_checkpoint.clone() else {
+        let Some((snapshot, file_count)) = state.last_checkpoint.clone() else {
             return false;
         };
         *state.ctx.get_messages_mut() = snapshot;
-        state.read_paths.truncate(read_count);
+        state.completed_files.truncate(file_count);
         state.steers.rolled_back(&self.interrupt);
         state.ctx.add_message(Message::system(format!(
             "Auto-rollback: {} tool call(s) failed in one turn. Restored latest checkpoint and continuing.",
@@ -422,8 +422,8 @@ impl AgentLoop {
             );
             let message = Self::tool_result_message_from_execution(&result, tool_calls);
             if state.finalizers_apply && !result.is_error {
-                if let Some(path) = completed_read_path(tool_calls, &message) {
-                    state.read_paths.push(path);
+                if let Some(file) = completed_file(tool_calls, &message) {
+                    state.completed_files.push(file);
                 }
             }
             state.ctx.add_message(message);

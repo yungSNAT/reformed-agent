@@ -162,6 +162,81 @@ fn make_agent(
 }
 
 #[tokio::test]
+async fn plain_final_answer_is_accepted_once() {
+    if super::tests::run_isolated_agent_test(
+        "agent_loop::unified_run_parity_tests::plain_final_answer_is_accepted_once",
+    ) {
+        return;
+    }
+    for (name, path, prompt, answer) in [
+        (
+            "read_file",
+            "/tmp/note.txt",
+            "Read the file /tmp/note.txt and add 2 to the number in it. Answer in one short sentence.",
+            "The answer is 4.",
+        ),
+        (
+            "patch",
+            "src/lib.rs",
+            "Fix the off-by-one error in src/lib.rs.",
+            "Fixed the off-by-one error in the loop bound.",
+        ),
+    ] {
+        for (isolated, streaming) in [(false, false), (false, true), (true, false), (true, true)] {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("fixture");
+            let target = file.clone();
+            let initial = if name == "patch" { "0..=n" } else { "The number is 2." };
+            std::fs::write(&file, initial).unwrap();
+            let mut registry = ToolRegistry::new();
+            let schema = ToolSchema::new(name, "Fixture", JsonSchema::new("object"));
+            registry.register(
+                name,
+                schema.clone(),
+                Arc::new(move |args| {
+                    assert_eq!(args["path"], path);
+                    if name == "patch" {
+                        std::fs::write(&target, "0..n").unwrap();
+                        return Ok(serde_json::json!({"status": "ok", "replacements": 1}).to_string());
+                    }
+                    let text = std::fs::read_to_string(&target).unwrap();
+                    Ok(serde_json::json!({"result": text}).to_string())
+                }),
+            );
+            let args = serde_json::json!({"path": path}).to_string();
+            let mut script = vec![tool_call_response("fixture", name, &args)];
+            script.extend((0..5).map(|_| text_response(answer, 20, 10)));
+            let provider = Arc::new(ScriptedDualProvider::new(script));
+            let agent = AgentLoop::new(
+                AgentConfig {
+                    isolated,
+                    hermes_home: Some(dir.path().to_string_lossy().into_owned()),
+                    max_turns: 6,
+                    ..AgentConfig::default()
+                },
+                Arc::new(registry),
+                provider.clone(),
+            );
+            let messages = vec![Message::user(prompt)];
+            let tools = Some(vec![schema]);
+            let result = if streaming {
+                agent.run_stream(messages, tools, Some(Box::new(|_| {}))).await
+            } else {
+                agent.run(messages, tools).await
+            }
+            .unwrap();
+            assert!(result.finished_naturally);
+            assert_eq!(result.total_turns, 2, "{name}, isolated={isolated}, streaming={streaming}");
+            assert_eq!(result.messages.last().unwrap().content.as_deref(), Some(answer));
+            assert_eq!(provider.responses.lock().unwrap().len(), 4);
+            if name == "patch" {
+                assert_eq!(std::fs::read_to_string(&file).unwrap(), "0..n");
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn unified_driver_matches_blocking_and_streaming_on_tool_and_final_answer() {
     let script = || {
         vec![
