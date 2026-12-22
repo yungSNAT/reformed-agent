@@ -220,7 +220,57 @@ fn context_recall_is_offered_only_to_a_lossless_top_level_turn_with_tools() {
     assert_eq!(on.tool_schemas_for_turn(None), offered);
     assert_eq!(on.tool_schemas_for_turn(Some(today.clone())), offered);
     assert!(on.tool_schemas_for_turn(Some(Vec::new())).is_empty());
-    assert_eq!(on.with_delegate_depth(1).tool_schemas_for_turn(None), today);
+    let child = on.with_delegate_depth(1);
+    assert_eq!(child.tool_schemas_for_turn(None), today);
+    assert_eq!(child.tool_schemas_for_turn(Some(offered)), today);
+}
+
+#[test]
+fn lossless_recall_reads_an_archive_under_a_relative_home() {
+    let home = tempfile::tempdir_in(".").unwrap();
+    let (mut agent, _other) = recall_agent(
+        true,
+        ToolRegistry::new(),
+        Arc::new(LosslessRecorder::default()),
+    );
+    agent.config.hermes_home = Some(home.path().file_name().unwrap().to_str().unwrap().into());
+    let reference = write_context_archive(&home, &[Message::user("original goal")]);
+    let (session, dir) = agent.lossless_archive().unwrap();
+    let result = crate::context::lossless::recall::answer(
+        "read",
+        &json!({"ref": reference}).to_string(),
+        session,
+        &dir,
+    );
+    assert!(!result.is_error, "{result:?}");
+    assert!(result.content.contains("original goal"));
+}
+
+#[test]
+fn lossless_recall_respects_a_registered_copy_of_the_builtin_schema() {
+    use crate::context::lossless::recall;
+    let mut registry = ToolRegistry::new();
+    registry.register(
+        recall::NAME,
+        recall::schema(),
+        Arc::new(|_| Ok("custom".into())),
+    );
+    let (agent, _home) = recall_agent(true, registry, Arc::new(LosslessRecorder::default()));
+    let schemas = agent.tool_schemas_for_turn(None);
+    let results = block_on(agent.execute_tool_calls(
+        &[recall_call("own", json!({}))],
+        1,
+        1,
+        &schemas,
+        false,
+        None,
+        None,
+        usize::MAX,
+        &mut Vec::new(),
+    ));
+    assert_eq!(results[0].content, "custom");
+    let child = agent.with_delegate_depth(1);
+    assert_eq!(child.tool_schemas_for_turn(Some(schemas)), [recall::schema()]);
 }
 
 #[test]

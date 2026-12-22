@@ -90,6 +90,8 @@ impl AgentLoop {
     }
 
     fn tool_schemas_for_turn(&self, tools: Option<Vec<ToolSchema>>) -> Vec<ToolSchema> {
+        use crate::context::lossless::recall;
+
         let mut schemas = tools.unwrap_or_else(|| {
             let mut registered = self.tool_registry.schemas();
             let (provider, _) = self.extract_provider_and_model(&self.config.model);
@@ -101,18 +103,22 @@ impl AgentLoop {
         // The kanban tools refuse every call below the top level, so a
         // delegated child is not offered them, as upstream hides the kanban
         // toolset from delegated children.
+        let custom_recall = self.tool_registry.get(recall::NAME).is_some();
         if self.delegate_depth > 0 {
-            schemas.retain(|schema| !schema.name.starts_with("kanban_"));
+            // A child can inherit the parent's schemas, but not its archive.
+            schemas.retain(|schema| {
+                !schema.name.starts_with("kanban_")
+                    && (schema.name != recall::NAME || custom_recall)
+            });
         }
         // A turn offered no tools stays without them, and one that brings its
         // own `context_recall` keeps that one.
         if !schemas.is_empty()
+            && !custom_recall
             && self.lossless_archive().is_some()
-            && !schemas
-                .iter()
-                .any(|schema| schema.name == crate::context::lossless::recall::NAME)
+            && !schemas.iter().any(|schema| schema.name == recall::NAME)
         {
-            schemas.push(crate::context::lossless::recall::schema());
+            schemas.push(recall::schema());
         }
         schemas
     }

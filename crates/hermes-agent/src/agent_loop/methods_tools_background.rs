@@ -945,6 +945,7 @@ impl AgentLoop {
             // archives, unless the turn's tools brought their own.
             if let Some((session_id, dir)) = self.lossless_archive().filter(|_| {
                 tc.function.name == crate::context::lossless::recall::NAME
+                    && self.tool_registry.get(&tc.function.name).is_none()
                     && tool_schemas.contains(&crate::context::lossless::recall::schema())
             }) {
                 let result = crate::context::lossless::archive_io(|| {

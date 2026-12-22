@@ -294,7 +294,7 @@ async fn run_summary_turn(agent: &AgentLoop, history: Vec<Message>, stream: bool
 }
 
 #[test]
-fn a_model_summary_replaces_the_heuristic_text_under_the_same_header() {
+fn a_model_summary_keeps_the_heuristic_sections_under_the_same_header() {
     let provider = SummaryScript::new(good_summary, None);
     let (agent, home) = summary_agent(
         summary_config("summary-good", true),
@@ -305,10 +305,9 @@ fn a_model_summary_replaces_the_heuristic_text_under_the_same_header() {
     let heuristic = lossless_summary_text(state.ctx.get_messages());
     block_on(agent.finish_lossless_compaction(&mut state));
 
-    let header = heuristic.lines().next().expect("a header line");
     assert_eq!(
         lossless_summary_text(state.ctx.get_messages()),
-        format!("{header}\n> Model summary.")
+        heuristic.replacen('\n', "\n> Model summary.\n", 1)
     );
     let asked = provider.requests(true);
     assert_eq!(asked.len(), 1);

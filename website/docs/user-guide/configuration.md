@@ -721,9 +721,9 @@ context:
 
 With `lossless`, each automatic compaction first archives the turns it replaces. The summary names that archive. If the write fails, the original messages stay in place. The agent can use `context_recall` to read the exact turns behind a summary or search up to 20 MB of the session's archives, newest first. Recall checks the archive's hash before interpreting its contents.
 
-The session's model can rewrite the built-in summary. The request uses no tools and allows up to 2,048 output tokens. The run includes its usage and cost even when the reply is unusable. A failed call or a 45-second timeout leaves the built-in summary in place.
+The model can add a summary above the built-in notes. The notes keep earlier goals available if a later summary fails. The request uses no tools and allows up to 2,048 output tokens. If the cost guard has selected a cheaper model, the summary uses it too. An unavailable route, a failed call or a 45-second timeout leaves the built-in notes in place.
 
-With a spend cap (`max_cost_usd`), the agent skips the request if the price is unknown or the estimated cost exceeds the remaining budget. If a dispatched request may have incurred a charge that the agent cannot confirm, the run reports an unknown cost. A capped run stops before another model call. Check the provider's usage before resetting a saved session's budget.
+The run counts reported usage and charges even when the reply is unusable. With a spend cap (`max_cost_usd`), the agent skips the request if the price is unknown or the estimated cost exceeds the remaining budget. If the agent cannot confirm a possible charge after dispatch, it keeps the known token counts and reports the total cost as unknown, even without a cap. A capped run stops before another model call. Check the provider's usage before resetting a saved session's budget.
 
 - **Retention.** Archives are kept until the session is deleted, or pruned after `sessions.retention_days` when `sessions.auto_prune` is on. An archive of a session that was never saved, such as a one-shot run, or one written under a different home from the session store, is not removed with it.
 - **Scope.** Delegated agents, background reviews, isolated runs and runs without a session use `compressor`. `/compress` summarises without an archive.

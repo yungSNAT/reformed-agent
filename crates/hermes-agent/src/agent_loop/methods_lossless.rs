@@ -1,9 +1,17 @@
 impl AgentLoop {
+    fn summary_model<'a>(&'a self, state: &'a RunLoopState) -> &'a str {
+        state
+            .forced_runtime_route
+            .as_ref()
+            .map_or(&self.config.model, |route| &route.model)
+    }
+
     // A provider can echo just the wire name. Retain its pricing namespace
     // only for that same model, never for a substituted model or alias.
-    fn summary_pricing_model<'a>(&'a self, model: &'a str) -> &'a str {
-        match self.config.model.split_once(':') {
-            Some((_, name)) if name.trim() == model => &self.config.model,
+    fn summary_pricing_model<'a>(&'a self, state: &'a RunLoopState, model: &'a str) -> &'a str {
+        let selected = self.summary_model(state);
+        match selected.split_once(':') {
+            Some((_, name)) if name.trim() == model => selected,
             _ => model,
         }
     }
@@ -18,7 +26,7 @@ impl AgentLoop {
         if state.summary_spend_unconfirmed || !limit.is_finite() || spent >= limit {
             return false;
         }
-        self.summary_cost_bound(request, model)
+        self.summary_cost_bound(request, self.summary_pricing_model(state, model))
             .is_some_and(|cost| cost.is_finite() && cost >= 0.0 && spent + cost <= limit)
     }
 
@@ -28,7 +36,7 @@ impl AgentLoop {
             completion_tokens: crate::context::lossless::summary::MAX_TOKENS.into(),
             ..Default::default()
         };
-        estimate_usage_cost_usd(&allowance, self.summary_pricing_model(model), &self.config)
+        estimate_usage_cost_usd(&allowance, model, &self.config)
     }
 
     /// Reserve before dispatch. A timeout or interrupt after dispatch cannot
@@ -68,7 +76,7 @@ impl AgentLoop {
                 {
                     return None;
                 }
-                let model = self.summary_pricing_model(&response.model);
+                let model = self.summary_pricing_model(state, &response.model);
                 estimate_usage_cost_usd(usage, model, &self.config)
                     .filter(|v| *v >= 0.0 && (spent + v).is_finite())
             });
@@ -96,7 +104,14 @@ impl AgentLoop {
             return;
         }
         let (request, nonce) = summary::request(&pending.replaced);
-        let target = self.attempt_runtime(None, &self.config.model);
+        let target = self.attempt_runtime(
+            state.forced_runtime_route.as_ref(),
+            self.summary_model(state),
+        );
+        if target.primary_fallback {
+            tracing::debug!("forced summary route unavailable; heuristic summary kept");
+            return;
+        }
         if !self.summary_fits_budget(state, &request, &target.wire_model) {
             tracing::debug!("summary outside budget; heuristic summary kept");
             return;

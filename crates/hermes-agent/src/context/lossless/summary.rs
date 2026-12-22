@@ -132,8 +132,8 @@ pub(crate) fn accept(reply: &str, nonce: &str) -> Option<String> {
     Some(body.to_string())
 }
 
-/// Put `body` in place of the text after the header line of the summary at
-/// `at`, keeping the archive list the next compaction carries over. Each
+/// Insert `body` after the header. Keep the bounded heuristic sections and
+/// archive list for the next compaction, even if its model call fails. Each
 /// body line starts with `> ` and loses the archive list heading, so the next
 /// compaction reads no section item or archive path from it. Returns false,
 /// changing nothing, when `at` holds no summary with a header line.
@@ -151,10 +151,6 @@ pub(crate) fn rewrite(messages: &mut [Message], at: usize, body: &str) -> bool {
     else {
         return false;
     };
-    let list = rest
-        .rfind(ARCHIVE_LIST_HEADING)
-        .map(|i| format!("\n{}", &rest[i..]))
-        .unwrap_or_default();
     let body = body
         .lines()
         .map(|line| {
@@ -165,7 +161,7 @@ pub(crate) fn rewrite(messages: &mut [Message], at: usize, body: &str) -> bool {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let text = format!("{header}\n{body}{list}");
+    let text = format!("{header}\n{body}\n{rest}");
     summary.content = Some(text);
     true
 }

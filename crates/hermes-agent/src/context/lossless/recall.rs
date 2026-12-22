@@ -177,6 +177,7 @@ impl<'a> Archive<'a> {
     fn open(reference: &'a str, session_id: &str, dir: &Path) -> Result<Self, ToolError> {
         let hash = archive_hash(reference).ok_or_else(refused)?;
         let path = dir.join(format!("{}{reference}", session_prefix(session_id)));
+        let path = std::path::absolute(path).map_err(unreadable)?;
         if !path.to_str().is_some_and(is_archive) {
             return Err(refused());
         }
@@ -471,6 +472,9 @@ fn search(query: &str, session_id: &str, dir: &Path, mut budget: u64) -> Result<
             };
             if let Some(text) = &message.content {
                 check("content", text);
+            }
+            if let Some(name) = &message.name {
+                check("name", name);
             }
             for (k, call) in message.tool_calls.iter().flatten().enumerate() {
                 check(&format!("tool_calls[{k}].function.name"), &call.function.name);

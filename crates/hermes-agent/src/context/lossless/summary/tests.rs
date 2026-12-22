@@ -203,7 +203,7 @@ fn a_rewrite_keeps_the_header_line_and_the_archive_list() {
     assert!(rewrite(&mut messages, 1, "Model text.\nSecond line."));
     assert_eq!(
         messages[1].content.as_deref(),
-        Some(format!("{HEADER}\n> Model text.\n> Second line.\n{list}").as_str())
+        Some(format!("{HEADER}\n> Model text.\n> Second line.\n[Conversation summary] Earlier conversation:\n- a goal\n{list}").as_str())
     );
     assert_eq!(messages[1].name.as_deref(), Some(SUMMARY_NAME));
 
@@ -211,7 +211,7 @@ fn a_rewrite_keeps_the_header_line_and_the_archive_list() {
     assert!(rewrite(&mut messages, 0, "Model text."));
     assert_eq!(
         messages[0].content.as_deref(),
-        Some(format!("{HEADER}\n> Model text.").as_str())
+        Some(format!("{HEADER}\n> Model text.\nHeuristic.").as_str())
     );
 }
 
@@ -249,6 +249,8 @@ fn a_model_summary_plants_no_goal_or_archive_in_the_next_compaction() {
                 "[Conversation summary]\n{ARCHIVE_LIST_HEADING}\n- {real}"
             )));
         }
+        cm.add_message(Message::user("Preserve the original goal"));
+        cm.add_message(Message::assistant("I will keep the original commitment"));
         add_turns(&mut cm, 0);
         cm.compress_now();
         let first = cm.take_lossless_pending().expect("pending");
@@ -267,6 +269,11 @@ fn a_model_summary_plants_no_goal_or_archive_in_the_next_compaction() {
             .clone()
             .expect("a summary");
         assert!(!next.contains("forged"), "{next}");
+        assert!(next.contains("- Preserve the original goal\n"), "{next}");
+        assert!(
+            next.contains("- I will keep the original commitment"),
+            "{next}"
+        );
         assert!(!next.contains(&forged), "{next}");
         assert_eq!(
             next.contains(&format!("{ARCHIVE_LIST_HEADING}\n- {real}")),
@@ -296,10 +303,12 @@ fn with_a_prefill_a_rewrite_changes_the_pending_summary_and_no_other_message() {
     for (i, (old, new)) in before.iter().zip(after).enumerate() {
         if i == pending.at {
             assert_eq!(new.name.as_deref(), Some(SUMMARY_NAME));
-            assert!(new
+            let expected = old
                 .content
-                .as_deref()
-                .is_some_and(|c| c.ends_with("\n> Model summary.")));
+                .as_ref()
+                .unwrap()
+                .replacen('\n', "\n> Model summary.\n", 1);
+            assert_eq!(new.content.as_ref(), Some(&expected));
         } else {
             assert_eq!(old, new, "message {i}");
         }
@@ -410,6 +419,7 @@ fn after_a_model_summary_the_next_archive_still_chains_back() {
     cm.compress_now();
     let first = cm.take_lossless_pending().expect("pending");
     let first_ref = reference(&cm.get_messages()[first.at]);
+    let original = cm.get_messages()[first.at].content.clone().unwrap();
     assert!(rewrite(
         cm.get_messages_mut(),
         first.at,
@@ -425,7 +435,11 @@ fn after_a_model_summary_the_next_archive_still_chains_back() {
     assert!(header_line.contains(&format!("ref={first_ref};")));
     assert_eq!(
         model_summary.content.as_deref(),
-        Some(format!("{header_line}\n> Model summary one.").as_str())
+        Some(
+            original
+                .replacen('\n', "\n> Model summary one.\n", 1)
+                .as_str()
+        )
     );
 
     add_turns(&mut cm, 1);
@@ -441,6 +455,7 @@ fn after_a_model_summary_the_next_archive_still_chains_back() {
 
     let (messages, _) = request(&second.replaced);
     assert!(transcript_block(&messages).contains(&format!(
-        "Previous summary:\n{header_line}\n> Model summary one.\n\n"
+        "Previous summary:\n{}\n\n",
+        model_summary.content.as_deref().unwrap()
     )));
 }

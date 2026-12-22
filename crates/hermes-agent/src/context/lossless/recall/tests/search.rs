@@ -12,6 +12,18 @@ fn a_directory_entry_error_marks_the_list_incomplete_but_keeps_later_archives() 
 }
 
 #[test]
+fn a_query_finds_a_tool_result_name_without_the_call() {
+    let (_home, dir) = archive_home();
+    let mut message = Message::tool_result("id", "done");
+    message.name = Some("read_file".into());
+    let reference = put(&dir, "20261214T010203Z", &[message]);
+    assert_eq!(
+        recalled(&dir, json!({"query": "READ_FILE"}))["hits"],
+        json!([{"ref": reference, "i": 0, "in": "name", "excerpt": "read_file"}])
+    );
+}
+
+#[test]
 fn a_query_finds_text_ignoring_case_newest_archive_first() {
     let (_home, dir) = archive_home();
     let long = format!("{}Needle{}", "x".repeat(1_000), "y".repeat(1_000));

@@ -18,6 +18,73 @@ fn summary_budget(session: &str) -> AgentConfig {
 }
 
 #[test]
+fn lossless_summary_uses_the_forced_budget_route() {
+    if run_isolated_agent_test("agent_loop::tests::lossless_summary_uses_the_forced_budget_route") {
+        return;
+    }
+    block_on(async {
+        use wiremock::matchers::{body_partial_json, method};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(body_partial_json(json!({"model": "budget-small"})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "model": "budget-small",
+                "choices": [{"message": {"role": "assistant", "content": "rejected"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 5000, "completion_tokens": 500, "total_tokens": 5500}
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let primary = SummaryScript::new(good_summary, None);
+        let (agent, home) = summary_agent(
+            summary_budget("summary-route"),
+            ToolRegistry::new(),
+            primary.clone(),
+        );
+        let mut state = compacted_run(&agent, &home).await;
+        let mut route = agent.turn_route_cost_guard("custom:budget-small".into());
+        route.base_url = Some(format!("{}/v1", server.uri()));
+        state.forced_runtime_route = Some(route);
+        assert_eq!(
+            agent.summary_pricing_model(&state, "budget-small"),
+            "custom:budget-small"
+        );
+        assert_eq!(
+            agent.summary_pricing_model(&state, "different"),
+            "different"
+        );
+        agent.finish_lossless_compaction(&mut state).await;
+        assert!(primary.requests(true).is_empty());
+        assert_eq!(state.reported_cost(), Some(0.006));
+        server.verify().await;
+    });
+}
+
+#[test]
+fn lossless_summary_skips_an_unavailable_forced_route() {
+    if run_isolated_agent_test(
+        "agent_loop::tests::lossless_summary_skips_an_unavailable_forced_route",
+    ) {
+        return;
+    }
+    let primary = SummaryScript::new(good_summary, None);
+    let (agent, home) = summary_agent(
+        summary_budget("summary-unavailable"),
+        ToolRegistry::new(),
+        primary.clone(),
+    );
+    let mut state = block_on(compacted_run(&agent, &home));
+    let before = state.ctx.get_messages().to_vec();
+    state.forced_runtime_route = Some(agent.turn_route_cost_guard("missing-fixture:small".into()));
+    block_on(agent.finish_lossless_compaction(&mut state));
+    assert!(primary.requests(true).is_empty());
+    assert_eq!(state.ctx.get_messages(), before);
+    assert_eq!(state.reported_cost(), Some(0.0));
+}
+
+#[test]
 fn a_summary_keeps_the_configured_provider_when_the_reply_echoes_the_wire_model() {
     let session = "summary-prefixed-model";
     let config = AgentConfig {
@@ -34,7 +101,7 @@ fn a_summary_keeps_the_configured_provider_when_the_reply_echoes_the_wire_model(
     let store = crate::SessionPersistence::new(home.path());
     assert_eq!(store.session_spend_usd(session).unwrap(), 0.0);
     let mut state = block_on(compacted_run(&agent, &home));
-    assert_eq!(agent.summary_pricing_model("substitute"), "substitute");
+    assert_eq!(agent.summary_pricing_model(&state, "substitute"), "substitute");
     block_on(agent.finish_lossless_compaction(&mut state));
     assert_eq!(provider.requests(true).len(), 1);
     assert_eq!(state.reported_cost(), Some(expected));
@@ -211,6 +278,11 @@ async fn a_missing_price_preserves_token_counts_but_never_reports_a_partial_tota
     state.record_usage(&summary_usage(Some(0.3)));
     state.session_cost_usd = 0.3;
     agent.finish_lossless_compaction(&mut state).await;
+    assert_eq!(state.session_cost_usd, 0.3);
+    assert_eq!(
+        state.accumulated_usage.as_ref().unwrap().estimated_cost,
+        Some(0.3)
+    );
     assert_eq!(state.reported_cost(), None);
     let result =
         AgentLoop::complete_memory_flush(agent.run_unified_loop(&mut state, &RunMode::Blocking))
