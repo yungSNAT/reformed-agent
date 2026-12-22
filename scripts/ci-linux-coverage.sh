@@ -86,18 +86,26 @@ with_timings() (
   trap 'cat "$tools/times"' EXIT
   "$@"
 )
+verify_timings() {
+  if [[ $(cut -d' ' -f1,2 "$tools/times") != $'llvm-profdata merge\nllvm-cov export' ]]; then
+    echo "::error::Expected one llvm-profdata merge followed by one llvm-cov export." >&2
+    return 1
+  fi
+}
+
 # A failed suite must emit completed timings and remain a failure.
-echo probe > "$tools/times"
+printf '%s\n' 'llvm-profdata merge' 'llvm-profdata merge' > "$tools/times"
 if with_timings false > "$tools/probe"; then exit 1; fi
 cmp "$tools/times" "$tools/probe"
+if verify_timings 2>/dev/null; then
+  echo "::error::Timing check accepted a second merge instead of an export." >&2
+  exit 1
+fi
 
 : > "$tools/times"
 with_timings xvfb-run -a cargo llvm-cov nextest --locked --workspace --no-fail-fast --lcov --output-path coverage-rust.lcov \
   2>&1 | tee "$RUNNER_TEMP/reformed-coverage.log"
 
-if [[ $(cut -d' ' -f1,2 "$tools/times") != $'llvm-profdata merge\nllvm-cov export' ]]; then
-  echo "::error::Expected one llvm-profdata merge followed by one llvm-cov export." >&2
-  exit 1
-fi
+verify_timings
 bash "$tools/verify"
 echo "Verified $(wc -l < "$tools/merged") raw profiles."
