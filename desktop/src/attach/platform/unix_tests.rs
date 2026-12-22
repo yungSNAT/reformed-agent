@@ -186,17 +186,16 @@ async fn a_peer_that_closes_before_reading_cannot_accept_a_request() {
         .set_nonblocking(true)
         .expect("nonblocking listener");
     let listener = tokio::net::UnixListener::from_std(listener).expect("listener");
-    let server = async {
-        let (stream, _) = listener.accept().await.expect("accept");
-        // Closing at accept can race peer_cred on macOS. Wait for the write
-        // to start, then close without consuming a single request byte.
-        stream.readable().await.expect("pending request");
-    };
     let payload = json!({"data": "x".repeat(1 << 20)});
     let uid = current_uid().expect("user ID");
     let socket = home.join("gateway.sock");
-    let (reply, ()) = tokio::time::timeout(Duration::from_secs(5), async {
-        tokio::join!(query(&socket, uid, &payload), server)
+    let reply = tokio::time::timeout(Duration::from_secs(5), async {
+        // Test a failed write, not a disconnect during peer verification.
+        let stream = super::verified_connection(&socket, uid)
+            .await
+            .expect("verified peer");
+        drop(listener.accept().await.expect("accept"));
+        super::exchange(stream, &payload).await
     })
     .await
     .expect("request did not finish");
