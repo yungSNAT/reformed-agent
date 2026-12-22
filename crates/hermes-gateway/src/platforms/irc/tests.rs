@@ -352,26 +352,34 @@ async fn tls_mode_against_plain_socket_fails_closed() {
 async fn server_disconnect_marks_adapter_stopped() {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = listener.local_addr().expect("addr").port();
+    let (disconnect, registered) = tokio::sync::oneshot::channel();
     let server = tokio::spawn(async move {
-        let Ok((stream, _)) = listener.accept().await else {
-            return;
-        };
+        let (stream, _) = listener.accept().await.expect("accept");
         let (r, mut w) = stream.into_split();
         let mut lines = BufReader::new(r).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
+        while let Some(line) = lines.next_line().await.expect("registration line") {
             if line.starts_with("NICK ") {
-                let _ = w.write_all(b":srv 001 hermes :Welcome\r\n").await;
-                let _ = w.shutdown().await;
-                break;
+                w.write_all(b":srv 001 hermes :Welcome\r\n")
+                    .await
+                    .expect("welcome");
+                registered.await.expect("registration completed");
+                w.shutdown().await.expect("disconnect");
+                return;
             }
         }
+        panic!("client disconnected before NICK");
     });
     let adapter = fixture_irc_adapter(port, false);
     adapter.start().await.expect("start");
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
-    while adapter.is_running() && tokio::time::Instant::now() < deadline {
-        tokio::time::sleep(std::time::Duration::from_millis(15)).await;
-    }
-    assert!(!adapter.is_running());
-    let _ = server.await;
+    assert!(adapter.is_running());
+    disconnect.send(()).expect("release server");
+    server.await.expect("server task");
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while adapter.is_running() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("adapter stops on EOF");
+    adapter.stop().await.expect("clean up session");
 }
