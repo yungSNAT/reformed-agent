@@ -11,7 +11,9 @@
       "review_date": "2027-03-22",
       "rationale": "The pinned upstream client checks redirect destinations against its URL safety policy. The Rust platform API client also rejects changes of origin and targets with embedded user information. Configure the final HTTPS endpoint directly because an HTTP upgrade changes the scheme. Media downloads, including Weixin CDN requests, follow the shared media URL checks. Clients with redirects disabled still stop at the first response.",
       "path_prefixes": [
-        "gateway/platforms/base.py"
+        "gateway/platforms/base.py",
+        "crates/hermes-gateway/src/adapter.rs",
+        "crates/hermes-gateway/src/platforms/weixin.rs"
       ]
     },
     {

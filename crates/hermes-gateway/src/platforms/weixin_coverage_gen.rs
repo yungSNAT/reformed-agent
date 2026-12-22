@@ -20,6 +20,17 @@ fn make_adapter(base: &str) -> WeChatAdapter {
     WeChatAdapter::new(test_config(base)).expect("adapter")
 }
 
+// Route every request to the test server. Use the same literal as the
+// shared media tests so the normal URL checks run without a DNS lookup.
+const MOCK_CDN: &str = "http://93.184.216.34";
+
+fn media_config(server: &MockServer) -> WeixinConfig {
+    let mut config = test_config(&server.uri());
+    config.cdn_base_url = MOCK_CDN.into();
+    config.proxy.http_proxy = Some(server.uri());
+    config
+}
+
 fn text_items(t: &str) -> Value {
     serde_json::json!([{ "type": 1, "text_item": { "text": t } }])
 }
@@ -206,7 +217,7 @@ async fn download_and_decrypt_media_via_mock_cdn() {
         .respond_with(ResponseTemplate::new(404).set_body_string("nope"))
         .mount(&server)
         .await;
-    let mut a = make_adapter(&server.uri());
+    let mut a = WeChatAdapter::new(media_config(&server)).unwrap();
     Arc::get_mut(&mut a.inner).unwrap().client = Client::builder()
         .user_agent("platform-api-only")
         .build()
@@ -223,7 +234,7 @@ async fn download_and_decrypt_media_via_mock_cdn() {
     .unwrap();
     assert_eq!(out, plaintext.to_vec());
 
-    let raw_url = format!("{}/raw", server.uri());
+    let raw_url = format!("{MOCK_CDN}/raw");
     let out = WeChatAdapter::download_and_decrypt_media(
         &a.inner,
         None,
@@ -235,7 +246,7 @@ async fn download_and_decrypt_media_via_mock_cdn() {
     .unwrap();
     assert_eq!(out, b"raw".to_vec());
 
-    let missing = format!("{}/missing", server.uri());
+    let missing = format!("{MOCK_CDN}/missing");
     let err = WeChatAdapter::download_and_decrypt_media(
         &a.inner,
         None,
@@ -246,6 +257,18 @@ async fn download_and_decrypt_media_via_mock_cdn() {
     .await
     .unwrap_err();
     assert!(matches!(err, GatewayError::ConnectionFailed(ref m) if m.contains("404")));
+    let rejected = WeChatAdapter::download_and_decrypt_media(
+        &a.inner,
+        None,
+        None,
+        Some("invalid media URL"),
+        Duration::from_secs(1),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(rejected, GatewayError::ConnectionFailed(ref m) if m == "Weixin media URL failed validation")
+    );
     let requests = server.received_requests().await.unwrap();
     assert_eq!(requests.len(), 3);
     assert!(requests.iter().all(|request| request
@@ -344,7 +367,7 @@ async fn inbound_files_deliver_text_and_cached_attachments() {
     let dir = tempfile::tempdir().expect("temporary cache");
     let cache_dir = dir.path().join("media");
     let message = deliver_with_cache(
-        test_config(&server.uri()),
+        media_config(&server),
         json!({
             "from_user_id": "u1",
             "item_list": [
@@ -363,7 +386,7 @@ async fn inbound_files_deliver_text_and_cached_attachments() {
                             "type": 4,
                             "file_item": {
                                 "file_name": "appendix",
-                                "media": { "full_url": format!("{}/appendix", server.uri()) }
+                                "media": { "full_url": format!("{MOCK_CDN}/appendix") }
                             }
                         }
                     }
@@ -410,8 +433,8 @@ async fn inbound_media_preserves_downloaded_bytes_and_skips_an_unavailable_cache
         .expect(4)
         .mount(&server)
         .await;
-    let adapter = make_adapter(&server.uri());
-    let full_url = format!("{}/media", server.uri());
+    let adapter = WeChatAdapter::new(media_config(&server)).unwrap();
+    let full_url = format!("{MOCK_CDN}/media");
     let dir = tempfile::tempdir().expect("temporary cache");
 
     for (item_type, item_field, extension, label) in [
@@ -441,7 +464,7 @@ async fn inbound_media_preserves_downloaded_bytes_and_skips_an_unavailable_cache
     let unavailable = dir.path().join("occupied");
     std::fs::write(&unavailable, b"original").unwrap();
     let message = deliver_with_cache(
-        test_config(&server.uri()),
+        media_config(&server),
         json!({
              "from_user_id": "u1",
              "item_list": [

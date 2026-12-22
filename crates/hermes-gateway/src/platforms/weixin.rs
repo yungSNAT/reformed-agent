@@ -414,6 +414,9 @@ impl WeChatAdapter {
         url: &str,
         timeout: Duration,
     ) -> Result<Vec<u8>, GatewayError> {
+        crate::media::check_media_url(url).map_err(|_| {
+            GatewayError::ConnectionFailed("Weixin media URL failed validation".into())
+        })?;
         let resp = inner
             .base
             .media_client()?
