@@ -2,7 +2,7 @@ use serde_json::json;
 
 use super::sign_line;
 use crate::platforms::line::webhook::{
-    parse_line_events, strip_markdown_preserving_urls, verify_line_signature,
+    parse_line_events, strip_markdown_preserving_urls, validate_image_url, verify_line_signature,
 };
 
 #[test]
@@ -77,6 +77,56 @@ fn line_event_parsing_covers_user_group_room_postback_and_rejects_unknown() {
         ("R1", "action=fetch")
     );
     assert!(parse_line_events(&json!({})).is_empty());
+}
+
+#[test]
+fn signed_payload_accepts_one_mib_and_rejects_one_extra_byte() {
+    let adapter = super::fixture_line_adapter("http://127.0.0.1:9".into());
+    let mut body = b"{}".to_vec();
+    body.resize(1 << 20, b' ');
+    let sig = sign_line("line-fixture-secret", &body);
+    adapter
+        .verify_and_parse_webhook(&body, Some(&sig))
+        .expect("one MiB");
+    body.push(b' ');
+    let error = adapter
+        .verify_and_parse_webhook(&body, Some(&sig))
+        .expect_err("over limit");
+    assert!(error.to_string().contains("exceeds maximum size"));
+}
+
+#[test]
+fn images_require_https_and_reject_user_information() {
+    for url in [
+        "https://user@media.example.test/photo.jpg",
+        "https://:pw@media.example.test/photo.jpg",
+        "https://media.example.test/a\tb",
+        "http://media.example.test/photo.jpg",
+    ] {
+        assert!(validate_image_url(url).is_err(), "{url:?}");
+    }
+}
+
+#[tokio::test]
+async fn adding_a_reply_discards_expired_tokens_and_preserves_other_chats() {
+    let adapter = super::fixture_line_adapter("http://127.0.0.1:9".into());
+    adapter
+        .stash_reply_token("first", "first-token".into())
+        .await;
+    adapter
+        .reply_tokens
+        .lock()
+        .await
+        .insert("expired".into(), ("old".into(), std::time::Instant::now()));
+    adapter
+        .stash_reply_token("second", "second-token".into())
+        .await;
+    assert!(!adapter.reply_tokens.lock().await.contains_key("expired"));
+    assert_eq!(
+        adapter.take_valid_reply_token("first").await.as_deref(),
+        Some("first-token")
+    );
+    assert!(adapter.take_valid_reply_token("first").await.is_none());
 }
 
 #[tokio::test]

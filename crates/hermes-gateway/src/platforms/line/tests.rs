@@ -41,11 +41,12 @@ fn config_and_url_validation_cover_extra_fields_and_errors() {
     let platform = PlatformConfig {
         enabled: true,
         token: Some("line-tok".into()),
-        allowed_users: vec!["U1".into()],
+        allowed_users: vec![" U1 ".into(), " ".into()],
         extra,
         ..Default::default()
     };
     let cfg = LineConfig::from_platform_config(&platform);
+    assert_eq!(cfg.allowed_users, ["U1"]);
     let dbg = format!("{cfg:?}");
     assert!(dbg.contains("channel_access_token") && dbg.contains("fp="));
     assert!(!dbg.contains("line-tok") && !dbg.contains("sec-1"));
@@ -91,6 +92,8 @@ fn api_base_url_validator_rejects_unsafe_urls() {
     for bad_base in [
         "",
         "http://api.line.me",
+        "https://user@line.example.test",
+        "https://:pw@line.example.test",
         "https://u:p@api.line.me",
         "https://api.line.me?x=1",
         "https://api.line.me#frag",
@@ -440,7 +443,20 @@ async fn default_blank_fallback_reply_cap_transport_errors_and_dedup_eviction() 
             .stash_reply_token(&format!("C{i}"), format!("rt-{i}"))
             .await;
     }
-    assert!(adapter.reply_tokens.lock().await.len() <= super::MAX_REPLY_TOKENS);
+    assert_eq!(
+        adapter.reply_tokens.lock().await.len(),
+        super::MAX_REPLY_TOKENS
+    );
+    let newest = format!("C{}", super::MAX_REPLY_TOKENS);
+    adapter.stash_reply_token(&newest, "refreshed".into()).await;
+    assert_eq!(
+        adapter.reply_tokens.lock().await.len(),
+        super::MAX_REPLY_TOKENS
+    );
+    assert_eq!(
+        adapter.take_valid_reply_token(&newest).await.as_deref(),
+        Some("refreshed")
+    );
     let mut seen = std::collections::VecDeque::new();
     for i in 0..=super::MAX_DEDUP_IDS {
         LineAdapter::remember_id(&mut seen, format!("ev-{i}"));
