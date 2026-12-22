@@ -455,6 +455,7 @@ async fn default_blank_fallback_reply_cap_transport_errors_and_dedup_eviction() 
 
 #[tokio::test]
 async fn transport_timeout_and_protocol_error_classification() {
+    use reqwest::Client;
     use tokio::io::AsyncWriteExt;
     let slow = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -465,13 +466,10 @@ async fn transport_timeout_and_protocol_error_classification() {
         let _c = slow.accept().await;
         let _ = done_rx.await;
     });
-    let short = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_millis(25))
-        .no_proxy()
-        .build()
-        .expect("client");
-    let to_err = short
+    let client = Client::builder().no_proxy().build().expect("client");
+    let to_err = client
         .get(format!("http://{slow_addr}"))
+        .timeout(std::time::Duration::from_millis(25))
         .send()
         .await
         .expect_err("timeout");
@@ -488,8 +486,9 @@ async fn transport_timeout_and_protocol_error_classification() {
             let _ = sock.write_all(b"NOTHTTP\r\n\r\n").await;
         }
     });
-    let other_err = short
+    let other_err = client
         .get(format!("http://{garbled_addr}"))
+        .timeout(std::time::Duration::from_secs(2))
         .send()
         .await
         .expect_err("protocol");
