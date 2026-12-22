@@ -1,13 +1,9 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde_json::Value;
 
 mod support;
-use support::RustTests;
-
-fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
+use support::{repo_root, RustTests};
 
 fn read_json(path: &str) -> Value {
     let full = repo_root().join(path);
