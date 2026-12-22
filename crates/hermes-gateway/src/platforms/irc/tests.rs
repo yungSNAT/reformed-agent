@@ -76,6 +76,10 @@ fn protocol_parsing_sanitisation_and_utf8_chunking_are_safe() {
 #[test]
 fn outbound_frames_respect_the_wire_limit_before_writing() {
     assert_eq!(super::protocol::privmsg_byte_budget("#a", usize::MAX), 498);
+    assert_eq!(
+        super::protocol::privmsg_byte_budget("#café", usize::MAX),
+        494
+    );
     let mut wire = Vec::new();
     let full = "é".repeat(255);
     write_irc_line(&mut wire, &full).expect("510 bytes plus CRLF");
