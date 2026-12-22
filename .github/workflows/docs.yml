@@ -11,6 +11,7 @@ on:
     paths:
       - .github/workflows/docs.yml
       - website/**
+      - plugins/platforms/photon/sidecar/domutils-compat/**
       - scripts/install.sh
       - scripts/install.ps1
       - crates/hermes-parity-tools/**
@@ -20,6 +21,7 @@ on:
     paths:
       - .github/workflows/docs.yml
       - website/**
+      - plugins/platforms/photon/sidecar/domutils-compat/**
       - scripts/install.sh
       - scripts/install.ps1
       - crates/hermes-parity-tools/**
