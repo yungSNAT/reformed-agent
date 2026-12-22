@@ -1183,8 +1183,13 @@ mod cli_chat_skills_extra_tests {
         )
         .await
         .is_err());
-        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed = tokio::net::TcpSocket::new_v4().expect("socket");
+        closed
+            .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+            .expect("bind");
         let proxy = format!("http://{}", closed.local_addr().unwrap());
+        // macOS drops, not refuses, a connection to a port that is not listening.
+        #[cfg(target_os = "macos")]
         drop(closed);
         std::env::set_var("HTTPS_PROXY", &proxy);
         std::env::remove_var("NO_PROXY");

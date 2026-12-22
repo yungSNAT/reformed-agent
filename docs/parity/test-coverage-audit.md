@@ -10,11 +10,11 @@
 
 | Metric | Value |
 | --- | ---: |
-| `tracked_behavior_rows` | 501 |
-| `covered_behavior_rows` | 46 |
-| `tracked_behavior_coverage_ratio` | 0.0918 |
-| `coverage_manifest_entries` | 491 |
-| `coverage_manifest_entries_with_valid_rust_tests` | 36 |
+| `tracked_behavior_rows` | 502 |
+| `covered_behavior_rows` | 47 |
+| `tracked_behavior_coverage_ratio` | 0.0936 |
+| `coverage_manifest_entries` | 492 |
+| `coverage_manifest_entries_with_valid_rust_tests` | 37 |
 | `coverage_manifest_deferred_entries` | 455 |
 | `coverage_manifest_not_rechecked_entries` | 0 |
 | `missing_rust_test_refs` | 0 |
@@ -29,7 +29,7 @@
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | `docs/parity/python-test-suite-coverage.json` | 164 | 10 | 154 | 0 | 46 | 0 |
 | `docs/parity/hermes-cli-test-coverage.json` | 144 | 5 | 139 | 0 | 11 | 0 |
-| `docs/parity/ui-tui-source-coverage.json` | 183 | 21 | 162 | 0 | 18 | 0 |
+| `docs/parity/ui-tui-source-coverage.json` | 184 | 22 | 162 | 0 | 22 | 0 |
 
 ## Test Intent Domains
 

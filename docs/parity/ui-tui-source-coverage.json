@@ -1,6 +1,6 @@
 {
   "summary": {
-    "covered_paths": 21,
+    "covered_paths": 22,
     "required_backlog_classification_paths": [
       "ui-tui",
       "ui-tui/packages",
@@ -332,6 +332,37 @@
       "ticket": 924,
       "ledger": "docs/upstream-sync.md#terminal-evidence-at-v0236",
       "review_date": "2027-02-10"
+    },
+    {
+      "path": "ui-tui/packages/hermes-ink/src/ink/hooks/use-tab-status.ts",
+      "classification_path": "ui-tui/packages",
+      "status": "covered_by_rust_primary_tui_contracts",
+      "coverage_kind": "rust_primary_tui_or_documented_divergence",
+      "coverage_tags": [
+        "rust_primary_tui",
+        "package_surface",
+        "terminal_rendering"
+      ],
+      "rationale": "The native terminal sends OSC 21337 for idle, working and waiting states. It keeps the sidebar text colour under terminal control, uses a palette dot, honours opt-out and clears the indicator on exit. Tests check tmux, screen and Kitty framing, repeated states, clearing and failed writes. A PTY test verifies the actual start and exit sequences.",
+      "rust_tests": [
+        {
+          "file": "crates/hermes-cli/src/tui/tab_status.rs",
+          "name": "tab_status_is_opt_in_and_respects_an_explicit_opt_out"
+        },
+        {
+          "file": "crates/hermes-cli/src/tui/tab_status.rs",
+          "name": "tab_status_emits_distinct_indicators_and_clears_stale_fields"
+        },
+        {
+          "file": "crates/hermes-cli/src/tui/tab_status.rs",
+          "name": "tab_status_retries_a_failed_write_without_claiming_the_update"
+        },
+        {
+          "file": "crates/hermes-cli/tests/e2e_native_tui.rs",
+          "name": "native_tui_sets_and_clears_an_opted_in_tab_without_transcript_text"
+        }
+      ],
+      "cited_upstream_blob": "a3cdf17bc2ea25d2715b9f15ddd331dc765e6d65"
     },
     {
       "path": "ui-tui/packages/hermes-ink/src/ink/hooks/use-terminal-title.ts",

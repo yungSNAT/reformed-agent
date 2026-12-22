@@ -558,17 +558,17 @@
         "ui-tui/src/lib/virtualHeights.ts",
         "ui-tui/src/theme.ts"
       ],
-      "entries": 183,
+      "entries": 184,
       "missing_rust_test_refs": [],
       "missing_rust_tests_entries": [],
       "not_rechecked_entries": [],
       "path": "docs/parity/ui-tui-source-coverage.json",
-      "referenced_rust_tests": 18,
+      "referenced_rust_tests": 22,
       "status_counts": {
-        "covered_by_rust_primary_tui_contracts": 21,
+        "covered_by_rust_primary_tui_contracts": 22,
         "deferred_not_covered": 162
       },
-      "valid_entries_with_rust_tests": 21
+      "valid_entries_with_rust_tests": 22
     }
   ],
   "critical_gaps": [],
@@ -678,10 +678,10 @@
   },
   "summary": {
     "coverage_manifest_deferred_entries": 455,
-    "coverage_manifest_entries": 491,
-    "coverage_manifest_entries_with_valid_rust_tests": 36,
+    "coverage_manifest_entries": 492,
+    "coverage_manifest_entries_with_valid_rust_tests": 37,
     "coverage_manifest_not_rechecked_entries": 0,
-    "covered_behavior_rows": 46,
+    "covered_behavior_rows": 47,
     "divergence_errors": 0,
     "divergence_review_overdue": 0,
     "divergence_unowned": 0,
@@ -691,7 +691,7 @@
     "test_intent_mapping_ratio": 1.0,
     "test_intents_mapped": 10,
     "test_intents_total": 10,
-    "tracked_behavior_coverage_ratio": 0.0918,
-    "tracked_behavior_rows": 501
+    "tracked_behavior_coverage_ratio": 0.0936,
+    "tracked_behavior_rows": 502
   }
 }
