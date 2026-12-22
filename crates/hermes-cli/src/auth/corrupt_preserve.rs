@@ -18,7 +18,7 @@ use hermes_config::FileIdentity;
 use hermes_core::secret_values::{json_error_at, register_credential_json};
 use hermes_core::AgentError;
 use serde::de::{self, MapAccess, Visitor};
-use serde::{Deserialize, Deserializer};
+use serde::Deserializer;
 use serde_json::Value;
 
 use super::AuthStore;
@@ -199,7 +199,7 @@ pub(super) fn preserve_corrupt_bytes(target: &Path, bytes: &[u8]) -> io::Result<
     write_and_publish_slot(&parent, &base, &slot, bytes)
 }
 
-fn deserialize_unique_providers<'de, D>(
+pub(super) fn deserialize_unique_providers<'de, D>(
     deserializer: D,
 ) -> Result<BTreeMap<String, Value>, D::Error>
 where
@@ -232,20 +232,7 @@ where
     deserializer.deserialize_any(UniqueProvidersVisitor)
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct AuthStoreForSave {
-    #[serde(default = "super::default_auth_store_version")]
-    version: u32,
-    #[serde(default, deserialize_with = "deserialize_unique_providers")]
-    providers: BTreeMap<String, Value>,
-    #[serde(default)]
-    active_provider: Option<String>,
-    #[serde(default)]
-    updated_at: Option<String>,
-}
-
-fn parse_auth_object_bytes(path: &Path, slice: &[u8]) -> Result<AuthStore, AgentError> {
+pub(super) fn parse_auth_object_bytes(path: &Path, slice: &[u8]) -> Result<AuthStore, AgentError> {
     // Value would silently keep the last occurrence of a nested key.
     if !std::str::from_utf8(slice)
         .is_ok_and(|text| hermes_core::audit_ledger::reject_duplicate_json_keys(text).is_ok())
@@ -255,17 +242,10 @@ fn parse_auth_object_bytes(path: &Path, slice: &[u8]) -> Result<AuthStore, Agent
             path.display()
         )));
     }
-    serde_json::from_slice::<AuthStoreForSave>(slice)
-        .map(|parsed| AuthStore {
-            version: parsed.version,
-            providers: parsed.providers,
-            active_provider: parsed.active_provider,
-            updated_at: parsed.updated_at,
-        })
-        .map_err(|e| {
-            let at = json_error_at(&e);
-            AgentError::Config(format!("parse {}: {at}", path.display()))
-        })
+    serde_json::from_slice(slice).map_err(|e| {
+        let at = json_error_at(&e);
+        AgentError::Config(format!("parse {}: {at}", path.display()))
+    })
 }
 
 fn io_read_err(path: &Path, err: io::Error) -> AgentError {
@@ -298,10 +278,8 @@ pub(super) fn load_auth_store_for_save(path: &Path) -> Result<AuthStore, AgentEr
             let preserved = preserve_corrupt_bytes(&target, &bytes).map_err(|err| {
                 AgentError::Io(format!("cannot preserve corrupt {}: {err}", path.display()))
             })?;
-            tracing::warn!(
-                backup = %preserved.display(),
-                "auth store is invalid; preserved original bytes before rebuilding"
-            );
+            let backup = preserved.display();
+            tracing::warn!(%backup, "Preserved the invalid auth store before rebuilding");
             Ok(AuthStore::default())
         }
     }

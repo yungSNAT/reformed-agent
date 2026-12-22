@@ -42,7 +42,7 @@ const TOKEN_STORE_KEY_ENV: &str = "HERMES_TOKEN_STORE_KEY_B64";
 
 type TokenCache = HashMap<String, OAuthCredential>;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OAuthCredential {
     pub provider: String,
     pub access_token: String,
@@ -172,8 +172,8 @@ impl FileTokenStore {
     }
 
     /// Commits `replacement` for `provider` under the store lock only if the
-    /// on-disk entry still carries the exact `(access_token, refresh_token)`
-    /// pair in `expected`. When another writer saved a newer credential while
+    /// on-disk entry still matches `expected`, including scope, type and expiry.
+    /// When another writer saved a newer credential while
     /// the refresh was in flight, keeps and returns that on-disk credential
     /// without overwriting it. When `provider` was removed, returns `Ok(None)`
     /// without resurrecting it.
@@ -185,10 +185,7 @@ impl FileTokenStore {
     ) -> Result<Option<OAuthCredential>, AgentError> {
         let _lock = lock_store_file(&self.path).await?;
         let (mut current, _) = load_token_cache(&self.path, &self.key).await?;
-        if current.get(provider).is_some_and(|on_disk| {
-            on_disk.access_token == expected.access_token
-                && on_disk.refresh_token == expected.refresh_token
-        }) {
+        if current.get(provider) == Some(expected) {
             current.insert(provider.to_string(), replacement.clone());
             self.save(current).await?;
             Ok(Some(replacement))
@@ -283,10 +280,17 @@ async fn lock_resolved_with_suffix(store: &Path, suffix: &str) -> std::io::Resul
     })
     .await
     .map_err(std::io::Error::other)??;
-    // Leave blocking workers free for the lock holder's filesystem calls.
+    wait_for_store_lock(|| file.try_lock()).await?;
+    Ok(file)
+}
+
+// Leave blocking workers free for the lock holder's filesystem calls.
+async fn wait_for_store_lock(
+    mut attempt: impl FnMut() -> Result<(), std::fs::TryLockError>,
+) -> std::io::Result<()> {
     loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(file),
+        match attempt() {
+            Ok(()) => return Ok(()),
             Err(std::fs::TryLockError::WouldBlock) => {
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }

@@ -297,6 +297,37 @@ async fn concurrent_refreshes() {
 }
 
 #[tokio::test]
+async fn refresh_preserves_concurrent_metadata_changes_with_unchanged_tokens() {
+    let (_dir, store) = temp_store().await;
+    let expected = cred("test", "current", Some("renew"), -10);
+    let replacement = cred("test", "stale", None, 3600);
+    for saved in [
+        OAuthCredential {
+            scope: Some("read".into()),
+            ..expected.clone()
+        },
+        OAuthCredential {
+            token_type: "DPoP".into(),
+            ..expected.clone()
+        },
+        OAuthCredential {
+            expires_at: None,
+            ..expected.clone()
+        },
+    ] {
+        store.upsert(saved.clone()).await.unwrap();
+        let actual = store
+            .compare_and_swap_refresh("test", &expected, replacement.clone())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(actual, saved);
+        assert_eq!(store.get("test").await, Some(saved.clone()));
+        assert_eq!(store.reload_provider("test").await.unwrap(), Some(saved));
+    }
+}
+
+#[tokio::test]
 async fn compare_and_swap_checks_refresh_token_and_lock_suffix_varies_by_provider() {
     assert_ne!(
         crate::provider_refresh_lock_suffix("codex"),
@@ -304,8 +335,11 @@ async fn compare_and_swap_checks_refresh_token_and_lock_suffix_varies_by_provide
     );
     let (_dir, store) = temp_store().await;
     let seed = cred("codex", "same-access", Some("rt-on-disk"), -10);
+    let expected_diff_rt = OAuthCredential {
+        refresh_token: Some("rt-stale".into()),
+        ..seed.clone()
+    };
     store.upsert(seed).await.expect("seed");
-    let expected_diff_rt = cred("codex", "same-access", Some("rt-stale"), -10);
     let out = store
         .compare_and_swap_refresh(
             "codex",

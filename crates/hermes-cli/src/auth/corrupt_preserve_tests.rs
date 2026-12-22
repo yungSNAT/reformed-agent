@@ -48,7 +48,19 @@ fn save_preserves_corrupt_or_non_object_store_and_rebuilds() {
     let path = dir.path().join("auth.json");
 
     fs::write(&path, b"{truncated-json").expect("seed corrupt json");
-    save_provider_auth_state_at(&path, "openai", json!({"token": "fresh-1"})).expect("rebuild");
+    let log = dir.path().join("warnings.log");
+    let warnings = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::WARN)
+        .with_ansi(false)
+        .with_writer(fs::File::create(&log).unwrap())
+        .finish();
+    tracing::subscriber::with_default(warnings, || {
+        save_provider_auth_state_at(&path, "openai", json!({"token": "fresh-1"})).expect("rebuild");
+    });
+    let warning = fs::read_to_string(log).unwrap();
+    assert!(warning.contains("backup="));
+    assert!(warning.contains(&dir.path().join("auth.json.corrupt").display().to_string()));
+    assert!(!warning.contains("truncated-json") && !warning.contains("fresh-1"));
     assert_eq!(
         fs::read(dir.path().join("auth.json.corrupt")).expect("backup 0"),
         b"{truncated-json"
@@ -103,6 +115,46 @@ fn valid_object_with_malformed_or_duplicate_providers_is_refused_untouched() {
             .expect_err("must refuse malformed or duplicate providers");
         assert!(err.to_string().contains("parse"), "{err}");
         assert_eq!(fs::read(&path).unwrap(), original);
+        assert!(!dir.path().join("auth.json.corrupt").exists());
+    }
+}
+
+#[test]
+fn provider_updates_preserve_the_upstream_credential_pool() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("auth.json");
+    for pool in [
+        json!({"peer": [{"name": "first", "options": {"priority": 2}}, {"name": "second"}]}),
+        json!({}),
+        json!(null),
+    ] {
+        let source = json!({"credential_pool": pool, "providers": {"peer": {"keep": true}}});
+        fs::write(&path, source.to_string()).unwrap();
+        save_provider_auth_state_at(&path, "current", json!({"new": true})).unwrap();
+        let read =
+            || serde_json::from_slice::<serde_json::Value>(&fs::read(&path).unwrap()).unwrap();
+        let saved = read();
+        assert_eq!(saved.get("credential_pool"), Some(&pool));
+        assert_eq!(saved["providers"]["current"], json!({"new": true}));
+        assert!(clear_provider_auth_state_at(&path, "current").unwrap());
+        let cleared = read();
+        assert_eq!(cleared.get("credential_pool"), Some(&pool));
+        assert_eq!(cleared["providers"], source["providers"]);
+    }
+}
+
+#[test]
+fn clearing_a_provider_refuses_ambiguous_or_unsupported_sections() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("auth.json");
+    for source in [
+        r#"{"providers":{"current":{}},"other":{"keep":true}}"#,
+        r#"{"providers":{"current":{}},"credential_pool":{"peer":[],"peer":[{}]}}"#,
+        r#"{"providers":{"current":{}},"credential_pool":42}"#,
+    ] {
+        fs::write(&path, source).unwrap();
+        assert!(clear_provider_auth_state_at(&path, "current").is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), source);
         assert!(!dir.path().join("auth.json.corrupt").exists());
     }
 }
@@ -288,17 +340,34 @@ fn unix_skips_non_private_slot_and_sets_0600_on_backups() {
     fs::write(&path, payload).expect("seed auth");
     save_provider_auth_state_at(&path, "openai", json!({"token": "ok"})).expect("preserve");
 
-    // Non-NotFound slot open error (PermissionDenied) propagates directly instead of treating slot as vacant.
+    // A privileged process may still read mode 000. In that case the slot
+    // must be skipped as non-private rather than reused or overwritten.
+    let check_blocked_slot = |auth: &std::path::Path, slot: &std::path::Path| {
+        let original = fs::read(slot).unwrap();
+        fs::set_permissions(slot, fs::Permissions::from_mode(0o000)).expect("chmod 000");
+        let access = fs::File::open(slot);
+        let result = super::corrupt_preserve::preserve_corrupt_bytes(auth, payload);
+        fs::set_permissions(slot, fs::Permissions::from_mode(0o600)).expect("restore 600");
+        let next = slot.with_extension("corrupt.1");
+        match access {
+            Ok(_) => {
+                assert_eq!(result.unwrap(), next);
+                assert_eq!(fs::read(next).unwrap(), payload);
+            }
+            Err(err) => {
+                assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+                assert_eq!(result.unwrap_err().kind(), err.kind());
+                assert!(!next.exists());
+            }
+        }
+        assert_eq!(fs::read(slot).unwrap(), original);
+    };
     let perm_dir = tempfile::tempdir().expect("perm tempdir");
     let perm_auth = perm_dir.path().join("auth.json");
     let perm_slot0 = perm_dir.path().join("auth.json.corrupt");
     fs::write(&perm_auth, payload).expect("seed auth");
     fs::write(&perm_slot0, payload).expect("seed slot0");
-    fs::set_permissions(&perm_slot0, fs::Permissions::from_mode(0o000)).expect("chmod 000");
-    let perm_err = super::corrupt_preserve::preserve_corrupt_bytes(&perm_auth, payload)
-        .expect_err("unreadable slot must fail rather than treat slot as vacant");
-    fs::set_permissions(&perm_slot0, fs::Permissions::from_mode(0o600)).expect("restore 600");
-    assert_eq!(perm_err.kind(), std::io::ErrorKind::PermissionDenied);
+    check_blocked_slot(&perm_auth, &perm_slot0);
 
     let slot2 = dir.path().join("auth.json.corrupt.2");
     assert_eq!(fs::read(&slot2).unwrap(), payload);
@@ -321,16 +390,13 @@ fn unix_skips_non_private_slot_and_sets_0600_on_backups() {
         super::corrupt_preserve::load_auth_store_for_save(&file_parent.join("auth.json")).is_err()
     );
 
-    // Unreadable slot (PermissionDenied != NotFound) must propagate Err instead of overwriting.
+    // The same rule applies to a slot containing a different backup.
     let dir_perm = tempfile::tempdir().expect("tempdir perm");
     let auth_perm = dir_perm.path().join("auth.json");
     fs::write(&auth_perm, payload).expect("seed auth");
     let blocked_slot = dir_perm.path().join("auth.json.corrupt");
-    fs::write(&blocked_slot, payload).expect("seed blocked slot");
-    fs::set_permissions(&blocked_slot, fs::Permissions::from_mode(0o000)).expect("chmod 000");
-    let perm_res = super::corrupt_preserve::preserve_corrupt_bytes(&auth_perm, payload);
-    fs::set_permissions(&blocked_slot, fs::Permissions::from_mode(0o600)).expect("restore perm");
-    assert!(perm_res.is_err());
+    fs::write(&blocked_slot, b"previous backup").expect("seed blocked slot");
+    check_blocked_slot(&auth_perm, &blocked_slot);
 }
 
 #[test]
@@ -362,8 +428,11 @@ fn corrupt_preserve_slot_matching_and_providers_visitor_edge_cases() {
     );
 
     // Non-map providers field triggers UniqueProvidersVisitor::expecting message.
-    let err =
-        serde_json::from_str::<super::corrupt_preserve::AuthStoreForSave>(r#"{"providers": 42}"#)
-            .expect_err("non-map providers must fail");
+    let err = serde_json::from_str::<super::AuthStore>(r#"{"providers": 42}"#)
+        .expect_err("non-map providers must fail");
     assert!(err.to_string().contains("a providers map or null"), "{err}");
+    let duplicate = r#"{"providers":{"same":{},"s\u0061me":{}}}"#;
+    let err = serde_json::from_str::<super::AuthStore>(duplicate)
+        .expect_err("escaped names must not overwrite the first provider");
+    assert!(err.to_string().contains("duplicate provider key"), "{err}");
 }

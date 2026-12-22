@@ -35,15 +35,11 @@ fn load_auth_store(path: &Path) -> Result<AuthStore, AgentError> {
     if raw.trim().is_empty() {
         return Ok(AuthStore::default());
     }
-    // From the whole file, as `AuthStore` drops keys it does not know.
+    // Mask the entire document even when a known field is malformed.
     if let Ok(value) = serde_json::from_str::<Value>(&raw) {
         register_credential_json("auth", &value);
     }
-    // serde's own message would quote a token it could not use.
-    serde_json::from_str(&raw).map_err(|e| {
-        let at = hermes_core::secret_values::json_error_at(&e);
-        AgentError::Config(format!("parse {}: {at}", path.display()))
-    })
+    corrupt_preserve::parse_auth_object_bytes(path, raw.as_bytes())
 }
 
 fn config_error_to_io(e: hermes_core::ConfigError) -> AgentError {
@@ -67,6 +63,18 @@ fn write_owner_only_atomic(path: &Path, raw: &str) -> Result<(), AgentError> {
 pub use hermes_auth::probe_auth_store_write;
 
 fn save_auth_store(path: &Path, store: &AuthStore) -> Result<(), AgentError> {
+    // Keep upstream pools verbatim as JSON values, including an explicit null.
+    // Refuse unsupported sections on both login and logout.
+    if store
+        .extensions
+        .iter()
+        .any(|(key, value)| key != "credential_pool" || !(value.is_object() || value.is_null()))
+    {
+        return Err(AgentError::Config(format!(
+            "parse {}: unsupported auth store section",
+            path.display()
+        )));
+    }
     if let Ok(value) = serde_json::to_value(store) {
         register_credential_json("auth", &value);
     }
