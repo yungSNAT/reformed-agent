@@ -413,6 +413,32 @@ fn test_divergence_registry_has_ownership_and_review_fields() {
 }
 
 #[test]
+fn cleared_dashboard_auth_differences_have_a_registered_runtime_boundary() {
+    let backlog = read_json("docs/parity/shared-diff-backlog.json");
+    let registry = read_json("docs/parity/intentional-divergence.json");
+    let items = registry["items"].as_array().expect("divergences");
+    for entry in backlog["entries"].as_array().expect("shared differences") {
+        let path = entry["path"].as_str().expect("shared path");
+        if !path.starts_with("plugins/dashboard_auth/")
+            || entry["status"] != "cleared_intentional_divergence"
+        {
+            continue;
+        }
+        assert!(
+            items.iter().any(|item| {
+                item["status"] == "approved"
+                    && item["owner"] == entry["owner"]
+                    && item["ticket"] == entry["ticket"]
+                    && item["path_prefixes"]
+                        .as_array()
+                        .is_some_and(|paths| paths.iter().any(|p| p == path))
+            }),
+            "unregistered dashboard auth difference: {path}"
+        );
+    }
+}
+
+#[test]
 fn test_shared_diff_classification_covers_matrix_items() {
     let matrix = read_json("docs/parity/parity-matrix.json");
     let classification = read_json("docs/parity/shared-different-classification.json");

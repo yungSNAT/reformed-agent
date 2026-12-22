@@ -391,7 +391,7 @@
       "owner": "yungSNAT",
       "path": "plugins/dashboard_auth/basic/__init__.py",
       "ticket": 3524,
-      "rationale": "Ported to Rust in #1530: crates/hermes-http/src/dashboard_basic.rs (with config, scrypt, tokens, revocation and http_handlers submodules) implements RFC 7914 scrypt password hashing and verification, credential-bound HMAC-SHA256 stateless access/refresh tokens, atomic per-login sid revocation persisted under hermes_home and constant-time unknown-username handling, verified by config_tests.rs, scrypt_tests.rs, provider_tests.rs and http_tests.rs."
+      "rationale": "The rust-dashboard-basic-plugin-loading entry records the ADR 0002 restriction on Python imports. The reference file can differ because #1530 implements the provider in crates/hermes-http/src/dashboard_basic.rs. The config_tests.rs, scrypt_tests.rs, provider_tests.rs and http_tests.rs suites check the Rust implementation. The restriction does not excuse differences in behaviour."
     },
     {
       "classification": "intentional_divergence",

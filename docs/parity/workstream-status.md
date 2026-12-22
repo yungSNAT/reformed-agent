@@ -1,6 +1,6 @@
 # Workstream Status
 
-- Local HEAD: `30104b406b3ddad96f2ac69a92e2803b81bd274c`
+- Local HEAD: `9a0b9843b6f4f3bf9c6b3b555576750e4c905e7c`
 - Upstream: `upstream/parity-reference` (`a6d60eda2aa6d0bf59189a79647ca8e35600a141`)
 
 | Workstream | Title | State |
@@ -63,5 +63,5 @@
 - State: **complete**
 - Compatibility policy defines rust-native default, bounded FFI fallback, and divergence governance.
 - Intentional divergences are codified in docs/parity/intentional-divergence.json.
-- Metrics: `{"divergence_items": 29, "policy_exists": true}`
+- Metrics: `{"divergence_items": 30, "policy_exists": true}`
 
