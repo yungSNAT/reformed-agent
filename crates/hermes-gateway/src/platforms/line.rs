@@ -377,7 +377,7 @@ fn classify_transport_kind(label: &str, kind: TransportErrorKind) -> GatewayErro
     let reason = match kind {
         TransportErrorKind::Timeout => "request timed out",
         TransportErrorKind::Connect => "connection failed",
-        TransportErrorKind::Other => "transport error",
+        TransportErrorKind::Other => "request failed before replying",
     };
     let message = format!("{label}: {reason}");
     if matches!(kind, TransportErrorKind::Connect) {

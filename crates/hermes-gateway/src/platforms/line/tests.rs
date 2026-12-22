@@ -469,5 +469,5 @@ async fn transport_timeout_and_protocol_error_classification() {
         .expect_err("protocol");
     assert!(super::classify_transport_error("LINE", other_err)
         .to_string()
-        .contains("transport error"));
+        .contains("request failed before replying"));
 }
