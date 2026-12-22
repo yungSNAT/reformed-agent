@@ -55,33 +55,18 @@
       "review_date": "2027-03-22"
     },
     {
-      "coverage_kind": "rust_contract_or_documented_divergence",
+      "coverage_kind": "none",
       "coverage_tags": [
         "auth/oauth/credential",
         "model/provider/models_dev"
       ],
       "path": "tests/hermes_cli/test_anthropic_oauth_flow.py",
-      "rationale": "Upstream tests Anthropic OAuth setup preferring valid Claude Code credentials over manual auth and falling back to interactive manual auth persistence. Rust run_auth (crates/hermes-cli/src/main/auth_commands/portal_secrets.rs) prefers discover_existing_anthropic_oauth() (Claude Code keychain/credentials file) before falling back to interactive PKCE login_anthropic_oauth(), verified by the cited tests. Unported detail: Rust saves credentials to auth.json and the vault rather than clearing/writing ANTHROPIC_TOKEN in the dotenv file via a setup-token prompt.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-cli/src/main/auth_commands/portal_secrets_part2_coverage_gen.rs",
-          "name": "anthropic_login_imports_the_existing_session_into_the_vault_and_auth_store"
-        },
-        {
-          "file": "crates/hermes-cli/src/auth/tests.rs",
-          "name": "discover_existing_anthropic_oauth_reads_claude_credentials_file"
-        },
-        {
-          "file": "crates/hermes-cli/src/auth/tests.rs",
-          "name": "discover_existing_anthropic_oauth_prefers_keychain_over_json_file"
-        },
-        {
-          "file": "crates/hermes-cli/src/auth/tests.rs",
-          "name": "anthropic_oauth_exchanges_the_pasted_code_using_the_isolated_endpoint"
-        }
-      ],
-      "status": "covered_by_rust_contracts",
-      "cited_upstream_blob": "30caa847d93d90c5bfb0730c2a89c8994fc088de"
+      "rationale": "The setup flow stores credentials in the vault. The upstream setup-token prompt also replaces the previous ANTHROPIC_TOKEN setting.",
+      "rust_tests": [],
+      "status": "deferred_not_covered",
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#subsystem-refresh-for-v0236",
+      "review_date": "2027-03-22"
     },
     {
       "path": "tests/hermes_cli/test_anthropic_provider_persistence.py",
@@ -101,32 +86,17 @@
     {
       "path": "tests/hermes_cli/test_apply_model_switch_result_context.py",
       "classification_path": "tests/hermes_cli",
-      "status": "covered_by_rust_contracts",
-      "coverage_kind": "rust_contract_or_documented_divergence",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
       "coverage_tags": [
         "test_apply_model_switch_result_context",
         "repin_v0_23_2"
       ],
-      "rationale": "All 3 upstream cases are covered in Rust: `resolve_display_context_window` enforces the 272K `OPENAI_CODEX_OAUTH_CONTEXT_WINDOW` cap on Codex OAuth and falls back from models.dev to `get_model_context_length` (`model_capabilities.rs:108-127`), and global model selection removes `context_length` from the `model` block on route/model switches (`loader/config_update/model.rs:102,141,153`).",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-cli/src/commands/tests/skill_model_policy.rs",
-          "name": "resolve_model_capabilities_uses_codex_oauth_display_context_cap"
-        },
-        {
-          "file": "crates/hermes-cli/src/commands/command_dispatch_model/model_capabilities_coverage_gen.rs",
-          "name": "resolve_display_context_window_uses_models_dev_then_fallback"
-        },
-        {
-          "file": "crates/hermes-config/src/loader/config_update/tests.rs",
-          "name": "switch_does_not_transfer_endpoint_configuration_or_touch_future_settings"
-        },
-        {
-          "file": "crates/hermes-config/src/loader/config_update/tests.rs",
-          "name": "reselect_keeps_comments_and_same_route_model_change_only_drops_context"
-        }
-      ],
-      "cited_upstream_blob": "592c4c5b07c126ad2098d80ccc854feb72748fb7"
+      "rationale": "The resolver and persistence tests check context limits and saved settings. No test verifies which context window the model picker displays after a switch.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#subsystem-refresh-for-v0236",
+      "review_date": "2027-03-22"
     },
     {
       "coverage_kind": "none",
@@ -157,20 +127,17 @@
     {
       "path": "tests/hermes_cli/test_at_context_completion_filter.py",
       "classification_path": "tests/hermes_cli",
-      "status": "covered_by_rust_contracts",
-      "coverage_kind": "rust_contract_or_documented_divergence",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
       "coverage_tags": [
         "test_at_context_completion_filter",
         "repin_v0_23_2"
       ],
-      "rationale": "Rust `complete.rs` (`split_tag` + `include_entry`) filters `@folder:` / `@folder` to directories only and `@file:` / `@file` to non-directory entries only, and `context_words_tag_files_and_folders_and_a_bare_at_gives_the_hints` asserts `@file` yields only `@file:dev.md` and `@folder` / `@folder:` yield only `@folder:docs/`.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-desktop-gateway/src/chat/host/unix/tests/mod.rs",
-          "name": "context_words_tag_files_and_folders_and_a_bare_at_gives_the_hints"
-        }
-      ],
-      "cited_upstream_blob": "1ba0bfee1eb551cf5431102cf6f563ac1e3795c8"
+      "rationale": "The desktop completion service filters files and folders. The tests do not cover the equivalent command-line completion paths.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#subsystem-refresh-for-v0236",
+      "review_date": "2027-03-22"
     },
     {
       "coverage_kind": "none",
@@ -187,158 +154,45 @@
       "review_date": "2027-03-22"
     },
     {
-      "coverage_kind": "rust_contract_or_documented_divergence",
+      "coverage_kind": "none",
       "coverage_tags": [
         "auth/oauth/credential"
       ],
       "path": "tests/hermes_cli/test_auth_commands.py",
-      "rationale": "Upstream tests auth add/list/remove/refresh/logout backed by the credential pool (API keys, OAuth providers, labels, reset, logout clearing auth state, vault sync and secret masking). Rust implements reformed auth add/list/remove/reset/logout/status backed by auth/pool.json and the vault (crates/hermes-cli/src/main/auth_commands/portal_secrets.rs), verified by the cited tests. Unported subsets: legacy prefixed/display-name pool key migration, priority reindexing on remove, suppression markers, OpenRouter loopback PKCE nonce callback and BOM dotenv removal hints.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-cli/src/main/auth_commands/portal_secrets_coverage_gen.rs",
-          "name": "auth_pool_add_list_reset_remove"
-        },
-        {
-          "file": "crates/hermes-cli/src/main/auth_commands/portal_secrets_coverage_gen.rs",
-          "name": "openai_and_codex_device_code_add_hooks"
-        },
-        {
-          "file": "crates/hermes-cli/src/main/tests/auth_pool_contract.rs",
-          "name": "auth_pool_reset_and_remove_keep_the_vault_in_sync"
-        },
-        {
-          "file": "crates/hermes-cli/src/main/tests/auth_pool_contract.rs",
-          "name": "auth_logout_clears_oauth_provider_auth_store"
-        },
-        {
-          "file": "crates/hermes-cli/tests/cli_auth_login.rs",
-          "name": "auth_pool_imports_local_oauth_state_and_clears_it_when_removed"
-        },
-        {
-          "file": "crates/hermes-cli/tests/cli_provider_sign_in.rs",
-          "name": "fresh_authorisation_persists_the_exchange_and_only_pools_an_explicit_add"
-        },
-        {
-          "file": "crates/hermes-cli/tests/cli_provider_sign_in.rs",
-          "name": "prompted_secret_can_supply_a_pool_entry_without_echoing_the_value"
-        }
-      ],
-      "status": "covered_by_rust_contracts",
-      "cited_upstream_blob": "4f02498bf70bdf666f7a58c1c84e66d42bcdcf6e"
+      "rationale": "Tests do not yet cover legacy pool key migration, priority changes after removal, suppression markers, the loopback callback or removal hints for files with a byte order mark.",
+      "rust_tests": [],
+      "status": "deferred_not_covered",
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#subsystem-refresh-for-v0236",
+      "review_date": "2027-03-22"
     },
     {
-      "coverage_kind": "rust_contract_or_documented_divergence",
+      "coverage_kind": "none",
       "coverage_tags": [
         "auth/oauth/credential",
         "model/provider/models_dev"
       ],
       "path": "tests/hermes_cli/test_auth_nous_provider.py",
-      "rationale": "Core Nous OAuth behaviours are implemented in crates/hermes-cli/src/auth.rs and crates/hermes-core/src/nous_urls.rs and verified by specific Rust tests: invoke JWT preference and mirroring, clock-skew resilience (test_fresh_invoke_jwt_is_usable_when_the_local_clock_runs_ahead is now ported and tested), missing invoke-scope rejection, secret masking, revocation/refresh error handling, device-login polling and Portal/inference URL allowlist/HTTPS checks and stale URL healing. Unported subsets not claimed: custom CA bundle verify fallback, shared-store mirroring, credential-pool fallback on status and device-code grant lifetime deadline display.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-cli/src/auth/tests.rs",
-          "name": "nous_invoke_jwt_usable_uses_invoke_scope_and_jwt_expiry"
-        },
-        {
-          "file": "crates/hermes-cli/src/auth/tests.rs",
-          "name": "nous_invoke_jwt_selection_mirrors_access_token_to_agent_key_fields"
-        },
-        {
-          "file": "crates/hermes-cli/src/auth/tests.rs",
-          "name": "test_fresh_invoke_jwt_is_usable_when_the_local_clock_runs_ahead"
-        },
-        {
-          "file": "crates/hermes-cli/src/auth/tests.rs",
-          "name": "resolve_nous_runtime_credentials_selects_invoke_jwt_without_mint"
-        },
-        {
-          "file": "crates/hermes-cli/src/auth/tests.rs",
-          "name": "resolve_nous_runtime_credentials_rejects_missing_invoke_scope"
-        },
-        {
-          "file": "crates/hermes-cli/src/auth/tests.rs",
-          "name": "nous_device_login_refuses_portal_inference_url_outside_allowlist"
-        },
-        {
-          "file": "crates/hermes-cli/src/auth/tests.rs",
-          "name": "nous_device_login_refuses_non_https_portal_inference_url"
-        },
-        {
-          "file": "crates/hermes-cli/src/auth/tests.rs",
-          "name": "nous_device_login_keeps_allowlisted_portal_inference_url"
-        },
-        {
-          "file": "crates/hermes-cli/src/auth/tests.rs",
-          "name": "nous_refresh_refuses_portal_inference_url_outside_allowlist"
-        },
-        {
-          "file": "crates/hermes-cli/src/auth/tests.rs",
-          "name": "nous_runtime_credentials_heal_stored_inference_url_outside_allowlist"
-        },
-        {
-          "file": "crates/hermes-cli/src/auth/tests.rs",
-          "name": "read_nous_auth_state_heals_stored_portal_url_outside_allowlist"
-        },
-        {
-          "file": "crates/hermes-cli/src/auth/tests.rs",
-          "name": "auth_and_oauth_files_register_their_tokens_for_masking"
-        },
-        {
-          "file": "crates/hermes-cli/src/auth/provider_oauth/anthropic_nous_openai_coverage_gen.rs",
-          "name": "nous_device_poll_stops_on_terminal_replies"
-        },
-        {
-          "file": "crates/hermes-cli/src/main/auth_commands_coverage_gen.rs",
-          "name": "nous_auth_error_requires_fresh_login_detects_revocation_phrases"
-        },
-        {
-          "file": "crates/hermes-cli/tests/cli_auth_nous.rs",
-          "name": "nous_portal_reports_refresh_failures_without_saving_a_vault_credential"
-        },
-        {
-          "file": "crates/hermes-core/src/nous_urls.rs",
-          "name": "inference_url_needs_https_and_a_nous_host"
-        },
-        {
-          "file": "crates/hermes-core/src/nous_urls.rs",
-          "name": "portal_url_needs_a_portal_host_and_https_off_loopback"
-        }
-      ],
-      "status": "covered_by_rust_contracts",
-      "cited_upstream_blob": "e9ae611091bbe7b454ac019af38386214d9e91a8"
+      "rationale": "The tests do not cover the custom CA fallback, shared store mirroring, status fallback to the credential pool or the device grant deadline display.",
+      "rust_tests": [],
+      "status": "deferred_not_covered",
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#subsystem-refresh-for-v0236",
+      "review_date": "2027-03-22"
     },
     {
-      "coverage_kind": "rust_contract_or_documented_divergence",
+      "coverage_kind": "none",
       "coverage_tags": [
         "auth/oauth/credential",
         "profile/profiles"
       ],
       "path": "tests/hermes_cli/test_auth_profile_fallback.py",
-      "rationale": "Core cross-profile auth.json fallback behaviours are implemented in crates/hermes-cli/src/auth.rs and verified by Rust tests: falling back to the global store when the profile store lacks a provider, tolerating missing or malformed global fallback stores, writing updates to the active profile store rather than the global store and serializing concurrent store updates with file locks. Unported subset: Codex borrowed-pool cooldown write-through across stores.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-cli/src/auth/tests.rs",
-          "name": "read_provider_auth_state_falls_back_to_global_store_when_primary_missing_provider"
-        },
-        {
-          "file": "crates/hermes-cli/src/auth/tests.rs",
-          "name": "read_valid_nous_auth_state_ignores_malformed_fallback_store"
-        },
-        {
-          "file": "crates/hermes-cli/src/auth/tests.rs",
-          "name": "resolve_nous_runtime_credentials_ignores_malformed_fallback_store"
-        },
-        {
-          "file": "crates/hermes-cli/src/auth/tests.rs",
-          "name": "auth_store_write_respects_auth_file_override"
-        },
-        {
-          "file": "crates/hermes-cli/src/auth/durability_tests.rs",
-          "name": "a_store_update_waits_for_the_lock_and_keeps_the_holders_save"
-        }
-      ],
-      "status": "covered_by_rust_contracts",
-      "cited_upstream_blob": "28d3564c1b328e886d791acbe9f94cf14670ebe9"
+      "rationale": "The tests do not check that a borrowed credential pool writes cooldowns back to the source profile.",
+      "rust_tests": [],
+      "status": "deferred_not_covered",
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#subsystem-refresh-for-v0236",
+      "review_date": "2027-03-22"
     },
     {
       "coverage_kind": "none",
@@ -355,45 +209,18 @@
       "review_date": "2027-03-22"
     },
     {
-      "coverage_kind": "rust_contract_or_documented_divergence",
+      "coverage_kind": "none",
       "coverage_tags": [
         "auth/oauth/credential",
         "model/provider/models_dev"
       ],
       "path": "tests/hermes_cli/test_auth_qwen_provider.py",
-      "rationale": "Core Qwen CLI OAuth credential resolution, missing-token errors, expiry skew checks, refresh-token HTTP exchange/persistence/error handling and status reporting are implemented in crates/hermes-cli/src/auth/provider_oauth/qwen.rs and verified by the cited Rust tests. Unported subsets: get_qwen_auth_status passes refresh_if_expiring = false rather than auto-refreshing expired tokens on status, and the 2026-04-15 Qwen OAuth discontinuation notice / _model_flow_qwen_oauth Alibaba Cloud Token Plan guidance is not ported yet.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-cli/src/auth/tests.rs",
-          "name": "resolve_qwen_runtime_credentials_reads_qwen_cli_auth_file"
-        },
-        {
-          "file": "crates/hermes-cli/src/auth/tests.rs",
-          "name": "qwen_access_token_is_expiring_honors_skew"
-        },
-        {
-          "file": "crates/hermes-cli/src/auth/provider_oauth/qwen_coverage_gen.rs",
-          "name": "read_tokens_rejects_non_object_and_missing_access_token"
-        },
-        {
-          "file": "crates/hermes-cli/src/auth/provider_oauth/qwen_coverage_gen.rs",
-          "name": "resolve_refreshes_expiring_tokens"
-        },
-        {
-          "file": "crates/hermes-cli/src/auth/provider_oauth/qwen_coverage_gen.rs",
-          "name": "refresh_reports_server_and_payload_errors"
-        },
-        {
-          "file": "crates/hermes-cli/src/auth/provider_oauth/qwen_coverage_gen.rs",
-          "name": "auth_status_reports_logged_in_and_errors"
-        },
-        {
-          "file": "crates/hermes-cli/tests/cli_auth_login.rs",
-          "name": "qwen_login_and_pool_import_use_the_isolated_cli_state"
-        }
-      ],
-      "status": "covered_by_rust_contracts",
-      "cited_upstream_blob": "1d4d4ae17e25408df506ab258af68f89f4aaa9cb"
+      "rationale": "The upstream status check refreshes an expired credential. Rust reads it without refreshing. The CLI also lacks the upstream discontinuation notice and migration guidance.",
+      "rust_tests": [],
+      "status": "deferred_not_covered",
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#subsystem-refresh-for-v0236",
+      "review_date": "2027-03-22"
     },
     {
       "path": "tests/hermes_cli/test_auth_toctou_file_modes.py",
@@ -437,64 +264,17 @@
       "review_date": "2027-03-22"
     },
     {
-      "coverage_kind": "rust_contract_or_documented_divergence",
+      "coverage_kind": "none",
       "coverage_tags": [
         "doctor/debug/logs"
       ],
       "path": "tests/hermes_cli/test_backup.py",
-      "rationale": "Core backup and import behaviours are implemented in crates/hermes-cli/src/commands/backup_command/ and crates/hermes-cli/src/commands/command_cli_sessions_acp/ and verified by dedicated Rust tests: excluding state_snapshots, archive prefix stripping, path-traversal refusal, SQLite safe-copy and sidecar validation, atomic restore without modifying existing files on failure, symlink/reparse guards, external memory-provider state round-trip, snapshot pruning and concurrent-restore lock refusal. Unported subsets: pre-update/pre-migration automatic backup hooks, post-migration cron prompt / config model auto-restoration and gateway service auto-install on import.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-cli/src/commands/command_tests.rs",
-          "name": "backup_restore_target_rejects_absolute_and_parent_paths"
-        },
-        {
-          "file": "crates/hermes-cli/src/commands/command_tests.rs",
-          "name": "cli_backup_import_strips_hermes_archive_prefix"
-        },
-        {
-          "file": "crates/hermes-cli/src/commands/command_tests.rs",
-          "name": "cli_backup_leaves_out_state_snapshots"
-        },
-        {
-          "file": "crates/hermes-cli/src/commands/command_tests.rs",
-          "name": "cli_backup_import_round_trips_openviking_external_state"
-        },
-        {
-          "file": "crates/hermes-cli/src/commands/command_tests.rs",
-          "name": "cli_import_skips_undeclared_external_files_and_restores_hermes"
-        },
-        {
-          "file": "crates/hermes-cli/src/commands/backup_command/db_guard_tests.rs",
-          "name": "verify_untrusted_sqlite_accepts_valid_db_and_regular_sidecars"
-        },
-        {
-          "file": "crates/hermes-cli/src/commands/backup_command/db_guard_tests.rs",
-          "name": "restore_refuses_linked_wal_sidecar_without_modifying_home_or_snapshot"
-        },
-        {
-          "file": "crates/hermes-cli/src/commands/backup_command/integrity_tests.rs",
-          "name": "restore_refuses_empty_truncated_and_different_size_snapshot_databases"
-        },
-        {
-          "file": "crates/hermes-cli/src/commands/backup_command/integrity_tests.rs",
-          "name": "restore_refuses_tampered_manifest_hashes_and_plain_file_size_drift"
-        },
-        {
-          "file": "crates/hermes-cli/src/commands/backup_command/state_tests.rs",
-          "name": "a_restore_that_fails_at_any_file_changes_nothing"
-        },
-        {
-          "file": "crates/hermes-cli/src/commands/backup_command/state_tests.rs",
-          "name": "sessions_and_cron_jobs_round_trip_in_the_default_layout"
-        },
-        {
-          "file": "crates/hermes-cli/src/commands/backup_command/restore_tests.rs",
-          "name": "a_second_restore_of_one_home_is_refused_whilst_one_runs"
-        }
-      ],
-      "status": "covered_by_rust_contracts",
-      "cited_upstream_blob": "0405152e4212613ef4d8e826a49b0fea76119de6"
+      "rationale": "The CLI does not yet cover automatic backups before updates and migrations, restoration of cron prompts and model settings or gateway installation on import.",
+      "rust_tests": [],
+      "status": "deferred_not_covered",
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#subsystem-refresh-for-v0236",
+      "review_date": "2027-03-22"
     },
     {
       "coverage_kind": "none",
@@ -604,164 +384,43 @@
       "review_date": "2027-03-22"
     },
     {
-      "coverage_kind": "rust_contract_or_documented_divergence",
+      "coverage_kind": "none",
       "coverage_tags": [
         "general_cli"
       ],
       "path": "tests/hermes_cli/test_commands.py",
-      "rationale": "Core slash-command registry, alias resolution, contextual slash-command completion and Telegram/Discord/Slack command menus and caps are implemented and tested across crates/hermes-cli/src/commands/ and crates/hermes-gateway/src/platforms/. Unported subsets: desktop subcommand execution-scope metadata, ghost-text stacked skill suggestions and Slack app manifest generation.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-cli/src/commands/command_tests.rs",
-          "name": "quick_alias_rewrites_to_builtin_and_passes_args"
-        },
-        {
-          "file": "crates/hermes-cli/src/commands/command_tests.rs",
-          "name": "test_autocomplete_empty"
-        },
-        {
-          "file": "crates/hermes-cli/src/commands/command_tests.rs",
-          "name": "test_autocomplete_partial"
-        },
-        {
-          "file": "crates/hermes-cli/src/commands/command_catalog/skill_resolution/completions_coverage_gen.rs",
-          "name": "contextual_completion_rejects_non_commands_and_preserves_ambiguous_matches"
-        },
-        {
-          "file": "crates/hermes-cli/src/commands/command_catalog/skill_resolution/completions_coverage_gen.rs",
-          "name": "unique_command_prefix_resolves_to_the_full_command"
-        },
-        {
-          "file": "crates/hermes-cli/src/commands/command_catalog/skill_resolution/completions_coverage_gen.rs",
-          "name": "tools_completion_lists_actions_and_filters_the_current_fragment"
-        },
-        {
-          "file": "crates/hermes-gateway/src/platforms/telegram/tests.rs",
-          "name": "telegram_command_menu_prioritizes_and_caps_commands"
-        },
-        {
-          "file": "crates/hermes-gateway/src/platforms/telegram/tests.rs",
-          "name": "telegram_start_registers_command_menu_for_core_scopes"
-        },
-        {
-          "file": "crates/hermes-cli/src/main/gateway_access_coverage_gen.rs",
-          "name": "telegram_command_menu_string_vec_handles_string_and_other"
-        },
-        {
-          "file": "crates/hermes-gateway/src/platforms/discord/tests/commands_and_channels.rs",
-          "name": "discord_auto_registration_skips_conflicts_and_dispatches_args"
-        },
-        {
-          "file": "crates/hermes-gateway/src/platforms/discord/tests/commands_and_channels.rs",
-          "name": "discord_auto_registration_caps_at_discord_command_limit"
-        },
-        {
-          "file": "crates/hermes-gateway/src/platforms/slack/tests.rs",
-          "name": "handle_envelope_slash_command"
-        },
-        {
-          "file": "crates/hermes-gateway/src/platforms/slack/tests.rs",
-          "name": "slash_command_parsing"
-        }
-      ],
-      "status": "covered_by_rust_contracts",
-      "cited_upstream_blob": "31e985aef86279871d77937fa22cd8e005b4c7b8"
+      "rationale": "Desktop command scope, stacked skill suggestions and Slack manifest generation remain unverified.",
+      "rust_tests": [],
+      "status": "deferred_not_covered",
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#subsystem-refresh-for-v0236",
+      "review_date": "2027-03-22"
     },
     {
-      "coverage_kind": "rust_contract_or_documented_divergence",
+      "coverage_kind": "none",
       "coverage_tags": [
         "general_cli"
       ],
       "path": "tests/hermes_cli/test_completion.py",
-      "rationale": "Shell completion script generation for bash, fish, zsh, PowerShell and elvish is implemented via clap_complete (with enhanced zsh dynamic provider/model completions) and verified by the cited Rust tests. Unported subset: dynamic profile-name completion helpers (_hermes_profiles / __hermes_profiles) in bash and fish scripts.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-cli/src/main/cron_webhook_part3_coverage_gen.rs",
-          "name": "completion_writes_the_requested_shell_scripts_and_enhances_zsh"
-        },
-        {
-          "file": "crates/hermes-cli/src/main/entrypoint_coverage_gen.rs",
-          "name": "completion_writes_a_bash_registration"
-        },
-        {
-          "file": "crates/hermes-cli/src/main/tests.rs",
-          "name": "zsh_completion_uses_catalog_backed_provider_and_model_candidates"
-        }
-      ],
-      "status": "covered_by_rust_contracts",
-      "cited_upstream_blob": "bb02cbbcdf0b3f72cd0a11e1873ccf43e6f62275"
+      "rationale": "The shell scripts do not yet complete profile names dynamically in Bash and fish.",
+      "rust_tests": [],
+      "status": "deferred_not_covered",
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#subsystem-refresh-for-v0236",
+      "review_date": "2027-03-22"
     },
     {
-      "coverage_kind": "rust_contract_or_documented_divergence",
+      "coverage_kind": "none",
       "coverage_tags": [
         "config/aux/mcp"
       ],
       "path": "tests/hermes_cli/test_config.py",
-      "rationale": "Core configuration management behaviours are implemented in crates/hermes-config/ and verified by dedicated Rust tests: default config and round-trip, null sections falling back to defaults, fail-closed refusal to overwrite unreadable or non-mapping config on save/config set, atomic YAML writes preserving file mode and symlinks without temp leftovers, dotenv exec-influence denylist and owner-only set/remove, legacy custom_providers/providers compatibility and gateway multiplex config keys. Unported subsets: Python schema-version migration floor (v11-v30), SOUL.md template auto-upgrades and is_provider_enabled runtime gate.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-config/src/config/tests.rs",
-          "name": "gateway_config_default"
-        },
-        {
-          "file": "crates/hermes-config/src/config/tests.rs",
-          "name": "gateway_config_serde_roundtrip"
-        },
-        {
-          "file": "crates/hermes-config/src/loader/tests.rs",
-          "name": "load_from_yaml_tolerates_null_top_level_sections"
-        },
-        {
-          "file": "crates/hermes-config/src/loader/tests.rs",
-          "name": "atomic_json_writes_roundtrip_and_clean_temporary_files"
-        },
-        {
-          "file": "crates/hermes-config/src/loader/tests.rs",
-          "name": "atomic_write_keeps_the_file_mode"
-        },
-        {
-          "file": "crates/hermes-config/src/loader/tests.rs",
-          "name": "atomic_write_through_a_symlink_updates_the_target_and_keeps_the_link"
-        },
-        {
-          "file": "crates/hermes-config/src/loader/tests/user_config_patch.rs",
-          "name": "config_writers_refuse_to_replace_an_unreadable_or_non_mapping_document"
-        },
-        {
-          "file": "crates/hermes-config/src/loader/tests/user_config_patch.rs",
-          "name": "config_set_handles_blank_files_and_preserves_bytes_on_validation_error"
-        },
-        {
-          "file": "crates/hermes-config/src/loader/tests/user_config_patch.rs",
-          "name": "apply_patch_save_load_roundtrip"
-        },
-        {
-          "file": "crates/hermes-config/tests/env_file.rs",
-          "name": "a_variable_that_steers_the_next_process_is_never_written"
-        },
-        {
-          "file": "crates/hermes-config/tests/env_file.rs",
-          "name": "one_key_is_set_or_removed_and_the_file_kept_owner_only"
-        },
-        {
-          "file": "crates/hermes-config/tests/env_file.rs",
-          "name": "where_names_ignore_case_another_spelling_is_the_same_variable"
-        },
-        {
-          "file": "crates/hermes-config/src/python_yaml_compat.rs",
-          "name": "python_custom_providers_merge_into_llm_provider_config"
-        },
-        {
-          "file": "crates/hermes-config/src/python_yaml_compat.rs",
-          "name": "null_top_level_config_values_fall_back_to_defaults"
-        },
-        {
-          "file": "crates/hermes-config/src/config/gateway_hosting.rs",
-          "name": "the_section_reads_flags_and_routes"
-        }
-      ],
-      "status": "covered_by_rust_contracts",
-      "cited_upstream_blob": "e6cd513bfdbf367dd26d8262e6b3facdba4f180a"
+      "rationale": "Tests do not yet cover the full schema migration sequence, SOUL.md template updates or the provider enablement check.",
+      "rust_tests": [],
+      "status": "deferred_not_covered",
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#subsystem-refresh-for-v0236",
+      "review_date": "2027-03-22"
     },
     {
       "path": "tests/hermes_cli/test_config_env_refs.py",
@@ -807,36 +466,17 @@
       "review_date": "2027-02-18"
     },
     {
-      "coverage_kind": "rust_contract_or_documented_divergence",
+      "coverage_kind": "none",
       "coverage_tags": [
         "cron"
       ],
       "path": "tests/hermes_cli/test_cron.py",
-      "rationale": "Core cron CLI command handling (create/list/edit/pause/resume/delete/status/run/tick lifecycle, multiple skills and skill clearing, script-only vs agent mode, delivery target validation, bad-argument refusal and invalid-edit preservation) is implemented in crates/hermes-cli/src/main/cron_webhook.rs and crates/hermes-cron/src/backend.rs and verified by the cited Rust tests. Unported subsets: cron doctor subcommand health checks, unverified-delivery list annotations, Chronos external-provider status wording and background delegation-ID dispatch reporting.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-cli/src/main/cron_webhook_part2_coverage_gen.rs",
-          "name": "cron_job_lifecycle_persists_edits_and_status"
-        },
-        {
-          "file": "crates/hermes-cli/src/main/cron_webhook_part2_coverage_gen.rs",
-          "name": "cron_run_and_tick_execute_only_due_local_scripts"
-        },
-        {
-          "file": "crates/hermes-cli/src/main/cron_webhook_part2_coverage_gen.rs",
-          "name": "cron_create_agent_flag_overrides_script_only_mode"
-        },
-        {
-          "file": "crates/hermes-cli/src/main/cron_webhook_part2_coverage_gen.rs",
-          "name": "cron_rejects_bad_arguments_and_a_blocked_data_directory"
-        },
-        {
-          "file": "crates/hermes-cron/src/backend.rs",
-          "name": "invalid_tool_edits_preserve_the_cron_job_and_resume_recomputes_its_schedule"
-        }
-      ],
-      "status": "covered_by_rust_contracts",
-      "cited_upstream_blob": "2e92f6185cc28054c4b98c8e7f26f96508e88544"
+      "rationale": "Cron diagnostics, delivery warnings, external provider status and background delegation identifiers remain unverified.",
+      "rust_tests": [],
+      "status": "deferred_not_covered",
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#subsystem-refresh-for-v0236",
+      "review_date": "2027-03-22"
     },
     {
       "coverage_kind": "none",
@@ -912,40 +552,17 @@
       "review_date": "2027-02-18"
     },
     {
-      "coverage_kind": "rust_contract_or_documented_divergence",
+      "coverage_kind": "none",
       "coverage_tags": [
         "model/provider/models_dev"
       ],
       "path": "tests/hermes_cli/test_custom_provider_model_switch.py",
-      "rationale": "Core custom-provider model discovery and config preservation behaviours are implemented in crates/hermes-cli/src/model_switch.rs and crates/hermes-config/ and verified by the cited Rust tests: honouring discover_models: false without probing, falling back to configured models when live probe returns empty, listing custom provider models in catalog entries, preserving ${ENV_VAR} templates on config edits and parsing providers/custom_providers with key_env and discover_models. Unported subsets: interactive curses _model_flow_custom/_model_flow_named_custom prompts and pruning stale model_config pool entries on custom endpoint switch.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-cli/src/model_switch.rs",
-          "name": "configured_provider_discover_false_keeps_explicit_models"
-        },
-        {
-          "file": "crates/hermes-cli/src/model_switch.rs",
-          "name": "configured_provider_falls_back_to_explicit_models_when_probe_empty"
-        },
-        {
-          "file": "crates/hermes-cli/src/model_switch.rs",
-          "name": "config_catalog_entries_include_custom_provider_models"
-        },
-        {
-          "file": "crates/hermes-config/src/loader/tests/user_config_patch.rs",
-          "name": "model_edit_compares_resolved_routes_but_preserves_their_templates"
-        },
-        {
-          "file": "crates/hermes-config/src/loader/tests/user_config_patch.rs",
-          "name": "load_user_config_file_parses_provider_models_and_discovery_flag"
-        },
-        {
-          "file": "crates/hermes-config/src/python_yaml_compat.rs",
-          "name": "python_providers_entry_reads_api_url_and_key_env"
-        }
-      ],
-      "status": "covered_by_rust_contracts",
-      "cited_upstream_blob": "b392006a5d7ca0b854989c9fc1c9cf6f85ca5941"
+      "rationale": "Tests do not yet cover the interactive provider prompts or removal of stale model pool entries when switching endpoints.",
+      "rust_tests": [],
+      "status": "deferred_not_covered",
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#subsystem-refresh-for-v0236",
+      "review_date": "2027-03-22"
     },
     {
       "coverage_kind": "none",
@@ -961,68 +578,17 @@
       "review_date": "2027-03-22"
     },
     {
-      "coverage_kind": "rust_contract_or_documented_divergence",
+      "coverage_kind": "none",
       "coverage_tags": [
         "doctor/debug/logs"
       ],
       "path": "tests/hermes_cli/test_debug.py",
-      "rationale": "Core debug CLI behaviours are implemented in crates/hermes-cli/src/main/status_debug_profile.rs and verified by dedicated Rust tests: log snapshot capture (boundary lines, truncation dropping partial lines, long-line memory cap and missing vs empty distinction), debug report redaction, local report writing and old-report pruning, paste.rs upload with local retention on failure, and pending-paste auto-delete recording and best-effort expiry sweeping. Unported subsets: dpaste.com fallback upload, Nous gzip bundle upload, --no-redact private bundle toggle and /debug upload consent prompt wording.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-cli/src/main/tests/env_profile_diagnostics/gateway_runtime.rs",
-          "name": "capture_debug_log_snapshot_preserves_boundary_line"
-        },
-        {
-          "file": "crates/hermes-cli/src/main/tests/env_profile_diagnostics/gateway_runtime.rs",
-          "name": "capture_debug_log_snapshot_caps_memory_with_long_lines"
-        },
-        {
-          "file": "crates/hermes-cli/src/main/tests/env_profile_diagnostics/gateway_runtime.rs",
-          "name": "capture_debug_log_snapshot_distinguishes_missing_and_empty"
-        },
-        {
-          "file": "crates/hermes-cli/src/main/tests/env_profile_diagnostics/gateway_runtime.rs",
-          "name": "sweep_expired_pending_pastes_is_best_effort_and_keeps_fresh_entries"
-        },
-        {
-          "file": "crates/hermes-cli/src/main/tests/env_profile_diagnostics/gateway_runtime.rs",
-          "name": "best_effort_sweep_handles_invalid_store_without_failing"
-        },
-        {
-          "file": "crates/hermes-cli/src/main/status_debug_profile_coverage_gen.rs",
-          "name": "capture_snapshot_small_file_reads_everything"
-        },
-        {
-          "file": "crates/hermes-cli/src/main/status_debug_profile_coverage_gen.rs",
-          "name": "capture_snapshot_truncated_drops_partial_line"
-        },
-        {
-          "file": "crates/hermes-cli/src/main/status_debug_profile_coverage_gen.rs",
-          "name": "record_pending_paste_writes_and_appends"
-        },
-        {
-          "file": "crates/hermes-cli/src/main/status_debug_profile_coverage_gen.rs",
-          "name": "sweep_pending_pastes_paths"
-        },
-        {
-          "file": "crates/hermes-cli/src/main/status_debug_profile_coverage_gen.rs",
-          "name": "prune_old_debug_reports_handles_missing_and_old_files"
-        },
-        {
-          "file": "crates/hermes-cli/src/main/status_debug_profile_part3_coverage_gen.rs",
-          "name": "debug_share_local_prunes_and_writes_report"
-        },
-        {
-          "file": "crates/hermes-cli/src/main/status_debug_profile_part3_coverage_gen.rs",
-          "name": "debug_upload_records_success_and_retains_local_report_on_failure"
-        },
-        {
-          "file": "crates/hermes-cli/src/main/doctor_routes_coverage_gen.rs",
-          "name": "bundle_debug_report_is_redacted"
-        }
-      ],
-      "status": "covered_by_rust_contracts",
-      "cited_upstream_blob": "3df0cc59fe40c09d25af393fb186af9e46d1a887"
+      "rationale": "The fallback upload, compressed bundle, private bundle option and upload consent prompt remain unverified.",
+      "rust_tests": [],
+      "status": "deferred_not_covered",
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#subsystem-refresh-for-v0236",
+      "review_date": "2027-03-22"
     },
     {
       "coverage_kind": "none",
@@ -1103,89 +669,31 @@
       "review_date": "2027-02-18"
     },
     {
-      "coverage_kind": "rust_contract_or_documented_divergence",
+      "coverage_kind": "none",
       "coverage_tags": [
         "doctor/debug/logs"
       ],
       "path": "tests/hermes_cli/test_doctor.py",
-      "rationale": "Core doctor diagnostics and self-heal behaviours are implemented in crates/hermes-cli/src/main/doctor_routes.rs and verified by dedicated Rust tests: shallow/deep doctor checks and diagnostics bundles, malformed config reporting, self-heal repairs (state dirs, stale gateway PID, vault permissions, DB schema checks), external tool PATH discovery and owner-only snapshot file permissions. Unported subsets: Python certifi/TLS checks, staged venv/PM probes, macOS TCC cdhash checks, Lightpanda/Chromium/Docker probes, DashScope/Kimi/xAI live credential probes and stale max_iterations/legacy custom_providers residue checks.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-cli/src/main/doctor_routes_part2_coverage_gen.rs",
-          "name": "shallow_doctor_snapshots_check_results_and_can_write_a_bundle"
-        },
-        {
-          "file": "crates/hermes-cli/src/main/doctor_routes_part2_coverage_gen.rs",
-          "name": "deep_doctor_reports_gateway_health_pid_and_replay_integrity"
-        },
-        {
-          "file": "crates/hermes-cli/src/main/doctor_routes_part2_coverage_gen.rs",
-          "name": "doctor_deep_malformed_config_and_elite_check_human_output"
-        },
-        {
-          "file": "crates/hermes-cli/src/main/doctor_routes_part2_coverage_gen.rs",
-          "name": "self_heal_fixes_vault_mode_and_leaves_active_or_unreadable_pid_alone"
-        },
-        {
-          "file": "crates/hermes-cli/src/main/doctor_routes_part2_coverage_gen.rs",
-          "name": "self_heal_reports_database_open_and_schema_errors"
-        },
-        {
-          "file": "crates/hermes-cli/src/main/doctor_routes_coverage_gen.rs",
-          "name": "doctor_finds_external_tools_on_path_without_which"
-        },
-        {
-          "file": "crates/hermes-cli/src/main/tests/env_profile_diagnostics/doctor_resume_dump.rs",
-          "name": "doctor_self_heal_creates_missing_state_dirs"
-        },
-        {
-          "file": "crates/hermes-cli/src/main/tests/env_profile_diagnostics/doctor_resume_dump.rs",
-          "name": "doctor_self_heal_removes_stale_gateway_pid_file"
-        },
-        {
-          "file": "crates/hermes-cli/src/main/tests.rs",
-          "name": "doctor_snapshot_is_owner_only_and_unreadable_through_an_open_handle"
-        }
-      ],
-      "status": "covered_by_rust_contracts",
-      "cited_upstream_blob": "316893e4b06d819ab34824da4ef5bc2a3c604b6b"
+      "rationale": "Tests do not yet cover all certificate, environment, browser, container, provider and stale configuration checks.",
+      "rust_tests": [],
+      "status": "deferred_not_covered",
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#subsystem-refresh-for-v0236",
+      "review_date": "2027-03-22"
     },
     {
-      "coverage_kind": "rust_contract_or_documented_divergence",
+      "coverage_kind": "none",
       "coverage_tags": [
         "setup/install/reconfigure",
         "doctor/debug/logs"
       ],
       "path": "tests/hermes_cli/test_doctor_command_install.py",
-      "rationale": "Doctor CLI binary installation and PATH shadowing diagnostics are implemented in crates/hermes-cli/src/main/doctor_routes.rs and verified by the cited Rust tests: reporting earlier copies on PATH, handling odd/empty PATH entries and PATHEXT extensions, not flagging a symlink to the running binary and identifying install route from the binary location. Unported subsets: Python PM generation-aware launchers, macOS bundle trampolines and shell RC file (~/.zshrc, ~/.bash_profile, fish config) PATH parsing.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-cli/src/main/doctor_routes_part2_coverage_gen.rs",
-          "name": "install_check_names_earlier_copies_and_tolerates_odd_path_entries"
-        },
-        {
-          "file": "crates/hermes-cli/src/main/doctor_routes_part2_coverage_gen.rs",
-          "name": "install_check_reads_an_empty_path_entry_as_the_working_directory"
-        },
-        {
-          "file": "crates/hermes-cli/src/main/doctor_routes_part2_coverage_gen.rs",
-          "name": "install_check_tries_each_pathext_extension"
-        },
-        {
-          "file": "crates/hermes-cli/src/main/doctor_routes_part2_coverage_gen.rs",
-          "name": "install_check_does_not_flag_a_symlink_to_the_running_binary"
-        },
-        {
-          "file": "crates/hermes-cli/src/main/doctor_routes_part2_coverage_gen.rs",
-          "name": "install_route_reads_the_binary_location"
-        },
-        {
-          "file": "crates/hermes-cli/src/main/doctor_routes_part2_coverage_gen.rs",
-          "name": "install_route_matches_a_home_spelt_another_way"
-        }
-      ],
-      "status": "covered_by_rust_contracts",
-      "cited_upstream_blob": "940c9d48af2c0cefb3bf35292720a5eca8541d48"
+      "rationale": "Tests do not yet cover package manager launchers, macOS bundle wrappers or PATH entries in shell startup files.",
+      "rust_tests": [],
+      "status": "deferred_not_covered",
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#subsystem-refresh-for-v0236",
+      "review_date": "2027-03-22"
     },
     {
       "path": "tests/hermes_cli/test_doctor_dedicated_provider_skip.py",
@@ -1231,72 +739,17 @@
       "review_date": "2027-03-22"
     },
     {
-      "coverage_kind": "rust_contract_or_documented_divergence",
+      "coverage_kind": "none",
       "coverage_tags": [
         "gateway/webhook/hooks_cli"
       ],
       "path": "tests/hermes_cli/test_gateway.py",
-      "rationale": "Core gateway lifecycle, PID/lock ownership, stop/restart, launchd plist generation and Windows/POSIX multi-profile isolation behaviours are implemented in crates/hermes-cli/src/main/gateway_service.rs and crates/hermes-cli/src/gateway_launchd.rs and verified by the cited Rust tests. Unported subsets: s6-overlay container supervision, systemd linger/container user-manager checks, Windows Scheduled Task supervisor guard and Termux/APT refusal.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-cli/tests/e2e_gateway_process.rs",
-          "name": "e2e_gateway_subprocess_lifecycle_start_status_sigint"
-        },
-        {
-          "file": "crates/hermes-cli/tests/e2e_gateway_process.rs",
-          "name": "gateway_restart_stops_previous_process_and_validates_new_config"
-        },
-        {
-          "file": "crates/hermes-cli/tests/gateway_ensure.rs",
-          "name": "ensure_starts_one_gateway_run_owner_and_then_attaches_to_it"
-        },
-        {
-          "file": "crates/hermes-cli/tests/gateway_ensure.rs",
-          "name": "stop_signals_no_pid_the_lock_does_not_name"
-        },
-        {
-          "file": "crates/hermes-cli/tests/gateway_ensure.rs",
-          "name": "stop_signals_no_lock_holder_that_is_not_a_gateway"
-        },
-        {
-          "file": "crates/hermes-cli/tests/gateway_ensure.rs",
-          "name": "stop_reports_a_run_still_holding_the_lock_as_stopping"
-        },
-        {
-          "file": "crates/hermes-cli/tests/gateway_ensure.rs",
-          "name": "restart_waits_for_a_lockless_run_it_signalled"
-        },
-        {
-          "file": "crates/hermes-cli/tests/gateway_lifecycle.rs",
-          "name": "gateway_status_and_stop_remove_stale_metadata_but_keep_the_lock_file"
-        },
-        {
-          "file": "crates/hermes-cli/tests/gateway_lifecycle.rs",
-          "name": "gateway_status_and_stop_ignore_pid_files_on_windows"
-        },
-        {
-          "file": "crates/hermes-cli/tests/gateway_windows.rs",
-          "name": "ensure_reuses_each_profiles_gateway_and_stop_ignores_another_profiles_pid"
-        },
-        {
-          "file": "crates/hermes-cli/tests/gateway_windows.rs",
-          "name": "restart_stops_the_profiles_gateway_and_serves_it_from_the_new_process"
-        },
-        {
-          "file": "crates/hermes-cli/src/gateway_launchd.rs",
-          "name": "paths_are_xml_text_in_every_plist_field"
-        },
-        {
-          "file": "crates/hermes-cli/src/gateway_launchd.rs",
-          "name": "the_service_runs_on_the_home_it_was_installed_under"
-        },
-        {
-          "file": "crates/hermes-cli/src/main/tests/env_profile_diagnostics/gateway_runtime.rs",
-          "name": "cleanup_stale_gateway_metadata_removes_the_pid_file_and_keeps_the_lock"
-        }
-      ],
-      "status": "covered_by_rust_contracts",
-      "cited_upstream_blob": "7b39cee460dc968fc68daffacf502dc9bb6ec017"
+      "rationale": "The tests leave gaps in s6 supervision, systemd user sessions, Windows supervisor checks and Termux package handling.",
+      "rust_tests": [],
+      "status": "deferred_not_covered",
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#subsystem-refresh-for-v0236",
+      "review_date": "2027-03-22"
     },
     {
       "coverage_kind": "none",
@@ -1481,40 +934,17 @@
       "review_date": "2027-03-22"
     },
     {
-      "coverage_kind": "rust_contract_or_documented_divergence",
+      "coverage_kind": "none",
       "coverage_tags": [
         "kanban"
       ],
       "path": "tests/hermes_cli/test_kanban_specify.py",
-      "rationale": "Rust ports `kanban specify` in crates/hermes-cli/src/kanban/specify.rs (using boards.json and KanbanLane::Todo rather than SQLite kanban.db and ready). Verified tests in specify/tests.rs and specify_coverage_gen.rs cover the happy path promoting a matching triage task with refined title/body, --all --tenant filtering leaving unrelated tasks in triage, rejecting invalid/oversized replies without modifying tasks, preserving concurrent edits and other boards, and CLI argument parsing.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-cli/src/kanban/specify/tests.rs",
-          "name": "kanban_specify_tenant_sweep_only_promotes_valid_replies"
-        },
-        {
-          "file": "crates/hermes-cli/src/kanban/specify/tests.rs",
-          "name": "kanban_specify_validates_output_without_clearing_unspecified_fields"
-        },
-        {
-          "file": "crates/hermes-cli/src/kanban/specify/tests.rs",
-          "name": "kanban_specify_preserves_concurrent_edits_and_other_boards"
-        },
-        {
-          "file": "crates/hermes-cli/src/kanban/specify/tests.rs",
-          "name": "kanban_specify_does_not_send_a_later_task_removed_during_the_sweep"
-        },
-        {
-          "file": "crates/hermes-cli/src/kanban/specify_coverage_gen.rs",
-          "name": "selection_parse_handles_all_and_task_ids"
-        },
-        {
-          "file": "crates/hermes-cli/src/kanban/specify_coverage_gen.rs",
-          "name": "specify_kanban_and_promote_cover_remaining_branches"
-        }
-      ],
-      "status": "covered_by_rust_contracts",
-      "cited_upstream_blob": "55f1d33d522d139893d937c45dfbd23819b331f7"
+      "rationale": "The Rust command moves refined tasks to the todo lane. The upstream happy path expects ready. The tenant filter tests do not establish the full command result.",
+      "rust_tests": [],
+      "status": "deferred_not_covered",
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#subsystem-refresh-for-v0236",
+      "review_date": "2027-03-22"
     },
     {
       "path": "tests/hermes_cli/test_kanban_specify_db.py",
@@ -1772,20 +1202,17 @@
     {
       "path": "tests/hermes_cli/test_openai_codex_model_validation_fallback.py",
       "classification_path": "tests/hermes_cli",
-      "status": "covered_by_rust_contracts",
-      "coverage_kind": "rust_contract_or_documented_divergence",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
       "coverage_tags": [
         "test_openai_codex_model_validation_fallback",
         "repin_v0_23_2"
       ],
-      "rationale": "Rust `guard_provider_model_selection_for_config` (`model_capabilities.rs:486-496`) soft-accepts unlisted `openai-codex`/`codex` models with a warning note instead of hard-rejecting, directly tested by `guard_provider_model_selection_soft_accepts_unlisted_codex_models`.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-cli/src/commands/tests/runtime_parity_ops.rs",
-          "name": "guard_provider_model_selection_soft_accepts_unlisted_codex_models"
-        }
-      ],
-      "cited_upstream_blob": "2e2f79401bb7fe749536b2eacb71b9f72cec3dc3"
+      "rationale": "The guard accepts an unlisted model with a warning. No cited test checks the switch result, provider and warning together.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#subsystem-refresh-for-v0236",
+      "review_date": "2027-03-22"
     },
     {
       "path": "tests/hermes_cli/test_opencode_go_flat_namespace.py",
@@ -2108,7 +1535,7 @@
         "setup/install/reconfigure"
       ],
       "path": "tests/hermes_cli/test_setup.py",
-      "rationale": "Whilst Rust has setup tests in crates/hermes-cli/tests/cli_setup.rs, the specific upstream behaviours in test_setup.py — Modal direct billing mode, Vercel sandbox access-token auth and .vercel/project.json prefill, disappearing custom-provider warning mid-selection, Python pm.sync_venv declared extras with restart notice, and unsupported TTS selection retention — are not implemented in Rust.",
+      "rationale": "The setup tests do not cover direct billing for Modal, Vercel sandbox authentication and project defaults, disappearing custom providers, environment synchronisation with a restart notice or retention of unsupported speech settings.",
       "rust_tests": [],
       "status": "deferred_not_covered",
       "ticket": 924,
@@ -2359,24 +1786,17 @@
       "review_date": "2027-03-22"
     },
     {
-      "coverage_kind": "rust_contract_or_documented_divergence",
+      "coverage_kind": "none",
       "coverage_tags": [
         "tool/tools/pty"
       ],
       "path": "tests/hermes_cli/test_tool_token_estimation.py",
-      "rationale": "Despite its filename, the upstream file contains only test_curses_checklist_numbered_fallback_shows_status (verifying _numbered_fallback invokes status_fn and confirms selection on Enter). crates/hermes-cli/src/checklist.rs:411 prints non-empty status_fn output in numbered_fallback, and numbered_pickers_preserve_selection_and_handle_piped_input exercises non-TTY curses_checklist with status_fn returning 'Selected N' across initial, toggled, and Enter-confirmed sets (minor gap: stdout text itself is not captured).",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-cli/src/checklist_tests.rs",
-          "name": "numbered_pickers_preserve_selection_and_handle_piped_input"
-        },
-        {
-          "file": "crates/hermes-cli/src/checklist_coverage_gen.rs",
-          "name": "numbered_fallbacks_handle_empty_status_and_invalid_utf8_stdin"
-        }
-      ],
-      "status": "covered_by_rust_contracts",
-      "cited_upstream_blob": "b35e8037db8d67dcbc53d312cde15a16f11e05f9"
+      "rationale": "The numbered picker test checks the selected items and calls to the status function. It does not assert that the status text reaches standard output.",
+      "rust_tests": [],
+      "status": "deferred_not_covered",
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#subsystem-refresh-for-v0236",
+      "review_date": "2027-03-22"
     },
     {
       "coverage_kind": "none",
@@ -2452,29 +1872,18 @@
       "review_date": "2027-03-22"
     },
     {
-      "coverage_kind": "rust_contract_or_documented_divergence",
+      "coverage_kind": "none",
       "coverage_tags": [
         "doctor/debug/logs",
         "model/provider/models_dev"
       ],
       "path": "tests/hermes_cli/test_update_config_clears_custom_fields.py",
-      "rationale": "crates/hermes-config/src/loader/config_update/model.rs:167 defines ROUTE_SETTINGS = [base_url, api_mode, api_key, key_env, api_key_env] and clears all 5 on provider switch while retaining them on same-provider re-pick. Directly verified by config_update/tests.rs (minor gap: legacy alias 'api' is not in ROUTE_SETTINGS).",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-config/src/loader/config_update/tests.rs",
-          "name": "switch_does_not_transfer_endpoint_configuration_or_touch_future_settings"
-        },
-        {
-          "file": "crates/hermes-config/src/loader/config_update/tests.rs",
-          "name": "reselect_keeps_comments_and_same_route_model_change_only_drops_context"
-        },
-        {
-          "file": "crates/hermes-config/src/loader/config_update/tests.rs",
-          "name": "nested_selection_uses_runtime_precedence_and_keeps_an_independent_outer_route"
-        }
-      ],
-      "status": "covered_by_rust_contracts",
-      "cited_upstream_blob": "bc56d3bc52190deb727eedb7949a759282f99476"
+      "rationale": "Switching providers clears the current route settings. The upstream case also requires removal of the legacy api alias.",
+      "rust_tests": [],
+      "status": "deferred_not_covered",
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#subsystem-refresh-for-v0236",
+      "review_date": "2027-03-22"
     },
     {
       "coverage_kind": "none",
@@ -2545,48 +1954,17 @@
       "review_date": "2027-03-22"
     },
     {
-      "coverage_kind": "rust_contract_or_documented_divergence",
+      "coverage_kind": "none",
       "coverage_tags": [
         "web_server/web_ui/dashboard"
       ],
       "path": "tests/hermes_cli/test_web_server_host_header.py",
-      "rationale": "Core GHSA-ppp5-vxwm-4cf7 Host-header and WebSocket Host/Origin DNS-rebinding protections are thoroughly verified across both HTTP and WebSocket routes in crates/hermes-desktop-gateway/tests/webapp.rs and handshake.rs (foreign host rejected 403, wrong port rejected 403, loopback names accepted, malformed/foreign/null/app:// Origins rejected 403, same-origin allowed, launch/socket tickets bound to origin). Note: trusted_public_host proxy config, 0.0.0.0 bind wildcard acceptance, Vite dev proxy, and plugin WebSockets are upstream Python dashboard specifics.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-desktop-gateway/tests/webapp.rs",
-          "name": "a_rebinding_host_is_refused_on_every_webapp_route"
-        },
-        {
-          "file": "crates/hermes-desktop-gateway/tests/webapp.rs",
-          "name": "a_launch_ticket_gives_the_credential_once_and_only_same_origin"
-        },
-        {
-          "file": "crates/hermes-desktop-gateway/tests/webapp.rs",
-          "name": "a_browser_socket_opens_once_with_its_ticket_and_own_origin"
-        },
-        {
-          "file": "crates/hermes-desktop-gateway/tests/handshake.rs",
-          "name": "a_foreign_host_header_is_refused"
-        },
-        {
-          "file": "crates/hermes-desktop-gateway/tests/handshake.rs",
-          "name": "loopback_names_for_the_bound_port_are_accepted"
-        },
-        {
-          "file": "crates/hermes-desktop-gateway/tests/handshake.rs",
-          "name": "a_foreign_web_origin_is_refused"
-        },
-        {
-          "file": "crates/hermes-desktop-gateway/tests/handshake.rs",
-          "name": "the_packaged_app_and_a_non_browser_client_may_connect"
-        },
-        {
-          "file": "crates/hermes-desktop-gateway/tests/handshake.rs",
-          "name": "a_same_origin_page_may_connect"
-        }
-      ],
-      "status": "covered_by_rust_contracts",
-      "cited_upstream_blob": "a44b0e01e0a61655ec167e32c76bc61e5673aa41"
+      "rationale": "The current checks cover loopback and same-origin access. They do not establish the trusted public host, forwarded dashboard, development proxy or plugin socket behaviour.",
+      "rust_tests": [],
+      "status": "deferred_not_covered",
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#subsystem-refresh-for-v0236",
+      "review_date": "2027-03-22"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -2626,11 +2004,11 @@
   "schema_version": 1,
   "source_backlog": "docs/parity/shared-diff-backlog.json",
   "summary": {
-    "covered_paths": 27,
+    "covered_paths": 5,
     "guard_test": "crates/hermes-source-parity-tests/tests/hermes_cli_test_coverage_contract.rs",
     "provider_api_mode_bridge_added": true,
     "required_backlog_classification_path": "tests/hermes_cli",
-    "deferred_paths": 117,
+    "deferred_paths": 139,
     "not_rechecked_paths": 0
   }
 }

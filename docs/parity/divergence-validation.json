@@ -1,7 +1,37 @@
 {
   "divergence_file": "docs/parity/intentional-divergence.json",
-  "generated_at_utc": "2026-12-22T01:36:12.132255+00:00",
+  "generated_at_utc": "2026-12-22T05:48:00.670960+00:00",
   "items": [
+    {
+      "errors": [],
+      "id": "cli-concatenated-environment-assignments",
+      "last_reviewed": "2026-12-22",
+      "matched_files": 1,
+      "matched_sample": [
+        "tests/hermes_cli/test_env_sanitize_on_load.py"
+      ],
+      "overdue": false,
+      "owner": "yungSNAT",
+      "review_date": "2027-03-22",
+      "status": "pending_review",
+      "ticket": 924,
+      "warnings": []
+    },
+    {
+      "errors": [],
+      "id": "cli-deepseek-curated-models",
+      "last_reviewed": "2026-12-22",
+      "matched_files": 1,
+      "matched_sample": [
+        "tests/hermes_cli/test_models_dev_preferred_merge.py"
+      ],
+      "overdue": false,
+      "owner": "yungSNAT",
+      "review_date": "2027-03-22",
+      "status": "pending_review",
+      "ticket": 924,
+      "warnings": []
+    },
     {
       "errors": [],
       "id": "ultra-contextlattice-memory-plugin",
@@ -604,7 +634,7 @@
   ],
   "summary": {
     "errors": 0,
-    "items": 27,
+    "items": 29,
     "local_paths": 4843,
     "review_overdue": 0,
     "unowned": 0,

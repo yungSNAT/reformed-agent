@@ -2,7 +2,7 @@
   "generated_at_utc": "2026-07-02T18:14:12Z",
   "source_backlog": "docs/parity/shared-diff-backlog.json",
   "summary": {
-    "covered_paths": 27,
+    "covered_paths": 13,
     "required_backlog_classification_paths": [
       "tests",
       "tests/agent",
@@ -20,7 +20,7 @@
     "guard_test": "crates/hermes-source-parity-tests/tests/python_test_suite_coverage_contract.rs",
     "coverage_kind": "rust_test_suite_contract_or_documented_divergence",
     "rust_only_runtime": true,
-    "deferred_paths": 137,
+    "deferred_paths": 151,
     "not_rechecked_paths": 0
   },
   "entries": [
@@ -167,74 +167,19 @@
     {
       "path": "tests/agent/test_context_references.py",
       "classification_path": "tests/agent",
-      "status": "covered_by_rust_test_suite_contracts",
-      "coverage_kind": "rust_contract_or_documented_divergence",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
       "coverage_tags": [
         "test_context_references",
         "python_test_suite",
         "rust_contracts",
         "tests_agent"
       ],
-      "rationale": "Rust implements and verifies @file/@folder/@diff/@staged/@git/@url context-reference parsing, allowed-root workspace confinement, sensitive credential-path blocking, line-range slicing, binary detection, soft/hard size and aggregate caps, safe read-only git execution, and URL SSRF policy refusal.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-agent/src/context_references.rs",
-          "name": "defaults_allowed_root_to_cwd"
-        },
-        {
-          "file": "crates/hermes-agent/src/context_references.rs",
-          "name": "blocks_sensitive_home_and_hermes_paths"
-        },
-        {
-          "file": "crates/hermes-agent/src/context_references.rs",
-          "name": "expands_valid_workspace_file_reference"
-        },
-        {
-          "file": "crates/hermes-agent/src/context_references.rs",
-          "name": "parse_skips_embedded_reference_tokens"
-        },
-        {
-          "file": "crates/hermes-agent/src/context_references.rs",
-          "name": "git_references_run_no_program_the_repository_names"
-        },
-        {
-          "file": "crates/hermes-agent/src/context_references.rs",
-          "name": "git_unsafe_repo_url_read_error_and_home_fallbacks"
-        },
-        {
-          "file": "crates/hermes-agent/src/context_references_coverage_gen.rs",
-          "name": "hard_limit_blocks_injection"
-        },
-        {
-          "file": "crates/hermes-agent/src/context_references_coverage_gen.rs",
-          "name": "soft_limit_warns_but_expands"
-        },
-        {
-          "file": "crates/hermes-agent/src/context_references_coverage_gen.rs",
-          "name": "file_reference_error_paths"
-        },
-        {
-          "file": "crates/hermes-agent/src/context_references_coverage_gen.rs",
-          "name": "folder_reference_success_and_errors"
-        },
-        {
-          "file": "crates/hermes-agent/src/context_references_coverage_gen.rs",
-          "name": "folder_reference_blocks_sensitive_home_dir"
-        },
-        {
-          "file": "crates/hermes-agent/src/context_references_coverage_gen.rs",
-          "name": "folder_listing_structure_and_limits"
-        },
-        {
-          "file": "crates/hermes-agent/src/context_references_coverage_gen.rs",
-          "name": "url_reference_blocks_loopback_without_hitting_server"
-        },
-        {
-          "file": "crates/hermes-agent/src/context_references/tests/url_fetch_edge_tests.rs",
-          "name": "aggregate_url_ref_cap_and_secret_canary_redaction"
-        }
-      ],
-      "cited_upstream_blob": "0c35732a69dbcb1dd3d66b9e791888336228c254"
+      "rationale": "The cited workspace tests do not establish how staged text and binary attachments map to remote paths or whether line range reads stay bounded on a single oversized line.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#subsystem-refresh-for-v0236",
+      "review_date": "2027-03-22"
     },
     {
       "path": "tests/agent/test_credential_pool_routing.py",
@@ -431,7 +376,7 @@
         "rust_contracts",
         "tests_agent"
       ],
-      "rationale": "crates/hermes-config/src/i18n_tests.rs and i18n_call_sites_tests.rs directly verify bundled locale key and placeholder parity against English, language ID/alias resolution, HERMES_LANGUAGE and display.language precedence, missing-key English fallback, and per-home cache isolation. Gateway multi-profile multiplex is tracked in intentional-divergence.json (rust-no-gateway-profile-routing) and locales are compiled into the binary.",
+      "rationale": "The catalogue tests check every bundled language against the English keys and placeholders and reject literal newline escapes. The call site tests cover default and configured languages, English fallback and per-home cache isolation. Rust embeds the catalogues. Gateway profile routing is tracked under rust-no-gateway-profile-routing.",
       "rust_tests": [
         {
           "file": "crates/hermes-config/src/i18n_tests.rs",
@@ -478,74 +423,19 @@
     {
       "path": "tests/agent/test_insights.py",
       "classification_path": "tests/agent",
-      "status": "covered_by_rust_test_suite_contracts",
-      "coverage_kind": "rust_contract_or_documented_divergence",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
       "coverage_tags": [
         "insights",
         "python_test_suite",
         "rust_contracts",
         "tests_agent"
       ],
-      "rationale": "crates/hermes-intelligence/src/session_insights directly verifies empty-DB and filtered-empty reports, token/message/cost overview aggregation, pricing availability buckets, model/platform/tool breakdowns, incomplete session handling, and terminal vs compact gateway formatting.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-intelligence/src/session_insights/mod.rs",
-          "name": "generates_empty_report_when_no_sessions"
-        },
-        {
-          "file": "crates/hermes-intelligence/src/session_insights/mod.rs",
-          "name": "generates_empty_report_when_filter_matches_nothing"
-        },
-        {
-          "file": "crates/hermes-intelligence/src/session_insights/mod.rs",
-          "name": "overview_aggregates_tokens_messages_and_costs"
-        },
-        {
-          "file": "crates/hermes-intelligence/src/session_insights/mod.rs",
-          "name": "overview_categorises_models_by_pricing_availability"
-        },
-        {
-          "file": "crates/hermes-intelligence/src/session_insights/mod.rs",
-          "name": "model_breakdown_sorts_by_total_tokens_descending"
-        },
-        {
-          "file": "crates/hermes-intelligence/src/session_insights/mod.rs",
-          "name": "platform_breakdown_sorts_by_session_count"
-        },
-        {
-          "file": "crates/hermes-intelligence/src/session_insights/mod.rs",
-          "name": "tool_breakdown_uses_tool_messages_when_present"
-        },
-        {
-          "file": "crates/hermes-intelligence/src/session_insights/mod.rs",
-          "name": "tool_breakdown_uses_assistant_calls_from_matching_sessions"
-        },
-        {
-          "file": "crates/hermes-intelligence/src/session_insights/mod.rs",
-          "name": "tool_breakdown_takes_max_when_both_sources_have_data"
-        },
-        {
-          "file": "crates/hermes-intelligence/src/session_insights/mod.rs",
-          "name": "incomplete_session_retains_unknown_model_and_zero_usage"
-        },
-        {
-          "file": "crates/hermes-intelligence/src/session_insights/mod.rs",
-          "name": "format_terminal_renders_header_and_overview"
-        },
-        {
-          "file": "crates/hermes-intelligence/src/session_insights/mod.rs",
-          "name": "format_gateway_uses_markdown_and_caps_lists"
-        },
-        {
-          "file": "crates/hermes-intelligence/src/session_insights/mod.rs",
-          "name": "format_gateway_omits_platforms_when_only_one"
-        },
-        {
-          "file": "crates/hermes-intelligence/src/session_insights/engine.rs",
-          "name": "cost_status_actual_and_zero_count_top_sessions"
-        }
-      ],
-      "cited_upstream_blob": "90ac1903cb054df1b0ed25ef0c3bf04771744092"
+      "rationale": "The report tests cover totals and formatting. They do not establish cost attribution after a model switch, the partial index fallback or the results after draining queued writes.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#subsystem-refresh-for-v0236",
+      "review_date": "2027-03-22"
     },
     {
       "path": "tests/agent/test_kimi_coding_anthropic_thinking.py",
@@ -582,8 +472,8 @@
     {
       "path": "tests/agent/test_memory_provider.py",
       "classification_path": "tests/agent",
-      "status": "covered_by_rust_test_suite_contracts",
-      "coverage_kind": "rust_contract_or_documented_divergence",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
       "coverage_tags": [
         "memory",
         "memory_provider",
@@ -591,50 +481,11 @@
         "rust_contracts",
         "tests_agent"
       ],
-      "rationale": "crates/hermes-agent/src/memory_manager verifies MemoryManager lifecycle (initialize/delegate/shutdown, prefetch fencing, context sanitization, tool registration/routing/conflicts, on_pre_compress, session_end fan-out with panic isolation, memory nudge, and secret redaction); Python entry-point plugin discovery is Rust-native per intentional-divergence.json (rust-memory-provider-plugin-parity).",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-agent/src/memory_manager_coverage_gen.rs",
-          "name": "initialize_delegate_and_shutdown_order"
-        },
-        {
-          "file": "crates/hermes-agent/src/memory_manager_coverage_gen.rs",
-          "name": "tool_registration_routing_and_conflicts"
-        },
-        {
-          "file": "crates/hermes-agent/src/memory_manager_coverage_gen.rs",
-          "name": "on_pre_compress_joins_non_empty_results"
-        },
-        {
-          "file": "crates/hermes-agent/src/memory_manager_coverage_gen.rs",
-          "name": "session_end_tasks_run_hook_for_current_generation"
-        },
-        {
-          "file": "crates/hermes-agent/src/memory_manager_coverage_gen.rs",
-          "name": "session_end_tasks_survive_panicking_hook"
-        },
-        {
-          "file": "crates/hermes-agent/src/memory_manager/tests.rs",
-          "name": "test_prefetch_all_wraps_in_fence"
-        },
-        {
-          "file": "crates/hermes-agent/src/memory_manager/tests.rs",
-          "name": "test_sanitize_context"
-        },
-        {
-          "file": "crates/hermes-agent/src/memory_manager/tests.rs",
-          "name": "sanitize_context_removes_complete_memory_block_payload"
-        },
-        {
-          "file": "crates/hermes-agent/src/memory_manager/tests.rs",
-          "name": "test_memory_nudge"
-        },
-        {
-          "file": "crates/hermes-agent/src/memory_manager/tests.rs",
-          "name": "test_lifecycle_memory_callbacks_redact_sensitive_text_before_provider_call"
-        }
-      ],
-      "cited_upstream_blob": "445c05f68469dc2d0208f05d5bb3d67a09d832d5"
+      "rationale": "The memory plugin tests cover registration and lifecycle events. They do not establish that a stalled prefetch leaves healthy sessions able to recall, that spilled context respects the profile or that malformed schemas are rejected.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#subsystem-refresh-for-v0236",
+      "review_date": "2027-03-22"
     },
     {
       "path": "tests/agent/test_memory_session_switch.py",
@@ -902,222 +753,70 @@
     {
       "path": "tests/agent/transports/test_chat_completions.py",
       "classification_path": "tests/agent",
-      "status": "covered_by_rust_test_suite_contracts",
-      "coverage_kind": "rust_contract_or_documented_divergence",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
       "coverage_tags": [
         "chat_completions",
         "python_test_suite",
         "rust_contracts",
         "tests_agent"
       ],
-      "rationale": "Rust GenericProvider, provider_profiles, and openai_response_parse tests directly verify core ChatCompletions transport parity: response/tool-call/extra_content parsing, DeepSeek prompt_cache_hit_tokens, Moonshot tool schema sanitization, Ollama num_ctx options, Nous portal tags, Gemini thinking_config handling, and empty reasoning_content preservation (newer v0.23 prompt_cache_key hashing, router timeout shim rejection, and LM Studio effort toggle remain unported).",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-agent/src/provider/tests/openai_parsing.rs",
-          "name": "test_parse_openai_response_basic"
-        },
-        {
-          "file": "crates/hermes-agent/src/provider/tests/openai_parsing.rs",
-          "name": "test_parse_openai_response_null_content_is_safe"
-        },
-        {
-          "file": "crates/hermes-agent/src/provider/tests/openai_parsing.rs",
-          "name": "test_parse_openai_response_with_tool_calls"
-        },
-        {
-          "file": "crates/hermes-agent/src/provider/tests/openai_parsing.rs",
-          "name": "test_parse_openai_response_with_tool_call_extra_content"
-        },
-        {
-          "file": "crates/hermes-agent/src/provider/tests/openai_parsing.rs",
-          "name": "test_parse_openai_response_empty_choices_includes_error_context"
-        },
-        {
-          "file": "crates/hermes-agent/src/provider/tests/openai_cache_usage.rs",
-          "name": "openai_cached_prompt_tokens_count_as_cache_reads"
-        },
-        {
-          "file": "crates/hermes-agent/src/provider/tests/openai_cache_usage.rs",
-          "name": "deepseek_prompt_cache_hits_count_as_cache_reads"
-        },
-        {
-          "file": "crates/hermes-agent/src/provider/tests/profile_sanitization.rs",
-          "name": "test_moonshot_tool_schema_sanitizer_repairs_mcp_shapes"
-        },
-        {
-          "file": "crates/hermes-agent/src/provider/tests/profile_sanitization.rs",
-          "name": "moonshot_tool_schema_supplies_a_parameter_object_for_missing_properties"
-        },
-        {
-          "file": "crates/hermes-agent/src/provider/tests/profile_sanitization.rs",
-          "name": "test_sanitize_drops_empty_reasoning_except_for_providers_that_echo_it"
-        },
-        {
-          "file": "crates/hermes-agent/src/provider/tests/profile_sanitization.rs",
-          "name": "test_nous_profile_strict_controls_sanitize_tool_replay_without_leaking_controls"
-        },
-        {
-          "file": "crates/hermes-agent/src/provider_profiles.rs",
-          "name": "nous_portal_tags_include_product_and_versioned_client"
-        },
-        {
-          "file": "crates/hermes-agent/src/provider_profiles.rs",
-          "name": "custom_profile_replaces_scalar_options_with_context_options"
-        },
-        {
-          "file": "crates/hermes-agent/src/provider_profiles.rs",
-          "name": "native_gemini_extra_body_requires_a_thinking_setting"
-        }
-      ],
-      "cited_upstream_blob": "9f9d60179a502b0dd69f793697a3fad189c46c03"
+      "rationale": "The transport tests do not establish prompt cache key hashing, rejection of router timeout shims or the local effort toggle.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#subsystem-refresh-for-v0236",
+      "review_date": "2027-03-22"
     },
     {
       "path": "tests/agent/transports/test_codex_transport.py",
       "classification_path": "tests/agent",
-      "status": "covered_by_rust_test_suite_contracts",
-      "coverage_kind": "rust_contract_or_documented_divergence",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
       "coverage_tags": [
         "codex_transport",
         "python_test_suite",
         "rust_contracts",
         "tests_agent"
       ],
-      "rationale": "Rust CodexProvider (crates/hermes-agent/src/api_bridge.rs and api_bridge_coverage_gen.rs) verifies core Responses API transport contracts: tool/input conversion, ChatGPT Codex body/service_tier/headers, text/tool/incomplete response parsing, cached prompt tokens, SSE parsing, and request timeout config (newer v0.23 Azure Foundry reasoning replay suppression, reserved tool aliasing, OpenAI/xAI native web_search swap [plugins/web/openai_native/ is in intentional-divergence.json], Grok slash-enum strip, -900k suffix strip, and 24h prompt_cache_retention remain unported).",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-agent/src/api_bridge.rs",
-          "name": "test_convert_input_basic"
-        },
-        {
-          "file": "crates/hermes-agent/src/api_bridge.rs",
-          "name": "test_convert_input_with_tool_calls"
-        },
-        {
-          "file": "crates/hermes-agent/src/api_bridge.rs",
-          "name": "responses_body_keeps_the_cache_tier_control_off_the_wire"
-        },
-        {
-          "file": "crates/hermes-agent/src/api_bridge.rs",
-          "name": "openai_pro_body_uses_chatgpt_codex_contract"
-        },
-        {
-          "file": "crates/hermes-agent/src/api_bridge.rs",
-          "name": "openai_pro_dynamic_alias_uses_supported_chatgpt_wire_model"
-        },
-        {
-          "file": "crates/hermes-agent/src/api_bridge.rs",
-          "name": "test_parse_response_text"
-        },
-        {
-          "file": "crates/hermes-agent/src/api_bridge.rs",
-          "name": "test_parse_response_tool_call"
-        },
-        {
-          "file": "crates/hermes-agent/src/api_bridge.rs",
-          "name": "responses_usage_counts_cached_prompt_tokens"
-        },
-        {
-          "file": "crates/hermes-agent/src/api_bridge.rs",
-          "name": "codex_provider_request_timeout_seconds_configures_client"
-        },
-        {
-          "file": "crates/hermes-agent/src/api_bridge.rs",
-          "name": "codex_provider_ignores_invalid_request_timeout_seconds"
-        },
-        {
-          "file": "crates/hermes-agent/src/api_bridge_coverage_gen.rs",
-          "name": "convert_tools_maps_to_function_format"
-        },
-        {
-          "file": "crates/hermes-agent/src/api_bridge_coverage_gen.rs",
-          "name": "parse_response_handles_incomplete_and_odd_items"
-        },
-        {
-          "file": "crates/hermes-agent/src/api_bridge_coverage_gen.rs",
-          "name": "parse_sse_event_block_variants"
-        }
-      ],
-      "cited_upstream_blob": "ee65cfbe8e3ea3cdb1f8b83d3db336312ec4647d"
+      "rationale": "The response conversion tests leave model aliases, enum normalisation and 24 hour prompt cache retention unverified.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#subsystem-refresh-for-v0236",
+      "review_date": "2027-03-22"
     },
     {
       "path": "tests/agent/transports/test_transport.py",
       "classification_path": "tests/agent",
-      "status": "covered_by_rust_test_suite_contracts",
-      "coverage_kind": "rust_contract_or_documented_divergence",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
       "coverage_tags": [
         "python_test_suite",
         "rust_contracts",
         "tests_agent",
         "transport"
       ],
-      "rationale": "crates/hermes-agent/src/provider/tests/anthropic_openrouter_parsing.rs directly verifies AnthropicProvider tool conversion, text/thinking/tool_use response normalization, cached prompt token accounting, and streamed usage (Anthropic refusal stop_details sidecar extraction is not yet ported).",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-agent/src/provider/tests/anthropic_openrouter_parsing.rs",
-          "name": "test_anthropic_convert_tools"
-        },
-        {
-          "file": "crates/hermes-agent/src/provider/tests/anthropic_openrouter_parsing.rs",
-          "name": "test_anthropic_parse_response"
-        },
-        {
-          "file": "crates/hermes-agent/src/provider/tests/anthropic_openrouter_parsing.rs",
-          "name": "test_anthropic_parse_response_with_tool_use"
-        },
-        {
-          "file": "crates/hermes-agent/src/provider/tests/anthropic_openrouter_parsing.rs",
-          "name": "test_anthropic_parse_response_preserves_thinking_as_reasoning_content"
-        },
-        {
-          "file": "crates/hermes-agent/src/provider/tests/anthropic_openrouter_parsing.rs",
-          "name": "test_anthropic_parse_response_counts_cached_prompt_tokens"
-        },
-        {
-          "file": "crates/hermes-agent/src/provider/tests/anthropic_openrouter_parsing.rs",
-          "name": "a_streamed_anthropic_message_ends_with_its_whole_usage"
-        }
-      ],
-      "cited_upstream_blob": "e283d209b04c6a3ae0373daa7148e4c62816a3b7"
+      "rationale": "The response tests cover text and tool calls. They do not verify extraction of refusal details from the stop event.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#subsystem-refresh-for-v0236",
+      "review_date": "2027-03-22"
     },
     {
       "path": "tests/agent/transports/test_types.py",
       "classification_path": "tests/agent",
-      "status": "covered_by_rust_test_suite_contracts",
-      "coverage_kind": "rust_contract_or_documented_divergence",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
       "coverage_tags": [
         "python_test_suite",
         "rust_contracts",
         "tests_agent",
         "types"
       ],
-      "rationale": "Rust provider response-parsing tests directly verify the transport type contracts: object-valued tool arguments serialized to JSON, call_id normalization, extra_content/Gemini thought_signature preservation, reasoning_content/reasoning_details extraction, and finish/status mapping.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-agent/src/provider/tests/openai_parsing.rs",
-          "name": "test_parse_openai_response_accepts_object_valued_tool_arguments"
-        },
-        {
-          "file": "crates/hermes-agent/src/provider/tests/openai_parsing.rs",
-          "name": "test_parse_openai_response_with_tool_call_extra_content"
-        },
-        {
-          "file": "crates/hermes-agent/src/provider/openai_response_parse.rs",
-          "name": "parse_openai_tool_calls_settles_missing_blank_call_id_and_duplicates"
-        },
-        {
-          "file": "crates/hermes-agent/src/provider/tests/anthropic_openrouter_parsing.rs",
-          "name": "test_openrouter_parse_response_with_reasoning"
-        },
-        {
-          "file": "crates/hermes-agent/src/provider/tests/anthropic_openrouter_parsing.rs",
-          "name": "test_openrouter_parse_response_with_reasoning_details"
-        },
-        {
-          "file": "crates/hermes-agent/src/api_bridge_coverage_gen.rs",
-          "name": "parse_response_passes_through_other_status"
-        }
-      ],
-      "cited_upstream_blob": "47fbade31cd35c89ced39fcc679563ed3b253cfe"
+      "rationale": "The cited response test preserves a cancelled status. It does not verify that absent and unknown finish reasons fall back to stop for the upstream mapping.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#subsystem-refresh-for-v0236",
+      "review_date": "2027-03-22"
     },
     {
       "path": "tests/approval/test_slash_confirm.py",
@@ -1302,8 +1001,8 @@
     {
       "path": "tests/plugins/image_gen/test_openai_provider.py",
       "classification_path": "tests/plugins",
-      "status": "covered_by_rust_test_suite_contracts",
-      "coverage_kind": "rust_contract_or_documented_divergence",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
       "coverage_tags": [
         "image",
         "openai_provider",
@@ -1312,28 +1011,17 @@
         "rust_contracts",
         "tests_plugins"
       ],
-      "rationale": "crates/hermes-tools/src/backends/image_gen verifies OpenAI gpt-image-2-low tier/quality resolution, /images/generations base64 caching and revised_prompt passthrough, /images/edits multipart upload and URL image caching with blocked-cache error handling; v0.23.6 TestEndpointConfig inheritance, non-catalog model passthrough without quality, credential-store blocking on local source images and session token usage accounting are not yet ported.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-tools/src/backends/image_gen/fal_managed_tests.rs",
-          "name": "openai_image_generate_posts_images_api_and_saves_b64"
-        },
-        {
-          "file": "crates/hermes-tools/src/backends/image_gen/fal_managed_tests.rs",
-          "name": "openai_image_edit_uses_multipart_images_endpoint"
-        },
-        {
-          "file": "crates/hermes-tools/src/backends/image_gen/provider_response_tests.rs",
-          "name": "openai_caches_a_nested_image_url_and_reports_a_blocked_cache"
-        }
-      ],
-      "cited_upstream_blob": "ae76d6301104f2d302af88244d4a6f16385a1d89"
+      "rationale": "The image tests leave endpoint inheritance, unknown model handling, source image access checks and per-session token accounting unverified.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#subsystem-refresh-for-v0236",
+      "review_date": "2027-03-22"
     },
     {
       "path": "tests/plugins/image_gen/test_xai_provider.py",
       "classification_path": "tests/plugins",
-      "status": "covered_by_rust_test_suite_contracts",
-      "coverage_kind": "rust_contract_or_documented_divergence",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
       "coverage_tags": [
         "image",
         "plugins",
@@ -1342,42 +1030,11 @@
         "tests_plugins",
         "xai_provider"
       ],
-      "rationale": "crates/hermes-tools/src/backends/image_gen directly verifies xAI image generation/edit JSON payloads, multi-image reference ordering, URL/base64 result caching, validation/error paths, and storage_options config/request behaviour (intentional storage-default differences are documented in intentional-divergence.json under rust-xai-imagine-storage-and-x-search-parity).",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-tools/src/backends/image_gen/fal_managed_tests.rs",
-          "name": "xai_image_generate_posts_json_and_saves_b64"
-        },
-        {
-          "file": "crates/hermes-tools/src/backends/image_gen/fal_managed_tests.rs",
-          "name": "xai_image_edit_uses_quality_model_and_json_image_field"
-        },
-        {
-          "file": "crates/hermes-tools/src/backends/image_gen/fal_managed_tests.rs",
-          "name": "xai_image_references_preserve_aspect_and_local_file_format"
-        },
-        {
-          "file": "crates/hermes-tools/src/backends/image_gen/provider_config_payloads.rs",
-          "name": "xai_edit_payload_preserves_multiple_images_in_order"
-        },
-        {
-          "file": "crates/hermes-tools/src/backends/image_gen/provider_response_tests.rs",
-          "name": "xai_generation_returns_provider_url_and_edit_saves_the_base64_result"
-        },
-        {
-          "file": "crates/hermes-tools/src/backends/image_gen/provider_response_tests.rs",
-          "name": "xai_validation_and_bad_responses_leave_no_cached_image"
-        },
-        {
-          "file": "crates/hermes-tools/src/backends/image_gen/xai_storage_request_tests.rs",
-          "name": "xai_generation_and_edit_request_storage_and_report_the_notice_each_time"
-        },
-        {
-          "file": "crates/hermes-tools/src/backends/image_gen/xai_storage_tests.rs",
-          "name": "xai_storage_is_off_without_settings"
-        }
-      ],
-      "cited_upstream_blob": "a86539b2eb8bdff04789405fa7e0d00fef574c0d"
+      "rationale": "The storage contract and image payload tests do not establish live model discovery, fallback to a static catalogue or how caller selection takes precedence over environment settings.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#subsystem-refresh-for-v0236",
+      "review_date": "2027-03-22"
     },
     {
       "path": "tests/plugins/test_achievements_plugin.py",
@@ -1400,8 +1057,8 @@
     {
       "path": "tests/plugins/test_disk_cleanup_plugin.py",
       "classification_path": "tests/plugins",
-      "status": "covered_by_rust_test_suite_contracts",
-      "coverage_kind": "rust_contract_or_documented_divergence",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
       "coverage_tags": [
         "disk_cleanup_plugin",
         "plugins",
@@ -1409,58 +1066,11 @@
         "rust_contracts",
         "tests_plugins"
       ],
-      "rationale": "crates/hermes-tools/src/tools/disk_cleanup.rs and disk_cleanup_coverage_gen.rs directly verify path safety and credential-store refusal, category guessing (cron output subtree only), stale cron jobs.json migration, track/forget/quick/dry_run lifecycle, protected directory preservation, empty-dir removal, and post-tool/session-end auto-tracking.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-tools/src/tools/disk_cleanup.rs",
-          "name": "guess_category_tracks_only_cron_output_subtree"
-        },
-        {
-          "file": "crates/hermes-tools/src/tools/disk_cleanup.rs",
-          "name": "track_refuses_the_credential_stores_and_token_sources"
-        },
-        {
-          "file": "crates/hermes-tools/src/tools/disk_cleanup.rs",
-          "name": "quick_skips_stale_cron_output_jobs_json_and_drops_tracking"
-        },
-        {
-          "file": "crates/hermes-tools/src/tools/disk_cleanup.rs",
-          "name": "dry_run_omits_stale_cron_output_control_plane_entries"
-        },
-        {
-          "file": "crates/hermes-tools/src/tools/disk_cleanup.rs",
-          "name": "quick_deletes_legitimate_old_cron_output"
-        },
-        {
-          "file": "crates/hermes-tools/src/tools/disk_cleanup.rs",
-          "name": "track_then_quick_deletes_test_file"
-        },
-        {
-          "file": "crates/hermes-tools/src/tools/disk_cleanup.rs",
-          "name": "quick_preserves_protected_top_level_dirs"
-        },
-        {
-          "file": "crates/hermes-tools/src/tools/disk_cleanup.rs",
-          "name": "quick_removes_empty_dirs_in_managed_subtrees"
-        },
-        {
-          "file": "crates/hermes-tools/src/tools/disk_cleanup.rs",
-          "name": "auto_tracker_tracks_write_file_and_session_end_deletes_test"
-        },
-        {
-          "file": "crates/hermes-tools/src/tools/disk_cleanup.rs",
-          "name": "auto_tracker_extracts_terminal_output_paths"
-        },
-        {
-          "file": "crates/hermes-tools/src/tools/disk_cleanup.rs",
-          "name": "handler_tracks_and_forgets"
-        },
-        {
-          "file": "crates/hermes-tools/src/tools/disk_cleanup_coverage_gen.rs",
-          "name": "temp_scope_matcher_requires_a_hermes_prefix_immediately_after_tmp"
-        }
-      ],
-      "cited_upstream_blob": "858fb0b5fe942abd0f3bf1ee034b0d2552182ec4"
+      "rationale": "The cleanup tests cover protected directories and cron output. The cited cases do not establish preservation of tracked files in worktrees and stale entries for workspace files.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#subsystem-refresh-for-v0236",
+      "review_date": "2027-03-22"
     },
     {
       "path": "tests/plugins/test_kanban_dashboard_plugin.py",
@@ -1900,62 +1510,19 @@
     {
       "path": "tests/test_hermes_constants.py",
       "classification_path": "tests",
-      "status": "covered_by_rust_test_suite_contracts",
-      "coverage_kind": "rust_contract_or_documented_divergence",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
       "coverage_tags": [
         "hermes_constants",
         "python_test_suite",
         "rust_contracts",
         "tests"
       ],
-      "rationale": "crates/hermes-config/src/paths_tests.rs and hermes-cli reasoning/WSL tests verify core hermes_constants surfaces: HERMES_HOME/REFORMED_AGENT_HOME/USERPROFILE resolution, tilde and env-var expansion, derived state paths, profile names, reasoning-effort parsing/normalization, and WSL path handling (Python venv discovery and is_container/node_tool_runnable/secure_parent_dir helpers are not separately ported).",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-config/src/paths_tests.rs",
-          "name": "hermes_home_respects_env"
-        },
-        {
-          "file": "crates/hermes-config/src/paths_tests.rs",
-          "name": "derived_paths_and_explicit_home"
-        },
-        {
-          "file": "crates/hermes-config/src/paths_tests.rs",
-          "name": "the_profile_uses_userprofile_when_home_is_absent"
-        },
-        {
-          "file": "crates/hermes-config/src/paths_tests.rs",
-          "name": "hermes_home_never_adopts_upstream_hermes_home"
-        },
-        {
-          "file": "crates/hermes-config/src/paths_tests.rs",
-          "name": "hermes_home_variable_still_wins_over_both_defaults"
-        },
-        {
-          "file": "crates/hermes-config/src/paths_tests.rs",
-          "name": "hermes_home_expands_tilde_and_variables"
-        },
-        {
-          "file": "crates/hermes-config/src/paths_tests.rs",
-          "name": "profile_names_are_one_lowercase_path_component"
-        },
-        {
-          "file": "crates/hermes-cli/src/commands/tests/skill_model_policy.rs",
-          "name": "parse_reasoning_effort_accepts_levels_and_auto_clear"
-        },
-        {
-          "file": "crates/hermes-cli/src/commands/tests/skill_model_policy.rs",
-          "name": "set_provider_reasoning_effort_normalizes_openai_effort_levels"
-        },
-        {
-          "file": "crates/hermes-cli/src/commands/command_reasoning_session/reasoning_controls.rs",
-          "name": "reasoning_effort_fallbacks_and_google_cleanup_work"
-        },
-        {
-          "file": "crates/hermes-cli/src/commands/tests/surface_and_compression.rs",
-          "name": "browser_connect_manual_command_uses_posix_quoting_for_wsl_paths"
-        }
-      ],
-      "cited_upstream_blob": "7ceac3f8352935bf6b8ce13740b4661d5847f341"
+      "rationale": "The path and reasoning tests leave virtual environment discovery, container detection, runtime availability and parent directory permissions unverified.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#subsystem-refresh-for-v0236",
+      "review_date": "2027-03-22"
     },
     {
       "path": "tests/test_hermes_home_profile_warning.py",
@@ -2475,42 +2042,19 @@
     {
       "path": "tests/tools/test_browser_ssrf_local.py",
       "classification_path": "tests/tools",
-      "status": "covered_by_rust_test_suite_contracts",
-      "coverage_kind": "rust_contract_or_documented_divergence",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
       "coverage_tags": [
         "test_browser_ssrf_local",
         "python_test_suite",
         "rust_contracts",
         "tests_tools"
       ],
-      "rationale": "Browser SSRF local/cloud rules, always-blocked cloud metadata IMDS endpoints (all 5 upstream IMDS URLs), redirect blanking on refused landings and allow_private_urls true/false toggles are directly ported and verified by the cited Rust tests (hybrid sidecar routing is tracked separately under test_browser_hybrid_routing.py).",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-tools/src/tools/browser.rs",
-          "name": "cloud_browser_refuses_private_and_metadata_urls_before_opening_them"
-        },
-        {
-          "file": "crates/hermes-tools/src/tools/browser.rs",
-          "name": "local_browser_opens_private_urls_but_never_metadata_endpoints"
-        },
-        {
-          "file": "crates/hermes-tools/src/tools/browser.rs",
-          "name": "redirect_to_a_refused_address_is_blanked_and_reported"
-        },
-        {
-          "file": "crates/hermes-tools/src/tools/url_safety.rs",
-          "name": "allow_private_toggle_permits_private_but_not_metadata"
-        },
-        {
-          "file": "crates/hermes-tools/src/tools/url_safety.rs",
-          "name": "env_toggle_false_values_keep_private_blocked_and_cache_result"
-        },
-        {
-          "file": "crates/hermes-config/src/loader/user_config_patch_coverage_gen.rs",
-          "name": "security_allow_private_urls"
-        }
-      ],
-      "cited_upstream_blob": "f807423f4d74e2039000deff0cdf936524a1672d"
+      "rationale": "The local and cloud routing tests do not establish that a profile cannot inherit another profile’s private address preference or that routing via a sidecar preserves the same restrictions.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#subsystem-refresh-for-v0236",
+      "review_date": "2027-03-22"
     },
     {
       "path": "tests/tools/test_budget_config.py",
@@ -2847,54 +2391,19 @@
     {
       "path": "tests/tools/test_interrupt.py",
       "classification_path": "tests/tools",
-      "status": "covered_by_rust_test_suite_contracts",
-      "coverage_kind": "rust_contract_or_documented_divergence",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
       "coverage_tags": [
         "interrupt",
         "python_test_suite",
         "rust_contracts",
         "tests_tools"
       ],
-      "rationale": "Interrupt flag set/check/clear/wait semantics, pre-tool interrupt checks skipping queued tool batches without leaving unanswered calls, process-group descendant termination on cancellation/kill and interrupted tool-dispatch cleanup/recovery are verified by the cited Rust tests.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-agent/src/interrupt.rs",
-          "name": "test_new_controller_is_not_interrupted"
-        },
-        {
-          "file": "crates/hermes-agent/src/interrupt.rs",
-          "name": "test_interrupt_sets_flag"
-        },
-        {
-          "file": "crates/hermes-agent/src/interrupt.rs",
-          "name": "test_clear_interrupt"
-        },
-        {
-          "file": "crates/hermes-agent/src/interrupt.rs",
-          "name": "interrupted_wakes_a_waiter"
-        },
-        {
-          "file": "crates/hermes-agent/src/agent_loop/tests_core.rs",
-          "name": "an_interrupt_before_the_tool_batch_keeps_no_unanswered_call"
-        },
-        {
-          "file": "crates/hermes-agent/src/agent_loop/tests/governor_loop_contract.rs",
-          "name": "interrupt_preserves_only_answered_tool_calls"
-        },
-        {
-          "file": "crates/hermes-environments/src/local/tests.rs",
-          "name": "test_cancelled_command_ends_the_shells_descendants"
-        },
-        {
-          "file": "crates/hermes-environments/src/local/tests.rs",
-          "name": "test_foreground_child_group_is_killed_when_future_is_aborted"
-        },
-        {
-          "file": "crates/hermes-tools/src/dispatch_receipt_tests.rs",
-          "name": "recover_interrupted_dispatches_and_reconciled_replay_refusal"
-        }
-      ],
-      "cited_upstream_blob": "430299e243ea835a4ec39f8ac6339bce2f0df463"
+      "rationale": "The controller tests cover cancellation and cleanup. They do not establish whether clearing one thread leaves another interrupted or whether callback execution is ordered before a concurrent interrupt.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#subsystem-refresh-for-v0236",
+      "review_date": "2027-03-22"
     },
     {
       "path": "tests/tools/test_kanban_tools.py",
@@ -3149,42 +2658,19 @@
     {
       "path": "tests/tools/test_tool_backend_helpers.py",
       "classification_path": "tests/tools",
-      "status": "covered_by_rust_test_suite_contracts",
-      "coverage_kind": "rust_contract_or_documented_divergence",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
       "coverage_tags": [
         "python_test_suite",
         "rust_contracts",
         "tests_tools",
         "tool_backend_helpers"
       ],
-      "rationale": "Core tool_backend_helpers functions (managed_nous_tools_enabled, coerce_modal_mode, has_direct_modal_credentials, resolve_modal_backend_state, resolve_openai_audio_api_key and browser_cloud_provider normalization) are explicitly ported from tools/tool_backend_helpers.py and verified by the cited Rust tests.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-config/src/managed_gateway/selection.rs",
-          "name": "env_flag_helpers_round_trip"
-        },
-        {
-          "file": "crates/hermes-config/src/managed_gateway/selection.rs",
-          "name": "modal_mode_coerce"
-        },
-        {
-          "file": "crates/hermes-config/src/managed_gateway/selection.rs",
-          "name": "resolve_modal_backend_state_truth_table"
-        },
-        {
-          "file": "crates/hermes-config/src/managed_gateway/selection.rs",
-          "name": "direct_modal_credentials_detects_modal_toml_in_home"
-        },
-        {
-          "file": "crates/hermes-config/src/managed_gateway/selection.rs",
-          "name": "openai_audio_key_prefers_voice_override"
-        },
-        {
-          "file": "crates/hermes-tools/src/backends/browser/tests.rs",
-          "name": "browser_backend_choice_accepts_browser_cloud_provider"
-        }
-      ],
-      "cited_upstream_blob": "7c90909ade90291a507752ba362b5330efbb981a"
+      "rationale": "The backend selection tests do not establish behaviour when the home directory is inaccessible or which profile supplies the audio credential.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#subsystem-refresh-for-v0236",
+      "review_date": "2027-03-22"
     },
     {
       "path": "tests/tools/test_tts_gemini.py",
@@ -3399,11 +2885,15 @@
         "test_generate_skill_docs",
         "repin_v0_23_2"
       ],
-      "rationale": "crates/hermes-parity-tools/src/skill_docs.rs ports website/scripts/generate-skill-docs.py including mdx_escape_body() and wrap_ascii_art() wrapping fenced ``` and ~~~ blocks containing Unicode box-drawing characters in <!-- ascii-guard-ignore --> / <!-- ascii-guard-ignore-end --> markers. Verified tests in skill_docs_tests.rs::fenced_blocks_are_untouched_and_box_art_is_wrapped, escape_leaves_inline_code_comments_and_safe_tags, and website_generators.rs::generate_skill_docs_matches_the_fixtures (whose apple/notes SKILL.md fixture includes existing ascii-guard-ignore comments and box art) cover plain unwrapped fences, box-char wrapping outside the fence, mixed bodies, tilde fences, and existing ignore markers.",
+      "rationale": "The skill documentation tests keep plain code blocks intact, wrap box art in mixed backtick and tilde fences and preserve both guard pairs when the source already has markers.",
       "rust_tests": [
         {
           "file": "crates/hermes-parity-tools/src/skill_docs_tests.rs",
           "name": "fenced_blocks_are_untouched_and_box_art_is_wrapped"
+        },
+        {
+          "file": "crates/hermes-parity-tools/src/skill_docs_tests.rs",
+          "name": "already_wrapped_box_art_keeps_both_guard_pairs"
         },
         {
           "file": "crates/hermes-parity-tools/src/skill_docs_tests.rs",

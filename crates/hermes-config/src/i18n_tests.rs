@@ -67,6 +67,10 @@ fn bundled_catalogues_match_english() {
         assert!(missing.is_empty(), "{lang} lacks {missing:?}");
         assert_eq!(catalogue.len(), english.len(), "{lang} has extra keys");
         for (key, text) in &english {
+            assert!(
+                !catalogue[key].contains(r"\n"),
+                "{lang} {key} contains a literal \\n"
+            );
             assert_eq!(
                 placeholders(&catalogue[key]),
                 placeholders(text),
