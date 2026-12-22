@@ -1,3 +1,7 @@
+import { detectLightMode } from '@hermes/ink'
+
+export { detectLightMode }
+
 export interface ThemeColors {
   primary: string
   accent: string
@@ -292,8 +296,8 @@ export const DARK_THEME: Theme = {
 
     label: PLATINUM,
     ok: PLATINUM,
-    error: PLATINUM,
-    warn: GOLD,
+    error: GOLD,
+    warn: MUTED,
 
     prompt: PLATINUM,
     sessionLabel: MUTED,
@@ -307,7 +311,7 @@ export const DARK_THEME: Theme = {
     statusCritical: PLATINUM,
     selectionBg: TYRIAN,
 
-    diffAdded: TYRIAN,
+    diffAdded: BLUE,
     diffRemoved: CRIMSON,
     diffAddedWord: PLATINUM,
     diffRemovedWord: PLATINUM,
@@ -338,6 +342,7 @@ export const LIGHT_THEME: Theme = {
 
     prompt: BLACK,
     sessionLabel: GREY,
+    sessionBorder: GREY,
     statusBg: PLATINUM,
     statusFg: BLACK,
     statusGood: ONYX,
@@ -354,131 +359,6 @@ const builtinColors = new Set([
 
 const hasCustomColors = (colors: Record<string, string> | ThemeColors) =>
   Object.values(colors).some(value => typeof value === 'string' && !builtinColors.has(value.toUpperCase()))
-
-const TRUE_RE = /^(?:1|true|yes|on)$/
-const FALSE_RE = /^(?:0|false|no|off)$/
-
-// TERM_PROGRAM fallback allow-list for terminals whose default profile is
-// light and which may not expose COLORFGBG. This currently includes Apple
-// Terminal. Explicit HERMES_TUI_THEME / COLORFGBG signals above still win,
-// so dark Apple Terminal profiles that advertise a dark background stay dark.
-const LIGHT_DEFAULT_TERM_PROGRAMS = new Set<string>(['Apple_Terminal'])
-
-// Best-effort RGB → luminance check.  Currently only accepts a 3- or
-// 6-digit hex value (with or without a leading `#`); the env var name
-// `HERMES_TUI_BACKGROUND` is intentionally generic so a future OSC11
-// query helper can cache its answer there too, but additional formats
-// (rgb()/hsl()/named colours) would need explicit parsing here first.
-const LUMA_LIGHT_THRESHOLD = 0.6
-
-// Strict allow-list: parseInt(..., 16) silently truncates at the first
-// non-hex character (e.g. `fffgff` would parse as `fff` and yield a
-// false-positive "white" reading), so reject anything that doesn't match
-// the canonical 3- or 6-digit shape up front.
-const HEX_3_RE = /^[0-9a-f]{3}$/
-const HEX_6_RE = /^[0-9a-f]{6}$/
-
-function backgroundLuminance(raw: string): null | number {
-  const v = raw.trim().toLowerCase()
-
-  if (!v) {
-    return null
-  }
-
-  const hex = v.startsWith('#') ? v.slice(1) : v
-
-  const rgb = HEX_6_RE.test(hex)
-    ? [parseInt(hex.slice(0, 2), 16), parseInt(hex.slice(2, 4), 16), parseInt(hex.slice(4, 6), 16)]
-    : HEX_3_RE.test(hex)
-      ? [parseInt(hex[0]! + hex[0]!, 16), parseInt(hex[1]! + hex[1]!, 16), parseInt(hex[2]! + hex[2]!, 16)]
-      : null
-
-  if (!rgb) {
-    return null
-  }
-
-  // Rec. 709 luma — close enough for "is this background bright".
-  return (0.2126 * rgb[0]! + 0.7152 * rgb[1]! + 0.0722 * rgb[2]!) / 255
-}
-
-// Pick light vs dark with ordered, explainable signals (#11300):
-//
-//   1. `HERMES_TUI_LIGHT` boolean — `1`/`true`/`yes`/`on` → light;
-//      `0`/`false`/`no`/`off` → dark.  Either explicit value wins
-//      regardless of any later signal.
-//   2. `HERMES_TUI_THEME` named override — `light` / `dark` win over
-//      every signal below.
-//   3. `HERMES_TUI_BACKGROUND` hex hint (3- or 6-digit) — luminance
-//      ≥ LUMA_LIGHT_THRESHOLD → light.
-//   4. `COLORFGBG` last field — XFCE / rxvt / Terminal.app emit
-//      slot 7 or 15 on light profiles; 0–15 ranges are otherwise
-//      treated as authoritatively dark so the TERM_PROGRAM
-//      allow-list below cannot override an explicit dark profile.
-//   5. `TERM_PROGRAM` light-default allow-list.
-//
-// Anything we can't decide stays dark — the default Hermes palette
-// is the dark one.
-export function detectLightMode(
-  env: NodeJS.ProcessEnv = process.env,
-  // Injectable so tests can prove the COLORFGBG-over-TERM_PROGRAM
-  // precedence rule even though the production allow-list is empty.
-  lightDefaultTermPrograms: ReadonlySet<string> = LIGHT_DEFAULT_TERM_PROGRAMS
-): boolean {
-  const lightFlag = (env.HERMES_TUI_LIGHT ?? '').trim().toLowerCase()
-
-  if (TRUE_RE.test(lightFlag)) {
-    return true
-  }
-
-  if (FALSE_RE.test(lightFlag)) {
-    return false
-  }
-
-  const themeFlag = (env.HERMES_TUI_THEME ?? '').trim().toLowerCase()
-
-  if (themeFlag === 'light') {
-    return true
-  }
-
-  if (themeFlag === 'dark') {
-    return false
-  }
-
-  const bgHint = backgroundLuminance(env.HERMES_TUI_BACKGROUND ?? '')
-
-  if (bgHint !== null) {
-    return bgHint >= LUMA_LIGHT_THRESHOLD
-  }
-
-  const colorfgbg = (env.COLORFGBG ?? '').trim()
-
-  if (colorfgbg) {
-    // Validate as a decimal integer before coercing — `Number('')` is 0,
-    // so a malformed `COLORFGBG='15;'` would otherwise look like an
-    // authoritative dark slot and incorrectly block the TERM_PROGRAM
-    // allow-list.  Anything that isn't pure digits falls through.
-    const lastField = colorfgbg.split(';').at(-1) ?? ''
-
-    if (/^\d+$/.test(lastField)) {
-      const bg = Number(lastField)
-
-      if (bg === 7 || bg === 15) {
-        return true
-      }
-
-      // Slots 0–6 and 8–14 are the dark half of the 0–15 ANSI range.
-      // When COLORFGBG is set we trust it as authoritative — a non-light
-      // value here shouldn't get overridden by the TERM_PROGRAM allow-list.
-      if (bg >= 0 && bg < 16) {
-        return false
-      }
-    }
-  }
-
-  const termProgram = (env.TERM_PROGRAM ?? '').trim()
-
-  return lightDefaultTermPrograms.has(termProgram)
-}
 
 function shouldNormalizeAnsiLightTheme(env: NodeJS.ProcessEnv = process.env, isLight = detectLightMode(env)): boolean {
   const colorTerm = (env.COLORTERM ?? '').trim().toLowerCase()
@@ -529,16 +409,22 @@ export function fromSkin(
 ): Theme {
   const d = DEFAULT_THEME
   const c = (k: string) => colors[k]
-  const hasSkinColors = hasCustomColors(colors)
+  const hasSkinColors = Object.keys(colors).length > 0
 
   const accent = c('ui_accent') ?? c('banner_accent') ?? d.color.accent
-  const bannerAccent = c('banner_accent') ?? c('banner_title') ?? d.color.accent
+  const bannerAccent = c('banner_accent') ?? c('banner_title') ?? c('ui_accent')
   const muted = c('banner_dim') ?? d.color.muted
   const completionBg = c('completion_menu_bg') ?? d.color.completionBg
 
-  const completionCurrentBg =
-    c('completion_menu_current_bg') ??
-    (hasSkinColors ? mix(completionBg, bannerAccent, 0.25) : d.color.completionCurrentBg)
+  const highlight = bannerAccent ?? d.color.completionCurrentBg
+
+  const completionCurrentBg = c('completion_menu_current_bg') ?? (
+    hasCustomColors(colors)
+      ? mix(completionBg, bannerAccent ?? d.color.accent, 0.25)
+      : highlight.toUpperCase() === completionBg.toUpperCase()
+        ? highlightInk(completionBg) ?? d.color.completionCurrentBg
+        : highlight
+  )
 
   const completionMetaBg = c('completion_menu_meta_bg') ?? completionBg
   const completionMetaCurrentBg = c('completion_menu_meta_current_bg') ?? completionCurrentBg

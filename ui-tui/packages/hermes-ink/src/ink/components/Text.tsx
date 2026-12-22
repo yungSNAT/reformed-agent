@@ -2,6 +2,7 @@ import type { ReactNode } from 'react'
 import React from 'react'
 import { c as _c } from 'react/compiler-runtime'
 
+import { detectLightMode } from '../light-mode.js'
 import type { Color, Styles } from '../styles.js'
 
 const ENV_ON_RE = /^(?:1|true|yes|on)$/i
@@ -95,19 +96,7 @@ export function dimColorFallback(env: NodeJS.ProcessEnv = process.env): Color | 
     return undefined
   }
 
-  const light = (env.HERMES_TUI_LIGHT ?? '').trim()
-  const theme = (env.HERMES_TUI_THEME ?? '').trim().toLowerCase()
-
-  if (ENV_OFF_RE.test(light) || (!ENV_ON_RE.test(light) && theme === 'dark')) {
-    return '#A8A8B4'
-  }
-
-  // Leave an explicit terminal background to the host when no theme is set.
-  if (!ENV_ON_RE.test(light) && theme !== 'light' && (env.HERMES_TUI_BACKGROUND || env.COLORFGBG)) {
-    return undefined
-  }
-
-  return '#5B5B63'
+  return detectLightMode(env) ? '#5B5B63' : '#A8A8B4'
 }
 
 const memoizedStylesForWrap: Record<NonNullable<Styles['textWrap']>, Styles> = {

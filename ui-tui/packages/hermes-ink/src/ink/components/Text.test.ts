@@ -38,7 +38,10 @@ describe('dimColorFallback', () => {
     expect(dimColorFallback({ ...env, HERMES_TUI_LIGHT: '0' })).toBe('#A8A8B4')
     expect(dimColorFallback({ ...env, HERMES_TUI_LIGHT: '0', HERMES_TUI_THEME: 'light' })).toBe('#A8A8B4')
     expect(dimColorFallback({ ...env, HERMES_TUI_LIGHT: '1', HERMES_TUI_THEME: 'dark' })).toBe('#5B5B63')
-    expect(dimColorFallback({ ...env, COLORFGBG: '7;0' })).toBeUndefined()
+    expect(dimColorFallback({ ...env, COLORFGBG: '7;0' })).toBe('#A8A8B4')
+    expect(dimColorFallback({ ...env, COLORFGBG: '0;15' })).toBe('#5B5B63')
+    expect(dimColorFallback({ ...env, HERMES_TUI_BACKGROUND: '#000000' })).toBe('#A8A8B4')
+    expect(dimColorFallback({ ...env, HERMES_TUI_BACKGROUND: '#E5E4E2' })).toBe('#5B5B63')
   })
 
   it('does not apply when dim is explicitly configured', () => {

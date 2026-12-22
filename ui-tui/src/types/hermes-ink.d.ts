@@ -1,6 +1,8 @@
 import type * as React from 'react'
 
 declare module '@hermes/ink' {
+  export function detectLightMode(env?: NodeJS.ProcessEnv, lightDefaultTermPrograms?: ReadonlySet<string>): boolean
+
   export type Key = {
     readonly ctrl: boolean
     readonly meta: boolean

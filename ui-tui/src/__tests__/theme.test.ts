@@ -66,6 +66,8 @@ describe('DEFAULT_THEME', () => {
 
     expect(DEFAULT_THEME.color.primary).toBe('#E5E4E2')
     expect(DEFAULT_THEME.color.accent).toBe('#FFD32A')
+    expect(DEFAULT_THEME.color.error).not.toBe(DEFAULT_THEME.color.text)
+    expect(DEFAULT_THEME.color.ok).not.toBe(DEFAULT_THEME.color.error)
   })
 
   it('keeps selected labels visible on dark, light and custom highlights', async () => {
@@ -104,6 +106,8 @@ describe('DEFAULT_THEME', () => {
 
       expect(colors.completionCurrentBg).not.toBe(colors.completionBg)
       expect(colors.diffAdded).not.toBe(colors.diffRemoved)
+      expect(colors.selectionBg).not.toBe(colors.diffAdded)
+      expect(colors.selectionBg).not.toBe(colors.diffRemoved)
 
       if (mode === 'light') {
         expect(Object.values(colors)).not.toContain('#FFD32A')
@@ -120,6 +124,7 @@ describe('LIGHT_THEME', () => {
     expect(LIGHT_THEME.color.accent).toBe('#005EB8')
     expect(LIGHT_THEME.color.muted).toBe('#5B5B63')
     expect(LIGHT_THEME.color.statusWarn).toBe('#990024')
+    expect(LIGHT_THEME.color.sessionBorder).toBe('#5B5B63')
   })
 
   it('keeps the same shape as DARK_THEME', async () => {
@@ -263,6 +268,15 @@ describe('fromSkin', () => {
 
     expect(theme.color.completionBg).toBe('#ffffff')
     expect(theme.color.completionCurrentBg).toBe('#bfbfbf')
+  })
+
+  it('preserves an explicit palette accent without blending another colour', async () => {
+    const { fromSkin } = await importThemeWithCleanEnv()
+    const { color } = fromSkin({ banner_accent: '#005EB8' }, {})
+
+    expect(color.completionCurrentBg).toBe('#005EB8')
+    expect(color.selectionBg).toBe('#005EB8')
+    expect(fromSkin({ completion_menu_bg: '#66023C' }, {}).color.completionCurrentBg).not.toBe('#66023C')
   })
 
   it('uses active completion color as the selection highlight fallback', async () => {
