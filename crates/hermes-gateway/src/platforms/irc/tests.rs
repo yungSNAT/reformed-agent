@@ -97,6 +97,36 @@ fn inbound_privmsg_filters_channels_ctcp_self_and_allowlist() {
 }
 
 #[test]
+fn irc_prompt_overrides_are_explicit_and_fail_closed() {
+    let platform = PlatformConfig {
+        token: Some("fixture-pass".into()),
+        allowed_users: vec!["carol".into()],
+        ..Default::default()
+    };
+    let cfg = IrcConfig::with_env(&platform, |key| match key {
+        "IRC_ALLOWED_USERS" => Some(" alice, ,Bob ".into()),
+        "IRC_ALLOW_ALL_USERS" => Some("typo".into()),
+        "IRC_USE_TLS" => Some("no".into()),
+        _ => None,
+    });
+    assert_eq!(cfg.allowed_users, ["alice", "Bob"]);
+    assert!(!cfg.allow_all_users);
+    assert_eq!((cfg.port, cfg.use_tls), (6667, false));
+    assert_eq!(cfg.server_password.as_deref(), Some("fixture-pass"));
+    let defaults = IrcConfig::with_env(&platform, |_| None);
+    assert_eq!(defaults.allowed_users, ["carol"]);
+    assert_eq!((defaults.port, defaults.use_tls), (6697, true));
+    assert!(!defaults.allow_all_users);
+    let cfg = IrcConfig::with_env(&platform, |key| match key {
+        "IRC_PORT" => Some("1234".into()),
+        "IRC_ALLOW_ALL_USERS" => Some("yes".into()),
+        _ => None,
+    });
+    assert!(cfg.allow_all_users);
+    assert_eq!(cfg.port, 1234);
+}
+
+#[test]
 fn config_parsing_and_validation_reject_unsafe_values() {
     assert!(parse_use_tls("ture") && parse_use_tls("on") && parse_use_tls("yes"));
     assert!(!parse_use_tls("false") && !parse_use_tls("0") && !parse_use_tls("NO"));
@@ -116,7 +146,7 @@ fn config_parsing_and_validation_reject_unsafe_values() {
         extra,
         ..Default::default()
     };
-    let cfg = IrcConfig::from_platform_config(&platform);
+    let cfg = IrcConfig::with_env(&platform, |_| None);
     let dbg = format!("{cfg:?}");
     assert!(dbg.contains("server_password") && dbg.contains("fp="));
     assert!(!dbg.contains("srv-pw") && !dbg.contains("ns-pw"));
@@ -202,6 +232,10 @@ async fn spawn_mock_irc_server() -> (u16, Arc<Mutex<Vec<String>>>, tokio::task::
                 let _ = w
                     .write_all(b":alice!u@h PRIVMSG #hermes :hermes_2: ping\r\n")
                     .await;
+            } else if line == "PRIVMSG #hermes :pong" {
+                w.write_all(b":alice!u@h PRIVMSG #hermes :hermes_2: received\r\n")
+                    .await
+                    .expect("acknowledge pong");
             } else if line.starts_with("QUIT") {
                 break;
             }
@@ -258,27 +292,27 @@ async fn recorded_fixture_loopback_irc_session_lifecycle() {
         .edit_message("#hermes", "1", "noop")
         .await
         .expect("edit noop");
-    adapter
+    assert!(adapter
         .send_file("#hermes", "/tmp/x.txt", Some("Note"))
         .await
-        .expect("file");
-    adapter
-        .send_file("#hermes", "/tmp/y.txt", None)
-        .await
-        .expect("file plain");
+        .is_err());
     assert!(adapter.send_message("#bad\r\n", "x", None).await.is_err());
 
-    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    let ack = tokio::time::timeout(std::time::Duration::from_secs(3), rx.recv())
+        .await
+        .expect("ack timeout")
+        .expect("server acknowledgement");
+    assert_eq!(ack.text, "received");
     adapter.stop().await.expect("stop");
     assert!(!adapter.is_running());
-    let _ = server_task.await;
+    server_task.await.expect("mock server");
 
     let transcript = seen.lock().await.join("\n");
     assert!(transcript.contains("PASS :srv-secret") && transcript.contains("PONG :tok-42"));
     assert!(transcript.contains("PRIVMSG NickServ :IDENTIFY ns-secret"));
     assert!(transcript.contains("JOIN #hermes") && transcript.contains("PRIVMSG #hermes :pong"));
-    assert!(transcript.contains("[Attachment: x.txt]") && !transcript.contains("/tmp/"));
-    assert!(adapter.inbound_tx.read().await.is_none());
+    assert!(!transcript.contains("x.txt"));
+    assert!(adapter.inbound_tx.read().await.is_some());
 }
 
 async fn serve_welcome(stream: tokio::net::TcpStream) {

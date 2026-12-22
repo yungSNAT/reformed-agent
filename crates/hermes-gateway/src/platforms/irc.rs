@@ -161,8 +161,8 @@ impl IrcAdapter {
             return;
         };
         if let Some(tx) = inbound_tx.read().await.clone() {
-            if tx.send(incoming).await.is_err() {
-                warn!("IRC inbound channel closed");
+            if let Err(err) = tx.try_send(incoming) {
+                warn!("IRC inbound message not queued: {err}");
             }
         }
     }
@@ -281,9 +281,9 @@ impl IrcAdapter {
         let _ = (&mut session.io_task).await;
     }
 
-    async fn shutdown_session(&self) {
+    async fn shutdown_session(&self, current: &mut Option<IrcSession>) {
         self.base.mark_stopped();
-        if let Some(session) = self.session.write().await.take() {
+        if let Some(session) = current.take() {
             Self::terminate_session(session).await;
         }
     }
@@ -292,7 +292,8 @@ impl IrcAdapter {
 #[async_trait]
 impl PlatformAdapter for IrcAdapter {
     async fn start(&self) -> Result<(), GatewayError> {
-        self.shutdown_session().await;
+        let mut current = self.session.write().await;
+        self.shutdown_session(&mut current).await;
         *self.current_nick.write().await = self.config.nickname.clone();
         let (server, port, use_tls) = (
             self.config.server.clone(),
@@ -323,7 +324,7 @@ impl PlatformAdapter for IrcAdapter {
             Self::terminate_session(session).await;
             return Err(err);
         }
-        *self.session.write().await = Some(session);
+        *current = Some(session);
         self.base.mark_running();
         info!(
             "IRC adapter connected to {}:{} ({})",
@@ -333,8 +334,8 @@ impl PlatformAdapter for IrcAdapter {
     }
 
     async fn stop(&self) -> Result<(), GatewayError> {
-        *self.inbound_tx.write().await = None;
-        self.shutdown_session().await;
+        let mut current = self.session.write().await;
+        self.shutdown_session(&mut current).await;
         Ok(())
     }
 
@@ -374,21 +375,13 @@ impl PlatformAdapter for IrcAdapter {
 
     async fn send_file(
         &self,
-        chat_id: &str,
-        file_path: &str,
-        caption: Option<&str>,
+        _chat_id: &str,
+        _file_path: &str,
+        _caption: Option<&str>,
     ) -> Result<(), GatewayError> {
-        let name = file_path
-            .rsplit(['/', '\\'])
-            .find(|s| !s.is_empty())
-            .filter(|s| !matches!(*s, "." | ".."))
-            .unwrap_or("file");
-        let text = match caption.map(str::trim).filter(|c| !c.is_empty()) {
-            Some(c) => format!("{c}\n[Attachment: {name}]"),
-            None => format!("[Attachment: {name}]"),
-        };
-        self.send_message(chat_id, &text, Some(ParseMode::Plain))
-            .await
+        Err(GatewayError::Platform(
+            "IRC file transfers are unavailable".into(),
+        ))
     }
 
     fn is_running(&self) -> bool {

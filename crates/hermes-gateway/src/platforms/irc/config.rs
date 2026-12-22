@@ -95,14 +95,6 @@ fn extra_str(extra: &HashMap<String, Value>, key: &str) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
-fn extra_or_env(extra: &HashMap<String, Value>, key: &str, env: &str) -> Option<String> {
-    std::env::var(env)
-        .ok()
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .or_else(|| extra_str(extra, key))
-}
-
 /// Fail-closed TLS flag parser: only explicit `0`/`false`/`no` disables TLS.
 pub(super) fn parse_use_tls(raw: &str) -> bool {
     !matches!(
@@ -111,26 +103,50 @@ pub(super) fn parse_use_tls(raw: &str) -> bool {
     )
 }
 
-fn parse_port(extra: &HashMap<String, Value>) -> u16 {
-    extra_or_env(extra, "port", "IRC_PORT")
-        .and_then(|v| v.parse::<u16>().ok())
+fn parse_port(extra: &HashMap<String, Value>, port: Option<String>, use_tls: bool) -> u16 {
+    port.and_then(|v| v.parse::<u16>().ok())
         .or_else(|| {
             extra
                 .get("port")
                 .and_then(Value::as_u64)
                 .and_then(|v| u16::try_from(v).ok())
         })
-        .unwrap_or(DEFAULT_IRC_PORT)
+        .unwrap_or(if use_tls { DEFAULT_IRC_PORT } else { 6667 })
+}
+
+fn allowed_users(
+    platform: &hermes_config::PlatformConfig,
+    override_list: Option<String>,
+) -> Vec<String> {
+    let users = override_list.map(|s| s.split(',').map(str::to_owned).collect::<Vec<_>>());
+    users
+        .as_ref()
+        .unwrap_or(&platform.allowed_users)
+        .iter()
+        .map(|u| u.trim().to_owned())
+        .filter(|u| !u.is_empty())
+        .collect()
 }
 
 impl IrcConfig {
     /// Build an `IrcConfig` from `config.yaml` (`platforms.irc`) with `IRC_*` env overrides.
     #[must_use]
     pub fn from_platform_config(platform: &hermes_config::PlatformConfig) -> Self {
+        Self::with_env(platform, |key| std::env::var(key).ok())
+    }
+
+    pub(super) fn with_env(
+        platform: &hermes_config::PlatformConfig,
+        read: impl Fn(&str) -> Option<String>,
+    ) -> Self {
         let extra = &platform.extra;
-        let use_tls = std::env::var("IRC_USE_TLS")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
+        let env = |name: &str| {
+            read(name)
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+        };
+        let setting = |key: &str, name: &str| env(name).or_else(|| extra_str(extra, key));
+        let use_tls = env("IRC_USE_TLS")
             .map(|s| parse_use_tls(&s))
             .or_else(|| extra.get("use_tls").and_then(Value::as_bool))
             .unwrap_or(true);
@@ -139,33 +155,26 @@ impl IrcConfig {
             .and_then(Value::as_u64)
             .and_then(|v| usize::try_from(v).ok())
             .unwrap_or(DEFAULT_IRC_MAX_MESSAGE_LEN);
-        let server_password = extra_or_env(extra, "server_password", "IRC_SERVER_PASSWORD")
-            .or_else(|| {
-                platform
-                    .token
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(ToOwned::to_owned)
-            });
+        let server_password = setting("server_password", "IRC_SERVER_PASSWORD").or_else(|| {
+            platform
+                .token
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+        });
         Self {
-            server: extra_or_env(extra, "server", "IRC_SERVER").unwrap_or_default(),
-            port: parse_port(extra),
-            nickname: extra_or_env(extra, "nickname", "IRC_NICKNAME")
-                .unwrap_or_else(default_irc_nickname),
-            channel: extra_or_env(extra, "channel", "IRC_CHANNEL").unwrap_or_default(),
+            server: setting("server", "IRC_SERVER").unwrap_or_default(),
+            port: parse_port(extra, setting("port", "IRC_PORT"), use_tls),
+            nickname: setting("nickname", "IRC_NICKNAME").unwrap_or_else(default_irc_nickname),
+            channel: setting("channel", "IRC_CHANNEL").unwrap_or_default(),
             use_tls,
             server_password,
-            nickserv_password: extra_or_env(extra, "nickserv_password", "IRC_NICKSERV_PASSWORD"),
-            allowed_users: platform
-                .allowed_users
-                .iter()
-                .map(|u| u.trim().to_owned())
-                .filter(|u| !u.is_empty())
-                .collect(),
-            allow_all_users: extra
-                .get("allow_all_users")
-                .and_then(Value::as_bool)
+            nickserv_password: setting("nickserv_password", "IRC_NICKSERV_PASSWORD"),
+            allowed_users: allowed_users(platform, env("IRC_ALLOWED_USERS")),
+            allow_all_users: env("IRC_ALLOW_ALL_USERS")
+                .map(|s| matches!(s.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+                .or_else(|| extra.get("allow_all_users").and_then(Value::as_bool))
                 .unwrap_or(false),
             max_message_length,
         }
