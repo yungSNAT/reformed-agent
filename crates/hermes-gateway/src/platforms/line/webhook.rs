@@ -194,7 +194,7 @@ fn extract_source(event: &Value) -> Option<ParsedSource> {
         _ => return None,
     };
     let chat_id = chat_id.filter(|s| !s.is_empty())?.to_owned();
-    let user_id = user_id.unwrap_or(chat_id.as_str()).to_owned();
+    let user_id = user_id?.to_owned();
     Some(ParsedSource {
         source_type,
         chat_id,

@@ -361,7 +361,6 @@ async fn gateway_registration_skips_incomplete_configs_and_keeps_configured_adap
             + usize::from(cfg!(feature = "gateway-api-server"))
             + usize::from(cfg!(feature = "gateway-dingtalk"))
             + usize::from(cfg!(feature = "gateway-homeassistant"))
-            + usize::from(cfg!(feature = "gateway-line"))
             + usize::from(cfg!(feature = "gateway-ntfy"))
             + usize::from(cfg!(feature = "gateway-telegram"))
             + usize::from(cfg!(feature = "gateway-weixin"))

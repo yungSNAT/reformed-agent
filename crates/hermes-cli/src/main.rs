@@ -84,7 +84,6 @@ use hermes_gateway::gateway::GatewayConfig as RuntimeGatewayConfig;
 #[cfg(any(
     feature = "gateway-api-server",
     feature = "gateway-dingtalk",
-    feature = "gateway-line",
     feature = "gateway-ntfy",
     feature = "gateway-telegram",
     feature = "gateway-webhook",
@@ -159,7 +158,6 @@ use tokio::sync::broadcast;
 #[cfg(any(
     feature = "gateway-api-server",
     feature = "gateway-dingtalk",
-    feature = "gateway-line",
     feature = "gateway-ntfy",
     feature = "gateway-webhook",
     feature = "gateway-wecom-callback",

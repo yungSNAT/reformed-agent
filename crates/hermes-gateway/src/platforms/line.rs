@@ -287,17 +287,19 @@ impl LineAdapter {
             if !self.is_event_allowed(&event) {
                 continue;
             }
-            let permit = tx
-                .reserve()
-                .await
-                .map_err(|_| GatewayError::Platform("LINE inbound channel closed".into()))?;
-            if let Some(id) = event.incoming.message_id.as_deref() {
-                if self.is_duplicate(id).await {
-                    continue;
-                }
+            let mut seen = self.seen_ids.lock().await;
+            let id = event.incoming.message_id.as_ref();
+            if id.is_some_and(|id| seen.contains(id)) {
+                continue;
             }
+            let permit = tx
+                .try_reserve()
+                .map_err(|err| GatewayError::Platform(format!("LINE inbound queue: {err}")))?;
             if let Some(token) = event.reply_token {
                 self.stash_reply_token(&event.incoming.chat_id, token).await;
+            }
+            if let Some(id) = id {
+                Self::remember_id(&mut seen, id.clone());
             }
             permit.send(event.incoming);
             forwarded += 1;
@@ -318,16 +320,11 @@ impl LineAdapter {
         list.iter().any(|id| id == &event.incoming.chat_id)
     }
 
-    async fn is_duplicate(&self, id: &str) -> bool {
-        let mut seen = self.seen_ids.lock().await;
-        if seen.iter().any(|existing| existing == id) {
-            return true;
-        }
+    fn remember_id(seen: &mut VecDeque<String>, id: String) {
         if seen.len() >= MAX_DEDUP_IDS {
             seen.pop_front();
         }
-        seen.push_back(id.to_owned());
-        false
+        seen.push_back(id);
     }
 
     async fn post_line_messages(
@@ -436,10 +433,10 @@ impl PlatformAdapter for LineAdapter {
         text: &str,
         parse_mode: Option<ParseMode>,
     ) -> Result<(), GatewayError> {
-        let rendered = if matches!(parse_mode, Some(ParseMode::Plain)) {
-            text.to_owned()
-        } else {
+        let rendered = if matches!(parse_mode, Some(ParseMode::Markdown)) {
             strip_markdown_preserving_urls(text)
+        } else {
+            text.to_owned()
         };
         if rendered.trim().is_empty() {
             return Ok(());
@@ -484,21 +481,13 @@ impl PlatformAdapter for LineAdapter {
 
     async fn send_file(
         &self,
-        chat_id: &str,
-        file_path: &str,
-        caption: Option<&str>,
+        _chat_id: &str,
+        _file_path: &str,
+        _caption: Option<&str>,
     ) -> Result<(), GatewayError> {
-        let name = file_path
-            .rsplit(['/', '\\'])
-            .find(|s| !s.is_empty())
-            .filter(|s| !matches!(*s, "." | ".."))
-            .unwrap_or("file");
-        let text = match caption.map(str::trim).filter(|c| !c.is_empty()) {
-            Some(c) => format!("{c}\n[Attachment: {name}]"),
-            None => format!("[Attachment: {name}]"),
-        };
-        self.send_message(chat_id, &text, Some(ParseMode::Plain))
-            .await
+        Err(GatewayError::Platform(
+            "LINE does not support local file attachments".into(),
+        ))
     }
 
     fn is_running(&self) -> bool {

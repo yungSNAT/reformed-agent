@@ -62,8 +62,11 @@ fn line_event_parsing_covers_user_group_room_postback_and_rejects_unknown() {
              "message": {"id": "m1", "type": "text", "text": "hello"}},
             {"type": "message", "replyToken": "rt-2", "source": {"type": "group", "groupId": "C1", "userId": "U2"},
              "message": {"id": "m2", "type": "text", "text": "group hi"}},
-            {"type": "postback", "webhookEventId": "ev-3", "source": {"type": "room", "roomId": "R1"},
+            {"type": "postback", "webhookEventId": "ev-3",
+             "source": {"type": "room", "roomId": "R1", "userId": "U3"},
              "postback": {"data": "action=fetch"}},
+            {"type": "message", "source": {"type": "group", "groupId": "C1"},
+             "message": {"type": "text", "text": "missing sender"}},
             {"type": "message", "source": {"type": "bot", "userId": "U9"},
              "message": {"id": "m9", "type": "text", "text": "unknown source"}},
             {"type": "message", "source": {"type": "user", "userId": "U1"},
@@ -209,15 +212,16 @@ async fn recorded_fixture_reply_token_preference_and_push_fallback() {
         .send_message("U1", "   ", Some(ParseMode::Plain))
         .await
         .expect("empty skipped");
-    adapter
+    assert!(adapter
         .send_file("U1", "/tmp/a.pdf", Some("Note"))
         .await
-        .expect("push file");
+        .is_err());
     adapter
-        .send_file("U1", "/tmp/b.pdf", None)
+        .send_message("U1", "**literal**", None)
         .await
-        .expect("push file no caption");
+        .expect("plain push");
     let reqs = server.received_requests().await.expect("reqs");
+    assert_eq!(reqs.len(), 2);
     assert!(reqs.iter().all(|r| {
         r.headers.get("authorization").and_then(|v| v.to_str().ok())
             == Some("Bearer line-fixture-token")
@@ -227,7 +231,7 @@ async fn recorded_fixture_reply_token_preference_and_push_fallback() {
         .map(|r| String::from_utf8_lossy(&r.body).into_owned())
         .collect();
     assert!(bodies.iter().any(|b| b.contains("free-rt-1")));
-    assert!(bodies.iter().any(|b| b.contains("[Attachment: a.pdf]")));
+    assert!(bodies.iter().any(|b| b.contains("**literal**")));
     assert!(bodies.iter().all(|b| !b.contains("/tmp/")));
 }
 
@@ -255,7 +259,7 @@ async fn image_validation_caption_chunking_status_errors_and_bad_chat() {
         assert!(adapter.send_image_url("U1", bad, None).await.is_err());
     }
     assert!(adapter.send_message("U1\r\n", "hi", None).await.is_err());
-    for status in [401, 403, 429, 302] {
+    for status in [401, 403, 429, 302, 503] {
         let srv = MockServer::start().await;
         let mut tpl = ResponseTemplate::new(status);
         if status == 429 {
@@ -267,7 +271,18 @@ async fn image_validation_caption_chunking_status_errors_and_bad_chat() {
             .mount(&srv)
             .await;
         let adp = fixture_line_adapter(srv.uri());
-        assert!(adp.send_message("U1", "hi", None).await.is_err());
+        let result = adp.send_message("U1", "hi", None).await;
+        let err = result.expect_err("LINE HTTP status");
+        match status {
+            401 | 403 => assert!(matches!(err, super::GatewayError::Auth(_))),
+            429 => assert!(matches!(
+                err,
+                super::GatewayError::RateLimited {
+                    retry_after_secs: Some(7)
+                }
+            )),
+            _ => assert!(matches!(err, super::GatewayError::SendFailed(_))),
+        }
     }
 }
 
@@ -278,9 +293,9 @@ fn sample_line_webhook() -> Vec<u8> {
              "message": {"id": "m1", "type": "text", "text": "ping"}},
             {"type": "message", "replyToken": "blocked-rt", "source": {"type": "user", "userId": "U_BLOCKED"},
              "message": {"id": "m2", "type": "text", "text": "nope"}},
-            {"type": "message", "source": {"type": "group", "groupId": "C1"},
+            {"type": "message", "source": {"type": "group", "groupId": "C1", "userId": "U2"},
              "message": {"id": "m3", "type": "text", "text": "grp"}},
-            {"type": "message", "source": {"type": "room", "roomId": "R1"},
+            {"type": "message", "source": {"type": "room", "roomId": "R1", "userId": "U3"},
              "message": {"id": "m4", "type": "text", "text": "rm"}}
         ]
     }))
@@ -402,7 +417,7 @@ async fn webhook_dispatches_allowed_deduplicates_and_stop_clears_tx() {
     let body = sample_line_webhook();
     let sig = sign_line("line-fixture-secret", &body);
     let adapter = fixture_line_adapter("http://127.0.0.1:9".into());
-    let (tx, mut rx) = mpsc::channel::<IncomingMessage>(8);
+    let (tx, mut rx) = mpsc::channel::<IncomingMessage>(3);
     adapter.set_inbound_sender(tx).await;
     assert_eq!(
         adapter
@@ -449,11 +464,16 @@ async fn default_blank_fallback_reply_cap_transport_errors_and_dedup_eviction() 
             .await;
     }
     assert!(adapter.reply_tokens.lock().await.len() <= super::MAX_REPLY_TOKENS);
+    let mut seen = std::collections::VecDeque::new();
     for i in 0..=super::MAX_DEDUP_IDS {
-        assert!(!adapter.is_duplicate(&format!("ev-{i}")).await);
+        LineAdapter::remember_id(&mut seen, format!("ev-{i}"));
     }
-    assert!(!adapter.is_duplicate("ev-0").await);
-    assert!(adapter.send_message("U1", "x", None).await.is_err());
+    assert_eq!(seen.len(), super::MAX_DEDUP_IDS);
+    assert_eq!(seen.front().map(String::as_str), Some("ev-1"));
+    assert!(matches!(
+        adapter.send_message("U1", "x", None).await,
+        Err(super::GatewayError::ConnectionFailed(_))
+    ));
 }
 
 #[tokio::test]
