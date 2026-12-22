@@ -180,6 +180,14 @@ fn oversized_input_queue_pressure_and_bad_output_end_the_pump() {
     assert_eq!(input.try_recv().expect("first line"), "one");
     assert!(input.is_closed() && tx.is_closed());
 
+    let (tx, rx) = mpsc::channel(1);
+    let (lines, input) = mpsc::channel(1);
+    drop(input);
+    let mut stream = Cursor::new(vec![b'\n'; 8192]);
+    drive_irc_io(&mut stream, rx, lines, Arc::clone(&run));
+    assert!(tx.is_closed());
+    assert!(stream.position() < 8192, "read past the closed receiver");
+
     let (_tx, rx) = mpsc::channel(1);
     let (lines, mut input) = mpsc::channel(1);
     let mut oversized = vec![b'x'; 65537];
