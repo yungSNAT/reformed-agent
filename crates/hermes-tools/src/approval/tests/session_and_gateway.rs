@@ -165,7 +165,15 @@ fn test_session_scoped_yolo_does_not_bypass_hardline_or_sudo_floor() {
     clear_session("session-a");
     enable_session_yolo("session-a");
 
-    for command in ["rm -rf /", "mkfs.ext4 /dev/sda", "shutdown now"] {
+    for command in [
+        "rm -rf /",
+        "mkfs.ext4 /dev/sda",
+        "mkfs.ext4 /dev/vda",
+        "cat x > /dev/vda",
+        "cat x > /dev/xvda1",
+        "dd if=x of=/dev/mmcblk0",
+        "shutdown now",
+    ] {
         assert_eq!(
             manager.check_approval_from_env(command, "local"),
             ApprovalDecision::Denied,

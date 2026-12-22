@@ -78,7 +78,10 @@ static HARDLINE_RM_PROTECTED_PATH: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
-static BLOCK_DEVICE_PATH: &str = r"/dev/(?:sd[a-z]\d*|hd[a-z]\d*|nvme\d+n\d+(?:p\d+)?)\b";
+static BLOCK_DEVICE_PATH: &str = concat!(
+    r"/dev/(?:(?:sd|hd|vd|xvd)[a-z]+\d*|",
+    r"(?:nvme\d+n\d+|mmcblk\d+)(?:p\d+)?)\b",
+);
 
 static HARDLINE_MKFS_BLOCK_DEVICE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(

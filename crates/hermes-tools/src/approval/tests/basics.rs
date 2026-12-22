@@ -69,6 +69,22 @@ fn test_denied_commands() {
 }
 
 #[test]
+fn virtual_and_sd_card_disk_writes_are_denied() {
+    for command in [
+        "mkfs.ext4 /dev/vda",
+        "cat x > /dev/vda",
+        "cat x > /dev/xvda1",
+        "dd if=x of=/dev/mmcblk0",
+    ] {
+        assert_eq!(
+            check_approval(command),
+            ApprovalDecision::Denied,
+            "{command}"
+        );
+    }
+}
+
+#[test]
 fn test_requires_confirmation() {
     assert_eq!(
         check_approval("sudo apt install something"),
