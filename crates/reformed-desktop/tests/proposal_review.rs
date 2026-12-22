@@ -1,6 +1,6 @@
 //! Headless egui_kittest tests for PR M2 plain-text skill proposal review panel.
 
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
 use reformed_desktop::app::{
     apply_proposal_outcome, proposal_get_rpc_params, proposal_mutation_rpc_params,
@@ -67,6 +67,14 @@ fn plain_text_proposal_panel_gates_approve_on_full_diff_and_sanitizes_output() {
         .query_by_label("Proposal error: stale\\u{202e}err\\u{2028}line")
         .is_some());
     assert!(harness.query_by_label(expected_diff.as_str()).is_some());
+
+    harness.state_mut().review.busy = true;
+    harness.run();
+    for label in ["Load more", "Load more diff", "Reject"] {
+        assert!(harness.get_by_label(label).accesskit_node().is_disabled());
+    }
+    harness.state_mut().review.busy = false;
+    harness.run();
 
     harness.get_by_label("Approve").click();
     harness.run();
