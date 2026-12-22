@@ -13,10 +13,10 @@ import Link from '@docusaurus/Link';
 
 Reformed Agent is an autonomous agent runtime, ported to Rust from [Hermes Agent](https://github.com/NousResearch/hermes-agent), that you run from the command line or through chat platforms. It installs as Rust binaries and needs no Python or Node.js runtime. Its command is `reformed`.
 
-<div style={{display: 'flex', gap: '1rem', marginBottom: '2rem', flexWrap: 'wrap'}}>
-  <Link to="/getting-started/installation" style={{display: 'inline-block', padding: '0.6rem 1.2rem', backgroundColor: '#FFD700', color: '#07070d', borderRadius: '8px', fontWeight: 600, textDecoration: 'none'}}>Get Started →</Link>
-  <Link to="/getting-started/install-scripts" style={{display: 'inline-block', padding: '0.6rem 1.2rem', border: '1px solid rgba(255,215,0,0.2)', borderRadius: '8px', textDecoration: 'none'}}>Verify downloads</Link>
-  <a href="https://github.com/yungSNAT/reformed-agent" style={{display: 'inline-block', padding: '0.6rem 1.2rem', border: '1px solid rgba(255,215,0,0.2)', borderRadius: '8px', textDecoration: 'none'}}>View on GitHub</a>
+<div className="docs-actions">
+  <Link className="button button--primary" to="/getting-started/installation">Get started →</Link>
+  <Link className="button" to="/getting-started/install-scripts">Verify downloads</Link>
+  <a className="button" href="https://github.com/yungSNAT/reformed-agent">View on GitHub</a>
 </div>
 
 :::note

@@ -1,5 +1,5 @@
 import {execFileSync} from 'node:child_process';
-import {themes as prismThemes} from 'prism-react-renderer';
+import type {PrismTheme} from 'prism-react-renderer';
 import type {Options as DocsOptions} from '@docusaurus/plugin-content-docs';
 import type {UserThemeConfig} from '@docusaurus/theme-common';
 import type {Options as ThemeOptions} from '@docusaurus/theme-classic';
@@ -7,6 +7,29 @@ import type {Config, ThemeConfig} from '@docusaurus/types';
 import {excludedDocs} from './excludedDocs';
 
 const isProd = process.env.NODE_ENV === 'production';
+
+function codeTheme(dark: boolean): PrismTheme {
+  return {
+    plain: {
+      color: dark ? '#e5e4e2' : '#000000',
+      backgroundColor: dark ? '#000000' : '#e5e4e2',
+    },
+    styles: [
+      {
+        types: ['comment', 'prolog', 'doctype', 'cdata'],
+        style: {color: dark ? '#a8a8b4' : '#5b5b63', fontStyle: 'italic'},
+      },
+      {
+        types: ['keyword', 'tag', 'selector', 'function', 'property'],
+        style: {color: dark ? '#e5e4e2' : '#66023c', fontWeight: 'bold'},
+      },
+      {
+        types: ['operator', 'punctuation'],
+        style: {color: dark ? '#ffd32a' : '#5b5b63'},
+      },
+    ],
+  };
+}
 
 // The commit the site is built from; the install page links it, as the
 // installers under /install/ are copied from that checkout.
@@ -242,12 +265,27 @@ const config: Config = {
       ].join('<br />'),
     },
     prism: {
-      theme: prismThemes.github,
-      darkTheme: prismThemes.dracula,
+      theme: codeTheme(false),
+      darkTheme: codeTheme(true),
       additionalLanguages: ['bash', 'yaml', 'json', 'python', 'toml'],
     },
     mermaid: {
-      theme: {light: 'neutral', dark: 'dark'},
+      theme: {light: 'base', dark: 'base'},
+      options: {
+        themeVariables: {
+          primaryColor: '#66023c',
+          primaryBorderColor: '#e5e4e2',
+          primaryTextColor: '#e5e4e2',
+          secondaryColor: '#005eb8',
+          secondaryTextColor: '#e5e4e2',
+          tertiaryColor: '#000000',
+          tertiaryTextColor: '#e5e4e2',
+          lineColor: '#9b7735',
+          actorBkg: '#66023c',
+          actorBorder: '#e5e4e2',
+          actorTextColor: '#e5e4e2',
+        },
+      },
     },
   } satisfies ThemeConfig & UserThemeConfig,
 };
