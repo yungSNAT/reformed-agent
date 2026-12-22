@@ -2,6 +2,7 @@
 
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -23,9 +24,17 @@ const VISION_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const VISION_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_VISION_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 
+enum VisionClientState {
+    Invalid(String),
+    Ready {
+        client: OnceLock<Client>,
+        is_loopback: bool,
+    },
+}
+
 /// Vision backend that calls an OpenAI-compatible vision endpoint.
 pub struct OpenAiVisionBackend {
-    client: Result<Client, String>,
+    client: VisionClientState,
     api_key: String,
     base_url: String,
     model: String,
@@ -62,14 +71,25 @@ fn validate_vision_base_url(base_url: &str, provider: Option<&str>) -> Result<bo
     Ok(false)
 }
 
+#[cfg(test)]
 fn build_vision_http_client(base_url: &str) -> Result<Client, ToolError> {
     let is_loopback = validate_vision_base_url(base_url, None)?;
+    build_vision_http_client_for(base_url, is_loopback, false)
+}
+
+fn build_vision_http_client_for(
+    base_url: &str,
+    is_loopback: bool,
+    no_proxy: bool,
+) -> Result<Client, ToolError> {
     let mut builder = Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(VISION_CONNECT_TIMEOUT)
         .timeout(VISION_REQUEST_TIMEOUT);
-    if is_loopback {
+    if is_loopback || no_proxy {
         builder = builder.no_proxy();
+    }
+    if is_loopback {
         let parsed = parse_checked_http_url(base_url).expect("loopback vision URL validated");
         if parsed
             .host_str()
@@ -86,9 +106,38 @@ fn build_vision_http_client(base_url: &str) -> Result<Client, ToolError> {
     builder.build().map_err(client_setup_err)
 }
 
+fn has_proxy_env() -> bool {
+    [
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ]
+    .iter()
+    .any(|key| std::env::var_os(key).is_some_and(|v| !v.is_empty()))
+}
+
+fn init_vision_client(base_url: &str) -> Result<VisionClientState, ToolError> {
+    let is_loopback = validate_vision_base_url(base_url, None)?;
+    let client = OnceLock::new();
+    if has_proxy_env() {
+        let built = build_vision_http_client_for(base_url, is_loopback, false)?;
+        let _ = client.set(built);
+    }
+    Ok(VisionClientState::Ready {
+        client,
+        is_loopback,
+    })
+}
+
 impl OpenAiVisionBackend {
     pub fn new(api_key: String, base_url: String, model: String) -> Self {
-        let client = build_vision_http_client(&base_url).map_err(|e| e.to_string());
+        let client = match init_vision_client(&base_url) {
+            Ok(client) => client,
+            Err(err) => VisionClientState::Invalid(err.to_string()),
+        };
         let base_url = base_url.trim().trim_end_matches('/').to_string();
         Self {
             client,
@@ -100,13 +149,26 @@ impl OpenAiVisionBackend {
 
     pub fn from_env() -> Result<Self, ToolError> {
         let cfg = VisionEndpointConfig::from_env()?;
-        let client = build_vision_http_client(&cfg.base_url)?;
+        let client = init_vision_client(&cfg.base_url)?;
         Ok(Self {
-            client: Ok(client),
+            client,
             api_key: cfg.api_key,
             base_url: cfg.base_url,
             model: cfg.model,
         })
+    }
+
+    fn http_client(&self) -> Result<&Client, ToolError> {
+        match &self.client {
+            VisionClientState::Invalid(msg) => Err(exec_err(msg.clone())),
+            VisionClientState::Ready {
+                client,
+                is_loopback,
+            } => Ok(client.get_or_init(|| {
+                build_vision_http_client_for(&self.base_url, *is_loopback, true)
+                    .expect("validated vision HTTP client builds")
+            })),
+        }
     }
 
     async fn encode_image_if_local(&self, image_url: &str) -> Result<Value, ToolError> {
@@ -368,7 +430,7 @@ async fn read_bounded_response(
 #[async_trait]
 impl VisionBackend for OpenAiVisionBackend {
     async fn analyze(&self, image_url: &str, question: &str) -> Result<String, ToolError> {
-        let client = self.client.as_ref().map_err(|m| exec_err(m.clone()))?;
+        let client = self.http_client()?;
         let image_content = self.encode_image_if_local(image_url).await?;
         let body = json!({
             "model": self.model,

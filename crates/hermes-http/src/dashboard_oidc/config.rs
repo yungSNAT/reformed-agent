@@ -3,9 +3,12 @@
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fmt;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+
+use crate::dashboard_basic::{self, BasicAuthProvider};
 
 use super::validate::{
     parse_allowed_origin, validate_endpoint_url, validate_issuer_url, validate_override_triple,
@@ -112,14 +115,16 @@ const DEFAULT_REDIRECT_URI: &str = "http://127.0.0.1:8787/auth/oidc/callback";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DashboardAuthMode {
+    Basic,
     Bearer,
     None,
     Oidc,
 }
 
 impl DashboardAuthMode {
-    pub(super) fn as_str(&self) -> &'static str {
+    pub(crate) fn as_str(&self) -> &'static str {
         match self {
+            Self::Basic => "basic",
             Self::Bearer => "bearer",
             Self::None => "none",
             Self::Oidc => "oidc",
@@ -131,6 +136,7 @@ impl DashboardAuthMode {
 pub struct DashboardAuthConfig {
     pub mode: DashboardAuthMode,
     pub oidc: Option<DashboardOidcConfig>,
+    pub basic: Option<Arc<BasicAuthProvider>>,
     pub config_error: Option<String>,
 }
 
@@ -139,44 +145,77 @@ impl DashboardAuthConfig {
         let provider = env_trim("HERMES_DASHBOARD_AUTH_PROVIDER")
             .or_else(|| env_trim("HERMES_DASHBOARD_AUTH_MODE"))
             .map(|value| value.to_ascii_lowercase())
-            .unwrap_or_else(|| {
-                if env_raw_present("HERMES_DASHBOARD_OIDC_ISSUER")
-                    || env_trim("HERMES_DASHBOARD_OIDC_CLIENT_ID").is_some()
-                {
-                    "oidc".to_string()
-                } else {
-                    "bearer".to_string()
-                }
-            });
-
+            .unwrap_or_else(detect_default_auth_provider);
         match provider.as_str() {
-            "none" | "off" | "disabled" => Self {
-                mode: DashboardAuthMode::None,
-                oidc: None,
+            "none" | "off" | "disabled" => Self::none(),
+            "oidc" | "openid" | "sso" => Self::from_env_oidc(),
+            "basic" | "password" => Self::from_env_basic(),
+            _ => Self::bearer(),
+        }
+    }
+
+    fn none() -> Self {
+        Self {
+            mode: DashboardAuthMode::None,
+            oidc: None,
+            basic: None,
+            config_error: None,
+        }
+    }
+
+    fn bearer() -> Self {
+        Self {
+            mode: DashboardAuthMode::Bearer,
+            oidc: None,
+            basic: None,
+            config_error: None,
+        }
+    }
+
+    fn from_env_oidc() -> Self {
+        match DashboardOidcConfig::from_env() {
+            Ok(oidc) => Self {
+                mode: DashboardAuthMode::Oidc,
+                oidc: Some(oidc),
+                basic: None,
                 config_error: None,
             },
-            "oidc" | "openid" | "sso" => match DashboardOidcConfig::from_env() {
-                Ok(oidc) => Self {
-                    mode: DashboardAuthMode::Oidc,
-                    oidc: Some(oidc),
-                    config_error: None,
-                },
-                Err(err) => Self {
-                    mode: DashboardAuthMode::Oidc,
-                    oidc: None,
-                    config_error: Some(err),
-                },
-            },
-            _ => Self {
-                mode: DashboardAuthMode::Bearer,
+            Err(err) => Self {
+                mode: DashboardAuthMode::Oidc,
                 oidc: None,
+                basic: None,
+                config_error: Some(err),
+            },
+        }
+    }
+
+    fn from_env_basic() -> Self {
+        match BasicAuthProvider::from_env() {
+            Ok(basic) => Self {
+                mode: DashboardAuthMode::Basic,
+                oidc: None,
+                basic: Some(Arc::new(basic)),
                 config_error: None,
+            },
+            Err(err) => Self {
+                mode: DashboardAuthMode::Basic,
+                oidc: None,
+                basic: None,
+                config_error: Some(err),
             },
         }
     }
 
     pub fn oidc_enabled(&self) -> bool {
         self.mode == DashboardAuthMode::Oidc
+    }
+
+    pub fn basic_enabled(&self) -> bool {
+        self.mode == DashboardAuthMode::Basic
+    }
+
+    pub fn interactive_enabled(&self) -> bool {
+        self.oidc_enabled() || self.basic_enabled()
     }
 }
 
@@ -195,7 +234,7 @@ pub struct DashboardOidcConfig {
     pub token_endpoint: Option<String>,
     pub jwks_uri: Option<String>,
     pub cookie_secure: bool,
-    pub(super) session_secret: Vec<u8>,
+    pub(crate) session_secret: Vec<u8>,
 }
 
 impl fmt::Debug for DashboardOidcConfig {
@@ -297,7 +336,7 @@ impl DashboardOidcConfig {
     }
 }
 
-pub(super) fn oidc_public_status(config: &DashboardOidcConfig) -> Value {
+pub(crate) fn oidc_public_status(config: &DashboardOidcConfig) -> Value {
     json!({
         "issuer": config.issuer,
         "client_id_configured": !config.client_id.is_empty(),
@@ -311,6 +350,18 @@ pub(super) fn oidc_public_status(config: &DashboardOidcConfig) -> Value {
         "cookie_secure": config.cookie_secure,
         "session_ttl_seconds": config.session_ttl_seconds,
     })
+}
+
+fn detect_default_auth_provider() -> String {
+    if env_raw_present("HERMES_DASHBOARD_OIDC_ISSUER")
+        || env_trim("HERMES_DASHBOARD_OIDC_CLIENT_ID").is_some()
+    {
+        "oidc".to_string()
+    } else if dashboard_basic::basic_username_configured() {
+        "basic".to_string()
+    } else {
+        "bearer".to_string()
+    }
 }
 
 fn env_raw_present(key: &str) -> bool {
