@@ -64,6 +64,14 @@ async fn gateway_task<Interval, Output>(
     run(&gateway, interval).await
 }
 
+#[derive(Default)]
+struct GatewayRunFlags {
+    all: bool,
+    force: bool,
+    dry_run: bool,
+    yes: bool,
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_gateway(
     cli: Cli,
@@ -78,6 +86,32 @@ async fn run_gateway(
     yes: bool,
     _deep: bool,
 ) -> Result<(), AgentError> {
+    run_gateway_with_config(
+        cli,
+        action,
+        GatewayRunFlags {
+            all,
+            force,
+            dry_run,
+            yes,
+        },
+        None,
+    )
+    .await
+}
+
+async fn run_gateway_with_config(
+    cli: Cli,
+    action: Option<String>,
+    flags: GatewayRunFlags,
+    preloaded_config: Option<GatewayConfig>,
+) -> Result<(), AgentError> {
+    let GatewayRunFlags {
+        all,
+        force,
+        dry_run,
+        yes,
+    } = flags;
     let home = hermes_state_root(&cli);
     let action_here = action.as_deref();
     // The per-user launchd service belongs to the default gateway.
@@ -91,8 +125,12 @@ async fn run_gateway(
     ) {
         return done.map_err(|err| AgentError::Io(err.to_string()));
     }
-    let config =
-        load_config(cli.config_dir.as_deref()).map_err(|e| AgentError::Config(e.to_string()))?;
+    let config = match preloaded_config {
+        Some(config) => config,
+        None => {
+            load_config(cli.config_dir.as_deref()).map_err(|e| AgentError::Config(e.to_string()))?
+        }
+    };
 
     match action.as_deref() {
         Some("install") => {
@@ -1876,4 +1914,57 @@ mod gateway_command_cov_tests {
         assert!(claim_desktop_runtime(&file).is_err());
     }
 
+    struct EnvRestore(Vec<(&'static str, Option<std::ffi::OsString>)>);
+    impl Drop for EnvRestore {
+        fn drop(&mut self) {
+            for (k, v) in self.0.drain(..) {
+                v.map_or_else(|| std::env::remove_var(k), |val| std::env::set_var(k, val));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn run_gateway_with_config_reuses_preloaded_config_without_reloading() {
+        let dir = tempfile::tempdir().unwrap();
+        let managed_dir = dir.path().join("managed");
+        std::fs::create_dir_all(&managed_dir).unwrap();
+        let _restore = EnvRestore(
+            ["HERMES_IGNORE_USER_CONFIG", "HERMES_MANAGED_DIR"]
+                .into_iter()
+                .map(|k| (k, std::env::var_os(k)))
+                .collect(),
+        );
+        std::env::remove_var("HERMES_IGNORE_USER_CONFIG");
+        std::env::set_var("HERMES_MANAGED_DIR", &managed_dir);
+
+        // `llm_providers.invalid.max_tokens: 0` fails `validate_config` without any
+        // env override, so reloading from disk errors whilst reusing preloaded succeeds.
+        std::fs::write(
+            dir.path().join("config.yaml"),
+            "llm_providers:\n  invalid:\n    max_tokens: 0\n",
+        )
+        .unwrap();
+        let err = run_gateway_with_config(
+            cli_with_dir(dir.path()),
+            Some("unknown-action".to_string()),
+            GatewayRunFlags::default(),
+            None,
+        )
+        .await
+        .expect_err("reloading invalid config.yaml should fail");
+        assert!(matches!(err, AgentError::Config(_)), "{err:?}");
+
+        let preloaded = GatewayConfig {
+            home_dir: Some(dir.path().to_string_lossy().to_string()),
+            ..Default::default()
+        };
+        run_gateway_with_config(
+            cli_with_dir(dir.path()),
+            Some("unknown-action".to_string()),
+            GatewayRunFlags::default(),
+            Some(preloaded),
+        )
+        .await
+        .expect("preloaded config should bypass redundant load_config");
+    }
 }

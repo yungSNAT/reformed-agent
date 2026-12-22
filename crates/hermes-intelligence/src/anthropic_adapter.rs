@@ -28,6 +28,10 @@ const MCP_TOOL_PREFIX: &str = "mcp_";
 
 /// Max output token limits per Anthropic model.
 static ANTHROPIC_OUTPUT_LIMITS: &[(&str, u32)] = &[
+    ("claude-fable", 128_000),
+    ("claude-mythos", 128_000),
+    ("claude-opus-5", 128_000),
+    ("claude-sonnet-5", 128_000),
     ("claude-opus-4-8", 128_000),
     ("claude-opus-4-7", 128_000),
     ("claude-opus-4-6", 128_000),
@@ -58,9 +62,40 @@ const TOOL_STREAMING_BETA: &str = "fine-grained-tool-streaming-2025-05-14";
 const CONTEXT_1M_BETA: &str = "context-1m-2025-08-07";
 const FAST_MODE_BETA: &str = "fast-mode-2026-02-01";
 const OAUTH_ONLY_BETAS: &[&str] = &["claude-code-20250219", "oauth-2025-04-20"];
-const ADAPTIVE_THINKING_SUBSTRINGS: &[&str] = &["4-6", "4.6", "4-7", "4.7", "4-8", "4.8"];
-const XHIGH_EFFORT_SUBSTRINGS: &[&str] = &["4-7", "4.7", "4-8", "4.8"];
-const NO_SAMPLING_PARAMS_SUBSTRINGS: &[&str] = &["4-7", "4.7", "4-8", "4.8"];
+const LEGACY_MANUAL_THINKING_CLAUDE_SUBSTRINGS: &[&str] = &[
+    "claude-instant",
+    "claude-2",
+    "claude-3",
+    "claude-opus-4-0",
+    "claude-opus-4.0",
+    "claude-opus-4-1",
+    "claude-opus-4.1",
+    "claude-sonnet-4-0",
+    "claude-sonnet-4.0",
+    "claude-opus-4-5",
+    "claude-opus-4.5",
+    "claude-sonnet-4-5",
+    "claude-sonnet-4.5",
+    "claude-haiku-4-5",
+    "claude-haiku-4.5",
+];
+const NO_XHIGH_CLAUDE_SUBSTRINGS: &[&str] = &[
+    "claude-opus-4-6",
+    "claude-opus-4.6",
+    "claude-sonnet-4-6",
+    "claude-sonnet-4.6",
+];
+const MANDATORY_THINKING_CLAUDE_SUBSTRINGS: &[&str] = &[
+    "claude-fable",
+    "claude-mythos",
+    "claude-opus-5-5",
+    "claude-opus-5.5",
+    "claude-opus-5-6",
+    "claude-opus-5.6",
+    "claude-sonnet-5-6",
+    "claude-sonnet-5.6",
+];
+const BETWEEN_TOOLS_OFF_CLAUDE_SUBSTRINGS: &[&str] = &["claude-sonnet-5-5", "claude-sonnet-5.5"];
 const FAST_MODE_SUPPORTED_SUBSTRINGS: &[&str] = &["opus-4-6", "opus-4.6"];
 
 // ---------------------------------------------------------------------------
@@ -216,25 +251,111 @@ pub fn get_anthropic_max_output(model: &str) -> u32 {
     best_val
 }
 
-/// Return true for Claude 4.6 models that support adaptive thinking.
+fn is_claude_model(lower: &str) -> bool {
+    lower.contains("claude")
+}
+
+fn matches_version_token(lower: &str, substrings: &[&str]) -> bool {
+    substrings.iter().any(|needle| {
+        lower.match_indices(needle).any(|(idx, _)| {
+            lower
+                .as_bytes()
+                .get(idx + needle.len())
+                .is_none_or(|b| !b.is_ascii_digit())
+        })
+    })
+}
+
+fn strip_anthropic_cloud_prefix(bare: &str) -> Option<&str> {
+    if let Some(rest) = bare.strip_prefix("anthropic.") {
+        return Some(rest);
+    }
+    let (region, name) = bare.split_once(".anthropic.")?;
+    matches!(region, "global" | "ap" | "apac" | "au" | "eu" | "jp" | "us").then_some(name)
+}
+
+fn strip_claude_bare_name(lower: &str) -> &str {
+    let bare = lower.rsplit_once('/').map_or(lower, |(_, tail)| tail);
+    let bare = bare.strip_prefix("anthropic:").unwrap_or(bare);
+    let bare = match strip_anthropic_cloud_prefix(bare) {
+        Some(model) => model
+            .strip_suffix("-v1:0")
+            .or_else(|| model.strip_suffix("-v2:0"))
+            .unwrap_or(model),
+        None => bare,
+    };
+    let bare = bare.split_once(':').map_or(bare, |(head, _)| head);
+    let bare = bare.strip_suffix("-latest").unwrap_or(bare);
+    match bare.rsplit_once(['-', '@']) {
+        Some((head, suffix)) if suffix.len() == 8 && suffix.bytes().all(|b| b.is_ascii_digit()) => {
+            head
+        }
+        _ => bare,
+    }
+}
+
+fn is_legacy_manual_thinking_claude(lower: &str) -> bool {
+    if matches_version_token(lower, LEGACY_MANUAL_THINKING_CLAUDE_SUBSTRINGS) {
+        return true;
+    }
+    let bare = strip_claude_bare_name(lower);
+    matches!(bare, "claude-opus-4" | "claude-sonnet-4" | "claude-haiku-4")
+}
+
+fn supports_adaptive_thinking_lower(lower: &str) -> bool {
+    is_claude_model(lower) && !is_legacy_manual_thinking_claude(lower)
+}
+
+/// Return true for Claude models that support adaptive thinking.
+#[must_use]
 pub fn supports_adaptive_thinking(model: &str) -> bool {
-    ADAPTIVE_THINKING_SUBSTRINGS
-        .iter()
-        .any(|needle| model.contains(needle))
+    let lower = model.trim().to_ascii_lowercase();
+    supports_adaptive_thinking_lower(&lower)
 }
 
 /// Return true for models that accept Anthropic's `xhigh` adaptive effort.
+#[must_use]
 pub fn supports_xhigh_effort(model: &str) -> bool {
-    XHIGH_EFFORT_SUBSTRINGS
-        .iter()
-        .any(|needle| model.contains(needle))
+    let lower = model.trim().to_ascii_lowercase();
+    supports_adaptive_thinking_lower(&lower)
+        && !matches_version_token(&lower, NO_XHIGH_CLAUDE_SUBSTRINGS)
 }
 
 /// Return true for models that reject explicit sampling parameters.
+#[must_use]
 pub fn forbids_sampling_params(model: &str) -> bool {
-    NO_SAMPLING_PARAMS_SUBSTRINGS
-        .iter()
-        .any(|needle| model.contains(needle))
+    let lower = model.trim().to_ascii_lowercase();
+    supports_adaptive_thinking_lower(&lower)
+        && !matches_version_token(&lower, NO_XHIGH_CLAUDE_SUBSTRINGS)
+}
+
+/// Return true for models that reject `thinking: {"type": "disabled"}`.
+#[must_use]
+pub fn supports_mandatory_thinking(model: &str) -> bool {
+    let lower = model.trim().to_ascii_lowercase();
+    matches_version_token(&lower, MANDATORY_THINKING_CLAUDE_SUBSTRINGS)
+}
+
+/// Return true for models that disable thinking with `type: "between_tools"`.
+#[must_use]
+pub fn uses_between_tools_thinking_off(model: &str) -> bool {
+    let lower = model.trim().to_ascii_lowercase();
+    matches_version_token(&lower, BETWEEN_TOOLS_OFF_CLAUDE_SUBSTRINGS)
+}
+
+/// Return the Anthropic `thinking` payload when thinking is disabled.
+///
+/// Returns `None` when the model requires thinking to stay enabled.
+#[must_use]
+pub fn anthropic_thinking_disabled_payload(model: &str) -> Option<Value> {
+    let lower = model.trim().to_ascii_lowercase();
+    if matches_version_token(&lower, MANDATORY_THINKING_CLAUDE_SUBSTRINGS) {
+        None
+    } else if matches_version_token(&lower, BETWEEN_TOOLS_OFF_CLAUDE_SUBSTRINGS) {
+        Some(serde_json::json!({"type": "between_tools"}))
+    } else {
+        Some(serde_json::json!({"type": "disabled"}))
+    }
 }
 
 /// Return true for models that support the Anthropic `speed=fast` parameter.
@@ -853,6 +974,9 @@ pub fn adaptive_effort_string(effort: ReasoningEffort) -> &'static str {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod thinking_guards_tests;
 
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "anthropic_adapter_coverage_gen.rs"]

@@ -439,3 +439,79 @@ async fn synthesize_without_api_key_and_default_or_unwritable_output_paths() {
     let msg = synth_err(&backend, "hello", Some(dir.path().to_str().expect("dir"))).await;
     assert!(msg.contains("write audio"), "{msg}");
 }
+
+#[test]
+fn from_env_defers_client_setup_for_empty_proxy_and_propagates_builder_errors() {
+    if crate::test_env::run_isolated_test(
+        module_path!(),
+        "from_env_defers_client_setup_for_empty_proxy_and_propagates_builder_errors",
+    ) {
+        return;
+    }
+    let cleared = [
+        (
+            "MINIMAX_BASE_URL",
+            Some(Path::new(DEFAULT_MINIMAX_BASE_URL)),
+        ),
+        ("HTTP_PROXY", Some(Path::new(""))),
+        ("http_proxy", None),
+        ("HTTPS_PROXY", None),
+        ("https_proxy", None),
+        ("ALL_PROXY", None),
+        ("all_proxy", None),
+    ];
+    let lazy = crate::test_env::with_env(&cleared, || {
+        assert!(!has_proxy_env());
+        MiniMaxTtsBackend::from_env()
+    });
+    assert!(matches!(
+        &lazy.transport,
+        MiniMaxTransport::Ready { client, .. } if client.get().is_none()
+    ));
+    assert!(lazy.require_transport().is_ok());
+    assert!(matches!(
+        &lazy.transport,
+        MiniMaxTransport::Ready { client, .. } if client.get().is_some()
+    ));
+
+    let bad_builder = MiniMaxTtsBackend::with_config(
+        Client::builder().user_agent("\r\n"),
+        "k",
+        DEFAULT_MINIMAX_BASE_URL,
+        DEFAULT_MINIMAX_MODEL,
+        MiniMaxVoiceSettings::default(),
+    );
+    let err = bad_builder
+        .require_transport()
+        .expect_err("invalid builder must fail");
+    assert!(
+        err.to_string().contains("MiniMax HTTP client build failed"),
+        "{err}"
+    );
+}
+
+#[test]
+fn from_env_builds_eagerly_only_for_remote_proxy() {
+    if crate::test_env::run_isolated_test(
+        module_path!(),
+        "from_env_builds_eagerly_only_for_remote_proxy",
+    ) {
+        return;
+    }
+    let eager_remote =
+        backend_from_env("k", DEFAULT_MINIMAX_BASE_URL, Some("http://127.0.0.1:8080"));
+    assert!(matches!(
+        &eager_remote.transport,
+        MiniMaxTransport::Ready { client, .. } if client.get().is_some()
+    ));
+
+    let lazy_loopback = backend_from_env(
+        "k",
+        "http://127.0.0.1:8080/v1/t2a_v2",
+        Some("http://127.0.0.1:8081"),
+    );
+    assert!(matches!(
+        &lazy_loopback.transport,
+        MiniMaxTransport::Ready { client, .. } if client.get().is_none()
+    ));
+}
