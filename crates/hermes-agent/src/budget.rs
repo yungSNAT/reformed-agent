@@ -167,10 +167,10 @@ fn cut_to_budget(results: &mut [ToolResult], budget: &BudgetConfig, exempt: &[bo
     active.sort_by_key(|(shown, _)| shown.len());
     let count = active.len();
     for (pos, (shown, original)) in active.into_iter().enumerate() {
-        let share = remaining.div_ceil(count - pos);
-        if shown.len() > share {
-            let source = original.as_deref().unwrap_or(shown);
-            *shown = elide_middle(source, share.min(per_result));
+        let limit = remaining.div_ceil(count - pos).min(per_result);
+        let source = original.as_deref().unwrap_or(shown);
+        if source.len() > limit {
+            *shown = elide_middle(source, limit);
         }
         remaining -= shown.len();
     }
@@ -549,6 +549,21 @@ mod tests {
         let missing = log.chars().count() - head.chars().count() - tail.chars().count();
         assert_eq!(count, missing.to_string());
         assert_eq!(shown.matches(TRUNCATION_MARKER).count(), 1);
+    }
+
+    #[test]
+    fn spare_bytes_from_the_first_cut_do_not_cost_a_sibling_its_tail() {
+        let log = format!("{} exit 42", "x".repeat(4_992));
+        let mut results = [ToolResult::ok("a", &log), ToolResult::ok("b", &log)];
+        let budget = BudgetConfig {
+            max_result_size_chars: 1_000,
+            max_aggregate_chars: 2_060,
+        };
+        enforce_budget(&mut results, &budget, None);
+        for result in results {
+            assert_eq!(result.content, elide_middle(&log, 1_000));
+            assert!(result.content.ends_with(" exit 42"));
+        }
     }
 
     #[test]
