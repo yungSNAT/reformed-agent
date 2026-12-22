@@ -135,6 +135,36 @@ pub fn platform_http_client_builder() -> ClientBuilder {
         .pool_max_idle_per_host(limits.max_keepalive_connections)
 }
 
+/// Maximum number of same-origin HTTP redirects followed by platform API clients.
+pub(crate) const MAX_SAME_ORIGIN_REDIRECTS: usize = 10;
+
+/// Return `true` when `target` shares an exact tuple origin (scheme, host, and
+/// effective port) with `origin` and carries no embedded userinfo.
+pub(crate) fn is_same_origin(origin: &url::Url, target: &url::Url) -> bool {
+    if !target.username().is_empty() || target.password().is_some() {
+        return false;
+    }
+    let origin = origin.origin();
+    origin.is_tuple() && origin == target.origin()
+}
+
+pub(crate) fn allows_redirect(previous: &[url::Url], target: &url::Url) -> bool {
+    previous
+        .first()
+        .is_some_and(|first| is_same_origin(first, target))
+}
+
+fn same_origin_redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if !allows_redirect(attempt.previous(), attempt.url()) {
+            return attempt.error("cross-origin redirect refused");
+        }
+        // `previous` includes the initial URL, so `Policy::limited` allows
+        // `MAX_SAME_ORIGIN_REDIRECTS` hops and rejects the 11th.
+        reqwest::redirect::Policy::limited(MAX_SAME_ORIGIN_REDIRECTS).redirect(attempt)
+    })
+}
+
 pub(crate) fn build(builder: ClientBuilder) -> Result<Client, GatewayError> {
     builder
         .build()
@@ -218,7 +248,8 @@ impl BasePlatformAdapter {
         Ok(())
     }
 
-    /// Build a `reqwest::Client` configured with proxy settings if any.
+    /// Build a `reqwest::Client` configured with proxy settings if any,
+    /// following same-origin redirects only (up to 10 hops).
     pub fn build_client(&self) -> Result<Client, GatewayError> {
         build(self.proxied_client_builder()?)
     }
@@ -266,8 +297,8 @@ impl BasePlatformAdapter {
 
     /// The client for downloading media URLs from the agent: the adapter's
     /// proxy settings, and a redirect followed only to a URL that passes the
-    /// shared `url_safety` check. The platform API client follows any
-    /// redirect, so it must not fetch these URLs.
+    /// shared `url_safety` check. The platform API client follows same-origin
+    /// redirects only, so it must not fetch these URLs.
     pub fn media_client(&self) -> Result<&Client, GatewayError> {
         self.media_client_with(build)
     }
@@ -287,7 +318,7 @@ impl BasePlatformAdapter {
     }
 
     pub(crate) fn proxied_client_builder(&self) -> Result<ClientBuilder, GatewayError> {
-        let mut builder = platform_http_client_builder();
+        let mut builder = platform_http_client_builder().redirect(same_origin_redirect_policy());
 
         if let Some(ref http_proxy) = self.proxy.http_proxy {
             let proxy = reqwest::Proxy::all(http_proxy).map_err(|e| {
@@ -462,3 +493,7 @@ mod tests {
 #[cfg(test)]
 #[path = "adapter_probe_tests.rs"]
 mod probe_tests;
+
+#[cfg(test)]
+#[path = "adapter_redirect_tests.rs"]
+mod adapter_redirect_tests;
