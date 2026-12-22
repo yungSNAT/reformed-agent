@@ -91,8 +91,29 @@ body {
 }
 
 ::selection {
-  background-color: var(--text);
-  color: var(--canvas);
+  background-color: var(--selection-fill, var(--text));
+  color: var(--selection-text, var(--canvas));
+}
+
+/* These surfaces stay dark even on a light canvas. */
+.skip-link,
+.btn-primary,
+.nav-btn[aria-current="page"],
+.onboarding-banner,
+.session-item[aria-current="true"],
+.chat-message.role-error,
+.field-error,
+.badge-ok,
+.badge-error,
+.badge-external,
+.banner,
+.validation-result.is-valid,
+.validation-result.is-invalid,
+.motto-card,
+.prose pre,
+.prose th {
+  --selection-fill: var(--color-platinum);
+  --selection-text: var(--color-black);
 }
 
 ::placeholder {
@@ -103,6 +124,10 @@ body {
 :focus-visible {
   outline: 2px solid var(--frame);
   outline-offset: 2px;
+}
+
+:is(.onboarding-banner, .banner, .chat-message.role-error, .prose th) :focus-visible {
+  outline-color: var(--color-platinum);
 }
 
 .skip-link {
@@ -689,9 +714,8 @@ textarea {
 }
 
 .prose a {
-  color: var(--text);
+  color: inherit;
   text-decoration: underline;
-  text-decoration-color: var(--frame);
   text-underline-offset: 3px;
 }
 
