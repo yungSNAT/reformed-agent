@@ -6,7 +6,7 @@ description: "Complete reference of all environment variables used by Hermes Age
 
 # Environment Variables Reference
 
-All variables go in `~/.hermes/.env`. You can also set them with `hermes config set VAR value`.
+Unless their entry says otherwise, variables go in `~/.hermes/.env`. You can also set them with `hermes config set VAR value`. A `.env` file in the folder you start from is ignored unless `HERMES_ENABLE_PROJECT_ENV` is on.
 
 ## LLM Providers
 
@@ -525,6 +525,7 @@ Advanced per-platform knobs for throttling the outbound message batcher. Most us
 | `HERMES_CHECKPOINT_TIMEOUT` | Timeout for filesystem checkpoint creation in seconds (default: `30`). |
 | `HERMES_EXEC_ASK` | Enable execution approval prompts in gateway mode (`true`/`false`) |
 | `HERMES_ENABLE_PROJECT_PLUGINS` | Enable auto-discovery of repo-local plugins from `./.hermes/plugins/` (`true`/`false`, default: `false`) |
+| `HERMES_ENABLE_PROJECT_ENV` | Load the `.env` file in the folder you start from (`1`/`true`/`yes`/`on`, default: off). Works only from the environment Hermes starts with: no `.env` file and no `hermes config set` can set it. The file only fills in variables that are not set, is never rewritten and cannot set variables that `hermes config set` refuses, such as `HERMES_YOLO_MODE` or `PATH`. It can still choose the server your keys are sent to, so set this for one run in a folder you trust: an export in a shell profile opts in every folder. |
 | `HERMES_PLUGINS_DEBUG` | `1`/`true` to surface verbose plugin-discovery logs on stderr — directories scanned, manifests parsed, skip reasons, and full tracebacks on parse or `register()` failure. Aimed at plugin authors. |
 | `HERMES_BACKGROUND_NOTIFICATIONS` | Background process notification mode in gateway: `all` (default), `result`, `error`, `off` |
 | `HERMES_EPHEMERAL_SYSTEM_PROMPT` | Ephemeral system prompt injected at API-call time (never persisted to sessions) |

@@ -51,6 +51,8 @@ Settings are resolved in this order (highest priority first):
 3. **`~/.hermes/.env`** — fallback for env vars; **required** for secrets (API keys, tokens, passwords)
 4. **Built-in defaults** — hardcoded safe defaults when nothing else is set
 
+A `.env` file in the folder you start Hermes from is ignored, unless you set [`HERMES_ENABLE_PROJECT_ENV`](/reference/environment-variables#agent-behavior) in the environment for that run.
+
 :::info Rule of Thumb
 Secrets (API keys, bot tokens, passwords) go in `.env`. Everything else (model, terminal backend, compression settings, memory limits, toolsets) goes in `config.yaml`. When both are set, `config.yaml` wins for non-secret settings.
 :::

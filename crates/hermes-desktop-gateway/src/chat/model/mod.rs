@@ -23,11 +23,11 @@ mod tests_reload;
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::path::Path;
 
 use hermes_agent::provider_profiles::canonical_provider_profile_id;
 use hermes_config::loader::{
-    dotenv_values_in, env_name_key, env_name_writable, env_value_round_trips, set_env_file_value,
+    dotenv_values_in, env_name_key, env_name_writable, env_value_round_trips, project_env_values,
+    set_env_file_value,
 };
 use hermes_config::{GatewayConfig, LlmProviderConfig};
 use hermes_core::providers::{canonical_provider_id, provider_api_key_env_vars, KNOWN_PROVIDERS};
@@ -36,7 +36,6 @@ use serde_json::{json, Map, Value};
 pub(super) use keys::Keys;
 use keys::{
     config_keys, env_file_values, env_value, env_write, home_env_names, managed_config_keys,
-    PROJECT,
 };
 pub(super) use options::parse_switch;
 use options::{key_vars, literal_source, option_rows, reference, row, sets_key};
@@ -609,18 +608,17 @@ impl Chat {
     /// managed `.env` last, names compared as [`env_name_key`]); the number changed. A key this
     /// gateway has seen in the home `.env` and now gone from it and from what a reload reads is
     /// removed, as upstream removes a known key gone from a readable home `.env`, or takes the
-    /// value a fresh start would give it from the shell or the project `.env` (upstream drops
-    /// it); one only the shell or the project `.env` set stays. Other variables and a value
-    /// that would not read back as itself take effect at the next start.
+    /// value a fresh start would give it from the shell or, if start-up loads one, the project
+    /// `.env` (upstream drops it); one only the shell or the project `.env` set stays. Other
+    /// variables and a value that would not read back as itself take effect at the next start.
     fn reload_env(&self) -> usize {
         let _write = env_write();
         let home_names = home_env_names(&self.home);
-        // After the read that sanitises the project file, as at start-up.
         let values: HashMap<String, String> = dotenv_values_in(&self.home)
             .into_iter()
             .map(|(name, value)| (env_name_key(&name), value))
             .collect();
-        let project = env_file_values(Path::new(PROJECT));
+        let project = project_env_values(&self.home);
         let changed = self
             .key_variables()
             .iter()

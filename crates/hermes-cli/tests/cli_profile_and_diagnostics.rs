@@ -315,6 +315,8 @@ async fn doctor_snapshot_verification_detects_tampering_and_key_rotation() {
         .mount(&server)
         .await;
 
+    // The current folder's `.env`, which nothing loads, is no fallback for the home's.
+    fs::write(root.join(".env"), "ANTHROPIC_API_KEY=project-fixture\n").unwrap();
     let snapshot = "doctor.json";
     let signed = command(
         root,
@@ -334,6 +336,11 @@ async fn doctor_snapshot_verification_detects_tampering_and_key_rotation() {
     ] {
         let check = checks.iter().find(|check| check["name"] == name).unwrap();
         assert_eq!(check["reachable"], reachable, "{name}");
+    }
+    for name in ["env_file", "api_key_ANTHROPIC_API_KEY"] {
+        let check = checks.iter().find(|check| check["name"] == name).unwrap();
+        assert_eq!(check["ok"], false, "{name}");
+        assert_eq!(check["fallback"], Value::Null, "{name}");
     }
 
     let verify = ["verify-provenance", snapshot, "--json"];
