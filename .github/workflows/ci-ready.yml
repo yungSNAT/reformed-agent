@@ -248,13 +248,7 @@ jobs:
       - name: Run the tests with line coverage
         id: measure_coverage
         if: steps.reuse.outputs.reused != 'true'
-        shell: bash
-        env:
-          REFORMED_TEST_REQUIRE_DISPLAY: '1'
-          REFORMED_TEST_REQUIRE_ENGINE: '1'
-        run: |
-          xvfb-run -a cargo llvm-cov nextest --locked --workspace --no-fail-fast --lcov --output-path coverage-rust.lcov \
-            2>&1 | tee "$RUNNER_TEMP/reformed-coverage.log"
+        uses: ./.github/actions/linux-coverage
       - name: Identify invalid LLVM raw profiles
         if: ${{ failure() && steps.measure_coverage.outcome == 'failure' }}
         shell: bash

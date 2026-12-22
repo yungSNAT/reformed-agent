@@ -1,0 +1,53 @@
+name: Linux workspace coverage
+description: Run the full test suite and verify the LLVM profile inventory before uploading LCOV.
+runs:
+  using: composite
+  steps:
+    - name: Measure tests, profile merge and LCOV export
+      shell: bash
+      env:
+        REFORMED_TEST_REQUIRE_DISPLAY: '1'
+        REFORMED_TEST_REQUIRE_ENGINE: '1'
+      run: |
+        set -euo pipefail
+        tools=$(mktemp -d "$RUNNER_TEMP/coverage.XXXXXXXX")
+        sysroot=$(rustc --print sysroot)
+        export REAL_LLVM="$sysroot/lib/rustlib/x86_64-unknown-linux-gnu/bin"
+        export PROFILES="$PWD/target/llvm-cov-target"
+        export LLVM_PROFDATA="$tools/llvm-profdata" LLVM_COV="$tools/llvm-cov"
+
+        # Record names, sizes, modification times and inodes before the merge.
+        cat > "$tools/inventory" <<'INVENTORY'
+        set -euo pipefail
+        find "$PROFILES" -maxdepth 1 -type f -name '*.profraw' -printf '%p\t%s\t%T@\t%i\n' | LC_ALL=C sort
+        INVENTORY
+        cat > "$LLVM_PROFDATA" <<'TIMER'
+        #!/usr/bin/env bash
+        set -euo pipefail
+        tool=${0##*/}
+        dir=${0%/*}
+        case "$tool:${1-}" in
+          llvm-profdata:merge) bash "$dir/inventory" > "$dir/before" ;;
+          llvm-cov:export) ;;
+          *) exec "$REAL_LLVM/$tool" "$@" ;;
+        esac
+        start=$(date +%s%3N)
+        "$REAL_LLVM/$tool" "$@"
+        echo "$tool $1 took $(( $(date +%s%3N) - start )) ms" > "$dir/$tool.time"
+        TIMER
+        chmod +x "$LLVM_PROFDATA"
+        ln "$LLVM_PROFDATA" "$LLVM_COV"
+
+        xvfb-run -a cargo llvm-cov nextest --locked --workspace --no-fail-fast --lcov --output-path coverage-rust.lcov \
+          2>&1 | tee "$RUNNER_TEMP/reformed-coverage.log"
+
+        cat "$LLVM_PROFDATA.time" "$LLVM_COV.time"
+        bash "$tools/inventory" > "$tools/after"
+        test -s "$tools/before"
+        diff -U0 "$tools/before" "$tools/after"
+        lists=("$PROFILES"/*-profraw-list)
+        test "${#lists[@]}" -eq 1
+        LC_ALL=C sort < "${lists[0]}" > "$tools/merged"
+        cut -f1 "$tools/before" > "$tools/expected"
+        diff -U0 "$tools/expected" "$tools/merged"
+        echo "Verified $(wc -l < "$tools/merged") raw profiles."
