@@ -248,13 +248,7 @@ jobs:
       - name: Run the tests with line coverage
         id: measure_coverage
         if: steps.reuse.outputs.reused != 'true'
-        shell: bash
-        env:
-          REFORMED_TEST_REQUIRE_DISPLAY: '1'
-          REFORMED_TEST_REQUIRE_ENGINE: '1'
-        run: |
-          xvfb-run -a cargo llvm-cov nextest --locked --workspace --no-fail-fast --lcov --output-path coverage-rust.lcov \
-            2>&1 | tee "$RUNNER_TEMP/reformed-coverage.log"
+        run: bash scripts/ci-linux-coverage.sh
       - name: Identify invalid LLVM raw profiles
         if: ${{ failure() && steps.measure_coverage.outcome == 'failure' }}
         shell: bash
@@ -794,6 +788,8 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          # Only main saves. PRs can still reuse this target's registry and sources.
+          key: ${{ matrix.target }}-release-lto
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install cross
         run: |
@@ -874,6 +870,8 @@ jobs:
         if: env.RUN_RUST == 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          # Match the profile main saves, even for a dev build on a pull request.
+          key: ${{ matrix.target }}-${{ matrix.target == 'x86_64-apple-darwin' && 'check' || 'release' }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build hermes
         if: env.RUN_RUST == 'true' && matrix.target == 'aarch64-apple-darwin'
@@ -925,12 +923,12 @@ jobs:
           grep -q '^test_installer_starts_restarts_and_stops_both_agents ' "$log"
           grep -q '^test_rust_listener_restarts_and_queues_signed_deliveries ' "$log"
           grep -Fxq OK "$log"
-      - name: Write guard, update, home selection and backup tests
+      - name: Write guard, update, home selection, backup and linked-home tests
         if: ${{ !cancelled() }}
         shell: bash
         run: |
-          # Share the library build. Cargo runs each executable in its own package.
-          runner="$RUNNER_TEMP/macos-lib-tests.sh"
+          # Build the libraries and all 3 linked-home integration tests together.
+          runner="$RUNNER_TEMP/macos-tests.sh"
           cat > "$runner" <<'BASH'
           set -euo pipefail
           exe=$1
@@ -939,30 +937,30 @@ jobs:
             "$exe" "$@" | tee "$log" || return $?
             grep -Eq '^test result: ok\. [1-9][0-9]* passed;' "$log"
           }
-          case "$CARGO_PKG_NAME" in
-            hermes-tools) run_tests credential_guard ;;
-            hermes-cli)
+          case "$CARGO_PKG_NAME:${exe##*/}" in
+            hermes-cli:linked_home-*|hermes-http:linked_home-*|hermes-eval:linked_home-*) run_tests ;;
+            hermes-http:hermes_http-*|hermes-eval:hermes_eval-*) run_tests ;;
+            hermes-tools:hermes_tools-*) run_tests credential_guard ;;
+            hermes-cli:hermes_cli-*)
               status=0
               run_tests update::tests --test-threads=1 || status=$?
               run_tests backup_command
               exit "$status"
               ;;
-            hermes-config)
+            hermes-config:hermes_config-*)
               linked=paths::tests::an_own_home_linked_into_upstreams_is_refused
               selection=paths::tests::the_home_is_selected_once_at_start_for_every_state
               run_tests check_implicit_home "$linked" "$selection"
               grep -Fxq "test $linked ... ok" "$log"
               grep -Fxq "test $selection ... ok" "$log"
               ;;
-            *) echo "Unexpected library: $CARGO_PKG_NAME" >&2; exit 1 ;;
+            *) echo "Unexpected target: $CARGO_PKG_NAME $exe" >&2; exit 1 ;;
           esac
           BASH
           host=$(rustc -vV | sed -n 's/^host: //p')
           cargo test --locked --no-fail-fast --lib -p hermes-tools -p hermes-cli -p hermes-config \
+            -p hermes-http -p hermes-eval --test linked_home \
             --config "target.$host.runner=['bash','$runner']"
-      - name: Linked-home refusal tests
-        if: ${{ !cancelled() }}
-        run: cargo test --locked -p hermes-cli -p hermes-http -p hermes-eval --test linked_home
       - name: Reply recovery tests with line coverage
         if: ${{ !cancelled() }}
         run: >-

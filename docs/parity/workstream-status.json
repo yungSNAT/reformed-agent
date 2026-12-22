@@ -1,9 +1,9 @@
 {
-  "generated_at_utc": "2026-12-22T17:40:25+11:00",
-  "head_sha": "af0673ecfe36b85b15cef96f200b1736694d124f",
+  "generated_at_utc": "2026-12-22T20:49:34+11:00",
+  "head_sha": "9a0b9843b6f4f3bf9c6b3b555576750e4c905e7c",
   "states": {
-    "complete": 2,
-    "in_progress": 5
+    "complete": 3,
+    "in_progress": 4
   },
   "upstream_ref": "upstream/parity-reference",
   "upstream_sha": "a6d60eda2aa6d0bf59189a79647ca8e35600a141",
@@ -24,14 +24,12 @@
       "evidence": [
         "send_message tool wired to live gateway backend in gateway runtime.",
         "clarify tool wired to channel backend in gateway and stdio backend in CLI runtimes.",
-        "cronjob tool wired to live scheduler backend.",
-        "1 rows are deferred or not rechecked, so not yet shown to match in Rust (docs/parity/shared-diff-backlog.md and the coverage manifests)."
+        "cronjob tool wired to live scheduler backend."
       ],
       "metrics": {
-        "rows_not_shown_matching": 1,
         "runtime_wiring_functions": 4
       },
-      "state": "in_progress",
+      "state": "complete",
       "title": "Tools/adapters parity",
       "workstream": "WS3"
     },
@@ -97,7 +95,7 @@
         "Intentional divergences are codified in docs/parity/intentional-divergence.json."
       ],
       "metrics": {
-        "divergence_items": 29,
+        "divergence_items": 30,
         "policy_exists": true
       },
       "state": "complete",

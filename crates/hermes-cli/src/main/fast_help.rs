@@ -97,6 +97,7 @@ Options:
       --ignore-rules               Ignore local instruction/rules context injection (AGENTS.md/SOUL.md/etc.) for this run
       --max-turns <N>              Stop a query run (`-z` / `chat --query`) after N model turns and exit 3. Overrides `max_turns`, `HERMES_MAX_TURNS` and `HERMES_MAX_TURNS_UNLIMITED`; 0 lifts the limit for the run (config takes no 0). The stop asks the model for a summary in one more request
       --max-cost <USD>             Stop a query run (`-z` / `chat --query`) once its estimated spend reaches USD and exit 3. Overrides `agent.max_session_cost_usd`; 0 lifts the cap, as in config. Spend is checked after each reply, so it can pass the cap by one reply; that reply's text, if any, is printed, and exit 3 holds even when it was the whole final answer. A query run starts no sub-agent: `delegate_task` returns a pending request. A slash command and a `-z` run under `HERMES_ONESHOT_APP_RUNTIME` or `HERMES_QUORUM_AUTO_ARM` refuse both flags, as their runtime can start one. Either flag turns off the end-of-run memory and skill review and the running of cron jobs (due jobs and the `cronjob` tool's `run`), whose loops it would not count. Requests a tool makes itself (`vision_analyze`, `video_analyze`, `browser_vision`, `image_generate`, `video_generate`, `text_to_speech`, `tts_premium`, `web_search`, `web_extract`, `web_crawl`, `session_search` summaries and `mixture_of_agents`) are not counted by either flag. A reply with no usage or listed price counts as $0, so the cap cannot stop a run on an unpriced model. The summary request after a `--max-turns` stop is not counted
+      --output-format <FORMAT>     Format query output as text (default), json or ndjson
   -h, --help                       Print help (see more with '--help')
   -V, --version                    Print version
 "#;
@@ -142,6 +143,9 @@ Options:
 
       --max-cost <USD>
           Stop a query run (`-z` / `chat --query`) once its estimated spend reaches USD and exit 3. Overrides `agent.max_session_cost_usd`; 0 lifts the cap, as in config. Spend is checked after each reply, so it can pass the cap by one reply; that reply's text, if any, is printed, and exit 3 holds even when it was the whole final answer. A query run starts no sub-agent: `delegate_task` returns a pending request. A slash command and a `-z` run under `HERMES_ONESHOT_APP_RUNTIME` or `HERMES_QUORUM_AUTO_ARM` refuse both flags, as their runtime can start one. Either flag turns off the end-of-run memory and skill review and the running of cron jobs (due jobs and the `cronjob` tool's `run`), whose loops it would not count. Requests a tool makes itself (`vision_analyze`, `video_analyze`, `browser_vision`, `image_generate`, `video_generate`, `text_to_speech`, `tts_premium`, `web_search`, `web_extract`, `web_crawl`, `session_search` summaries and `mixture_of_agents`) are not counted by either flag. A reply with no usage or listed price counts as $0, so the cap cannot stop a run on an unpriced model. The summary request after a `--max-turns` stop is not counted
+
+      --output-format <FORMAT>
+          Format query output as text (default), json or ndjson
 
   -h, --help
           Print help (see a summary with '-h')
