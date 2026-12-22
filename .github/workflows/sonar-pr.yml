@@ -88,7 +88,18 @@ jobs:
       # CI (ready) can reuse this report for an identical merge tree.
       - name: Measure the PR head under the workspace feature set
         if: steps.changes.outputs.rust == 'true'
-        run: bash scripts/ci-linux-coverage.sh
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          script=scripts/ci-linux-coverage.sh
+          # The workflow runs from the merge, but the checkout can predate the script.
+          if [[ ! -e "$script" ]]; then
+            # Fail on a deletion in this PR instead of silently restoring the script.
+            git diff --quiet "$BASE_SHA...HEAD" -- "$script"
+            git show "$BASE_SHA:$script" > "$RUNNER_TEMP/ci-linux-coverage.sh"
+            script="$RUNNER_TEMP/ci-linux-coverage.sh"
+          fi
+          bash "$script"
       - name: Include the reader's own coverage
         if: steps.changes.outputs.reader == 'true'
         run: cat "$RUNNER_TEMP/reader.lcov" >> coverage-rust.lcov
