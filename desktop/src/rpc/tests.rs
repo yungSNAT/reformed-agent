@@ -46,6 +46,7 @@ async fn connects_authenticates_and_multiplexes_rpc_requests() {
             .await
             .expect("authenticated connect should succeed");
     assert_eq!(epoch, "epoch-mock-1");
+    assert_eq!(client.replay_epoch(), epoch);
 
     let pong: Value = client
         .request("test.ping", Value::Null)

@@ -125,43 +125,31 @@ impl SocketModeSession {
 
     /// Inspect an envelope and return a typed action the caller should take.
     pub fn handle_envelope(&mut self, envelope: &SocketModeEnvelope) -> SocketModeAction {
-        match envelope.envelope_type.as_str() {
+        let action = match envelope.envelope_type.as_str() {
             "hello" => {
                 self.mark_connected();
-                SocketModeAction::Ignore
+                return SocketModeAction::Ignore;
             }
             "disconnect" => {
                 info!("Socket Mode disconnect requested by server");
                 self.mark_closing();
-                SocketModeAction::Ignore
+                return SocketModeAction::Ignore;
             }
             "events_api" => {
-                self.envelopes_acked += 1;
-                match SlackAdapter::parse_event_with_mention_policy(envelope, &self.mention_policy)
-                {
-                    Some(msg) => SocketModeAction::MessageEvent(msg),
-                    None => SocketModeAction::Ack,
-                }
+                SlackAdapter::parse_event_with_mention_policy(envelope, &self.mention_policy)
+                    .map_or(SocketModeAction::Ack, SocketModeAction::MessageEvent)
             }
-            "interactive" => {
-                self.envelopes_acked += 1;
-                match InteractivePayload::from_envelope(envelope) {
-                    Some(payload) => SocketModeAction::InteractiveEvent(payload),
-                    None => SocketModeAction::Ack,
-                }
-            }
-            "slash_commands" => {
-                self.envelopes_acked += 1;
-                match SlashCommandPayload::from_envelope(envelope) {
-                    Some(cmd) => SocketModeAction::SlashCommand(cmd),
-                    None => SocketModeAction::Ack,
-                }
-            }
+            "interactive" => InteractivePayload::from_envelope(envelope)
+                .map_or(SocketModeAction::Ack, SocketModeAction::InteractiveEvent),
+            "slash_commands" => SlashCommandPayload::from_envelope(envelope)
+                .map_or(SocketModeAction::Ack, SocketModeAction::SlashCommand),
             other => {
                 debug!(envelope_type = other, "Unhandled Socket Mode envelope type");
-                SocketModeAction::Ignore
+                return SocketModeAction::Ignore;
             }
-        }
+        };
+        self.envelopes_acked += 1;
+        action
     }
 }
 
@@ -190,6 +178,10 @@ pub struct InteractivePayload {
     pub channel: Option<InteractiveChannel>,
     #[serde(default)]
     pub message: Option<serde_json::Value>,
+    #[serde(default)]
+    pub container: Option<serde_json::Value>,
+    #[serde(default)]
+    pub response_url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -260,6 +252,8 @@ pub struct TextObject {
     #[serde(rename = "type")]
     pub text_type: String,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verbatim: Option<bool>,
 }
 
 impl TextObject {
@@ -267,12 +261,21 @@ impl TextObject {
         Self {
             text_type: "plain_text".into(),
             text: text.into(),
+            verbatim: None,
         }
     }
     pub fn mrkdwn(text: impl Into<String>) -> Self {
         Self {
             text_type: "mrkdwn".into(),
             text: text.into(),
+            verbatim: None,
+        }
+    }
+    pub fn mrkdwn_verbatim(text: impl Into<String>) -> Self {
+        Self {
+            text_type: "mrkdwn".into(),
+            text: text.into(),
+            verbatim: Some(true),
         }
     }
 }

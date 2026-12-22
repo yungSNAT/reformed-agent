@@ -58,6 +58,8 @@ pub(crate) struct MockFaults {
     pub(crate) empty_create_id: bool,
     pub(crate) ghost_listed_session: bool,
     pub(crate) drop_on_resume: bool,
+    /// A file that must exist whenever `prompt.submit` arrives.
+    pub(crate) record_at: Option<&'static std::path::Path>,
 }
 
 #[derive(Clone)]

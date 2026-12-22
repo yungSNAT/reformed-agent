@@ -5,14 +5,18 @@
 /// every platform runs the runtime on a thread with the Linux and macOS size.
 const MAIN_RUNTIME_STACK_BYTES: usize = 8 * 1024 * 1024;
 
-/// Fast-path version output for bare `--version` / `-V` invocations so they
-/// return immediately without spawning the 8 MiB runtime thread, building the
+/// Fast-path version output for bare `--version`, `-V` and `version` invocations so
+/// they return immediately without spawning the 8 MiB runtime thread, building the
 /// Clap command tree, or starting the multi-threaded Tokio runtime.
 fn fast_version_output(args: &[std::ffi::OsString]) -> Option<String> {
-    if args.len() == 2 && matches!(args[1].to_str(), Some("--version" | "-V")) {
-        return Some(format!("Reformed Agent {}\n", env!("CARGO_PKG_VERSION")));
+    if args.len() != 2 {
+        return None;
     }
-    None
+    match args[1].to_str() {
+        Some("--version" | "-V") => Some(format!("Reformed Agent {}\n", env!("CARGO_PKG_VERSION"))),
+        Some("version") => Some(format!("{}\n", hermes_core::version::version_label())),
+        _ => None,
+    }
 }
 
 fn main() -> ExitCode {
@@ -21,20 +25,19 @@ fn main() -> ExitCode {
         print!("{version}");
         return ExitCode::SUCCESS;
     }
+    if let Some(help) = fast_help::output(&raw_args) {
+        let _ = std::io::stdout().write_all(help.as_bytes());
+        return ExitCode::SUCCESS;
+    }
     // Capture the launcher's token before any command can load a profile.
     std::sync::LazyLock::force(&SUPERVISOR_LAUNCH_TOKEN);
+    if main_thread_has_sufficient_stack() {
+        return run_on_runtime(raw_args);
+    }
     let runtime_thread = std::thread::Builder::new()
         .name("hermes-main".to_string())
         .stack_size(MAIN_RUNTIME_STACK_BYTES)
-        .spawn(move || {
-            // Select the home before Tokio starts workers that can read the environment.
-            let startup = run_main_with_cli(Cli::parse_from(raw_args));
-            tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .build()
-                .expect("Failed building the Runtime")
-                .block_on(startup)
-        })
+        .spawn(move || run_on_runtime(raw_args))
         .expect("failed to spawn the main runtime thread");
     join_main(runtime_thread)
 }
@@ -45,6 +48,128 @@ fn join_main(runtime_thread: std::thread::JoinHandle<ExitCode>) -> ExitCode {
         Ok(code) => code,
         Err(panic) => std::panic::resume_unwind(panic),
     }
+}
+
+/// Cap default Tokio worker threads so CLI commands do not spawn a full core
+/// count of idle OS threads on wide hosts. Operators can still override this
+/// with `TOKIO_WORKER_THREADS`.
+const MAX_RUNTIME_WORKER_THREADS: usize = 4;
+
+#[cfg(any(unix, test))]
+fn stack_limit_sufficient(soft_limit: u64, required: u64, unlimited: u64) -> bool {
+    soft_limit == unlimited || soft_limit >= required
+}
+
+#[cfg(unix)]
+fn main_thread_has_sufficient_stack() -> bool {
+    // SAFETY: an all-zero `libc::rlimit` is a valid value of this plain C struct.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let mut limit: libc::rlimit = unsafe { std::mem::zeroed() };
+    // SAFETY: `RLIMIT_STACK` is a valid resource and `limit` is a live, writable `rlimit`.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let ok = unsafe { libc::getrlimit(libc::RLIMIT_STACK, &mut limit) } == 0;
+    #[allow(clippy::unnecessary_cast)]
+    let (soft_limit, unlimited) = (limit.rlim_cur as u64, libc::RLIM_INFINITY as u64);
+    ok && stack_limit_sufficient(soft_limit, MAIN_RUNTIME_STACK_BYTES as u64, unlimited)
+}
+
+#[cfg(not(unix))]
+fn main_thread_has_sufficient_stack() -> bool {
+    false
+}
+
+fn runtime_worker_threads(available: usize, env_override: Option<&str>) -> usize {
+    if let Some(workers) = env_override
+        .and_then(|raw| raw.trim().parse::<usize>().ok())
+        .filter(|&count| count >= 1)
+    {
+        return workers;
+    }
+    available.clamp(1, MAX_RUNTIME_WORKER_THREADS)
+}
+
+fn detected_runtime_worker_threads() -> usize {
+    let available = std::thread::available_parallelism()
+        .unwrap_or(std::num::NonZeroUsize::MIN)
+        .get();
+    let env_override = std::env::var("TOKIO_WORKER_THREADS").ok();
+    runtime_worker_threads(available, env_override.as_deref())
+}
+
+fn command_uses_current_thread_runtime(command: &CliCommand) -> bool {
+    matches!(
+        command,
+        CliCommand::Version
+            | CliCommand::Status
+            | CliCommand::Config(_)
+            | CliCommand::Doctor(_)
+            | CliCommand::Sessions(_)
+            | CliCommand::Profile(_)
+            | CliCommand::Skills(_)
+            | CliCommand::Policy(_)
+            | CliCommand::Audit(_)
+            | CliCommand::Storage(_)
+            | CliCommand::Completion(_)
+            | CliCommand::Dump(_)
+            | CliCommand::Bench(_)
+            | CliCommand::Migrate(_)
+            | CliCommand::ImportAgent(_)
+            | CliCommand::ImportHermesSessions(_)
+            | CliCommand::SessionEval(_)
+            | CliCommand::RouteLearning(_)
+            | CliCommand::RouteHealth(_)
+            | CliCommand::RouteAutotune(_)
+            | CliCommand::VerifyProvenance(_)
+            | CliCommand::RotateProvenanceKey(_)
+            | CliCommand::IncidentPack(_)
+            | CliCommand::Insights(_)
+            | CliCommand::Secrets(_)
+            | CliCommand::Logs(_)
+            | CliCommand::Backup(_)
+            | CliCommand::Import(_)
+            | CliCommand::Uninstall(_)
+    ) || matches!(
+        command,
+        CliCommand::Gateway(args) if matches!(args.action.as_deref(), Some("migrate" | "ensure"))
+    ) || matches!(
+        command,
+        CliCommand::Cron(args)
+            if matches!(args.action.as_deref(), None | Some("list" | "status" | "history"))
+    )
+}
+
+fn uses_current_thread_runtime(cli: &Cli) -> bool {
+    let command = cli.effective_command();
+    let runs_early = runs_before_oneshot(&command) || matches!(command, CliCommand::Storage(_));
+    if cli.oneshot.is_some() && !runs_early {
+        return false;
+    }
+    command_uses_current_thread_runtime(&command)
+}
+
+fn build_cli_runtime(use_current_thread: bool) -> tokio::runtime::Runtime {
+    let mut builder = if use_current_thread {
+        tokio::runtime::Builder::new_current_thread()
+    } else {
+        let mut multi = tokio::runtime::Builder::new_multi_thread();
+        multi.worker_threads(detected_runtime_worker_threads());
+        multi
+    };
+    builder
+        .enable_all()
+        .build()
+        .expect("Failed building the Runtime")
+}
+
+fn run_cli_on_runtime(cli: Cli) -> ExitCode {
+    let use_current_thread = uses_current_thread_runtime(&cli);
+    // Select the home before Tokio starts workers that can read the environment.
+    let startup = run_main_with_cli(cli);
+    build_cli_runtime(use_current_thread).block_on(startup)
+}
+
+fn run_on_runtime(raw_args: Vec<std::ffi::OsString>) -> ExitCode {
+    run_cli_on_runtime(Cli::parse_from(raw_args))
 }
 
 fn run_main_with_cli(mut cli: Cli) -> impl std::future::Future<Output = ExitCode> {
@@ -72,8 +197,8 @@ fn prepare_cli(cli: &mut Cli) -> Result<(CliCommand, bool), ExitCode> {
             CliCommand::Chat(args) if args.query.is_some() || args.query_file.is_some()
         )
     {
-        refuse_run_limits(
-            cli.run_limits,
+        refuse_query_options(
+            cli,
             "apply only to query runs (`-z`, `chat --query` or `chat --query-file`)",
         );
     }
@@ -171,14 +296,23 @@ async fn run_prepared_cli(
     let global_model_override = cli.model.clone();
     let global_provider_override = cli.provider.clone();
     let global_allow_tools_override = cli.allow_tools;
+    let chat = |query, skill, yolo| {
+        hermes_cli::commands::handle_cli_chat_with_output(
+            query,
+            skill,
+            yolo,
+            global_model_override.clone(),
+            global_provider_override.clone(),
+            global_allow_tools_override,
+            cli.output_format,
+        )
+    };
+    let mut preloaded_gateway_config = None;
     if !runs_before_oneshot {
-        let run_limits = cli.run_limits;
-        run_limits.install();
-        let oneshot_auth_model_hint = global_model_override.clone().or_else(|| {
-            load_config(cli.config_dir.as_deref())
-                .ok()
-                .and_then(|config| config.model)
-        });
+        cli.run_limits.install();
+        // Load `.env` before tracing and vault hydration so telemetry and proxy
+        // settings in `.env` take effect before either initializes.
+        hermes_config::loader::load_dotenv();
 
         // Initialize tracing
         init_tracing(
@@ -191,8 +325,16 @@ async fn run_prepared_cli(
         if let Err(err) = hydrate_provider_env_from_vault_for_cli(&cli).await {
             tracing::warn!("Secret-vault hydration skipped: {}", err);
         }
-        if let Ok(cfg) = load_config(cli.config_dir.as_deref()) {
-            let applied = hydrate_env_from_config(&cfg);
+        let loaded_config = load_config(cli.config_dir.as_deref()).ok();
+        let oneshot_auth_model_hint = if cli.oneshot.is_some() {
+            global_model_override
+                .clone()
+                .or_else(|| loaded_config.as_ref().and_then(|cfg| cfg.model.clone()))
+        } else {
+            None
+        };
+        if let Some(cfg) = loaded_config.as_ref() {
+            let applied = hydrate_env_from_config(cfg);
             tracing::debug!(
                 applied_env_vars = applied,
                 "Hydrated environment from config.yaml"
@@ -205,8 +347,13 @@ async fn run_prepared_cli(
                 "Hydrated environment from route-autotune overrides"
             );
         }
+        let had_nous_api_key = std::env::var_os("NOUS_API_KEY").is_some();
         if let Err(err) = scrub_unusable_nous_api_key_for_oauth_state() {
             tracing::warn!("Nous API-key scrub skipped: {}", err);
+        }
+        let nous_key_scrubbed = had_nous_api_key && std::env::var_os("NOUS_API_KEY").is_none();
+        if route_autotune_applied.is_empty() && !nous_key_scrubbed {
+            preloaded_gateway_config = loaded_config;
         }
 
         tracing::debug!("Hermes Agent starting");
@@ -221,8 +368,8 @@ async fn run_prepared_cli(
                 }
             }
             if oneshot_should_use_app_runtime(&prompt) {
-                refuse_run_limits(
-                    run_limits,
+                refuse_query_options(
+                    &cli,
                     "do not apply to one-shot runs that HERMES_ONESHOT_APP_RUNTIME or HERMES_QUORUM_AUTO_ARM sends to the app runtime. Unset them to use the flags",
                 );
                 let mut app = match App::new(cli.clone()).await {
@@ -242,16 +389,9 @@ async fn run_prepared_cli(
                 print_app_oneshot_result(&app);
                 return ExitCode::SUCCESS;
             }
-            let mut result = hermes_cli::commands::handle_cli_chat(
-                Some(prompt),
-                None,
-                false,
-                global_model_override.clone(),
-                global_provider_override.clone(),
-                global_allow_tools_override,
-            )
-            .await;
-            if let Err(err) = &result {
+            let mut result = chat(Some(prompt), None, false).await;
+            // Interactive auth repair can prompt and write human-readable output.
+            if let (hermes_cli::cli::QueryOutput::Text, Err(err)) = (cli.output_format, &result) {
                 if let Some(provider) = oneshot_auto_verify_oauth_provider(
                     err,
                     global_provider_override.as_deref(),
@@ -391,32 +531,14 @@ async fn run_prepared_cli(
             yolo,
             ..
         }) => {
-            if let Some(prompt) = query.clone() {
-                match handle_local_slash_query(cli.clone(), &prompt).await {
-                    Ok(true) => Ok(()),
-                    Ok(false) => hermes_cli::commands::handle_cli_chat(
-                        query,
-                        preload_skill,
-                        yolo,
-                        global_model_override.clone(),
-                        global_provider_override.clone(),
-                        global_allow_tools_override,
-                    )
-                    .await
-                    .map(exit_on_run_limit),
-                    Err(err) => Err(err),
-                }
-            } else {
-                hermes_cli::commands::handle_cli_chat(
-                    query,
-                    preload_skill,
-                    yolo,
-                    global_model_override.clone(),
-                    global_provider_override.clone(),
-                    global_allow_tools_override,
-                )
-                .await
-                .map(exit_on_run_limit)
+            let slash = match query.as_deref() {
+                Some(prompt) => handle_local_slash_query(cli.clone(), prompt).await,
+                None => Ok(false),
+            };
+            match slash {
+                Ok(true) => Ok(()),
+                Ok(false) => chat(query, preload_skill, yolo).await.map(exit_on_run_limit),
+                Err(err) => Err(err),
             }
         }
         CliCommand::Model(ModelArgs {
@@ -453,32 +575,30 @@ async fn run_prepared_cli(
         }
         CliCommand::Gateway(GatewayArgs {
             action,
-            platform,
-            system,
+            platform: _,
+            system: _,
             all,
             force,
-            run_as_user,
-            replace,
+            run_as_user: _,
+            replace: _,
             dry_run,
             multiplex: _,
             yes,
-            deep,
+            deep: _,
             json: _,
             timeout: _,
             quiet: _,
         }) => {
-            run_gateway(
+            run_gateway_with_config(
                 cli,
                 action,
-                platform,
-                system,
-                all,
-                force,
-                run_as_user,
-                replace,
-                dry_run,
-                yes,
-                deep,
+                GatewayRunFlags {
+                    all,
+                    force,
+                    dry_run,
+                    yes,
+                },
+                preloaded_gateway_config,
             )
             .await
         }
@@ -1180,6 +1300,53 @@ fn run_import_agent_with(
         println!("{line}");
     }
     i32::from(report.failed)
+}
+
+#[cfg(test)]
+mod fast_version_tests {
+    use super::*;
+
+    #[test]
+    fn fast_version_output_matches_clap_and_version_label() {
+        let clap_ver = Cli::command().render_version();
+        for flag in ["--version", "-V"] {
+            let args = [std::ffi::OsString::from("reformed"), flag.into()];
+            assert_eq!(
+                fast_version_output(&args).as_deref(),
+                Some(clap_ver.as_str()),
+                "fast path for {flag} must match Clap"
+            );
+        }
+        let label = format!("{}\n", hermes_core::version::version_label());
+        let sub = [
+            std::ffi::OsString::from("reformed"),
+            std::ffi::OsString::from("version"),
+        ];
+        assert_eq!(
+            fast_version_output(&sub).as_deref(),
+            Some(label.as_str()),
+            "fast path for bare version must match version_label()"
+        );
+        for non_fast in [
+            vec![std::ffi::OsString::from("reformed")],
+            vec![std::ffi::OsString::from("reformed"), "--help".into()],
+            vec![
+                std::ffi::OsString::from("reformed"),
+                "version".into(),
+                "--help".into(),
+            ],
+            vec![
+                std::ffi::OsString::from("reformed"),
+                "chat".into(),
+                "--version".into(),
+            ],
+        ] {
+            assert!(
+                fast_version_output(&non_fast).is_none(),
+                "non-fast args should fall through to Clap: {non_fast:?}"
+            );
+        }
+    }
 }
 
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]

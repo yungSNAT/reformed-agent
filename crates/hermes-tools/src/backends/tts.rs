@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -552,7 +553,7 @@ async fn save_tts_audio_response(
 /// the `provider` argument. Defaults to `openai` when no API keys hint at a
 /// preferred provider.
 pub struct MultiTtsBackend {
-    client: Client,
+    client: OnceLock<Client>,
     elevenlabs_key: Option<String>,
     elevenlabs_base_url: String,
     openai_base_url: String,
@@ -568,7 +569,7 @@ impl MultiTtsBackend {
             .filter(|v| !v.trim().is_empty())
             .is_some();
         Self {
-            client: Client::new(),
+            client: OnceLock::new(),
             elevenlabs_key: std::env::var("ELEVENLABS_API_KEY").ok(),
             elevenlabs_base_url: "https://api.elevenlabs.io/v1".to_string(),
             openai_base_url: std::env::var("OPENAI_BASE_URL")
@@ -577,6 +578,10 @@ impl MultiTtsBackend {
             minimax_available,
             tts_config: load_tts_config_from_env_or_file(),
         }
+    }
+
+    fn http_client(&self) -> &Client {
+        self.client.get_or_init(Client::new)
     }
 
     #[cfg(test)]
@@ -604,7 +609,7 @@ impl MultiTtsBackend {
         });
 
         let resp = self
-            .client
+            .http_client()
             .post(format!(
                 "{}/text-to-speech/{voice}",
                 self.elevenlabs_base_url
@@ -677,7 +682,7 @@ impl MultiTtsBackend {
         }
 
         let resp = self
-            .client
+            .http_client()
             .post(&endpoint)
             .header("Authorization", format!("Bearer {}", bearer))
             .json(&body)
@@ -1400,6 +1405,14 @@ mod tests {
                 );
             }
         });
+    }
+
+    #[test]
+    fn multi_tts_backend_initializes_http_client_lazily() {
+        let backend = MultiTtsBackend::new();
+        assert!(backend.client.get().is_none());
+        let _ = backend.http_client();
+        assert!(backend.client.get().is_some());
     }
 }
 

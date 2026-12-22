@@ -196,12 +196,9 @@ impl TelegramAdapter {
         }
     }
 
-    async fn send_multipart_once(
-        &self,
+    async fn build_multipart_form(
         request: TelegramMultipartRequest<'_>,
-    ) -> Result<i64, GatewayError> {
-        let url = format!("{}/{}", self.api_base, request.method);
-
+    ) -> Result<reqwest::multipart::Form, GatewayError> {
         let file_bytes = tokio::fs::read(request.file_path).await.map_err(|e| {
             GatewayError::SendFailed(format!("Failed to read file {}: {}", request.file_path, e))
         })?;
@@ -231,28 +228,32 @@ impl TelegramAdapter {
             form = form.text("message_thread_id", thread_id.to_string());
         }
 
-        let resp = self
-            .client
-            .post(&url)
-            .multipart(form)
-            .send()
-            .await
-            .map_err(|e| GatewayError::SendFailed(format!("{} failed: {}", request.method, e.without_url())))?;
+        Ok(form)
+    }
 
-        let status = resp.status();
-        if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-            let body_text = resp.text().await.unwrap_or_default();
+    async fn parse_multipart_response(
+        method: &str,
+        resp: reqwest::Response,
+    ) -> Result<i64, GatewayError> {
+        if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            let body_text = crate::relay::http_guard::read_bounded_text(
+                resp,
+                crate::relay::http_guard::SMALL_HTTP_BODY_MAX_BYTES,
+            )
+            .await
+            .unwrap_or_default();
             return Err(GatewayError::RateLimited {
                 retry_after_secs: Self::retry_after_from_telegram_body(&body_text),
             });
         }
 
-        let result: TelegramResponse<SentMessage> = resp.json().await.map_err(|e| {
-            GatewayError::SendFailed(format!(
-                "Failed to parse {} response: {}",
-                request.method,
-                e.without_url()
-            ))
+        let result: TelegramResponse<SentMessage> = crate::relay::http_guard::read_bounded_json(
+            resp,
+            crate::relay::http_guard::PLATFORM_JSON_MAX_BYTES,
+        )
+        .await
+        .map_err(|err| {
+            GatewayError::SendFailed(format!("Failed to parse {method} response: {err}"))
         })?;
 
         if result.ok {
@@ -260,16 +261,35 @@ impl TelegramAdapter {
                 GatewayError::SendFailed(
                     result
                         .description
-                        .unwrap_or_else(|| format!("{} returned no message", request.method)),
+                        .unwrap_or_else(|| format!("{method} returned no message")),
                 )
             })
         } else {
-            Err(Self::telegram_response_error(request.method, &result))
+            Err(Self::telegram_response_error(method, &result))
         }
+    }
+
+    async fn send_multipart_once(
+        &self,
+        request: TelegramMultipartRequest<'_>,
+    ) -> Result<i64, GatewayError> {
+        let url = format!("{}/{}", self.api_base, request.method);
+        let form = Self::build_multipart_form(request).await?;
+
+        let resp = self
+            .client
+            .post(&url)
+            .multipart(form)
+            .send()
+            .await
+            .map_err(|e| {
+                GatewayError::SendFailed(format!("{} failed: {}", request.method, e.without_url()))
+            })?;
+
+        Self::parse_multipart_response(request.method, resp).await
     }
 
     // -----------------------------------------------------------------------
     // Receiving messages (long polling)
     // -----------------------------------------------------------------------
-
 }

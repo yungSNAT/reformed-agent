@@ -153,6 +153,39 @@ fn from_env_or_managed_errors_when_neither_configured() {
     assert!(err.to_string().contains("fal-queue"));
 }
 
+#[tokio::test]
+async fn image_tool_reports_missing_fal_configuration_before_submitting() {
+    use hermes_core::ToolHandler;
+
+    for key in [None, Some("   ")] {
+        let backend = {
+            let _g = EnvScope::new();
+            if let Some(value) = key {
+                std::env::set_var("FAL_KEY", value);
+            }
+            ImageGenRuntimeBackend::from_env_or_managed()
+        };
+        let ImageGenRuntimeBackend::Fal(fal) = &backend else {
+            panic!("expected the default fal backend");
+        };
+        // Keep any accidental submission on loopback, even if the guard regresses.
+        let client = Client::builder()
+            .no_proxy()
+            .resolve("fal.run", ([127, 0, 0, 1], 9).into())
+            .build()
+            .unwrap();
+        fal.client.set(client).unwrap();
+        let tool = crate::ImageGenerateHandler::new(std::sync::Arc::new(backend));
+        let err = tool
+            .execute(json!({"prompt": "fixture"}))
+            .await
+            .unwrap_err();
+        let message = err.to_string();
+        assert!(message.contains("FAL_KEY"), "{message}");
+        assert!(message.contains("fal-queue"), "{message}");
+    }
+}
+
 #[test]
 fn managed_submit_url_uses_run_path() {
     let cfg = ManagedToolGatewayConfig {
@@ -174,12 +207,15 @@ fn managed_submit_url_uses_run_path() {
 #[test]
 fn direct_submit_url_uses_fal_run_root() {
     let b = FalImageGenBackend::new("k".into());
+    assert!(b.client.get().is_none());
     assert_eq!(
         b.transport.submit_url("fal-ai/flux/dev"),
         "https://fal.run/fal-ai/flux/dev"
     );
     let (_, value) = b.transport.auth_header();
     assert_eq!(value, "Key k");
+    let _ = b.http_client();
+    assert!(b.client.get().is_some());
 }
 
 #[test]
