@@ -10,7 +10,9 @@
 #
 # Security notes:
 #   - Dashboard binds to 127.0.0.1 by default.
-#   - To expose API server beyond localhost, set API_SERVER_KEY and API_SERVER_HOST.
+#   - To expose the API server beyond localhost, set platforms.api_server.auth_token
+#     in config.yaml to at least 32 bytes and change the command below to
+#     "--host 0.0.0.0 --insecure".
 #   - Without platforms.api_server.auth_token in config.yaml, the API server on
 #     Linux answers only clients running as HERMES_UID. Host tools running as
 #     another user, root and health checks get 403 Forbidden: set that token and

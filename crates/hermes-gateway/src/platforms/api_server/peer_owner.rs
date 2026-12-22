@@ -161,6 +161,13 @@ pub(super) fn validate_bind_auth_token(host: &str, auth_token: Option<&str>) -> 
                 .to_string(),
         );
     }
+    // Config loading keeps a reference to an unset variable as literal text, which anyone can guess.
+    if trimmed.contains("${") {
+        return Err(
+            "platforms.api_server.auth_token in config.yaml refers to a variable that is not set."
+                .to_string(),
+        );
+    }
     if trimmed.len() > MAX_NETWORK_AUTH_TOKEN_LEN {
         return Err(format!(
             "API server auth token exceeds maximum length of {MAX_NETWORK_AUTH_TOKEN_LEN} bytes."

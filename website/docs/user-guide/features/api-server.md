@@ -350,7 +350,7 @@ platforms:
     auth_token: ${API_SERVER_KEY} # from the environment or .env
 ```
 
-The server reads its token from `platforms.api_server.auth_token`. Set the variable first: a reference to an unset variable is kept as literal text and becomes the token.
+The server reads its token from `platforms.api_server.auth_token`. If the token refers to a variable that is not set, the API server refuses to start.
 
 ### Without an auth token
 

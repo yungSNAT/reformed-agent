@@ -259,6 +259,7 @@ fn bind_guard_requires_token_only_for_network_accessible_hosts() {
     assert!(validate_bind_auth_token("127.0.0.1", Some("short-local")).is_ok());
     assert!(validate_bind_auth_token("127.0.0.1", Some("bad\x1btoken")).is_err());
     assert!(validate_bind_auth_token("127.0.0.1", Some("bad token")).is_err());
+    assert!(validate_bind_auth_token("127.0.0.1", Some("${API_SERVER_KEY}")).is_err());
 
     assert!(validate_bind_auth_token("0.0.0.0", None).is_err());
     assert!(validate_bind_auth_token("::", Some("")).is_err());
