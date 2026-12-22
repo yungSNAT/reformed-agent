@@ -280,7 +280,9 @@ impl LineAdapter {
     ) -> Result<usize, GatewayError> {
         let payload = self.verify_and_parse_webhook(raw_body, signature_header)?;
         let Some(tx) = self.inbound_tx.read().await.clone() else {
-            return Ok(0);
+            return Err(GatewayError::Platform(
+                "LINE inbound queue unavailable".into(),
+            ));
         };
         let mut forwarded = 0;
         for event in parse_line_events(&payload) {

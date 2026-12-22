@@ -322,13 +322,11 @@ async fn recorded_fixture_webhook_rejects_bad_sig_oversized_and_closed_channel()
         .handle_webhook_payload(b"{bad", Some(&bad_sig))
         .await
         .is_err());
-    assert_eq!(
-        adapter
-            .handle_webhook_payload(&body, Some(&sig))
-            .await
-            .expect("no channel"),
-        0
-    );
+    let err = adapter
+        .handle_webhook_payload(&body, Some(&sig))
+        .await
+        .expect_err("missing queue must allow retry");
+    assert!(err.to_string().contains("inbound queue unavailable"));
 
     let (tx, rx) = mpsc::channel::<IncomingMessage>(4);
     adapter.set_inbound_sender(tx).await;
@@ -438,13 +436,11 @@ async fn webhook_dispatches_allowed_deduplicates_and_stop_clears_tx() {
     assert_eq!(rx.recv().await.expect("grp").chat_id, "C1");
     assert_eq!(rx.recv().await.expect("rm").chat_id, "R1");
     adapter.stop().await.expect("stop");
-    assert_eq!(
-        adapter
-            .handle_webhook_payload(&body, Some(&sig))
-            .await
-            .expect("cleared tx"),
-        0
-    );
+    let err = adapter
+        .handle_webhook_payload(&body, Some(&sig))
+        .await
+        .expect_err("missing queue must allow retry");
+    assert!(err.to_string().contains("inbound queue unavailable"));
 }
 
 #[tokio::test]
