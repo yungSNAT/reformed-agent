@@ -12,9 +12,11 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 use windows_sys::Win32::Storage::FileSystem::{
-    FileDispositionInfo, FileIdInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
-    SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_NORMAL,
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS,
+    FileDispositionInfo, FileDispositionInfoEx, FileIdInfo, GetFileInformationByHandle,
+    GetFileInformationByHandleEx, SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+    FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_FLAG_DELETE,
+    FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_INFO,
+    FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_RENAME_INFO, FILE_RENAME_INFO_0,
 };
 
@@ -282,29 +284,29 @@ fn inspect_existing_leaf(
             "backup target is not a regular file",
         )));
     }
-    if reserve && meta.permissions().readonly() {
-        return Err(ConfinedFsError::Extract(io::Error::other(
-            "backup target is read-only",
-        )));
-    }
     Ok(Some(ExistingLeaf {
         id: file_identity_from_handle(&existing)?,
         file: existing,
     }))
 }
 
+/// The plain disposition refuses a read-only file. The extended one deletes it without
+/// clearing an attribute that other hard links share, but not every filesystem has it.
 fn mark_delete_on_close(file: &File) -> io::Result<()> {
-    let info = FILE_DISPOSITION_INFO { DeleteFile: true };
-    // SAFETY: `file` was opened with `DELETE` access and `info` is valid `FILE_DISPOSITION_INFO`.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let ok = unsafe {
-        SetFileInformationByHandle(
-            file.as_raw_handle() as _,
-            FileDispositionInfo,
-            (&info as *const FILE_DISPOSITION_INFO).cast::<c_void>(),
-            std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32,
-        )
+    let plain = FILE_DISPOSITION_INFO { DeleteFile: true };
+    let extended = FILE_DISPOSITION_INFO_EX {
+        Flags: FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
     };
+    set_disposition(file, FileDispositionInfo, &plain)
+        .or_else(|err| set_disposition(file, FileDispositionInfoEx, &extended).map_err(|_| err))
+}
+
+/// `info` must be the structure that `class` names.
+fn set_disposition<T>(file: &File, class: i32, info: &T) -> io::Result<()> {
+    let (info, size) = (std::ptr::from_ref(info).cast(), size_of::<T>() as u32);
+    // SAFETY: `file` is a valid open handle and `info` points to `size` readable bytes.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let ok = unsafe { SetFileInformationByHandle(file.as_raw_handle() as _, class, info, size) };
     if ok == 0 {
         return Err(io::Error::last_os_error());
     }
