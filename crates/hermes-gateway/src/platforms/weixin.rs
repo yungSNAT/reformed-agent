@@ -308,6 +308,7 @@ struct WeixinInner {
     client: Client,
     media: Client,
     media_checks: Arc<Semaphore>,
+    literal_checks: Arc<Semaphore>,
     base: BasePlatformAdapter,
     context_tokens: Mutex<HashMap<String, String>>,
     seen: Mutex<HashMap<String, Instant>>,
@@ -347,7 +348,9 @@ impl WeChatAdapter {
             config,
             client,
             media,
-            media_checks: Arc::new(Semaphore::new(4)),
+            // Reserve one of the four workers for URLs that never need DNS.
+            media_checks: Arc::new(Semaphore::new(3)),
+            literal_checks: Arc::new(Semaphore::new(1)),
             base,
             context_tokens: Mutex::new(HashMap::new()),
             seen: Mutex::new(HashMap::new()),
@@ -435,7 +438,17 @@ impl WeChatAdapter {
         let resp = loop {
             // The redirect callback cannot await DNS. Dropping the set cancels
             // queued checks. A running lookup keeps its permit until it ends.
-            let permit = inner.media_checks.clone().acquire_owned().await;
+            // Classification only chooses the queue. Every target still goes
+            // through the same policy, including IP literals after redirects.
+            let literal = url::Url::parse(&target).is_ok_and(|parsed| {
+                matches!(parsed.host(), Some(url::Host::Ipv4(_) | url::Host::Ipv6(_)))
+            });
+            let queue = if literal {
+                &inner.literal_checks
+            } else {
+                &inner.media_checks
+            };
+            let permit = queue.clone().acquire_owned().await;
             let Ok(permit) = permit else {
                 return Err(invalid());
             };

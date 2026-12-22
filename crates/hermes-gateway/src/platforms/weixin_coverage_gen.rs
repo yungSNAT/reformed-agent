@@ -229,17 +229,48 @@ fn media_validation_yields_and_uses_the_download_deadline() {
                 if reason.contains("timed out")
         ));
         let all = checks.acquire_many(capacity as u32).await.unwrap();
-        let blocked = WeChatAdapter::download_bytes_http(&adapter.inner, MOCK_CDN, budget);
+        let named = "https://waiting.invalid/file";
+        let blocked = WeChatAdapter::download_bytes_http(&adapter.inner, named, budget);
         assert!(blocked.await.unwrap_err().to_string().contains("timed out"));
         drop(all);
         checks.close();
-        let rejected = WeChatAdapter::download_bytes_http(&adapter.inner, MOCK_CDN, budget);
+        let rejected = WeChatAdapter::download_bytes_http(&adapter.inner, named, budget);
         assert!(rejected
             .await
             .unwrap_err()
             .to_string()
             .contains("failed validation"));
     });
+}
+
+#[tokio::test]
+async fn numeric_media_still_gets_checked_when_dns_is_full() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/ready"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(b"ready"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let adapter = WeChatAdapter::new(media_config(&server)).unwrap();
+    let checks = &adapter.inner.media_checks;
+    assert_eq!(checks.available_permits(), 3);
+    assert_eq!(adapter.inner.literal_checks.available_permits(), 1);
+    let _busy = checks
+        .acquire_many(checks.available_permits() as u32)
+        .await
+        .unwrap();
+    let budget = Duration::from_secs(3);
+    let url = format!("{MOCK_CDN}/ready");
+    let bytes = WeChatAdapter::download_bytes_http(&adapter.inner, &url, budget)
+        .await
+        .unwrap();
+    assert_eq!(bytes, b"ready");
+    let blocked =
+        WeChatAdapter::download_bytes_http(&adapter.inner, "http://127.0.0.1/ready", budget)
+            .await
+            .unwrap_err();
+    assert!(blocked.to_string().contains("failed validation"));
 }
 
 #[tokio::test]
