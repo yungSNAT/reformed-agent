@@ -490,6 +490,10 @@ impl PlatformAdapter for LineAdapter {
         ))
     }
 
+    fn splits_long_messages(&self) -> bool {
+        true
+    }
+
     fn is_running(&self) -> bool {
         self.base.is_running()
     }

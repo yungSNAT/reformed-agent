@@ -199,6 +199,7 @@ async fn recorded_fixture_reply_token_preference_and_push_fallback() {
         .mount(&server)
         .await;
     let adapter = fixture_line_adapter(server.uri());
+    assert!(adapter.splits_long_messages());
     adapter
         .stash_reply_token("U1", "00000000000000000000000000000000".into())
         .await;
