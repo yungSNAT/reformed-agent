@@ -104,6 +104,15 @@ mod tests {
     }
 
     #[test]
+    fn native_path_and_file_uri_resolve_to_the_same_attachment() {
+        let path = std::env::temp_dir().join("notes with spaces.md");
+        let uri = url::Url::from_file_path(&path).unwrap();
+        let native = path_from_file_uri(path.to_str().unwrap());
+        assert_eq!(native, Some(path));
+        assert_eq!(path_from_file_uri(uri.as_str()), native);
+    }
+
+    #[test]
     fn resource_paths_refuse_shares_and_encoded_separators_before_io() {
         for uri in [
             "file://server/share/report.txt",

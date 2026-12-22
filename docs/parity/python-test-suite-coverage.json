@@ -2,7 +2,7 @@
   "generated_at_utc": "2026-07-02T18:14:12Z",
   "source_backlog": "docs/parity/shared-diff-backlog.json",
   "summary": {
-    "covered_paths": 13,
+    "covered_paths": 10,
     "required_backlog_classification_paths": [
       "tests",
       "tests/agent",
@@ -20,7 +20,7 @@
     "guard_test": "crates/hermes-source-parity-tests/tests/python_test_suite_coverage_contract.rs",
     "coverage_kind": "rust_test_suite_contract_or_documented_divergence",
     "rust_only_runtime": true,
-    "deferred_paths": 151,
+    "deferred_paths": 154,
     "not_rechecked_paths": 0
   },
   "entries": [
@@ -48,7 +48,7 @@
         "test_acp_images",
         "repin_v0_23_2"
       ],
-      "rationale": "All 5 upstream cases are directly covered in hermes-acp: image content blocks converting to OpenAI multimodal data URLs, text-only prompts staying on the text/slash-command path whilst multimodal prompts are not intercepted, file:// resource_link inlining as text, Windows native drive path and file:// URI equivalence in path_from_file_uri, and initialize advertising agentCapabilities.promptCapabilities.image = true.",
+      "rationale": "The adapter tests cover multimodal image blocks, plain text prompts, file links and the advertised image capability. A path containing spaces and its file URI resolve to the same attachment on Windows and Unix.",
       "rust_tests": [
         {
           "file": "crates/hermes-acp/src/handler/tests/prompt_resources.rs",
@@ -81,6 +81,10 @@
         {
           "file": "crates/hermes-acp/src/handler/tests/lifecycle_auth.rs",
           "name": "test_initialize_uses_acp_wire_aliases"
+        },
+        {
+          "file": "crates/hermes-acp/src/handler/file_uri.rs",
+          "name": "native_path_and_file_uri_resolve_to_the_same_attachment"
         }
       ],
       "cited_upstream_blob": "dd25f5670abe6b6a33562df6614dc88a4911cbd9"
@@ -919,7 +923,7 @@
         "rust_contracts",
         "tests"
       ],
-      "rationale": "Pure pytest fixture and environment-isolation harness (0 test functions) superseded by Rust-native test isolation helpers (with_clean_home, TempHomeGuard, EnvScope) verified in hermes-config and hermes-cli tests.",
+      "rationale": "The upstream file sets up pytest fixtures and defines no tests. The Rust configuration tests isolate profile paths with with_clean_home. The CLI tests verify that HermesHomeGuard restores the previous home.",
       "rust_tests": [
         {
           "file": "crates/hermes-config/src/paths_tests.rs",
@@ -932,6 +936,10 @@
         {
           "file": "crates/hermes-cli/tests/e2e_cli.rs",
           "name": "e2e_cli_expands_tilde_in_hermes_home"
+        },
+        {
+          "file": "crates/hermes-config/src/paths_tests.rs",
+          "name": "the_profile_uses_userprofile_when_home_is_absent"
         }
       ],
       "cited_upstream_blob": "3858a3629c904b18189575c40c4670aef7b630f6"
@@ -1576,8 +1584,8 @@
     {
       "path": "tests/test_packaging_metadata.py",
       "classification_path": "tests",
-      "status": "covered_by_rust_test_suite_contracts",
-      "coverage_kind": "rust_contract_or_documented_divergence",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
       "coverage_tags": [
         "packaging",
         "packaging_metadata",
@@ -1585,46 +1593,28 @@
         "rust_contracts",
         "tests"
       ],
-      "rationale": "Upstream tests pure Python pyproject.toml and uv.lock dependency-group, optional-speech, CVE pin and 3-day release-age policies. Superseded by Rust-native Cargo workspace packaging, install script and Homebrew formula contracts verified by the cited Rust tests.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-source-parity-tests/tests/python_test_suite_coverage_contract.rs",
-          "name": "python_suite_top_level_install_packaging_contracts_are_rust_owned"
-        },
-        {
-          "file": "crates/hermes-parity-tools/src/cargo_surface_gates.rs",
-          "name": "cargo_surface_reports_invalid_workspace_manifest"
-        },
-        {
-          "file": "crates/hermes-parity-tools/src/crate_layers_tests.rs",
-          "name": "a_path_dependency_outside_the_workspace_is_a_problem"
-        }
-      ],
-      "cited_upstream_blob": "02b41e3ee9ab5e38a1a4cd35197ef1bda70ef38d"
+      "rationale": "Cargo package tests do not check the upstream Python dependency groups, lockfile constraints or release age rules. No approved packaging exception covers them.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#subsystem-refresh-for-v0236",
+      "review_date": "2027-03-22"
     },
     {
       "path": "tests/test_project_metadata.py",
       "classification_path": "tests",
-      "status": "covered_by_rust_test_suite_contracts",
-      "coverage_kind": "rust_contract_or_documented_divergence",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
       "coverage_tags": [
         "project_metadata",
         "python_test_suite",
         "rust_contracts",
         "tests"
       ],
-      "rationale": "Upstream tests pure Python pyproject.toml optional-dependency extras, platform markers for wake, and exact-pin consistency. Superseded by Rust-native Cargo workspace packaging contracts verified by the cited Rust tests.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-source-parity-tests/tests/python_test_suite_coverage_contract.rs",
-          "name": "python_suite_top_level_install_packaging_contracts_are_rust_owned"
-        },
-        {
-          "file": "crates/hermes-parity-tools/src/cargo_surface_gates.rs",
-          "name": "cargo_surface_reports_invalid_workspace_manifest"
-        }
-      ],
-      "cited_upstream_blob": "defde4fcd9d419c011bb585e2150210b4d49c9d0"
+      "rationale": "The workspace tests do not establish the Python optional dependency groups, platform gates, version overrides or constraints on extras.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#subsystem-refresh-for-v0236",
+      "review_date": "2027-03-22"
     },
     {
       "path": "tests/test_trajectory_compressor.py",
@@ -2760,8 +2750,8 @@
     {
       "path": "tests/tui_gateway/test_entry_sys_path.py",
       "classification_path": "tests/tui_gateway",
-      "status": "covered_by_rust_test_suite_contracts",
-      "coverage_kind": "rust_contract_or_documented_divergence",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
       "coverage_tags": [
         "entry_sys_path",
         "gateway",
@@ -2770,22 +2760,11 @@
         "tests_tui_gateway",
         "tui"
       ],
-      "rationale": "Pure Python sys.path import-shadowing regression test for tui_gateway/entry.py (preventing CWD utils/, proxy/ or ui/ directories from shadowing Hermes modules). Superseded by the compiled Rust hermes-desktop-gateway native binary, verified by the cited startup and handshake tests.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-desktop-gateway/tests/binary.rs",
-          "name": "announces_the_bound_port_and_keeps_a_given_token_off_the_output"
-        },
-        {
-          "file": "crates/hermes-desktop-gateway/tests/binary.rs",
-          "name": "startup_failures_exit_with_clear_errors"
-        },
-        {
-          "file": "crates/hermes-desktop-gateway/tests/handshake.rs",
-          "name": "first_frame_is_gateway_ready"
-        }
-      ],
-      "cited_upstream_blob": "37d92d5aa38154715c0d62746636c89ed7341c83"
+      "rationale": "The native gateway startup tests do not exercise upstream module lookup from a directory containing colliding package names. No approved exception covers this case.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#subsystem-refresh-for-v0236",
+      "review_date": "2027-03-22"
     },
     {
       "path": "tests/tui_gateway/test_goal_command.py",

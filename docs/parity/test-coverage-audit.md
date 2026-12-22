@@ -11,11 +11,11 @@
 | Metric | Value |
 | --- | ---: |
 | `tracked_behavior_rows` | 501 |
-| `covered_behavior_rows` | 49 |
-| `tracked_behavior_coverage_ratio` | 0.0978 |
+| `covered_behavior_rows` | 46 |
+| `tracked_behavior_coverage_ratio` | 0.0918 |
 | `coverage_manifest_entries` | 491 |
-| `coverage_manifest_entries_with_valid_rust_tests` | 39 |
-| `coverage_manifest_deferred_entries` | 452 |
+| `coverage_manifest_entries_with_valid_rust_tests` | 36 |
+| `coverage_manifest_deferred_entries` | 455 |
 | `coverage_manifest_not_rechecked_entries` | 0 |
 | `missing_rust_test_refs` | 0 |
 | `queue_pending` | 0 |
@@ -27,7 +27,7 @@
 
 | Manifest | Entries | Valid Rust-test entries | Deferred, not covered | Not rechecked at the pin | Referenced Rust tests | Missing refs |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `docs/parity/python-test-suite-coverage.json` | 164 | 13 | 151 | 0 | 49 | 0 |
+| `docs/parity/python-test-suite-coverage.json` | 164 | 10 | 154 | 0 | 45 | 0 |
 | `docs/parity/hermes-cli-test-coverage.json` | 144 | 5 | 139 | 0 | 11 | 0 |
 | `docs/parity/ui-tui-source-coverage.json` | 183 | 21 | 162 | 0 | 18 | 0 |
 
