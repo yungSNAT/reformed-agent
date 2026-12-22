@@ -1,3 +1,39 @@
+/// The JSON object stored at `path`, empty when there is no file. Any other
+/// content is an error, so that a later write cannot drop what the file holds.
+/// The error gives only a position, as the file may hold tokens.
+fn read_json_object(
+    path: &std::path::Path,
+) -> Result<serde_json::Map<String, serde_json::Value>, hermes_core::AgentError> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),
+        Err(e) => {
+            return Err(hermes_core::AgentError::Io(format!(
+                "failed to read {}: {e}",
+                path.display()
+            )))
+        }
+    };
+    serde_json::from_slice(&bytes).map_err(|e| {
+        hermes_core::AgentError::Config(format!(
+            "{} is not a valid JSON object (line {}, column {}); it was left unchanged. Correct or move it, then try again",
+            path.display(),
+            e.line(),
+            e.column()
+        ))
+    })
+}
+
+fn write_mcp_auth(
+    path: &std::path::Path,
+    auth: &serde_json::Map<String, serde_json::Value>,
+) -> Result<(), hermes_core::AgentError> {
+    let json = serde_json::to_vec_pretty(auth)
+        .map_err(|e| hermes_core::AgentError::Config(e.to_string()))?;
+    hermes_config::atomic_write_owner_only(path, &json)
+        .map_err(|e| hermes_core::AgentError::Io(e.to_string()))
+}
+
 /// Handle `hermes mcp [action] [--server ...]`.
 pub async fn handle_cli_mcp(
     action: Option<String>,
@@ -291,15 +327,12 @@ pub async fn handle_cli_mcp(
                     update_yaml_mcp_server(&config_dir, &srv, None, None, false, None, true)?;
                     println!("MCP server '{}' removed.", crate::mcp_config::redact_display(&srv));
                     if mcp_auth_path.exists() {
-                        let raw = tokio::fs::read_to_string(&mcp_auth_path)
-                            .await
-                            .unwrap_or_default();
-                        let mut auth: serde_json::Value =
-                            serde_json::from_str(&raw).unwrap_or(serde_json::json!({}));
-                        if let Some(auth_obj) = auth.as_object_mut() {
-                            auth_obj.remove(&srv);
-                            let out = serde_json::to_string_pretty(&auth).unwrap_or_default();
-                            let _ = tokio::fs::write(&mcp_auth_path, out).await;
+                        let removed = read_json_object(&mcp_auth_path).and_then(|mut auth| {
+                            auth.remove(&srv);
+                            write_mcp_auth(&mcp_auth_path, &auth)
+                        });
+                        if let Err(e) = removed {
+                            eprintln!("Warning: any stored token for this server was not removed: {e}");
                         }
                     }
                 } else {
@@ -462,30 +495,15 @@ pub async fn handle_cli_mcp(
                     "Empty token; aborting mcp login".into(),
                 ));
             }
-            let mut auth: serde_json::Value = if mcp_auth_path.exists() {
-                let raw = tokio::fs::read_to_string(&mcp_auth_path)
-                    .await
-                    .map_err(|e| hermes_core::AgentError::Io(e.to_string()))?;
-                serde_json::from_str(&raw).unwrap_or(serde_json::json!({}))
-            } else {
-                serde_json::json!({})
-            };
-            if let Some(obj) = auth.as_object_mut() {
-                obj.insert(
-                    srv.clone(),
-                    serde_json::json!({
-                        "token": token,
-                        "updated_at": hermes_core::time::now_rfc3339(),
-                    }),
-                );
-            }
-            tokio::fs::write(
-                &mcp_auth_path,
-                serde_json::to_string_pretty(&auth)
-                    .map_err(|e| hermes_core::AgentError::Config(e.to_string()))?,
-            )
-            .await
-            .map_err(|e| hermes_core::AgentError::Io(e.to_string()))?;
+            let mut auth = read_json_object(&mcp_auth_path)?;
+            auth.insert(
+                srv.clone(),
+                serde_json::json!({
+                    "token": token,
+                    "updated_at": hermes_core::time::now_rfc3339(),
+                }),
+            );
+            write_mcp_auth(&mcp_auth_path, &auth)?;
             println!(
                 "Stored MCP auth token for '{}' in {}",
                 crate::mcp_config::redact_display(&srv),
@@ -891,3 +909,85 @@ fn unreal_mcp_status(config_dir: &Path) -> (bool, bool) {
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "mcp_commands_coverage_gen.rs"]
 mod coverage_gen_commands_command_cli_plugins_memory_mcp_mcp_commands;
+
+#[cfg(test)]
+mod mcp_auth_store_tests {
+    use super::*;
+
+    async fn mcp(action: &str) -> Result<(), hermes_core::AgentError> {
+        let worker = Some("worker".into());
+        handle_cli_mcp(Some(action.into()), worker, None, None, None, false).await
+    }
+
+    fn write_worker_server() {
+        std::env::set_var("MCP_WORKER_TOKEN", "fixture-token");
+        let servers = hermes_config::hermes_home().join("mcp_servers.json");
+        std::fs::write(servers, r#"{"worker": {"command": "fixture"}}"#).unwrap();
+    }
+
+    fn assert_owner_only(path: &std::path::Path) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        #[cfg(windows)]
+        {
+            // `(I)` marks an entry inherited from the folder.
+            let system = std::path::PathBuf::from(std::env::var_os("SYSTEMROOT").unwrap());
+            let icacls = system.join("System32").join("icacls.exe");
+            let shown = std::process::Command::new(icacls).arg(path).output();
+            let shown = String::from_utf8_lossy(&shown.unwrap().stdout).into_owned();
+            assert!(shown.contains("(F)") && !shown.contains("(I)"), "{shown}");
+        }
+    }
+
+    fn enter(test: &str) -> bool {
+        let module = module_path!().split_once("::").unwrap().1;
+        crate::isolated_test_profile::enter(&format!("{module}::{test}"))
+    }
+
+    #[tokio::test]
+    async fn mcp_login_and_remove_keep_other_tokens_owner_only() {
+        if !enter("mcp_login_and_remove_keep_other_tokens_owner_only") {
+            return;
+        }
+        write_worker_server();
+        let path = hermes_config::hermes_home().join("mcp_auth.json");
+        let tokens = || -> serde_json::Value {
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap()
+        };
+
+        mcp("login").await.unwrap();
+        assert_eq!(tokens()["worker"]["token"], "fixture-token");
+        assert_owner_only(&path);
+
+        // A store that an earlier version left readable is narrowed.
+        for action in ["login", "remove"] {
+            std::fs::remove_file(&path).unwrap();
+            std::fs::write(&path, r#"{"worker": {}, "other": {"token": "kept"}}"#).unwrap();
+            mcp(action).await.unwrap();
+            assert_eq!(tokens()["other"]["token"], "kept", "{action}");
+            assert_owner_only(&path);
+        }
+        assert!(tokens().get("worker").is_none());
+    }
+
+    #[tokio::test]
+    async fn mcp_login_and_remove_leave_a_malformed_token_file_unchanged() {
+        if !enter("mcp_login_and_remove_leave_a_malformed_token_file_unchanged") {
+            return;
+        }
+        let path = hermes_config::hermes_home().join("mcp_auth.json");
+        for malformed in [r#"{"other": {"token": "kept"},}"#, "[]"] {
+            write_worker_server();
+            std::fs::write(&path, malformed).unwrap();
+            let error = mcp("login").await.unwrap_err().to_string();
+            assert!(error.contains("mcp_auth.json"), "{error}");
+            assert!(!error.contains("kept"), "{error}");
+            mcp("remove").await.unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), malformed);
+        }
+    }
+}
