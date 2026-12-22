@@ -122,7 +122,7 @@ pub fn strip_markdown(content: &str) -> String {
 /// Compute the maximum payload byte budget for `PRIVMSG <target> :<payload>\r\n`.
 #[must_use]
 pub fn privmsg_byte_budget(target: &str, max_message_length: usize) -> usize {
-    let overhead = "PRIVMSG ".len() + target.len() + " :".len() + 2;
+    let overhead = "PRIVMSG ".len() + target.len() + " :".len();
     let wire_cap = MAX_IRC_LINE_BYTES.saturating_sub(overhead).max(1);
     max_message_length.max(1).min(wire_cap)
 }

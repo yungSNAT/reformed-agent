@@ -10,6 +10,8 @@ use tokio::sync::mpsc;
 
 use hermes_core::errors::GatewayError;
 
+use super::protocol::MAX_IRC_LINE_BYTES;
+
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 const IO_POLL_TIMEOUT: Duration = Duration::from_millis(25);
@@ -84,6 +86,12 @@ pub(super) fn handshake_and_set_poll(
 }
 
 pub(super) fn write_irc_line(stream: &mut impl Write, line: &str) -> std::io::Result<()> {
+    if line.len() > MAX_IRC_LINE_BYTES {
+        return Err(std::io::Error::new(
+            ErrorKind::InvalidInput,
+            "IRC outbound line exceeds the wire limit",
+        ));
+    }
     if line.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0) {
         return Err(std::io::Error::new(
             ErrorKind::InvalidInput,

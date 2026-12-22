@@ -70,6 +70,18 @@ fn protocol_parsing_sanitisation_and_utf8_chunking_are_safe() {
 }
 
 #[test]
+fn outbound_frames_respect_the_wire_limit_before_writing() {
+    assert_eq!(super::protocol::privmsg_byte_budget("#a", usize::MAX), 498);
+    let mut wire = Vec::new();
+    let full = "é".repeat(255);
+    write_irc_line(&mut wire, &full).expect("510 bytes plus CRLF");
+    assert_eq!(wire.len(), 512);
+    let error = write_irc_line(&mut wire, &format!("{full}x")).expect_err("511 bytes");
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    assert_eq!(wire.len(), 512, "oversized line was partly written");
+}
+
+#[test]
 fn inbound_privmsg_filters_channels_ctcp_self_and_allowlist() {
     let allow = vec!["alice".to_owned()];
     assert!(parse_inbound_privmsg("bot", "#c", "bot: hi", "bot", &allow, false).is_none());
@@ -285,6 +297,14 @@ async fn recorded_fixture_loopback_irc_session_lifecycle() {
         ("#hermes", "ping")
     );
 
+    let long_target = format!("#{}", "a".repeat(497));
+    assert!(
+        adapter
+            .send_message(&long_target, "a\n🎉", None)
+            .await
+            .is_err(),
+        "a multi-byte character cannot fit the remaining 2 bytes"
+    );
     adapter
         .send_message("#hermes", "**pong**", Some(ParseMode::Markdown))
         .await
@@ -313,6 +333,10 @@ async fn recorded_fixture_loopback_irc_session_lifecycle() {
     assert!(transcript.contains("PRIVMSG NickServ :IDENTIFY ns-secret"));
     assert!(transcript.contains("JOIN #hermes") && transcript.contains("PRIVMSG #hermes :pong"));
     assert!(!transcript.contains("x.txt"));
+    assert!(
+        !transcript.contains(&long_target),
+        "sent part of an invalid message"
+    );
     assert!(adapter.inbound_tx.read().await.is_some());
 }
 

@@ -23,6 +23,9 @@ pub mod signal_rate_limit;
 #[cfg(feature = "matrix")]
 pub mod matrix;
 
+#[cfg(feature = "irc")]
+pub mod irc;
+
 #[cfg(feature = "mattermost")]
 pub mod mattermost;
 
@@ -58,9 +61,6 @@ pub mod homeassistant;
 
 #[cfg(feature = "ntfy")]
 pub mod ntfy;
-
-#[cfg(feature = "irc")]
-pub mod irc;
 
 #[cfg(feature = "api-server")]
 pub mod api_server;

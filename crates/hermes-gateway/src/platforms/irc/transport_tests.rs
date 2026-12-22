@@ -92,6 +92,28 @@ async fn irc_config_reads_only_fixture_environment() {
 }
 
 #[tokio::test]
+async fn channel_traffic_is_limited_to_configured_joins_even_with_open_senders() {
+    let cfg = IrcConfig {
+        channel: "#test, &Team".into(),
+        allow_all_users: true,
+        ..minimal_config()
+    };
+    let nick = tokio::sync::RwLock::new(cfg.nickname.clone());
+    let (tx, mut rx) = mpsc::channel(4);
+    let inbound = tokio::sync::RwLock::new(Some(tx));
+    let (out, _rx) = mpsc::channel(1);
+    let mut reg = None;
+    for target in ["#test-other", "&other", "&team", "#Test", "hermes-bot"] {
+        let raw = format!(":alice!u@h PRIVMSG {target} :hermes-bot: status");
+        IrcAdapter::handle_server_line(&raw, &cfg, &[], &nick, &out, &inbound, &mut reg).await;
+    }
+    assert_eq!(rx.try_recv().expect("local channel").chat_id, "&team");
+    assert_eq!(rx.try_recv().expect("joined channel").chat_id, "#Test");
+    assert_eq!(rx.try_recv().expect("direct message").chat_id, "alice");
+    assert!(rx.try_recv().is_err(), "received an unconfigured channel");
+}
+
+#[tokio::test]
 async fn server_commands_ignore_unknown_blocked_and_disconnected_senders() {
     let cfg = minimal_config();
     let nick = tokio::sync::RwLock::new(cfg.nickname.clone());

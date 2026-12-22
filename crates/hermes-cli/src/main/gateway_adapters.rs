@@ -331,6 +331,12 @@ async fn register_gateway_adapters(
         }
     }
 
+    #[cfg(feature = "gateway-irc")]
+    if let Some(platform_cfg) = config.platforms.get("irc").filter(|c| c.enabled) {
+        let irc_cfg = IrcConfig::from_platform_config(platform_cfg);
+        register_irc_adapter(&gateway, sidecar_tasks, IrcAdapter::new(irc_cfg)).await;
+    }
+
     #[cfg(feature = "gateway-mattermost")]
     if let Some(platform_cfg) = config.platforms.get("mattermost").filter(|c| c.enabled) {
         let token = platform_token_or_extra(platform_cfg).unwrap_or_default();
@@ -688,12 +694,6 @@ async fn register_gateway_adapters(
             }
             Err(e) => println!("ntfy enabled but failed to initialize: {}", e),
         }
-    }
-
-    #[cfg(feature = "gateway-irc")]
-    if let Some(platform_cfg) = config.platforms.get("irc").filter(|c| c.enabled) {
-        let irc_cfg = IrcConfig::from_platform_config(platform_cfg);
-        register_irc_adapter(&gateway, sidecar_tasks, IrcAdapter::new(irc_cfg)).await;
     }
 
     #[cfg(feature = "gateway-webhook")]

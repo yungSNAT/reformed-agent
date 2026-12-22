@@ -182,13 +182,11 @@ impl IrcConfig {
         }
     }
 
-    pub(super) fn parsed_channels(&self) -> Vec<String> {
+    pub(super) fn parsed_channels(&self) -> impl Iterator<Item = &str> {
         self.channel
             .split(',')
             .map(str::trim)
             .filter(|c| !c.is_empty())
-            .map(ToOwned::to_owned)
-            .collect()
     }
 }
 
@@ -208,8 +206,8 @@ pub(super) fn validate_config(cfg: &IrcConfig) -> Result<(), GatewayError> {
     if !is_valid_irc_token(&cfg.nickname) {
         return Err(GatewayError::Platform("Invalid IRC nickname".into()));
     }
-    let channels = cfg.parsed_channels();
-    if channels.is_empty() || channels.iter().any(|c| !is_valid_irc_token(c)) {
+    let mut channels = cfg.parsed_channels().peekable();
+    if channels.peek().is_none() || channels.any(|c| !is_valid_irc_token(c)) {
         return Err(GatewayError::Platform("Invalid IRC channel list".into()));
     }
     for secret in [&cfg.server_password, &cfg.nickserv_password]

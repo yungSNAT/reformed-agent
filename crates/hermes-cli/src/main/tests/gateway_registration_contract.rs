@@ -55,6 +55,7 @@ async fn gateway_registration_skips_incomplete_configs_and_keeps_configured_adap
             "discord",
             "slack",
             "matrix",
+            "irc",
             "mattermost",
             "signal",
             "whatsapp",
@@ -67,7 +68,6 @@ async fn gateway_registration_skips_incomplete_configs_and_keeps_configured_adap
             "email",
             "sms",
             "homeassistant",
-            "irc",
             "ntfy",
             "webhook",
         ]
@@ -147,6 +147,20 @@ async fn gateway_registration_skips_incomplete_configs_and_keeps_configured_adap
             }),
         ),
         (
+            "irc",
+            "irc",
+            cfg!(feature = "gateway-irc"),
+            serde_json::json!({
+                "extra": {
+                    "server": "127.0.0.1",
+                    "port": 6667,
+                    "nickname": "hermes-fixture",
+                    "channel": "#fixture",
+                    "use_tls": false,
+                },
+            }),
+        ),
+        (
             "mattermost",
             "mattermost",
             cfg!(feature = "gateway-mattermost"),
@@ -211,20 +225,6 @@ async fn gateway_registration_skips_incomplete_configs_and_keeps_configured_adap
             serde_json::json!({
                 "token": value,
                 "extra": {"base_url": loopback},
-            }),
-        ),
-        (
-            "irc",
-            "irc",
-            cfg!(feature = "gateway-irc"),
-            serde_json::json!({
-                "extra": {
-                    "server": "127.0.0.1",
-                    "port": 6667,
-                    "nickname": "hermes-fixture",
-                    "channel": "#fixture",
-                    "use_tls": false,
-                },
             }),
         ),
         (
@@ -344,6 +344,22 @@ async fn gateway_registration_skips_incomplete_configs_and_keeps_configured_adap
             expected.push(registered_name.to_string());
         }
     }
+    let mut disabled = config.clone();
+    for platform in disabled.platforms.values_mut() {
+        platform.enabled = false;
+    }
+    register_gateway_adapters(&disabled, gateway.clone(), &mut sidecars)
+        .await
+        .expect("skip explicitly disabled adapters");
+    assert!(
+        gateway.adapter_names().await.is_empty(),
+        "registered a disabled adapter"
+    );
+    assert!(
+        sidecars.is_empty(),
+        "spawned a sidecar for a disabled adapter"
+    );
+
     // Registration must leave every adapter unstarted.
     register_gateway_adapters(&config, gateway.clone(), &mut sidecars)
         .await

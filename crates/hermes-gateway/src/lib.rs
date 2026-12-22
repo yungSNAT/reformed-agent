@@ -124,6 +124,9 @@ pub use platforms::signal::SignalAdapter;
 #[cfg(feature = "matrix")]
 pub use platforms::matrix::MatrixAdapter;
 
+#[cfg(feature = "irc")]
+pub use platforms::irc::IrcAdapter;
+
 #[cfg(feature = "mattermost")]
 pub use platforms::mattermost::MattermostAdapter;
 
@@ -159,9 +162,6 @@ pub use platforms::homeassistant::HomeAssistantAdapter;
 
 #[cfg(feature = "ntfy")]
 pub use platforms::ntfy::NtfyAdapter;
-
-#[cfg(feature = "irc")]
-pub use platforms::irc::IrcAdapter;
 
 #[cfg(feature = "api-server")]
 pub use platforms::api_server::ApiServerAdapter;

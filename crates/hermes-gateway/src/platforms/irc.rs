@@ -27,7 +27,7 @@ use config::validate_config;
 pub use config::IrcConfig;
 use protocol::{
     extract_nick, is_valid_irc_token, next_collision_nick, parse_inbound_privmsg,
-    parse_irc_message, prepare_privmsg_lines, strip_irc_control_chars,
+    parse_irc_message, prepare_privmsg_lines, strip_irc_control_chars, MAX_IRC_LINE_BYTES,
 };
 use transport::{connect_tcp, drive_irc_io, handshake_and_set_poll};
 
@@ -160,6 +160,13 @@ impl IrcAdapter {
         ) else {
             return;
         };
+        if !incoming.is_dm
+            && !cfg
+                .parsed_channels()
+                .any(|channel| channel.eq_ignore_ascii_case(&incoming.chat_id))
+        {
+            return;
+        }
         if let Some(tx) = inbound_tx.read().await.clone() {
             if let Err(err) = tx.try_send(incoming) {
                 warn!("IRC inbound message not queued: {err}");
@@ -355,8 +362,18 @@ impl PlatformAdapter for IrcAdapter {
                 .ok_or_else(|| GatewayError::SendFailed("IRC adapter is not connected".into()))?
         };
         let plain = matches!(parse_mode, Some(ParseMode::Plain));
-        for line in prepare_privmsg_lines(text, chat_id, self.config.max_message_length, plain) {
-            tx.send(format!("PRIVMSG {chat_id} :{line}"))
+        let lines = prepare_privmsg_lines(text, chat_id, self.config.max_message_length, plain);
+        let prefix = format!("PRIVMSG {chat_id} :");
+        if lines
+            .iter()
+            .any(|line| prefix.len() + line.len() > MAX_IRC_LINE_BYTES)
+        {
+            return Err(GatewayError::SendFailed(
+                "IRC target leaves too little room for text".into(),
+            ));
+        }
+        for line in lines {
+            tx.send(format!("{prefix}{line}"))
                 .await
                 .map_err(|_| GatewayError::SendFailed("IRC outbound channel closed".into()))?;
         }
