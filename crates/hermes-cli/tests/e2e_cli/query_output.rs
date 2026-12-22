@@ -144,6 +144,27 @@ fn structured_output_requires_a_supported_query() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("--output-format"));
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn structured_queries_do_not_start_interactive_sign_in_or_retry_a_401() {
+    for format in ["json", "ndjson"] {
+        let dir = home_with_notes();
+        let error = json!({"error":{"message":"401 Unauthorized: auth.openai.com"}});
+        let server = mock_provider(&dir, "", vec![(401, error), (200, oneshot_reply())]).await;
+        let output = oneshot_command(dir.path(), &[], &["--output-format", format])
+            .env("HOME", dir.path())
+            .env("USERPROFILE", dir.path())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty());
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("401"), "{stderr}");
+        assert!(!stderr.contains("Detected OAuth auth failure"), "{stderr}");
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread")]
 async fn failing_stdout_does_not_report_success_or_lose_the_session() {
