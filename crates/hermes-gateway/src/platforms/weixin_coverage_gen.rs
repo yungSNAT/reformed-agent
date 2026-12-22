@@ -196,6 +196,101 @@ async fn download_and_decrypt_media_requires_source() {
     assert!(matches!(err, GatewayError::Platform(ref m) if m.contains("neither")));
 }
 
+#[test]
+fn media_validation_yields_and_uses_the_download_deadline() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .start_paused(true)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let adapter = make_adapter(MOCK_CDN);
+        // Occupy the only blocking worker. Validation must queue without
+        // blocking the runtime and time out before it gets this worker.
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let busy = tokio::task::spawn_blocking(move || wait.recv());
+        let budget = Duration::from_secs(3);
+        let request =
+            WeChatAdapter::download_bytes_http(&adapter.inner, "invalid media URL", budget);
+        tokio::pin!(request);
+        assert!(futures::poll!(request.as_mut()).is_pending());
+        tokio::time::advance(budget).await;
+        let result = futures::poll!(request.as_mut());
+        drop(release);
+        busy.await.unwrap().unwrap_err();
+        assert!(matches!(
+            result,
+            std::task::Poll::Ready(Err(GatewayError::ConnectionFailed(reason)))
+                if reason.contains("timed out")
+        ));
+    });
+}
+
+#[tokio::test]
+async fn media_transport_errors_omit_the_download_url() {
+    let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut config = test_config(MOCK_CDN);
+    config.proxy.http_proxy = Some(format!("http://{}", proxy.local_addr().unwrap()));
+    let a = WeChatAdapter::new(config).unwrap();
+    let close = tokio::spawn(async move {
+        drop(proxy.accept().await);
+    });
+    let url = format!("{MOCK_CDN}/example?synthetic=private");
+    let error = WeChatAdapter::download_bytes_http(&a.inner, &url, Duration::from_secs(5))
+        .await
+        .unwrap_err();
+    close.abort();
+    let reason = error.to_string();
+    assert!(reason.contains("weixin GET"), "{reason}");
+    assert!(!reason.contains("example") && !reason.contains("private"));
+}
+
+#[tokio::test]
+async fn media_redirects_follow_relative_locations_and_recheck_each_target() {
+    let server = MockServer::start().await;
+    for (status, from, to) in [
+        (301, "/first", "second"),
+        (302, "/second", "/third"),
+        (303, "/third", "fourth"),
+        (307, "/fourth", "/fifth"),
+        (308, "/fifth", "/final"),
+        (307, "/bad", "file:///invalid"),
+        (302, "/broken", "http://["),
+        (307, "/loop", "/loop"),
+    ] {
+        Mock::given(path(from))
+            .respond_with(ResponseTemplate::new(status).insert_header("location", to))
+            .mount(&server)
+            .await;
+    }
+    Mock::given(path("/absent"))
+        .respond_with(ResponseTemplate::new(302))
+        .mount(&server)
+        .await;
+    Mock::given(path("/final"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(b"done"))
+        .mount(&server)
+        .await;
+    let a = WeChatAdapter::new(media_config(&server)).unwrap();
+    let get = async |path: &str| {
+        let url = format!("{MOCK_CDN}/{path}");
+        WeChatAdapter::download_bytes_http(&a.inner, &url, Duration::from_secs(5)).await
+    };
+    assert_eq!(get("first").await.unwrap(), b"done");
+    for path in ["bad", "broken", "absent"] {
+        let rejected = get(path).await.unwrap_err();
+        assert!(
+            rejected.to_string().contains("failed validation"),
+            "{rejected}"
+        );
+    }
+    let limit = get("loop").await.unwrap_err();
+    assert!(limit.to_string().contains("too many redirects"), "{limit}");
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 6 + 3 + 11);
+}
+
 #[tokio::test]
 async fn download_and_decrypt_media_via_mock_cdn() {
     let server = MockServer::start().await;

@@ -41,6 +41,7 @@ const EP_SEND_MESSAGE: &str = "ilink/bot/sendmessage";
 
 const LONG_POLL_TIMEOUT_MS: u64 = 35_000;
 const API_TIMEOUT_MS: u64 = 15_000;
+const MAX_MEDIA_TIMEOUT: Duration = Duration::from_secs(120);
 const SESSION_EXPIRED: i64 = -14;
 const MSG_TYPE_BOT: i32 = 2;
 const MSG_STATE_FINISH: i32 = 2;
@@ -305,6 +306,7 @@ impl WeixinConfig {
 struct WeixinInner {
     config: WeixinConfig,
     client: Client,
+    media: Client,
     base: BasePlatformAdapter,
     context_tokens: Mutex<HashMap<String, String>>,
     seen: Mutex<HashMap<String, Instant>>,
@@ -338,9 +340,12 @@ impl WeChatAdapter {
         let base = BasePlatformAdapter::new(&config.token).with_proxy(config.proxy.clone());
         base.validate_token()?;
         let client = base.build_client()?;
+        let media =
+            base.build_no_redirect_client_with_timeouts(MAX_MEDIA_TIMEOUT, MAX_MEDIA_TIMEOUT)?;
         let inner = Arc::new(WeixinInner {
             config,
             client,
+            media,
             base,
             context_tokens: Mutex::new(HashMap::new()),
             seen: Mutex::new(HashMap::new()),
@@ -414,17 +419,45 @@ impl WeChatAdapter {
         url: &str,
         timeout: Duration,
     ) -> Result<Vec<u8>, GatewayError> {
-        crate::media::check_media_url(url).map_err(|_| {
-            GatewayError::ConnectionFailed("Weixin media URL failed validation".into())
-        })?;
-        let resp = inner
-            .base
-            .media_client()?
-            .get(url)
-            .timeout(timeout)
-            .send()
+        tokio::time::timeout(timeout, Self::fetch_media(&inner.media, url))
             .await
-            .map_err(|e| GatewayError::ConnectionFailed(format!("weixin GET: {e}")))?;
+            .map_err(|_| GatewayError::ConnectionFailed("Weixin media download timed out".into()))?
+    }
+
+    async fn fetch_media(client: &Client, url: &str) -> Result<Vec<u8>, GatewayError> {
+        let invalid =
+            || GatewayError::ConnectionFailed("Weixin media URL failed validation".into());
+        let mut target = url.to_owned();
+        let mut redirects = 0;
+        let resp = loop {
+            // The shared URL check can block on DNS. A timed-out check must
+            // never start a request, even if its worker finishes later.
+            let checked = tokio::task::spawn_blocking(move || {
+                crate::media::check_media_url(&target).map(|()| target)
+            })
+            .await;
+            let Ok(Ok(url)) = checked else {
+                return Err(invalid());
+            };
+            let resp = client.get(url).send().await.map_err(|e| {
+                GatewayError::ConnectionFailed(format!("weixin GET: {}", e.without_url()))
+            })?;
+            if !matches!(resp.status().as_u16(), 301..=303 | 307 | 308) {
+                break resp;
+            }
+            if redirects == 10 {
+                return Err(GatewayError::ConnectionFailed(
+                    "Weixin media: too many redirects".into(),
+                ));
+            }
+            let location = resp
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|value| value.to_str().ok())
+                .ok_or_else(invalid)?;
+            target = resp.url().join(location).map_err(|_| invalid())?.into();
+            redirects += 1;
+        };
         let status = resp.status();
         let bytes = resp
             .bytes()
@@ -530,14 +563,7 @@ impl WeChatAdapter {
                 let enc = media.get("encrypt_query_param").and_then(|v| v.as_str());
                 let full = media.get("full_url").and_then(|v| v.as_str());
                 let key_b64 = media.get("aes_key").and_then(|v| v.as_str());
-                Self::download_and_decrypt_media(
-                    inner,
-                    enc,
-                    key_b64,
-                    full,
-                    Duration::from_secs(120),
-                )
-                .await
+                Self::download_and_decrypt_media(inner, enc, key_b64, full, MAX_MEDIA_TIMEOUT).await
             }
             ITEM_FILE => {
                 let file_item = item.get("file_item")?;
