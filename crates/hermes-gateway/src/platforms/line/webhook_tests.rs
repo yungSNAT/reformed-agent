@@ -78,3 +78,55 @@ fn line_event_parsing_covers_user_group_room_postback_and_rejects_unknown() {
     );
     assert!(parse_line_events(&json!({})).is_empty());
 }
+
+#[tokio::test]
+async fn full_queue_rejects_the_entire_batch_before_storing_reply_tokens() {
+    let adapter = super::fixture_line_adapter("http://127.0.0.1:9".into());
+    let group = json!({"type": "message", "source": {"type": "group", "groupId": "C1", "userId": "U2"},
+        "message": {"type": "text", "id": "m2", "text": "group"}});
+    let payload = json!({"events": [
+        {"type": "message", "replyToken": "fixture-reply", "source": {"type": "user", "userId": "U1"},
+            "message": {"type": "text", "text": "no id"}},
+        group, group
+    ]});
+    let body = serde_json::to_vec(&payload).expect("payload");
+    let sig = sign_line("line-fixture-secret", &body);
+    let (tx, mut full) = tokio::sync::mpsc::channel(1);
+    adapter.set_inbound_sender(tx).await;
+    adapter
+        .handle_webhook_payload(&body, Some(&sig))
+        .await
+        .expect_err("batch cannot fit");
+    assert!(full.try_recv().is_err(), "admitted a partial batch");
+    assert!(adapter.take_valid_reply_token("U1").await.is_none());
+
+    let (tx, mut open) = tokio::sync::mpsc::channel(2);
+    adapter.set_inbound_sender(tx).await;
+    let count = adapter
+        .handle_webhook_payload(&body, Some(&sig))
+        .await
+        .expect("retry");
+    assert_eq!(count, 2);
+    assert_eq!(open.try_recv().expect("direct").text, "no id");
+    assert_eq!(open.try_recv().expect("group").text, "group");
+    assert_eq!(
+        adapter.take_valid_reply_token("U1").await.as_deref(),
+        Some("fixture-reply")
+    );
+}
+
+#[test]
+fn blank_or_invalid_message_ids_use_the_event_id() {
+    for (id, expected) in [
+        (json!(" m1 "), "m1"),
+        (json!("  "), "ev"),
+        (json!(null), "ev"),
+    ] {
+        let payload = json!({"events": [{
+            "type": "message", "webhookEventId": " ev ", "source": {"type": "user", "userId": "U1"},
+            "message": {"type": "text", "text": "hi", "id": id}
+        }]});
+        let event = parse_line_events(&payload).pop().expect("message");
+        assert_eq!(event.incoming.message_id.as_deref(), Some(expected));
+    }
+}

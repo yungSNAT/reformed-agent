@@ -212,30 +212,24 @@ fn extract_event_text_and_id(event: &Value) -> Option<(String, Option<String>)> 
                 return None;
             }
             let text = msg.get("text").and_then(Value::as_str)?;
-            let id = msg
-                .get("id")
-                .or_else(|| event.get("webhookEventId"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToOwned::to_owned);
-            (text, id)
+            (text, msg.get("id"))
         }
         "postback" => {
             let data = event
                 .get("postback")
                 .and_then(|p| p.get("data"))
                 .and_then(Value::as_str)?;
-            let id = event
-                .get("webhookEventId")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToOwned::to_owned);
-            (data, id)
+            (data, None)
         }
         _ => return None,
     };
+    let msg_id = [msg_id, event.get("webhookEventId")]
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .find(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
     let trimmed = raw_text.trim();
     (!trimmed.is_empty()).then(|| (trimmed.to_owned(), msg_id))
 }

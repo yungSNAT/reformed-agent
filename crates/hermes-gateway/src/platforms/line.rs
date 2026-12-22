@@ -7,7 +7,7 @@
 
 pub mod webhook;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::time::{Duration, Instant};
 
@@ -290,6 +290,8 @@ impl LineAdapter {
     ///
     /// With a manager, it decides direct access. Group and room traffic must also
     /// pass LINE's local chat filter. Without one, the standalone allowlists apply.
+    /// Reserve the entire authorised batch before forwarding messages or saving
+    /// reply tokens so a full queue cannot cause partial delivery on a retry.
     pub async fn handle_webhook_with_access(
         &self,
         raw_body: &[u8],
@@ -302,27 +304,33 @@ impl LineAdapter {
                 "LINE inbound queue unavailable".into(),
             ));
         };
-        let mut forwarded = 0;
-        for event in parse_line_events(&payload) {
+        let events = parse_line_events(&payload);
+        let mut pending = Vec::new();
+        let mut ids = HashSet::new();
+        let mut seen = self.seen_ids.lock().await;
+        for event in events {
             if !self.is_event_allowed(&event, access) {
                 continue;
             }
-            let mut seen = self.seen_ids.lock().await;
-            let id = event.incoming.message_id.as_ref();
-            if id.is_some_and(|id| seen.contains(id)) {
-                continue;
+            if let Some(id) = &event.incoming.message_id {
+                if seen.contains(id) || !ids.insert(id.clone()) {
+                    continue;
+                }
             }
             let permit = tx
                 .try_reserve()
                 .map_err(|err| GatewayError::Platform(format!("LINE inbound queue: {err}")))?;
+            pending.push((permit, event));
+        }
+        let forwarded = pending.len();
+        for (permit, event) in pending {
             if let Some(token) = event.reply_token {
                 self.stash_reply_token(&event.incoming.chat_id, token).await;
             }
-            if let Some(id) = id {
+            if let Some(id) = &event.incoming.message_id {
                 Self::remember_id(&mut seen, id.clone());
             }
             permit.send(event.incoming);
-            forwarded += 1;
         }
         Ok(forwarded)
     }
