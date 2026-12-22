@@ -182,13 +182,25 @@ fn malformed_and_oversized_replies_are_errors_not_panics() {
 #[tokio::test]
 async fn a_peer_that_closes_before_reading_cannot_accept_a_request() {
     let (_temp, home, listener) = home_with_socket(0o600);
-    let server = thread::spawn(move || drop(listener.accept().expect("accept")));
+    listener
+        .set_nonblocking(true)
+        .expect("nonblocking listener");
+    let listener = tokio::net::UnixListener::from_std(listener).expect("listener");
+    let server = async {
+        let (stream, _) = listener.accept().await.expect("accept");
+        // Closing at accept can race peer_cred on macOS. Wait for the write
+        // to start, then close without consuming a single request byte.
+        stream.readable().await.expect("pending request");
+    };
     let payload = json!({"data": "x".repeat(1 << 20)});
     let uid = current_uid().expect("user ID");
-    let err = query(&home.join("gateway.sock"), uid, &payload)
-        .await
-        .expect_err("closed socket");
-    server.join().expect("server");
+    let socket = home.join("gateway.sock");
+    let (reply, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(query(&socket, uid, &payload), server)
+    })
+    .await
+    .expect("request did not finish");
+    let err = reply.expect_err("closed socket");
     assert!(
         err.starts_with("the local gateway did not answer: "),
         "{err}"
