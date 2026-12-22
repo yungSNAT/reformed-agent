@@ -210,6 +210,15 @@ pub fn atomic_write_owner_only(path: &Path, bytes: &[u8]) -> Result<(), ConfigEr
     atomic_write_bytes_with_mode(path, bytes, AtomicWriteMode::OwnerOnly, None)
 }
 
+/// Like [`atomic_write_owner_only`], but refuses to recreate a missing parent
+/// directory instead of calling `create_dir_all`.
+pub fn atomic_write_owner_only_in_existing_dir(
+    path: &Path,
+    bytes: &[u8],
+) -> Result<(), ConfigError> {
+    atomic_write_bytes_with_parent(path, bytes, AtomicWriteMode::OwnerOnly, None, false)
+}
+
 /// Atomically write bytes to `path` without following a leaf symlink. When
 /// `expected_existing` is `Some`, also requires the file at `path` to still be
 /// the one that read opened when the write last checks it.
@@ -871,7 +880,18 @@ fn atomic_write_bytes_with_mode(
     bytes: &[u8],
     mode: AtomicWriteMode<'_>,
     // The replaced file, held open until the last identity check.
+    held: Option<std::fs::File>,
+) -> Result<(), ConfigError> {
+    atomic_write_bytes_with_parent(path, bytes, mode, held, true)
+}
+
+fn atomic_write_bytes_with_parent(
+    path: &Path,
+    bytes: &[u8],
+    mode: AtomicWriteMode<'_>,
+    // The replaced file, held open until the last identity check.
     mut held: Option<std::fs::File>,
+    create_parent: bool,
 ) -> Result<(), ConfigError> {
     let owner_only = mode.private_temp();
     let (target_buf, expected_parent, expected_id) = match mode {
@@ -892,7 +912,7 @@ fn atomic_write_bytes_with_mode(
             .map_err(|e| ConfigError::ParseError(e.to_string()))?;
     }
     let parent = target_parent(target);
-    if expected_parent.is_none() {
+    if create_parent && expected_parent.is_none() {
         std::fs::create_dir_all(parent).map_err(io_to_config_error)?;
     }
     // A name already taken, by another writer or a crashed run whose pid and
