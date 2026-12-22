@@ -81,6 +81,7 @@ pub fn setup(ctx: &egui::Context, fonts: Option<FontDefinitions>) -> AppState {
         ctx.set_visuals_of(theme, palette::visuals(theme));
     }
     ctx.all_styles_mut(|style| {
+        style.animation_time = 0.0;
         style.spacing.button_padding = egui::vec2(12.0, 8.0);
         style.spacing.item_spacing = egui::vec2(8.0, 12.0);
         style.interaction.selectable_labels = false;
@@ -319,14 +320,8 @@ fn about(ui: &mut Ui, state: &mut AppState) {
     }
 }
 
-/// A button whose text is PLATINUM on its purple fill in every theme.
-fn styled_button(label: impl Into<String>) -> egui::Button<'static> {
-    egui::Button::new(egui::RichText::new(label).color(palette::PLATINUM))
-        .fill(palette::TYRIAN_PURPLE)
-}
-
 fn button(ui: &mut Ui, label: impl Into<String>) -> egui::Response {
-    ui.add(styled_button(label))
+    palette::button(ui, true, label)
 }
 
 fn go(state: &mut AppState, screen: Screen) {

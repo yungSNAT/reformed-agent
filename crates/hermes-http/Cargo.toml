@@ -28,13 +28,17 @@ async-trait = { workspace = true }
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+serde_yaml = { workspace = true }
 tracing = { workspace = true }
 futures = { workspace = true }
 jiff = { workspace = true }
 base64 = { workspace = true }
+getrandom = "0.4"
+hex = "0.4"
 jsonwebtoken = { workspace = true }
 url = { workspace = true }
 uuid = { workspace = true }
+zeroize = "1"
 hmac = "0.12"
 sha2 = "0.10"
 subtle = "2.6"
@@ -43,10 +47,10 @@ axum = { version = "0.8", features = ["ws"] }
 tower-http = { version = "0.6", features = ["trace", "cors", "limit"] }
 
 [dev-dependencies]
+tempfile = "3"
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
 tracing-subscriber = { workspace = true }
-tempfile = "3"
 aws-lc-rs = "1"
 pkcs8 = "0.11"
 

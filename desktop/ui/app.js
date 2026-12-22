@@ -73,6 +73,7 @@ const SAMPLE_MARKDOWN = [
  *   gatewayConnected: boolean;
  *   gatewayEventEpoch: number;
  *   onboardingEpoch: number;
+ *   recoveryNoticeGen: number;
  *   onboarding: { visible: boolean; blocking: boolean; reason: string; dismissed?: boolean };
  *   sessions: SessionSummary[];
  *   sessionsNextOffset: number | null;
@@ -97,6 +98,7 @@ const appState = {
   gatewayConnected: false,
   gatewayEventEpoch: 0,
   onboardingEpoch: 0,
+  recoveryNoticeGen: 0,
   onboarding: { visible: false, blocking: false, reason: "ready" },
   sessions: [],
   sessionsNextOffset: null,
@@ -360,6 +362,22 @@ function renderOnboardingBanner(status) {
     reasonEl.textContent = formatOnboardingReason(status.reason);
   }
   banner.hidden = !status.visible;
+}
+
+// Rust builds the notice's lines and says whether Dismiss can clear it; both commands return it.
+async function refreshRecoveryNotice(command = "recovery_notice") {
+  const generation = ++appState.recoveryNoticeGen;
+  const view = await invokeCommand(command, {}).catch(() => null);
+  const section = document.getElementById("recovery-notice");
+  const dismissBtn = document.getElementById("recovery-dismiss-btn");
+  if (!view || generation !== appState.recoveryNoticeGen || !section || !dismissBtn) return;
+  section.querySelectorAll("p").forEach((line, index) => {
+    const text = view.lines[index] || "";
+    if (line.textContent !== text) line.textContent = text;
+    line.hidden = !text;
+  });
+  section.hidden = view.lines.length === 0;
+  dismissBtn.hidden = !view.dismissible;
 }
 
 async function dismissOnboardingBanner() {
@@ -711,6 +729,10 @@ function handleStreamEvent(event) {
     case "message_start":
     case "message_delta":
     case "message_complete": {
+      // A recovered turn may finish in a session this window is not showing.
+      if (event.kind === "message_complete") {
+        void refreshRecoveryNotice();
+      }
       if (!canApplyStreamEvent(event)) {
         return;
       }
@@ -965,6 +987,7 @@ async function handleSendMessage(event) {
     }
   } finally {
     if (sendBtn) sendBtn.disabled = Boolean(appState.pendingSend);
+    void refreshRecoveryNotice();
   }
 }
 
@@ -1021,6 +1044,7 @@ function applyConnectOutcome(outcome) {
   appState.sessions = Array.isArray(outcome.sessions) ? outcome.sessions : [];
   appState.sessionsNextOffset = normalizeNextOffset(outcome.next_offset);
   applySessionHistory(outcome.active_session || null);
+  void refreshRecoveryNotice();
   const statusBadge = document.getElementById("header-status");
   setBadge(statusBadge, "Connected", "badge-ok");
 }
@@ -1286,6 +1310,9 @@ function wireEvents() {
   if (obAboutBtn) {
     obAboutBtn.addEventListener("click", () => switchView("about"));
   }
+  document.getElementById("recovery-dismiss-btn")?.addEventListener("click", () => {
+    void refreshRecoveryNotice("dismiss_recovery");
+  });
   const obDismissBtn = document.getElementById("onboarding-dismiss-btn");
   if (obDismissBtn) {
     obDismissBtn.addEventListener("click", () => {
@@ -1437,6 +1464,7 @@ async function bootstrap() {
       if (gwStatus.state === "connected") {
         appState.gatewayConnected = true;
         updateStreamingControls(false);
+        void refreshRecoveryNotice();
         await refreshSessions();
         if (
           appState.gatewayConnected &&

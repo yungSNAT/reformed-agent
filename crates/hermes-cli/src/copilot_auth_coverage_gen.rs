@@ -13,6 +13,18 @@ pub(super) fn device_fixture_or(default: DeviceFixture) -> DeviceFixture {
     DEVICE_FIXTURE.try_with(Clone::clone).unwrap_or(default)
 }
 
+/// Advance only the fixture's poll timers. Keep the loopback HTTP exchanges on real time.
+pub(super) async fn poll_delay(delay: Duration) {
+    let fixture = DEVICE_FIXTURE.try_with(|_| ()).is_ok();
+    if fixture {
+        tokio::time::pause();
+    }
+    tokio::time::sleep(delay).await;
+    if fixture {
+        tokio::time::resume();
+    }
+}
+
 #[test]
 fn encode_keeps_unreserved_characters_unchanged() {
     let input = "ABCXYZabcxyz0123456789-_.~";
@@ -176,7 +188,7 @@ async fn device_flow_retries_pending_and_slow_down_until_approved() {
         .await;
     }
 
-    let started = std::time::Instant::now();
+    let started = tokio::time::Instant::now();
     let result = request_device_flow(&server).await.expect("approved device");
     let elapsed = started.elapsed();
     assert_eq!(result, "fixture-value");
@@ -184,6 +196,7 @@ async fn device_flow_retries_pending_and_slow_down_until_approved() {
         elapsed >= Duration::from_secs(20),
         "three polls and slow_down backoff took only {elapsed:?}"
     );
+    assert_eq!(server.received_requests().await.unwrap().len(), 4);
     server.verify().await;
 }
 

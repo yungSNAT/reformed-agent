@@ -2,6 +2,25 @@ use hermes_core::AgentError;
 use regex::Regex;
 use serde::Serialize;
 use std::io::Read;
+use std::sync::LazyLock;
+
+const MAX_WRANGLER_STDIN_BYTES: usize = 2 * 1024 * 1024;
+
+static LIVE_URL_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"https://[A-Za-z0-9._-]+\.workers\.dev\S*").expect("valid live URL regex")
+});
+static CLAIM_URL_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)https://\S*claim\S*claimToken=\S*").expect("valid claim URL regex")
+});
+static ACCOUNT_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)Account:\s*(?P<name>.+?)\s*\((?P<state>created|reused)\)")
+        .expect("valid account regex")
+});
+static CLAIM_WITHIN_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)Claim within:\s*(?P<minutes>\d+)\s*minutes?").expect("valid claim regex")
+});
+static DEPLOYED_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?im)^\s*(Deployed|Uploaded)\b").expect("valid deploy regex"));
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TemporaryDeployFacts {
@@ -22,25 +41,15 @@ fn first_match(pattern: &Regex, text: &str) -> Option<String> {
 }
 
 pub fn parse_temporary_deploy_output(text: &str) -> TemporaryDeployFacts {
-    let live_url =
-        Regex::new(r"https://[A-Za-z0-9._-]+\.workers\.dev\S*").expect("valid live URL regex");
-    let claim_url =
-        Regex::new(r"(?i)https://\S*claim\S*claimToken=\S*").expect("valid claim URL regex");
-    let account = Regex::new(r"(?i)Account:\s*(?P<name>.+?)\s*\((?P<state>created|reused)\)")
-        .expect("valid account regex");
-    let claim_within =
-        Regex::new(r"(?i)Claim within:\s*(?P<minutes>\d+)\s*minutes?").expect("valid claim regex");
-    let deployed = Regex::new(r"(?im)^\s*(Deployed|Uploaded)\b").expect("valid deploy regex");
-
-    let account_match = account.captures(text);
-    let expires_minutes = claim_within
+    let account_match = ACCOUNT_RE.captures(text);
+    let expires_minutes = CLAIM_WITHIN_RE
         .captures(text)
         .and_then(|caps| caps.name("minutes"))
         .and_then(|m| m.as_str().parse::<u32>().ok());
 
     TemporaryDeployFacts {
-        live_url: first_match(&live_url, text),
-        claim_url: first_match(&claim_url, text),
+        live_url: first_match(&LIVE_URL_RE, text),
+        claim_url: first_match(&CLAIM_URL_RE, text),
         account: account_match
             .as_ref()
             .and_then(|caps| caps.name("name"))
@@ -50,8 +59,25 @@ pub fn parse_temporary_deploy_output(text: &str) -> TemporaryDeployFacts {
             .and_then(|caps| caps.name("state"))
             .map(|m| m.as_str().to_ascii_lowercase()),
         expires_minutes,
-        deployed: deployed.is_match(text),
+        deployed: DEPLOYED_RE.is_match(text),
     }
+}
+
+fn read_bounded_wrangler_input(reader: impl Read, max_bytes: usize) -> Result<String, AgentError> {
+    let limit = (max_bytes as u64).saturating_add(1);
+    let mut bytes = Vec::new();
+    reader
+        .take(limit)
+        .read_to_end(&mut bytes)
+        .map_err(|e| AgentError::Io(format!("read stdin: {}", e)))?;
+    if bytes.len() > max_bytes {
+        return Err(AgentError::Io(format!(
+            "wrangler stdin output exceeds maximum size of {} bytes",
+            max_bytes
+        )));
+    }
+    String::from_utf8(bytes)
+        .map_err(|e| AgentError::Io(format!("read stdin: invalid UTF-8: {}", e)))
 }
 
 fn cloudflare_help() -> &'static str {
@@ -104,10 +130,7 @@ pub async fn handle_cli_cloudflare(
 
     match action.as_deref().unwrap_or("help") {
         "parse-temporary-deploy-output" | "parse-temporary-deploy" | "parse" => {
-            let mut input = String::new();
-            std::io::stdin()
-                .read_to_string(&mut input)
-                .map_err(|e| AgentError::Io(format!("read stdin: {}", e)))?;
+            let input = read_bounded_wrangler_input(std::io::stdin(), MAX_WRANGLER_STDIN_BYTES)?;
             let facts = parse_temporary_deploy_output(&input);
             println!(
                 "{}",
@@ -245,6 +268,37 @@ To continue without logging in, rerun this command with `--temporary`.
                 .expect_err("second read at EOF should fail");
             assert!(err.to_string().contains("workers.dev live URL"), "{err}");
         });
+    }
+
+    #[test]
+    fn read_bounded_wrangler_input_enforces_limit_utf8_and_io_errors() {
+        struct BrokenReader;
+        impl Read for BrokenReader {
+            fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("broken pipe"))
+            }
+        }
+
+        let input = |size| std::io::repeat(b'a').take(size);
+        let parsed = read_bounded_wrangler_input(input(2_097_152), MAX_WRANGLER_STDIN_BYTES)
+            .expect("exact-limit UTF-8 input should succeed");
+        assert_eq!(parsed.len(), 2_097_152);
+
+        let over_err = read_bounded_wrangler_input(input(2_097_153), MAX_WRANGLER_STDIN_BYTES)
+            .expect_err("input exceeding cap should be rejected");
+        assert!(
+            over_err.to_string().contains("exceeds maximum size"),
+            "{over_err}"
+        );
+
+        let bad_utf8 = [0xff_u8, 0xfe];
+        let utf8_err = read_bounded_wrangler_input(&bad_utf8[..], 64)
+            .expect_err("invalid UTF-8 should be rejected");
+        assert!(utf8_err.to_string().contains("invalid UTF-8"), "{utf8_err}");
+
+        let io_err = read_bounded_wrangler_input(BrokenReader, 64)
+            .expect_err("reader I/O failure should propagate");
+        assert!(io_err.to_string().contains("broken pipe"), "{io_err}");
     }
 }
 

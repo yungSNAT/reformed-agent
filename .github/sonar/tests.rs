@@ -152,6 +152,42 @@ fn reject_stale_missing_or_unrelated_service_results() {
 }
 
 #[test]
+fn empty_sonar_measures_require_a_matching_pr_with_no_expected_files() {
+    let check = |pr: &str, paths: &HashSet<String>, response: &str| {
+        measure::confirm(SHA, pr, paths, |endpoint, filter| {
+            if endpoint.starts_with("measures/component?") {
+                let query = format!("$data | {filter}");
+                command("jq", &["-nr", "--argjson", "data", response, &query])
+            } else {
+                Ok(SHA.into())
+            }
+        })
+    };
+    let empty = r#"{"component":{"key":"yungSNAT_reformed-agent","measures":[]}}"#;
+    let none = HashSet::new();
+    assert_eq!(check("9", &none, empty).unwrap(), "No new coverable lines");
+    assert!(check("", &none, empty).is_err());
+    assert!(check("9", &HashSet::from(["crates/a.rs".into()]), empty).is_err());
+    let covered = r#"{"component":{"key":"yungSNAT_reformed-agent","measures":[
+        {"metric":"new_lines_to_cover","periods":[{"value":"7"}]},
+        {"metric":"new_coverage","periods":[{"value":"100"}]}]}}"#;
+    assert_eq!(
+        check("9", &none, covered).unwrap(),
+        format!("Coverage: 100% at {SHA}")
+    );
+    for invalid in [
+        r#"{"component":{"key":"other","measures":[]}}"#,
+        r#"{"component":{"key":"yungSNAT_reformed-agent"}}"#,
+        r#"{"component":{"key":"yungSNAT_reformed-agent","measures":null}}"#,
+        r#"{"component":{"key":"yungSNAT_reformed-agent","measures":{
+            "x":{"metric":"new_lines_to_cover","value":"0"}}}}"#,
+        r#"{"component":{"key":"yungSNAT_reformed-agent","measures":[{}]}}"#,
+    ] {
+        assert!(check("9", &none, invalid).is_err());
+    }
+}
+
+#[test]
 fn checks_later_pages_for_a_matching_rust_file() {
     let paths = HashSet::from(["crates/a.rs".to_owned()]);
     let check = |last: &str| {
@@ -318,10 +354,12 @@ fn rejects_revision_shift_during_measure_reads() {
         assert!(shifted.is_err());
         assert_eq!(count, 2);
     }
-    let (zero_ok, count) = run("9", SHA, "0\t", false);
-    assert_eq!(zero_ok.unwrap(), "No new coverable lines");
-    assert_eq!(count, 2);
-    let (zero_shifted, count) = run("9", BASE, "0\t", false);
-    assert!(zero_shifted.is_err());
-    assert_eq!(count, 2);
+    for totals in ["0\t", "[]\n"] {
+        let (zero_ok, count) = run("9", SHA, totals, false);
+        assert_eq!(zero_ok.unwrap(), "No new coverable lines");
+        assert_eq!(count, 2);
+        let (zero_shifted, count) = run("9", BASE, totals, false);
+        assert!(zero_shifted.is_err());
+        assert_eq!(count, 2);
+    }
 }
