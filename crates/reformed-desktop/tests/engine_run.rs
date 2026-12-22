@@ -428,13 +428,19 @@ fn a_lost_connection_closes_the_pipe_so_the_engine_stops_itself_first() {
 
 #[test]
 fn an_engine_that_ends_whilst_another_process_holds_its_output_is_noticed() {
+    // Hold the output open until we see the exit. Releasing the lock lets
+    // every helper finish and write its coverage profile straight away.
+    let release = tempfile::NamedTempFile::new().unwrap();
+    release.as_file().lock().unwrap();
     let clock = Arc::new(Instant0::default());
-    let rig = rig_with(&["holder"], Some(clock), |_| {});
+    let rig = rig_with(&["holder"], Some(clock), |config| {
+        config.prefix_args.push(release.path().into());
+    });
     rig.running();
-    // The stand-in's helper holds the output for 15 s; the end must be seen well before.
     let state = rig.until_within(8, "restarting", |s| {
         matches!(s, EngineState::Restarting { .. })
     });
+    release.as_file().unlock().unwrap();
     assert_eq!(
         state.message(),
         "The engine stopped unexpectedly (exit code 2). Starting it again in 1 second."
