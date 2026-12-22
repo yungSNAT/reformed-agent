@@ -27,7 +27,7 @@ use config::validate_config;
 pub use config::IrcConfig;
 use protocol::{
     extract_nick, is_valid_irc_token, next_collision_nick, parse_inbound_privmsg,
-    parse_irc_message, prepare_privmsg_lines, strip_irc_control_chars, MAX_IRC_LINE_BYTES,
+    prepare_privmsg_lines, IrcMessage, MAX_IRC_LINE_BYTES,
 };
 use transport::{connect_tcp, drive_irc_io, handshake_and_set_poll};
 
@@ -92,8 +92,8 @@ impl IrcAdapter {
         *self.inbound_tx.write().await = Some(tx);
     }
 
-    async fn handle_server_line(
-        raw: &str,
+    async fn handle_server_message(
+        msg: &IrcMessage,
         cfg: &IrcConfig,
         allowed_lower: &[String],
         current_nick: &RwLock<String>,
@@ -101,13 +101,7 @@ impl IrcAdapter {
         inbound_tx: &RwLock<Option<mpsc::Sender<IncomingMessage>>>,
         reg_tx: &mut Option<oneshot::Sender<()>>,
     ) {
-        let msg = parse_irc_message(raw);
         match msg.command.as_str() {
-            "PING" => {
-                let raw_tok = msg.params.first().map(String::as_str).unwrap_or_default();
-                let token = strip_irc_control_chars(raw_tok);
-                let _ = outbound_tx.try_send(format!("PONG :{token}"));
-            }
             "001" => {
                 if let Some(confirmed) = msg.params.first().filter(|n| is_valid_irc_token(n)) {
                     *current_nick.write().await = confirmed.clone();
@@ -123,15 +117,15 @@ impl IrcAdapter {
                 drop(guard);
                 let _ = outbound_tx.try_send(format!("NICK {next}"));
             }
-            "NICK" => Self::maybe_update_nick(&msg, current_nick).await,
+            "NICK" => Self::maybe_update_nick(msg, current_nick).await,
             "PRIVMSG" if msg.params.len() >= 2 => {
-                Self::dispatch_privmsg(&msg, cfg, allowed_lower, current_nick, inbound_tx).await;
+                Self::dispatch_privmsg(msg, cfg, allowed_lower, current_nick, inbound_tx).await;
             }
             _ => {}
         }
     }
 
-    async fn maybe_update_nick(msg: &protocol::IrcMessage, current_nick: &RwLock<String>) {
+    async fn maybe_update_nick(msg: &IrcMessage, current_nick: &RwLock<String>) {
         if let Some(new_nick) = msg.params.first().filter(|n| is_valid_irc_token(n)) {
             let sender = extract_nick(&msg.prefix);
             let mut guard = current_nick.write().await;
@@ -142,7 +136,7 @@ impl IrcAdapter {
     }
 
     async fn dispatch_privmsg(
-        msg: &protocol::IrcMessage,
+        msg: &IrcMessage,
         cfg: &IrcConfig,
         allowed_lower: &[String],
         current_nick: &RwLock<String>,
@@ -218,7 +212,7 @@ impl IrcAdapter {
         tcp: TcpStream,
         tls_conn: Option<rustls::ClientConnection>,
         outbound_rx: mpsc::Receiver<String>,
-        line_tx: mpsc::Sender<String>,
+        line_tx: mpsc::Sender<IrcMessage>,
         stop_flag: Arc<AtomicBool>,
     ) -> tokio::task::JoinHandle<()> {
         tokio::task::spawn_blocking(move || {
@@ -241,7 +235,7 @@ impl IrcAdapter {
         tls_conn: Option<rustls::ClientConnection>,
     ) -> (IrcSession, oneshot::Receiver<()>) {
         let (outbound_tx, outbound_rx) = mpsc::channel::<String>(OUTBOUND_LINE_CAPACITY);
-        let (line_tx, mut line_rx) = mpsc::channel::<String>(INBOUND_LINE_CAPACITY);
+        let (line_tx, mut line_rx) = mpsc::channel(INBOUND_LINE_CAPACITY);
         let stop_flag = Arc::new(AtomicBool::new(false));
         let io_task =
             Self::spawn_io_task(tcp, tls_conn, outbound_rx, line_tx, Arc::clone(&stop_flag));
@@ -256,9 +250,9 @@ impl IrcAdapter {
         done_flag.store(false, Ordering::Release);
         let reader_task = tokio::spawn(async move {
             let mut pending_reg = Some(reg_tx);
-            while let Some(line) = line_rx.recv().await {
-                Self::handle_server_line(
-                    &line,
+            while let Some(msg) = line_rx.recv().await {
+                Self::handle_server_message(
+                    &msg,
                     &cfg,
                     &allowed,
                     &nick,

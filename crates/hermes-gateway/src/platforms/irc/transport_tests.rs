@@ -9,7 +9,9 @@ use hermes_config::PlatformConfig;
 use hermes_core::traits::PlatformAdapter;
 use tokio::sync::mpsc;
 
-use super::protocol::{chunk_utf8_line, parse_inbound_privmsg, prepare_privmsg_lines};
+use super::protocol::{
+    chunk_utf8_line, parse_inbound_privmsg, parse_irc_message, prepare_privmsg_lines,
+};
 use super::transport::{build_tls_connection, drive_irc_io};
 use super::{IrcAdapter, IrcConfig};
 
@@ -105,7 +107,16 @@ async fn channel_traffic_is_limited_to_configured_joins_even_with_open_senders()
     let mut reg = None;
     for target in ["#test-other", "&other", "&team", "#Test", "hermes-bot"] {
         let raw = format!(":alice!u@h PRIVMSG {target} :hermes-bot: status");
-        IrcAdapter::handle_server_line(&raw, &cfg, &[], &nick, &out, &inbound, &mut reg).await;
+        IrcAdapter::handle_server_message(
+            &parse_irc_message(&raw),
+            &cfg,
+            &[],
+            &nick,
+            &out,
+            &inbound,
+            &mut reg,
+        )
+        .await;
     }
     assert_eq!(rx.try_recv().expect("local channel").chat_id, "&team");
     assert_eq!(rx.try_recv().expect("joined channel").chat_id, "#Test");
@@ -118,7 +129,7 @@ async fn server_commands_ignore_unknown_blocked_and_disconnected_senders() {
     let cfg = minimal_config();
     let nick = tokio::sync::RwLock::new(cfg.nickname.clone());
     let inbound = tokio::sync::RwLock::new(None);
-    let (out, mut replies) = mpsc::channel(4);
+    let (out, _replies) = mpsc::channel(4);
     let mut reg = None;
     let allowed = ["alice".to_owned()];
     for raw in [
@@ -127,22 +138,36 @@ async fn server_commands_ignore_unknown_blocked_and_disconnected_senders() {
         ":mallory!u@h PRIVMSG hermes-bot :ignored",
         ":alice!u@h PRIVMSG hermes-bot :no receiver",
     ] {
-        IrcAdapter::handle_server_line(raw, &cfg, &allowed, &nick, &out, &inbound, &mut reg).await;
+        IrcAdapter::handle_server_message(
+            &parse_irc_message(raw),
+            &cfg,
+            &allowed,
+            &nick,
+            &out,
+            &inbound,
+            &mut reg,
+        )
+        .await;
     }
     let (tx, mut incoming) = mpsc::channel(1);
     *inbound.write().await = Some(tx);
     for raw in [
         ":alice!u@h PRIVMSG hermes-bot :first",
         ":alice!u@h PRIVMSG hermes-bot :full",
-        "PING :alive",
     ] {
-        IrcAdapter::handle_server_line(raw, &cfg, &allowed, &nick, &out, &inbound, &mut reg).await;
+        IrcAdapter::handle_server_message(
+            &parse_irc_message(raw),
+            &cfg,
+            &allowed,
+            &nick,
+            &out,
+            &inbound,
+            &mut reg,
+        )
+        .await;
     }
     assert_eq!(incoming.try_recv().expect("first message").text, "first");
-    assert_eq!(
-        replies.try_recv().expect("responsive to ping"),
-        "PONG :alive"
-    );
+    assert!(incoming.try_recv().is_err());
     assert_eq!(*nick.read().await, "hermes-bot");
 }
 
@@ -196,6 +221,65 @@ async fn tls_io_task_closes_its_channel_on_peer_eof() {
 }
 
 #[test]
+fn ping_bypasses_both_busy_queues_between_outbound_lines() {
+    struct Wire {
+        input: &'static [u8],
+        output: Vec<u8>,
+    }
+    impl Read for Wire {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.input.read(buf)
+        }
+    }
+    impl Write for Wire {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.output.write(buf)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut wire = Wire {
+        input: b"NOTICE :first\r\n:srv pInG :al\0ive\r\n",
+        output: Vec::new(),
+    };
+    let (tx, rx) = mpsc::channel(2);
+    tx.try_send("PRIVMSG #test :one".to_owned()).expect("one");
+    tx.try_send("PRIVMSG #test :two".to_owned()).expect("two");
+    let (lines, _full) = mpsc::channel(1);
+    drive_irc_io(&mut wire, rx, lines, Arc::new(AtomicBool::new(false)));
+    assert_eq!(
+        wire.output,
+        b"PRIVMSG #test :one\r\nPONG :alive\r\nPRIVMSG #test :two\r\n"
+    );
+}
+
+#[test]
+fn shutdown_flushes_queued_messages_before_quit() {
+    let (tx, rx) = mpsc::channel(2);
+    tx.try_send("first".to_owned()).expect("first");
+    tx.try_send("second".to_owned()).expect("second");
+    let (lines, _input) = mpsc::channel(1);
+    let mut stream = Cursor::new(Vec::new());
+    drive_irc_io(&mut stream, rx, lines, Arc::new(AtomicBool::new(true)));
+    assert_eq!(
+        stream.into_inner(),
+        b"first\r\nsecond\r\nQUIT :Hermes Agent disconnecting\r\n"
+    );
+}
+
+#[test]
+fn invalid_pong_ends_the_connection_before_dispatching_more_messages() {
+    let (_tx, rx) = mpsc::channel(1);
+    let (lines, mut input) = mpsc::channel(1);
+    let bytes = format!("PING :{}\r\nNOTICE :later\r\n", "a".repeat(505));
+    let mut stream = Cursor::new(bytes.into_bytes());
+    drive_irc_io(&mut stream, rx, lines, Arc::new(AtomicBool::new(false)));
+    assert!(input.try_recv().is_err());
+}
+
+#[test]
 fn oversized_input_queue_pressure_and_bad_output_end_the_pump() {
     let (tx, rx) = mpsc::channel(1);
     let (lines, mut input) = mpsc::channel(1);
@@ -206,7 +290,7 @@ fn oversized_input_queue_pressure_and_bad_output_end_the_pump() {
         lines,
         Arc::clone(&run),
     );
-    assert_eq!(input.try_recv().expect("first line"), "one");
+    assert_eq!(input.try_recv().expect("first line").command, "ONE");
     assert!(input.is_closed() && tx.is_closed());
 
     let (tx, rx) = mpsc::channel(1);

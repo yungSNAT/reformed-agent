@@ -297,6 +297,11 @@ async fn recorded_fixture_loopback_irc_session_lifecycle() {
         ("#hermes", "ping")
     );
 
+    let exact = format!("#{}", "b".repeat(495));
+    adapter
+        .send_message(&exact, "🎉", None)
+        .await
+        .expect("a 510-byte frame fits");
     let long_target = format!("#{}", "a".repeat(497));
     assert!(
         adapter
@@ -332,6 +337,7 @@ async fn recorded_fixture_loopback_irc_session_lifecycle() {
     assert!(transcript.contains("PASS :srv-secret") && transcript.contains("PONG :tok-42"));
     assert!(transcript.contains("PRIVMSG NickServ :IDENTIFY ns-secret"));
     assert!(transcript.contains("JOIN #hermes") && transcript.contains("PRIVMSG #hermes :pong"));
+    assert!(transcript.contains(&format!("PRIVMSG {exact} :🎉")));
     assert!(!transcript.contains("x.txt"));
     assert!(
         !transcript.contains(&long_target),

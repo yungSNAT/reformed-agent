@@ -10,7 +10,7 @@ use tokio::sync::mpsc;
 
 use hermes_core::errors::GatewayError;
 
-use super::protocol::MAX_IRC_LINE_BYTES;
+use super::protocol::{parse_irc_message, strip_irc_control_chars, IrcMessage, MAX_IRC_LINE_BYTES};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -103,22 +103,48 @@ pub(super) fn write_irc_line(stream: &mut impl Write, line: &str) -> std::io::Re
     stream.flush()
 }
 
-/// Pump outbound IRC lines to `stream` and emit complete inbound lines until EOF or stop.
+fn forward_irc_message(
+    stream: &mut impl Write,
+    inbound: &mpsc::Sender<IrcMessage>,
+    msg: IrcMessage,
+) -> bool {
+    if msg.command == "PING" {
+        let token = msg.params.first().map(String::as_str).unwrap_or_default();
+        let pong = format!("PONG :{}", strip_irc_control_chars(token));
+        return write_irc_line(stream, &pong).is_ok();
+    }
+    if let Err(err) = inbound.try_send(msg) {
+        if matches!(err, mpsc::error::TrySendError::Full(_)) {
+            tracing::warn!("IRC inbound line queue full; disconnecting");
+        }
+        return false;
+    }
+    true
+}
+
+/// Poll for server commands between writes. Answer PING here so a busy queue cannot drop PONG.
 pub(super) fn drive_irc_io<S: Read + Write>(
     mut stream: S,
     mut outbound_rx: mpsc::Receiver<String>,
-    inbound_line_tx: mpsc::Sender<String>,
+    inbound_line_tx: mpsc::Sender<IrcMessage>,
     stop_flag: Arc<AtomicBool>,
 ) {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 4096];
     loop {
+        let stopping = stop_flag.load(Ordering::Acquire);
+        if stopping {
+            outbound_rx.close();
+        }
         while let Ok(line) = outbound_rx.try_recv() {
             if write_irc_line(&mut stream, &line).is_err() {
                 return;
             }
+            if !stopping {
+                break;
+            }
         }
-        if stop_flag.load(Ordering::Acquire) {
+        if stopping {
             let _ = write_irc_line(&mut stream, "QUIT :Hermes Agent disconnecting");
             return;
         }
@@ -130,12 +156,9 @@ pub(super) fn drive_irc_io<S: Read + Write>(
                 }
                 buf.extend_from_slice(&chunk[..n]);
                 while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
-                    let raw = String::from_utf8_lossy(&buf[..pos]).into_owned();
+                    let msg = parse_irc_message(&String::from_utf8_lossy(&buf[..pos]));
                     buf.drain(..=pos);
-                    if let Err(err) = inbound_line_tx.try_send(raw) {
-                        if matches!(err, mpsc::error::TrySendError::Full(_)) {
-                            tracing::warn!("IRC inbound line queue full; disconnecting");
-                        }
+                    if !forward_irc_message(&mut stream, &inbound_line_tx, msg) {
                         return;
                     }
                 }
