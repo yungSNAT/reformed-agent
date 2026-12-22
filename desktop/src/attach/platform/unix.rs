@@ -108,17 +108,21 @@ async fn verified_connection(socket: &Path, uid: u32) -> Result<UnixStream, Stri
     Ok(stream)
 }
 
-async fn query(socket: &Path, uid: u32, payload: &Value) -> Result<Value, String> {
-    exchange(verified_connection(socket, uid).await?, payload).await
+fn no_reply(err: std::io::Error) -> String {
+    format!("the local gateway did not answer: {err}")
 }
 
-/// Send one newline-framed request and read at most `MAX_LINE` bytes.
-async fn exchange(mut stream: UnixStream, payload: &Value) -> Result<Value, String> {
-    let no_reply = |err| format!("the local gateway did not answer: {err}");
+async fn write_request(stream: &mut UnixStream, payload: &Value) -> Result<(), String> {
     stream
         .write_all(format!("{payload}\n").as_bytes())
         .await
-        .map_err(no_reply)?;
+        .map_err(no_reply)
+}
+
+/// Send one newline-framed request and read at most `MAX_LINE` bytes.
+async fn query(socket: &Path, uid: u32, payload: &Value) -> Result<Value, String> {
+    let mut stream = verified_connection(socket, uid).await?;
+    write_request(&mut stream, payload).await?;
     let mut raw = Vec::new();
     BufReader::new(stream.take(MAX_LINE))
         .read_until(b'\n', &mut raw)

@@ -200,25 +200,25 @@ async fn assert_disconnected_request(read_first_byte: bool) {
     let payload = json!({"data": "x".repeat(1 << 20)});
     let uid = current_uid().expect("user ID");
     let socket = home.join("gateway.sock");
-    let reply = tokio::time::timeout(Duration::from_secs(5), async {
+    let sent = tokio::time::timeout(Duration::from_secs(5), async {
         // Complete peer verification before choosing when to disconnect.
-        let stream = super::verified_connection(&socket, uid)
+        let mut stream = super::verified_connection(&socket, uid)
             .await
             .expect("verified peer");
         let (mut peer, _) = listener.accept().await.expect("accept");
         if !read_first_byte {
             drop(peer);
-            return super::exchange(stream, &payload).await;
+            return super::write_request(&mut stream, &payload).await;
         }
         let close = async move {
             assert_eq!(peer.read_u8().await.expect("first request byte"), b'{');
         };
-        let (reply, ()) = tokio::join!(super::exchange(stream, &payload), close);
-        reply
+        let (result, ()) = tokio::join!(super::write_request(&mut stream, &payload), close);
+        result
     })
     .await
     .expect("request did not finish");
-    let err = reply.expect_err("closed socket");
+    let err = sent.expect_err("wrote a full request to a closed socket");
     assert!(
         err.starts_with("the local gateway did not answer: "),
         "{err}"
