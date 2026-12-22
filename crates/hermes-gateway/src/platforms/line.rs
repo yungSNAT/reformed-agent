@@ -148,7 +148,7 @@ fn is_loopback_host(host: &str) -> bool {
 
 fn validate_line_base_url(raw: &str) -> Result<Url, GatewayError> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.bytes().any(|b| b.is_ascii_control()) {
+    if raw.bytes().any(|b| b.is_ascii_control()) || trimmed.is_empty() {
         return Err(GatewayError::Platform(
             "LINE API base URL must not be empty or contain control characters".into(),
         ));
