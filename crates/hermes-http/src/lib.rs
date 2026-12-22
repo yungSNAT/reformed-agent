@@ -1059,9 +1059,11 @@ fn finish_gateway_run(
         GatewayError::Platform(e.to_string())
     })?;
     ctx.add_session_spent_usd(result.session_cost_usd);
+    let (session_key, conversation) = ctx.stored_session();
     persist_gateway_result(
         ctx.home.as_deref().or(config.home_dir.as_deref()),
-        &ctx.session_key,
+        session_key,
+        conversation,
         &result,
         &agent.config.model,
         &ctx.platform,

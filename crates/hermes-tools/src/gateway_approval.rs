@@ -43,15 +43,33 @@ where
     Arc::new(move |text| Box::pin(send(text)))
 }
 
-/// Revocable permission scope and spend shared by the turns of one gateway session generation.
-#[derive(Clone, Default)]
+/// Revocable permission scope, spend and conversation ID shared by the turns of one gateway
+/// session generation.
+#[derive(Clone)]
 pub struct SessionGeneration {
+    /// Names this conversation in the session store.
+    conversation_id: Arc<str>,
     retired: Arc<Mutex<bool>>,
     /// US dollars spent by this generation's turns.
     spent_usd: Arc<Mutex<f64>>,
 }
 
+impl Default for SessionGeneration {
+    fn default() -> Self {
+        Self {
+            conversation_id: uuid::Uuid::new_v4().to_string().into(),
+            retired: Arc::default(),
+            spent_usd: Arc::default(),
+        }
+    }
+}
+
 impl SessionGeneration {
+    /// The ID shared by every turn of this conversation; a reset starts another.
+    pub fn conversation_id(&self) -> &str {
+        &self.conversation_id
+    }
+
     /// Revoke the old scope before clearing session permission state.
     pub fn retire(&self) {
         *self.retired.lock().unwrap_or_else(|e| e.into_inner()) = true;
@@ -705,6 +723,17 @@ mod tests {
         assert_eq!(generation.spent_usd(), 0.75);
         assert_eq!(SessionGeneration::default().spent_usd(), 0.0);
         assert!(format!("{generation:?}").contains("SessionGeneration"));
+    }
+
+    #[test]
+    fn each_generation_names_one_conversation() {
+        let generation = SessionGeneration::default();
+        let turn = generation.clone();
+        assert_eq!(turn.conversation_id(), generation.conversation_id());
+        assert_ne!(
+            SessionGeneration::default().conversation_id(),
+            generation.conversation_id()
+        );
     }
 
     #[tokio::test]

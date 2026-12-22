@@ -238,6 +238,8 @@ hermes sessions delete 20250305_091523_a1b2c3d4
 hermes sessions delete 20250305_091523_a1b2c3d4 --yes
 ```
 
+This also deletes conversations held through the gateway, which are stored only in the database. Give their full ID: a unique prefix works only for sessions that `hermes sessions list` shows.
+
 ### Rename a Session
 
 ```bash

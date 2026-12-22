@@ -48,13 +48,16 @@ pub fn leading_system_prompt_for_persist(messages: &[Message]) -> Option<String>
     }
 }
 
-/// Save a gateway or HTTP API run as session `session_key` under `home` with
-/// [`SessionPersistence::persist_agent_result`]. A blank `home` or
-/// `session_key` saves nothing. A failed save is logged as a warning and the
-/// reply still goes out.
+/// Save a gateway or HTTP API run as session `session_key` under `home`.
+/// `conversation` is the ID the turns of one conversation share. When the
+/// stored session belongs to another conversation, that one is first moved to
+/// a session of its own. A caller that passes `None` replaces nothing, so each
+/// of its runs is kept. A blank `home` or `session_key` saves nothing. A failed
+/// save is logged as a warning and the reply still goes out.
 pub fn persist_gateway_result(
     home: Option<&str>,
     session_key: &str,
+    conversation: Option<&str>,
     result: &AgentResult,
     model: &str,
     platform: &str,
@@ -65,11 +68,13 @@ pub fn persist_gateway_result(
     if session_key.trim().is_empty() {
         return;
     }
-    if let Err(err) = SessionPersistence::new(home).persist_agent_result(
+    let unnamed = uuid::Uuid::new_v4().to_string();
+    if let Err(err) = SessionPersistence::new(home).persist_conversation_result(
         session_key,
+        conversation.unwrap_or(&unnamed),
         result,
-        Some(model),
-        Some(platform),
+        model,
+        platform,
     ) {
         // The session key can carry a chat or user id, so it stays out of the log.
         tracing::warn!("failed to save a {} session: {}", platform, err);
@@ -1386,6 +1391,25 @@ impl SessionPersistence {
         Ok(ids)
     }
 
+    /// Whether the store holds session `session_id`. Creates no database.
+    pub fn has_session(&self, session_id: &str) -> Result<bool, AgentError> {
+        if !self.db_path.exists() {
+            return Ok(false);
+        }
+        self.ensure_db()?;
+        let failed = |e: rusqlite::Error| AgentError::Io(format!("Failed to look up session: {e}"));
+        let conn = Self::connect(&self.db_path).map_err(failed)?;
+        Self::holds_session(&conn, session_id).map_err(failed)
+    }
+
+    fn holds_session(conn: &rusqlite::Connection, session_id: &str) -> rusqlite::Result<bool> {
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ?1)",
+            [session_id],
+            |row| row.get(0),
+        )
+    }
+
     /// Delete a session from the store: its row, messages and search entries
     /// in one transaction, then its `.jsonl` transcript. As in Hermes Agent, a
     /// session that names it as parent is kept and loses the link. Returns
@@ -1600,7 +1624,7 @@ mod coverage_extra {
 
     #[test]
     fn session_persistence_misc_and_maintenance_paths() {
-        persist_gateway_result(None, "s1", &AgentResult::default(), "m", "cli");
+        persist_gateway_result(None, "s1", None, &AgentResult::default(), "m", "cli");
         let _ = SessionPersistence::default_home();
 
         let tmp = tempfile::tempdir().unwrap();

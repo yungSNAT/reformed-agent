@@ -244,6 +244,9 @@ pub struct GatewayRuntimeContext {
     pub browser: Option<BrowserLease>,
     /// Permission scope of the conversation that admitted this turn.
     pub session_generation: Option<SessionGeneration>,
+    /// Session a `/background` run is saved as, apart from the chat's. Blank for
+    /// `/btw`, whose side question is not saved.
+    pub background_session: Option<String>,
     pub platform: String,
     pub chat_id: String,
     pub thread_id: Option<String>,
@@ -269,6 +272,19 @@ pub struct GatewayRuntimeContext {
 }
 
 impl GatewayRuntimeContext {
+    /// The session this turn is saved as, and the conversation it belongs to.
+    pub fn stored_session(&self) -> (&str, Option<&str>) {
+        match self.background_session.as_deref() {
+            Some(session) => (session, None),
+            None => (
+                self.session_key.as_str(),
+                self.session_generation
+                    .as_ref()
+                    .map(SessionGeneration::conversation_id),
+            ),
+        }
+    }
+
     /// What this conversation's earlier turns spent, in US dollars: seed the
     /// agent's cost guard with it so `max_session_cost_usd` caps the
     /// conversation, not each message. `/new`, a reset policy and switching
