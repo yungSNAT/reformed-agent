@@ -81,6 +81,14 @@ async fn gateway_registration_skips_incomplete_configs_and_keeps_configured_adap
         .expect("skip incomplete adapters");
     assert!(gateway.adapter_names().await.is_empty());
     assert!(sidecars.is_empty());
+    register_gateway_adapters(
+        &hermes_config::GatewayConfig::default(),
+        gateway.clone(),
+        &mut sidecars,
+    )
+    .await
+    .expect("skip empty config");
+    assert!(gateway.adapter_names().await.is_empty());
 
     let value = "plain-local-fixture";
     let loopback = "http://127.0.0.1:1";
