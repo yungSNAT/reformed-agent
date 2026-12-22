@@ -15,8 +15,11 @@ pub const DEFAULT_IRC_MAX_MESSAGE_LEN: usize = 450;
 /// Parsed IRC wire message (`[:prefix] COMMAND [params...] [:trailing]`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IrcMessage {
+    /// Optional sender prefix without the leading `:`.
     pub prefix: String,
+    /// Upper-cased IRC command verb or 3-digit numeric.
     pub command: String,
+    /// Positional command arguments including optional trailing text.
     pub params: Vec<String>,
 }
 
@@ -65,16 +68,15 @@ pub fn extract_nick(prefix: &str) -> &str {
 pub fn is_valid_irc_token(token: &str) -> bool {
     !token.is_empty()
         && !token.starts_with(':')
-        && !token
-            .bytes()
-            .any(|b| b == b'\r' || b == b'\n' || b == 0 || b == b' ' || b == b'\t')
+        && !token.bytes().any(|b| b <= 0x20 || b == 0x7f || b == b',')
+        && !token.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
-/// Strip CR, LF and NUL characters to prevent IRC command injection.
+/// Strip CR, LF, NUL and CTCP delimiter (`\x01`) characters to prevent command injection.
 #[must_use]
 pub fn strip_irc_control_chars(text: &str) -> String {
     text.chars()
-        .filter(|&c| c != '\r' && c != '\n' && c != '\0')
+        .filter(|&c| c != '\r' && c != '\n' && c != '\0' && c != '\x01')
         .collect()
 }
 
@@ -144,7 +146,10 @@ pub fn chunk_utf8_line(line: &str, byte_limit: usize) -> Vec<String> {
                 split_at = space;
             }
         }
-        chunks.push(rest[..split_at].trim_end().to_owned());
+        let trimmed = rest[..split_at].trim_end();
+        if !trimmed.is_empty() {
+            chunks.push(trimmed.to_owned());
+        }
         rest = rest[split_at..].trim_start();
     }
     chunks
@@ -242,7 +247,6 @@ pub fn parse_inbound_privmsg(
         return None;
     }
     let authorised = allow_all_users
-        || allowed_users_lower.is_empty()
         || allowed_users_lower
             .iter()
             .any(|u| u.eq_ignore_ascii_case(sender_nick));

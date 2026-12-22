@@ -4,18 +4,16 @@
 //! (no new external crate dependencies). Verified on recorded loopback TCP
 //! fixtures (not live-tested against a hosted IRC network).
 
+mod config;
 pub mod protocol;
 mod transport;
 
-use std::collections::HashMap;
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use tokio::sync::{mpsc, oneshot, RwLock};
 use tracing::{info, warn};
 
@@ -25,180 +23,30 @@ use hermes_core::traits::{ParseMode, PlatformAdapter};
 use crate::adapter::BasePlatformAdapter;
 use crate::gateway::IncomingMessage;
 
+use config::validate_config;
+pub use config::IrcConfig;
 use protocol::{
     extract_nick, is_valid_irc_token, next_collision_nick, parse_inbound_privmsg,
-    parse_irc_message, prepare_privmsg_lines, DEFAULT_IRC_MAX_MESSAGE_LEN,
+    parse_irc_message, prepare_privmsg_lines, strip_irc_control_chars,
 };
-pub use transport::build_tls_connection;
-use transport::{connect_tcp, drive_irc_io};
+use transport::{connect_tcp, drive_irc_io, handshake_and_set_poll};
 
-const DEFAULT_IRC_PORT: u16 = 6697;
 const REGISTRATION_TIMEOUT: Duration = Duration::from_secs(10);
-
-fn default_irc_port() -> u16 {
-    DEFAULT_IRC_PORT
-}
-
-fn default_irc_nickname() -> String {
-    "hermes-bot".to_owned()
-}
-
-fn default_use_tls() -> bool {
-    true
-}
-
-fn default_max_message_len() -> usize {
-    DEFAULT_IRC_MAX_MESSAGE_LEN
-}
-
-/// Configuration for the pure-Rust IRC platform adapter.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct IrcConfig {
-    /// IRC server hostname or IP address.
-    pub server: String,
-    /// IRC server port (default `6697` for TLS, `6667` for plain TCP).
-    #[serde(default = "default_irc_port")]
-    pub port: u16,
-    /// Bot nickname on IRC.
-    #[serde(default = "default_irc_nickname")]
-    pub nickname: String,
-    /// Comma-separated channels to join (e.g. `#hermes` or `#a,#b`).
-    pub channel: String,
-    /// Wrap the TCP stream in TLS using the platform certificate verifier.
-    #[serde(default = "default_use_tls")]
-    pub use_tls: bool,
-    /// Optional server `PASS` credential.
-    #[serde(default)]
-    pub server_password: Option<String>,
-    /// Optional `NickServ IDENTIFY` credential.
-    #[serde(default)]
-    pub nickserv_password: Option<String>,
-    /// Allowed IRC nicknames (case-insensitive; empty allows all when paired with `allow_all_users`).
-    #[serde(default)]
-    pub allowed_users: Vec<String>,
-    /// Allow any nick to talk to the bot regardless of `allowed_users`.
-    #[serde(default)]
-    pub allow_all_users: bool,
-    /// Maximum payload bytes per `PRIVMSG` line (clamped to RFC 1459 wire budget).
-    #[serde(default = "default_max_message_len")]
-    pub max_message_length: usize,
-}
-
-fn extra_str(extra: &HashMap<String, Value>, key: &str) -> Option<String> {
-    extra
-        .get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned)
-}
-
-fn extra_or_env(extra: &HashMap<String, Value>, key: &str, env: &str) -> Option<String> {
-    std::env::var(env)
-        .ok()
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .or_else(|| extra_str(extra, key))
-}
-
-fn parse_bool_flag(raw: &str) -> bool {
-    matches!(
-        raw.trim().to_ascii_lowercase().as_str(),
-        "1" | "true" | "yes"
-    )
-}
-
-impl IrcConfig {
-    /// Build an `IrcConfig` from `config.yaml` (`platforms.irc`) with `IRC_*` env overrides.
-    #[must_use]
-    pub fn from_platform_config(platform: &hermes_config::PlatformConfig) -> Self {
-        let extra = &platform.extra;
-        let port = extra_or_env(extra, "port", "IRC_PORT")
-            .and_then(|v| v.parse::<u16>().ok())
-            .or_else(|| {
-                extra
-                    .get("port")
-                    .and_then(Value::as_u64)
-                    .and_then(|v| u16::try_from(v).ok())
-            })
-            .unwrap_or(DEFAULT_IRC_PORT);
-        let use_tls = std::env::var("IRC_USE_TLS")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .map(|s| parse_bool_flag(&s))
-            .or_else(|| extra.get("use_tls").and_then(Value::as_bool))
-            .unwrap_or(true);
-        let max_message_length = extra
-            .get("max_message_length")
-            .and_then(Value::as_u64)
-            .and_then(|v| usize::try_from(v).ok())
-            .unwrap_or(DEFAULT_IRC_MAX_MESSAGE_LEN);
-        Self {
-            server: extra_or_env(extra, "server", "IRC_SERVER").unwrap_or_default(),
-            port,
-            nickname: extra_or_env(extra, "nickname", "IRC_NICKNAME")
-                .unwrap_or_else(default_irc_nickname),
-            channel: extra_or_env(extra, "channel", "IRC_CHANNEL").unwrap_or_default(),
-            use_tls,
-            server_password: extra_or_env(extra, "server_password", "IRC_SERVER_PASSWORD")
-                .or_else(|| platform.token.clone().filter(|s| !s.trim().is_empty())),
-            nickserv_password: extra_or_env(extra, "nickserv_password", "IRC_NICKSERV_PASSWORD"),
-            allowed_users: platform
-                .allowed_users
-                .iter()
-                .map(|u| u.trim().to_owned())
-                .filter(|u| !u.is_empty())
-                .collect(),
-            allow_all_users: extra
-                .get("allow_all_users")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-            max_message_length,
-        }
-    }
-
-    fn parsed_channels(&self) -> Vec<String> {
-        self.channel
-            .split(',')
-            .map(str::trim)
-            .filter(|c| !c.is_empty())
-            .map(ToOwned::to_owned)
-            .collect()
-    }
-}
-
-fn validate_config(cfg: &IrcConfig) -> Result<(), GatewayError> {
-    if !is_valid_irc_token(&cfg.server) {
-        return Err(GatewayError::Platform("Invalid IRC server hostname".into()));
-    }
-    if cfg.port == 0 {
-        return Err(GatewayError::Platform("IRC port must be non-zero".into()));
-    }
-    if !is_valid_irc_token(&cfg.nickname) {
-        return Err(GatewayError::Platform("Invalid IRC nickname".into()));
-    }
-    let channels = cfg.parsed_channels();
-    if channels.is_empty() || channels.iter().any(|c| !is_valid_irc_token(c)) {
-        return Err(GatewayError::Platform("Invalid IRC channel list".into()));
-    }
-    for secret in [&cfg.server_password, &cfg.nickserv_password]
-        .into_iter()
-        .flatten()
-    {
-        if secret.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0) {
-            return Err(GatewayError::Auth(
-                "IRC password contains forbidden control characters".into(),
-            ));
-        }
-    }
-    Ok(())
-}
+const INBOUND_LINE_CAPACITY: usize = 256;
+const OUTBOUND_LINE_CAPACITY: usize = 256;
 
 struct IrcSession {
     outbound_tx: mpsc::Sender<String>,
     stop_flag: Arc<AtomicBool>,
     reader_task: tokio::task::JoinHandle<()>,
     io_task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for IrcSession {
+    fn drop(&mut self) {
+        self.stop_flag.store(true, Ordering::Release);
+        self.reader_task.abort();
+    }
 }
 
 /// Pure-Rust IRC gateway adapter.
@@ -233,11 +81,13 @@ impl IrcAdapter {
         })
     }
 
+    /// Return the adapter configuration.
     #[must_use]
     pub fn config(&self) -> &IrcConfig {
         &self.config
     }
 
+    /// Attach the inbound gateway channel sender.
     pub async fn set_inbound_sender(&self, tx: mpsc::Sender<IncomingMessage>) {
         *self.inbound_tx.write().await = Some(tx);
     }
@@ -254,11 +104,12 @@ impl IrcAdapter {
         let msg = parse_irc_message(raw);
         match msg.command.as_str() {
             "PING" => {
-                let token = msg.params.first().map(String::as_str).unwrap_or_default();
-                let _ = outbound_tx.send(format!("PONG :{token}")).await;
+                let raw_tok = msg.params.first().map(String::as_str).unwrap_or_default();
+                let token = strip_irc_control_chars(raw_tok);
+                let _ = outbound_tx.try_send(format!("PONG :{token}"));
             }
             "001" => {
-                if let Some(confirmed) = msg.params.first().filter(|n| !n.is_empty()) {
+                if let Some(confirmed) = msg.params.first().filter(|n| is_valid_irc_token(n)) {
                     *current_nick.write().await = confirmed.clone();
                 }
                 if let Some(tx) = reg_tx.take() {
@@ -270,7 +121,7 @@ impl IrcAdapter {
                 let next = next_collision_nick(&cfg.nickname, &guard);
                 *guard = next.clone();
                 drop(guard);
-                let _ = outbound_tx.send(format!("NICK {next}")).await;
+                let _ = outbound_tx.try_send(format!("NICK {next}"));
             }
             "NICK" => Self::maybe_update_nick(&msg, current_nick).await,
             "PRIVMSG" if msg.params.len() >= 2 => {
@@ -281,7 +132,7 @@ impl IrcAdapter {
     }
 
     async fn maybe_update_nick(msg: &protocol::IrcMessage, current_nick: &RwLock<String>) {
-        if let Some(new_nick) = msg.params.first().filter(|n| !n.is_empty()) {
+        if let Some(new_nick) = msg.params.first().filter(|n| is_valid_irc_token(n)) {
             let sender = extract_nick(&msg.prefix);
             let mut guard = current_nick.write().await;
             if sender.eq_ignore_ascii_case(&guard) {
@@ -355,11 +206,12 @@ impl IrcAdapter {
         }
         Ok(())
     }
+
     fn spawn_io_task(
         tcp: TcpStream,
         tls_conn: Option<rustls::ClientConnection>,
         outbound_rx: mpsc::Receiver<String>,
-        line_tx: mpsc::UnboundedSender<String>,
+        line_tx: mpsc::Sender<String>,
         stop_flag: Arc<AtomicBool>,
     ) -> tokio::task::JoinHandle<()> {
         tokio::task::spawn_blocking(move || {
@@ -381,8 +233,8 @@ impl IrcAdapter {
         tcp: TcpStream,
         tls_conn: Option<rustls::ClientConnection>,
     ) -> (IrcSession, oneshot::Receiver<()>) {
-        let (outbound_tx, outbound_rx) = mpsc::channel::<String>(256);
-        let (line_tx, mut line_rx) = mpsc::unbounded_channel::<String>();
+        let (outbound_tx, outbound_rx) = mpsc::channel::<String>(OUTBOUND_LINE_CAPACITY);
+        let (line_tx, mut line_rx) = mpsc::channel::<String>(INBOUND_LINE_CAPACITY);
         let stop_flag = Arc::new(AtomicBool::new(false));
         let io_task =
             Self::spawn_io_task(tcp, tls_conn, outbound_rx, line_tx, Arc::clone(&stop_flag));
@@ -421,21 +273,32 @@ impl IrcAdapter {
             reg_rx,
         )
     }
+
+    async fn shutdown_session(&self) {
+        if let Some(session) = self.session.write().await.take() {
+            session.stop_flag.store(true, Ordering::Release);
+            session.reader_task.abort();
+            let _ = session.io_task.await;
+        }
+    }
 }
 
 #[async_trait]
 impl PlatformAdapter for IrcAdapter {
     async fn start(&self) -> Result<(), GatewayError> {
-        let server = self.config.server.clone();
-        let port = self.config.port;
-        let tcp = tokio::task::spawn_blocking(move || connect_tcp(&server, port))
-            .await
-            .map_err(|_| GatewayError::ConnectionFailed("IRC connect task cancelled".into()))??;
-        let tls_conn = if self.config.use_tls {
-            Some(build_tls_connection(&self.config.server)?)
-        } else {
-            None
-        };
+        self.shutdown_session().await;
+        *self.current_nick.write().await = self.config.nickname.clone();
+        let (server, port, use_tls) = (
+            self.config.server.clone(),
+            self.config.port,
+            self.config.use_tls,
+        );
+        let (tcp, tls_conn) = tokio::task::spawn_blocking(move || {
+            let tcp = connect_tcp(&server, port)?;
+            handshake_and_set_poll(tcp, use_tls, &server)
+        })
+        .await
+        .map_err(|_| GatewayError::ConnectionFailed("IRC connect task cancelled".into()))??;
         let (session, reg_rx) = self.spawn_io_and_reader(tcp, tls_conn);
         self.send_registration_handshake(&session.outbound_tx)
             .await?;
@@ -443,7 +306,7 @@ impl PlatformAdapter for IrcAdapter {
             tokio::time::timeout(REGISTRATION_TIMEOUT, reg_rx).await,
             Ok(Ok(()))
         ) {
-            session.stop_flag.store(true, Ordering::Relaxed);
+            session.stop_flag.store(true, Ordering::Release);
             session.reader_task.abort();
             let _ = session.io_task.await;
             return Err(GatewayError::ConnectionFailed(
@@ -461,12 +324,9 @@ impl PlatformAdapter for IrcAdapter {
     }
 
     async fn stop(&self) -> Result<(), GatewayError> {
+        *self.inbound_tx.write().await = None;
         self.base.mark_stopped();
-        if let Some(session) = self.session.write().await.take() {
-            session.stop_flag.store(true, Ordering::Relaxed);
-            session.reader_task.abort();
-            let _ = session.io_task.await;
-        }
+        self.shutdown_session().await;
         Ok(())
     }
 
@@ -510,9 +370,14 @@ impl PlatformAdapter for IrcAdapter {
         file_path: &str,
         caption: Option<&str>,
     ) -> Result<(), GatewayError> {
+        let name = file_path
+            .rsplit(['/', '\\'])
+            .find(|s| !s.is_empty())
+            .filter(|s| !matches!(*s, "." | ".."))
+            .unwrap_or("file");
         let text = match caption.map(str::trim).filter(|c| !c.is_empty()) {
-            Some(c) => format!("{c}\n[Attachment: {file_path}]"),
-            None => format!("[Attachment: {file_path}]"),
+            Some(c) => format!("{c}\n[Attachment: {name}]"),
+            None => format!("[Attachment: {name}]"),
         };
         self.send_message(chat_id, &text, Some(ParseMode::Plain))
             .await

@@ -11,11 +11,12 @@ use tokio::sync::mpsc;
 use hermes_core::errors::GatewayError;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 const IO_POLL_TIMEOUT: Duration = Duration::from_millis(25);
 const MAX_LINE_BUFFER_BYTES: usize = 64 * 1024;
 
 /// Build a platform-verified `rustls::ClientConnection` for `server`.
-pub fn build_tls_connection(server: &str) -> Result<rustls::ClientConnection, GatewayError> {
+pub(super) fn build_tls_connection(server: &str) -> Result<rustls::ClientConnection, GatewayError> {
     let tls_cfg = hermes_tools::tls::platform_tls_client_config()
         .map_err(|e| GatewayError::ConnectionFailed(format!("IRC TLS config failed: {e}")))?;
     let server_name = rustls::pki_types::ServerName::try_from(server.to_owned())
@@ -24,33 +25,79 @@ pub fn build_tls_connection(server: &str) -> Result<rustls::ClientConnection, Ga
         .map_err(|e| GatewayError::ConnectionFailed(format!("IRC TLS init failed: {e}")))
 }
 
-/// Connect a TCP socket to `server:port` with a bounded connect timeout and poll timeout.
-pub fn connect_tcp(server: &str, port: u16) -> Result<TcpStream, GatewayError> {
-    let mut addrs = (server, port)
+/// Connect a TCP socket trying all resolved addresses with bounded connect and write timeouts.
+pub(super) fn connect_tcp(server: &str, port: u16) -> Result<TcpStream, GatewayError> {
+    let addrs = (server, port)
         .to_socket_addrs()
         .map_err(|e| GatewayError::ConnectionFailed(format!("IRC DNS failed: {e}")))?;
-    let addr = addrs
-        .next()
-        .ok_or_else(|| GatewayError::ConnectionFailed("IRC address resolution empty".into()))?;
-    let stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)
-        .map_err(|e| GatewayError::ConnectionFailed(format!("IRC TCP connect failed: {e}")))?;
-    stream
-        .set_read_timeout(Some(IO_POLL_TIMEOUT))
-        .map_err(|e| GatewayError::ConnectionFailed(format!("IRC timeout config failed: {e}")))?;
-    Ok(stream)
+    let mut last_err = None;
+    for addr in addrs {
+        match TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) {
+            Ok(stream) => {
+                stream
+                    .set_read_timeout(Some(CONNECT_TIMEOUT))
+                    .map_err(|e| {
+                        GatewayError::ConnectionFailed(format!(
+                            "IRC read timeout config failed: {e}"
+                        ))
+                    })?;
+                stream.set_write_timeout(Some(WRITE_TIMEOUT)).map_err(|e| {
+                    GatewayError::ConnectionFailed(format!("IRC write timeout config failed: {e}"))
+                })?;
+                return Ok(stream);
+            }
+            Err(err) => last_err = Some(err),
+        }
+    }
+    match last_err {
+        Some(err) => Err(GatewayError::ConnectionFailed(format!(
+            "IRC TCP connect failed: {err}"
+        ))),
+        None => Err(GatewayError::ConnectionFailed(
+            "IRC address resolution empty".into(),
+        )),
+    }
 }
 
-fn write_irc_line(stream: &mut impl Write, line: &str) -> std::io::Result<()> {
+/// Complete any TLS handshake under `CONNECT_TIMEOUT`, then lower `read_timeout` for polling.
+pub(super) fn handshake_and_set_poll(
+    mut tcp: TcpStream,
+    use_tls: bool,
+    server: &str,
+) -> Result<(TcpStream, Option<rustls::ClientConnection>), GatewayError> {
+    let tls_conn = if use_tls {
+        let mut conn = build_tls_connection(server)?;
+        while conn.is_handshaking() {
+            conn.complete_io(&mut tcp).map_err(|e| {
+                GatewayError::ConnectionFailed(format!("IRC TLS handshake failed: {e}"))
+            })?;
+        }
+        Some(conn)
+    } else {
+        None
+    };
+    tcp.set_read_timeout(Some(IO_POLL_TIMEOUT))
+        .map_err(|e| GatewayError::ConnectionFailed(format!("IRC timeout config failed: {e}")))?;
+    Ok((tcp, tls_conn))
+}
+
+pub(super) fn write_irc_line(stream: &mut impl Write, line: &str) -> std::io::Result<()> {
+    if line.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0) {
+        return Err(std::io::Error::new(
+            ErrorKind::InvalidInput,
+            "IRC outbound line contains CR, LF or NUL",
+        ));
+    }
     stream.write_all(line.as_bytes())?;
     stream.write_all(b"\r\n")?;
     stream.flush()
 }
 
 /// Pump outbound IRC lines to `stream` and emit complete inbound lines until EOF or stop.
-pub fn drive_irc_io<S: Read + Write>(
+pub(super) fn drive_irc_io<S: Read + Write>(
     mut stream: S,
     mut outbound_rx: mpsc::Receiver<String>,
-    inbound_line_tx: mpsc::UnboundedSender<String>,
+    inbound_line_tx: mpsc::Sender<String>,
     stop_flag: Arc<AtomicBool>,
 ) {
     let mut buf = Vec::new();
@@ -61,7 +108,7 @@ pub fn drive_irc_io<S: Read + Write>(
                 return;
             }
         }
-        if stop_flag.load(Ordering::Relaxed) {
+        if stop_flag.load(Ordering::Acquire) {
             let _ = write_irc_line(&mut stream, "QUIT :Hermes Agent disconnecting");
             return;
         }
@@ -75,12 +122,16 @@ pub fn drive_irc_io<S: Read + Write>(
                 while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
                     let raw = String::from_utf8_lossy(&buf[..pos]).into_owned();
                     buf.drain(..=pos);
-                    if inbound_line_tx.send(raw).is_err() {
+                    if inbound_line_tx.try_send(raw).is_err() {
                         return;
                     }
                 }
             }
-            Err(err) if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
+                ) => {}
             Err(_) => return,
         }
     }

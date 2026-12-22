@@ -15,11 +15,13 @@ use hermes_core::traits::{ParseMode, PlatformAdapter};
 
 use crate::gateway::IncomingMessage;
 
+use super::config::parse_use_tls;
 use super::protocol::{
     chunk_utf8_line, extract_nick, is_valid_irc_token, next_collision_nick, parse_inbound_privmsg,
     parse_irc_message, prepare_privmsg_lines, strip_irc_control_chars, strip_markdown,
 };
-use super::{build_tls_connection, IrcAdapter, IrcConfig};
+use super::transport::{build_tls_connection, write_irc_line};
+use super::{IrcAdapter, IrcConfig};
 
 #[test]
 fn protocol_parsing_sanitisation_and_utf8_chunking_are_safe() {
@@ -30,8 +32,23 @@ fn protocol_parsing_sanitisation_and_utf8_chunking_are_safe() {
     assert_eq!(parse_irc_message(":onlyprefix").command, "");
 
     assert!(is_valid_irc_token("#hermes") && !is_valid_irc_token("#bad\r\nQUIT"));
-    assert!(!is_valid_irc_token(":leading") && !is_valid_irc_token("has space"));
-    assert_eq!(strip_irc_control_chars("a\rb\nc\0d"), "abcd");
+    for bad in [
+        ":leading",
+        "has space",
+        "#a,#b",
+        "nick\x01",
+        "nick\x07",
+        "nick\x7f",
+        "nick\u{00a0}x",
+    ] {
+        assert!(!is_valid_irc_token(bad), "{bad:?}");
+    }
+    assert_eq!(strip_irc_control_chars("a\rb\nc\0d\x01e"), "abcde");
+    let mut sink = Vec::<u8>::new();
+    assert!(write_irc_line(&mut sink, "PING :ok").is_ok());
+    for bad_line in ["A\rB", "A\nB", "A\0B"] {
+        assert!(write_irc_line(&mut sink, bad_line).is_err(), "{bad_line:?}");
+    }
     assert_eq!(strip_markdown(""), "");
     let plain =
         strip_markdown("**hi** *there* `x` ![alt](https://i.test/a.png) [doc](https://d.test)");
@@ -44,6 +61,7 @@ fn protocol_parsing_sanitisation_and_utf8_chunking_are_safe() {
 
     let chunks = chunk_utf8_line("alpha beta gamma delta", 11);
     assert!(chunks.len() >= 2 && chunks.iter().all(|c| c.len() <= 11));
+    assert_eq!(chunk_utf8_line("      hello", 5), vec!["hello"]);
     assert_eq!(chunk_utf8_line("🎉", 2), vec!["🎉"]);
     assert_eq!(
         prepare_privmsg_lines("**hi**\n\nline2", "#c", 450, false),
@@ -55,6 +73,7 @@ fn protocol_parsing_sanitisation_and_utf8_chunking_are_safe() {
 fn inbound_privmsg_filters_channels_ctcp_self_and_allowlist() {
     let allow = vec!["alice".to_owned()];
     assert!(parse_inbound_privmsg("bot", "#c", "bot: hi", "bot", &allow, false).is_none());
+    assert!(parse_inbound_privmsg("alice", "bot", "hi", "bot", &[], false).is_none());
     assert!(
         parse_inbound_privmsg("alice", "#c", "\x01VERSION\x01", "bot", &allow, false).is_none()
     );
@@ -78,6 +97,8 @@ fn inbound_privmsg_filters_channels_ctcp_self_and_allowlist() {
 
 #[test]
 fn config_parsing_and_validation_reject_unsafe_values() {
+    assert!(parse_use_tls("ture") && parse_use_tls("on") && parse_use_tls("yes"));
+    assert!(!parse_use_tls("false") && !parse_use_tls("0") && !parse_use_tls("NO"));
     let mut extra = HashMap::new();
     extra.insert("server".into(), json!("127.0.0.1"));
     extra.insert("port".into(), json!(6667));
@@ -95,15 +116,35 @@ fn config_parsing_and_validation_reject_unsafe_values() {
         ..Default::default()
     };
     let cfg = IrcConfig::from_platform_config(&platform);
+    let dbg = format!("{cfg:?}");
+    assert!(!dbg.contains("srv-pw") && !dbg.contains("ns-pw"));
     assert_eq!(
         (cfg.port, cfg.use_tls, cfg.max_message_length),
         (6667, false, 300)
     );
     assert_eq!(
-        IrcAdapter::new(cfg.clone()).unwrap().config().nickname,
+        IrcAdapter::new(cfg.clone())
+            .expect("adapter")
+            .config()
+            .nickname,
         "hermes"
     );
+}
 
+#[test]
+fn config_validation_rejects_unsafe_values() {
+    let cfg = IrcConfig {
+        server: "127.0.0.1".into(),
+        port: 6667,
+        nickname: "hermes".into(),
+        channel: "#a".into(),
+        use_tls: false,
+        server_password: None,
+        nickserv_password: None,
+        allowed_users: Vec::new(),
+        allow_all_users: false,
+        max_message_length: 300,
+    };
     let mut bad = cfg.clone();
     bad.server = "bad host".into();
     assert!(IrcAdapter::new(bad).is_err());
@@ -145,7 +186,10 @@ async fn spawn_mock_irc_server() -> (u16, Arc<Mutex<Vec<String>>>, tokio::task::
                 let _ = w
                     .write_all(format!(":srv 001 {nick} :Welcome\r\n").as_bytes())
                     .await;
-                let _ = w.write_all(b"PING :tok-42\r\n").await;
+                let _ = w.write_all(b"PING :tok-42\r\x00\r\n").await;
+                let _ = w
+                    .write_all(format!(":{nick}!b@h NICK bad,nick\r\n").as_bytes())
+                    .await;
                 let _ = w
                     .write_all(format!(":{nick}!b@h NICK {nick}2\r\n").as_bytes())
                     .await;
@@ -228,6 +272,37 @@ async fn recorded_fixture_loopback_irc_session_lifecycle() {
     assert!(transcript.contains("PASS srv-secret") && transcript.contains("PONG :tok-42"));
     assert!(transcript.contains("PRIVMSG NickServ :IDENTIFY ns-secret"));
     assert!(transcript.contains("JOIN #hermes") && transcript.contains("PRIVMSG #hermes :pong"));
+    assert!(transcript.contains("[Attachment: x.txt]") && !transcript.contains("/tmp/"));
+    assert!(adapter.inbound_tx.read().await.is_none());
+}
+
+#[tokio::test]
+async fn restart_replaces_existing_session_and_resets_nick() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let srv = tokio::spawn(async move {
+        for _ in 0..2 {
+            let Ok((stream, _)) = listener.accept().await else {
+                break;
+            };
+            let (r, mut w) = stream.into_split();
+            let mut lines = BufReader::new(r).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                if line.starts_with("NICK ") {
+                    let _ = w.write_all(b":srv 001 hermes2 :Welcome\r\n").await;
+                } else if line.starts_with("QUIT") {
+                    break;
+                }
+            }
+        }
+    });
+    let adapter = fixture_irc_adapter(port, false);
+    adapter.start().await.expect("first start");
+    assert_eq!(adapter.current_nick.read().await.as_str(), "hermes2");
+    adapter.start().await.expect("second start replaces first");
+    assert!(adapter.is_running());
+    adapter.stop().await.expect("stop");
+    let _ = srv.await;
 }
 
 #[tokio::test]
