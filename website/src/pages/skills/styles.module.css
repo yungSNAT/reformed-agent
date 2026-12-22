@@ -761,7 +761,7 @@
 @media (max-width: 900px) {
   .layout {
     grid-template-columns: 1fr;
-}
+  }
 
   .sidebar {
     display: none;
@@ -775,11 +775,11 @@
     border-right: 1px solid var(--frame);
     padding-top: 1.5rem;
     height: 100vh;
-}
+  }
 
   .sidebarOpen {
     display: block;
-}
+  }
 
   .backdrop {
     display: block;
@@ -787,7 +787,7 @@
     inset: 0;
     z-index: 190;
     background: #000000;
-}
+  }
 
   .sidebarToggle {
     display: flex;
@@ -802,45 +802,44 @@
     font-family: "DM Sans", sans-serif;
     font-size: 0.82rem;
     cursor: pointer;
-}
+  }
 
   .sidebarToggle:hover {
     border-color: var(--ink);
     color: var(--ifm-font-color-base);
-}
+  }
 
   .hero {
     padding: 2.5rem 1.25rem 1.75rem;
-}
+  }
 
   .heroTitle {
     font-size: 2rem;
-}
+  }
 
   .statsRow {
     gap: 1.5rem;
-}
+  }
 
   .statValue {
     font-size: 1.25rem;
-  color: var(--accent);
-}
+  }
 
   .controlsBar {
     padding: 0.75rem 1rem;
-}
+  }
 
   .main {
     padding: 0.75rem 1rem 2rem;
-}
+  }
 
   .grid {
     grid-template-columns: 1fr;
-}
+  }
 }
 
 @media (min-width: 901px) and (max-width: 1100px) {
   .grid {
     grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
-}
+  }
 }

@@ -147,6 +147,7 @@
 }
 
 .theme-doc-sidebar-container button:is([class*='collapseSidebarButton'], [class*='expandButton']):is(:hover, :focus) {
+  background: var(--own);
   color: var(--on-fill);
 }
 
