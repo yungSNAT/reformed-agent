@@ -83,9 +83,17 @@ runs:
         chmod +x "$LLVM_PROFDATA"
         ln "$LLVM_PROFDATA" "$LLVM_COV"
 
+        with_timings() (
+          trap 'cat "$tools/times"' EXIT
+          "$@"
+        )
+        # A failed suite must emit completed timings and remain a failure.
+        echo probe > "$tools/times"
+        if with_timings false > "$tools/probe"; then exit 1; fi
+        cmp "$tools/times" "$tools/probe"
+
         : > "$tools/times"
-        trap 'cat "$tools/times"' EXIT
-        xvfb-run -a cargo llvm-cov nextest --locked --workspace --no-fail-fast --lcov --output-path coverage-rust.lcov \
+        with_timings xvfb-run -a cargo llvm-cov nextest --locked --workspace --no-fail-fast --lcov --output-path coverage-rust.lcov \
           2>&1 | tee "$RUNNER_TEMP/reformed-coverage.log"
 
         test "$(wc -l < "$tools/times")" -eq 2
