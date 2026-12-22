@@ -299,9 +299,25 @@ pre.prism-code.language-ascii code {
   color: var(--ink);
 }
 
-.alert--danger,
+.alert--secondary {
+  --ifm-alert-border-color: var(--muted);
+}
+
+.alert--info {
+  --ifm-alert-border-color: var(--external);
+}
+
+.alert--success {
+  --ifm-alert-border-color: var(--ink);
+}
+
 .alert--warning {
+  --ifm-alert-border-color: var(--connector);
+}
+
+.alert--danger {
   --ifm-alert-border-color: #e7162f;
+  border-left-style: double;
 }
 
 .alert a {

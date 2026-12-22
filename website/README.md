@@ -13,6 +13,14 @@ to check links and anchors and write the site to `build/`. Preview that build
 with `npm run serve`. The prebuild script copies the installers from
 [scripts](../scripts/) and writes their SHA-256 checksums.
 
+## Check story filters
+
+The published site excludes the story gallery. For a local check, copy
+`tests/story-filters.mdx` into `docs/guides/` and run `npm start`. Open
+`/reformed-agent/guides/story-filters` and select **Check filters** in each theme. The
+check selects and resets both filters, then verifies the pressed state
+and rendered colours. Remove the copy after testing.
+
 ## Update a skill page
 
 Edit the source `SKILL.md` under [skills](../skills/) or
