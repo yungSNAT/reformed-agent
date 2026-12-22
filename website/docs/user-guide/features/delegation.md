@@ -238,12 +238,14 @@ For **durable long-running work** that must survive interrupts or outlive the cu
 
 - Each subagent gets its **own terminal session** (separate from the parent)
 - **Nested delegation is opt-in** — only `role="orchestrator"` children can delegate further, and only when `max_spawn_depth` is raised from its default of 1 (flat). Disable globally with `orchestrator_enabled: false`.
-- Leaf subagents **cannot** call: `delegate_task`, `clarify`, `memory`, `send_message`, `execute_code`. Orchestrator subagents retain `delegate_task` but still cannot use the other four.
+- Leaf subagents **cannot** call: `delegate_task`, `clarify`, `memory`, `send_message`. Orchestrator subagents retain `delegate_task` but still cannot use the other three.
 - **Interrupt propagation** — interrupting the parent interrupts all active children (including grandchildren under orchestrators)
 - Only the final summary enters the parent's context, keeping token usage efficient
 - Subagents inherit the parent's **API key, provider configuration, and credential pool** (enabling key rotation on rate limits)
 
 ## Delegation vs execute_code
+
+`execute_code` is [withheld in this release](code-execution.md). For mechanical work, the agent runs a script through `terminal`.
 
 | Factor | delegate_task | execute_code |
 |--------|--------------|-------------|
@@ -255,7 +257,7 @@ For **durable long-running work** that must survive interrupts or outlive the cu
 | **Token cost** | Higher (full LLM loop) | Lower (only stdout returned) |
 | **User interaction** | None (subagents can't clarify) | None |
 
-**Rule of thumb:** Use `delegate_task` when the subtask requires reasoning, judgment, or multi-step problem solving. Use `execute_code` when you need mechanical data processing or scripted workflows.
+**Rule of thumb:** Use `delegate_task` when the subtask requires reasoning, judgment, or multi-step problem solving. Use a script run through `terminal` when you need mechanical data processing or scripted workflows.
 
 ## Configuration
 

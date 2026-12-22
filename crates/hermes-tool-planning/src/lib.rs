@@ -13,13 +13,13 @@
 )]
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Once};
 
 use hermes_agent::coding_context::coding_toolset_selection;
 use hermes_config::GatewayConfig;
 use hermes_core::ToolSchema;
 use hermes_tools::mcp_gateway::{is_mcp_gateway_registered, is_mcp_server_tool, MCP_GATEWAY_TOOL};
-use hermes_tools::{ToolRegistry, ToolsetManager};
+use hermes_tools::{ToolRegistry, ToolsetManager, WITHHELD_TOOLS};
 
 /// Normalize platform aliases used by runtime adapters to config keys.
 pub fn normalize_platform_key(platform: &str) -> String {
@@ -170,6 +170,37 @@ fn coding_focus_toolsets(
     Some(requested)
 }
 
+/// Whether a configured token names a tool this release withholds, or a toolset that holds no
+/// other tool and so offers nothing.
+fn names_only_withheld_tools(token: &str, manager: &ToolsetManager) -> bool {
+    let withheld = |name: &str| WITHHELD_TOOLS.contains(&name);
+    let canonical = canonical_toolset_token(token);
+    candidate_toolset_tokens(&canonical, token)
+        .into_iter()
+        .any(|candidate| {
+            withheld(candidate)
+                || manager
+                    .resolve_toolset_unfiltered(candidate)
+                    .is_ok_and(|tools| !tools.is_empty() && tools.iter().all(|tool| withheld(tool)))
+        })
+}
+
+/// Warns once per process that the configuration names a withheld tool: the name is known, so
+/// nothing else reports that it offers nothing.
+fn warn_if_withheld(token: &str, manager: &ToolsetManager) {
+    static WARNED: Once = Once::new();
+    if names_only_withheld_tools(token, manager) {
+        WARNED.call_once(|| {
+            tracing::warn!(
+                "'{token}' in platform_toolsets or tools_config.enabled offers no tool, because \
+                 this release withholds {}. Remove it, and add 'terminal' if the platform needs \
+                 to run commands.",
+                WITHHELD_TOOLS.join(" and ")
+            );
+        });
+    }
+}
+
 /// Tool names a `platform_toolsets` token stands for, or `None` when it names
 /// no toolset or tool in the registry.
 fn resolve_toolset_token(
@@ -288,6 +319,7 @@ fn requested_tool_names(
             continue;
         }
         names_registered |= token_names_registered_tool(original, manager, registry);
+        warn_if_withheld(original, manager);
         match resolve_toolset_token(original, manager, registry) {
             Some(resolved) => names.extend(resolved),
             None => tracing::warn!(
@@ -312,6 +344,7 @@ fn requested_tool_names(
             continue;
         }
         if registry.get_tool(trimmed).is_some() {
+            warn_if_withheld(trimmed, manager);
             names.insert(trimmed.to_string());
             names_registered = true;
         }
@@ -1085,6 +1118,24 @@ mod tests {
             .collect();
 
         assert_eq!(names, Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_token_that_offers_only_withheld_tools_is_recognised() {
+        let manager = ToolsetManager::new(registry_with_minimal_tools());
+        for token in [
+            "code_execution",
+            "Code-Execution",
+            "code",
+            "execute_code",
+            "ultra-feature-13",
+        ] {
+            assert!(names_only_withheld_tools(token, &manager), "{token}");
+        }
+        // These hold other tools too, or are not known at all.
+        for token in ["hermes-cli", "coding", "all", "web", "no-such-toolset"] {
+            assert!(!names_only_withheld_tools(token, &manager), "{token}");
+        }
     }
 
     #[test]

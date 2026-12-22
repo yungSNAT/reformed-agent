@@ -568,6 +568,12 @@ async fn gateway_quick_exec_sanitizes_credential_environment() {
     let _env = EnvVarsGuard::set(&[
         ("OPENAI_API_KEY", "sk-should-not-leak"),
         ("GH_TOKEN", "ghp-should-not-leak"),
+        ("QUICK_WITHHELD_TOKEN", "should-not-leak"),
+        ("QUICK_PASSED_TOKEN", "passed"),
+        (
+            "HERMES_SUBPROCESS_ENV_PASSTHROUGH",
+            "QUICK_PASSED_TOKEN GH_TOKEN",
+        ),
         ("SAFE_QUICK_ENV", "keep-me"),
     ]);
     let session_mgr = Arc::new(SessionManager::new(SessionConfig::default()));
@@ -578,7 +584,7 @@ async fn gateway_quick_exec_sanitizes_credential_environment() {
         QuickCommandConfig {
             kind: "exec".to_string(),
             command: Some(
-                "printf '%s|%s|%s' \"${OPENAI_API_KEY:-}\" \"${GH_TOKEN:-}\" \"${SAFE_QUICK_ENV:-}\""
+                "printf '%s|%s|%s|%s|%s' \"${OPENAI_API_KEY:-}\" \"${GH_TOKEN:-}\" \"${QUICK_WITHHELD_TOKEN:-}\" \"${QUICK_PASSED_TOKEN:-}\" \"${SAFE_QUICK_ENV:-}\""
                     .to_string(),
             ),
             ..Default::default()
@@ -592,7 +598,7 @@ async fn gateway_quick_exec_sanitizes_credential_environment() {
         .expect("quick command")
         .expect("reply");
 
-    assert_eq!(reply, "||keep-me");
+    assert_eq!(reply, "|||passed|keep-me");
 }
 
 #[tokio::test]

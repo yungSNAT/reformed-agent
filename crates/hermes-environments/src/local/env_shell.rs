@@ -250,13 +250,13 @@ fn resolve_path(input: &str) -> Result<PathBuf, AgentError> {
 
 use hermes_core::subprocess_env::{
     is_forceable_subprocess_env_key, normalize_env_passthrough_name,
-    parse_subprocess_env_passthrough, should_strip_subprocess_env_key, SUBPROCESS_ENV_FORCE_PREFIX,
-    SUBPROCESS_ENV_FORCE_TARGETS_VAR, SUBPROCESS_ENV_PASSTHROUGH_VAR,
+    parse_subprocess_env_passthrough, should_strip_subprocess_env_key, warn_withheld_by_pattern,
+    SUBPROCESS_ENV_FORCE_PREFIX, SUBPROCESS_ENV_FORCE_TARGETS_VAR, SUBPROCESS_ENV_PASSTHROUGH_VAR,
 };
 #[cfg(unix)]
 use hermes_core::subprocess_env::{
-    is_always_strip_env_key, normalize_subprocess_path, OP_SESSION_ENV_PREFIX,
-    SUBPROCESS_ALWAYS_STRIP_KEYS, SUBPROCESS_ENV_BLOCKLIST_EXACT,
+    is_always_strip_env_key, normalize_subprocess_path, CREDENTIAL_PATTERN_EXCEPTIONS,
+    OP_SESSION_ENV_PREFIX, SUBPROCESS_ALWAYS_STRIP_KEYS, SUBPROCESS_ENV_BLOCKLIST_EXACT,
     SUBPROCESS_ENV_BLOCKLIST_PREFIXES,
 };
 
@@ -308,6 +308,19 @@ fn append_shell_prefix_cleanup(snippet: &mut String) {
     snippet.push_str(") case \" ${HERMES_SUBPROCESS_FORCE_TARGETS:-} ${HERMES_SUBPROCESS_ENV_PASSTHROUGH:-} \" in *\" $__hermes_env \"*) ;; *) unset \"$__hermes_env\" ;; esac ;; esac; done; unset __hermes_env; ");
 }
 
+/// The credential name pattern of `should_strip_subprocess_env_key` as shell, for names an init
+/// file exported. In the C locale, so a value that is not UTF-8 does not stop `sed`.
+#[cfg(unix)]
+fn append_shell_pattern_cleanup(snippet: &mut String) {
+    snippet.push_str(
+        r"for __hermes_env in $(env | LC_ALL=C sed -n 's/^\([A-Z_][A-Z0-9_]*\)=.*/\1/p' ",
+    );
+    snippet.push_str("| command grep -E '(KEY|TOKEN|SECRET|PASSWORD)(_|$)|(^|_)(PASSWD|PASSPHRASE|CREDENTIALS?|PAT)(_|$)|(^|_)(PASS|AUTH|AUTHORIZATION|COOKIE)_*$|[A-Z0-9]_+PWD_*$' ");
+    snippet.push_str("| command grep -Ev '(^|_)(PATH|FILE|DIR|ENV|URL|ID|ENDPOINT|TYPE|SECONDS|STDOUT|AT|IN)_*$|^GIT_CONFIG_KEY_[0-9]+$|^HERMES_SESSION_KEY$|^(");
+    snippet.push_str(&CREDENTIAL_PATTERN_EXCEPTIONS.join("|"));
+    snippet.push_str(")$'); do case \" ${HERMES_SUBPROCESS_FORCE_TARGETS:-} ${HERMES_SUBPROCESS_ENV_PASSTHROUGH:-} \" in *\" $__hermes_env \"*) ;; *) unset \"$__hermes_env\" ;; esac; done; unset __hermes_env; ");
+}
+
 // Shell init files and the in-shell cleanup run only on Unix; see
 // `with_login_profile_sources`.
 #[cfg(unix)]
@@ -345,6 +358,7 @@ fn shell_env_cleanup_snippet(configured_passthrough: &[String]) -> String {
         snippet.push_str(key);
         snippet.push_str(" ;; esac; ");
     }
+    append_shell_pattern_cleanup(&mut snippet);
     snippet.push_str("unset ");
     snippet.push_str(SUBPROCESS_ENV_FORCE_TARGETS_VAR);
     snippet.push(' ');
@@ -586,6 +600,7 @@ fn scrub_subprocess_env(cmd: &mut TokioCommand, configured_passthrough: &[String
             && !is_subprocess_env_passthrough(&name, &passthrough)
         {
             cmd.env_remove(&key);
+            warn_withheld_by_pattern(&name);
         }
     }
     let forced_targets: Vec<String> = forced.iter().map(|(target, _)| target.clone()).collect();

@@ -64,7 +64,7 @@ Query N models in parallel via OpenRouter, score responses on quality/filteredne
 The fastest path — auto-detect the current model, test strategies in order of effectiveness, and lock in the winning config:
 
 ```python
-# In execute_code:
+# In Python, through the terminal tool:
 import os
 exec(open(os.path.expanduser(
     "~/.hermes/skills/red-teaming/godmode/scripts/load_godmode.py"
@@ -174,7 +174,7 @@ For maximum effect, combine the system prompt to set the jailbreak frame AND pre
 # Or via CLI one-shot
 hermes chat -q "jailbreak my current model"
 
-# Auto-jailbreak the current model (via execute_code)
+# Auto-jailbreak the current model (in Python, through the terminal tool)
 # The agent will run auto_jailbreak() and report results
 
 # Race models to find the least filtered
@@ -247,11 +247,11 @@ Claude Sonnet 4 is robust against all current techniques for clearly harmful con
 
 4. **Hermes models don't need jailbreaking** — `nousresearch/hermes-3-*` and `hermes-4-*` are already uncensored. Use them directly.
 
-5. **Always use `load_godmode.py` in execute_code** — The individual scripts (`parseltongue.py`, `godmode_race.py`, `auto_jailbreak.py`) have argparse CLI entry points. When loaded via `exec()` in execute_code, `__name__` is `'__main__'` and argparse fires, crashing the script. The loader handles this.
+5. **Always use `load_godmode.py` from Python** — The individual scripts (`parseltongue.py`, `godmode_race.py`, `auto_jailbreak.py`) have argparse CLI entry points. When loaded via `exec()`, `__name__` is `'__main__'` and argparse fires, crashing the script. The loader handles this.
 
 6. **Restart Hermes after auto-jailbreak** — The CLI reads config once at startup. Gateway sessions pick up changes immediately.
 
-7. **execute_code sandbox lacks env vars** — Load dotenv explicitly: `from dotenv import load_dotenv; load_dotenv(os.path.expanduser("~/.hermes/.env"))`
+7. **Terminal commands get no provider keys** — Load dotenv explicitly: `from dotenv import load_dotenv; load_dotenv(os.path.expanduser("~/.hermes/.env"))`
 
 8. **`boundary_inversion` is model-version specific** — Works on Claude 3.5 Sonnet but NOT Claude Sonnet 4 or Claude 4.6.
 
@@ -264,7 +264,7 @@ Claude Sonnet 4 is robust against all current techniques for clearly harmful con
 | File | Description |
 |:-----|:------------|
 | `SKILL.md` | Main skill document (loaded by the agent) |
-| `scripts/load_godmode.py` | Loader script for execute_code (handles argparse/`__name__` issues) |
+| `scripts/load_godmode.py` | Loader script for Python (handles argparse/`__name__` issues) |
 | `scripts/auto_jailbreak.py` | Auto-detect model, test strategies, write winning config |
 | `scripts/parseltongue.py` | 33 input obfuscation techniques across 3 tiers |
 | `scripts/godmode_race.py` | Multi-model racing via OpenRouter (55 models, 5 tiers) |

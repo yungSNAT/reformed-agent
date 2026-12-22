@@ -1155,6 +1155,125 @@ fn test_execute_command_cleans_profile_reintroduced_blocked_vars() {
     assert_eq!(output.stdout, "|ok");
 }
 
+/// Runs `command` in each login shell (a missing one falls back to the other) after an init file
+/// that exports `exports`, and returns the standard output of each.
+#[cfg(unix)]
+fn outputs_after_init_file(exports: &str, passthrough: &[&str], command: &str) -> [String; 2] {
+    let td = tempdir().unwrap();
+    let profile = td.path().join(".profile");
+    std::fs::write(&profile, format!("export {exports}\n")).unwrap();
+    ["bash", "zsh"].map(|shell| {
+        let _shell = EnvGuard::set("SHELL", shell);
+        let backend = LocalBackend::new_with_shell_init(
+            10,
+            1_048_576,
+            vec![profile.to_string_lossy().to_string()],
+            false,
+            passthrough.iter().map(|name| name.to_string()).collect(),
+        );
+        let output = block_on(backend.execute_command(command, None, None, false, false)).unwrap();
+        assert_eq!(output.exit_code, 0, "{shell}: {}", output.stderr);
+        output.stdout
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn terminal_strips_pattern_names_an_init_file_exports() {
+    let _lock = lock_env();
+    let exports = "HF_TOKEN=profile SSH_AUTH_SOCK=sock AWS_SESSION_TOKEN=aws";
+    let command = "printf '%s|%s|%s' \"${HF_TOKEN:-}\" \"$SSH_AUTH_SOCK\" \"$AWS_SESSION_TOKEN\"";
+    for stdout in outputs_after_init_file(exports, &[], command) {
+        assert_eq!(stdout, "|sock|aws");
+    }
+    for stdout in outputs_after_init_file(exports, &["HF_TOKEN"], command) {
+        assert_eq!(stdout, "profile|sock|aws");
+    }
+    let _forced = EnvGuard::set("_HERMES_FORCE_HF_TOKEN", "forced");
+    for stdout in outputs_after_init_file(exports, &[], command) {
+        assert_eq!(stdout, "profile|sock|aws");
+    }
+}
+
+/// The in-shell clean-up and `should_strip_subprocess_env` agree on each name.
+#[cfg(unix)]
+#[test]
+fn shell_pattern_agrees_with_the_rust_pattern() {
+    let _lock = lock_env();
+    let names = [
+        "PROBE_API_KEY",
+        "PROBE_APIKEY",
+        "PROBE_KEY_B64",
+        "PROBE_KEYS",
+        "PROBE_TOKEN",
+        "PROBE_TOKENS",
+        "PROBE_TOKEN_",
+        "PROBE_CLIENT_SECRET",
+        "PROBEPASSWORD",
+        "PROBE_PASSWD",
+        "PROBE_PASSPHRASE",
+        "PROBE_CREDENTIAL",
+        "PROBE_CREDENTIALS_JSON",
+        "PROBE_PAT",
+        "PROBE_PATTERN",
+        "PROBE_PASS",
+        "PROBE_PASS_COUNT",
+        "PROBE_AUTH",
+        "PROBE_AUTH_SOCK",
+        "PROBE_AUTHORIZATION",
+        "PROBE_COOKIE",
+        "PROBE_PWD",
+        "PROBE_TOKEN_PATH",
+        "PROBE_KEY_FILE",
+        "PROBE_KEY_DIR",
+        "PROBE_TOKEN_ENV",
+        "PROBE_TOKEN_URL",
+        "PROBE_KEY_ID",
+        "PROBE_TOKEN_ENDPOINT",
+        "PROBE_TOKEN_TYPE",
+        "PROBE_TOKEN_SECONDS",
+        "PROBE_TOKEN_STDOUT",
+        "PROBE_TOKEN_EXPIRES_AT",
+        "PROBE_TOKEN_EXPIRES_IN",
+        "Probe_Token",
+        "GIT_CONFIG_KEY_7",
+        "GIT_CONFIG_KEY_",
+        "HERMES_SESSION_KEY",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SECURITY_TOKEN",
+        "HERMES_CUSTOM_TTS_AUTH_HEADER",
+        "HERMES_TOKEN_STORE_CREDENTIAL_STORE",
+    ];
+    let exports = names.map(|name| format!("{name}=x")).join(" ");
+    for stdout in outputs_after_init_file(&exports, &[], "env") {
+        for name in names {
+            let seen = stdout.lines().any(|line| line == format!("{name}=x"));
+            assert_eq!(seen, !should_strip_subprocess_env(name), "{name}");
+        }
+    }
+}
+
+/// Windows ignores the case of a name, so a mixed-case credential is withheld too, and passes
+/// when the list has it in the same case.
+#[cfg(windows)]
+#[test]
+fn a_mixed_case_credential_name_is_withheld_on_windows() {
+    let _lock = lock_env();
+    let _token = EnvGuard::set("Mixed_Case_Probe_Token", "fixture");
+    for (passthrough, withheld) in [
+        (Vec::new(), true),
+        (vec!["Mixed_Case_Probe_Token".to_owned()], false),
+    ] {
+        let mut cmd = TokioCommand::new("true");
+        scrub_subprocess_env(&mut cmd, &passthrough);
+        let removed = cmd
+            .as_std()
+            .get_envs()
+            .any(|(key, value)| key == "Mixed_Case_Probe_Token" && value.is_none());
+        assert_eq!(removed, withheld, "{passthrough:?}");
+    }
+}
+
 // PATH normalisation runs only on Unix; Windows keeps the inherited PATH.
 #[cfg(unix)]
 #[test]

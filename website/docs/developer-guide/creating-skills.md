@@ -131,7 +131,7 @@ metadata:
 
 ### Environment Variable Requirements
 
-Skills can declare environment variables they need. When a skill is loaded via `skill_view`, its required vars are automatically registered for passthrough into sandboxed execution environments (terminal, execute_code).
+Skills can declare environment variables they need. Declaring a variable does not pass it to the terminal: the user adds its name to `terminal.env_passthrough`, as shown below.
 
 ```yaml
 required_environment_variables:
@@ -147,7 +147,7 @@ Each entry supports:
 - `help` (optional) — help text or URL for obtaining the value
 - `required_for` (optional) — describes which feature needs this variable
 
-Users can also manually configure passthrough variables in `config.yaml`:
+Users configure passthrough variables in `config.yaml`:
 
 ```yaml
 terminal:
@@ -173,7 +173,7 @@ required_environment_variables:
 The user can skip setup and keep loading the skill. Hermes never exposes the raw secret value to the model. Gateway and messaging sessions show local setup guidance instead of collecting secrets in-band.
 
 :::tip Sandbox Passthrough
-When your skill is loaded, any declared `required_environment_variables` that are set are **automatically passed through** to `execute_code` and `terminal` sandboxes — including remote backends like Docker and Modal. Your skill's scripts can access `$TENOR_API_KEY` (or `os.environ["TENOR_API_KEY"]` in Python) without the user needing to configure anything extra. See [Environment Variable Passthrough](/user-guide/security#environment-variable-passthrough) for details.
+Declared `required_environment_variables` are not passed to the `terminal` tool by themselves. Tell the user to add each name to `terminal.env_passthrough` in `config.yaml`. Your skill's scripts can then read `$TENOR_API_KEY` (or `os.environ["TENOR_API_KEY"]` in Python). See [Environment Variable Passthrough](/user-guide/security#environment-variable-passthrough) for details.
 :::
 
 Legacy `prerequisites.env_vars` remains supported as a backward-compatible alias.
