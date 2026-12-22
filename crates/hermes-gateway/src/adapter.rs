@@ -136,22 +136,18 @@ pub fn platform_http_client_builder() -> ClientBuilder {
 }
 
 /// Maximum number of same-origin HTTP redirects followed by platform API clients.
-pub(crate) const MAX_SAME_ORIGIN_REDIRECTS: usize = 10;
+const MAX_SAME_ORIGIN_REDIRECTS: usize = 10;
 
-/// Return `true` when `target` shares an exact tuple origin (scheme, host, and
-/// effective port) with `origin` and carries no embedded userinfo.
-pub(crate) fn is_same_origin(origin: &url::Url, target: &url::Url) -> bool {
+/// Compare every redirect with the initial request, including its effective port.
+fn allows_redirect(previous: &[url::Url], target: &url::Url) -> bool {
+    let Some(origin) = previous.first() else {
+        return false;
+    };
     if !target.username().is_empty() || target.password().is_some() {
         return false;
     }
     let origin = origin.origin();
     origin.is_tuple() && origin == target.origin()
-}
-
-pub(crate) fn allows_redirect(previous: &[url::Url], target: &url::Url) -> bool {
-    previous
-        .first()
-        .is_some_and(|first| is_same_origin(first, target))
 }
 
 fn same_origin_redirect_policy() -> reqwest::redirect::Policy {

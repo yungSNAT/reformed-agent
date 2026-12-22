@@ -6,7 +6,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 use url::Url;
 
-use super::{allows_redirect, is_same_origin, BasePlatformAdapter, MAX_SAME_ORIGIN_REDIRECTS};
+use super::{allows_redirect, BasePlatformAdapter, MAX_SAME_ORIGIN_REDIRECTS};
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(2);
 const API_KEY_VALUE: &str = "fixture-api-key-value";
@@ -122,7 +122,7 @@ async fn spawn_redirect_chain_server(total_hops: usize) -> (String, JoinHandle<(
 }
 
 #[test]
-fn is_same_origin_checks_tuple_origin_and_userinfo() {
+fn redirects_require_the_original_tuple_origin_and_no_userinfo() {
     let same_cases = [
         ("http://127.0.0.1:8080/a", "http://127.0.0.1:8080/b"),
         ("https://example.invalid/a", "https://example.invalid:443/b"),
@@ -133,7 +133,7 @@ fn is_same_origin_checks_tuple_origin_and_userinfo() {
         let origin = Url::parse(origin).expect("origin url");
         let target = Url::parse(target).expect("target url");
         assert!(
-            is_same_origin(&origin, &target),
+            allows_redirect(std::slice::from_ref(&origin), &target),
             "expected same origin: {origin} -> {target}"
         );
     }
@@ -156,7 +156,7 @@ fn is_same_origin_checks_tuple_origin_and_userinfo() {
         let origin = Url::parse(origin).expect("origin url");
         let target = Url::parse(target).expect("target url");
         assert!(
-            !is_same_origin(&origin, &target),
+            !allows_redirect(std::slice::from_ref(&origin), &target),
             "expected rejection: {origin} -> {target}"
         );
     }
@@ -164,7 +164,12 @@ fn is_same_origin_checks_tuple_origin_and_userinfo() {
     let sample_origin = Url::parse("http://127.0.0.1:8080/a").expect("sample origin");
     let sample_target = Url::parse("http://127.0.0.1:8080/b").expect("sample target");
     assert!(!allows_redirect(&[], &sample_target));
-    assert!(allows_redirect(&[sample_origin], &sample_target));
+    assert!(allows_redirect(
+        std::slice::from_ref(&sample_origin),
+        &sample_target
+    ));
+    let other = Url::parse("https://example.invalid/").expect("other origin");
+    assert!(!allows_redirect(&[sample_origin, other.clone()], &other));
 }
 
 #[tokio::test]
