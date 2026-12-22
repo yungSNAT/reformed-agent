@@ -422,8 +422,8 @@ impl AgentLoop {
             );
             let message = Self::tool_result_message_from_execution(&result, tool_calls);
             if state.finalizers_apply && !result.is_error {
-                if let Some(file) = completed_file(tool_calls, &message) {
-                    state.completed_files.push(file);
+                if let Some(files) = completed_files(tool_calls, &message) {
+                    state.completed_files.extend(files);
                 }
             }
             state.ctx.add_message(message);

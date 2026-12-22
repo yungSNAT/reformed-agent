@@ -49,7 +49,7 @@ enum CompletedFile {
     Patch(String),
 }
 
-fn completed_file(calls: &[ToolCall], result: &Message) -> Option<CompletedFile> {
+fn completed_files(calls: &[ToolCall], result: &Message) -> Option<Vec<CompletedFile>> {
     if result.role != MessageRole::Tool {
         return None;
     }
@@ -61,41 +61,108 @@ fn completed_file(calls: &[ToolCall], result: &Message) -> Option<CompletedFile>
     let call = calls
         .iter()
         .find(|call| &call.id == id && call.function.name == name)?;
-    let body: Value = serde_json::from_str(result.content.as_deref()?).ok()?;
+    let mut text = result.content.as_deref()?;
+    if name == "patch" {
+        // Both patch formats can append a stale-read warning after the JSON.
+        text = text.split("\n\nWarning: ").next()?;
+    }
+    let body: Value = serde_json::from_str(text).ok()?;
     if body.get("error").is_some() {
         return None;
     }
     let args: Value = serde_json::from_str(&call.function.arguments).ok()?;
-    let path = args["path"]
-        .as_str()
-        .filter(|path| !path.trim().is_empty())?;
-    match name {
-        "read_file" if body["result"].is_string() => Some(CompletedFile::Read(path.to_owned())),
-        "patch" if body["status"] == "ok" => Some(CompletedFile::Patch(path.to_owned())),
-        _ => None,
+    let path = args["path"].as_str().filter(|s| !s.trim().is_empty());
+    if name == "read_file" && body["result"].is_string() {
+        return Some(vec![CompletedFile::Read(path?.to_owned())]);
     }
+    if name != "patch" || body["status"] != "ok" {
+        return None;
+    }
+    if body.get("files_modified").is_none() {
+        let edited = body["replacements"].as_u64().is_some_and(|n| n > 0)
+            || body["addressing"] == "hashline";
+        let file = path?;
+        return edited.then(|| vec![CompletedFile::Patch(file.to_owned())]);
+    }
+    args["patch"].as_str().filter(|s| !s.trim().is_empty())?;
+
+    // V4A returns the actual absolute paths, including both ends of a move.
+    let mut files = Vec::new();
+    let base = std::env::var_os("TERMINAL_CWD")
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::current_dir().ok());
+    for key in ["files_modified", "files_created", "files_deleted"] {
+        for item in body[key].as_array()? {
+            let name = item.as_str()?;
+            let parts = if key == "files_modified" { 2 } else { 1 };
+            for file in name.splitn(parts, " -> ") {
+                if file.trim().is_empty() {
+                    return None;
+                }
+                files.push(CompletedFile::Patch(file.to_owned()));
+                if let Some(relative) = base
+                    .as_ref()
+                    .and_then(|base| std::path::Path::new(file).strip_prefix(base).ok())
+                    .and_then(|path| path.to_str())
+                    .filter(|s| !s.is_empty())
+                {
+                    files.push(CompletedFile::Patch(relative.to_owned()));
+                }
+            }
+        }
+    }
+    Some(files)
 }
 
-fn names_file(text: &str, path: &str) -> bool {
-    text.match_indices(path).any(|(at, _)| {
-        // Keep leading dots and internal spaces, even inside quotes or
-        // asterisk emphasis. An underscore can begin or end a file name.
+fn file_mentions<'a>(
+    text: &'a str,
+    path: &'a str,
+) -> impl Iterator<Item = std::ops::Range<usize>> + 'a {
+    text.match_indices(path).filter_map(move |(at, file)| {
+        // Keep leading dots and internal spaces. An underscore can be part of a file name.
         let before = text[..at].trim_end_matches(['`', '\'', '"', '(', '[', '*']);
-        let after = text[at + path.len()..]
+        let end = at + file.len();
+        let after = text[end..]
             .trim_start_matches(['`', '\'', '"', ')', ']', ',', ';', ':', '.', '?', '!', '*']);
-        before.chars().next_back().is_none_or(char::is_whitespace)
-            && after.chars().next().is_none_or(char::is_whitespace)
+        (before.chars().next_back().is_none_or(char::is_whitespace)
+            && after.chars().next().is_none_or(char::is_whitespace))
+        .then_some(at..end)
     })
+}
+
+fn all_named_files_completed<'a>(user: &str, paths: impl Iterator<Item = &'a str>) -> bool {
+    // Mask exact mentions at their original byte offsets. A word in a quoted path
+    // cannot account for a second file with that name elsewhere in the request.
+    let mut remaining = user.to_owned();
+    let mut matched = false;
+    for path in paths {
+        for span in file_mentions(user, path) {
+            remaining.replace_range(span, &" ".repeat(path.len()));
+            matched = true;
+        }
+    }
+    matched
+        && remaining.split_whitespace().all(|raw| {
+            let word = raw
+                .trim_start_matches(['`', '\'', '"', '(', '[', '*'])
+                .trim_end_matches(['`', '\'', '"', ')', ']', ',', ';', ':', '.', '?', '!', '*']);
+            !word.contains(['/', '\\'])
+                && (std::path::Path::new(word).extension().is_none() || word.parse::<f64>().is_ok())
+        })
 }
 
 fn completed_requested_edit(messages: &[Message], files: &[CompletedFile]) -> bool {
     let Some(user) = latest_user_content(messages) else {
         return false;
     };
-    files
-        .iter()
-        .any(|file| matches!(file, CompletedFile::Patch(path) if names_file(&user, path)))
-        && !detect_research_evidence_intent(messages)
+    all_named_files_completed(
+        &user,
+        files.iter().filter_map(|file| match file {
+            CompletedFile::Patch(path) => Some(path.as_str()),
+            CompletedFile::Read(_) => None,
+        }),
+    ) && !detect_research_evidence_intent(messages)
 }
 
 fn finalizer_task_focus_requires_retry(
@@ -117,15 +184,17 @@ fn finalizer_task_focus_requires_retry(
     let user = latest_user_content(task).unwrap_or_default();
     // The action itself ties a reply to the requested file. A concise answer need not
     // repeat the path. Reading a file alone is insufficient evidence of an edit.
-    if files.iter().any(|file| match file {
+    let completed = files.iter().filter_map(|file| match file {
         CompletedFile::Read(path) => {
-            names_file(&user, path)
-                && ((anchors.as_slice() == ["read_file"] && names_file(assistant_text, path))
-                    || (anchors.contains(&path.to_ascii_lowercase())
-                        && !detect_execution_required_intent(task)))
+            let named = anchors.as_slice() == ["read_file"]
+                && file_mentions(assistant_text, path).next().is_some();
+            let read_only = anchors.contains(&path.to_ascii_lowercase())
+                && !detect_execution_required_intent(task);
+            (named || read_only).then_some(path.as_str())
         }
-        CompletedFile::Patch(path) => names_file(&user, path),
-    }) {
+        CompletedFile::Patch(path) => Some(path.as_str()),
+    });
+    if all_named_files_completed(&user, completed) {
         return false;
     }
     let lower = assistant_text.to_ascii_lowercase();

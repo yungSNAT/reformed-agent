@@ -35,7 +35,8 @@ fn retry(messages: &[Message], reply: &str) -> bool {
     let turn = &messages[start..];
     let reads = turn
         .windows(2)
-        .filter_map(|pair| super::completed_file(pair[0].tool_calls.as_deref()?, &pair[1]))
+        .filter_map(|pair| super::completed_files(pair[0].tool_calls.as_deref()?, &pair[1]))
+        .flatten()
         .collect::<Vec<_>>();
     finalizer_task_focus_requires_retry(&turn[..1], &reads, reply, 0)
 }
@@ -176,6 +177,10 @@ fn completed_work_must_belong_to_the_requested_file() {
     messages[1].tool_calls.as_mut().unwrap()[0].function.name = "patch".to_owned();
     for (id, body, expected) in [
         ("read1", r#"{"status":"ok","replacements":1}"#, false),
+        ("read1", r#"{"status":"ok"}"#, true),
+        ("read1", r#"{"status":"ok","replacements":0}"#, true),
+        ("read1", r#"{"status":"ok","files_modified":false}"#, true),
+        ("read1", r#"{"status":"ok","addressing":"hashline"}"#, false),
         ("other", r#"{"status":"ok"}"#, true),
         ("read1", r#"{"status":"ok","error":"failed"}"#, true),
         ("read1", r#"{"result":"ok"}"#, true),
@@ -194,11 +199,19 @@ fn completed_work_must_belong_to_the_requested_file() {
 }
 
 #[test]
+fn a_word_in_a_longer_path_does_not_count_as_a_second_file() {
+    use super::{completed_requested_edit, CompletedFile};
+    let user = [Message::user("Fix `first page.rs` and page.rs.")];
+    let partial = [CompletedFile::Patch("first page.rs".into())];
+    assert!(!completed_requested_edit(&user, &partial));
+}
+
+#[test]
 fn a_rewrite_keeps_only_reads_from_the_opening_request() {
     let mut messages = turn();
     let first = crate::steer::TurnSteers::new(&messages);
-    let path =
-        super::completed_file(messages[1].tool_calls.as_deref().unwrap(), &messages[2]).unwrap();
+    let paths =
+        super::completed_files(messages[1].tool_calls.as_deref().unwrap(), &messages[2]).unwrap();
     messages.push(Message::user("Re-issue the final response now."));
     messages.push(Message::user(PROMPT));
     let second = crate::steer::TurnSteers::new(&messages);
@@ -206,8 +219,106 @@ fn a_rewrite_keeps_only_reads_from_the_opening_request() {
         finalizer_task_focus_requires_retry(turn.turn_user.as_slice(), reads, ANSWER, 0)
     };
     messages.clear();
-    assert!(!retry(&first, std::slice::from_ref(&path)));
+    assert!(!retry(&first, &paths));
     assert!(retry(&second, &[]));
-    assert!(!retry(&second, &[path]));
+    assert!(!retry(&second, &paths));
     assert!(!retry(&crate::steer::TurnSteers::new(&[]), &[]));
+}
+
+#[test]
+fn a_partial_result_cannot_stand_in_for_a_multifile_request() {
+    use super::{completed_requested_edit, CompletedFile};
+    for (verb, kind) in [
+        ("Read", CompletedFile::Read as fn(String) -> CompletedFile),
+        ("Fix", CompletedFile::Patch),
+    ] {
+        let user = [Message::user(format!("{verb} src/a.rs and src/b.rs."))];
+        let files = [kind("src/a.rs".into()), kind("src/b.rs".into())];
+        let retry =
+            |files: &[CompletedFile]| finalizer_task_focus_requires_retry(&user, files, "Done.", 0);
+        assert!(retry(&files[..1]));
+        assert!(!retry(&files));
+        assert!(!completed_requested_edit(&user, &files[..1]));
+        assert_eq!(completed_requested_edit(&user, &files), verb == "Fix");
+    }
+}
+
+#[test]
+fn patch_evidence_survives_a_warning_but_not_a_failed_or_malformed_reply() {
+    let mut messages = turn();
+    messages[0] = Message::user("Fix src/a.rs.");
+    let call = &mut messages[1].tool_calls.as_mut().unwrap()[0];
+    call.function.name = "patch".into();
+    call.function.arguments = json!({"path":"src/a.rs"}).to_string();
+    let ok = r#"{"status":"ok","replacements":1}"#;
+    for (tail, expected) in [
+        (
+            "\n\nWarning: src/a.rs was modified since you last read it.",
+            false,
+        ),
+        ("\n\nnot a warning", true),
+        (" garbage", true),
+    ] {
+        messages[2] = Message::tool_result_with_name("read1", "patch", format!("{ok}{tail}"));
+        assert_eq!(retry(&messages, "Done."), expected, "{tail}");
+    }
+    messages[2] = Message::tool_result_with_name("read1", "patch", ok);
+    messages[2].role = hermes_core::MessageRole::Assistant;
+    assert!(retry(&messages, "Done."));
+}
+
+#[test]
+fn a_multifile_patch_tracks_every_reported_path_and_move() {
+    let mut messages = turn();
+    messages[0] = Message::user("Fix /src/a.rs, /src/b.rs, /src/c.rs and /src/d.rs.");
+    let call = &mut messages[1].tool_calls.as_mut().unwrap()[0];
+    call.function.name = "patch".into();
+    call.function.arguments =
+        json!({"patch": "*** Begin Patch\n*** Move to: /src/b.rs\n*** End Patch"}).to_string();
+    let mut result = json!({
+        "status":"ok",
+        "files_modified":["/src/a.rs -> /src/b.rs"],
+        "files_created":["/src/c.rs"],
+        "files_deleted":["/src/d.rs"],
+    });
+    messages[2] = Message::tool_result_with_name("read1", "patch", result.to_string());
+    assert!(!retry(&messages, "Applied."));
+    result["files_deleted"] = json!([]);
+    messages[2] = Message::tool_result_with_name("read1", "patch", result.to_string());
+    assert!(retry(&messages, "Applied."));
+}
+
+#[test]
+fn multifile_patch_uses_workspace_relative_paths_without_guessing_a_basename() {
+    let base = std::env::var_os("TERMINAL_CWD")
+        .filter(|cwd| !cwd.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::env::current_dir().unwrap());
+    let mut messages = turn();
+    messages[0] = Message::user("Fix `score.rs` using 3.14.");
+    let call = &mut messages[1].tool_calls.as_mut().unwrap()[0];
+    call.function.name = "patch".into();
+    call.function.arguments =
+        json!({"patch": "*** Begin Patch\n*** Add File: score.rs\n+ok\n*** End Patch"}).to_string();
+    for (files, expected) in [
+        (json!([base.join("score.rs")]), false),
+        (json!([base.join("other/score.rs")]), true),
+        (json!([base.join("score.rs"), " "]), true),
+        (json!([base.join("score.rs"), 5]), true),
+    ] {
+        let result =
+            json!({"status":"ok","files_created":files,"files_deleted":[],"files_modified":[]});
+        messages[2] = Message::tool_result_with_name("read1", "patch", result.to_string());
+        assert_eq!(retry(&messages, "Done."), expected);
+    }
+    messages[1].tool_calls.as_mut().unwrap()[0]
+        .function
+        .arguments = json!({"path":"score.rs","patch":" "}).to_string();
+    for key in ["files_modified", "files_created", "files_deleted"] {
+        let mut body =
+            json!({"status":"ok","files_created":[],"files_deleted":[],"files_modified":[]});
+        body[key] = json!(["score.rs"]);
+        messages[2] = Message::tool_result_with_name("read1", "patch", body.to_string());
+        assert!(retry(&messages, "Done."), "{key}");
+    }
 }
