@@ -2,6 +2,9 @@
 impl ImageGenBackend for FalImageGenBackend {
     async fn generate(&self, request: ImageGenerateRequest) -> Result<String, ToolError> {
         let prepared = self.prepare_request(&request)?;
+        if matches!(&self.transport, FalTransport::Direct { api_key } if api_key.trim().is_empty()) {
+            return Err(ToolError::ExecutionFailed(FAL_UNCONFIGURED.into()));
+        }
         let url = self.transport.submit_url(&prepared.endpoint);
         let (auth_name, auth_value) = self.transport.auth_header();
 
