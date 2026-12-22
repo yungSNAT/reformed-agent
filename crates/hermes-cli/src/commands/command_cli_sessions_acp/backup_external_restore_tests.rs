@@ -371,13 +371,15 @@ fn declared_symlink_root_restores_while_escaping_dangling_and_leaf_links_fail_cl
 
     let archive = open_tar_gz(&archive_path);
     let report = restore_backup_archive_with_roots(archive, &hermes, &roots).unwrap();
+    assert_eq!((report.restored, report.restored_external), (1, 1));
     assert_eq!(
-        (
-            report.restored,
-            report.restored_external,
-            report.skipped.len()
-        ),
-        (1, 1, 3)
+        report.skipped,
+        [
+            "external/.openviking/escape_ssh/authorized_keys",
+            "external/.openviking/dangling/file.txt",
+            "external/.openviking/leaf_link.json",
+            "hermes/escape_out/pwned.txt",
+        ]
     );
     assert_eq!(
         std::fs::read_to_string(real_ov.join("auth.json")).unwrap(),
