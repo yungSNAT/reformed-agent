@@ -361,8 +361,9 @@ pub struct AgentConfig {
     #[serde(default = "default_max_delegate_depth")]
     pub max_delegate_depth: u32,
 
-    /// `delegation.max_iterations`: each child agent's turn cap. `None` is
-    /// `DEFAULT_SUB_AGENT_MAX_TURNS`; `Some(0)` opts out of a turn cap.
+    /// `delegation.max_iterations`: each child agent's turn cap. `None` and
+    /// `Some(0)` leave turns uncapped (`DEFAULT_SUB_AGENT_MAX_TURNS == 0`); a
+    /// positive value restores a cap.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delegation_max_iterations: Option<u32>,
 

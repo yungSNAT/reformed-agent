@@ -49,8 +49,9 @@ pub type BackgroundDelegationCallback = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// Default wall-clock cap for a single child agent turn-chain.
 pub const DEFAULT_SUB_AGENT_TIMEOUT_SECS: u64 = 600;
-/// Each child's turn cap when `delegation.max_iterations` is unset.
-pub const DEFAULT_SUB_AGENT_MAX_TURNS: u32 = 50;
+/// Each child's turn cap when `delegation.max_iterations` is unset (`0` = no turn cap,
+/// matching upstream v1.0).
+pub const DEFAULT_SUB_AGENT_MAX_TURNS: u32 = 0;
 
 /// Lineage record persisted to disk for each spawned sub-agent.
 ///
@@ -440,8 +441,9 @@ impl SubAgentOrchestrator {
         // A child runs to the end unattended: nothing waits on its cache.
         child.prompt_caching.keep_alive.max_pings = 0;
         child.session_id = Some(child_session_id);
-        // `delegation.max_iterations` caps each child, 50 turns when unset.
-        // Zero lifts the turn cap. The timeout and cancellation are cooperative.
+        // `delegation.max_iterations` restores a per-child turn cap; unset or 0
+        // leaves turns uncapped (matching upstream v1.0). Timeout, cost budget
+        // and parent cancellation still bound the run.
         child.max_turns = parent
             .delegation_max_iterations
             .unwrap_or(DEFAULT_SUB_AGENT_MAX_TURNS);
@@ -730,7 +732,10 @@ fn format_background_delegation_notification(output: &str) -> String {
 mod tests {
     use super::*;
     use futures::stream::{BoxStream, StreamExt};
-    use hermes_core::{JsonSchema, LlmResponse, StreamChunk, ToolSchema, UsageStats};
+    use hermes_core::{
+        FunctionCall, JsonSchema, LlmResponse, StreamChunk, ToolCall, ToolSchema, UsageStats,
+    };
+    use std::sync::atomic::AtomicUsize;
     use std::sync::{Arc, Mutex};
 
     struct TestProvider<F>(F);
@@ -1009,16 +1014,17 @@ mod tests {
         }))
     }
 
-    /// Run one child of `provider` with the given turn cap, interrupt,
-    /// timeout and parent budget; returns the parsed result.
-    async fn run_endless_child(
+    /// Run one child of `provider` with the given turn cap, tool registry,
+    /// interrupt, timeout and parent budget; returns the parsed result.
+    async fn run_test_child(
         max_iterations: Option<u32>,
+        tool_registry: Arc<ToolRegistry>,
         provider: Arc<dyn LlmProvider>,
         interrupt: InterruptController,
         timeout: Duration,
         budget: Option<f64>,
     ) -> serde_json::Value {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tempfile::tempdir().expect("tempdir");
         let orchestrator = Arc::new(SubAgentOrchestrator::new(SubAgentOrchestratorConfig {
             parent_config: AgentConfig {
                 model: "anthropic:claude-haiku-5-5".into(),
@@ -1028,7 +1034,7 @@ mod tests {
                 delegation_max_iterations: max_iterations,
                 ..AgentConfig::default()
             },
-            tool_registry: Arc::new(ToolRegistry::new()),
+            tool_registry,
             llm_provider: provider,
             parent_credential_pool: None,
             parent_interrupt: interrupt,
@@ -1047,15 +1053,17 @@ mod tests {
                 ..Default::default()
             })
             .await;
-        serde_json::from_str(&out).unwrap()
+        serde_json::from_str(&out).expect("json")
     }
 
     #[tokio::test]
-    async fn a_child_without_a_turn_cap_still_stops_on_budget_timeout_and_interrupt() {
+    async fn a_child_without_a_turn_cap_still_stops_on_budget_and_timeout() {
+        let empty_tools = Arc::new(ToolRegistry::new());
         // Stop before the third invalid tool call would end the loop independently.
         assert!(AgentConfig::default().invalid_tool_call_max_retries > 2);
-        let parsed = run_endless_child(
+        let parsed = run_test_child(
             Some(2),
+            empty_tools.clone(),
             endless_provider(Duration::ZERO, None, Arc::default()),
             InterruptController::new(),
             Duration::from_secs(30),
@@ -1066,15 +1074,16 @@ mod tests {
         assert_eq!(parsed["total_turns"], 2, "{parsed}");
         assert_eq!(parsed["finished_naturally"], false, "{parsed}");
 
-        // Turn cap opted out: the parent's remaining budget ($0.01) stops it
+        // Unset default (no turn cap): the parent's remaining budget ($0.01) stops it
         // at the second turn, each priced at $0.006 (60,000 Haiku prompt tokens).
         let priced = UsageStats {
             prompt_tokens: 60_000, // nosemgrep: codacy.yaml.security.hard-coded-tokens
             total_tokens: 60_000,  // nosemgrep: codacy.yaml.security.hard-coded-tokens
             ..UsageStats::default()
         };
-        let parsed = run_endless_child(
-            Some(0),
+        let parsed = run_test_child(
+            None,
+            empty_tools.clone(),
             endless_provider(Duration::ZERO, Some(priced), Arc::default()),
             InterruptController::new(),
             Duration::from_secs(30),
@@ -1084,10 +1093,11 @@ mod tests {
         assert_eq!(parsed["total_turns"], 2, "{parsed}");
         assert_eq!(parsed["finished_naturally"], false, "{parsed}");
 
-        // No turn cap and no budget: the wall-clock timeout stops it.
+        // Unset default and no budget: the wall-clock timeout stops it.
         let slow = endless_provider(Duration::from_millis(20), None, Arc::default());
-        let parsed = run_endless_child(
-            Some(0),
+        let parsed = run_test_child(
+            None,
+            empty_tools,
             slow,
             InterruptController::new(),
             Duration::from_millis(45),
@@ -1095,8 +1105,11 @@ mod tests {
         )
         .await;
         assert_eq!(parsed["status"], "timeout", "{parsed}");
+    }
 
-        // No turn cap and no budget: a parent interrupt cancels it mid-flight,
+    #[tokio::test]
+    async fn a_child_without_a_turn_cap_still_stops_on_interrupt() {
+        // Explicit zero and no budget: a parent interrupt cancels it mid-flight,
         // well before a 5 s timeout.
         let interrupt = InterruptController::new();
         let entered = Arc::new(tokio::sync::Notify::new());
@@ -1111,14 +1124,94 @@ mod tests {
             }
         });
         let started = std::time::Instant::now();
-        let parsed =
-            run_endless_child(Some(0), live, interrupt, Duration::from_secs(5), None).await;
-        trigger.await.unwrap();
+        let parsed = run_test_child(
+            Some(0),
+            Arc::new(ToolRegistry::new()),
+            live,
+            interrupt,
+            Duration::from_secs(5),
+            None,
+        )
+        .await;
+        trigger.await.expect("trigger task");
         assert!(
             started.elapsed() < Duration::from_secs(2),
             "must stop before 5s timeout"
         );
         assert_eq!(parsed["status"], "cancelled", "{parsed}");
+    }
+
+    fn counting_tool_provider(tool_turns: usize) -> Arc<dyn LlmProvider> {
+        let turn = Arc::new(AtomicUsize::new(0));
+        Arc::new(TestProvider(move |_: &[Message], _: &[ToolSchema]| {
+            let n = turn.fetch_add(1, Ordering::Relaxed);
+            async move {
+                let (message, finish_reason) = if n < tool_turns {
+                    (
+                        Message::assistant_with_tool_calls(
+                            None,
+                            vec![ToolCall {
+                                id: format!("step-{n}"),
+                                function: FunctionCall {
+                                    name: "step".into(),
+                                    arguments: format!(r#"{{"n":{n}}}"#),
+                                },
+                                extra_content: None,
+                            }],
+                        ),
+                        "tool_calls",
+                    )
+                } else {
+                    (Message::assistant("step output ready"), "stop")
+                };
+                Ok(LlmResponse {
+                    message,
+                    usage: None,
+                    model: "claude-haiku-5-5".into(),
+                    finish_reason: Some(finish_reason.into()),
+                })
+            }
+        }))
+    }
+
+    #[tokio::test]
+    async fn default_child_runs_past_former_turn_caps_until_explicitly_capped() {
+        let mut registry = ToolRegistry::new();
+        registry.register(
+            "step",
+            ToolSchema::new("step", "Step", JsonSchema::new("object")),
+            Arc::new(|args| Ok(format!("ok:{args}"))),
+        );
+        let registry = Arc::new(registry);
+
+        // 51 tool turns plus final completion exceeds both former 12 and 50 caps.
+        let uncapped = run_test_child(
+            None,
+            registry.clone(),
+            counting_tool_provider(51),
+            InterruptController::new(),
+            Duration::from_secs(30),
+            None,
+        )
+        .await;
+        assert_eq!(uncapped["status"], "completed", "{uncapped}");
+        assert_eq!(uncapped["total_turns"], 52, "{uncapped}");
+        assert_eq!(uncapped["finished_naturally"], true, "{uncapped}");
+        assert_eq!(uncapped["result"], "step output ready", "{uncapped}");
+
+        // Setting delegation.max_iterations restores a turn cap.
+        let capped = run_test_child(
+            Some(3),
+            registry,
+            counting_tool_provider(51),
+            InterruptController::new(),
+            Duration::from_secs(30),
+            None,
+        )
+        .await;
+        assert_eq!(capped["status"], "completed", "{capped}");
+        assert_eq!(capped["total_turns"], 3, "{capped}");
+        assert_eq!(capped["finished_naturally"], false, "{capped}");
     }
 
     #[tokio::test]
@@ -1208,14 +1301,14 @@ mod tests {
     }
 
     #[test]
-    fn build_child_config_caps_turns_at_the_default_unless_configured() {
+    fn build_child_config_leaves_turns_uncapped_unless_configured() {
         let parent = AgentConfig {
             max_turns: 20,
             model: "m".into(),
             session_id: Some("root".into()),
             ..AgentConfig::default()
         };
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tempfile::tempdir().expect("tempdir");
         let mut orch = SubAgentOrchestrator::new(SubAgentOrchestratorConfig {
             parent_config: parent,
             tool_registry: Arc::new(ToolRegistry::new()),
@@ -1236,7 +1329,7 @@ mod tests {
             ..Default::default()
         };
         let child = orch.build_child_config(&request, "subagent-test");
-        assert_eq!(child.max_turns, 50, "the default cap");
+        assert_eq!(child.max_turns, 0, "no turn cap by default");
         for (configured, turns) in [(Some(7), 7), (Some(0), 0)] {
             orch.cfg.parent_config.delegation_max_iterations = configured;
             let child = orch.build_child_config(&request, "subagent-test");

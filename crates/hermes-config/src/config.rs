@@ -294,8 +294,8 @@ pub struct DelegationConfig {
     /// Optional direct API key override for delegated child agents.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key: Option<String>,
-    /// Turn cap for each child agent. `None` (unset) keeps the runtime's
-    /// default cap; `Some(0)` is an explicit opt-out of any turn cap.
+    /// Turn cap for each child agent. `None` (unset) and `Some(0)` leave child
+    /// turns uncapped (matching upstream v1.0); a positive value sets a cap.
     #[serde(
         default,
         deserialize_with = "deserialize_turn_limit",
@@ -325,7 +325,7 @@ where
         _ => None,
     };
     if n.is_none() {
-        tracing::warn!("invalid delegation.max_iterations, using the default cap");
+        tracing::warn!("invalid delegation.max_iterations, using the default (no turn cap)");
     }
     Ok(n.map(|n| u32::try_from(n.max(0)).unwrap_or(u32::MAX)))
 }
