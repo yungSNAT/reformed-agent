@@ -44,7 +44,7 @@ benchmark. The other columns were read from source unless a link says otherwise.
 | Chat platforms | Released, tested | 17 built in | 21 bundled; more as catalogue plugins | 5 or 6 in the ports read; more than 20 in another tool | Read |
 | Where commands run | Released | Local, Docker, SSH and Singularity | Local, Docker, SSH, Modal, Daytona and Vercel; Singularity as a plugin | Fewer in the ports read | Read |
 | Unattended turns | Released, tested | Refuse to push, merge or release | Refuse to merge, release or push to the default branch; other branches are allowed | Not checked | Read |
-| Desktop prompts | Released, tested | Stored before they are accepted; never run twice after a restart | Restart marker and automatic continuation | Yes | Read |
+| Desktop prompts | Partial | With the admissions store, prompts are saved before acceptance. A gateway that cannot claim or recover the store accepts prompts in memory only. A restart can lose them. | Restart marker and automatic continuation | Yes | Read |
 | Large tool results | Released, tested | Originals archived before they are shortened | Old results pruned; search recovers them | Yes | Read |
 | Duplicate cron runs | Released, tested | File locks and a saved claim before each run | Same, plus a run ledger | Yes | Read |
 | Moving from Hermes Agent | Released, tested | [`reformed migrate`](../../README.md) previews and then copies config, sessions, memory, skills and cron. Saved sign-ins are not moved | Not applicable | Yes | Read |
