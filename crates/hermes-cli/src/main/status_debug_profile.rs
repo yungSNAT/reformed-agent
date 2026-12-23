@@ -184,35 +184,39 @@ fn debug_pending_pastes_path(reports_dir: &Path) -> PathBuf {
     reports_dir.join(DEBUG_PENDING_PASTES_FILE)
 }
 
-fn best_effort_sweep_expired_pending_pastes(reports_dir: &Path, now_unix: i64) -> usize {
-    sweep_expired_pending_pastes(reports_dir, now_unix).unwrap_or(0)
+fn best_effort_sweep_expired_pending_pastes(reports_dir: &Path, now_unix: i64) -> Vec<String> {
+    sweep_expired_pending_pastes(reports_dir, now_unix).unwrap_or_default()
 }
 
-fn sweep_expired_pending_pastes(reports_dir: &Path, now_unix: i64) -> Result<usize, AgentError> {
+/// Forgets the share links that are past their day, and returns them.
+fn sweep_expired_pending_pastes(
+    reports_dir: &Path,
+    now_unix: i64,
+) -> Result<Vec<String>, AgentError> {
     let store = debug_pending_pastes_path(reports_dir);
     if !store.exists() {
-        return Ok(0);
+        return Ok(Vec::new());
     }
     let content = std::fs::read_to_string(&store)
         .map_err(|e| AgentError::Io(format!("read {}: {}", store.display(), e)))?;
     let entries: Vec<PendingPasteDelete> = serde_json::from_str(&content).unwrap_or_default();
     if entries.is_empty() {
         let _ = std::fs::remove_file(&store);
-        return Ok(0);
+        return Ok(Vec::new());
     }
 
     let mut kept: Vec<PendingPasteDelete> = Vec::new();
-    let mut removed = 0usize;
+    let mut removed = Vec::new();
     for entry in entries {
         if entry.expires_at_unix <= now_unix {
-            removed += 1;
+            removed.push(entry.url);
         } else {
             kept.push(entry);
         }
     }
 
-    if removed == 0 {
-        return Ok(0);
+    if removed.is_empty() {
+        return Ok(removed);
     }
 
     if kept.is_empty() {
@@ -539,13 +543,20 @@ async fn confirm_debug_upload(yes: bool, terminal: bool) -> Result<bool, AgentEr
     }
 }
 
+/// The command that deletes a shared page. In Windows PowerShell, `curl` alone is another program.
+fn paste_delete_command(link: &str) -> String {
+    const CURL: &str = if cfg!(windows) { "curl.exe" } else { "curl" };
+    format!("  {CURL} -X DELETE {link}")
+}
+
+/// Uploads the report and returns what to tell the person.
 async fn upload_debug_report(
     reports_dir: &Path,
     path: &Path,
     report: String,
     expire: u32,
     request: reqwest::RequestBuilder,
-) {
+) -> String {
     match request
         .header("Content-Type", "text/plain; charset=utf-8")
         .body(report)
@@ -554,28 +565,24 @@ async fn upload_debug_report(
     {
         Ok(resp) if resp.status().is_success() => {
             let body = resp.text().await.unwrap_or_default();
-            println!("Shared debug report URL: {}", body.trim());
-            let _ = record_pending_paste(
-                reports_dir,
-                body.trim(),
-                expire,
-                jiff::Timestamp::now().as_second(),
-            );
+            let link = body.trim();
+            let now_unix = jiff::Timestamp::now().as_second();
+            let _ = record_pending_paste(reports_dir, link, expire, now_unix);
+            format!(
+                "Shared debug report URL: {link}\nTo delete that page, run:\n{}",
+                paste_delete_command(link)
+            )
         }
-        Ok(resp) => {
-            println!(
-                "Debug share upload failed with status {}. Local report kept at {}",
-                resp.status(),
-                path.display()
-            );
-        }
-        Err(e) => {
-            println!(
-                "Debug share upload failed: {}. Local report kept at {}",
-                e,
-                path.display()
-            );
-        }
+        Ok(resp) => format!(
+            "Debug share upload failed with status {}. Local report kept at {}",
+            resp.status(),
+            path.display()
+        ),
+        Err(e) => format!(
+            "Debug share upload failed: {}. Local report kept at {}",
+            e,
+            path.display()
+        ),
     }
 }
 
@@ -594,10 +601,14 @@ async fn run_debug(
         .map_err(|e| AgentError::Io(format!("mkdir {}: {}", reports_dir.display(), e)))?;
     let now_unix = jiff::Timestamp::now().as_second();
     let pending_removed = best_effort_sweep_expired_pending_pastes(&reports_dir, now_unix);
-    if pending_removed > 0 {
+    if !pending_removed.is_empty() {
         println!(
-            "Removed {pending_removed} old share link(s) from this computer. This does not delete the shared pages."
+            "Removed {} old share link(s) from this computer. This does not delete the shared pages. To delete them, run:",
+            pending_removed.len()
         );
+        for link in &pending_removed {
+            println!("{}", paste_delete_command(link));
+        }
     }
     let removed = prune_old_debug_reports(&reports_dir, expire)?;
     if removed > 0 {
@@ -622,11 +633,13 @@ async fn run_debug(
                     "The report holds the Reformed version, your operating system, folder paths (which can show your user name), the model, personality and chat platforms you use, the gateway's process number and the last {lines} log lines (which can hold chat text). Keys that Reformed recognises are masked, but read the report first."
                 );
                 println!(
-                    "It goes to paste.rs, a public page that anyone with the link can read. Reformed cannot take it down."
+                    "It goes to paste.rs, a public page that anyone with the link can read or delete. Reformed does not delete it for you. After the upload it shows the command that does."
                 );
                 if confirm_debug_upload(yes, oneshot_login_prompt_available()).await? {
                     let request = debug_paste_upload_request();
-                    upload_debug_report(&reports_dir, &path, report, expire, request).await;
+                    let outcome =
+                        upload_debug_report(&reports_dir, &path, report, expire, request).await;
+                    println!("{outcome}");
                 } else {
                     println!("Nothing was uploaded.");
                 }

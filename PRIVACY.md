@@ -10,7 +10,7 @@ Configuration, session transcripts, memory entries, installed skills, and logs a
 
 - **No default telemetry:** Reformed Agent does not send background telemetry, usage analytics, or crash reports by default.
 - **User-configured endpoints only:** Prompts, conversation context, and tool outputs are sent only to model providers, messaging gateways, search backends, web tools, or remote MCP servers that you explicitly configure and invoke.
-- **Debug reports:** `reformed debug` saves a report on your machine and uploads nothing. `reformed debug share` uploads one to paste.rs, a public site, only after you agree to it or pass `--yes`. Reformed Agent cannot take the public copy down.
+- **Debug reports:** `reformed debug` saves a report on your machine and uploads nothing. `reformed debug share` uploads one to paste.rs, a public site, only after you agree to it or pass `--yes`. Reformed Agent does not delete the public copy, but after the upload it shows the command that does.
 - **Third-party services:** When you connect an external provider or API, data sent to that endpoint is governed by that provider's own privacy policy.
 
 ## Credentials

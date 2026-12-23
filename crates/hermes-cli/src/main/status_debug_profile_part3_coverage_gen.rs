@@ -484,7 +484,7 @@ async fn debug_upload_records_success_and_retains_local_report_on_failure() {
         let started = jiff::Timestamp::now().as_second();
         let (path, saved) = save_debug_report(reports_dir, report).await.unwrap();
         assert_report_saved();
-        upload_debug_report(reports_dir, &path, saved, 2, client.post(target)).await;
+        let told = upload_debug_report(reports_dir, &path, saved, 2, client.post(target)).await;
         let latest = jiff::Timestamp::now().as_second();
         assert_report_saved();
         let pending = debug_pending_pastes_path(reports_dir);
@@ -493,8 +493,17 @@ async fn debug_upload_records_success_and_retains_local_report_on_failure() {
                 serde_json::from_slice(&std::fs::read(pending).unwrap()).unwrap();
             assert_eq!(entries.len(), 1);
             assert_eq!(entries[0].url, paste_url);
+            let curl = if cfg!(windows) { "curl.exe" } else { "curl" };
+            assert_eq!(
+                told,
+                format!(
+                    "Shared debug report URL: {paste_url}\nTo delete that page, run:\n  {curl} -X DELETE {paste_url}"
+                )
+            );
             assert!((started + 172_800..=latest + 172_800).contains(&entries[0].expires_at_unix));
         } else {
+            assert!(told.starts_with("Debug share upload failed"), "{told}");
+            assert!(told.ends_with(&path.display().to_string()), "{told}");
             assert!(!pending.exists());
         }
     }
