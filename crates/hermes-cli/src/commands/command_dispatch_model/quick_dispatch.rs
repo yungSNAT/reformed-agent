@@ -488,26 +488,32 @@ fn implicit_prompt_editor(dir: &std::path::Path, name: &str) -> Option<Command> 
     let uid = rustix::process::geteuid().as_raw();
     // Check both sides of a symlink. A sticky ancestor such as /tmp is fine
     // above a private directory, never as the directory supplying the editor.
-    for path in dir
-        .ancestors()
-        .chain(parent.ancestors())
-        .chain(binary.ancestors())
-    {
-        let meta = path.metadata().ok()?;
+    let trusted = |path: &std::path::Path, meta: std::fs::Metadata| {
         let writable = meta.mode() & 0o022 != 0;
         let sticky_parent = meta.is_dir()
             && meta.mode() & 0o1000 != 0
             && path != dir
             && path != parent
             && Some(path) != binary.parent();
-        if (meta.uid() != uid && meta.uid() != 0) || (writable && !sticky_parent) {
-            return None;
-        }
+        (meta.uid() == uid || meta.uid() == 0) && (!writable || sticky_parent)
+    };
+    if !dir
+        .ancestors()
+        .chain(parent.ancestors())
+        .chain(binary.ancestors())
+        .all(|path| path.metadata().is_ok_and(|meta| trusted(path, meta)))
+    {
+        return None;
     }
     // A script gets its invocation name from the path passed to the interpreter.
     // Keep a direct alias to the checked file, but do not follow a chain again.
     if let Ok(target) = candidate.read_link() {
-        if parent.join(target) == binary {
+        let direct = parent.join(target);
+        if direct.ancestors().all(|path| {
+            path.symlink_metadata()
+                .is_ok_and(|meta| !meta.is_symlink() && trusted(path, meta))
+        }) && direct.canonicalize().ok()? == binary
+        {
             return Some(Command::new(parent.join(name)));
         }
     }

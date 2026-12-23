@@ -1010,11 +1010,18 @@ note the fixtures"));
         assert_eq!(draft(), "trusted");
         std::fs::write(&actual, "#!/bin/sh\nprintf '%s' \"${0##*/}\" > \"$1\"\n").unwrap();
         assert_eq!(draft(), "editor");
+        std::fs::remove_file(&named).unwrap();
+        symlink("../../private/editor-driver", &named).unwrap();
+        assert_eq!(draft(), "editor");
         // An indirect alias must use the verified canonical script path.
         let indirect = second.join("driver");
         symlink(&actual, &indirect).unwrap();
         std::fs::remove_file(&named).unwrap();
         symlink("driver", &named).unwrap();
+        assert_eq!(draft(), "editor-driver");
+        symlink(actual.parent().unwrap(), second.join("via")).unwrap();
+        std::fs::remove_file(&named).unwrap();
+        symlink("via/editor-driver", &named).unwrap();
         assert_eq!(draft(), "editor-driver");
         {
             let _relative = EnvVarGuard::set("PATH", "bin:.");
