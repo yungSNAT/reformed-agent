@@ -10,8 +10,8 @@ pub struct GenericProvider {
     pub api_key: String,
     /// Default model identifier.
     pub model: String,
-    /// HTTP client.
-    client: Arc<Mutex<Client>>,
+    /// Lazily constructed HTTP client.
+    client: Arc<Mutex<Option<Client>>>,
     /// Optional total request timeout applied to newly-built clients.
     request_timeout: Option<Duration>,
     transport_policy: HttpTransportPolicy,
@@ -36,15 +36,12 @@ impl GenericProvider {
         api_key: impl Into<String>,
         model: impl Into<String>,
     ) -> Self {
-        let request_timeout = None;
         Self {
             base_url: base_url.into(),
             api_key: api_key.into(),
             model: model.into(),
-            client: Arc::new(Mutex::new(build_same_origin_provider_http_client(
-                request_timeout,
-            ))),
-            request_timeout,
+            client: Arc::new(Mutex::new(None)),
+            request_timeout: None,
             transport_policy: HttpTransportPolicy::SameOriginRedirect,
             direct_endpoint: false,
             completion_response_limit: None,
@@ -77,16 +74,14 @@ impl GenericProvider {
     /// Set an optional total request timeout used by this provider and rebuilds.
     pub fn with_optional_request_timeout_seconds(mut self, seconds: Option<f64>) -> Self {
         self.request_timeout = request_timeout_duration(seconds);
-        if let (Ok(client), Ok(mut cached)) = (self.build_client(), self.client.lock()) {
-            *cached = client;
-        }
+        self.client = Arc::new(Mutex::new(None));
         self
     }
 
     /// Connect directly to this endpoint, including after a transport rebuild.
     pub fn with_direct_endpoint(mut self) -> Result<Self, AgentError> {
         self.direct_endpoint = true;
-        self.client = Arc::new(Mutex::new(self.build_client()?));
+        self.client = Arc::new(Mutex::new(Some(self.build_client()?)));
         Ok(self)
     }
 
@@ -96,8 +91,7 @@ impl GenericProvider {
         policy: HttpTransportPolicy,
     ) -> Result<Self, AgentError> {
         self.transport_policy = policy;
-        let client = self.build_client()?;
-        self.client = Arc::new(Mutex::new(client));
+        self.client = Arc::new(Mutex::new(Some(self.build_client()?)));
         Ok(self)
     }
 
@@ -265,10 +259,11 @@ impl GenericProvider {
     }
 
     fn current_client(&self) -> Client {
-        self.client
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+        cached_provider_http_client(
+            &self.client,
+            self.request_timeout,
+            self.effective_transport_policy(),
+        )
     }
 
     fn effective_transport_policy(&self) -> HttpTransportPolicy {
@@ -291,7 +286,7 @@ impl GenericProvider {
     fn refresh_client(&self, reason: &str) {
         tracing::warn!("rebuilding primary HTTP client: {}", reason);
         if let (Ok(client), Ok(mut cached)) = (self.build_client(), self.client.lock()) {
-            *cached = client;
+            *cached = Some(client);
         }
         if let Ok(mut t) = self.client_refreshed_at.lock() {
             *t = Instant::now();
@@ -967,10 +962,7 @@ impl LlmProvider for GenericProvider {
         }
         if !resp.status().is_success() {
             let status = resp.status();
-            let body_text = resp
-                .text()
-                .await
-                .unwrap_or_else(|_| "<no body>".to_string());
+            let body_text = read_bounded_error_body(resp, MAX_ERROR_BODY_BYTES).await;
             return Err(AgentError::LlmApi(format!(
                 "API error {status}: {body_text}"
             )));
