@@ -6,9 +6,11 @@ use hermes_provider_runtime::{
     provider_runtime_diagnostic, validate_cloud_escalation, CloudEscalationPolicy,
 };
 
-const BLOCKED: &str = "This profile does not allow cloud providers, and this model needs one, \
-    so nothing was sent. Choose a model on this computer, or change safety.cloud_escalation in \
-    config.yaml, or in the settings file that sets it.";
+const BLOCKED: &str =
+    "This profile does not allow cloud providers, and this model is not known to \
+    run on this computer, so nothing was sent. Choose a local model (a server of your own goes \
+    under the provider name `custom`), or change safety.cloud_escalation in config.yaml, or in the \
+    settings file that sets it.";
 
 /// A call the rule refuses: the reason word of `setup.status`, and the text to show.
 pub(super) type Refusal = (&'static str, String);
