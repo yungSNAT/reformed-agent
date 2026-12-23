@@ -139,6 +139,19 @@ impl Target {
     }
 }
 
+/// This window's record, or else one that a window left under the other kind of gateway. Only 1
+/// of the 2 kinds can serve a profile at a time, so no other window answers for that turn.
+fn saved_for(state: &AppState) -> Option<(Target, Saved)> {
+    let own = Target::for_state(state)?;
+    let saved = read_saved(&own);
+    if !matches!(saved, Saved::Absent) {
+        return Some((own, saved));
+    }
+    let other = Target::new(&state.home_dir()?, !own.shared);
+    let saved = read_saved(&other);
+    Some((other, saved))
+}
+
 enum Saved {
     Absent,
     Valid { record: TurnRecord, bytes: Vec<u8> },
@@ -386,15 +399,15 @@ impl TurnLedger {
         state: &AppState,
         client: &RpcClient,
     ) -> Option<SessionHistory> {
-        let target = Target::for_state(state)?;
-        let (record, bytes) = {
+        let (target, record, bytes) = {
             let mut held = self.lock();
-            match read_saved(&target) {
+            let (target, saved) = saved_for(state)?;
+            match saved {
                 Saved::Absent => {
                     *held = None;
                     return None;
                 }
-                Saved::Valid { record, bytes } => (record, bytes),
+                Saved::Valid { record, bytes } => (target, record, bytes),
                 Saved::Invalid { bytes } => {
                     return self.settle(
                         &mut held,
