@@ -79,14 +79,14 @@ fn one_mute_is_live_after_the_clock_steps_back() {
 fn closed_intervals_are_pruned_after_the_retention_period() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let home = tmp.path();
-    set_mute(home, "a:1", Some(60.0), 0.0).expect("mute a:1");
-    set_mute(home, "b:2", None, 0.0).expect("mute b:2");
-    clear_mute(home, "b:2", 10.0).expect("clear b:2");
+    set_mute(&store_path(home), "a:1", Some(60.0), 0.0).expect("mute a:1");
+    set_mute(&store_path(home), "b:2", None, 0.0).expect("mute b:2");
+    clear_mute(&store_path(home), "b:2", 10.0).expect("clear b:2");
     assert!(load(home).contains_key("a:1"));
-    set_mute(home, "c:3", None, 10_000.0).expect("mute c:3");
+    set_mute(&store_path(home), "c:3", None, 10_000.0).expect("mute c:3");
     let store = load(home);
     assert!(!store.contains_key("a:1") && !store.contains_key("b:2"));
-    assert!(!clear_mute(home, "a:1", 10_000.0).expect("clear pruned a:1"));
+    assert!(!clear_mute(&store_path(home), "a:1", 10_000.0).expect("clear pruned a:1"));
 }
 
 #[test]
@@ -95,9 +95,6 @@ fn a_broken_store_reads_as_nothing_muted() {
     let home = tmp.path();
     std::fs::write(store_path(home), "not json").expect("write broken store");
     assert!(!is_muted(home, "a:1", 0.0));
-    assert!(!clear_mute(home, "a:1", 0.0).expect("clear_mute on broken store"));
-    let raw = std::fs::read_to_string(store_path(home)).expect("read broken store");
-    assert_eq!(raw, "not json", "clear_mute must not replace broken store");
     std::fs::write(
         store_path(home),
         r#"{"a:1": {"intervals": [[0, "x"], ["bad", 5], [1], 7]}, "b:2": 3,
@@ -107,19 +104,40 @@ fn a_broken_store_reads_as_nothing_muted() {
     assert!(!is_muted(home, "a:1", 1.0), "a malformed row mutes nothing");
     assert!(!is_muted(home, "b:2", 1.0));
     // The next write drops the malformed rows and keeps the valid mute.
-    set_mute(home, "e:5", None, 1.0).expect("mute e:5");
+    set_mute(&store_path(home), "e:5", None, 1.0).expect("mute e:5");
     assert!(!is_muted(home, "a:1", 1.0) && !load(home).contains_key("a:1"));
     assert!(is_muted(home, "d:4", 1.0));
-    // A write over a broken store logs a warning and starts from nothing.
-    std::fs::write(store_path(home), "not json").expect("write broken store");
-    set_mute(home, "c:3", None, 0.0).expect("replace broken store");
-    assert!(is_muted(home, "c:3", 0.0));
     // A store that exists but cannot be read at all reads as nothing muted.
     std::fs::remove_file(store_path(home)).expect("remove store file");
     std::fs::create_dir(store_path(home)).expect("create store dir");
     assert!(!is_muted(home, "c:3", 0.0));
     // Nor can it be replaced, which is reported.
     assert!(handle_mute(home, "c:3", "", || 0.0).starts_with("❌ Could not save the mute"));
+}
+
+#[test]
+fn a_store_that_cannot_be_read_is_left_as_it_was() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let home = tmp.path();
+    let path = store_path(home);
+    let stores: [&[u8]; 3] = [
+        // A mute to keep, beside a byte that is not UTF-8.
+        b"{\"a:1\": {\"intervals\": [[0, null]]}, \"\xff\": 3}",
+        b"not json",
+        b"[]",
+    ];
+    for bytes in stores {
+        std::fs::write(&path, bytes).expect("write unreadable store");
+        assert!(!is_muted(home, "a:1", 1.0));
+        assert!(set_mute(&path, "c:3", None, 1.0).is_err());
+        assert!(clear_mute(&path, "a:1", 1.0).is_err());
+        for args in ["", "5m"] {
+            let reply = handle_mute(home, "c:3", args, || 1.0);
+            assert!(reply.starts_with("❌ Could not save the mute"), "{reply}");
+        }
+        let kept = std::fs::read(&path).expect("read store back");
+        assert_eq!(kept, bytes, "the file must be left as it was");
+    }
 }
 
 #[test]
@@ -166,7 +184,7 @@ fn chat_key_keeps_platforms_distinct_with_colon_chat_ids() {
     assert_eq!(wecom_dm, "wecom_callback:corp:user");
     assert_eq!(matrix_room, "matrix:!room:example.org");
 
-    set_mute(home, &telegram_topic, None, 10.0).expect("mute telegram topic");
+    set_mute(&store_path(home), &telegram_topic, None, 10.0).expect("mute telegram topic");
     assert!(
         is_muted(home, &telegram_topic, 10.0),
         "{telegram_topic} should be muted"
@@ -194,7 +212,7 @@ fn mute_store_is_owner_only_from_first_creation_and_tightens_existing_file() {
     let home = tmp.path();
     let path = store_path(home);
 
-    set_mute(home, "telegram:42", None, 100.0).expect("create mute store");
+    set_mute(&store_path(home), "telegram:42", None, 100.0).expect("create mute store");
     let created_mode = std::fs::symlink_metadata(&path)
         .expect("stat created store")
         .permissions()
@@ -206,7 +224,7 @@ fn mute_store_is_owner_only_from_first_creation_and_tightens_existing_file() {
     );
 
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("loosen mode");
-    assert!(clear_mute(home, "telegram:42", 200.0).expect("clear mute"));
+    assert!(clear_mute(&store_path(home), "telegram:42", 200.0).expect("clear mute"));
     let updated_mode = std::fs::symlink_metadata(&path)
         .expect("stat updated store")
         .permissions()
@@ -279,10 +297,10 @@ fn concurrent_mutes_and_unmutes_keep_other_chats_intact() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let home = tmp.path();
     let bystander = chat_key("telegram", "keep");
-    set_mute(home, &bystander, None, 100.0).expect("seed bystander");
+    set_mute(&store_path(home), &bystander, None, 100.0).expect("seed bystander");
     for idx in 0..PAIRS {
         let key = chat_key("clear", &idx.to_string());
-        set_mute(home, &key, None, 100.0).expect("seed mute to clear");
+        set_mute(&store_path(home), &key, None, 100.0).expect("seed mute to clear");
     }
 
     let barrier = Barrier::new(PAIRS * 2);
@@ -330,6 +348,35 @@ fn two_bare_mutes_at_once_mute_then_unmute() {
     });
     assert!(is_muted(home, "a:1", 100.5));
     assert!(!is_muted(home, "a:1", 101.0));
+}
+
+#[cfg(unix)]
+#[test]
+fn homes_linked_to_one_store_share_its_lock() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let shared = tmp.path().join("shared.json");
+    let homes = ["one", "two"].map(|name| {
+        let home = tmp.path().join(name);
+        std::fs::create_dir(&home).expect("create home");
+        std::os::unix::fs::symlink(&shared, store_path(&home)).expect("link store");
+        home
+    });
+    for (home, key) in homes.iter().zip(["a:1", "b:2"]) {
+        let reply = handle_mute(home, key, "", || {
+            let lock = std::fs::File::open(tmp.path().join("shared.json.lock"))
+                .expect("lock file beside the shared store");
+            assert!(
+                matches!(lock.try_lock(), Err(std::fs::TryLockError::WouldBlock)),
+                "each home must hold the shared store's lock"
+            );
+            100.0
+        });
+        assert_eq!(reply, MUTED);
+    }
+    for home in &homes {
+        assert!(store_path(home).is_symlink(), "the store link was replaced");
+        assert!(is_muted(home, "a:1", 100.0) && is_muted(home, "b:2", 100.0));
+    }
 }
 
 #[tokio::test]

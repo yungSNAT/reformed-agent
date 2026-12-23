@@ -8,9 +8,10 @@
 //! (`<platform>:<chat_id>`) holds its recent `[start, end]` intervals in Unix
 //! seconds, where a null end is indefinite; registered platform names contain
 //! no `:`, so splitting on the first `:` keeps keys unambiguous even when
-//! `chat_id` includes `:`. Reads never fail: a missing,
+//! `chat_id` includes `:`. The mute check never fails: a missing,
 //! unreadable or corrupt store reads as nothing muted, so a broken file can
-//! never silence every chat. The next `/mute` logs a warning and replaces it.
+//! never silence every chat. `/mute` refuses to change a store it cannot read
+//! and leaves the file as it is, so the mutes in it can still be recovered.
 
 use std::path::{Path, PathBuf};
 
@@ -34,26 +35,22 @@ pub fn chat_key(platform: &str, chat_id: &str) -> String {
     format!("{platform}:{chat_id}")
 }
 
-fn store_path(home: &Path) -> PathBuf {
+pub(crate) fn store_path(home: &Path) -> PathBuf {
     home.join(STORE_FILE)
 }
 
-/// The store; `None` when one exists but cannot be read as a JSON object.
-fn read(home: &Path) -> Option<Store> {
-    match std::fs::read_to_string(store_path(home)) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(Map::new()),
-        result => match result
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-        {
-            Some(Value::Object(store)) => Some(store),
-            _ => None,
-        },
-    }
+/// The store at `path`, empty when there is none. An error when one exists but
+/// cannot be read as a JSON object.
+fn read(path: &Path) -> std::io::Result<Store> {
+    let store = match std::fs::read_to_string(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Map::new()),
+        result => result.and_then(|text| Ok(serde_json::from_str(&text)?)),
+    };
+    store.map_err(|error| std::io::Error::other(format!("cannot read {STORE_FILE}: {error}")))
 }
 
 fn load(home: &Path) -> Store {
-    read(home).unwrap_or_default()
+    read(&store_path(home)).unwrap_or_default()
 }
 
 /// The entry's intervals. A row other than a numeric start and a numeric or
@@ -104,21 +101,10 @@ pub fn is_muted(home: &Path, key: &str, at: f64) -> bool {
         .any(|interval| is_live(interval, at))
 }
 
-/// Saves `rows` for `key` into the previously read store `old`, dropping every
+/// Saves `rows` for `key` into `old`, the store read from `path`, dropping every
 /// interval that closed more than the retention period before `now` and every
 /// chat left without one. The caller holds the store lock.
-fn write(
-    home: &Path,
-    old: Option<Store>,
-    key: &str,
-    rows: Vec<Interval>,
-    now: f64,
-) -> std::io::Result<()> {
-    let path = store_path(home);
-    let old = old.unwrap_or_else(|| {
-        tracing::warn!(path = %path.display(), "Unreadable chat mute store replaced");
-        Map::new()
-    });
+fn write(path: &Path, old: Store, key: &str, rows: Vec<Interval>, now: f64) -> std::io::Result<()> {
     let mut store = Map::new();
     let others = old
         .into_iter()
@@ -135,38 +121,36 @@ fn write(
         }
     }
     let bytes = serde_json::to_vec_pretty(&Value::Object(store)).map_err(std::io::Error::other)?;
-    hermes_config::atomic_write_owner_only(&path, &bytes).map_err(std::io::Error::other)
+    hermes_config::atomic_write_owner_only(path, &bytes).map_err(std::io::Error::other)
 }
 
 /// Mutes `key` from `at`, indefinitely or for `seconds`, ending any mute still
 /// open, so a new duration replaces the current end. Returns the new end.
-/// The caller holds the store lock.
+/// The caller holds the lock for the store at `path`.
 pub(crate) fn set_mute(
-    home: &Path,
+    path: &Path,
     key: &str,
     seconds: Option<f64>,
     at: f64,
 ) -> std::io::Result<Option<f64>> {
     let until = seconds.map(|seconds| at + seconds);
-    let old = read(home);
-    let mut rows = intervals(old.as_ref().and_then(|store| store.get(key)));
+    let old = read(path)?;
+    let mut rows = intervals(old.get(key));
     close_open(&mut rows, at);
     rows.push((at, until));
-    write(home, old, key, rows, at)?;
+    write(path, old, key, rows, at)?;
     Ok(until)
 }
 
 /// Ends every mute open on `key` at `at`. False when the chat was not muted.
-/// The caller holds the store lock.
-fn clear_mute(home: &Path, key: &str, at: f64) -> std::io::Result<bool> {
-    let Some(old) = read(home) else {
-        return Ok(false);
-    };
+/// The caller holds the lock for the store at `path`.
+fn clear_mute(path: &Path, key: &str, at: f64) -> std::io::Result<bool> {
+    let old = read(path)?;
     let mut rows = intervals(old.get(key));
     if !close_open(&mut rows, at) {
         return Ok(false);
     }
-    write(home, Some(old), key, rows, at)?;
+    write(path, old, key, rows, at)?;
     Ok(true)
 }
 
@@ -210,26 +194,31 @@ fn not_saved(error: impl std::fmt::Display) -> String {
 /// Runs `/mute [duration]` for `key` and returns the reply. A bare `/mute`
 /// lifts a live mute; otherwise it mutes, replacing any current end.
 ///
-/// One lock, shared with other processes on the same home, covers the whole
-/// change. `clock` is read under it, so a second `/mute` that waited is never
-/// timed before the first.
+/// One lock, shared with other processes on the same store, covers the whole
+/// change. A linked store is resolved first, so homes that link to one file
+/// share its lock. `clock` is read under the lock, so a second `/mute` that
+/// waited is never timed before the first.
 fn handle_mute(home: &Path, key: &str, args: &str, clock: impl FnOnce() -> f64) -> String {
     let Some(seconds) = parse_mute_duration(args) else {
         return USAGE.to_owned();
     };
-    let _lock = match hermes_config::loader::lock_for_update(&store_path(home)) {
+    let path = match hermes_config::resolve_credential_link_target(&store_path(home)) {
+        Ok(path) => path,
+        Err(error) => return not_saved(error),
+    };
+    let _lock = match hermes_config::loader::lock_for_update(&path) {
         Ok(lock) => lock,
         Err(error) => return not_saved(error),
     };
     let at = clock();
     if args.trim().is_empty() {
-        match clear_mute(home, key, at) {
+        match clear_mute(&path, key, at) {
             Ok(true) => return UNMUTED.to_owned(),
             Ok(false) => {}
             Err(error) => return not_saved(error),
         }
     }
-    match set_mute(home, key, seconds, at) {
+    match set_mute(&path, key, seconds, at) {
         Ok(Some(until)) => format!(
             "🔇 Muted for {}. I'll ignore messages in this chat until then; slash commands still work, and `/mute` again lifts it early.",
             format_remaining(until, at)

@@ -632,7 +632,8 @@ async fn gateway_mute_silences_the_pairing_challenge_in_a_muted_dm() {
     let _home = HermesHomeEnvGuard::set(tmp.path());
     let (gateway, adapter) = gateway_with_recorded_replies(GatewayConfig::default()).await;
     let muted = crate::chat_mute::chat_key("test", "muted-dm");
-    crate::chat_mute::set_mute(tmp.path(), &muted, None, 0.0).unwrap();
+    let store = crate::chat_mute::store_path(tmp.path());
+    crate::chat_mute::set_mute(&store, &muted, None, 0.0).unwrap();
 
     // An unpaired sender: the open DM gets the pairing challenge, the muted
     // DM gets nothing.
@@ -661,7 +662,8 @@ async fn gateway_mute_unpaired_slash_mute_gets_pairing_challenge_without_unmutin
     let _home = HermesHomeEnvGuard::set(tmp.path());
     let (gateway, adapter) = gateway_with_recorded_replies(GatewayConfig::default()).await;
     let muted = crate::chat_mute::chat_key("test", "muted-dm");
-    crate::chat_mute::set_mute(tmp.path(), &muted, None, 0.0).expect("mute dm");
+    let store = crate::chat_mute::store_path(tmp.path());
+    crate::chat_mute::set_mute(&store, &muted, None, 0.0).expect("mute dm");
 
     // Slash commands bypass the mute filter, so an unpaired sender's `/mute`
     // gets the pairing challenge without lifting the mute.
