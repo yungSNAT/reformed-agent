@@ -363,9 +363,6 @@ async fn expand_file_reference(
         Err(e) => return (Some(format!("{}: {}", reference.raw, e)), None),
     };
 
-    if let Err(e) = ensure_reference_path_allowed(&resolved) {
-        return (Some(format!("{}: {}", reference.raw, e)), None);
-    }
     if !resolved.exists() {
         return (Some(format!("{}: file not found", reference.raw)), None);
     }
@@ -413,9 +410,6 @@ async fn expand_folder_reference(
         Ok(p) => p,
         Err(e) => return (Some(format!("{}: {}", reference.raw, e)), None),
     };
-    if let Err(e) = ensure_reference_path_allowed(&resolved) {
-        return (Some(format!("{}: {}", reference.raw, e)), None);
-    }
     if !resolved.exists() {
         return (Some(format!("{}: folder not found", reference.raw)), None);
     }
@@ -697,6 +691,7 @@ fn resolve_path(cwd: &Path, target: &str, allowed_root: Option<&Path>) -> Result
             return Err("path is outside the allowed workspace".to_string());
         }
     }
+    ensure_reference_path_allowed(&resolved)?;
     // A credential that links out of a blocked folder is refused by its own name too.
     if let (Some(folder), Some(name)) = (joined.parent(), joined.file_name()) {
         ensure_reference_path_allowed(&canonicalize_or_normalize(folder).join(name))?;
@@ -1264,7 +1259,9 @@ mod tests {
                 // On Windows the profile folder ignores HOME and USERPROFILE,
                 // so it differs from the sandbox the child selects.
                 for root in [dirs::home_dir().unwrap(), home] {
-                    let key = canonicalize_or_normalize(&root.join(".ssh/id_rsa"));
+                    // Resolved one folder at a time, because `.ssh` may be missing or a link.
+                    let folder = canonicalize_or_normalize(&root).join(".ssh");
+                    let key = canonicalize_or_normalize(&folder).join("id_rsa");
                     assert!(ensure_reference_path_allowed(&key).is_err(), "{key:?}");
                 }
             },
