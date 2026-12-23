@@ -78,5 +78,6 @@ fn a_debug_line_shows_the_launch_choice_but_not_the_profile_path() {
     crate::background::save(dir.path(), true).expect("opt in");
     let line = format!("{:?}", launch_in(&dir, &[]));
     assert!(line.contains("background: Some(Keep)"), "{line}");
-    assert!(!line.contains("home_dir"), "{line}");
+    let folder = dir.path().file_name().expect("a folder name");
+    assert!(!line.contains(&*folder.to_string_lossy()), "{line}");
 }

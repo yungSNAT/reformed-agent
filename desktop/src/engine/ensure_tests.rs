@@ -55,10 +55,12 @@ fn inherited_stdout_is_closed_when_ensure_returns() {
     let (_send, inbox) = channel();
     let home = tempfile::tempdir().expect("profile");
     let config = holder(home.path(), "parent");
+    let start = Instant::now();
     assert!(matches!(
         run(&config, &inbox, CHILD_WAIT),
         Err(Failure::Fallback(TIMEOUT))
     ));
+    assert!(start.elapsed() < CHILD_WAIT, "waited for the open output");
     check_closed(home.path());
 }
 
@@ -67,10 +69,12 @@ fn inherited_stdout_is_closed_when_version_returns() {
     let (_send, inbox) = channel();
     let home = tempfile::tempdir().expect("profile");
     let config = holder(home.path(), "parent");
+    let start = Instant::now();
     assert!(matches!(
         launch::probe_version(&config, &inbox),
         Ok(Probe::NoAnswer(_))
     ));
+    assert!(start.elapsed() < CHILD_WAIT, "waited for the open output");
     check_closed(home.path());
 }
 
