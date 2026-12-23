@@ -11,16 +11,15 @@ use async_trait::async_trait;
 use base64::Engine;
 use tokio::process::Command;
 
-use crate::tools::url_safety::{
-    checked_get_bytes, CheckedFetchError, CheckedFetchPolicy, CheckedGetOptions, SafeFetchClient,
-    DEFAULT_CONNECT_TIMEOUT,
-};
+mod download;
+
+#[cfg(test)]
+use download::VIDEO_DOWNLOAD_MAX_BYTES;
+#[cfg(test)]
+use crate::tools::url_safety::SafeFetchClient;
 use crate::tools::video::VideoBackend;
 use crate::tools::vision::VisionBackend;
 use hermes_core::{subprocess::CommandNoWindowExt, ToolError};
-
-const VIDEO_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
-const VIDEO_DOWNLOAD_MAX_BYTES: u64 = 104_857_600;
 
 /// Video backend that samples frames via ffmpeg and calls a vision backend.
 pub struct VisionFrameSamplingVideoBackend {
@@ -30,33 +29,11 @@ pub struct VisionFrameSamplingVideoBackend {
     test_fetch_client: Option<SafeFetchClient>,
 }
 
-fn is_remote_video_url(video_url: &str) -> bool {
-    let trimmed = video_url.trim();
-    trimmed
-        .get(..7)
-        .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
-        || trimmed
-            .get(..8)
-            .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
-}
-
-fn map_video_fetch_error(err: CheckedFetchError) -> ToolError {
-    match err {
-        CheckedFetchError::Transport("truncated response body" | "body read failed") => {
-            ToolError::ExecutionFailed(format!("video download read failed: {err}"))
-        }
-        CheckedFetchError::HttpStatus(status) => {
-            ToolError::ExecutionFailed(format!("video download failed with status {status}"))
-        }
-        other => ToolError::ExecutionFailed(format!("video download failed: {other}")),
-    }
-}
-
 impl VisionFrameSamplingVideoBackend {
     pub fn new(vision_backend: Arc<dyn VisionBackend>) -> Self {
         Self {
             vision_backend,
-            max_download_bytes: VIDEO_DOWNLOAD_MAX_BYTES,
+            max_download_bytes: download::VIDEO_DOWNLOAD_MAX_BYTES,
             #[cfg(test)]
             test_fetch_client: None,
         }
@@ -71,66 +48,6 @@ impl VisionFrameSamplingVideoBackend {
         self.test_fetch_client = Some(client);
         self.max_download_bytes = max_download_bytes;
         self
-    }
-
-    fn download_client(&self) -> Result<SafeFetchClient, CheckedFetchError> {
-        #[cfg(test)]
-        if let Some(client) = &self.test_fetch_client {
-            return Ok(client.clone());
-        }
-        SafeFetchClient::new(
-            CheckedFetchPolicy::HonorPrivateUrlsConfig,
-            DEFAULT_CONNECT_TIMEOUT,
-        )
-    }
-
-    fn download_options(&self) -> CheckedGetOptions {
-        #[cfg(test)]
-        if self.test_fetch_client.is_some() {
-            let mut opts = CheckedGetOptions::new(VIDEO_DOWNLOAD_TIMEOUT, self.max_download_bytes);
-            opts.enforce_website_policy = false;
-            return opts;
-        }
-        CheckedGetOptions::new(VIDEO_DOWNLOAD_TIMEOUT, self.max_download_bytes)
-    }
-
-    async fn download_remote_video(&self, video_url: &str) -> Result<Vec<u8>, ToolError> {
-        let client = self.download_client().map_err(map_video_fetch_error)?;
-        let options = self.download_options();
-        let (bytes, _) = checked_get_bytes(&client, video_url.trim(), options)
-            .await
-            .map_err(map_video_fetch_error)?;
-        Ok(bytes)
-    }
-
-    async fn materialize_source(
-        &self,
-        video_url: &str,
-        work_dir: &Path,
-    ) -> Result<PathBuf, ToolError> {
-        if is_remote_video_url(video_url) {
-            let bytes = self.download_remote_video(video_url).await?;
-            let path = work_dir.join("input_video.bin");
-            tokio::fs::write(&path, &bytes).await.map_err(|e| {
-                ToolError::ExecutionFailed(format!("failed to persist downloaded video: {e}"))
-            })?;
-            Ok(path)
-        } else {
-            let path = PathBuf::from(video_url);
-            if !path.exists() {
-                return Err(ToolError::ExecutionFailed(format!(
-                    "video path does not exist: {}",
-                    path.display()
-                )));
-            }
-            if detect_video_mime_type(&path).is_none() {
-                return Err(ToolError::ExecutionFailed(format!(
-                    "unsupported video format: {}",
-                    path.display()
-                )));
-            }
-            Ok(path)
-        }
     }
 
     async fn sample_frames(

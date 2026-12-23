@@ -961,9 +961,10 @@ fn atomic_write_bytes_with_parent(
     let (tmp_path, mut file) = loop {
         let tmp_path = atomic_temp_path(target)?;
         let created = match mode {
-            AtomicWriteMode::NoFollowExisting { .. } if owner_only => {
-                create_profile_temp_file(&tmp_path, target)
-            }
+            AtomicWriteMode::NoFollowExisting {
+                force_owner_only: false,
+                ..
+            } if owner_only => create_profile_temp_file(&tmp_path, target),
             _ => create_temp_file(&tmp_path, target, owner_only),
         };
         match created {
@@ -1003,7 +1004,9 @@ fn atomic_write_bytes_with_parent(
             // The rename below skips ReplaceFileW, which could follow a link,
             // so give the new file the replaced file's access list here.
             #[cfg(windows)]
-            preserve_access_list(target, &tmp_path, &mut held, path)?;
+            if !mode.enforce_owner_only() {
+                preserve_access_list(target, &tmp_path, &mut held, path)?;
+            }
             if let Some(existing) = &held {
                 mode.check_profile_bytes(path, existing)?;
             }

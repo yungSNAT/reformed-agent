@@ -54,7 +54,6 @@ async fn remote_video_blocks_metadata_private_and_rfc2765_addresses() {
         SafeFetchClient::new(CheckedFetchPolicy::StrictPublic, DEFAULT_CONNECT_TIMEOUT).unwrap(),
         VIDEO_DOWNLOAD_MAX_BYTES,
     );
-    assert!(backend.vision_backend.analyze("", "").await.is_err());
     let userinfo_url = format!("https://{}:{}@93.184.216.34/clip.mp4", "u", "p");
     for blocked in [
         "http://169.254.169.254/latest/meta-data/",
@@ -70,6 +69,28 @@ async fn remote_video_blocks_metadata_private_and_rfc2765_addresses() {
         assert!(
             err.to_string().contains("Blocked:"),
             "expected blocked error for {blocked}, got: {err}"
+        );
+    }
+    assert!(!work_dir.path().join("input_video.bin").exists());
+}
+
+#[tokio::test]
+async fn remote_video_default_backend_blocks_metadata_and_rfc2765_addresses() {
+    let work_dir = tempfile::tempdir().unwrap();
+    let backend = default_backend();
+    let options = backend.download_options();
+    assert!(options.enforce_website_policy);
+    for blocked in [
+        "http://169.254.169.254/latest/meta-data/",
+        "http://[::ffff:0:169.254.169.254]/latest/",
+    ] {
+        let err = backend
+            .materialize_source(blocked, work_dir.path())
+            .await
+            .expect_err(blocked);
+        assert!(
+            err.to_string().contains("Blocked:"),
+            "default backend must block {blocked}, got: {err}"
         );
     }
     assert!(!work_dir.path().join("input_video.bin").exists());

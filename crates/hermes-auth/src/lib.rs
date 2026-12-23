@@ -531,7 +531,7 @@ impl AuthManager {
                 let refreshed = handler(provider.to_string(), refresh_token).await?;
                 let Some(active) = self
                     .store
-                    .compare_and_swap_refresh(provider, &credential, refreshed)
+                    .compare_and_swap_refresh(provider, &credential, refreshed.clone())
                     .await?
                 else {
                     return Ok(None);
@@ -539,9 +539,16 @@ impl AuthManager {
                 if !active.is_expired(30) {
                     return Ok(Some(active.access_token));
                 }
+                if active == refreshed {
+                    return Err(AgentError::AuthFailed(format!(
+                        "refreshed token for {provider} is already expired"
+                    )));
+                }
                 credential = active;
             }
-            return Ok(None);
+            return Err(AgentError::AuthFailed(format!(
+                "token for {provider} remained expired after refresh"
+            )));
         }
 
         Ok(Some(credential.access_token))

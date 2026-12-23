@@ -412,3 +412,81 @@ async fn get_access_token_re_refreshes_when_adopted_credential_is_expired() {
     assert_eq!(token.as_deref(), Some("fresh-after-adopt"));
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
 }
+
+#[tokio::test]
+async fn get_access_token_does_not_retry_when_handler_returns_expired_token() {
+    let (_dir, store) = temp_store().await;
+    store
+        .upsert(cred("codex", "old-access", Some("rt-1"), -60))
+        .await
+        .expect("seed");
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let calls_cb = calls.clone();
+    let manager = AuthManager::new(store.clone());
+    manager
+        .register_refresh_handler(
+            "codex",
+            Arc::new(move |_provider, rt| {
+                let calls_cb = calls_cb.clone();
+                Box::pin(async move {
+                    calls_cb.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    assert_eq!(rt, "rt-1");
+                    Ok(cred("codex", "still-expired", Some("rt-2"), -10))
+                })
+            }),
+        )
+        .await;
+    let err = manager
+        .get_access_token("codex")
+        .await
+        .expect_err("expired refresh result must fail");
+    assert!(
+        matches!(err, AgentError::AuthFailed(ref msg) if msg.contains("already expired")),
+        "{err:?}"
+    );
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn get_access_token_errors_when_adopted_credentials_remain_expired() {
+    let (_dir, store) = temp_store().await;
+    store
+        .upsert(cred("codex", "old-access", Some("rt-1"), -60))
+        .await
+        .expect("seed");
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let calls_cb = calls.clone();
+    let store_cb = store.clone();
+    let manager = AuthManager::new(store.clone());
+    manager
+        .register_refresh_handler(
+            "codex",
+            Arc::new(move |_provider, _rt| {
+                let calls_cb = calls_cb.clone();
+                let store_cb = store_cb.clone();
+                Box::pin(async move {
+                    let n = calls_cb.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    store_cb
+                        .upsert(cred(
+                            "codex",
+                            &format!("adopted-expired-{n}"),
+                            Some(&format!("rt-next-{n}")),
+                            -10,
+                        ))
+                        .await
+                        .expect("concurrent expired write");
+                    Ok(cred("codex", "discarded", Some("rt-discarded"), 3600))
+                })
+            }),
+        )
+        .await;
+    let err = manager
+        .get_access_token("codex")
+        .await
+        .expect_err("exhausted refresh loop must fail");
+    assert!(
+        matches!(err, AgentError::AuthFailed(ref msg) if msg.contains("remained expired")),
+        "{err:?}"
+    );
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+}

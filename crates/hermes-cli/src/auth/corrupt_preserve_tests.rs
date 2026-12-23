@@ -54,8 +54,9 @@ fn save_preserves_corrupt_or_non_object_store_and_rebuilds() {
         .with_ansi(false)
         .with_writer(fs::File::create(&log).unwrap())
         .finish();
-    tracing::callsite::rebuild_interest_cache();
+    let _keep_multi = tracing::Dispatch::new(tracing_subscriber::registry());
     tracing::subscriber::with_default(warnings, || {
+        tracing::callsite::rebuild_interest_cache();
         save_provider_auth_state_at(&path, "openai", json!({"token": "fresh-1"})).expect("rebuild");
     });
     let warning = fs::read_to_string(log).unwrap();
@@ -463,5 +464,27 @@ fn corrupt_rebuild_guard_refuses_to_overwrite_concurrent_replacement_or_edit() {
             .expect_err("must not overwrite concurrent valid credentials");
         assert!(err.to_string().contains("changed"), "{err}");
         assert_eq!(fs::read(&auth).expect("read preserved"), valid);
+    }
+}
+
+#[test]
+fn corrupt_rebuild_enforces_owner_only_permissions_on_rebuilt_store() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let auth = dir.path().join("auth.json");
+    fs::write(&auth, b"{corrupt").expect("seed corrupt");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&auth, fs::Permissions::from_mode(0o644)).expect("chmod 0644");
+    }
+    save_provider_auth_state_at(&auth, "openai", json!({"token": "rebuilt"}))
+        .expect("rebuild store");
+    let rebuilt = load_auth_store(&auth).expect("read rebuilt");
+    assert_eq!(rebuilt.providers["openai"]["token"], "rebuilt");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&auth).expect("stat rebuilt").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "rebuilt store must be owner-only");
     }
 }
