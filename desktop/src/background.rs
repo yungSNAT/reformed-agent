@@ -124,6 +124,22 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_pipe_in_place_of_the_choice_cannot_hold_up_the_app() {
+        let home = tempfile::tempdir().expect("profile");
+        let made = std::process::Command::new("mkfifo")
+            .arg(home.path().join(FILE))
+            .status()
+            .expect("mkfifo");
+        assert!(made.success(), "mkfifo failed");
+        let path = home.path().to_owned();
+        let (send, answer) = std::sync::mpsc::channel();
+        std::thread::spawn(move || send.send(read(&path)));
+        let wait = std::time::Duration::from_secs(10);
+        assert_eq!(answer.recv_timeout(wait), Ok(Choice::Ask));
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn links_and_writable_choices_cannot_grant_consent() {
         use std::os::unix::fs::PermissionsExt;
         let home = tempfile::tempdir().expect("profile");
