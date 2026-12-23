@@ -8,14 +8,7 @@ description: "What the Google Chat adapter in Reformed Agent can do, and how to 
 
 Reformed Agent has a Google Chat adapter that can only send. The gateway does not receive Google Chat messages, so you cannot chat with the agent from Google Chat. To chat, use a platform that can receive messages, such as [IRC](/user-guide/messaging/irc).
 
-:::warning[No command sends to Google Chat]
-You can turn the adapter on, but nothing in the command line tool offers it as a destination:
-
-- `reformed cron create --deliver google_chat` is refused with `Unknown deliver target`.
-- The agent's `send_message` tool does not list Google Chat.
-
-If you need scheduled results in a chat room, use a platform that `--deliver` accepts.
-:::
+It can post the results of scheduled jobs, and messages that you ask the agent to send from another chat platform.
 
 The adapter was tested against recorded replies, not against Google's live service. This guide assumes that you have already run `reformed setup`.
 
@@ -64,7 +57,7 @@ Put these keys directly under `google_chat`. A value in `config.yaml` takes prio
 | Key | Environment variable | Purpose |
 |-----|----------------------|---------|
 | `token` or `access_token` | `GOOGLE_CHAT_ACCESS_TOKEN` | Access token. Required |
-| `home_space` or `home_channel` | `GOOGLE_CHAT_HOME_CHANNEL` | Space for a message that names no space, such as `spaces/AAAA1234`. Scheduled jobs do not use it |
+| `home_space` or `home_channel` | `GOOGLE_CHAT_HOME_CHANNEL` | Space for a message that names no space, such as `spaces/AAAA1234`. Scheduled jobs do not read `home_space`, and the variable takes priority for them |
 | `api_base_url` | None | API address. The default is `https://chat.googleapis.com/v1`. It must use HTTPS unless it is on this computer |
 
 Leave out `allowed_users`, `allow_all_users`, `inbound_audience` and `inbound_service_account`. They apply only to incoming messages, which the gateway does not receive.
@@ -76,6 +69,20 @@ reformed gateway run
 ```
 
 The gateway does not check the token at startup, so a wrong or expired token shows up only when a message fails.
+
+## Step 5: Send a Message
+
+Leave the gateway running. In another terminal, create a job that names the space:
+
+```bash
+reformed cron create --schedule '0 9 * * *' --prompt 'Summarise the latest technology news.' --deliver google_chat:spaces/AAAA1234
+```
+
+This job runs at 9 am UTC each day. To reply in a thread, use the thread's full name, such as `google_chat:spaces/AAAA1234/threads/BBBB`. If you set `GOOGLE_CHAT_HOME_CHANNEL`, `--deliver google_chat` is enough.
+
+Do not test with `reformed cron run`, which prints the result in the terminal and does not send it.
+
+The agent can also send with its `send_message` tool, which is off by default. [Turn it on](/user-guide/messaging/whatsapp-cloud#step-3-let-the-agent-send-messages), then ask from another chat platform.
 
 ## How the Adapter Sends
 

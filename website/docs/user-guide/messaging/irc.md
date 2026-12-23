@@ -82,6 +82,18 @@ If you set a NickServ password, the bot waits up to about 5 seconds for NickServ
 - **In a channel**, start the message with the bot's nickname, such as `reformed-bot: what is the time in Perth?`. A colon, comma or space can follow the nickname. The bot ignores other messages and answers in the channel.
 - **In a private message**, write as normal. The bot answers every message from an allowed user.
 
+## Step 6: Send the Results of a Scheduled Job
+
+Leave the gateway running. In another terminal, create a job that names a channel that the bot has joined:
+
+```bash
+reformed cron create --schedule '0 9 * * *' --prompt 'Summarise the latest technology news.' --deliver 'irc:#agents'
+```
+
+This job runs at 9 am UTC each day. To send a private message, use a nickname, such as `irc:alice`. Anyone can take a nickname that is not in use, so do not send private results this way. `--deliver irc` on its own sends to `IRC_HOME_CHANNEL`. If that is not set, it sends to the first channel in `channel`.
+
+Do not test with `reformed cron run`, which prints the result in the terminal and does not send it.
+
 ## Settings
 
 Put these keys directly under `irc`. An environment variable takes priority over the value in `config.yaml`.
@@ -91,6 +103,7 @@ Put these keys directly under `irc`. An environment variable takes priority over
 | `server` | `IRC_SERVER` | Server's host name. Required |
 | `port` | `IRC_PORT` | The default is 6697, or 6667 if TLS is off |
 | `channel` | `IRC_CHANNEL` | Channels to join, separated by commas. Required |
+| `home_channel` | `IRC_HOME_CHANNEL` | Channel or nickname for a scheduled job that names none. The default is the first channel in `channel` |
 | `nickname` | `IRC_NICKNAME` | The default is `hermes-bot` |
 | `use_tls` | `IRC_USE_TLS` | The default is `true`. Set to `false` to turn TLS off |
 | `server_password` | `IRC_SERVER_PASSWORD` | Password for the server itself, if it has one |
@@ -108,7 +121,6 @@ Keep `allowed_users` and `allow_all_users` in `config.yaml`. The environment var
 - **Markdown** symbols in replies appear as written. An image is sent as its link if the URL ends in an image extension such as `.png` or `.jpg`. Otherwise its Markdown is usually sent as written.
 - **Long replies** arrive slowly. Each line is a separate message, and long lines are split. The bot sends 5 lines at once, then 1 every 2 seconds to avoid the server's flood limits.
 - **No edits.** IRC messages cannot be changed after they are sent. Leave `streaming` off, which is the default, or a reply can arrive as several partial messages.
-- **Scheduled jobs** cannot send to IRC. `reformed cron create --deliver irc` is refused with `Unknown deliver target`.
 
 The bot also posts a short message in the chat when it uses a tool. To turn these messages off, add this to `config.yaml`:
 

@@ -8,9 +8,9 @@ description: "Let Reformed Agent send WhatsApp messages through Meta's Cloud API
 
 Reformed Agent can send WhatsApp messages from a business number through Meta's WhatsApp Cloud API. The connection is one-way: the gateway does not receive WhatsApp messages, so you cannot chat with the agent from WhatsApp.
 
-To send a message, you ask the agent from another chat platform that the gateway runs, such as Telegram or [IRC](/user-guide/messaging/irc). Scheduled jobs cannot send to WhatsApp Cloud. `reformed cron create --deliver whatsapp_cloud` is refused with `Unknown deliver target`.
+To send a message, you ask the agent from another chat platform that the gateway runs, such as Telegram or [IRC](/user-guide/messaging/irc). [Scheduled jobs](#send-the-results-of-a-scheduled-job) can also send their results to WhatsApp Cloud, and need no other platform.
 
-The adapter was tested against recorded replies, not against Meta's live service. This guide assumes that you have already run `reformed setup` and set up the other chat platform.
+The adapter was tested against recorded replies, not against Meta's live service. This guide assumes that you have already run `reformed setup` and, unless you want only scheduled jobs, set up the other chat platform.
 
 :::info[This is not the `whatsapp` platform]
 The `reformed whatsapp` command and the `WHATSAPP_` variables without `CLOUD` in their names belong to the separate `whatsapp` platform and do not affect this one.
@@ -57,12 +57,15 @@ Put these keys directly under `whatsapp_cloud`. A value in `config.yaml` takes p
 |-----|----------------------|---------|
 | `token` or `access_token` | `WHATSAPP_CLOUD_ACCESS_TOKEN` | Access token. Required |
 | `phone_number_id` | `WHATSAPP_CLOUD_PHONE_NUMBER_ID` | Meta's ID for the sending number. Required |
+| `home_channel` | `WHATSAPP_CLOUD_HOME_CHANNEL` | Recipient for a scheduled job that names none. The variable takes priority |
 | `api_version` | `WHATSAPP_CLOUD_API_VERSION` | Graph API version. The default is `v26.0` |
 | `api_base_url` | None | API address. Only `https://graph.facebook.com`, the default, or a server on this computer is accepted |
 
 Leave out `app_secret`, `verify_token`, `waba_id`, `allowed_users` and `allow_all_users`. They apply only to incoming messages, which the gateway does not receive.
 
 ## Step 3: Let the Agent Send Messages
+
+Skip this step if you want only scheduled jobs.
 
 The agent sends with its `send_message` tool, which is off by default. Turn it on:
 
@@ -93,6 +96,18 @@ Use WhatsApp Cloud to send 'Hello from Reformed Agent' to +61400000000.
 Replace the number with one that you control. Meta may limit a test number to recipients that you have registered with it.
 
 Check that the message arrives on the phone. 'Sent' means only that Meta accepted the request.
+
+### Send the Results of a Scheduled Job
+
+Leave the gateway running. In another terminal, create a job that names the full number:
+
+```bash
+reformed cron create --schedule '0 9 * * *' --prompt 'Summarise the latest technology news.' --deliver whatsapp_cloud:+61400000000
+```
+
+This job runs at 9 am UTC each day. If you set `WHATSAPP_CLOUD_HOME_CHANNEL`, `--deliver whatsapp_cloud` is enough. `--deliver whatsapp` uses the separate `whatsapp` platform.
+
+Do not test with `reformed cron run`, which prints the result in the terminal and does not send it.
 
 ## What You Can Send
 

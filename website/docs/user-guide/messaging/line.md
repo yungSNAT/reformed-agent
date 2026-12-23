@@ -8,14 +8,7 @@ description: "What the LINE adapter in Reformed Agent can do, and how to turn it
 
 Reformed Agent has an adapter for the LINE Messaging API that can only send. The gateway does not receive LINE messages, so you cannot chat with the agent from LINE. To chat, use a platform that can receive messages, such as [IRC](/user-guide/messaging/irc).
 
-:::warning[No command sends to LINE]
-You can turn the adapter on, but nothing in the command line tool offers it as a destination:
-
-- `reformed cron create --deliver line` is refused with `Unknown deliver target`.
-- The agent's `send_message` tool does not list LINE.
-
-If you need scheduled results in a chat, use a platform that `--deliver` accepts.
-:::
+It can send the results of scheduled jobs, and messages that you ask the agent to send from another chat platform.
 
 The adapter was tested against recorded replies, not against LINE's live service. This guide assumes that you have already run `reformed setup`.
 
@@ -59,9 +52,10 @@ Put these keys directly under `line`. A value in `config.yaml` takes priority ov
 |-----|----------------------|---------|
 | `token` or `channel_access_token` | `LINE_CHANNEL_ACCESS_TOKEN` | Channel access token. Required |
 | `channel_secret` | `LINE_CHANNEL_SECRET` | Channel secret. Required |
+| `home_channel` | `LINE_HOME_CHANNEL` | User, group or room ID for a scheduled job that names none. The variable takes priority |
 | `api_base_url` | None | API address. The default is `https://api.line.me` |
 
-Leave out `home_channel`, which nothing uses. Also leave out `allowed_users`, `allowed_groups`, `allowed_rooms` and `allow_all_users`, which apply only to incoming messages.
+Leave out `allowed_users`, `allowed_groups`, `allowed_rooms` and `allow_all_users`, which apply only to incoming messages.
 
 ## Step 3: Start the Gateway
 
@@ -70,6 +64,20 @@ reformed gateway run
 ```
 
 The gateway does not check the token at startup, so a wrong token shows up only when a message fails.
+
+## Step 4: Send a Message
+
+Leave the gateway running. In another terminal, create a job that names the user, group or room. Replace `U4af4980629` with a full ID:
+
+```bash
+reformed cron create --schedule '0 9 * * *' --prompt 'Summarise the latest technology news.' --deliver line:U4af4980629
+```
+
+This job runs at 9 am UTC each day. If you set `LINE_HOME_CHANNEL`, `--deliver line` is enough.
+
+Do not test with `reformed cron run`, which prints the result in the terminal and does not send it.
+
+The agent can also send with its `send_message` tool, which is off by default. [Turn it on](/user-guide/messaging/whatsapp-cloud#step-3-let-the-agent-send-messages), then ask from another chat platform.
 
 ## How the Adapter Sends
 
