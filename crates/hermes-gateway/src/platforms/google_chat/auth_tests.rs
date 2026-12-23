@@ -372,3 +372,12 @@ async fn unusable_key_responses_refuse_the_event() {
     unreachable.keys_url = "http://127.0.0.1:9/keys".into();
     assert_refused(unreachable.verify(Some(&bearer())).await, "unreachable");
 }
+
+#[test]
+fn a_bad_proxy_stops_the_verifier_from_being_built() {
+    let base = BasePlatformAdapter::new("token").with_proxy(crate::adapter::AdapterProxyConfig {
+        http_proxy: Some("://invalid-proxy".into()),
+        socks_proxy: None,
+    });
+    assert!(TokenVerifier::new(&base, AUDIENCE, None).is_err());
+}
