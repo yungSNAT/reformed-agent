@@ -12,7 +12,11 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - .github/workflows/release.yml
-      - crates/hermes-parity-tools/**
+      # The secret scan is all that a release runs from this crate.
+      - crates/hermes-parity-tools/Cargo.toml
+      - crates/hermes-parity-tools/src/main.rs
+      - crates/hermes-parity-tools/src/release_secret_scan.rs
+      - crates/hermes-parity-tools/src/report_io.rs
       - Cross.toml
       - scripts/install.sh
       - scripts/install.ps1
