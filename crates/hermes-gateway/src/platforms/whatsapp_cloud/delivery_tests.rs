@@ -90,24 +90,45 @@ async fn auth_codes_are_reported_as_auth_errors_whatever_the_status() {
 }
 
 #[tokio::test]
-async fn accepted_replies_without_a_readable_body_still_count_as_sent() {
+async fn a_null_error_field_still_counts_as_sent() {
+    let server = MockServer::start().await;
+    let reply = json!({"messages": [{"id": "wamid.out"}], "error": null});
+    let response = ResponseTemplate::new(200).set_body_json(reply);
+    mount(&server, 1, response).await;
+    fixture_adapter(server.uri())
+        .send_message("+15550001111", "test", None)
+        .await
+        .expect("sent");
+}
+
+#[tokio::test]
+async fn success_replies_that_cannot_be_read_are_not_reported_as_sent() {
+    // Valid JSON, so only the size cap can refuse it.
+    let oversized = json!({"messages": [{"id": "x".repeat(SMALL_HTTP_BODY_MAX_BYTES)}]});
     for response in [
         ResponseTemplate::new(200),
         ResponseTemplate::new(200).set_body_string("ok"),
-        ResponseTemplate::new(200).set_body_json(json!({"success": true, "error": null})),
+        ResponseTemplate::new(200).set_body_json(oversized),
     ] {
-        let server = MockServer::start().await;
-        mount(&server, 1, response).await;
-        fixture_adapter(server.uri())
-            .send_message("+15550001111", "test", None)
-            .await
-            .expect("sent");
+        let error = send_error(response).await;
+        assert_eq!(error.send_error_kind(), SendErrorKind::Unknown, "{error}");
+        assert_eq!(
+            error.to_string(),
+            "Send failed: WhatsApp Cloud send: the reply could not be read; the message may have \
+             been delivered"
+        );
     }
 }
 
 #[tokio::test]
 async fn failure_after_the_first_part_reports_what_was_delivered() {
-    for (status, code) in [(401, 190), (400, 131_056), (503, 131_016)] {
+    for (status, code) in [
+        (401, 190),
+        (400, 131_056),
+        (502, 131_016),
+        (503, 131_016),
+        (504, 131_016),
+    ] {
         let server = MockServer::start().await;
         mount(&server, 1, accepted()).await;
         mount(&server, 1, meta_error(status, code)).await;
@@ -125,6 +146,8 @@ async fn failure_after_the_first_part_reports_what_was_delivered() {
             "{rendered}"
         );
         assert_eq!(matches!(error, GatewayError::Auth(_)), status == 401);
+        let kind = error.send_error_kind();
+        assert_ne!(kind, SendErrorKind::Transient, "{rendered}");
     }
     let refused = GatewayError::ConnectionFailed("connection failed".into());
     let error = after_partial_delivery(refused, 1, 2);

@@ -148,10 +148,17 @@ async fn check_response(resp: Response, label: &str) -> Result<(), GatewayError>
         .get(RETRY_AFTER)
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.trim().parse::<u64>().ok());
-    // An unreadable body leaves the status to decide.
-    let body: Value = read_bounded_json(resp, SMALL_HTTP_BODY_MAX_BYTES)
-        .await
-        .unwrap_or_default();
+    let body: Value = match read_bounded_json(resp, SMALL_HTTP_BODY_MAX_BYTES).await {
+        Ok(body) => body,
+        // Meta can report an error under a success status, so an unreadable reply proves nothing.
+        Err(_) if status.is_success() => {
+            return Err(GatewayError::SendFailed(format!(
+                "{label}: the reply could not be read; the message may have been delivered"
+            )));
+        }
+        // The status alone decides.
+        Err(_) => Value::Null,
+    };
     let error = &body["error"];
     if status.is_success() && error.is_null() {
         return Ok(());
