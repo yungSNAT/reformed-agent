@@ -453,3 +453,17 @@ fn markdown_is_stripped_around_code_but_never_inside_it() {
         assert_eq!(strip_markdown(markdown), plain, "{markdown:?}");
     }
 }
+
+#[test]
+fn channels_need_a_channel_prefix() {
+    for (channel, valid) in [
+        ("#a, &b", true),
+        ("nick", false),
+        ("#a,b", false),
+        ("NickServ", false),
+    ] {
+        let config = serde_json::json!({"server": "irc.example.test", "channel": channel});
+        let config = serde_json::from_value(config).expect("IRC config");
+        assert_eq!(IrcAdapter::new(config).is_ok(), valid, "{channel}");
+    }
+}

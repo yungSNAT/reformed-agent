@@ -78,6 +78,12 @@ pub fn strip_irc_control_chars(text: &str) -> String {
         .collect()
 }
 
+/// Whether `target` names a channel rather than a user.
+#[must_use]
+pub fn is_channel(target: &str) -> bool {
+    target.starts_with(['#', '&'])
+}
+
 /// Compute the maximum payload byte budget for `PRIVMSG <target> :<payload>\r\n`.
 #[must_use]
 pub fn privmsg_byte_budget(target: &str, max_message_length: usize) -> usize {
@@ -198,7 +204,7 @@ pub fn parse_inbound_privmsg(
         return None;
     }
     let mut text = unwrap_ctcp_text(sender_nick, raw_text)?;
-    let is_channel = target.starts_with('#') || target.starts_with('&');
+    let is_channel = is_channel(target);
     if is_channel {
         text = strip_channel_addressing(&text, current_nick)?;
     } else if !target.eq_ignore_ascii_case(current_nick) {

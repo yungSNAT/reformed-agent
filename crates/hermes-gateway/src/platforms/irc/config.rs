@@ -10,7 +10,7 @@ use hermes_core::errors::GatewayError;
 
 use crate::adapter::describe_secret;
 
-use super::protocol::{is_valid_irc_token, DEFAULT_IRC_MAX_MESSAGE_LEN};
+use super::protocol::{is_channel, is_valid_irc_token, DEFAULT_IRC_MAX_MESSAGE_LEN};
 
 pub(super) const DEFAULT_IRC_PORT: u16 = 6697;
 
@@ -41,7 +41,8 @@ pub struct IrcConfig {
     /// Bot nickname on IRC.
     #[serde(default = "default_irc_nickname")]
     pub nickname: String,
-    /// Comma-separated channels to join (e.g. `#hermes` or `#a,#b`).
+    /// Comma-separated channels to join (e.g. `#hermes` or `#a,&b`). Each must start
+    /// with `#` or `&`.
     pub channel: String,
     /// Wrap the TCP stream in TLS using the platform certificate verifier.
     #[serde(default = "default_use_tls")]
@@ -207,8 +208,10 @@ pub(super) fn validate_config(cfg: &IrcConfig) -> Result<(), GatewayError> {
         return Err(GatewayError::Platform("Invalid IRC nickname".into()));
     }
     let mut channels = cfg.parsed_channels().peekable();
-    if channels.peek().is_none() || channels.any(|c| !is_valid_irc_token(c)) {
-        return Err(GatewayError::Platform("Invalid IRC channel list".into()));
+    if channels.peek().is_none() || channels.any(|c| !is_valid_irc_token(c) || !is_channel(c)) {
+        return Err(GatewayError::Platform(
+            "Invalid IRC channel list: each channel must start with # or &".into(),
+        ));
     }
     for secret in [&cfg.server_password, &cfg.nickserv_password]
         .into_iter()
