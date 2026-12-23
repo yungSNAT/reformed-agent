@@ -43,8 +43,8 @@ messaging bot), because the user's browser resolves `127.0.0.1` to the user's ow
 laptop, not the remote container — so the authorization code never reaches Hermes.
 
 This skill does the OAuth dance by hand and writes the resulting tokens into the
-files Hermes expects. Restart the gateway after updating the cache, then
-check that the server connects and its tools appear.
+files Hermes expects. Chats do not connect to MCP servers, so neither this nor a
+gateway restart adds the server's tools to a chat. See step 11.
 
 ## When to Use
 
@@ -137,8 +137,8 @@ are out of the dashboard's scope regardless.
 ## The Workaround
 
 Do the OAuth dance manually, then write the resulting tokens into the exact files
-Hermes' `HermesTokenStorage` would have written. Verify the connection after
-restarting the process that hosts the server connection.
+Hermes' `HermesTokenStorage` would have written. Step 11 says where the server's
+tools can be used.
 
 Run the shell commands below through the `terminal` tool on the gateway host and
 do the Python steps (PKCE generation, token exchange, file writes) via
@@ -304,11 +304,10 @@ mcp_servers:
     connect_timeout: 60
 ```
 
-### 10. Smoke-test the token before restarting the gateway
+### 10. Smoke-test the token
 
 Manually POST an MCP `initialize` request to confirm the token works end-to-end —
-this catches scope misconfigurations, wrong `resource` values, and CF blocks
-before restarting the gateway.
+this catches scope misconfigurations, wrong `resource` values, and CF blocks.
 
 ```python
 body = json.dumps({
@@ -332,11 +331,13 @@ containing `serverInfo` and `capabilities`. **Do not use `urllib` with its defau
 UA** — Cloudflare will 403 you even though Hermes (which uses httpx) will succeed.
 `scripts/diagnose-oauth-mcp.py` automates this smoke test.
 
-### 11. Restart the gateway and verify the connection
+### 11. Use the server from the CLI
 
-After restart, check that the server connects and its expected `mcp_<name>_*`
-tools appear. In messaging, `/reload mcp` only records a request. In the CLI,
-it refreshes the list of registered tools. Neither action reconnects a server.
+Chats do not connect to MCP servers. In a chat, `/reload mcp` only records a
+request, and restarting the gateway does not add the tools. The CLI connects when
+it starts, but it sends only the `headers` set for the server in `config.yaml`,
+not the cached tokens. If the provider offers a static token, set it there, start
+the CLI on the gateway host and check that the `mcp_<name>_*` tools appear.
 
 ## Pitfalls & Lessons Learned
 
@@ -350,11 +351,11 @@ it refreshes the list of registered tools. Neither action reconnects a server.
 
 5. **Trailing slash matters.** Some servers advertise the resource as `https://mcp.example.com/` with a trailing slash and reject tokens issued against the no-slash variant. Copy the `resource` value verbatim from the `.well-known/oauth-protected-resource` response.
 
-6. **A request is not a connection test.** Check startup logs for connection errors if a configured server has no tools.
+6. **A request is not a connection test.** Check the CLI's startup logs for connection errors if a configured server has no tools.
 
-7. **A circuit breaker can keep rejecting calls.** After correcting the cause, restart the gateway and check a read-only tool on the affected server.
+7. **A circuit breaker can keep rejecting calls.** After correcting the cause, restart the CLI and check a read-only tool on the affected server.
 
-8. **A stopped connection cannot refresh an expired token.** Check the cached credentials and restart the gateway after renewing them.
+8. **A stopped connection cannot refresh an expired token.** Renew the credentials, then restart the CLI.
 
 9. **`invalid_grant` on a manual refresh means the refresh token is DEAD — re-auth is the only fix, do not loop.** When the access_token has been expired long enough, the refresh_token can also be revoked/expired server-side. A `grant_type=refresh_token` POST then returns HTTP 400 `{"error":"invalid_grant",...}` (wording varies: "Grant not found", "Token expired", "refresh token is invalid"). There is NO recovery from the gateway side. Hand back to the user with two options: (a) re-run the full manual OAuth dance (steps 3–10), or (b) if the provider offers a static personal API key, switch to that — no refresh/expiry cycle, more durable for an unattended remote gateway. Detect early: before any create/update operation against an OAuth MCP, check `expires_at` vs `time.time()`; if already expired, attempt the refresh first and surface `invalid_grant` immediately rather than failing mid-task.
 
