@@ -333,6 +333,7 @@ fn every_setting() -> GatewayConfig {
             standalone: true,
             profile_routes: Some(serde_yaml::Value::Sequence(vec![])),
         },
+        safety: serde_json::from_value(json!({"cloud_escalation": "never"})).unwrap(),
         // `load_config` sets it from the home it reads.
         home_dir: None,
     }
