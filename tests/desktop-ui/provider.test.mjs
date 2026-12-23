@@ -65,14 +65,14 @@ for (const [name, answer, text, variant] of [
   ],
   [
     "failed",
-    () => { throw "Could not check the key: <b>no route</b>"; },
-    "Could not check the key: <b>no route</b>",
+    () => { throw "Could not finish the check: <b>no route</b>"; },
+    "Could not finish the check: <b>no route</b>",
     "is-invalid",
   ],
 ]) {
   test(`the page drops the key before and after a check that is ${name}`, async (t) => {
     const checking = Promise.withResolvers();
-    const { assertNoKey, assertResult, calls, choose, document, get, result, submit } =
+    const { assertNoKey, assertResult, calls, choose, document, get, result, scrolled, submit } =
       await open(t, { save_provider_key: () => checking.promise.then(answer) });
     choose("openai");
     submit();
@@ -87,6 +87,10 @@ for (const [name, answer, text, variant] of [
     await settle();
     assertNoKey();
     assertResult(text, variant);
+    assert.deepEqual(scrolled, [
+      ["provider-result", "Checking...", "nearest"],
+      ["provider-result", text, "nearest"],
+    ]);
     assert.equal(result.querySelector("b"), null);
     assert.equal(get("provider-select").disabled, false);
     assert.equal(document.activeElement, get("provider-check-btn"));
@@ -122,6 +126,8 @@ test("Ollama takes no key and says how its check went", async (t) => {
   });
   assert.equal(get("provider-select").value, "ollama");
   assert.equal(get("provider-key").disabled, true);
+  const hint = () => get("provider-key-hint").textContent.trim();
+  assert.equal(hint(), "Ollama on this computer needs no key.");
   submit();
   await settle();
   assertResult("Ollama answered. No key is needed.", "is-valid");
@@ -132,8 +138,10 @@ test("Ollama takes no key and says how its check went", async (t) => {
   assertResult("Ollama refused the check. Nothing was saved.", "is-invalid");
   choose("openai");
   assert.equal(get("provider-key").disabled, false);
+  assert.match(hint(), /^Saved in this profile on this computer\./);
   choose("ollama");
   assert.equal(get("provider-key").disabled, true);
+  assert.equal(hint(), "Ollama on this computer needs no key.");
 });
 
 test("configured providers join the list once and as text", async (t) => {
@@ -207,7 +215,8 @@ test("a model waits for settings that did not load and never reaches another cha
   await settle();
   assertResult(
     "Key checked and saved. The chat's model did not change. " +
-      "Could not load the model settings: no catalogue",
+      "Could not load the model settings: no catalogue. " +
+      "Open the chat again or choose New chat to retry.",
     "is-invalid"
   );
   assert.equal(calls("update_session_settings").length, 0);
@@ -229,9 +238,111 @@ test("a model waits for settings that did not load and never reaches another cha
   assert.equal(calls("update_session_settings").length, 1);
 });
 
+test("a key check during another setting's save leaves the model alone and gives no old reason", async (t) => {
+  const { assertResult, calls, choose, document, get, submit, window } = await open(t, {
+    session_settings: () => settings({
+      providers: [custom], session: { ...chat("current"), supported_efforts: ["low", "high"] },
+    }),
+    update_session_settings: ({ value }) =>
+      value === "low" ? { session: chat("current"), error: "refused" } : new Promise(() => {}),
+  });
+  const effort = get("chat-effort");
+  const pick = (value) => {
+    effort.value = value;
+    effort.dispatchEvent(new window.Event("change", { bubbles: true }));
+  };
+  pick("low");
+  await settle();
+  assert.match(get("chat-settings-error").textContent, /refused/);
+  pick("high");
+  document.querySelector('[data-view="gateway"]').click();
+  choose("openai");
+  submit("gpt-5");
+  await settle();
+  assertResult("Key checked and saved. The chat's model did not change.", "is-invalid");
+  assert.equal(calls("update_session_settings").length, 2);
+});
+
+for (const [name, answer] of [
+  ["succeeds", (pending) => pending.resolve({ session: chat("current", "openai:gpt-5"), error: null })],
+  ["fails", (pending) => pending.reject("late")],
+]) {
+  test(`a model save that ${name} after the chat changed claims nothing about either`, async (t) => {
+    const saving = Promise.withResolvers();
+    const { assertResult, choose, get, submit } = await open(t, {
+      update_session_settings: () => saving.promise,
+    });
+    choose("openai");
+    submit("gpt-5");
+    await settle();
+    get("new-chat-btn").click();
+    await settle();
+    answer(saving);
+    await settle();
+    assertResult("Key checked and saved.", "is-valid");
+  });
+}
+
+test("a saved key still points to the default model whilst none is set", async (t) => {
+  const { assertResult, choose, get, submit } = await open(t, {
+    save_provider_key: () => ({ valid: true, onboarding: notice }),
+    update_session_settings: ({ value }) => ({ session: chat("current", value), error: null }),
+  });
+  const advice = " New chats still need a default model: run reformed model in a terminal.";
+  choose("openai");
+  submit();
+  await settle();
+  assertResult("Key checked and saved." + advice, "is-valid");
+  submit("gpt-5");
+  await settle();
+  assertResult("Key checked and saved. This chat now uses openai:gpt-5." + advice, "is-valid");
+  assert.equal(get("onboarding-banner").hidden, false);
+});
+
+test("the setup notice chooses the provider that the default model needs", async (t) => {
+  let provider = "openai";
+  const { choose, document, get } = await open(t, {
+    session_settings: () => settings({ provider, model: "some-model" }),
+  });
+  get("onboarding-gateway-btn").click();
+  assert.equal(get("provider-select").value, "openai");
+  assert.equal(get("provider-key").disabled, false);
+  assert.equal(document.activeElement, get("provider-select"));
+  get("provider-key").value = key;
+  get("onboarding-gateway-btn").click();
+  assert.equal(get("provider-key").value, key, "a key typed for that provider stays");
+  provider = "unlisted";
+  get("new-chat-btn").click();
+  await settle();
+  choose("anthropic");
+  get("onboarding-gateway-btn").click();
+  assert.equal(get("provider-select").value, "anthropic");
+});
+
+test("the Gateway view, its form and the endpoint help have names of their own", async (t) => {
+  const { document, get } = await open(t);
+  assert.equal(get("view-gateway").getAttribute("aria-label"), "Gateway");
+  assert.equal(get("view-gateway").hasAttribute("aria-labelledby"), false);
+  assert.equal(get(get("provider-form").getAttribute("aria-labelledby")).textContent, "Model provider");
+  assert.equal(get("provider-select").hasAttribute("aria-describedby"), false);
+  const help = document.querySelector(".own-endpoint");
+  assert.equal(help.open, false);
+  assert.equal(help.querySelector("summary").textContent, "Use your own endpoint");
+  assert.deepEqual(Array.from(help.querySelectorAll("pre"), (line) => line.textContent), [
+    "reformed config set llm_providers.custom.base_url ADDRESS",
+    "reformed config set llm_providers.custom.api_key_env CUSTOM_API_KEY",
+  ]);
+  const { DOCUMENT_POSITION_FOLLOWING } = document;
+  assert.ok(get("provider-result").compareDocumentPosition(help) & DOCUMENT_POSITION_FOLLOWING);
+});
+
 test("the setup notice opens the provider card at its first field", async (t) => {
   const { document, get } = await open(t);
-  assert.match(get("onboarding-reason").textContent, /Set up a provider with a model in Gateway/);
+  assert.equal(
+    get("onboarding-reason").textContent,
+    "No default model is set. Run reformed model in a terminal to set one for every new chat, " +
+      "or name a model under Model provider in Gateway for the current chat only."
+  );
   assert.match(get("onboarding-gateway-btn").textContent, /Set up provider/);
   get("onboarding-gateway-btn").click();
   assert.equal(get("view-gateway").hidden, false);

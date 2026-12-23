@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { connected, history, openDesktop, outcome, settings, settle } from "./shell.mjs";
+import { connected, history, openDesktop, outcome, session, settings, settle } from "./shell.mjs";
 
 const stream = "desktop://chat-stream";
 const attached = "desktop://gateway-connected";
@@ -105,7 +105,7 @@ test("settings change during a reply and a streamed piece leaves the lists alone
   piece();
   assert.equal(get("chat-stream-badge").textContent, "Streaming");
   assert.equal(model.disabled, false);
-  const [first] = model.options;
+  const first = model.options[0];
   piece();
   assert.equal(model.options[0], first);
   choose("chat-model", "ollama:llama3:8b");
@@ -125,7 +125,6 @@ test("a choice in a new chat makes the chat that the first message then uses", a
   }, null);
   get("chat-input").value = "hello";
   choose("chat-model", "ollama:llama3:8b");
-  assert.equal(model.disabled, true);
   assert.equal(effort.disabled, true);
   assert.equal(get("chat-send-btn").disabled, true);
   key("Enter", { ctrlKey: true }, get("chat-input"));
@@ -180,21 +179,159 @@ test("a refused model keeps the held settings and explains the way out", async (
   assert.equal(error.textContent, "Could not change this setting: <b>not in the registry</b>.");
 });
 
-test("a failed change puts the old choice back", async (t) => {
-  const { model, choose, get } = await open(t, {
-    update_session_settings() {
+test("after a failed change the lists show what the gateway holds", async (t) => {
+  let held = null;
+  let broken = false;
+  let loads = 0;
+  const { calls, document, effort, model, choose, get } = await open(t, {
+    session_settings() {
+      // A browser drops the focus of a list once it is disabled; jsdom does not.
+      if (++loads > 1) model.blur();
+      if (broken) throw "no catalogue";
+      return loaded(chat("current", held));
+    },
+    update_session_settings({ value }) {
+      held = value;
       throw "Gateway request timed out";
     },
   });
+  const error = get("chat-settings-error");
+  model.focus();
   choose("chat-model", "ollama:phi4");
   await settle();
-  assert.equal(
-    get("chat-settings-error").textContent,
-    "Could not change this setting: Gateway request timed out"
-  );
-  assert.equal(model.value, "");
+  assert.equal(error.textContent, "Could not change this setting: Gateway request timed out.");
+  assert.equal(calls("session_settings").length, 2);
+  assert.equal(model.value, "ollama:phi4");
   assert.equal(model.disabled, false);
+  assert.equal(document.activeElement, model);
   assert.equal(get("chat-send-btn").disabled, false);
+
+  broken = true;
+  choose("chat-model", "");
+  await settle();
+  assert.equal(
+    error.textContent,
+    "Could not change this setting: Gateway request timed out. " +
+      "Could not load the model settings: no catalogue. " +
+      "Open the chat again or choose New chat to retry."
+  );
+  assert.equal(model.disabled, true);
+  assert.equal(effort.disabled, true);
+});
+
+test("quick choices in one list save the first and the newest, in one new chat", async (t) => {
+  const saves = [];
+  const { calls, choose, document, effort, get, model } = await open(t, {
+    update_session_settings() {
+      saves.push(Promise.withResolvers());
+      return saves.at(-1).promise;
+    },
+  }, null);
+  model.focus();
+  choose("chat-model", "ollama:llama3:8b");
+  choose("chat-model", "");
+  choose("chat-model", "ollama:phi4");
+  assert.equal(saves.length, 1);
+  assert.equal(model.disabled, false);
+  assert.equal(effort.disabled, true);
+  const [option] = model.options;
+  saves[0].resolve(applied(chat("made", "ollama:llama3:8b")));
+  await settle();
+  assert.equal(model.value, "ollama:phi4");
+  assert.equal(model.options[0], option, "the options must not change under the person");
+  assert.equal(get("chat-send-btn").disabled, true);
+  saves[1].resolve(applied(chat("made", "ollama:phi4")));
+  await settle();
+  assert.deepEqual(calls("update_session_settings"), [
+    { sessionId: null, setting: "model", value: "ollama:llama3:8b" },
+    { sessionId: "made", setting: "model", value: "ollama:phi4" },
+  ]);
+  assert.equal(model.value, "ollama:phi4");
+  assert.equal(effort.disabled, false);
+  assert.equal(get("chat-send-btn").disabled, false);
+  assert.equal(document.activeElement, model);
+});
+
+for (const [name, slow] of [["list", "list_sessions"], ["history", "load_session_history"]]) {
+  test(`a choice made whilst the saved chat's ${name} loads keeps its new chat`, async (t) => {
+    const waiting = Promise.withResolvers();
+    const saving = Promise.withResolvers();
+    const answers = {
+      list_sessions: { sessions: [session("old")], next_offset: null },
+      load_session_history: history("old"),
+    };
+    const { calls, get, window } = await openDesktop(t, {
+      gateway_status: () => connected,
+      list_sessions: () => answers.list_sessions,
+      load_session_history: () => answers.load_session_history,
+      session_settings: () => loaded(),
+      update_session_settings: () => saving.promise,
+      send_message: () => ({ session_id: "made", submission_id: "sub", admission_id: "reply" }),
+      [slow]: () => waiting.promise,
+    });
+    get("chat-model").value = "ollama:phi4";
+    get("chat-model").dispatchEvent(new window.Event("change", { bubbles: true }));
+    waiting.resolve(answers[slow]);
+    await settle();
+    saving.resolve(applied(chat("made", "ollama:phi4")));
+    await settle();
+    assert.equal(get("chat-model").value, "ollama:phi4");
+    get("chat-input").value = "hello";
+    get("chat-form").requestSubmit();
+    await settle();
+    assert.deepEqual(calls("send_message"), [{ sessionId: "made", text: "hello" }]);
+  });
+}
+
+test("the lists wait until the gateway accepts a message, then work during the reply", async (t) => {
+  const sending = Promise.withResolvers();
+  const { effort, get, model } = await open(t, { send_message: () => sending.promise });
+  get("chat-input").value = "hello";
+  get("chat-form").requestSubmit();
+  assert.equal(model.disabled, true);
+  assert.equal(effort.disabled, true);
+  sending.resolve({ session_id: "current", submission_id: "sub", admission_id: "reply" });
+  await settle();
+  assert.equal(get("chat-stream-badge").textContent, "Streaming");
+  assert.equal(model.disabled, false);
+  assert.equal(effort.disabled, false);
+});
+
+test("the hint explains a list with no other model and a model with no levels", async (t) => {
+  const base = "Changes apply from your next message.";
+  const other = " To use another model in this chat, name it under Model provider in Gateway.";
+  let answer = loaded(chat("current"));
+  const { get } = await open(t, { session_settings: () => answer });
+  const hint = async (next) => {
+    answer = next;
+    get("new-chat-btn").click();
+    await settle();
+    return get("chat-settings-hint").textContent;
+  };
+  assert.equal(get("chat-settings-hint").textContent, base);
+  assert.equal(await hint(settings()), base + other);
+  assert.equal(
+    await hint(loaded(chat("current", null, null, []))),
+    base + " This model reports no effort levels."
+  );
+  // With no model at all, there is no model to report levels.
+  assert.equal(await hint(settings({ session: chat("current", null, null, []) })), base + other);
+});
+
+test("the lists name their defaults at once and drop the last chat's choices", async (t) => {
+  const first = await openDesktop(t);
+  assert.deepEqual(options(first.get("chat-model")), [["", "Default"]]);
+  assert.deepEqual(options(first.get("chat-effort")), [["", "Automatic"]]);
+  const { get, model } = await open(t, {
+    session_settings: ({ sessionId }) =>
+      sessionId ? loaded(chat("current", "ollama:phi4")) : new Promise(() => {}),
+  });
+  assert.equal(model.value, "ollama:phi4");
+  assert.equal(model.title, "ollama:phi4");
+  get("new-chat-btn").click();
+  assert.deepEqual(options(model), [["", "Default"]]);
+  assert.equal(model.title, "Default");
+  assert.equal(model.disabled, true);
 });
 
 test("a load failure shows its reason and the next load clears it", async (t) => {
@@ -206,7 +343,11 @@ test("a load failure shows its reason and the next load clears it", async (t) =>
     },
   });
   const error = get("chat-settings-error");
-  assert.equal(error.textContent, "Could not load the model settings: no catalogue");
+  assert.equal(
+    error.textContent,
+    "Could not load the model settings: no catalogue. " +
+      "Open the chat again or choose New chat to retry."
+  );
   assert.equal(error.hidden, false);
   assert.equal(model.disabled, true);
   assert.equal(effort.disabled, true);
@@ -243,27 +384,6 @@ for (const fails of [false, true]) {
     assert.equal(get("workspace-heading").textContent, "Conversation");
   });
 }
-
-test("focus returns to the list after a save unless the person moved on", async (t) => {
-  let moveTo = null;
-  const { document, model, choose, get } = await open(t, {
-    update_session_settings({ value }) {
-      // A browser drops the focus of a list once it is disabled; jsdom does not.
-      model.blur();
-      moveTo?.focus();
-      return applied(chat("current", value));
-    },
-  });
-  model.focus();
-  choose("chat-model", "ollama:phi4");
-  assert.equal(document.activeElement, document.body);
-  await settle();
-  assert.equal(document.activeElement, model);
-  moveTo = get("chat-input");
-  choose("chat-model", "ollama:llama3:8b");
-  await settle();
-  assert.equal(document.activeElement, moveTo);
-});
 
 test("a disconnect turns the lists off and a new chat then asks for nothing", async (t) => {
   const { emit, effort, model, get, calls } = await open(t);

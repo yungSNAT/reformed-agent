@@ -50,9 +50,10 @@ test("a reply lists its calls closed and quiet, and each runs until its own fini
   assert.equal(summary(), "Tool calls: 2");
   assert.deepEqual(rows(), [["read_file: Running", "/tmp/a"], ["terminal: Running", "/tmp/b"]]);
   send(finish("b"));
-  assert.deepEqual(rows(), [["read_file: Running", "/tmp/a"], ["terminal: Done", "/tmp/b", "b read"]]);
+  const finished = ["terminal: Done", "/tmp/b", "Result: b read"];
+  assert.deepEqual(rows(), [["read_file: Running", "/tmp/a"], finished]);
   send(start("b"), finish("a"), completed);
-  assert.deepEqual(rows(), [["read_file: Done", "/tmp/a", "a read"], ["terminal: Done", "/tmp/b", "b read"]]);
+  assert.deepEqual(rows(), [["read_file: Done", "/tmp/a", "Result: a read"], finished]);
 });
 
 test("a failed call is counted and shows its reason as text", async (t) => {
@@ -65,7 +66,7 @@ test("a failed call is counted and shows its reason as text", async (t) => {
     finish("a", { name: markup, state: "failed", result })
   );
   assert.equal(summary(), "Tool calls: 2, 1 failed");
-  assert.deepEqual(rows()[0], [`${markup}: Failed`, markup, result]);
+  assert.deepEqual(rows()[0], [`${markup}: Failed`, markup, `Result: ${result}`]);
   assert.equal(transcript.querySelector("img"), null);
 });
 
@@ -76,7 +77,7 @@ for (const [name, ending] of [
   test(`a call without a finish has no result once ${name}`, async (t) => {
     const { rows, send } = await open(t);
     send(start("a"), start("b"), finish("b"), ending);
-    assert.deepEqual(rows(), [["read_file: No result", "/tmp/a"], ["read_file: Done", "/tmp/b", "b read"]]);
+    assert.deepEqual(rows(), [["read_file: No result", "/tmp/a"], ["read_file: Done", "/tmp/b", "Result: b read"]]);
   });
 }
 
@@ -97,7 +98,7 @@ test("a reply lists only its first 100 calls and still finishes them", async (t)
   send(start("c100"), start("c101"), finish("c101"), finish("c100", { state: "failed" }));
   assert.equal(summary(), "Tool calls: first 100, 1 failed");
   assert.equal(rows().length, 100);
-  assert.deepEqual(rows()[99], ["read_file: Failed", "/tmp/c100", "c100 read"]);
+  assert.deepEqual(rows()[99], ["read_file: Failed", "/tmp/c100", "Result: c100 read"]);
 });
 
 test("calls that arrive before a new chat is admitted join its reply only", async (t) => {
@@ -112,7 +113,7 @@ test("calls that arrive before a new chat is admitted join its reply only", asyn
     session_id: "current", submission_id: "sub", admission_id: "reply", status: "started",
   });
   await settle();
-  assert.deepEqual(rows(), [["read_file: Done", "/tmp/a", "a read"]]);
+  assert.deepEqual(rows(), [["read_file: Done", "/tmp/a", "Result: a read"]]);
 });
 
 test("an open list stays open, focused and in place whilst the reply streams", async (t) => {
@@ -137,6 +138,17 @@ test("an open list stays open, focused and in place whilst the reply streams", a
   assert.equal(first.open, true);
   assert.equal(second.open, false);
   assert.equal(document.activeElement, summary);
+});
+
+test("a call keeps its place in the page, and any selection in it, until it changes", async (t) => {
+  const { send, transcript } = await open(t);
+  send(start("a"), start("b"));
+  const items = () => Array.from(transcript.querySelectorAll(".tool-calls li"));
+  const [first, second] = items();
+  send(delta("more"), finish("b"));
+  assert.equal(items()[0], first);
+  assert.notEqual(items()[1], second);
+  assert.equal(items().length, 2);
 });
 
 test("the transcript follows new text only from its end", async (t) => {

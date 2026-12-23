@@ -199,7 +199,9 @@
                     id="chat-model"
                     aria-describedby="chat-settings-hint chat-settings-error"
                     disabled
-                  ></select>
+                  >
+                    <option value="">Default</option>
+                  </select>
                 </div>
                 <div class="field-group">
                   <label for="chat-effort">Effort</label>
@@ -207,7 +209,9 @@
                     id="chat-effort"
                     aria-describedby="chat-settings-hint chat-settings-error"
                     disabled
-                  ></select>
+                  >
+                    <option value="">Automatic</option>
+                  </select>
                 </div>
               </div>
               <p id="chat-settings-hint" class="field-hint">Changes apply from your next message.</p>
@@ -262,23 +266,18 @@
         </details>
       </section>
 
-      <section id="view-gateway" class="view-panel" aria-labelledby="gateway-heading" hidden>
+      <section id="view-gateway" class="view-panel" aria-label="Gateway" hidden>
         <div class="card">
-          <h2>Model provider</h2>
-          <form id="provider-form">
+          <h2 id="provider-heading">Model provider</h2>
+          <form id="provider-form" aria-labelledby="provider-heading">
             <div class="field-group">
               <label for="provider-select">Provider</label>
-              <select id="provider-select" aria-describedby="provider-hint">
+              <select id="provider-select">
                 <option value="ollama">Ollama on this computer</option>
                 <option value="openai">OpenAI</option>
                 <option value="anthropic">Anthropic</option>
                 <option value="openrouter">OpenRouter</option>
               </select>
-              <p id="provider-hint" class="field-hint">
-                To add your own endpoint, run these in a terminal, then reopen the app:
-                <code>reformed config set llm_providers.custom.base_url ADDRESS</code> and
-                <code>reformed config set llm_providers.custom.api_key_env CUSTOM_API_KEY</code>.
-              </p>
             </div>
             <div class="field-group">
               <label for="provider-key">API key</label>
@@ -292,8 +291,7 @@
                 disabled
               />
               <p id="provider-key-hint" class="field-hint">
-                Saved in this profile on this computer. The check sends one short message to the
-                provider.
+                Ollama on this computer needs no key.
               </p>
             </div>
             <div class="field-group">
@@ -318,10 +316,18 @@
 
             <div id="provider-result" class="validation-result" role="status" hidden></div>
           </form>
+          <details class="own-endpoint">
+            <summary>Use your own endpoint</summary>
+            <p>Run these commands in a terminal in this order, then reopen the app:</p>
+            <div class="prose">
+              <pre><code>reformed config set llm_providers.custom.base_url ADDRESS</code></pre>
+              <pre><code>reformed config set llm_providers.custom.api_key_env CUSTOM_API_KEY</code></pre>
+            </div>
+          </details>
         </div>
 
         <div class="card">
-          <h2 id="gateway-heading">Loopback gateway status</h2>
+          <h2>Loopback gateway status</h2>
           <p class="lead">
             The desktop shell communicates only with a local loopback gateway over Rust IPC.
             Tokens remain strictly in Rust memory and are never exposed to the WebView.

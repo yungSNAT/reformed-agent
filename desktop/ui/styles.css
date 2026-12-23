@@ -196,15 +196,6 @@ button {
   transition: transform 150ms ease, border-color 150ms ease;
 }
 
-button:disabled,
-input:disabled,
-select:disabled {
-  background-color: var(--neutral-fill);
-  color: var(--neutral-text);
-  border: 1px solid var(--frame);
-  cursor: not-allowed;
-}
-
 .btn-primary,
 .nav-btn[aria-current="page"] {
   background-color: var(--color-tyrian-purple);
@@ -442,12 +433,14 @@ select:disabled {
   font-weight: 600;
 }
 
-.tool-calls {
+.tool-calls,
+.own-endpoint {
   margin-top: var(--space-2);
   font-size: 0.875rem;
 }
 
-.tool-calls summary {
+.tool-calls summary,
+.own-endpoint summary {
   padding: var(--space-3) 0;
   font-weight: 600;
   cursor: pointer;
@@ -458,12 +451,21 @@ select:disabled {
   padding-inline-start: var(--space-8);
 }
 
+.tool-calls li + li {
+  margin-top: var(--space-2);
+}
+
 .tool-calls p {
   margin: 0;
 }
 
 .tool-calls p:first-child {
   font-weight: 600;
+}
+
+.own-endpoint pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .chat-composer {
@@ -482,6 +484,10 @@ select:disabled {
   flex: 1 1 200px;
   min-width: 0;
   margin-bottom: 0;
+}
+
+.chat-settings .field-group:first-child {
+  flex-grow: 2;
 }
 
 #chat-settings-error {
@@ -541,8 +547,21 @@ textarea {
   line-height: 1.5;
 }
 
+select {
+  text-overflow: ellipsis;
+}
+
 textarea {
   resize: vertical;
+}
+
+button:disabled,
+input:disabled,
+select:disabled {
+  background-color: var(--neutral-fill);
+  color: var(--neutral-text);
+  border: 1px solid var(--frame);
+  cursor: not-allowed;
 }
 
 .field-hint {

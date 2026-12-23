@@ -109,6 +109,11 @@ export async function openDesktop(t, commands = {}, { events = true } = {}) {
   if (!events) delete host.ipc.transformCallback;
   if (commands !== null) window.__TAURI_INTERNALS__ = host.ipc;
   window.requestAnimationFrame = (callback) => queueMicrotask(callback);
+  // jsdom has no layout, so record what the page asks to bring into view.
+  const scrolled = [];
+  window.Element.prototype.scrollIntoView = function (options) {
+    scrolled.push([this.id, this.textContent, options.block]);
+  };
   const { document } = window;
   const entry = Array.from(document.scripts).find((tag) => tag.src === "https://desktop.test/app.js");
   assert.equal(entry?.type, "module", "index.html must load app.js as a module");
@@ -125,6 +130,7 @@ export async function openDesktop(t, commands = {}, { events = true } = {}) {
     get,
     emit: host.emit,
     log,
+    scrolled,
     calls: (name) => log.filter(([cmd]) => cmd === name).map(([, args]) => args),
     key: (key, options = {}, target = document) =>
       target.dispatchEvent(new window.KeyboardEvent("keydown", {
