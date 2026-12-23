@@ -7,11 +7,20 @@ const MAY_HAVE_ARRIVED: &str = "; the message may have been delivered";
 
 /// Report whether a failed send may have reached the chat all the same.
 ///
-/// Adapters say so with one of 2 wordings in their error text, and only those count. The kind of
-/// error proves nothing: some adapters also return `ConnectionFailed` after connecting.
+/// Adapters say so with one of 2 wordings at the end of their error text, and only there does it
+/// count: the text before can be the provider's. The kind of error proves nothing: some adapters
+/// also return `ConnectionFailed` after connecting.
 pub(crate) fn may_have_arrived(error: &GatewayError) -> bool {
     let text = error.to_string();
-    text.contains("messages already delivered") || text.contains(MAY_HAVE_ARRIVED)
+    text.ends_with(MAY_HAVE_ARRIVED) || ends_with_delivered_count(&text)
+}
+
+/// Report whether `text` ends as in `; 1 of 2 messages already delivered`.
+fn ends_with_delivered_count(text: &str) -> bool {
+    text.strip_suffix(" messages already delivered")
+        .and_then(|text| text.rsplit_once("; "))
+        .and_then(|(_, counts)| counts.split_once(" of "))
+        .is_some_and(|(sent, total)| [sent, total].iter().all(|n| n.parse::<usize>().is_ok()))
 }
 
 /// Build the error for a message that was handed over but not confirmed.
@@ -69,6 +78,10 @@ mod tests {
         for (reason, arrived) in [
             ("550 Rejected content: already delivered", false),
             ("550 It may have been delivered", false),
+            ("550 Duplicate; messages already delivered", false),
+            ("550 Duplicate; all of 2 messages already delivered", false),
+            ("HTTP 502; 1 of 2 messages already delivered</p>", false),
+            ("HTTP 502; the message may have been delivered</p>", false),
             ("timed out; 1 of 2 messages already delivered", true),
             ("timed out; the message may have been delivered", true),
         ] {
