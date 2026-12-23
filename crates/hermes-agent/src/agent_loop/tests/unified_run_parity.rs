@@ -671,6 +671,17 @@ async fn a_tool_call_in_the_rest_of_a_cut_reply_runs() {
 }
 
 #[tokio::test]
+async fn a_cut_reply_keeps_its_reasoning_when_the_rest_has_none() {
+    let mut cut = cut_reply("Part one");
+    cut.message.reasoning_content = Some("First thought".into());
+    let script = vec![cut, text_response(" and two", 10, 5)];
+    let (result, _) = run_script(script, false).await;
+    assert_one_reply(&result, "Part one and two");
+    let reply = result.messages.last().expect("a reply");
+    assert_eq!(reply.reasoning_content.as_deref(), Some("First thought"));
+}
+
+#[tokio::test]
 async fn a_tool_call_cut_in_the_first_reply_is_asked_for_again_not_continued() {
     for streaming in [false, true] {
         let mut call = tool_call_response("call-1", "echo_tool", r#"{"x":"#);

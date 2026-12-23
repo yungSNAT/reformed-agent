@@ -527,6 +527,23 @@ mod tests {
     }
 
     #[test]
+    fn a_user_message_with_no_content_is_not_joined() {
+        let mut messages = vec![
+            json!({ "role": "user", "content": null }),
+            json!({ "role": "assistant", "content": "", "reasoning_content": "plan" }),
+            json!({ "role": "user", "content": "second" }),
+        ];
+        drop_refused_reasoning("http://127.0.0.1:8080/v1", &mut messages);
+        assert_eq!(
+            messages,
+            [
+                json!({ "role": "user", "content": null }),
+                json!({ "role": "user", "content": "second" }),
+            ]
+        );
+    }
+
+    #[test]
     fn a_server_reasoning_field_is_never_repeated() {
         let chunk = |content: Option<&str>, thinking: Option<&str>| StreamChunk {
             delta: Some(StreamDelta {
