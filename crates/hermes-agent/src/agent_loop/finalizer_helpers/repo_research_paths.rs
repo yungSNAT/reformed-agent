@@ -28,7 +28,9 @@ fn file_aliases(
         if name != file {
             files.push(action(name.to_owned()));
         }
-        if !file.starts_with("./") && !name.starts_with("..") {
+        if !file.starts_with("./")
+            && !(name == ".." || name.starts_with("../") || name.starts_with("..\\"))
+        {
             files.push(action(format!("./{name}")));
         }
     }
@@ -112,6 +114,7 @@ fn requested_edit(prefix: &str) -> Option<RequestedAction> {
             saw_comma = false;
             continue;
         }
+        let prev_action = action;
         action = match trimmed {
             "read" | "reading" | "read_file" | "open" | "opening" | "inspect" | "inspecting"
             | "summarise" | "summarize" => Some(RequestedAction::Read),
@@ -119,10 +122,12 @@ fn requested_edit(prefix: &str) -> Option<RequestedAction> {
             | "create" | "delete" | "rename" | "move" => Some(RequestedAction::Edit),
             _ => action,
         };
+        let set_this_word = action != prev_action;
         if word.ends_with(',') {
             saw_comma = true;
         }
         if action.is_some()
+            && !set_this_word
             && (word.ends_with([',', ';', '.'])
                 || word.starts_with('(')
                 || matches!(
@@ -173,7 +178,6 @@ fn is_non_path_token(lower: &str) -> bool {
             "e.g"
                 | "i.e"
                 | "u.s"
-                | "u.s."
                 | "and/or"
                 | "yes/no"
                 | "read/write"

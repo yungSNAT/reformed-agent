@@ -5,6 +5,7 @@ fn claims_verification(reply: &str) -> bool {
         "none",
         "nothing",
         "zero",
+        "0",
         "never",
         "without",
         "unable",
@@ -19,7 +20,11 @@ fn claims_verification(reply: &str) -> bool {
         "doesn't",
         "don't",
         "wasn't",
+        "weren't",
         "couldn't",
+        "wouldn't",
+        "can't",
+        "cannot",
         "won't",
     ];
     const CONTEXT: &[&str] = &[
@@ -29,39 +34,78 @@ fn claims_verification(reply: &str) -> bool {
     const TRIMS: &[char] = &[
         '`', ',', ':', ';', '.', '!', '?', '(', ')', '*', '"', '\'', '[', ']',
     ];
-    reply.split(['.', ';', '!', '\n', ',']).any(|clause| {
-        let normalized = clause.to_ascii_lowercase().replace('’', "'");
-        let tokens: Vec<&str> = normalized
+    let tokenize = |text: &str| -> Vec<String> {
+        text.to_ascii_lowercase()
+            .replace('’', "'")
             .split(|c: char| c.is_whitespace() || matches!(c, '/' | ':' | '='))
-            .map(|w| w.trim_matches(TRIMS))
+            .map(|w| w.trim_matches(TRIMS).to_owned())
             .filter(|w| !w.is_empty())
-            .collect();
-        let has_context = tokens.iter().any(|w| CONTEXT.contains(w));
-        let clippy_clean = tokens
-            .windows(2)
-            .any(|pair| pair == ["clippy", "clean"] || pair == ["0", "failures"]);
-        if clippy_clean {
-            return true;
-        }
-        tokens.iter().enumerate().any(|(idx, word)| {
-            let strong_claim = matches!(
-                *word,
-                "passes"
-                    | "compiles"
-                    | "compiled"
-                    | "succeeds"
-                    | "succeeded"
-                    | "verified"
-                    | "validated"
-                    | "tested"
-            );
-            let context_claim =
-                has_context && matches!(*word, "pass" | "passed" | "passing" | "green" | "checked");
-            if !(strong_claim || context_claim) {
+            .collect()
+    };
+    reply.split(['.', ';', '!', '\n']).any(|sentence| {
+        let sent_lower = sentence.to_ascii_lowercase().replace('’', "'");
+        let unrun = sent_lower.contains("no tests run")
+            || sent_lower.contains("did not run")
+            || sent_lower.contains("didn't run");
+        let mut carry_negated = false;
+        sentence.split(',').any(|clause| {
+            let tokens = tokenize(clause);
+            let has_context = tokens.iter().any(|w| CONTEXT.contains(&w.as_str()));
+            let is_continuation = tokens
+                .first()
+                .is_some_and(|w| matches!(w.as_str(), "or" | "nor"))
+                || (tokens.len() <= 2 && !has_context);
+            if carry_negated && is_continuation {
                 return false;
             }
-            let negated_before = tokens[..idx].iter().any(|prev| NEGATIONS.contains(prev));
-            !negated_before
+            let negated_at = |idx: usize| {
+                tokens[..idx]
+                    .iter()
+                    .any(|prev| NEGATIONS.contains(&prev.as_str()))
+            };
+            let positive_pair = !unrun
+                && tokens.windows(2).enumerate().any(|(idx, pair)| {
+                    (pair == ["clippy", "clean"] || pair == ["0", "failures"]) && !negated_at(idx)
+                });
+            if positive_pair {
+                carry_negated = false;
+                return true;
+            }
+            let mut saw_negated_claim = false;
+            let found = tokens.iter().enumerate().any(|(idx, word)| {
+                let negated = negated_at(idx);
+                if word == "built" && negated {
+                    saw_negated_claim = true;
+                    return false;
+                }
+                let strong_claim = matches!(
+                    word.as_str(),
+                    "passes"
+                        | "compiles"
+                        | "compiled"
+                        | "succeeds"
+                        | "succeeded"
+                        | "verified"
+                        | "validated"
+                        | "tested"
+                );
+                let context_claim = has_context
+                    && matches!(
+                        word.as_str(),
+                        "pass" | "passed" | "passing" | "green" | "checked"
+                    );
+                if !(strong_claim || context_claim) {
+                    return false;
+                }
+                if negated {
+                    saw_negated_claim = true;
+                    false
+                } else {
+                    true
+                }
+            });
+            carry_negated = saw_negated_claim;
+            found
         })
     })
 }

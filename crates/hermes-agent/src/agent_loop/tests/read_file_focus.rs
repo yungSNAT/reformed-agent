@@ -520,6 +520,17 @@ fn trusted_read_results_and_prose_tokens_match_real_requests() {
         "Fixed the green button in src/ui.rs.",
         "Passed the flag through in src/a.rs.",
         "Fixed the test file src/lib.rs.",
+        "Not clippy clean.",
+        "Did not run tests: 0 failures.",
+        "No tests run, 0 failures.",
+        "Not verified, tested, or checked.",
+        "Never built, tested, or verified.",
+        "CI is not green, passing, or verified.",
+        "0 tests passed.",
+        "Tests weren't passing.",
+        "Tests can't pass.",
+        "Cannot confirm tests passed.",
+        "Build wouldn't pass.",
     ] {
         assert!(!claims_verification(reply), "{reply}");
     }
@@ -538,6 +549,14 @@ fn trusted_read_results_and_prose_tokens_match_real_requests() {
     );
     assert_eq!(
         super::requested_edit("Fix the bug, where read fails, in "),
+        Some(super::RequestedAction::Edit)
+    );
+    assert_eq!(
+        super::requested_edit("Fix the bug, where read, fails, in "),
+        Some(super::RequestedAction::Edit)
+    );
+    assert_eq!(
+        super::requested_edit("Fix src/a.rs, e.g. read, in "),
         Some(super::RequestedAction::Edit)
     );
     assert!(super::has_unfinished_path(

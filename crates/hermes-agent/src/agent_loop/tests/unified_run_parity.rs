@@ -392,6 +392,10 @@ async fn hidden_only_final_answer_uses_the_reasoning_retry_limit() {
         .unwrap();
     assert!(provider.responses.lock().unwrap().is_empty());
     assert_eq!(res.total_turns, 2);
+    assert_eq!(
+        res.messages.last().unwrap().content.as_deref(),
+        Some("Prior tool summary.")
+    );
 }
 
 #[tokio::test]
