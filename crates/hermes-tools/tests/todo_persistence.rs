@@ -190,3 +190,52 @@ async fn a_blank_title_is_refused() {
     assert_eq!(all["total"], 1);
     assert_eq!(all["todos"][0]["title"], "Named");
 }
+
+#[tokio::test]
+async fn fields_from_a_newer_version_survive_every_change() {
+    let temporary = tempfile::tempdir().unwrap();
+    let path = temporary.path().join("todos.json");
+    let mut newer = json!([{
+        "id": "a", "title": "Pay rent", "description": null, "status": "pending",
+        "priority": "high", "created_at": "2027-01-01T00:00:00Z",
+        "due": "2027-01-10", "labels": {"home": [1, 2.5]}
+    }]);
+    tokio::fs::write(&path, newer.to_string()).await.unwrap();
+    let handler = TodoHandler::new(Arc::new(FileTodoBackend::new(path.clone())));
+    let update = json!({"action": "update", "id": "a", "status": "completed"});
+    todo_result(&handler, update).await;
+    newer[0]["status"] = json!("completed");
+    let read = async || -> Value {
+        serde_json::from_slice(&tokio::fs::read(&path).await.unwrap()).unwrap()
+    };
+    assert_eq!(read().await, newer);
+    todo_result(&handler, json!({"action": "create", "title": "Second"})).await;
+    let saved = read().await;
+    assert_eq!(saved[0], newer[0]);
+    assert_eq!(saved[1]["title"], "Second");
+    assert_eq!(saved[1].as_object().unwrap().len(), 6);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn homes_that_link_to_one_list_share_its_lock() {
+    let temporary = tempfile::tempdir().unwrap();
+    let shared = temporary.path().join("shared.json");
+    for home in ["one", "two"] {
+        let home = temporary.path().join(home);
+        tokio::fs::create_dir(&home).await.unwrap();
+        let link = home.join("todos.json");
+        tokio::fs::symlink("../shared.json", &link).await.unwrap();
+        let handler = TodoHandler::new(Arc::new(FileTodoBackend::new(link.clone())));
+        todo_result(&handler, json!({"action": "create", "title": "Task"})).await;
+        let kept = tokio::fs::symlink_metadata(&link).await.unwrap();
+        assert!(kept.is_symlink());
+        let own_lock = home.join("todos.json.lock");
+        assert!(!tokio::fs::try_exists(own_lock).await.unwrap());
+    }
+    let lock = temporary.path().join("shared.json.lock");
+    assert!(tokio::fs::try_exists(lock).await.unwrap());
+    let reader = TodoHandler::new(Arc::new(FileTodoBackend::new(shared)));
+    let all = todo_result(&reader, json!({"action": "list"})).await;
+    assert_eq!(all["total"], 2);
+}

@@ -15,6 +15,9 @@ struct TodoItem {
     status: String,
     priority: String,
     created_at: String,
+    /// Fields from a newer version or added by hand, written back as they were.
+    #[serde(flatten)]
+    extra: serde_json::Map<String, serde_json::Value>,
 }
 
 /// File-based todo backend storing tasks as JSON.
@@ -39,8 +42,11 @@ impl FileTodoBackend {
     }
 
     /// Keeps other running copies out from before the read until after the save.
+    /// The lock sits beside the file that a link names, as the save replaces that
+    /// file and another home may link to it too.
     fn lock(&self) -> Result<std::fs::File, ToolError> {
-        hermes_config::loader::lock_for_update(&self.file_path)
+        let target = hermes_config::resolve_symlink_target(&self.file_path);
+        hermes_config::loader::lock_for_update(&target)
             .map_err(|e| ToolError::ExecutionFailed(format!("Failed to lock todos: {}", e)))
     }
 
@@ -88,6 +94,7 @@ impl TodoBackend for FileTodoBackend {
             status: "pending".to_string(),
             priority: priority.unwrap_or("medium").to_string(),
             created_at: hermes_core::time::now_rfc3339(),
+            extra: Default::default(),
         };
         items.push(item.clone());
         self.save(&items)?;
