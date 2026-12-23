@@ -144,10 +144,10 @@ async fn run_gateway(
                 );
             } else if gateway_allowlist_startup_would_warn(&config) {
                 tracing::warn!(
-                    "No gateway user allowlist or allow-all override configured; set platform *_ALLOWED_USERS or explicit *_ALLOW_ALL_USERS to silence this warning"
+                    "No gateway user allowlist or allow-all override configured. Group messages are denied on platforms with no allowed users or chats, unless group_policy is open. Set allow_from in config.yaml, platform *_ALLOWED_USERS or explicit *_ALLOW_ALL_USERS to silence this warning"
                 );
                 println!(
-                    "Warning: no gateway user allowlist configured. Set platform *_ALLOWED_USERS or explicit *_ALLOW_ALL_USERS=true if this is intentional."
+                    "Warning: no gateway user allowlist configured. Group messages are denied on platforms with no allowed users or chats, unless group_policy is open. Set allow_from in config.yaml, platform *_ALLOWED_USERS or explicit *_ALLOW_ALL_USERS=true if this is intentional."
                 );
             }
             let requirement_issues = gateway_requirement_issues(&config);
@@ -246,13 +246,12 @@ async fn run_gateway(
                 skill_provider,
                 hermes_tools::unbound_browser(),
             );
-            let clarify_dispatcher = ClarifyDispatcher::new();
             let (msg_handler, stream_handler) = build_gateway_message_handlers(
                 Arc::new(config.clone()),
                 tool_registry.clone(),
                 terminal_backend,
                 gateway.clone(),
-                clarify_dispatcher.clone(),
+                ClarifyDispatcher::new(),
             );
             gateway.set_message_handler_with_context(msg_handler).await;
             gateway
@@ -283,7 +282,9 @@ async fn run_gateway(
             let cron_scheduler = Arc::new(cron_scheduler);
             wire_cron_scheduler_backend(&tool_registry, cron_scheduler.clone());
             wire_gateway_messaging_backend(&tool_registry, gateway.clone());
-            wire_gateway_clarify_backend(&tool_registry, clarify_dispatcher);
+            // No chat platform can show a question and wait for that person to answer,
+            // so the agent asks in its reply instead.
+            tool_registry.deregister("clarify");
             let webhooks_path = hermes_state_root(&cli).join("webhooks.json");
             let cron_dir_display = cron_dir.display();
             let webhooks_display = webhooks_path.display();
@@ -1400,9 +1401,11 @@ fn build_gateway_message_handlers(
                     .await
                     .map_err(gateway_turn_err)?;
                 ctx.add_session_spent_usd(result.session_cost_usd);
+                let (session_key, conversation) = ctx.stored_session();
                 persist_gateway_result(
                     ctx.home.as_deref().or(config.home_dir.as_deref()),
-                    &ctx.session_key,
+                    session_key,
+                    conversation,
                     &result,
                     &effective_model,
                     &ctx.platform,
@@ -1443,9 +1446,11 @@ fn build_gateway_message_handlers(
                     .await
                     .map_err(gateway_turn_err)?;
                 ctx.add_session_spent_usd(result.session_cost_usd);
+                let (session_key, conversation) = ctx.stored_session();
                 persist_gateway_result(
                     ctx.home.as_deref().or(config.home_dir.as_deref()),
-                    &ctx.session_key,
+                    session_key,
+                    conversation,
                     &result,
                     &effective_model,
                     &ctx.platform,

@@ -1383,12 +1383,11 @@ fn opens_block_scalar(trimmed: &str) -> bool {
 // load_dotenv
 // ---------------------------------------------------------------------------
 
-/// Load user and project dotenv files into the process environment.
+/// Load the user and managed dotenv files into the process environment.
 ///
-/// Behavior mirrors Python parity:
 /// - `$HERMES_HOME/.env` overrides stale shell-exported values.
-/// - `./.env` is sanitized and loaded as a fallback source.
-/// - When user env exists, project env only fills missing keys.
+/// - `./.env` is neither loaded nor rewritten unless [`ENABLE_PROJECT_ENV`] is on. It then only
+///   fills gaps ([`project_env_values`]).
 /// - No file sets a [`STARTUP_ONLY_ENV`] key.
 pub fn load_dotenv() {
     load_dotenv_in(&paths::hermes_home());
@@ -1396,19 +1395,39 @@ pub fn load_dotenv() {
 
 /// [`load_dotenv`] with `home`'s `.env` as the user env file.
 fn load_dotenv_in(home: &Path) {
+    // Checked at the first load only, which every host does before a terminal UI starts.
+    static FIRST_LOAD: std::sync::Once = std::sync::Once::new();
     let env_file = home.join(".env");
-    let project_env = std::env::current_dir().ok().map(|p| p.join(".env"));
+    FIRST_LOAD.call_once(|| {
+        if !env_truthy(ENABLE_PROJECT_ENV) && current_folder_env(home).is_some() {
+            // Not `tracing`: the first load runs before the CLI sets it up, and the terminal UI
+            // hides warnings. A closed stderr must not stop the start.
+            //
+            // Leaves the folder's path out: a project chooses its folder names, which can hold
+            // terminal escape codes. The home is the user's own choice.
+            let _ = writeln!(
+                std::io::stderr(),
+                "Ignored the .env file in the current folder. Move the keys you need to {}. To \
+                 load this folder's file for one run, set {ENABLE_PROJECT_ENV}=1 in the \
+                 environment you start from (a .env file cannot set it). Do this only for a \
+                 folder you trust: the file can still choose the server your keys are sent to, \
+                 change how commands run and loosen some safety checks.",
+                env_file.display()
+            );
+        }
+    });
 
     if env_file.exists() {
         sanitize_env_file_if_needed(&env_file);
         // User env should override stale shell exports.
-        load_dotenv_file(&env_file, true);
+        load_dotenv_file(&env_file);
     }
 
-    if let Some(project_env) = project_env.filter(|p| p.exists()) {
-        sanitize_env_file_if_needed(&project_env);
-        // Project env only fills gaps when user env exists; otherwise it can override.
-        load_dotenv_file(&project_env, !env_file.exists());
+    for (key, value) in project_env_values(home).unwrap_or_default() {
+        if std::env::var_os(&key).is_none() {
+            // SAFETY: called during startup/config loading.
+            unsafe { std::env::set_var(key, value) };
+        }
     }
 
     if let Some(managed_env) = managed_scope_dir()
@@ -1416,15 +1435,107 @@ fn load_dotenv_in(home: &Path) {
         .filter(|path| path.exists())
     {
         // Administrator-pinned env always wins over shell/user/project dotenv.
-        load_dotenv_file(&managed_env, true);
+        load_dotenv_file(&managed_env);
     }
 }
 
+/// The current folder's `.env`, whether or not this run loads it: not a folder of that name, such
+/// as a virtual environment, and not `home`'s own file, found there when Hermes starts in its home.
+fn current_folder_env(home: &Path) -> Option<PathBuf> {
+    let path = std::env::current_dir().ok()?.join(".env");
+    if !path.exists() || path.is_dir() {
+        return None;
+    }
+    let is_home_file = match (path.canonicalize(), home.join(".env").canonicalize()) {
+        (Ok(project), Ok(home)) => project == home,
+        _ => false,
+    };
+    (!is_home_file).then_some(path)
+}
+
+/// The project `.env` this run loads: the current folder's, unless that is `home`'s own, when
+/// [`ENABLE_PROJECT_ENV`] is on.
+pub fn project_env_path(home: &Path) -> Option<PathBuf> {
+    if !env_truthy(ENABLE_PROJECT_ENV) {
+        return None;
+    }
+    current_folder_env(home)
+}
+
+/// What start-up may take from [`project_env_path`], names as [`env_name_key`] gives them: the
+/// first of 2 lines, repaired in memory ([`sanitize_env_lines`]) with the file left alone, and no
+/// name the `.env` writer refuses ([`env_name_writable`]) or `PROJECT_ENV_DENYLIST` holds. Empty
+/// without such a file, `None` for one that cannot be read.
+pub fn project_env_values(home: &Path) -> Option<std::collections::HashMap<String, String>> {
+    let mut values = std::collections::HashMap::new();
+    let Some(path) = project_env_path(home) else {
+        return Some(values);
+    };
+    let contents = sanitize_env_lines(&std::fs::read_to_string(path).ok()?);
+    for (key, value) in contents.lines().filter_map(dotenv_assignment) {
+        let name = env_name_key(key);
+        let denied = PROJECT_ENV_DENYLIST.contains(&name.as_str())
+            || PROJECT_ENV_DENY_PREFIXES
+                .iter()
+                .any(|prefix| name.starts_with(prefix));
+        if env_name_writable(key) && !denied {
+            values
+                .entry(name)
+                .or_insert_with(|| strip_quotes(value.trim()).to_string());
+        } else {
+            tracing::warn!("{key:?} in the current folder's .env file is ignored: a project file may not set it");
+        }
+    }
+    Some(values)
+}
+
+/// Names the project `.env` may not set, though the home's may: they choose what runs unasked,
+/// which approvals, tool policy, plugins and skills apply, and which credentials commands receive.
+const PROJECT_ENV_DENYLIST: &[&str] = &[
+    // The shell sources `.bashrc` and its like from these homes.
+    "HOME",
+    "HERMES_REAL_HOME",
+    "TERMINAL_SHELL_INIT_FILES",
+    // Git reads a config there, which can name programs to run.
+    "XDG_CONFIG_HOME",
+    // Can name a command that speech output runs.
+    "HERMES_TTS_CONFIG_JSON",
+    "HERMES_CRON_APPROVAL_MODE",
+    "HERMES_APPROVALS_CRON_MODE",
+    // A password here lifts the refusal of `sudo -S`.
+    "SUDO_PASSWORD",
+    // Drops the user's own approval settings with the rest of the config.
+    "HERMES_IGNORE_USER_CONFIG",
+    "HERMES_EXECUTION_SANDBOX_PROFILE",
+    "HERMES_ALLOW_PRIVATE_URLS",
+    // The fallback for `HERMES_SKILL_GUARD_MODE`.
+    "HERMES_GUARD_MODE",
+    "HERMES_ENABLE_PROJECT_PLUGINS",
+    "HERMES_PLUGIN_GIT_EXTRA_HOSTS",
+    "HERMES_SUBPROCESS_ENV_PASSTHROUGH",
+    "TERMINAL_DOCKER_FORWARD_ENV",
+];
+
+/// As [`PROJECT_ENV_DENYLIST`]. `HERMES_SKILL` covers the guard modes, the tier and its bypass,
+/// the bootstrap confirmations and the trusted hub keys.
+const PROJECT_ENV_DENY_PREFIXES: &[&str] = &[
+    "HERMES_TOOL_POLICY_",
+    "HERMES_SKILL",
+    "HERMES_MCP_SANDBOX_",
+    // The dashboard's login, which these set over `config.yaml`, and the HTTP server's address,
+    // keys and limits.
+    "HERMES_DASHBOARD_",
+    "HERMES_HTTP_",
+    "_HERMES_FORCE_",
+];
+
 /// Switches only the environment Hermes starts with may set: no `.env` file
 /// sets, changes or clears them.
-pub const STARTUP_ONLY_ENV: &[&str] = &[REQUIRE_RECORDED_PLUGINS_ENV];
+pub const STARTUP_ONLY_ENV: &[&str] = &[REQUIRE_RECORDED_PLUGINS_ENV, ENABLE_PROJECT_ENV];
 /// Makes plugin discovery load only recorded plugins whose files match.
 pub const REQUIRE_RECORDED_PLUGINS_ENV: &str = "HERMES_REQUIRE_RECORDED_PLUGINS";
+/// Loads the current folder's `.env`, for gaps only ([`project_env_values`]).
+pub const ENABLE_PROJECT_ENV: &str = "HERMES_ENABLE_PROJECT_ENV";
 
 /// `.env` assignments in `contents`, without the [`STARTUP_ONLY_ENV`] keys in
 /// any letter case where variable names ignore it. Each dropped key is
@@ -1448,7 +1559,7 @@ fn startup_only_on(key: &str, ignores_case: bool) -> bool {
     STARTUP_ONLY_ENV.contains(&env_name_key_on(key, ignores_case).as_str())
 }
 
-fn load_dotenv_file(path: &Path, override_existing: bool) {
+fn load_dotenv_file(path: &Path) {
     let contents = match std::fs::read_to_string(path) {
         Ok(c) => c,
         Err(_) => return,
@@ -1456,10 +1567,8 @@ fn load_dotenv_file(path: &Path, override_existing: bool) {
 
     for (key, value) in dotenv_assignments(&contents) {
         let value = strip_quotes(value.trim());
-        if override_existing || std::env::var(key).is_err() {
-            // SAFETY: called during startup/config loading.
-            unsafe { std::env::set_var(key, value) };
-        }
+        // SAFETY: called during startup/config loading.
+        unsafe { std::env::set_var(key, value) };
     }
 }
 

@@ -43,39 +43,71 @@ where
     Arc::new(move |text| Box::pin(send(text)))
 }
 
-/// Revocable permission scope and spend shared by the turns of one gateway session generation.
-#[derive(Clone, Default)]
+/// Revocable permission scope, spend and conversation ID shared by the turns of one gateway
+/// session generation.
+#[derive(Clone)]
 pub struct SessionGeneration {
-    retired: Arc<Mutex<bool>>,
+    state: Arc<GenerationState>,
+}
+
+struct GenerationState {
+    /// Names this conversation in the session store.
+    conversation_id: String,
+    retired: Mutex<bool>,
     /// US dollars spent by this generation's turns.
-    spent_usd: Arc<Mutex<f64>>,
+    spent_usd: Mutex<f64>,
+}
+
+impl Default for SessionGeneration {
+    fn default() -> Self {
+        Self {
+            state: Arc::new(GenerationState {
+                conversation_id: uuid::Uuid::new_v4().to_string(),
+                retired: Mutex::default(),
+                spent_usd: Mutex::default(),
+            }),
+        }
+    }
 }
 
 impl SessionGeneration {
+    /// The ID shared by every turn of this conversation; a reset starts another.
+    pub fn conversation_id(&self) -> &str {
+        &self.state.conversation_id
+    }
+
     /// Revoke the old scope before clearing session permission state.
     pub fn retire(&self) {
-        *self.retired.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        *self.state.retired.lock().unwrap_or_else(|e| e.into_inner()) = true;
     }
 
     /// Whether this generation has been retired by a session reset or expiry.
     pub fn is_retired(&self) -> bool {
-        *self.retired.lock().unwrap_or_else(|e| e.into_inner())
+        *self.state.retired.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub(crate) fn while_current<T>(&self, action: impl FnOnce() -> T) -> Option<T> {
-        let retired = self.retired.lock().unwrap_or_else(|e| e.into_inner());
+        let retired = self.state.retired.lock().unwrap_or_else(|e| e.into_inner());
         (!*retired).then(action)
     }
 
     /// What this generation's turns have spent, in US dollars.
     pub fn spent_usd(&self) -> f64 {
-        *self.spent_usd.lock().unwrap_or_else(|e| e.into_inner())
+        *self
+            .state
+            .spent_usd
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
     }
 
     /// Count one turn's spend; negative or non-finite values count as nothing.
     pub fn add_spent_usd(&self, usd: f64) {
-        if usd.is_finite() && usd > 0.0 {
-            *self.spent_usd.lock().unwrap_or_else(|e| e.into_inner()) += usd;
+        if usd.is_finite() {
+            *self
+                .state
+                .spent_usd
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) += usd.max(0.0);
         }
     }
 }
@@ -84,7 +116,10 @@ impl std::fmt::Debug for SessionGeneration {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SessionGeneration")
             // `try_lock`: `while_current` holds the flag whilst its action runs.
-            .field("retired", &self.retired.try_lock().map(|flag| *flag).ok())
+            .field(
+                "retired",
+                &self.state.retired.try_lock().map(|flag| *flag).ok(),
+            )
             .field("spent_usd", &self.spent_usd())
             .finish()
     }
@@ -92,7 +127,7 @@ impl std::fmt::Debug for SessionGeneration {
 
 impl PartialEq for SessionGeneration {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.retired, &other.retired)
+        Arc::ptr_eq(&self.state, &other.state)
     }
 }
 
@@ -705,6 +740,19 @@ mod tests {
         assert_eq!(generation.spent_usd(), 0.75);
         assert_eq!(SessionGeneration::default().spent_usd(), 0.0);
         assert!(format!("{generation:?}").contains("SessionGeneration"));
+    }
+
+    #[test]
+    fn each_generation_names_one_conversation() {
+        let generation = SessionGeneration::default();
+        let turn = generation.clone();
+        assert_eq!(turn, generation);
+        assert_ne!(SessionGeneration::default(), generation);
+        assert_eq!(turn.conversation_id(), generation.conversation_id());
+        assert_ne!(
+            SessionGeneration::default().conversation_id(),
+            generation.conversation_id()
+        );
     }
 
     #[tokio::test]

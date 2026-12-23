@@ -1835,9 +1835,52 @@ async fn offline_update_names_the_repository_it_checked() {
     );
 }
 
+/// A start that ignores the current folder's `.env` says so in one stderr line and leaves stdout
+/// to the command. It says nothing without such a file, in the home or when the file is loaded.
+#[tokio::test]
+async fn an_ignored_project_env_file_is_named_once_on_stderr() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let home = sandbox.path().join("hermes");
+    let (empty, project) = (sandbox.path().join("empty"), sandbox.path().join("project"));
+    for folder in [&home, &empty, &project] {
+        std::fs::create_dir(folder).unwrap();
+    }
+    for folder in [&home, &project] {
+        std::fs::write(folder.join(".env"), "PROJECT_FIXTURE_KEY=1\n").unwrap();
+    }
+    for (folder, opted_in, expected) in [
+        (&project, false, 1),
+        (&project, true, 0),
+        (&empty, false, 0),
+        (&home, false, 0),
+    ] {
+        let mut command = isolated_hermes(sandbox.path());
+        command
+            .current_dir(folder)
+            .env("HERMES_CUA_DRIVER_CMD", "fixture-unavailable-cua-driver")
+            .args(["computer-use", "status", "--json"]);
+        if opted_in {
+            command.env("HERMES_ENABLE_PROJECT_ENV", "1");
+        }
+        let output = tokio::time::timeout(Duration::from_secs(30), command.output())
+            .await
+            .expect("computer-use status timed out")
+            .unwrap();
+        let case = format!("{}, opted in {opted_in}: {output:?}", folder.display());
+        assert!(output.status.success(), "{case}");
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).expect(&case);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let notices = stderr
+            .lines()
+            .filter(|line| line.contains("HERMES_ENABLE_PROJECT_ENV"));
+        assert_eq!(notices.count(), expected, "{case}");
+    }
+}
+
 /// `update --apply` installs only releases signed by the built-in repository: a
-/// repository named in the environment or in a `.env` file in the working directory is
-/// refused, and nothing is downloaded.
+/// repository named in the environment, or in a `.env` file in the working directory that
+/// `HERMES_ENABLE_PROJECT_ENV` loads, is refused, and nothing is downloaded. Without that
+/// switch the file has no effect.
 #[tokio::test]
 async fn offline_update_apply_trusts_only_the_built_in_repository() {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1861,10 +1904,11 @@ async fn offline_update_apply_trusts_only_the_built_in_repository() {
     } else {
         "cosign is not on PATH"
     };
-    for (variable, dotenv, expected) in [
-        (Some("attacker/evil"), false, ignored),
-        (None, true, ignored),
-        (None, false, refused),
+    for (variable, dotenv, opted_in, expected) in [
+        (Some("attacker/evil"), false, false, ignored),
+        (None, true, true, ignored),
+        (None, true, false, refused),
+        (None, false, false, refused),
     ] {
         let sandbox = tempfile::tempdir().unwrap();
         if dotenv {
@@ -1882,12 +1926,15 @@ async fn offline_update_apply_trusts_only_the_built_in_repository() {
         if let Some(value) = variable {
             command.env("HERMES_UPDATE_REPO", value);
         }
+        if opted_in {
+            command.env("HERMES_ENABLE_PROJECT_ENV", "1");
+        }
         let output = tokio::time::timeout(Duration::from_secs(30), command.output())
             .await
             .expect("update --apply timed out")
             .unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
-        let case = format!("variable {variable:?}, .env {dotenv}: {stderr}");
+        let case = format!("variable {variable:?}, .env {dotenv}, opted in {opted_in}: {stderr}");
         assert!(!output.status.success(), "{case}");
         assert!(stderr.contains(expected), "{case}");
         assert_eq!(

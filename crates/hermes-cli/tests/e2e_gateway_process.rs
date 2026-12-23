@@ -215,6 +215,13 @@ mod unix {
             stdout.contains("no gateway user allowlist configured"),
             "{stdout}"
         );
+        assert!(
+            stdout.contains(
+                "Group messages are denied on platforms with no allowed users or chats, \
+                 unless group_policy is open."
+            ),
+            "{stdout}"
+        );
         assert!(!home.join("gateway.pid").exists());
         assert!(!home.join("gateway.lock").exists());
     }

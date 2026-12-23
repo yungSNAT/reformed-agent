@@ -308,7 +308,7 @@ Hermes Agent works in Telegram group chats with a few considerations:
   - `/command@botusername` (Telegram's bot-menu command form that includes the bot name)
   - matches for one of your configured regex wake words in `telegram.mention_patterns`
 - Use `telegram.ignored_threads` to keep Hermes silent in specific Telegram forum topics, even when the group would otherwise allow free responses or mention-triggered replies
-- If `telegram.require_mention` is left unset or false, Hermes keeps the previous open-group behavior and responds to normal group messages it can see
+- If `telegram.require_mention` is left unset or false, Hermes responds to normal group messages it can see, provided the sender or chat is allowed or `telegram.group_policy` is `open` (see [Group Allowlisting](#group-allowlisting))
 
 ### Troubleshooting: works in DMs but not groups
 
@@ -323,7 +323,8 @@ gates in order:
    delivery behavior for existing memberships.
 3. **Hermes authorization:** make sure the sender is listed in
    `TELEGRAM_ALLOWED_USERS` or `TELEGRAM_GROUP_ALLOWED_USERS`, or allow the
-   group chat with `TELEGRAM_GROUP_ALLOWED_CHATS`.
+   group chat with `TELEGRAM_GROUP_ALLOWED_CHATS`. With no allowed users or
+   chats, group messages are ignored unless `telegram.group_policy` is `open`.
 4. **Mention filters:** if `telegram.require_mention: true` is set, normal
    group chatter is ignored unless the message is a slash command, reply to the
    bot, `@botusername` mention, or configured `mention_patterns` match.
@@ -602,11 +603,8 @@ There's nothing to configure — the adapter picks the right fallback per messag
 **Link previews.** Telegram auto-generates link previews for URLs in bot messages. If you'd rather suppress those (long `/tools` output, agent reply that mentions ten links, etc.):
 
 ```yaml
-gateway:
-  platforms:
-    telegram:
-      extra:
-        disable_link_previews: true
+telegram:
+  disable_link_previews: true
 ```
 
 When enabled, Hermes attaches Telegram's `LinkPreviewOptions(is_disabled=True)` to every outgoing message and falls back to the legacy `disable_web_page_preview` parameter on older `python-telegram-bot` versions.
@@ -619,20 +617,19 @@ Telegram groups and forum chats have two orthogonal gates you can configure:
 - **Chat IDs** (`group_allowed_chats` / `TELEGRAM_GROUP_ALLOWED_CHATS`) — chat-scoped allowlist. Any member of these groups/forums can interact with the bot. Useful for team/support bots where group membership itself is the access signal.
 
 ```yaml
-gateway:
-  platforms:
-    telegram:
-      extra:
-        # Global access (DMs + groups). Users here can always invoke the bot.
-        allow_from:
-          - "123456789"
-        # Sender IDs allowed in groups/forums only. Does NOT grant DM access.
-        group_allow_from:
-          - "987654321"
-        # Entire groups/forums — any member is authorized.
-        group_allowed_chats:
-          - "-1001234567890"
+telegram:
+  # Global access (DMs + groups). Users here can always invoke the bot.
+  allow_from:
+    - "123456789"
+  # Sender IDs allowed in groups/forums only. Does NOT grant DM access.
+  group_allow_from:
+    - "987654321"
+  # Entire groups. Any member is authorized.
+  group_allowed_chats:
+    - "-1001234567890"
 ```
+
+Put these keys in the block that already holds your Telegram settings, either `telegram` at the root of `config.yaml` or `platforms.telegram`. Use only one of the two: a `platforms.telegram` entry replaces a root-level `telegram` block instead of merging with it. Keys under a nested `extra` or under `gateway.platforms` are not read.
 
 Equivalent env vars:
 
@@ -647,6 +644,11 @@ Behavior:
 - `TELEGRAM_ALLOWED_USERS` covers all chat types (DMs, groups, forums).
 - `TELEGRAM_GROUP_ALLOWED_USERS` only authorizes the listed senders in groups/forums. They still can't DM the bot unless listed in `TELEGRAM_ALLOWED_USERS`.
 - A chat in `TELEGRAM_GROUP_ALLOWED_CHATS` authorizes every member of that chat, regardless of sender.
+- With no allowed users or chats, group messages are ignored and the gateway logs a warning once. To let every group member use the agent, set `group_policy: open` in the same block and restart the gateway.
+- `allowed_chats` limits the bot to the chats you list. If you list no users or `group_allowed_chats`, every member of those chats can use the agent.
+- Anyone allowed in a group can approve their own flagged commands.
+- User IDs must be numeric. An `@username` does not match.
+- A forum's chat ID in `group_allowed_chats` covers only its General topic. For the other topics, list user IDs or set `group_policy: open`.
 - Use `*` in any of these to allow any sender/chat.
 - This layers on top of existing mention/pattern triggers and on top of `group_topics` + `ignored_threads`.
 

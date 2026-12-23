@@ -160,6 +160,8 @@ Each profile runs its own gateway. `reformed gateway migrate --multiplex --dry-r
 
 Sessions persist across messages until they reset. The agent remembers your conversation context.
 
+After a reset (`/new`, a reset policy or a gateway restart) the chat starts afresh. The earlier conversation stays in `sessions.db` as a session of its own, and session search can find it from any chat on the same gateway. In the same chat it can be found once the first reply after the reset has been saved. To delete it, take its ID from the search results and run `hermes sessions delete <id>`. If the conversation was compressed, its older turns are stored as separate sessions. Search again after each deletion and delete those IDs too.
+
 ### Reset Policies
 
 Sessions reset based on configurable policies:
@@ -197,7 +199,6 @@ MATRIX_ALLOWED_USERS=@alice:matrix.org
 DINGTALK_ALLOWED_USERS=user-id-1
 FEISHU_ALLOWED_USERS=ou_xxxxxxxx,ou_yyyyyyyy
 WECOM_ALLOWED_USERS=user-id-1,user-id-2
-WECOM_CALLBACK_ALLOWED_USERS=user-id-1,user-id-2
 TEAMS_ALLOWED_USERS=aad-object-id-1,aad-object-id-2
 
 # Or allow
@@ -265,7 +266,6 @@ When enabled, the bot sends status messages as it works:
 💻 `ls -la`...
 🔍 web_search...
 📄 web_extract...
-🐍 execute_code...
 ```
 
 ## Background Sessions

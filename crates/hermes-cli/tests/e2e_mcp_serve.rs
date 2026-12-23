@@ -1,6 +1,6 @@
 //! `reformed mcp serve` lists each built-in tool with the MCP behaviour hints
-//! its code supports. The server runs over stdio with an empty, isolated home
-//! and no inherited environment; no tool is called.
+//! its code supports, and refuses the tools this release withholds. The server
+//! runs over stdio with an empty, isolated home and no inherited environment.
 
 #[path = "support/isolated_hermes.rs"]
 mod support;
@@ -19,7 +19,8 @@ const HINTS: [&str; 4] = [
     "openWorldHint",
 ];
 
-async fn list_tools(sandbox: &std::path::Path) -> Vec<Value> {
+/// The results of `requests`, each a method and its params, sent to one server.
+async fn call_server(sandbox: &std::path::Path, requests: &[(&str, Value)]) -> Vec<Value> {
     let mut child = support::isolated_hermes(sandbox)
         .args(["mcp", "serve"])
         .stdin(Stdio::piped())
@@ -28,15 +29,18 @@ async fn list_tools(sandbox: &std::path::Path) -> Vec<Value> {
         .spawn()
         .expect("start reformed mcp serve");
     let mut stdin = child.stdin.take().unwrap();
-    for message in [
-        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+    let mut messages = vec![
+        json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
             "protocolVersion": "2025-03-26",
             "capabilities": {},
             "clientInfo": {"name": "hint-check", "version": "0"}
         }}),
         json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
-        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
-    ] {
+    ];
+    messages.extend((1..).zip(requests).map(|(id, (method, params))| {
+        json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
+    }));
+    for message in messages {
         stdin
             .write_all(format!("{message}\n").as_bytes())
             .await
@@ -44,24 +48,47 @@ async fn list_tools(sandbox: &std::path::Path) -> Vec<Value> {
     }
     stdin.flush().await.unwrap();
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-    let reply = tokio::time::timeout(Duration::from_secs(60), async {
-        loop {
+    let mut results = vec![Value::Null; requests.len()];
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while results.contains(&Value::Null) {
             let line = lines.next_line().await.unwrap().expect("server ended");
-            if let Ok(reply) = serde_json::from_str::<Value>(&line) {
-                if reply["id"] == 2 {
-                    return reply;
-                }
+            let Ok(reply) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if let Some(id @ 1..) = reply["id"].as_u64() {
+                assert!(reply["result"].is_object(), "{reply}");
+                results[id as usize - 1] = reply["result"].clone();
             }
         }
     })
     .await
-    .expect("tools/list timed out");
+    .expect("the server did not answer in time");
     drop(stdin);
     let _ = child.kill().await;
-    reply["result"]["tools"]
+    results
+}
+
+async fn list_tools(sandbox: &std::path::Path) -> Vec<Value> {
+    call_server(sandbox, &[("tools/list", json!({}))]).await[0]["tools"]
         .as_array()
         .expect("tools/list result")
         .clone()
+}
+
+#[tokio::test]
+async fn mcp_serve_neither_lists_nor_runs_withheld_tools() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let tools = list_tools(sandbox.path()).await;
+    let calls = hermes_tools::WITHHELD_TOOLS.map(|name| {
+        assert!(!tools.iter().any(|tool| tool["name"] == name), "{name}");
+        let arguments = json!({"action": "run", "language": "bash", "code": "echo ran"});
+        ("tools/call", json!({"name": name, "arguments": arguments}))
+    });
+    for result in call_server(sandbox.path(), &calls).await {
+        assert_eq!(result["isError"], true, "{result}");
+        let text = result["content"][0]["text"].as_str().expect("text");
+        assert!(text.contains("withheld in this release"), "{text}");
+    }
 }
 
 #[tokio::test]

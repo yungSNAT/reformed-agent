@@ -460,7 +460,11 @@ impl Gateway {
     ) -> Result<String, GatewayError> {
         let child = tokio::process::Command::new(shell)
             .env_clear()
-            .envs(hermes_core::subprocess_env::hermes_subprocess_env(false))
+            .envs(
+                hermes_core::subprocess_env::hermes_subprocess_env_with_passthrough(
+                    &hermes_tools::tools::env_passthrough::get_all_passthrough(),
+                ),
+            )
             .arg("-c")
             .arg(command)
             .kill_on_drop(true)

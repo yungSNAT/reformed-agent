@@ -354,6 +354,149 @@ fn force_and_passthrough_control_vars_never_leak() {
     assert!(!env.contains_key("HERMES_SUBPROCESS_ENV_PASSTHROUGH"));
 }
 
+#[test]
+fn credential_shaped_names_are_stripped_by_default() {
+    let names = [
+        "HF_TOKEN",
+        "GEMINI_API_KEY",
+        "HINDSIGHT_API_KEY",
+        "HINDSIGHT_LLM_API_KEY",
+        "HONCHO_API_KEY",
+        "HERMES_TOKEN_STORE_KEY_B64",
+        "SUDO_PASSWORD",
+        "PGPASSWORD",
+        "MADE_UP_CLIENT_SECRET",
+        // The pattern misses these 4, so they are listed by name.
+        "HERMES_CUSTOM_STT_AUTH_HEADER",
+        "HERMES_CUSTOM_TTS_AUTH_HEADER",
+        "HERMES_OTLP_HEADERS",
+        "OTEL_EXPORTER_OTLP_HEADERS",
+    ];
+    let vars = names.map(|name| (name, "fixture"));
+    let withheld = build(&vars, false);
+    let inherited = build(&vars, true);
+    for name in names {
+        assert!(!withheld.contains_key(name), "{name} reached the child");
+        assert!(inherited.contains_key(name), "{name} was not inherited");
+    }
+}
+
+#[test]
+fn names_children_need_are_kept() {
+    let mut names = vec![
+        "SSH_AUTH_SOCK",
+        "SSH_ASKPASS",
+        "GIT_ASKPASS",
+        "GPG_AGENT_INFO",
+        "HTTPS_PROXY",
+        "NO_PROXY",
+        "GIT_CONFIG_KEY_0",
+        "HERMES_SESSION_KEY",
+        "TOKENIZERS_PARALLELISM",
+        "SSL_CERT_FILE",
+        "AWS_ACCESS_KEY_ID",
+        // The container address is of no use without its token.
+        "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+        "AWS_CONTAINER_AUTHORIZATION_TOKEN",
+    ];
+    names.extend(CREDENTIAL_PATTERN_EXCEPTIONS);
+    let vars: Vec<(&str, &str)> = names.iter().map(|name| (*name, "fixture")).collect();
+    let env = build(&vars, false);
+    for name in names {
+        assert!(env.contains_key(name), "{name} did not reach the child");
+    }
+}
+
+/// Collects the message of every event.
+struct Messages(std::sync::Arc<Mutex<Vec<String>>>);
+
+impl tracing::field::Visit for Messages {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" {
+            self.0.lock().unwrap().push(format!("{value:?}"));
+        }
+    }
+}
+
+impl tracing::Subscriber for Messages {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        event.record(&mut Messages(self.0.clone()));
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// Only the 3 existing overrides give a child a name the pattern withholds, and a name withheld
+/// with no override is logged once with the setting that passes it.
+#[test]
+fn passthrough_and_force_restore_a_pattern_name_and_the_rest_are_logged_once() {
+    if std::env::var_os("REFORMED_TEST_CHILD").is_none() {
+        assert!(passes_in_child(
+            "subprocess_env::tests::passthrough_and_force_restore_a_pattern_name_and_the_rest_are_logged_once",
+            &[
+                ("WITHHELD_PROBE_TOKEN".into(), "fixture".into()),
+                ("CONFIGURED_PROBE_TOKEN".into(), "fixture".into()),
+                ("LISTED_PROBE_TOKEN".into(), "fixture".into()),
+                ("FORCED_PROBE_TOKEN".into(), "fixture".into()),
+                ("_HERMES_FORCE_FORCED_PROBE_TOKEN".into(), "fixture".into()),
+                ("GH_TOKEN".into(), "fixture".into()),
+                ("OPENAI_API_KEY".into(), "fixture".into()),
+                ("ORDINARY_PROBE".into(), "fixture".into()),
+                (
+                    SUBPROCESS_ENV_PASSTHROUGH_VAR.into(),
+                    "LISTED_PROBE_TOKEN GH_TOKEN".into()
+                ),
+            ],
+        ));
+        return;
+    }
+    let messages = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let configured = BTreeSet::from(["CONFIGURED_PROBE_TOKEN".to_string(), "GH_TOKEN".to_string()]);
+    tracing::subscriber::with_default(Messages(messages.clone()), || {
+        for _ in 0..2 {
+            let env = hermes_subprocess_env_with_passthrough(&configured);
+            for passed in [
+                "CONFIGURED_PROBE_TOKEN",
+                "LISTED_PROBE_TOKEN",
+                "FORCED_PROBE_TOKEN",
+            ] {
+                assert!(env.contains_key(passed), "{passed} was withheld");
+            }
+            for withheld in ["WITHHELD_PROBE_TOKEN", "GH_TOKEN"] {
+                assert!(!env.contains_key(withheld), "{withheld} was passed");
+            }
+        }
+    });
+    let messages = messages.lock().unwrap();
+    let about = |name: &str| messages.iter().filter(|line| line.contains(name)).count();
+    assert_eq!(
+        about("WITHHELD_PROBE_TOKEN is not passed"),
+        1,
+        "{messages:?}"
+    );
+    assert_eq!(about("terminal.env_passthrough"), about("is not passed"));
+    for quiet in [
+        "CONFIGURED_PROBE",
+        "LISTED_PROBE",
+        "FORCED_PROBE",
+        "GH_TOKEN",
+        // On the exact list, so no advice to pass it.
+        "OPENAI_API_KEY",
+        // Not shaped like a credential.
+        "ORDINARY_PROBE",
+    ] {
+        assert_eq!(about(quiet), 0, "{messages:?}");
+    }
+}
+
 pub(super) fn run_in_child_env(
     test_name: &str,
     child_flag: &str,

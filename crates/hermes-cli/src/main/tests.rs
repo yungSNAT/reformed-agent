@@ -1472,6 +1472,60 @@ mod tests {
         }
     }
 
+    /// With the real built-in tools, no setting offers a withheld tool, a platform that names
+    /// nothing else is offered no other tool instead, and the log says so once.
+    #[test]
+    fn configuration_naming_a_withheld_tool_offers_none_and_warns_once() {
+        let _lock = env_lock();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _env_guard = CronEnvGuard::set_temp_home(dir.path());
+        let mut config = GatewayConfig::default();
+        let registry = Arc::new(ToolRegistry::new());
+        let skill_store = Arc::new(FileSkillStore::new(hermes_config::skills_dir()));
+        let skill_provider: Arc<dyn hermes_core::SkillProvider> =
+            Arc::new(SkillManager::new(skill_store));
+        hermes_tools::register_builtin_tools(
+            &registry,
+            build_terminal_backend(&config),
+            skill_provider,
+        );
+        let log = dir.path().join("warnings.log");
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_ansi(false)
+            .with_writer(std::fs::File::create(&log).unwrap())
+            .finish();
+        let offered = |config: &GatewayConfig| -> Vec<String> {
+            resolve_platform_tool_schemas(config, "cli", &registry)
+                .into_iter()
+                .map(|schema| schema.name)
+                .collect()
+        };
+
+        tracing::subscriber::with_default(subscriber, || {
+            config
+                .platform_toolsets
+                .insert("cli".to_string(), vec!["code_execution".to_string()]);
+            assert_eq!(offered(&config), Vec::<String>::new());
+
+            config.platform_toolsets.clear();
+            config.tools_config.enabled = hermes_tools::WITHHELD_TOOLS.map(String::from).to_vec();
+            let names = offered(&config);
+            assert!(names.iter().any(|name| name == "todo"), "{names:?}");
+            for tool in hermes_tools::WITHHELD_TOOLS {
+                assert!(!names.iter().any(|name| name == tool), "{tool} offered");
+            }
+        });
+
+        let warnings = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(
+            warnings.matches("this release withholds").count(),
+            1,
+            "{warnings}"
+        );
+        assert!(warnings.contains("'code_execution'"), "{warnings}");
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn live_cron_scheduler_background_review_only_reaches_planned_cron_tools() {
         use std::sync::atomic::AtomicUsize;
@@ -1636,6 +1690,123 @@ mod tests {
             !marker.exists(),
             "excluded terminal tool ran during gateway cron background review"
         );
+    }
+
+    #[tokio::test]
+    async fn gateway_handlers_save_each_conversation_as_one_session() {
+        use hermes_tools::gateway_approval::SessionGeneration;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let _lock = env_lock_async().await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _env_guard = CronEnvGuard::set_temp_home(dir.path());
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(|request: &wiremock::Request| {
+                let body: serde_json::Value = request.body_json().expect("request body");
+                let streaming = body["stream"] == true;
+                let message = serde_json::json!({"role": "assistant", "content": "fixture reply"});
+                let field = if streaming { "delta" } else { "message" };
+                let reply = serde_json::json!({
+                    "id": "fixture",
+                    "object": if streaming { "chat.completion.chunk" } else { "chat.completion" },
+                    "created": 0,
+                    "model": "deterministic",
+                    "choices": [{"index": 0, field: message, "finish_reason": "stop"}]
+                });
+                if streaming {
+                    ResponseTemplate::new(200).set_body_raw(
+                        format!("data: {reply}\n\ndata: [DONE]\n\n"),
+                        "text/event-stream",
+                    )
+                } else {
+                    ResponseTemplate::new(200).set_body_json(reply)
+                }
+            })
+            .mount(&server)
+            .await;
+        std::fs::write(
+            dir.path().join("config.yaml"),
+            format!(
+                "model: local-test:deterministic\ntools: []\nllm_providers:\n  local-test:\n    base_url: {}\n    api_key: local-provider-fixture\n    discover_models: false\n    models:\n      deterministic: {{}}\n",
+                server.uri()
+            ),
+        )
+        .expect("write config");
+        let terminal: Arc<dyn hermes_core::TerminalBackend> = Arc::new(UnreachableTerminal);
+        let (complete, streamed) = build_gateway_message_handlers(
+            Arc::new(load_config(dir.path().to_str()).expect("load config")),
+            Arc::new(ToolRegistry::new()),
+            terminal,
+            make_gateway(),
+            ClarifyDispatcher::new(),
+        );
+
+        for streaming in [false, true] {
+            let home = dir
+                .path()
+                .join(if streaming { "streamed" } else { "complete" });
+            let store = SessionPersistence::new(&home);
+            let stored = || {
+                let page = store.list_session_page(10, 0).expect("list sessions");
+                let mut ids: Vec<String> = page.sessions.into_iter().map(|s| s.id).collect();
+                ids.sort();
+                ids
+            };
+            let first = SessionGeneration::default();
+            let turn = |generation: &SessionGeneration, background: Option<&str>, text: &str| {
+                let ctx = GatewayRuntimeContext {
+                    session_key: "telegram:handler".into(),
+                    session_generation: Some(generation.clone()),
+                    background_session: background.map(str::to_string),
+                    platform: "telegram".into(),
+                    chat_id: "handler".into(),
+                    user_id: "4242".into(),
+                    home: Some(home.to_string_lossy().into_owned()),
+                    ..GatewayRuntimeContext::default()
+                };
+                let messages = vec![hermes_core::Message::user(text)];
+                if streaming {
+                    streamed(messages, ctx, Arc::new(|_: String| {}))
+                } else {
+                    complete(messages, ctx)
+                }
+            };
+
+            for text in ["first heron", "second heron"] {
+                let reply = turn(&first, None, text).await.expect("turn");
+                assert_eq!(reply, "fixture reply");
+            }
+            assert_eq!(stored(), ["telegram:handler"], "streaming: {streaming}");
+            let earlier = store.load_session("telegram:handler").expect("load");
+            assert!(earlier
+                .iter()
+                .filter_map(|message| message.content.as_deref())
+                .any(|content| content.contains("second heron")));
+
+            turn(&first, Some(""), "a side question")
+                .await
+                .expect("side question");
+            turn(&first, Some("bg_1"), "a background task")
+                .await
+                .expect("background task");
+            assert_eq!(stored(), ["bg_1", "telegram:handler"]);
+            assert_eq!(
+                store.load_session("telegram:handler").expect("load"),
+                earlier
+            );
+
+            turn(&SessionGeneration::default(), None, "third heron")
+                .await
+                .expect("turn after a reset");
+            assert_eq!(stored().len(), 3);
+            assert_eq!(
+                store.load_session(first.conversation_id()).expect("load"),
+                earlier
+            );
+        }
     }
 
     include!("tests/provider_setup.rs");

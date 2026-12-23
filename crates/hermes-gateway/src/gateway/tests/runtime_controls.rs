@@ -1926,6 +1926,48 @@ async fn gateway_notifications_send_directly_when_the_queue_is_missing_or_poison
 }
 
 #[tokio::test]
+async fn side_runs_are_stored_apart_from_the_chat() {
+    let mut dm_manager = DmManager::with_pair_behavior();
+    dm_manager.authorize_user("user1");
+    let gateway = Gateway::new(
+        Arc::new(SessionManager::new(SessionConfig::default())),
+        dm_manager,
+        GatewayConfig::default(),
+    );
+    let messages = Arc::new(Mutex::new(Vec::new()));
+    gateway
+        .register_adapter("test", Arc::new(TestAdapter { messages }))
+        .await;
+    let (tx, mut contexts) = tokio::sync::mpsc::unbounded_channel();
+    gateway
+        .set_message_handler_with_context(Arc::new(move |_, context| {
+            tx.send(context).unwrap();
+            Box::pin(async { Ok("done".into()) })
+        }))
+        .await;
+
+    let mut turns = Vec::new();
+    for text in ["hello", "/background collect the notes", "/btw which notes"] {
+        gateway.route_message(&test_incoming(text)).await.unwrap();
+        let turn = tokio::time::timeout(std::time::Duration::from_secs(5), contexts.recv())
+            .await
+            .expect("the handler runs")
+            .unwrap();
+        assert_eq!(turn.session_key, "test:chat1");
+        turns.push(turn);
+    }
+    let conversation = turns[0].session_generation.as_ref().unwrap();
+    assert_eq!(
+        turns[0].stored_session(),
+        ("test:chat1", Some(conversation.conversation_id()))
+    );
+    let (session, conversation) = turns[1].stored_session();
+    assert!(session.starts_with("bg_"), "{session}");
+    assert_eq!(conversation, None);
+    assert_eq!(turns[2].stored_session(), ("", None));
+}
+
+#[tokio::test]
 async fn gateway_replies_and_deferred_messages_preserve_source_thread() {
     let sends = Arc::new(Mutex::new(Vec::new()));
     let adapter = Arc::new(ThreadOptionTestAdapter {

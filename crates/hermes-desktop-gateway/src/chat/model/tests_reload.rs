@@ -181,8 +181,6 @@ fn entries_whose_names_differ_only_in_case_each_save_to_their_own_variable() {
             ),
         )
         .unwrap();
-        // `load_config` also loads a project `.env`; there is none in a test's folder.
-        assert!(!Path::new(".env").exists());
         let config = hermes_config::load_config(dir.path().to_str()).unwrap();
         // `load_config` keeps both entries, so the picker lists both.
         assert_eq!(config.llm_providers.len(), 2);

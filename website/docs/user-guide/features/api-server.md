@@ -19,9 +19,9 @@ Add to `~/.hermes/.env`:
 ```bash
 API_SERVER_ENABLED=true
 API_SERVER_KEY=change-me-local-dev
-# Optional: only if a browser must call Hermes directly
-# API_SERVER_CORS_ORIGINS=http://localhost:3000
 ```
+
+The key takes effect only when [`config.yaml`](#configyaml) refers to it.
 
 ### 2. Start the gateway
 
@@ -320,12 +320,12 @@ Bearer token auth via the `Authorization` header:
 Authorization: Bearer ***
 ```
 
-Configure the key via `API_SERVER_KEY` env var. If you need a browser to call Hermes directly, also set `API_SERVER_CORS_ORIGINS` to an explicit allowlist.
+Set the token in [`config.yaml`](#configyaml), for example from the `API_SERVER_KEY` env var.
 
 :::warning Security
-The API server gives full access to hermes-agent's toolset, **including terminal commands**. When binding to a non-loopback address like `0.0.0.0`, `API_SERVER_KEY` is **required**. Also keep `API_SERVER_CORS_ORIGINS` narrow to control browser access.
+The API server gives full access to hermes-agent's toolset, **including terminal commands**. When binding to a non-loopback address like `0.0.0.0`, a token of at least 32 bytes is **required**.
 
-The default bind address (`127.0.0.1`) is for local-only use. Browser access is disabled by default; enable it only for explicit trusted origins.
+The default bind address (`127.0.0.1`) is for local-only use. Web pages on other origins cannot use the API ([see below](#cors)).
 :::
 
 ## Configuration
@@ -337,8 +337,7 @@ The default bind address (`127.0.0.1`) is for local-only use. Browser access is 
 | `API_SERVER_ENABLED` | `false` | Enable the API server |
 | `API_SERVER_PORT` | `8642` | HTTP server port |
 | `API_SERVER_HOST` | `127.0.0.1` | Bind address (localhost only by default) |
-| `API_SERVER_KEY` | _(none)_ | Bearer token for auth, used only when [`config.yaml`](#configyaml) refers to it. Without a token, Linux serves only clients running as the gateway's user ([see below](#without-an-auth-token)) |
-| `API_SERVER_CORS_ORIGINS` | _(none)_ | Comma-separated allowed browser origins |
+| `API_SERVER_KEY` | _(none)_ | Bearer token for auth, used only when [`config.yaml`](#configyaml) refers to it. Without a token, the server refuses requests for other hosts or from other web origins, and Linux serves only clients running as the gateway's user ([see below](#without-an-auth-token)) |
 | `API_SERVER_MODEL_NAME` | _(profile name)_ | Model name on `/v1/models`. Defaults to profile name, or `hermes-agent` for default profile. |
 
 ### config.yaml
@@ -350,17 +349,24 @@ platforms:
     auth_token: ${API_SERVER_KEY} # from the environment or .env
 ```
 
-The server reads its token from `platforms.api_server.auth_token`. If the token refers to a variable that is not set, the gateway refuses to start.
+The server reads its token from `platforms.api_server.token`, or from `platforms.api_server.auth_token` if that is absent or blank. If the token refers to a variable that is not set, the gateway refuses to start.
 
 ### Without an auth token
 
-Without `platforms.api_server.auth_token` the server binds only to loopback. On Linux it also checks which user owns each connecting socket and serves only connections from the user the gateway runs as. It answers `403 Forbidden`, with a message naming that setting, to:
+Without a token the server binds only to loopback. On every operating system it also checks the `Host` and `Origin` headers, and answers `403 Forbidden` to:
+
+- requests addressed to any host other than `localhost` or a loopback IP address, for example `host.docker.internal`, a `*.localhost` name or the public name that a reverse proxy passes on;
+- requests whose `Origin` is not an `http` or `https` address on `localhost` or a loopback IP address. This covers web pages on other sites, and browser extensions and desktop apps that send their own origin.
+
+To let in a container, proxy or app, set `platforms.api_server.auth_token` and send it as `Authorization: Bearer <key>`; the header check is then skipped. `POST /api/cron/fire` always needs its own token, so the header check does not apply to it.
+
+On Linux the server also checks which user owns each connecting socket and serves only connections from the user the gateway runs as. It answers `403 Forbidden`, with a message naming that setting, to:
 
 - clients running as any other user, including root, monitoring agents and container health checks;
 - every client when the server cannot read `/proc/net/tcp` (for example under systemd `ProcSubset=pid`);
 - every client when the gateway runs as the kernel overflow user (`nobody`, normally UID 65534).
 
-`/health` is checked the same way. To let other users or health checks connect, set `platforms.api_server.auth_token` and send it as `Authorization: Bearer <key>`; the user check is then skipped. The check compares user IDs only, so a process with the same user ID that shares the network namespace (for example a sidecar container) is still served. Other operating systems are unchanged.
+`/health` is checked the same way. To let other users or health checks connect, set `platforms.api_server.auth_token` and send it as `Authorization: Bearer <key>`; the user check is then skipped. The check compares user IDs only, so a process with the same user ID that shares the network namespace (for example a sidecar container) is still served. Other operating systems have no user check.
 
 ## Security Headers
 
@@ -370,18 +376,7 @@ All responses include security headers:
 
 ## CORS
 
-The API server does **not** enable browser CORS by default.
-
-For direct browser access, set an explicit allowlist:
-
-```bash
-API_SERVER_CORS_ORIGINS=http://localhost:3000,http://127.0.0.1:3000
-```
-
-When CORS is enabled:
-- **Preflight responses** include `Access-Control-Max-Age: 600` (10 minute cache)
-- **SSE streaming responses** include CORS headers so browser EventSource clients work correctly
-- **`Idempotency-Key`** is an allowed request header — clients can send it for deduplication (responses are cached by key for 5 minutes)
+The API server does **not** support browser CORS. It sends no CORS headers and does not answer preflight requests, with or without a token, and it does not read `API_SERVER_CORS_ORIGINS`. A web page on another origin therefore cannot use the API directly. Connect from the frontend's server instead.
 
 Most documented frontends such as Open WebUI connect server-to-server and do not need CORS at all.
 

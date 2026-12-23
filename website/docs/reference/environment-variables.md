@@ -6,7 +6,7 @@ description: "Complete reference of all environment variables used by Hermes Age
 
 # Environment Variables Reference
 
-All variables go in `~/.hermes/.env`. You can also set them with `hermes config set VAR value`.
+Unless their entry says otherwise, variables go in `.env` in the agent's home folder (`~/.reformed-agent` by default). You can also set them with `hermes config set VAR value`. A `.env` file in the folder you start from is ignored unless `HERMES_ENABLE_PROJECT_ENV` is on.
 
 ## LLM Providers
 
@@ -344,8 +344,6 @@ For cloud sandbox backends, persistence is filesystem-oriented. `TERMINAL_LIFETI
 | `WECOM_CALLBACK_ENCODING_AES_KEY` | AES key for callback encryption |
 | `WECOM_CALLBACK_HOST` | Callback server bind address (default: `0.0.0.0`) |
 | `WECOM_CALLBACK_PORT` | Callback server port (default: `8645`) |
-| `WECOM_CALLBACK_ALLOWED_USERS` | Comma-separated user IDs for allowlist |
-| `WECOM_CALLBACK_ALLOW_ALL_USERS` | Set `true` to allow all users without an allowlist |
 | `WEIXIN_ACCOUNT_ID` | Weixin account ID obtained via QR login through iLink Bot API |
 | `WEIXIN_TOKEN` | Weixin authentication token obtained via QR login through iLink Bot API |
 | `WEIXIN_BASE_URL` | Override Weixin iLink Bot API base URL (default: `https://ilinkai.weixin.qq.com`) |
@@ -402,10 +400,9 @@ For cloud sandbox backends, persistence is filesystem-oriented. `TERMINAL_LIFETI
 | `WEBHOOK_PORT` | HTTP server port for receiving webhooks (default: `8644`) |
 | `WEBHOOK_SECRET` | Global HMAC secret for webhook signature validation (used as fallback when routes don't specify their own) |
 | `API_SERVER_ENABLED` | Enable the OpenAI-compatible API server (`true`/`false`). Runs alongside other platforms. |
-| `API_SERVER_KEY` | Bearer token for API server authentication. Takes effect only when `config.yaml` refers to it: `platforms.api_server.auth_token: ${API_SERVER_KEY}`. A token is required for non-loopback binding. Without one, Linux serves loopback clients only when they run as the gateway's user; others get `403 Forbidden`. |
-| `API_SERVER_CORS_ORIGINS` | Comma-separated browser origins allowed to call the API server directly (for example `http://localhost:3000,http://127.0.0.1:3000`). Default: disabled. |
+| `API_SERVER_KEY` | Bearer token for API server authentication. Takes effect only when `config.yaml` refers to it: `platforms.api_server.auth_token: ${API_SERVER_KEY}`. A token is required for non-loopback binding. Without one, the server answers `403 Forbidden` to requests addressed to a host other than `localhost` or a loopback IP address, to requests from other web origins and, on Linux, to clients that do not run as the gateway's user. |
 | `API_SERVER_PORT` | Port for the API server (default: `8642`) |
-| `API_SERVER_HOST` | Host/bind address for the API server (default: `127.0.0.1`). Use `0.0.0.0` for network access — requires `API_SERVER_KEY` and a narrow `API_SERVER_CORS_ORIGINS` allowlist. |
+| `API_SERVER_HOST` | Host/bind address for the API server (default: `127.0.0.1`). Use `0.0.0.0` for network access — requires a token of at least 32 bytes. |
 | `API_SERVER_MODEL_NAME` | Model name advertised on `/v1/models`. Defaults to the profile name (or `hermes-agent` for the default profile). Useful for multi-user setups where frontends like Open WebUI need distinct model names per connection. |
 | `GATEWAY_PROXY_URL` | URL of a remote Hermes API server to forward messages to ([proxy mode](/user-guide/messaging/matrix#proxy-mode-e2ee-on-macos)). When set, the gateway handles platform I/O only — all agent work is delegated to the remote server. Also configurable via `gateway.proxy_url` in `config.yaml`. |
 | `GATEWAY_PROXY_KEY` | Bearer token for authenticating with the remote API server in proxy mode. Must match `API_SERVER_KEY` on the remote host. |
@@ -525,6 +522,7 @@ Advanced per-platform knobs for throttling the outbound message batcher. Most us
 | `HERMES_CHECKPOINT_TIMEOUT` | Timeout for filesystem checkpoint creation in seconds (default: `30`). |
 | `HERMES_EXEC_ASK` | Enable execution approval prompts in gateway mode (`true`/`false`) |
 | `HERMES_ENABLE_PROJECT_PLUGINS` | Enable auto-discovery of repo-local plugins from `./.hermes/plugins/` (`true`/`false`, default: `false`) |
+| `HERMES_ENABLE_PROJECT_ENV` | Load the `.env` file in the folder you start from (`1`/`true`/`yes`/`on`, default: off). Works only from the environment Hermes starts with: no `.env` file and no `hermes config set` can set it. The file only fills in variables that are not set and is never rewritten. It cannot set variables that `hermes config set` refuses, such as `HERMES_YOLO_MODE` or `PATH`, or those that choose shell start-up files, approval, tool policy, credential passthrough names, the dashboard's sign-in or the HTTP server's address, keys and limits. It can still choose the server your keys are sent to, change how commands run and loosen some safety checks, so set this for one run in a folder you trust: an export in a shell profile opts in every folder. |
 | `HERMES_PLUGINS_DEBUG` | `1`/`true` to surface verbose plugin-discovery logs on stderr — directories scanned, manifests parsed, skip reasons, and full tracebacks on parse or `register()` failure. Aimed at plugin authors. |
 | `HERMES_BACKGROUND_NOTIFICATIONS` | Background process notification mode in gateway: `all` (default), `result`, `error`, `off` |
 | `HERMES_EPHEMERAL_SYSTEM_PROMPT` | Ephemeral system prompt injected at API-call time (never persisted to sessions) |

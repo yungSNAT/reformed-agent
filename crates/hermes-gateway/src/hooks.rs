@@ -474,7 +474,11 @@ impl HookHandler for CommandHookHandler {
 
         let mut cmd = tokio::process::Command::new(&self.argv[0]);
         cmd.env_clear()
-            .envs(hermes_core::subprocess_env::hermes_subprocess_env(false))
+            .envs(
+                hermes_core::subprocess_env::hermes_subprocess_env_with_passthrough(
+                    &hermes_tools::tools::env_passthrough::get_all_passthrough(),
+                ),
+            )
             .args(&self.argv[1..])
             .current_dir(&self.cwd)
             .env("HERMES_HOOK_EVENT", &event.event_type)
@@ -1201,6 +1205,8 @@ mod tests {
             "environment" => {
                 assert!(std::env::var_os("OPENAI_API_KEY").is_none());
                 assert!(std::env::var_os("GH_TOKEN").is_none());
+                assert!(std::env::var_os("HOOK_WITHHELD_TOKEN").is_none());
+                assert_eq!(std::env::var("HOOK_PASSED_TOKEN").unwrap(), "passed");
                 assert_eq!(std::env::var("SAFE_HOOK_VAR").unwrap(), "keep-me");
                 std::fs::write("env_out.txt", "checked").unwrap();
             }
@@ -1277,8 +1283,15 @@ mod tests {
         let _env = EnvVarGuard::set(&[
             ("OPENAI_API_KEY", "sk-should-not-leak"),
             ("GH_TOKEN", "ghp-should-not-leak"),
+            ("HOOK_WITHHELD_TOKEN", "should-not-leak"),
+            ("HOOK_PASSED_TOKEN", "passed"),
+            ("HERMES_SUBPROCESS_ENV_PASSTHROUGH", "GH_TOKEN"),
             ("SAFE_HOOK_VAR", "keep-me"),
         ]);
+        // Registering also writes the name to the variable. Without it there, the name can arrive
+        // only through the list, as one from `terminal.env_passthrough` does.
+        hermes_tools::tools::env_passthrough::register_env_passthrough(["HOOK_PASSED_TOKEN"]);
+        std::env::set_var("HERMES_SUBPROCESS_ENV_PASSTHROUGH", "GH_TOKEN");
         let tmp = TempDir::new().unwrap();
         let out = tmp.path().join("env_out.txt");
         let h = CommandHookHandler::new(
@@ -1293,6 +1306,7 @@ mod tests {
         ))
         .await
         .unwrap();
+        hermes_tools::tools::env_passthrough::clear_env_passthrough();
         let written = std::fs::read_to_string(&out).unwrap();
         assert_eq!(written, "checked");
     }

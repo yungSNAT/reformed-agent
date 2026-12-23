@@ -16,7 +16,7 @@ This ledger maps the 15 requested competitive "illegal-seeming" outcomes to firs
 | 10 | Mid-stream rules | `ultra-feature-10` | Implemented | Persistent regex rules with warn/inject/retry/abort verdicts |
 | 11 | Advisor watcher | `ultra-feature-11` | Implemented | Deterministic blocker/risk/verification findings plus stream-rule evaluation |
 | 12 | Subagent workspaces | `ultra-feature-12` | Implemented | Durable `agent://` artifacts and optional real git worktree creation |
-| 13 | Persistent eval kernel | `ultra-feature-13` | Implemented | JS/TS/shell session history with Hermes file read/search helpers; Python intentionally unsupported |
+| 13 | Persistent eval kernel | `ultra-feature-13` | Withheld in v0.25.4 | JS/TS/shell session history with Hermes file read/search helpers; Python intentionally unsupported |
 | 14 | Output minimizer | `ultra-feature-14` | Implemented | Error/warning/failure/changed-file/tail extraction |
 | 15 | First-run inheritance | `ultra-feature-15` | Implemented | Scans/imports Codex, Claude, Cursor, Windsurf, Gemini, Cline, Copilot, VS Code rules |
 | 16 | Public ultra-feature proof | `ultra-feature-16`, `hermes-parity-tools run-ultra-feature-benchmarks` | Implemented | Deterministic smoke suite and cargo test runner |
