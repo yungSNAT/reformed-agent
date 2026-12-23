@@ -247,3 +247,25 @@ fn utc_civil_reads_the_utc_calendar() {
     let civil = utc_civil(at(-1, 0));
     assert_eq!(civil.to_string(), "1969-12-31T23:59:59");
 }
+
+#[test]
+fn local_words_name_the_day_the_time_and_the_offset() {
+    let words = |ts: &str, hours, minutes| {
+        let offset = Offset::from_seconds(hours * 3600 + minutes * 60).unwrap();
+        words_in(ts.parse().unwrap(), TimeZone::fixed(offset))
+    };
+    assert_eq!(
+        words("2026-12-22T22:00:59Z", 11, 0),
+        "23 December 2026, 9:00 am (UTC+11:00)"
+    );
+    assert_eq!(
+        words("2026-01-05T00:05:00Z", -3, -30),
+        "4 January 2026, 8:35 pm (UTC-03:30)"
+    );
+    assert_eq!(
+        words("2026-07-01T12:30:00Z", 0, 0),
+        "1 July 2026, 12:30 pm (UTC+00:00)"
+    );
+    let now = Timestamp::now();
+    assert_eq!(local_words(now), words_in(now, TimeZone::system()));
+}
