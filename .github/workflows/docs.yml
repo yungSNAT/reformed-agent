@@ -11,6 +11,7 @@ on:
     paths:
       - .github/workflows/docs.yml
       - website/**
+      - docs/architecture/documented-settings-exceptions.txt
       - plugins/platforms/photon/sidecar/domutils-compat/**
       - scripts/install.sh
       - scripts/install.ps1
@@ -21,6 +22,7 @@ on:
     paths:
       - .github/workflows/docs.yml
       - website/**
+      - docs/architecture/documented-settings-exceptions.txt
       - plugins/platforms/photon/sidecar/domutils-compat/**
       - scripts/install.sh
       - scripts/install.ps1
@@ -73,9 +75,29 @@ jobs:
         with:
           path: website/build
 
+  # CI skips the Rust tests when only a guide changed, so this runs the ones that
+  # read the guides.
+  settings:
+    name: Settings and commands named in the guides
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - name: Check the settings and slash commands against the code
+        run: >-
+          cargo test --locked -p hermes-source-parity-tests
+          --test documented_settings_contract --test slash_command_docs_contract
+
   deploy:
     if: github.ref == 'refs/heads/main'
-    needs: build
+    needs: [build, settings]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
