@@ -63,7 +63,6 @@ pub(crate) async fn platform_wait<W: Future>(wait: W) -> W::Output {
 
 #[cfg(test)]
 mod tests {
-    use futures::FutureExt;
     use hermes_core::errors::SendErrorKind;
     use tokio::time::sleep;
 
@@ -108,18 +107,17 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_wait_that_the_platform_asks_for_is_not_counted() {
         let wait = SEND_LIMIT * 3;
-        let paced = async {
+        let answered_after = |time| async move {
             sleep(JUST_UNDER).await;
             platform_wait(sleep(wait)).await;
-            sleep(JUST_UNDER).await;
+            sleep(time).await;
             Ok(())
         };
-        run(paced).await.0.unwrap();
+        run(answered_after(JUST_UNDER)).await.0.unwrap();
 
-        let stuck_after_waiting = platform_wait(sleep(wait)).then(|()| std::future::pending());
-        let (sent, seconds) = run(stuck_after_waiting).await;
+        let (sent, seconds) = run(answered_after(SEND_LIMIT * 2)).await;
         assert!(may_have_arrived(&sent.unwrap_err()));
-        assert_eq!(seconds, (wait + SEND_LIMIT).as_secs());
+        assert_eq!(seconds, (JUST_UNDER + wait + SEND_LIMIT).as_secs());
     }
 
     #[tokio::test]
