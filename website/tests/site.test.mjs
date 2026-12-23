@@ -151,3 +151,16 @@ test('the not found page says what happened and offers a way on', () => {
     assert.ok(main.includes(`href="/reformed-agent/${path}"`), path);
   }
 });
+
+// The behaviour needs a browser. This checks that the built script holds each fix.
+const script = readdirSync('build/assets/js')
+  .filter((name) => /^main\..*\.js$/.test(name))
+  .map((name) => readFileSync(`build/assets/js/${name}`, 'utf8'))
+  .join('\n');
+
+test('the build holds the keyboard fixes for the search box', () => {
+  for (const text of ['.navbar__search [role=listbox]', 'Clear search']) {
+    assert.ok(script.includes(text), text);
+  }
+  assert.match(readFileSync('build/index.html', 'utf8'), /<footer.*href="\/reformed-agent\/search"/s);
+});

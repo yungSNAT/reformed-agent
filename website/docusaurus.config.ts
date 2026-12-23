@@ -85,6 +85,8 @@ const config: Config = {
 
   customFields: {commit: builtCommit()},
 
+  clientModules: ['./src/clientModules/keyboard.ts'],
+
   headTags: [
     {
       tagName: 'script',
@@ -240,6 +242,7 @@ const config: Config = {
             { label: 'Installation', to: '/getting-started/installation' },
             { label: 'Verify downloads', to: '/getting-started/install-scripts' },
             { label: 'Reference', to: '/reference/cli-commands' },
+            { label: 'Search', to: '/search' },
           ],
         },
         {
