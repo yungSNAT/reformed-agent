@@ -1076,11 +1076,15 @@ mod coverage_extra {
         assert!(matches!(no_auth_err, AgentError::AuthFailed(_)));
 
         apply_env("AWS_BEARER_TOKEN_BEDROCK", Some("test-token"));
-        // Bind and drop a listener to get a guaranteed refused port
-        let dead_port = {
-            let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            l.local_addr().unwrap().port()
-        };
+        // A bound socket that never listens: its port refuses connections and stays taken
+        let reserved = tokio::net::TcpSocket::new_v4().expect("socket");
+        reserved
+            .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+            .expect("bind");
+        let dead_port = reserved.local_addr().unwrap().port();
+        // macOS drops, not refuses, a connection to a port that is not listening.
+        #[cfg(target_os = "macos")]
+        drop(reserved);
         let send_err = BedrockProvider::new()
             .with_region("us-east-1")
             .with_base_url(format!("http://127.0.0.1:{dead_port}"))

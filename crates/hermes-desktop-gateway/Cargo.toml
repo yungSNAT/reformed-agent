@@ -13,7 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 async-trait = { workspace = true }
-axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
+axum = { version = "0.8", features = ["ws"] }
 base64 = { workspace = true }
 clap = { workspace = true }
 futures = { workspace = true }
@@ -28,6 +28,7 @@ hermes-provider-runtime = { workspace = true }
 hermes-skills = { workspace = true }
 hermes-tool-planning = { workspace = true }
 hermes-tools = { workspace = true }
+minijinja = { workspace = true }
 percent-encoding = "2"
 reqwest = { workspace = true }
 rusqlite = { workspace = true }

@@ -1,23 +1,22 @@
 # Shared-Different Backlog
 
-Generated: `2026-12-22T01:36:12.526611+00:00`
+Generated: `2026-12-22T14:33:10.665308+00:00`
 
 ## Summary
 
-- Total shared-different paths: `835`
+- Total shared-different paths: `836`
 - Pending classification: `0`
 - Pending functional review: `0`
-- Deferred review (counted, not cleared): `1`
+- Deferred review (counted, not cleared): `0`
 - Cleared non-runtime: `335`
-- Cleared intentional divergence: `499`
+- Cleared intentional divergence: `501`
 
 ## Status Counts
 
 | Status | Count |
 | --- | ---: |
-| `cleared_intentional_divergence` | 499 |
+| `cleared_intentional_divergence` | 501 |
 | `cleared_non_runtime` | 335 |
-| `deferred_review` | 1 |
 
 ## Workstream Counts
 
@@ -25,7 +24,7 @@ Generated: `2026-12-22T01:36:12.526611+00:00`
 | --- | ---: |
 | `WS3` | 99 |
 | `WS4` | 236 |
-| `WS5` | 478 |
+| `WS5` | 479 |
 | `WS6` | 1 |
 | `WS8` | 21 |
 
@@ -45,4 +44,3 @@ Not yet shown to match in Rust; each row is counted and has a review date.
 
 | Path | Review date | Ledger | Reason |
 | --- | --- | --- | --- |
-| `plugins/dashboard_auth/basic/__init__.py` | 2027-02-18 | R2338 | Compared b51fbc73 with v0.23.2: upstream reworked the dashboard basic-auth provider (session revocation list, token kind and expiry checks, non-interactive mixin). Rust does not run this Python plugin, and no Rust code implements a basic-auth dashboard provider. Deferred until the dashboard auth providers are ported or dropped. |

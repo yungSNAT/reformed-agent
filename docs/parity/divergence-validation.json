@@ -1,7 +1,54 @@
 {
   "divergence_file": "docs/parity/intentional-divergence.json",
-  "generated_at_utc": "2026-12-22T01:36:12.132255+00:00",
+  "generated_at_utc": "2026-12-22T16:27:19.828251+00:00",
   "items": [
+    {
+      "errors": [],
+      "id": "gateway-adapter-same-origin-redirects",
+      "last_reviewed": "2026-12-22",
+      "matched_files": 3,
+      "matched_sample": [
+        "crates/hermes-gateway/src/adapter.rs",
+        "crates/hermes-gateway/src/platforms/weixin.rs",
+        "gateway/platforms/base.py"
+      ],
+      "overdue": false,
+      "owner": "yungSNAT",
+      "review_date": "2027-03-22",
+      "status": "pending_review",
+      "ticket": 1576,
+      "warnings": []
+    },
+    {
+      "errors": [],
+      "id": "cli-concatenated-environment-assignments",
+      "last_reviewed": "2026-12-22",
+      "matched_files": 1,
+      "matched_sample": [
+        "tests/hermes_cli/test_env_sanitize_on_load.py"
+      ],
+      "overdue": false,
+      "owner": "yungSNAT",
+      "review_date": "2027-03-22",
+      "status": "pending_review",
+      "ticket": 924,
+      "warnings": []
+    },
+    {
+      "errors": [],
+      "id": "cli-deepseek-curated-models",
+      "last_reviewed": "2026-12-22",
+      "matched_files": 1,
+      "matched_sample": [
+        "tests/hermes_cli/test_models_dev_preferred_merge.py"
+      ],
+      "overdue": false,
+      "owner": "yungSNAT",
+      "review_date": "2027-03-22",
+      "status": "pending_review",
+      "ticket": 924,
+      "warnings": []
+    },
     {
       "errors": [],
       "id": "ultra-contextlattice-memory-plugin",
@@ -266,6 +313,21 @@
       "review_date": "2027-02-10",
       "status": "approved",
       "ticket": 700,
+      "warnings": []
+    },
+    {
+      "errors": [],
+      "id": "rust-dashboard-basic-plugin-loading",
+      "last_reviewed": "2026-12-22",
+      "matched_files": 1,
+      "matched_sample": [
+        "plugins/dashboard_auth/basic/__init__.py"
+      ],
+      "overdue": false,
+      "owner": "yungSNAT",
+      "review_date": "2027-03-22",
+      "status": "approved",
+      "ticket": 3524,
       "warnings": []
     },
     {
@@ -604,8 +666,8 @@
   ],
   "summary": {
     "errors": 0,
-    "items": 27,
-    "local_paths": 4843,
+    "items": 31,
+    "local_paths": 4884,
     "review_overdue": 0,
     "unowned": 0,
     "upstream_paths": 28401,

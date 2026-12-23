@@ -57,7 +57,8 @@ fn on_session_switch_early_returns() {
     assert_eq!(*plugin.prefetch.lock().unwrap(), "");
     assert!(plugin.state.lock().unwrap().is_none());
 
-    let mut st = make_state(&unreachable_endpoint(), "s1");
+    let (endpoint, _reserved) = unreachable_endpoint();
+    let mut st = make_state(&endpoint, "s1");
     st.turn_count = 3;
     let plugin = plugin_with_state(st);
     plugin.on_session_switch("s1", "", false);
@@ -75,7 +76,8 @@ fn on_session_switch_early_returns() {
 
 #[test]
 fn on_memory_write_ignores_non_add_and_missing_state() {
-    let plugin = plugin_with_state(make_state(&unreachable_endpoint(), "s"));
+    let (endpoint, _reserved) = unreachable_endpoint();
+    let plugin = plugin_with_state(make_state(&endpoint, "s"));
     plugin.on_memory_write("replace", "memory", "likes tea");
     plugin.on_memory_write("add", "memory", "   ");
     assert!(plugin.inflight_writers.lock().unwrap().is_empty());
@@ -112,7 +114,8 @@ fn handle_tool_call_requires_initialization() {
 
 #[test]
 fn handle_tool_call_unknown_tool() {
-    let plugin = plugin_with_state(make_state(&unreachable_endpoint(), "s"));
+    let (endpoint, _reserved) = unreachable_endpoint();
+    let plugin = plugin_with_state(make_state(&endpoint, "s"));
     let out = parse(&plugin.handle_tool_call("nope", &json!({})));
     assert_eq!(out["error"], "Unknown tool: nope");
 }
@@ -146,14 +149,16 @@ fn viking_search_paths() {
     let out = parse(&plugin.handle_tool_call("viking_search", &json!({"query": "tea"})));
     assert!(out["error"].as_str().unwrap().starts_with("HTTP 500"));
 
-    let plugin = plugin_with_state(make_state(&unreachable_endpoint(), "s"));
+    let (endpoint, _reserved) = unreachable_endpoint();
+    let plugin = plugin_with_state(make_state(&endpoint, "s"));
     let out = parse(&plugin.handle_tool_call("viking_search", &json!({"query": "tea"})));
     assert!(!out["error"].as_str().unwrap().is_empty());
 }
 
 #[test]
 fn viking_read_requires_uri() {
-    let plugin = plugin_with_state(make_state(&unreachable_endpoint(), "s"));
+    let (endpoint, _reserved) = unreachable_endpoint();
+    let plugin = plugin_with_state(make_state(&endpoint, "s"));
     let out = parse(&plugin.handle_tool_call("viking_read", &json!({})));
     assert_eq!(out["error"], "uri is required");
     let out = parse(&plugin.handle_tool_call("viking_read", &json!({"uris": [], "uri": "  "})));
@@ -162,7 +167,8 @@ fn viking_read_requires_uri() {
 
 #[test]
 fn viking_read_single_uri_error_returns_entry() {
-    let plugin = plugin_with_state(make_state(&unreachable_endpoint(), "s"));
+    let (endpoint, _reserved) = unreachable_endpoint();
+    let plugin = plugin_with_state(make_state(&endpoint, "s"));
     let uri = "viking://user/alice/memories/preferences/a.md";
     let out = parse(&plugin.handle_tool_call("viking_read", &json!({"uri": format!("  {uri}  ")})));
     assert_eq!(out["uri"], uri);
@@ -207,7 +213,8 @@ fn viking_browse_paths() {
     let out = parse(&plugin.handle_tool_call("viking_browse", &json!({})));
     assert!(out["error"].as_str().unwrap().starts_with("HTTP 404"));
 
-    let plugin = plugin_with_state(make_state(&unreachable_endpoint(), "s"));
+    let (endpoint, _reserved) = unreachable_endpoint();
+    let plugin = plugin_with_state(make_state(&endpoint, "s"));
     let out = parse(&plugin.handle_tool_call("viking_browse", &json!({"action": "tree"})));
     assert!(!out["error"].as_str().unwrap().is_empty());
 }
@@ -240,14 +247,16 @@ fn viking_remember_paths() {
     let out = parse(&plugin.handle_tool_call("viking_remember", &json!({"content": "x"})));
     assert!(out["error"].as_str().unwrap().starts_with("HTTP 500"));
 
-    let plugin = plugin_with_state(make_state(&unreachable_endpoint(), "s"));
+    let (endpoint, _reserved) = unreachable_endpoint();
+    let plugin = plugin_with_state(make_state(&endpoint, "s"));
     let out = parse(&plugin.handle_tool_call("viking_remember", &json!({"content": "x"})));
     assert!(!out["error"].as_str().unwrap().is_empty());
 }
 
 #[test]
 fn viking_forget_paths() {
-    let plugin = plugin_with_state(make_state(&unreachable_endpoint(), "s"));
+    let (endpoint, _reserved) = unreachable_endpoint();
+    let plugin = plugin_with_state(make_state(&endpoint, "s"));
     let out = parse(&plugin.handle_tool_call(
         "viking_forget",
         &json!({"uri": "viking://resources/doc.md"}),
@@ -293,7 +302,8 @@ fn viking_forget_paths() {
 
 #[test]
 fn viking_add_resource_paths() {
-    let plugin = plugin_with_state(make_state(&unreachable_endpoint(), "s"));
+    let (endpoint, _reserved) = unreachable_endpoint();
+    let plugin = plugin_with_state(make_state(&endpoint, "s"));
     let out = parse(&plugin.handle_tool_call("viking_add_resource", &json!({"url": ""})));
     assert_eq!(out["error"], "url is required");
 
@@ -335,7 +345,8 @@ fn viking_add_resource_paths() {
 
 #[test]
 fn shutdown_drains_writers_and_clears_state() {
-    let plugin = plugin_with_state(make_state(&unreachable_endpoint(), "s1"));
+    let (endpoint, _reserved) = unreachable_endpoint();
+    let plugin = plugin_with_state(make_state(&endpoint, "s1"));
     let handle: std::thread::JoinHandle<()> = std::thread::spawn(|| {});
     plugin
         .inflight_writers

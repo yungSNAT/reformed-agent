@@ -17,6 +17,10 @@ url = { workspace = true }
 jiff = { workspace = true }
 tokio = { workspace = true }
 tempfile = "3"
+flate2 = "1"
+
+[build-dependencies]
+flate2 = "1"
 
 [dev-dependencies]
 tracing-subscriber = { workspace = true }
