@@ -45,6 +45,11 @@ async fn a_background_task_belongs_to_the_conversation_that_started_it() {
         let reply = say("chat2", &format!("/background {command} {id}")).await;
         assert!(reply.contains("not found"), "{command}: {reply}");
     }
+    for (chat, running) in [("chat1", 1), ("chat2", 0)] {
+        let reply = say(chat, "/status").await;
+        let expected = format!("running background tasks: {running}\n");
+        assert!(reply.contains(&expected), "{chat}: {reply}");
+    }
     say("chat2", "/stop").await;
     let status = say("chat1", &format!("/background status {id}")).await;
     assert_eq!(status, format!("Task {id} is running"));

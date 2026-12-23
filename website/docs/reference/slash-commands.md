@@ -268,7 +268,7 @@ The messaging gateway supports the following built-in commands in chats on the p
 | `/rollback [steps]` | Removes the last messages from the conversation (default 2). It does not change your files. |
 | `/compress` | Shortens a conversation of more than 24 messages. It keeps recent messages and short extracts from up to 6 older ones, and drops the rest. |
 | `/stop` (alias: `/cancel`) | Interrupts the running turn and marks this chat's running background tasks as cancelled. |
-| `/background <prompt>` (alias: `/bg`) | Runs a prompt in the background and replies here when it finishes. `list` and `status <task-id>` show this chat's tasks, and `cancel <task-id>` marks one as cancelled. |
+| `/background <prompt>` (alias: `/bg`) | Runs a prompt in the background and replies here when it finishes. `list` and `status <task-id>` show this chat's tasks, and `cancel <task-id>` marks one as cancelled. People in one group share its tasks, except in Slack channels, where each person has their own. At most 8 tasks run at once across all chats, including those that `/btw` starts. |
 | `/btw <prompt>` | Asks a side question in the background, using this conversation as context. |
 | `/queue <prompt>` (alias: `/q`) | Holds a prompt until the running turn ends. If nothing is running, it asks you to send the prompt normally. |
 | `/steer <prompt>` | Passes an instruction to the running turn, or queues it if the turn cannot take it. |
