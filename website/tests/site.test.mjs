@@ -142,3 +142,12 @@ test('the chosen search suggestion does not use the colour of its row for its te
   assert.match(css, /--search-local-hit-background:\s*var\(--paper\)/);
   assert.match(css, /forced-colors:\s*active\)\{[^@]*mark\{color:(CanvasText|initial)!important/i);
 });
+
+test('the not found page says what happened and offers a way on', () => {
+  const html = readFileSync('build/404.html', 'utf8');
+  assert.match(html, /<title[^>]*>Page not found \| Reformed Agent<\/title>/);
+  const main = html.match(/<main.*?<\/main>/s)[0];
+  for (const path of ['', 'search', 'getting-started/installation', 'reference/skills-catalog']) {
+    assert.ok(main.includes(`href="/reformed-agent/${path}"`), path);
+  }
+});
