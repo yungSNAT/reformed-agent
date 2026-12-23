@@ -1417,14 +1417,21 @@ fn load_dotenv_in(home: &Path) {
         }
     });
 
+    // What the files give the proxy variables, applied together below.
+    let mut proxy_env = std::collections::BTreeMap::new();
     if env_file.exists() {
         sanitize_env_file_if_needed(&env_file);
         // User env should override stale shell exports.
-        load_dotenv_file(&env_file);
+        proxy_env = load_dotenv_file(&env_file);
     }
 
     for (key, value) in project_env_values(home).unwrap_or_default() {
-        if std::env::var_os(&key).is_none() {
+        if std::env::var_os(&key).is_some() {
+            continue;
+        }
+        if is_proxy_env(&key) {
+            proxy_env.entry(key).or_insert(value);
+        } else {
             // SAFETY: called during startup/config loading.
             unsafe { std::env::set_var(key, value) };
         }
@@ -1435,8 +1442,107 @@ fn load_dotenv_in(home: &Path) {
         .filter(|path| path.exists())
     {
         // Administrator-pinned env always wins over shell/user/project dotenv.
-        load_dotenv_file(&managed_env);
+        proxy_env.extend(load_dotenv_file(&managed_env));
     }
+
+    for (name, value) in proxy_env_steps(&proxy_env, |name| std::env::var(name).ok()) {
+        // SAFETY: called during startup/config loading.
+        unsafe {
+            match value {
+                Some(value) => std::env::set_var(name, value),
+                None => std::env::remove_var(name),
+            }
+        }
+    }
+}
+
+/// This computer's addresses, as a `NO_PROXY` list takes them. A name covers every name under it
+/// but not itself with a dot at the end. Commands Hermes runs get this list too: 127.0.0.1 is here
+/// for Python's urllib, which takes no network, and IPv4 loopback written as IPv6 is 1 address, as
+/// Python's httpx 0.29 fails on its network (`/104`).
+const THIS_COMPUTER: &str = "127.0.0.0/8,127.0.0.1,::1,0.0.0.0,::,::ffff:127.0.0.1,\
+                             ::ffff:0.0.0.0,localhost,localhost.";
+
+/// Whether `name` chooses a proxy or the hosts reached without one.
+fn is_proxy_env(name: &str) -> bool {
+    ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"]
+        .iter()
+        .any(|proxy| name.eq_ignore_ascii_case(proxy))
+}
+
+/// The proxy variables to set, or to remove (`None`), so that no request to this computer goes to
+/// a proxy. `files` holds what the `.env` files give them, by [`env_name_key`], and `env` reads the
+/// environment.
+///
+/// A proxy would get the key and the text meant for a service on this computer. reqwest makes no
+/// exception for this computer: each client reads these variables when it is built, then checks
+/// the `NO_PROXY` list for each request, redirects included. So the list is extended here, once,
+/// and not in each client. The person's own entries stay.
+///
+/// A running gateway loads the files again whilst other threads build clients, so the order
+/// matters: proxies are removed, then lists are set, then proxies are set.
+///
+/// A list of only `*` asks for no proxy at all, but hyper-util takes `*` for names, not for
+/// numeric addresses such as 127.0.0.1. Curl and Python take `*` only when it is the whole list,
+/// so the list stays as it is and the proxies are removed.
+///
+/// reqwest's `system-proxy` feature must stay off. With it on, hyper-util reads the proxy set in
+/// Windows, but ignores Windows' own list of exceptions once `NO_PROXY` is set.
+fn proxy_env_steps(
+    files: &std::collections::BTreeMap<String, String>,
+    env: impl Fn(&str) -> Option<String>,
+) -> Vec<(String, Option<String>)> {
+    let var = |name: &str| {
+        let from_files = files.get(&env_name_key(name)).cloned();
+        from_files.or_else(|| env(name))
+    };
+    let mut steps: std::collections::BTreeMap<String, Option<String>> = files
+        .iter()
+        .map(|(name, value)| (name.clone(), Some(value.clone())))
+        .collect();
+    let proxies: Vec<&str> = [
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ]
+    .into_iter()
+    .filter(|name| var(name).is_some_and(|proxy| !proxy.is_empty()))
+    .collect();
+    if !proxies.is_empty() {
+        // As hyper-util chooses: the first one set, even if it is empty.
+        let (name, list) = ["NO_PROXY", "no_proxy"]
+            .into_iter()
+            .find_map(|name| Some((name, var(name)?)))
+            .unwrap_or(("NO_PROXY", String::new()));
+        if list.trim() == "*" {
+            steps.extend(proxies.into_iter().map(|name| (env_name_key(name), None)));
+        } else {
+            steps.insert(env_name_key(name), Some(with_this_computer(&list)));
+        }
+    }
+    let mut steps: Vec<_> = steps
+        .into_iter()
+        .filter(|(name, value)| env(name) != *value)
+        .collect();
+    steps.sort_by_key(|(name, value)| (value.is_some(), !name.eq_ignore_ascii_case("NO_PROXY")));
+    steps
+}
+
+/// `list` with the [`THIS_COMPUTER`] addresses it lacks at the end.
+fn with_this_computer(list: &str) -> String {
+    let missing: Vec<&str> = THIS_COMPUTER
+        .split(',')
+        .filter(|host| !list.split(',').any(|entry| entry.trim() == *host))
+        .collect();
+    let comma = if list.trim().is_empty() || missing.is_empty() {
+        ""
+    } else {
+        ","
+    };
+    format!("{list}{comma}{}", missing.join(","))
 }
 
 /// The current folder's `.env`, whether or not this run loads it: not a folder of that name, such
@@ -1559,17 +1665,25 @@ fn startup_only_on(key: &str, ignores_case: bool) -> bool {
     STARTUP_ONLY_ENV.contains(&env_name_key_on(key, ignores_case).as_str())
 }
 
-fn load_dotenv_file(path: &Path) {
+/// Sets what the file at `path` holds, except the proxy variables, which it returns by
+/// [`env_name_key`] for [`proxy_env_steps`].
+fn load_dotenv_file(path: &Path) -> std::collections::BTreeMap<String, String> {
+    let mut proxy_env = std::collections::BTreeMap::new();
     let contents = match std::fs::read_to_string(path) {
         Ok(c) => c,
-        Err(_) => return,
+        Err(_) => return proxy_env,
     };
 
     for (key, value) in dotenv_assignments(&contents) {
         let value = strip_quotes(value.trim());
-        // SAFETY: called during startup/config loading.
-        unsafe { std::env::set_var(key, value) };
+        if is_proxy_env(key) {
+            proxy_env.insert(env_name_key(key), value.to_string());
+        } else {
+            // SAFETY: called during startup/config loading.
+            unsafe { std::env::set_var(key, value) };
+        }
     }
+    proxy_env
 }
 
 /// Split a `.env` line into its trimmed key and raw value. Blank lines,
