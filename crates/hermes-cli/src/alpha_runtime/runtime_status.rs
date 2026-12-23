@@ -278,15 +278,16 @@ pub async fn contextlattice_status() -> ContextLatticeStatus {
         Ok((url, lo)) if url.query().is_none() && url.fragment().is_none() && !u.contains('@') => {
             let none = reqwest::redirect::Policy::none();
             let c = crate::http_client::build_http_client(none, lo, (2, 2));
-            (probe_contextlattice_health(&u, url, c).await, u.as_str())
+            let shown = hermes_core::redact_base_url(&u);
+            (probe_contextlattice_health(&shown, url, c).await, shown)
         }
         Ok(_) => (
             "contextlattice: unreachable (invalid endpoint URL)".to_owned(),
-            "<invalid-url>",
+            "<invalid-url>".to_owned(),
         ),
         Err(reason) => (
             format!("contextlattice: unreachable ({reason})"),
-            "<invalid-url>",
+            "<invalid-url>".to_owned(),
         ),
     };
     let preflight_line =

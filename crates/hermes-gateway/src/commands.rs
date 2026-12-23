@@ -48,8 +48,6 @@ pub enum GatewayCommandResult {
     ToggleYolo(String),
     /// Mute or unmute this chat (`/mute [duration]`).
     Mute(String),
-    /// Set the home/working directory.
-    SetHome { path: String, reply: String },
     /// Show the current session title.
     ShowTitle,
     /// Set or clear the current session title.
@@ -254,12 +252,6 @@ pub fn all_commands() -> Vec<CommandInfo> {
             aliases: &[],
             description: "Toggle auto-approve mode",
             usage: "/yolo",
-        },
-        CommandInfo {
-            name: "/sethome",
-            aliases: &[],
-            description: "Set the working directory",
-            usage: "/sethome <path>",
         },
         CommandInfo {
             name: "/status",
@@ -779,16 +771,6 @@ pub fn handle_command(input: &str) -> GatewayCommandResult {
         "/yolo" => GatewayCommandResult::ToggleYolo(
             "🤠 YOLO mode toggled. Auto-approving all actions.".to_string(),
         ),
-        "/sethome" => {
-            if args.is_empty() {
-                GatewayCommandResult::Reply("Usage: /sethome <path>".to_string())
-            } else {
-                GatewayCommandResult::SetHome {
-                    path: args.clone(),
-                    reply: format!("🏠 Home directory set to: {}", args),
-                }
-            }
-        }
         "/status" => {
             GatewayCommandResult::ShowStatus("Status information will be shown.".to_string())
         }
@@ -1203,7 +1185,6 @@ mod tests {
             "compress",
             "usage",
             "reload-mcp",
-            "sethome",
             "topic",
         ] {
             assert!(should_bypass_active_session(Some(cmd)), "{cmd}");

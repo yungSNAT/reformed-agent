@@ -165,6 +165,21 @@ fn gateway_pid_is_alive(pid: u32) -> bool {
     }
 }
 
+/// The pid of the gateway running for `home`, as `reformed gateway status` reports it: for the
+/// dashboard's Status page.
+#[cfg(not(windows))]
+fn running_gateway_pid(home: &Path) -> std::io::Result<Option<u32>> {
+    let record = gateway_pid_record(&gateway_pid_path_in(home))?;
+    Ok(record
+        .map(|(pid, _)| pid)
+        .filter(|&pid| gateway_pid_is_alive(pid)))
+}
+
+#[cfg(windows)]
+fn running_gateway_pid(home: &Path) -> std::io::Result<Option<u32>> {
+    hermes_desktop_gateway::local::running_pid(home)
+}
+
 #[cfg(windows)]
 fn gateway_record_is_live(cli: &Cli, pid: u32) -> std::io::Result<bool> {
     Ok(hermes_desktop_gateway::local::running_pid(&hermes_state_root(cli))? == Some(pid))
