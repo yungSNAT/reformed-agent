@@ -1522,6 +1522,10 @@ const PROJECT_ENV_DENY_PREFIXES: &[&str] = &[
     "HERMES_TOOL_POLICY_",
     "HERMES_SKILL",
     "HERMES_MCP_SANDBOX_",
+    // The dashboard's login, which these set over `config.yaml`, and the HTTP server's address,
+    // keys and limits.
+    "HERMES_DASHBOARD_",
+    "HERMES_HTTP_",
     "_HERMES_FORCE_",
 ];
 

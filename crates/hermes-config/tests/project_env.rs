@@ -197,6 +197,8 @@ fn an_opted_in_project_env_file_cannot_set_a_refused_name() {
         "HERMES_SKILL_GUARD_MODE",
         "HERMES_SKILLS_TIER_BYPASS",
         "HERMES_MCP_SANDBOX_ALLOWED_COMMANDS",
+        "HERMES_DASHBOARD_AUTH_PROVIDER",
+        "HERMES_HTTP_ADDR",
         "_HERMES_FORCE_PROJECT_FIXTURE",
     ];
     refused.extend(home_may_set);
