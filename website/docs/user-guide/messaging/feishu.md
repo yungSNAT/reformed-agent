@@ -7,7 +7,7 @@ description: "Send messages from Reformed Agent to Feishu (send only for now)"
 # Feishu / Lark Setup
 
 :::warning Send only for now
-Reformed Agent can send messages to Feishu, such as cron results, but does not receive them. It does not support Lark: the bot never sees or answers a message. What this page says about chatting, mentions, connection modes, sessions and incoming files describes upstream Hermes Agent.
+Reformed Agent can send messages to Feishu, such as cron results, but does not receive them: the bot never sees or answers a message. It does not support Lark. What this page says about chatting, mentions, connection modes, sessions and incoming files describes upstream Hermes Agent.
 :::
 
 Hermes Agent integrates with Feishu and Lark as a full-featured bot. Once connected, you can chat with the agent in direct messages or group chats, receive cron job results in a home chat, and send text, images, audio, and file attachments through the normal gateway flow.

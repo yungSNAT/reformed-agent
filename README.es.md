@@ -170,6 +170,8 @@ reformed migrate --apply --into-existing    # add to a home that already exists
 
 Migra `config.yaml`, `.env`, las sesiones de `state.db`, `memories/`, `skills/`, `SOUL.md`, `plugins/`, `cron/jobs.json` y `scripts/`. No migra `auth.json`: tendrás que volver a iniciar sesión en cada proveedor. No reemplaza nada que ya exista en el directorio de Reformed. Los trabajos cron se escriben en pausa, porque Reformed interpreta los horarios en UTC; revisa la hora de cada uno e inícialo con `reformed cron resume <id>`. Detalles en [Migrating from Hermes](README.md#migrating-from-hermes).
 
+Es posible que un bot que respondía en Hermes aquí solo envíe. Reformed todavía no recibe mensajes de BlueBubbles, Discord, correo electrónico, Feishu, Matrix, Mattermost, QQ Bot, Signal, Slack, SMS ni WhatsApp, ni de WeCom sin su aplicación con callback.
+
 ### Importar desde Claude Code o Codex
 
 ```bash

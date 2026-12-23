@@ -170,6 +170,8 @@ reformed migrate --apply --into-existing    # add to a home that already exists
 
 它会迁移 `config.yaml`、`.env`、`state.db` 中的会话、`memories/`、`skills/`、`SOUL.md`、`plugins/`、`cron/jobs.json` 和 `scripts/`，但不迁移 `auth.json`，需要重新登录各提供商。它不会覆盖 Reformed 主目录中已有的任何内容。定时任务写入后处于暂停状态，因为 Reformed 按 UTC 解读时间表；请检查每个任务的时间，再用 `reformed cron resume <id>` 启动。详见 [Migrating from Hermes](README.md#migrating-from-hermes)。
 
+在 Hermes 中能够回复的机器人，在这里可能只能发送消息。Reformed 目前还不能接收来自 BlueBubbles、Discord、电子邮件、飞书、Matrix、Mattermost、QQ 机器人、Signal、Slack、短信和 WhatsApp 的消息；企业微信未使用回调应用时也不能接收。
+
 ### 从 Claude Code 或 Codex 导入
 
 ```bash
