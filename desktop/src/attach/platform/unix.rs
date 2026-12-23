@@ -93,10 +93,9 @@ fn current_uid() -> std::io::Result<u32> {
     Ok(ours.peer_cred()?.uid())
 }
 
-/// One newline-framed request to a socket served by `uid`, and its reply, read up to
-/// `MAX_LINE` bytes. The path is checked before connecting, so the peer is checked after.
-async fn query(socket: &Path, uid: u32, payload: &Value) -> Result<Value, String> {
-    let mut stream = UnixStream::connect(socket)
+/// The path is checked before connecting, so check the peer after connecting.
+async fn verified_connection(socket: &Path, uid: u32) -> Result<UnixStream, String> {
+    let stream = UnixStream::connect(socket)
         .await
         .map_err(|err| format!("cannot connect to gateway.sock: {err}"))?;
     let peer = stream
@@ -106,11 +105,24 @@ async fn query(socket: &Path, uid: u32, payload: &Value) -> Result<Value, String
     if peer.uid() != uid {
         return Err(format!("{PERMANENT}gateway.sock is served by another user"));
     }
-    let no_reply = |err| format!("the local gateway did not answer: {err}");
+    Ok(stream)
+}
+
+fn no_reply(err: std::io::Error) -> String {
+    format!("the local gateway did not answer: {err}")
+}
+
+async fn write_request(stream: &mut UnixStream, payload: &Value) -> Result<(), String> {
     stream
         .write_all(format!("{payload}\n").as_bytes())
         .await
-        .map_err(no_reply)?;
+        .map_err(no_reply)
+}
+
+/// Send one newline-framed request and read at most `MAX_LINE` bytes.
+async fn query(socket: &Path, uid: u32, payload: &Value) -> Result<Value, String> {
+    let mut stream = verified_connection(socket, uid).await?;
+    write_request(&mut stream, payload).await?;
     let mut raw = Vec::new();
     BufReader::new(stream.take(MAX_LINE))
         .read_until(b'\n', &mut raw)

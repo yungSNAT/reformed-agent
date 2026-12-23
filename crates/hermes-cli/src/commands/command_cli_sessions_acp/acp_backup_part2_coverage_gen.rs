@@ -35,7 +35,7 @@ fn restore_creates_directories_skips_links_and_counts_external_files() {
         RestoreReport {
             restored: 4,
             restored_external: 2,
-            skipped_external: Vec::new(),
+            skipped: Vec::new(),
         }
     );
     assert!(hermes.join("empty").is_dir());

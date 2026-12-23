@@ -1,6 +1,6 @@
 //! Headless egui_kittest tests for PR M2 plain-text skill proposal review panel.
 
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
 use reformed_desktop::app::{
     apply_proposal_outcome, proposal_get_rpc_params, proposal_mutation_rpc_params,
@@ -68,6 +68,20 @@ fn plain_text_proposal_panel_gates_approve_on_full_diff_and_sanitizes_output() {
         .is_some());
     assert!(harness.query_by_label(expected_diff.as_str()).is_some());
 
+    harness.state_mut().review.busy = true;
+    harness.run();
+    for label in [
+        "skill-a (p-01)",
+        "Load more",
+        "Load more diff",
+        "Approve",
+        "Reject",
+    ] {
+        assert!(harness.get_by_label(label).accesskit_node().is_disabled());
+    }
+    harness.state_mut().review.busy = false;
+    harness.run();
+
     harness.get_by_label("Approve").click();
     harness.run();
     assert_eq!(harness.state().last_action, None);
@@ -113,7 +127,18 @@ fn plain_text_proposal_panel_gates_approve_on_full_diff_and_sanitizes_output() {
         None
     ));
     harness.state_mut().last_action = None;
+    harness.state_mut().review.busy = true;
     harness.run();
+    assert!(harness
+        .get_by_label("Approve")
+        .accesskit_node()
+        .is_disabled());
+    harness.state_mut().review.busy = false;
+    harness.run();
+    assert!(!harness
+        .get_by_label("Approve")
+        .accesskit_node()
+        .is_disabled());
     harness.get_by_label("Approve").click();
     harness.run();
     assert_eq!(

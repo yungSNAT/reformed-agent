@@ -34,6 +34,7 @@ fn security_with_allowlist(allowed_ips: Option<Vec<IpAddr>>, rate_limit: u32) ->
         dashboard_auth: DashboardAuthConfig {
             mode: DashboardAuthMode::None,
             oidc: None,
+            basic: None,
             config_error: None,
         },
     }
