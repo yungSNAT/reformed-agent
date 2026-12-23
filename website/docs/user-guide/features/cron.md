@@ -49,7 +49,7 @@ hermes cron create "every 1h" "Use both skills and combine the result" \
 
 ### Through natural conversation
 
-Ask Hermes normally:
+Ask Hermes normally. On the command line, first run `reformed tools enable cronjob`; `/cron` works without it.
 
 ```text
 Every morning at 9am, check Hacker News for AI news and send me a summary on Telegram.

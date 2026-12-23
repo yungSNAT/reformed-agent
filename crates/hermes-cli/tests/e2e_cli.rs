@@ -1051,7 +1051,7 @@ async fn e2e_cli_max_turns_counts_execute_code_only_turns() {
         tempfile::tempdir().expect("tempdir"),
         &[],
         &["--max-turns", "2", "--max-cost", "4.5"],
-        "",
+        "platform_toolsets:\n  cli: [execute_code]\n",
         vec![(200, code)],
         std::process::Stdio::piped(),
     )
@@ -1667,7 +1667,8 @@ async fn e2e_cli_run_limit_flags_refuse_cron_job_run() {
         "name": "cronjob",
         "arguments": "{\"action\":\"run\",\"id\":\"e2e-run-limit-run\"}"
     });
-    let server = mock_provider(&dir, "", vec![(200, run), (200, oneshot_reply())]).await;
+    let config = "platform_toolsets:\n  cli: [cronjob]\n";
+    let server = mock_provider(&dir, config, vec![(200, run), (200, oneshot_reply())]).await;
     let mut command = oneshot_command(dir.path(), &[], &["--max-turns", "5"]);
     let output = tokio::task::spawn_blocking(move || command.output().expect("run hermes"))
         .await
