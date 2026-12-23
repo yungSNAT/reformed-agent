@@ -299,6 +299,62 @@ async fn runner_rejects_ownerless_overrides_and_overflow_on_inbox_delivery() {
 }
 
 #[tokio::test]
+async fn platform_delivery_logs_leave_out_the_destination_and_the_result() {
+    let dir = tempdir().unwrap();
+    let log_path = dir.path().join("runner.log");
+    let log_file = std::sync::Mutex::new(std::fs::File::create(&log_path).unwrap());
+    // Other tests can register the same callsites without a subscriber.
+    let _keep_multi = tracing::Dispatch::new(tracing_subscriber::registry());
+    let _guard = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::INFO)
+            .with_ansi(false)
+            .with_writer(log_file)
+            .finish(),
+    );
+    tracing::callsite::rebuild_interest_cache();
+
+    let chat = "+61400000000";
+    let mut owner = tg_owner(chat, "user-1");
+    owner.platform = "whatsapp_cloud".into();
+    let deliver = DeliverConfig {
+        target: DeliverTarget::WhatsAppCloud,
+        platform: Some(chat.into()),
+    };
+    let job = CronJob::new("0 9 * * *", "ping").with_owner(owner.clone());
+    let result = AgentResult {
+        messages: vec![Message::assistant("private report")],
+        ..AgentResult::default()
+    };
+    let runner = CronRunner::new(
+        Arc::new(MockLlmProvider::Success),
+        Arc::new(ToolRegistry::new()),
+    );
+    runner
+        .deliver_result(&job, "r1", &result, &deliver, Some(&owner))
+        .await
+        .unwrap();
+    runner
+        .deliver_error(&job, "r2", "model timed out", &deliver, Some(&owner))
+        .await
+        .unwrap();
+
+    let log = std::fs::read_to_string(&log_path).unwrap();
+    for line in [
+        format!(
+            "Cron job {} has a result of 14 characters for whatsapp_cloud",
+            job.id
+        ),
+        format!("Cron job {} has an error for whatsapp_cloud:", job.id),
+        "model timed out".into(),
+    ] {
+        assert!(log.contains(&line), "{line} is not in: {log}");
+    }
+    assert!(!log.contains("61400000000"), "{log}");
+    assert!(!log.contains("private report"), "{log}");
+}
+
+#[tokio::test]
 async fn scheduler_persists_owned_inbox_errors_and_skips_ownerless_errors() {
     let dir = tempdir().unwrap();
     let cfg = inbox_config_in(dir.path(), "prof-s", InboxLimits::default());

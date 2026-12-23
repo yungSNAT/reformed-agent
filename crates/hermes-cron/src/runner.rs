@@ -965,30 +965,15 @@ impl CronRunner {
                 );
                 self.publish_inbox_request(validated_owner, deliver, &req)?;
             }
-            DeliverTarget::Telegram
-            | DeliverTarget::Discord
-            | DeliverTarget::Slack
-            | DeliverTarget::Email
-            | DeliverTarget::WhatsApp
-            | DeliverTarget::Signal
-            | DeliverTarget::Matrix
-            | DeliverTarget::Mattermost
-            | DeliverTarget::DingTalk
-            | DeliverTarget::Feishu
-            | DeliverTarget::WeCom
-            | DeliverTarget::Weixin
-            | DeliverTarget::BlueBubbles
-            | DeliverTarget::Sms
-            | DeliverTarget::HomeAssistant
-            | DeliverTarget::Ntfy => {
+            _ => {
                 // Platform delivery requires a platform adapter, which is not
                 // directly available in the runner. This would be wired up
                 // through the gateway crate. For now, log the intended delivery.
                 tracing::info!(
-                    "Cron job result delivery to {:?} (platform: {:?}):\n{}",
-                    deliver.target,
-                    deliver.platform,
-                    text
+                    "Cron job {} has a result of {} characters for {}",
+                    job.id,
+                    text.chars().count(),
+                    deliver.target.name()
                 );
             }
         }
@@ -1025,26 +1010,11 @@ impl CronRunner {
                 );
                 self.publish_inbox_request(validated_owner, deliver, &req)?;
             }
-            DeliverTarget::Telegram
-            | DeliverTarget::Discord
-            | DeliverTarget::Slack
-            | DeliverTarget::Email
-            | DeliverTarget::WhatsApp
-            | DeliverTarget::Signal
-            | DeliverTarget::Matrix
-            | DeliverTarget::Mattermost
-            | DeliverTarget::DingTalk
-            | DeliverTarget::Feishu
-            | DeliverTarget::WeCom
-            | DeliverTarget::Weixin
-            | DeliverTarget::BlueBubbles
-            | DeliverTarget::Sms
-            | DeliverTarget::HomeAssistant
-            | DeliverTarget::Ntfy => {
+            _ => {
                 tracing::warn!(
-                    "Cron job error delivery to {:?} (platform: {:?}):\n{}",
-                    deliver.target,
-                    deliver.platform,
+                    "Cron job {} has an error for {}:\n{}",
+                    job.id,
+                    deliver.target.name(),
                     text
                 );
             }
