@@ -33,6 +33,20 @@ fn line_signature_and_markdown_stripping_match_protocol() {
 }
 
 #[test]
+fn markdown_stripping_keeps_one_line_code_and_link_addresses() {
+    for (markdown, plain) in [
+        ("```hello```", "hello"),
+        ("run ```ls -l``` now", "run ls -l now"),
+        (
+            "[**Search**](https://line.example.test/?q=**rust**)",
+            "Search (https://line.example.test/?q=**rust**)",
+        ),
+    ] {
+        assert_eq!(strip_markdown_preserving_urls(markdown), plain);
+    }
+}
+
+#[test]
 fn line_event_parsing_covers_user_group_room_postback_and_rejects_unknown() {
     let payload = json!({
         "events": [

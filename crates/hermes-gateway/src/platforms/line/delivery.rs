@@ -76,10 +76,8 @@ fn after_partial_delivery(error: GatewayError, delivered: usize, total: usize) -
     let progress = format!("{delivered} of {total} messages already delivered");
     match error {
         GatewayError::Auth(reason) => GatewayError::Auth(format!("{reason}; {progress}")),
-        GatewayError::ConnectionFailed(reason) => {
-            GatewayError::ConnectionFailed(format!("{reason}; {progress}"))
-        }
-        GatewayError::SendFailed(reason) => {
+        // `ConnectionFailed` means safe to retry, which stops being true once a part is delivered.
+        GatewayError::ConnectionFailed(reason) | GatewayError::SendFailed(reason) => {
             GatewayError::SendFailed(format!("{reason}; {progress}"))
         }
         other => GatewayError::SendFailed(format!("{SEND_LABEL}: {other}; {progress}")),
@@ -146,17 +144,21 @@ fn classify_status_error(resp: Response, label: &str) -> GatewayError {
 
 #[cfg(test)]
 mod tests {
+    use hermes_core::errors::SendErrorKind;
+
     use super::*;
 
     #[test]
-    fn partial_delivery_keeps_the_connection_error_kind() {
+    fn a_partly_delivered_message_is_not_safe_to_retry() {
         let refused = || GatewayError::ConnectionFailed("LINE send: connection failed".into());
         let error = after_partial_delivery(refused(), 5, 6);
-        assert!(matches!(error, GatewayError::ConnectionFailed(_)));
-        assert!(error
-            .to_string()
-            .ends_with("5 of 6 messages already delivered"));
+        assert_ne!(error.send_error_kind(), SendErrorKind::Transient);
+        assert_eq!(
+            error.to_string(),
+            "Send failed: LINE send: connection failed; 5 of 6 messages already delivered"
+        );
         let error = after_partial_delivery(refused(), 0, 6);
+        assert_eq!(error.send_error_kind(), SendErrorKind::Transient);
         assert!(!error.to_string().contains("already delivered"));
     }
 }

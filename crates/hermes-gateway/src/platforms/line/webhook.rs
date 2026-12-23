@@ -108,13 +108,20 @@ struct StripRegexes {
 fn strip_regexes() -> &'static StripRegexes {
     static RE: OnceLock<StripRegexes> = OnceLock::new();
     RE.get_or_init(|| StripRegexes {
-        fenced: Regex::new(r"(?s)```[a-zA-Z0-9_+-]*\n?(.*?)```").expect("valid fence regex"),
+        fenced: Regex::new(r"(?s)```(?:[a-zA-Z0-9_+-]*\n)?(.*?)```").expect("valid fence regex"),
         inline_code: Regex::new(r"`([^`]+)`").expect("valid inline code regex"),
         link: Regex::new(r"\[([^\]]+)\]\((https?://[^\s)]+)\)").expect("valid link regex"),
         bold: Regex::new(r"\*\*(.+?)\*\*").expect("valid bold regex"),
         heading: Regex::new(r"(?m)^#{1,6}\s+").expect("valid heading regex"),
         bullet: Regex::new(r"(?m)^[ \t]*[-*+]\s+").expect("valid bullet regex"),
     })
+}
+
+/// Swap `value` for a key that no Markdown pass can match.
+fn stash(kept: &mut Vec<(String, String)>, value: &str) -> String {
+    let key = format!("\x00\x02{};", kept.len());
+    kept.push((key.clone(), value.to_owned()));
+    key
 }
 
 /// Strip Markdown LINE cannot render while preserving code content and tappable URLs.
@@ -125,28 +132,27 @@ pub fn strip_markdown_preserving_urls(text: &str) -> String {
     }
     let re = strip_regexes();
     let escaped = text.replace('\x00', "\x00\x01");
-    let mut code_blocks: Vec<(String, String)> = Vec::new();
+    let mut kept: Vec<(String, String)> = Vec::new();
     let s = re
         .fenced
         .replace_all(&escaped, |c: &regex::Captures<'_>| {
-            let key = format!("\x00\x02{};", code_blocks.len());
-            code_blocks.push((key.clone(), c[1].trim_end_matches('\n').to_owned()));
-            key
+            stash(&mut kept, c[1].trim_end_matches('\n'))
         })
         .into_owned();
     let s = re
         .inline_code
+        .replace_all(&s, |c: &regex::Captures<'_>| stash(&mut kept, &c[1]))
+        .into_owned();
+    let s = re
+        .link
         .replace_all(&s, |c: &regex::Captures<'_>| {
-            let key = format!("\x00\x02{};", code_blocks.len());
-            code_blocks.push((key.clone(), c[1].to_owned()));
-            key
+            format!("{} ({})", &c[1], stash(&mut kept, &c[2]))
         })
         .into_owned();
-    let s = re.link.replace_all(&s, "$1 ($2)").into_owned();
     let s = re.bold.replace_all(&s, "$1").into_owned();
     let s = re.heading.replace_all(&s, "").into_owned();
     let mut out = re.bullet.replace_all(&s, "• ").into_owned();
-    for (key, value) in code_blocks.into_iter().rev() {
+    for (key, value) in kept.into_iter().rev() {
         out = out.replace(&key, &value);
     }
     out.replace("\x00\x01", "\x00")
