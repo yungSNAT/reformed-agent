@@ -26,9 +26,11 @@ fn spawn_sidecar(
     feature = "gateway-discord",
     feature = "gateway-slack",
     feature = "gateway-matrix",
+    feature = "gateway-irc",
     feature = "gateway-mattermost",
     feature = "gateway-signal",
     feature = "gateway-whatsapp",
+    feature = "gateway-whatsapp-cloud",
     feature = "gateway-feishu",
     feature = "gateway-line",
     feature = "gateway-wecom",
@@ -37,6 +39,7 @@ fn spawn_sidecar(
     feature = "gateway-email",
     feature = "gateway-sms",
     feature = "gateway-homeassistant",
+    feature = "gateway-google-chat",
 ))]
 fn log_adapter_init_result<A, E: std::fmt::Display>(
     label: &str,

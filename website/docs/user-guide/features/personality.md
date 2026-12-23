@@ -266,6 +266,6 @@ At a high level, the prompt stack includes:
 Conversational personality and CLI appearance are separate:
 
 - `SOUL.md`, `agent.system_prompt`, and `/personality` affect how Hermes speaks
-- `display.skin` and `/skin` affect how Hermes looks in the terminal
+- `HERMES_THEME` and `/skin` affect how Hermes looks in the terminal
 
 For terminal appearance, see [Skins & Themes](./skins.md).

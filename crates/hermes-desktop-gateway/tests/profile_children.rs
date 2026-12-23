@@ -510,27 +510,18 @@ async fn a_child_that_never_reports_ready_is_killed_and_reaped() {
     assert_gone(pid).await;
 }
 
-/// A child whose port refuses connections has lost its listener, even while its exit cannot be
-/// collected yet (a killed process whose last thread is still exiting): the next request
-/// replaces it instead of failing on the dead port.
+/// Runs a stub child whose first start announces `stub_port` and stays up until its input closes,
+/// whilst later starts `exec` the real gateway, and asserts the first turn succeeds after a single
+/// replacement. Shell builtins only: a child's `PATH` is not kept.
 #[cfg(unix)]
-#[tokio::test(flavor = "multi_thread")]
-async fn a_child_whose_port_refuses_is_replaced_before_the_request_fails() {
+async fn assert_stub_port_is_replaced(stub_port: u16) {
     use std::os::unix::fs::PermissionsExt;
     let scripts = tempfile::tempdir().unwrap();
-    // A connected client occupies its local port and refuses new connections to it.
-    let peer = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let socket = tokio::net::TcpStream::connect(peer.local_addr().unwrap())
-        .await
-        .unwrap();
-    let dead = socket.local_addr().unwrap().port();
     let mark = scripts.path().join("started");
     let program = scripts.path().join("child.sh");
-    // The first start reports a port nothing listens on and stays up until its input closes;
-    // later starts run the gateway. Shell builtins only: a child's PATH is not kept.
     let script = format!(
         "#!/bin/sh\nif [ ! -e '{mark}' ]; then\n  : > '{mark}'\n  \
-         echo 'HERMES_BACKEND_READY port={dead}'\n  while read -r _; do :; done\n  exit 0\nfi\n\
+         echo 'HERMES_BACKEND_READY port={stub_port}'\n  while read -r _; do :; done\n  exit 0\nfi\n\
          exec '{BIN}' \"$@\"\n",
         mark = mark.display()
     );
@@ -540,6 +531,36 @@ async fn a_child_whose_port_refuses_is_replaced_before_the_request_fails() {
     let mut client = connect(started.addr, Some("inbox")).await;
     client.turn(None).await;
     assert_eq!(*started.keys.lock().unwrap(), ["Bearer inbox-key"]);
+}
+
+/// A child whose port refuses connections has lost its listener, even while its exit cannot be
+/// collected yet (a killed process whose last thread is still exiting): the next request
+/// replaces it instead of failing on the dead port.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_child_whose_port_refuses_is_replaced_before_the_request_fails() {
+    // A connected client occupies its local port and refuses new connections to it.
+    let peer = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let socket = tokio::net::TcpStream::connect(peer.local_addr().unwrap())
+        .await
+        .unwrap();
+    let dead = socket.local_addr().unwrap().port();
+    assert_stub_port_is_replaced(dead).await;
+}
+
+/// A child that accepts the TCP connection and drops it before completing the WebSocket upgrade
+/// is replaced once before any RPC is sent.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_child_whose_handshake_closes_is_replaced_before_the_request_fails() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let closer = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        drop(stream);
+    });
+    assert_stub_port_is_replaced(port).await;
+    closer.await.unwrap();
 }
 
 #[cfg(target_os = "linux")]

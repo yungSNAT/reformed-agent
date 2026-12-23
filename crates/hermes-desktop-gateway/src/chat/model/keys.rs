@@ -8,6 +8,7 @@ use hermes_config::loader::{
     dotenv_assignment, env_name_key, env_value_round_trips, managed_config_skipped, strip_quotes,
 };
 use hermes_config::managed_config::managed_config_yaml;
+use hermes_core::secret_values;
 
 /// The project `.env`'s folder: the working folder, as start-up reads it.
 pub(super) const PROJECT: &str = "";
@@ -174,10 +175,16 @@ impl Keys {
         self.lock().contains_key(&env_name_key(var))
     }
 
-    /// Sets `var` to `value` (`None` removes it); whether its value changed.
+    /// Sets `var` to `value` (`None` removes it); whether its value changed. The value before and
+    /// the new one are masked in tool results until the process ends ([`secret_values`]), as each
+    /// may still be a live key.
     pub(super) fn set(&self, var: &str, value: Option<String>) -> bool {
         let value = value.filter(|v| !v.trim().is_empty());
-        let changed = self.value(var) != value;
+        let before = self.value(var);
+        for key in before.iter().chain(&value) {
+            secret_values::register(var, key);
+        }
+        let changed = before != value;
         self.lock().insert(env_name_key(var), value);
         changed
     }

@@ -143,7 +143,7 @@ async fn drive_browserless_login(
             .text()
             .await
             .expect("callback page")
-            .contains("Signed in to Google"));
+            .contains("Authorization Successful"));
 
         while let Some(line) = lines.next_line().await.expect("read remaining stdout") {
             printed.push(line);
