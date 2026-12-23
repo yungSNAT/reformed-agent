@@ -298,6 +298,12 @@ fn listed_pricing(model: &str, provider: Option<&str>) -> Option<PricingEntry> {
         .find(|entry| entry.input_cost_per_million.is_some_and(|input| input > 0.0))
 }
 
+/// Whether a price table lists `model`, so its cost is not a guess from its name.
+fn has_listed_price(model: &str, config: &AgentConfig) -> bool {
+    hermes_intelligence::usage_pricing::anthropic_pricing_for_prompt(model, 0).is_some()
+        || listed_pricing(model, config.provider.as_deref()).is_some()
+}
+
 #[cfg(test)]
 mod non_anthropic_cache_pricing_tests {
     use super::*;
