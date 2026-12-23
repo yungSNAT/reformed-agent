@@ -499,8 +499,7 @@ impl Gateway {
                     }
                     GatewayCommandResult::SwitchFast { reply, .. }
                     | GatewayCommandResult::SwitchPersonality { reply, .. }
-                    | GatewayCommandResult::SetTitle { reply, .. }
-                    | GatewayCommandResult::SetHome { reply, .. } => Some(reply),
+                    | GatewayCommandResult::SetTitle { reply, .. } => Some(reply),
                     _ => Some(format!("Quick command `{key}` routed to `{rewritten}`.")),
                 })
             }

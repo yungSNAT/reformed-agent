@@ -1061,19 +1061,6 @@ impl Gateway {
             }
             // Handled in `execute_slash_command`, which may forward a retry turn.
             GatewayCommandResult::ResolveCommandApproval { .. } => Ok(false),
-            GatewayCommandResult::SetHome { path, reply } => {
-                let target = std::path::Path::new(&path);
-                let response = if target.exists() && target.is_dir() {
-                    let mut states = self.runtime_state.write().await;
-                    states.entry(session_key.to_string()).or_default().home = Some(path);
-                    reply
-                } else {
-                    format!("❌ Path not found or not a directory: {}", path)
-                };
-                self.send_message(&incoming.platform, &incoming.chat_id, &response, None)
-                    .await?;
-                Ok(true)
-            }
             GatewayCommandResult::ShowTitle => {
                 let reply = match self.session_manager.get_title(session_key).await {
                     Some(title) => format!("🏷 Current session title: {}", title),
