@@ -224,7 +224,7 @@ pub(super) const MAX_TITLE_CHARS: usize = 100;
 /// zero-width, bidi-override, object-replacement and annotation characters, each run of
 /// whitespace one space, trimmed: how a title is stored and how a listing shows a title, a
 /// source and the start of a message.
-pub(super) fn visible_words(text: &str) -> String {
+pub(crate) fn visible_words(text: &str) -> String {
     let invisible = |c: &char| {
         matches!(c,
             '\u{0}'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}'

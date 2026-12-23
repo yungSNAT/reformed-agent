@@ -32,7 +32,7 @@ fn a_non_loopback_bind_is_refused_before_anything_binds() {
 async fn a_wrong_host_or_port_is_refused_on_every_route() {
     let served = Served::start(PLAIN_CONFIG, stopped).await;
     let port = served.addr.port();
-    for path in ["/", "/launch", "/static/dashboard.css", "/absent"] {
+    for path in ["/", "/jobs", "/launch", "/static/dashboard.css", "/absent"] {
         for host in [
             format!("evil.example:{port}"),
             "127.0.0.1:1".to_string(),
@@ -41,7 +41,10 @@ async fn a_wrong_host_or_port_is_refused_on_every_route() {
         ] {
             let reply = send(served.addr, "GET", path, &[("Host", host.as_str())]).await;
             assert_eq!(reply.status, 403, "{path} {host}");
-            reply.assert_strict();
+            reply.assert_strict_with(match path {
+                "/launch" => "no-referrer",
+                _ => "same-origin",
+            });
         }
     }
     let ok = send(
