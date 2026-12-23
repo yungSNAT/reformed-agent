@@ -973,6 +973,87 @@ llm_providers:
             .is_some_and(|text| text.contains("Model catalog guard remapped")));
     }
 
+    #[tokio::test]
+    async fn guard_keeps_an_unlisted_opencode_model_instead_of_a_close_match() {
+        let _lock = test_env_lock::lock_async().await;
+        let _catalog_guard = EnvVarGuard::remove("HERMES_MODEL_CATALOG_GUARD");
+        let mut cfg = GatewayConfig::default();
+        for provider in ["opencode-go", "opencode-zen"] {
+            cfg.llm_providers.insert(
+                provider.to_string(),
+                LlmProviderConfig {
+                    models: vec!["kimi-k2.5".to_string(), "claude-opus-4-6".to_string()],
+                    discover_models: false,
+                    ..LlmProviderConfig::default()
+                },
+            );
+        }
+
+        for provider in ["opencode-go", "opencode-zen"] {
+            let listed = format!("{provider}:kimi-k2.5");
+            let accepted = guard_provider_model_selection_for_config(&listed, &cfg)
+                .await
+                .expect("listed model");
+            assert_eq!(accepted, (listed, None));
+            let unlisted = format!("{provider}:kimi-k2.5-turbo");
+            let (kept, note) = guard_provider_model_selection_for_config(&unlisted, &cfg)
+                .await
+                .expect("unlisted model");
+            assert_eq!(kept, unlisted);
+            let note = note.expect("unlisted note");
+            assert!(note.contains("`kimi-k2.5-turbo` was not found"), "{note}");
+        }
+
+        // Another spelling of a listed model still resolves to that model.
+        for (typed, expected) in [
+            ("opencode-go:opencode-go/kimi-k2.5", "opencode-go:kimi-k2.5"),
+            (
+                "opencode-zen:claude-opus-4.6",
+                "opencode-zen:claude-opus-4-6",
+            ),
+        ] {
+            let (resolved, _) = guard_provider_model_selection_for_config(typed, &cfg)
+                .await
+                .expect("respelled model");
+            assert_eq!(resolved, expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn opencode_go_switches_and_saves_with_only_the_built_in_catalogue() {
+        if !crate::isolated_test_profile::enter(
+            "commands::tests::skill_model_policy::opencode_go_switches_and_saves_with_only_the_built_in_catalogue",
+        ) {
+            return;
+        }
+        let home = hermes_config::hermes_home();
+        std::env::set_var("HTTP_PROXY", "http://127.0.0.1:9");
+        std::env::set_var("HTTPS_PROXY", "http://127.0.0.1:9");
+        // No models.dev rows for OpenCode, so only the built-in list can answer.
+        hermes_intelligence::models_dev::default_client().seed_cache(serde_json::json!({
+            "fixture": {"models": {}}
+        }));
+        let mut app = build_test_app_with_stream(&home).await;
+        let listed = crate::model_switch::provider_curated_models("opencode-go")[0];
+
+        for (model, has_note) in [(listed, false), ("some-brand-new-model", true)] {
+            handle_model_command(&mut app, &[model, "--provider", "opencode-go"])
+                .await
+                .expect("model switch");
+            let selected = format!("opencode-go:{model}");
+            let out = latest_ui_assistant_text(&app);
+            assert!(
+                out.contains(&format!("Model switched to: {selected}\n")),
+                "{out}"
+            );
+            assert_eq!(out.contains("was not found in the"), has_note, "{out}");
+            assert_eq!(app.current_model, selected);
+            let saved = hermes_config::load_user_config_file(&app.state_root.join("config.yaml"))
+                .expect("load saved config");
+            assert_eq!(saved.model, Some(selected));
+        }
+    }
+
     #[test]
     fn parse_model_switch_request_accepts_direct_provider_model() {
         let providers = vec!["openai", "nous", "anthropic"];

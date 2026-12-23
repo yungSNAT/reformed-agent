@@ -502,10 +502,30 @@ async fn guard_provider_model_selection_for_config(
     }
 
     let catalog = provider_model_ids_for_config(&provider, config).await;
+    let mut requested = model_id.trim().to_string();
+    // The OpenCode catalogue can lag behind the models the service accepts, and a
+    // close match is a different model, so an unlisted name is kept as it was typed.
+    if matches!(provider.as_str(), "opencode-go" | "opencode-zen") && !requested.is_empty() {
+        let listed = |id: &str| catalog.iter().any(|m| m.trim().eq_ignore_ascii_case(id));
+        if !listed(&requested) {
+            requested = hermes_agent::model_normalize::normalize_model_for_provider(
+                &requested, &provider,
+            );
+        }
+        if !listed(&requested) {
+            return Ok((
+                provider_model.to_string(),
+                Some(format!(
+                    "Note: `{}` was not found in the {provider} catalog. It may still work if the provider serves it. Use `/model {provider}` to pick a listed model.",
+                    model_id.trim()
+                )),
+            ));
+        }
+    }
     if catalog.is_empty() {
         return Ok((provider_model.to_string(), None));
     }
-    let Some(candidate) = resolve_catalog_model_candidate(model_id, &catalog) else {
+    let Some(candidate) = resolve_catalog_model_candidate(&requested, &catalog) else {
         return Err(AgentError::Config(format!(
             "Model '{}' is not available for provider '{}'. Close matches: (none). Use `/model {}` to pick a valid catalog entry.",
             model_id.trim(),
