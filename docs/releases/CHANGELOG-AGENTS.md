@@ -66,7 +66,7 @@ Dates are the UTC dates on which the releases were published on GitHub.
   - In chats, the agent asks its questions in the reply instead of holding the chat with the `clarify` tool.
   - `es-toolkit`, `domutils` and `parse5` are updated to versions without known security advisories.
 - known_limits:
-  - `/new` does not erase a conversation, and session search can find it from any other chat on the same gateway. Delete it with `reformed sessions delete <id>`, using the full ID that session search gives. If it was compressed, search again after each deletion and delete its older turns too. Delete full copies of large tool results from `cache/pruned` yourself.
+  - `/new` does not erase a conversation, and session search can find it from any other chat on the same gateway. Delete it with `reformed sessions delete <id>`, using the full ID that session search gives. If it was compressed, search again after each deletion and delete its older turns too. Full copies of large tool results stay in `cache/pruned` in the home folder under the chat's own name, so delete those files yourself. That folder also holds the only full copies for other sessions: leave files with other names alone.
   - A bot that lists only `allowed_chats` or `allowed_channels` stays open to every member of those chats, and anyone allowed in a Telegram group can still approve their own flagged commands.
   - Cron scripts and quick commands run from the CLI still inherit the full environment. An inline cron script created from a local CLI session still runs without the terminal's approval checks.
   - The tool calls and results of earlier turns are still dropped from the stored copy when the next turn is saved. `/compress` and `/undo` also shorten the stored copy.
