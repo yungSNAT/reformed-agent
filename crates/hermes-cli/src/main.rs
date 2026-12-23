@@ -84,6 +84,7 @@ use hermes_gateway::gateway::GatewayConfig as RuntimeGatewayConfig;
 #[cfg(any(
     feature = "gateway-api-server",
     feature = "gateway-dingtalk",
+    feature = "gateway-irc",
     feature = "gateway-ntfy",
     feature = "gateway-telegram",
     feature = "gateway-webhook",
@@ -107,8 +108,12 @@ use hermes_gateway::platforms::discord::{
 use hermes_gateway::platforms::email::{EmailAdapter, EmailConfig};
 #[cfg(feature = "gateway-feishu")]
 use hermes_gateway::platforms::feishu::{FeishuAdapter, FeishuConfig};
+#[cfg(feature = "gateway-google-chat")]
+use hermes_gateway::platforms::google_chat::{GoogleChatAdapter, GoogleChatConfig};
 #[cfg(feature = "gateway-homeassistant")]
 use hermes_gateway::platforms::homeassistant::{HomeAssistantAdapter, HomeAssistantConfig};
+#[cfg(feature = "gateway-irc")]
+use hermes_gateway::platforms::irc::{IrcAdapter, IrcConfig};
 #[cfg(feature = "gateway-matrix")]
 use hermes_gateway::platforms::matrix::{MatrixAdapter, MatrixConfig};
 #[cfg(feature = "gateway-mattermost")]
@@ -158,6 +163,7 @@ use tokio::sync::broadcast;
 #[cfg(any(
     feature = "gateway-api-server",
     feature = "gateway-dingtalk",
+    feature = "gateway-irc",
     feature = "gateway-ntfy",
     feature = "gateway-webhook",
     feature = "gateway-wecom-callback",

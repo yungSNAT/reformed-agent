@@ -1341,6 +1341,8 @@ fn missing_gateway_adapter_feature(platform: &str) -> Option<&'static str> {
         "whatsapp_cloud" => Some("gateway-whatsapp-cloud"),
         "signal" if !cfg!(feature = "gateway-signal") => Some("gateway-signal"),
         "matrix" if !cfg!(feature = "gateway-matrix") => Some("gateway-matrix"),
+        #[cfg(not(feature = "gateway-irc"))]
+        "irc" => Some("gateway-irc"),
         "mattermost" if !cfg!(feature = "gateway-mattermost") => Some("gateway-mattermost"),
         "dingtalk" if !cfg!(feature = "gateway-dingtalk") => Some("gateway-dingtalk"),
         "feishu" if !cfg!(feature = "gateway-feishu") => Some("gateway-feishu"),
@@ -1357,6 +1359,8 @@ fn missing_gateway_adapter_feature(platform: &str) -> Option<&'static str> {
         #[cfg(not(feature = "gateway-line"))]
         "line" => Some("gateway-line"),
         "ntfy" if !cfg!(feature = "gateway-ntfy") => Some("gateway-ntfy"),
+        #[cfg(not(feature = "gateway-google-chat"))]
+        "google_chat" => Some("gateway-google-chat"),
         "api_server" if !cfg!(feature = "gateway-api-server") => Some("gateway-api-server"),
         "webhook" if !cfg!(feature = "gateway-webhook") => Some("gateway-webhook"),
         _ => None,

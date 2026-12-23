@@ -110,6 +110,7 @@ gateway-adapters-all = [
     "gateway-whatsapp-cloud",
     "gateway-signal",
     "gateway-matrix",
+    "gateway-irc",
     "gateway-mattermost",
     "gateway-dingtalk",
     "gateway-feishu",
@@ -123,6 +124,7 @@ gateway-adapters-all = [
     "gateway-sms",
     "gateway-homeassistant",
     "gateway-ntfy",
+    "gateway-google-chat",
     "gateway-api-server",
     "gateway-webhook",
 ]
@@ -133,6 +135,7 @@ gateway-whatsapp = ["hermes-gateway/whatsapp"]
 gateway-whatsapp-cloud = ["hermes-gateway/whatsapp-cloud"]
 gateway-signal = ["hermes-gateway/signal"]
 gateway-matrix = ["hermes-gateway/matrix"]
+gateway-irc = ["hermes-gateway/irc"]
 gateway-mattermost = ["hermes-gateway/mattermost"]
 gateway-dingtalk = ["hermes-gateway/dingtalk"]
 gateway-feishu = ["hermes-gateway/feishu"]
@@ -146,6 +149,7 @@ gateway-email = ["hermes-gateway/email"]
 gateway-sms = ["hermes-gateway/sms"]
 gateway-homeassistant = ["hermes-gateway/homeassistant"]
 gateway-ntfy = ["hermes-gateway/ntfy"]
+gateway-google-chat = ["hermes-gateway/google-chat"]
 gateway-api-server = ["hermes-gateway/api-server"]
 gateway-webhook = ["hermes-gateway/webhook"]
 

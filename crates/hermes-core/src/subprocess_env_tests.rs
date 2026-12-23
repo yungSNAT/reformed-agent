@@ -41,6 +41,15 @@ fn passes_in_child(test: &str, envs: &[(std::ffi::OsString, std::ffi::OsString)]
 }
 
 #[test]
+fn irc_passwords_are_stripped_even_when_credentials_are_inherited() {
+    assert!(should_strip_subprocess_env_key("IRC_SERVER_PASSWORD", true));
+    assert!(should_strip_subprocess_env_key(
+        "IRC_NICKSERV_PASSWORD",
+        true
+    ));
+}
+
+#[test]
 fn a_variable_that_is_not_utf8_is_skipped_not_fatal() {
     if std::env::var_os("REFORMED_TEST_CHILD").is_some() {
         let env = hermes_subprocess_env(false);
@@ -351,6 +360,7 @@ fn provider_keys_can_be_inherited_but_tier1_stays_stripped() {
             ("TELEGRAM_BOT_TOKEN", "bot-secret"),
             ("HERMES_GATEWAY_TOKEN", "gateway-secret"),
             ("REFORMED_SUPERVISOR_TOKEN", "supervisor-secret"),
+            ("GOOGLE_CHAT_ACCESS_TOKEN", "chat-secret"),
         ],
         true,
     );
@@ -366,6 +376,7 @@ fn provider_keys_can_be_inherited_but_tier1_stays_stripped() {
     assert!(!env.contains_key("TELEGRAM_BOT_TOKEN"));
     assert!(!env.contains_key("HERMES_GATEWAY_TOKEN"));
     assert!(!env.contains_key("REFORMED_SUPERVISOR_TOKEN"));
+    assert!(!env.contains_key("GOOGLE_CHAT_ACCESS_TOKEN"));
 }
 
 #[test]
