@@ -1,10 +1,10 @@
 //! The probe's stdout pipe on Windows. The mutation job runs on Linux, where this file is not
 //! compiled, so `desktop/.cargo/mutants.toml` excludes it.
 
-use std::fs::File;
 use std::io;
 use std::process::Stdio;
 
+use tokio::fs::OpenOptions;
 use tokio::io::AsyncRead;
 use tokio::net::windows::named_pipe::ServerOptions;
 
@@ -23,7 +23,7 @@ pub(super) async fn pipe() -> io::Result<(impl AsyncRead + Unpin, Stdio)> {
         .reject_remote_clients(true)
         .access_outbound(false)
         .create(&name)?;
-    let writer = File::options().write(true).open(name)?;
+    let writer = OpenOptions::new().write(true).open(name).await?;
     reader.connect().await?;
-    Ok((reader, writer.into()))
+    Ok((reader, writer.into_std().await.into()))
 }
