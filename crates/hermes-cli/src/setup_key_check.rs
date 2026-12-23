@@ -4,6 +4,7 @@ use std::io::{self, BufRead, Write};
 use std::path::Path;
 
 use hermes_agent::provider_profiles::provider_base_url_from_env;
+use hermes_config::loader::expand_env_refs_in_str;
 use hermes_config::{load_user_config_file, try_load_effective_config_yaml_value};
 use hermes_provider_runtime::{
     active_llm_provider_entry, supports_api_key_verification, verify_api_key,
@@ -42,6 +43,9 @@ pub async fn offer_key_check(
         return Ok((api_key, None));
     }
     let mut request = verification_request(config_path, provider);
+    // Setup saves the address as written, which can be `${NAME}`.
+    let address = request.base_url.clone();
+    request.base_url = address.as_deref().map(expand_env_refs_in_str);
     let label = destination(provider, request.base_url.as_deref());
     let question = format!("Test this key with {label} now? It sends one short request. [Y/n]: ");
     if ask(input, output, &question)?.is_none_or(|answer| is_no(&answer)) {
@@ -53,7 +57,7 @@ pub async fn offer_key_check(
         match result.status {
             ApiKeyVerificationStatus::Valid => {
                 writeln!(output, "  ✓ {label} accepted the key.")?;
-                return Ok((api_key, request.base_url));
+                return Ok((api_key, address));
             }
             ApiKeyVerificationStatus::Unauthorized => {
                 writeln!(output, "  ! {label} rejected the key.")?;
@@ -62,7 +66,7 @@ pub async fn offer_key_check(
         }
         match ask_again(input, output, "key")? {
             Some(retyped) => api_key = retyped,
-            None => return Ok((api_key, request.base_url)),
+            None => return Ok((api_key, address)),
         }
     }
 }
@@ -243,6 +247,42 @@ mod tests {
             .expect(1)
             .mount(server)
             .await;
+    }
+
+    #[tokio::test]
+    async fn a_saved_address_from_the_environment_is_tested_and_kept_as_written() {
+        let server = MockServer::start().await;
+        respond(&server, FIRST, 200).await;
+        std::env::set_var("SETUP_KEY_CHECK_FIXTURE_URL", server.uri());
+        let written = "${SETUP_KEY_CHECK_FIXTURE_URL}/v1";
+        let home = tempfile::tempdir().unwrap();
+        let config_path = home.path().join("config.yaml");
+        let config = format!("llm_providers:\n  openai:\n    base_url: {written}\n");
+        std::fs::write(&config_path, config).unwrap();
+        let provider = SetupProvider {
+            id: "openai",
+            label: "Fixture",
+            model: "fixture-model",
+            base_url: None,
+        };
+        let (mut input, mut output) = (&b"y\n"[..], Vec::new());
+
+        let checked = offer_key_check(
+            &mut input,
+            &mut output,
+            &config_path,
+            &provider,
+            FIRST.into(),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(checked, (FIRST.into(), Some(written.into())));
+        let output = String::from_utf8(output).unwrap();
+        assert!(
+            output.contains("Fixture at 127.0.0.1 accepted the key."),
+            "{output}"
+        );
     }
 
     #[tokio::test]

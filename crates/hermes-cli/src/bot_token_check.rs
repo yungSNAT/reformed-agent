@@ -78,6 +78,11 @@ async fn offer_token_check_at(
 }
 
 async fn check_token(api: &str, platform: BotPlatform, token: &str) -> TokenCheck {
+    // Telegram takes the token in the address, where a `/` or `?` would ask for something else.
+    let is_token_char = |c: char| c.is_ascii_alphanumeric() || matches!(c, ':' | '-' | '_');
+    if matches!(platform, BotPlatform::Telegram) && !token.chars().all(is_token_char) {
+        return TokenCheck::Unconfirmed("It has characters that no token has.".into());
+    }
     let (status, body) = match ask_platform(api, platform, token).await {
         Ok(reply) => reply,
         // The error can quote the address, which holds a Telegram token.
@@ -291,7 +296,7 @@ mod tests {
         let api = "http://127.0.0.1:1";
         let (kept, output) = check(api, Telegram, "y\n1:fixture\u{1}\n\n").await;
         assert_eq!(kept, "1:fixture\u{1}");
-        assert_eq!(output.matches("Telegram could not be reached.").count(), 2);
+        assert_eq!(output.matches("Telegram could not be reached.").count(), 1);
         let (_, output) = check(api, Discord, "y\n1:fixture\u{1}\n\n").await;
         assert!(
             output.contains("It has characters that no token has."),
@@ -308,6 +313,22 @@ mod tests {
         assert_eq!(kept, FIRST);
         let reason = "Could not confirm the token. Telegram did not answer in time.";
         assert!(output.contains(reason), "{output}");
+    }
+
+    #[tokio::test]
+    async fn a_telegram_token_cannot_change_the_request() {
+        let server = MockServer::start().await;
+        for token in ["1:fixture/deleteWebhook?x=", "1:fixture#", "1:fixture%2F"] {
+            let TokenCheck::Unconfirmed(reason) = check_token(&server.uri(), Telegram, token).await
+            else {
+                panic!("{token} was sent");
+            };
+            assert_eq!(reason, "It has characters that no token has.");
+        }
+        assert!(server.received_requests().await.unwrap().is_empty());
+        check_token(&server.uri(), Telegram, "1:Fix-ture_2").await;
+        let sent = server.received_requests().await.unwrap();
+        assert_eq!(sent[0].url.path(), "/bot1:Fix-ture_2/getMe");
     }
 
     #[tokio::test]
