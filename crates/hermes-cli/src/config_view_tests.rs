@@ -7,7 +7,11 @@ use super::{mask, masked_json, PRINTED};
 /// secret.
 const EVERY_SETTING: &str = r#"{
   "agent": {"service_tier": "fast"},
-  "approval": {"whitelist_commands": ["ls"]},
+  "approval": {
+    "require_approval": true,
+    "whitelist_commands": ["mysql -u root -pcanary survey", "deploy --token canary"],
+    "dangerous_commands": ["sshpass -p canary ssh box"]
+  },
   "auxiliary": {"vision": {
     "provider": "openai", "model": "gpt-5.5", "base_url": "https://vision.example.invalid/v1",
     "timeout": 120, "download_timeout": 30, "api_key": "canary", "extra_body": {"note": "canary"},
@@ -19,7 +23,7 @@ const EVERY_SETTING: &str = r#"{
     "max_iterations": 9, "max_spawn_depth": 2, "api_key": "canary"
   },
   "fallback_model": "openai:gpt-5.5",
-  "fallback_models": ["openai:gpt-5.5"],
+  "fallback_models": ["dashscope-token-plan:qwen3-max", "openai:gpt-5.5"],
   "gateway": {"profile_routes": [{"chat": "canary"}]},
   "harness": {"profile": "thin"},
   "home_dir": "/srv/survey",
@@ -38,12 +42,12 @@ const EVERY_SETTING: &str = r#"{
     "keepalive_interval": 15, "allowed_tools": ["read"], "denied_tools": ["write"]
   }],
   "mcp_tool_mode": "gateway",
-  "model": "openai:gpt-5.5",
-  "personality": "quiet",
+  "model": "alibaba-token-plan:qwen3-max",
+  "personality": "The door code is canary.",
   "platform_toolsets": {"cli": ["hermes-cli"]},
   "platforms": {"telegram": {
     "enabled": true, "token": "canary", "webhook_url": "https://hooks.example.invalid/canary",
-    "home_channel": "survey-room", "allowed_users": ["ada"], "admin_users": ["ada"],
+    "home_channel": "canary", "allowed_users": ["canary"], "admin_users": ["canary"],
     "host": "127.0.0.1", "port": 8090, "future_name": "canary", "future_pin": 70615243,
     "future_group": {"host": "canary"}
   }},
@@ -52,11 +56,13 @@ const EVERY_SETTING: &str = r#"{
   "prompt_caching": {"cache_ttl": "1h"},
   "proxy": {"http_proxy": "survey:canary@proxy.example.invalid:3128"},
   "quick_commands": {"tide": {
-    "type": "alias", "target": "/status", "command": "canary", "timeout": 5, "timeout_secs": 6
+    "type": "alias", "target": "/run deploy --token canary", "command": "canary", "timeout": 5, "timeout_secs": 6
   }},
   "security": {"tool_guard": {"command": "canary", "args": ["canary"], "timeout_secs": 7}},
-  "smart_model_routing": {"cheap_model": {"model": "gpt-5.5-mini"}},
-  "system_prompt": "Count the birds.",
+  "smart_model_routing": {"cheap_model": {
+    "model": "gpt-5.5-mini", "base_url": "https://cheap.example.invalid/openai/v1"
+  }},
+  "system_prompt": "Log in to the wiki as ada with canary.",
   "terminal": {
     "home_mode": "real", "workdir": "/srv/survey", "docker_container_id": "survey-box", "docker_image": "alpine",
     "container_cpu": 2, "container_memory": 512, "container_disk": 1024,
@@ -119,6 +125,7 @@ fn only_settings_known_to_hold_no_secret_are_printed() {
         shown["llm_providers"]["openai"]["extra_body"],
         json!({"list": ["***", "***"]})
     );
+    assert_eq!(shown["approval"]["require_approval"], true);
     assert_eq!(shown["proxy"]["http_proxy"], "***");
     assert_eq!(shown["mcp_servers"][0]["headers"]["X-Survey"], "***");
 }
@@ -137,18 +144,55 @@ fn a_configuration_with_no_secret_is_printed_unchanged() {
 #[test]
 fn a_printed_setting_still_hides_a_credential_in_it() {
     let address = ["https://ada:", "canary", "@api.example.invalid/v1"].concat();
+    let key = ["openai:sk-", "canary0canary0canary0canary0"].concat();
     let mut value = json!({
         "llm_providers": {"openai": {"base_url": address, "api_key": ""}},
+        "model": key,
+        "terminal": {"docker_forward_env": ["LANG", "MYAPP=canary"]},
         "web": {"backend": "searxng", "api_key": "canary", "keys": 3},
     });
     mask(&mut value, &[], false);
+    let model = value["model"].take();
+    assert!(!model.as_str().unwrap().contains("canary"), "{model}");
     assert_eq!(
         value,
         json!({
             "llm_providers": {"openai": {
                 "base_url": "https://***@api.example.invalid/v1", "api_key": ""
             }},
+            "model": null,
+            "terminal": {"docker_forward_env": ["LANG", "MYAPP=***"]},
             "web": {"backend": "searxng", "api_key": "***", "keys": 3},
         })
     );
+}
+
+#[test]
+fn an_address_shows_its_server_and_only_plain_parts_of_its_path() {
+    for (address, expected) in [
+        (
+            "https://gw.example.invalid:8443/canary/v1",
+            "https://gw.example.invalid:8443/***/v1",
+        ),
+        (
+            "https://gw.example.invalid/v1?subscription=canary",
+            "https://gw.example.invalid/v1?***",
+        ),
+        (
+            "https://gw.example.invalid#canary",
+            "https://gw.example.invalid?***",
+        ),
+        ("http://127.0.0.1:11434/v1/", "http://127.0.0.1:11434/v1/"),
+        ("http://[::1]:11434", "http://[::1]:11434"),
+        // A `/` in a password ends the host early, and an address needs a scheme.
+        ("https://ada:can/ary@gw.example.invalid/v1", "***"),
+        ("https://canary/x@gw.example.invalid/v1", "***"),
+        ("https://ada:canary", "***"),
+        ("gw.example.invalid/canary", "***"),
+        ("", ""),
+    ] {
+        let mut value = json!({"auxiliary": {"vision": {"base_url": address}}});
+        mask(&mut value, &[], false);
+        assert_eq!(value["auxiliary"]["vision"]["base_url"], expected);
+    }
 }

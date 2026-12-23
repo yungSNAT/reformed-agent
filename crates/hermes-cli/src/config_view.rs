@@ -1,8 +1,11 @@
 //! The settings as `reformed config show` prints them. People paste that output when they ask
 //! for help, so text or a number is printed only under a setting known to hold no secret.
 
+use std::sync::LazyLock;
+
 use hermes_config::GatewayConfig;
 use hermes_core::secret_values::{is_secret_name, MASK};
+use regex::Regex;
 use serde_json::Value;
 
 use crate::mcp_config::redact_display;
@@ -11,11 +14,12 @@ use crate::mcp_config::redact_display;
 /// the items of a list share the list's own path.
 ///
 /// Left out because they can hold a secret in no known shape: commands and their arguments,
-/// `terminal.docker_env`, proxy, webhook and MCP server addresses, MCP headers and every setting
-/// that `GatewayConfig` keeps without knowing its name.
+/// prompts and other free text, `terminal.docker_env`, proxy, webhook and MCP server addresses,
+/// MCP headers and every setting that `GatewayConfig` keeps without knowing its name. The people
+/// and rooms of a chat platform are left out too, because an ntfy topic is a shared secret that is
+/// also the name of its only user and its home channel.
 const PRINTED: &[&str] = &[
     "agent",
-    "approval",
     "auxiliary.*.base_url",
     "auxiliary.*.download_timeout",
     "auxiliary.*.model",
@@ -53,11 +57,7 @@ const PRINTED: &[&str] = &[
     "mcp_servers.stdio_mode",
     "mcp_tool_mode",
     "model",
-    "personality",
     "platform_toolsets",
-    "platforms.*.admin_users",
-    "platforms.*.allowed_users",
-    "platforms.*.home_channel",
     "platforms.*.host",
     "platforms.*.port",
     "platforms.*.unauthorized_dm_behavior",
@@ -65,7 +65,6 @@ const PRINTED: &[&str] = &[
     "profile",
     "prompt",
     "prompt_caching",
-    "quick_commands.*.target",
     "quick_commands.*.timeout",
     "quick_commands.*.timeout_secs",
     "quick_commands.*.type",
@@ -76,7 +75,6 @@ const PRINTED: &[&str] = &[
     "skills",
     "smart_model_routing",
     "streaming",
-    "system_prompt",
     "terminal.backend",
     "terminal.container_cpu",
     "terminal.container_disk",
@@ -110,6 +108,40 @@ const PRINTED: &[&str] = &[
     "web",
 ];
 
+/// The parts of an address path that providers use and that are printed. Any other part can be a
+/// key.
+const PLAIN_PATH: &[&str] = &[
+    "anthropic",
+    "api",
+    "chat",
+    "coding",
+    "compatible-mode",
+    "completions",
+    "gateway",
+    "go",
+    "inference",
+    "oauth",
+    "openai",
+    "paas",
+    "step_plan",
+    "token",
+    "v1",
+    "v1beta",
+    "v2",
+    "v3",
+    "v4",
+    "zen",
+];
+
+/// A web address: scheme, user, host with port, path and the rest. An `@` after the host means
+/// that part of a password was taken for the host, so such an address does not match.
+static ADDRESS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"^([A-Za-z]+://)([^/?#]*@)?((?:[\w.-]+|\[[0-9A-Fa-f:.]+\])(?::\d+)?)((?:/[^?#@]*)?)([?#][^@]*)?$",
+    )
+    .expect("valid pattern")
+});
+
 /// The settings as JSON text with secret and unknown values masked, and whether any was.
 pub fn masked_json(config: &GatewayConfig) -> serde_json::Result<(String, bool)> {
     // Read back from text, because converting a 32-bit 0.7 directly gives 0.699999988079071.
@@ -133,12 +165,54 @@ fn mask(value: &mut Value, path: &[&str], printed: bool) {
                 mask(item, path, printed);
             }
         }
-        Value::String(text) if printed => *text = redact_display(text),
-        Value::String(text) if !text.is_empty() => *text = MASK.to_string(),
+        Value::String(text) if !text.is_empty() => {
+            *text = match path.last() {
+                Some(setting) if printed => shown_text(setting, text),
+                _ => MASK.to_string(),
+            }
+        }
         Value::Number(_) if !printed => *value = MASK.into(),
         // An unset value, a switch or a number that may be printed.
         _ => {}
     }
+}
+
+/// The text of a printed `setting`, without a credential that was put in it.
+fn shown_text(setting: &str, text: &str) -> String {
+    if setting.ends_with("_url") {
+        return shown_address(text);
+    }
+    if setting.contains("model") {
+        // Each part alone, so that `alibaba-token-plan:qwen3-max` is not taken for a token.
+        let parts: Vec<_> = text.split(':').map(redact_display).collect();
+        return parts.join(":");
+    }
+    let text = redact_display(text);
+    // A list of variable names can hold `NAME=value` by mistake.
+    match text.split_once('=') {
+        Some((name, _)) => format!("{name}={MASK}"),
+        None => text,
+    }
+}
+
+/// The server of an address and the plain parts of its path. Anything else can be a key.
+fn shown_address(text: &str) -> String {
+    let Some(parts) = ADDRESS.captures(text) else {
+        return MASK.to_string();
+    };
+    let user = parts.get(2).map_or("", |_| "***@");
+    let rest = parts.get(5).map_or("", |_| "?***");
+    let path: Vec<_> = parts[4]
+        .split('/')
+        .map(|part| {
+            if part.is_empty() || PLAIN_PATH.contains(&part) {
+                part
+            } else {
+                MASK
+            }
+        })
+        .collect();
+    format!("{}{user}{}{}{rest}", &parts[1], &parts[3], path.join("/"))
 }
 
 fn is_printed(path: &[&str]) -> bool {

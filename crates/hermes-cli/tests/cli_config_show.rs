@@ -23,6 +23,13 @@ platforms:
     token: canary-platform
     some_future_setting: canary-unknown
     some_future_pin: 70615243
+  ntfy:
+    enabled: true
+    topic: canary-topic
+    allowed_users: [canary-topic]
+    home_channel: canary-topic
+approval:
+  whitelist_commands: [deploy --token canary-command]
 "#;
 
 async fn config(sandbox: &Path, args: &[&str], reveal: Option<&str>) -> (String, String) {
