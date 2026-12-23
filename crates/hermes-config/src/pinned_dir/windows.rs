@@ -4,7 +4,7 @@ use super::{
 use crate::{file_identity_from_file, FileIdentity};
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, Metadata, OpenOptions};
-use std::io::{self, ErrorKind, Read};
+use std::io::{self, ErrorKind};
 use std::mem::offset_of;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
@@ -344,19 +344,13 @@ impl PinnedDir {
         }
     }
 
-    pub fn read_regular_file(&self, name: &str) -> io::Result<Vec<u8>> {
+    /// Open one regular file relative to this directory without following reparse points.
+    pub fn open_regular_file(&self, name: &OsStr) -> io::Result<File> {
         let access = FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
-        let mut file = nt_open_relative(
-            &self.handle,
-            Some(OsStr::new(name)),
-            access,
-            FILE_NON_DIRECTORY_FILE,
-        )?
-        .ok_or_else(|| io::Error::new(ErrorKind::NotFound, "entry disappeared"))?;
+        let file = nt_open_relative(&self.handle, Some(name), access, FILE_NON_DIRECTORY_FILE)?
+            .ok_or_else(|| io::Error::new(ErrorKind::NotFound, "entry disappeared"))?;
         ensure_non_reparse_regular_file(&file)?;
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)?;
-        Ok(bytes)
+        Ok(file)
     }
 }
 

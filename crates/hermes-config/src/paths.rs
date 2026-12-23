@@ -208,10 +208,20 @@ const HOME_DATA_MARKERS: [&str; 7] = [
     "profiles",
 ];
 
-fn holds_data(home: &Path) -> bool {
-    HOME_DATA_MARKERS
-        .iter()
-        .any(|marker| home.join(marker).exists())
+fn holds_data(home: &Path) -> Result<bool, String> {
+    use std::io::ErrorKind;
+
+    for marker in HOME_DATA_MARKERS {
+        let path = home.join(marker);
+        // A dangling or inaccessible entry can still belong to this profile.
+        match path.symlink_metadata() {
+            Ok(_) => return Ok(true),
+            Err(e) if e.kind() == ErrorKind::PermissionDenied => return Ok(true),
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
+            Err(e) => return Err(format!("Cannot check {}: {e}", path.display())),
+        }
+    }
+    Ok(false)
 }
 
 /// ` Your earlier home ...` when `~/.hermes-agent-ultra` exists, else empty.
@@ -239,7 +249,7 @@ fn earlier_home_hint() -> String {
 /// `HERMES_HOME` for this process and its children, which read that variable.
 /// Nothing is moved, copied or deleted.
 ///
-/// Returns a one-line notice for stderr, or a refusal when the implicit home
+/// Returns a one-line notice for stderr, or an error if discovery fails or the implicit home
 /// resolves into upstream Hermes's `~/.hermes`: every default writer would then
 /// write upstream's files.
 ///
@@ -256,7 +266,7 @@ pub fn select_home_at_start() -> Result<Option<String>, String> {
     let home_dir = user_home_dir();
     let own = home_dir.join(DEFAULT_HOME_DIR);
     let earlier = earlier_home();
-    if holds_data(&own) || !holds_data(&earlier) {
+    if holds_data(&own)? || !holds_data(&earlier)? {
         refuse_upstream_link(&own, &earlier_home_hint())?;
         return Ok(upstream_home_notice(&own));
     }

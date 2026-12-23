@@ -105,6 +105,20 @@ mcp_servers:
 
 Set `COMPOSIO_CONSUMER_KEY` to the consumer key from Composio's dashboard (an account with Composio is needed). Its search, schema, execute and connection tools then appear as MCP tools, and the first use of an app returns an OAuth link to approve in a browser. The same shape works for any catalogue that takes an API key header. `hermes_cli`'s `hosted_catalogue_preset_reaches_a_streamable_http_server` test runs this preset against a local Streamable HTTP server.
 
+### Limit direct tools on a single query
+
+By default a CLI query offers all available tools in scope. To send only matching MCP tools, set either limit under `tools_config`. For example, this configuration allows up to 5 matches with a soft budget of 16,384 bytes for the JSON schemas.
+
+```yaml
+tools_config:
+  mcp_query_max_tools: 5
+  mcp_query_max_bytes: 16384
+```
+
+The CLI ranks the query against names, parameter names and descriptions. Each selected tool keeps its entire definition. Explicitly enabled MCP tool names in scope stay pinned, count towards the byte budget and sit outside the count limit. If no pin matches, the top match can exceed the byte budget. A count limit of 0 keeps only pins. Disabled tools stay excluded.
+
+These limits apply to direct tools on `-z` and `chat --query` outside the optional app runtime. They leave built-in tools, interactive sessions and gateway mode unchanged.
+
 ### Gateway tool mode
 
 By default (`mcp_tool_mode: direct`) every MCP tool is its own tool in the model's tool list. With many servers, set:
@@ -113,10 +127,15 @@ By default (`mcp_tool_mode: direct`) every MCP tool is its own tool in the model
 mcp_tool_mode: gateway
 ```
 
-The model then sees one `mcp` tool in their place:
+The model then sees one `mcp` tool with 3 actions.
 
-- `{"action": "search", "query": "create issue", "limit": 10}` returns the matching tools' names, descriptions and input schemas (an empty query lists them all; `limit` defaults to 10, at most 50);
-- `{"action": "call", "tool": "mcp_github_create_issue", "arguments": {...}}` runs that tool through the same dispatch as a direct call, so tool policy, secret refusal, masking, raw-output requests and the tool's size limit apply as before.
+- `{"action": "search", "query": "create issue", "limit": 10}` returns full definitions when they fit, otherwise a compact index. An empty query lists the available tools. The default limit is 10 and the maximum is 50. Set `"detail": "index"` for compact results or `"detail": "full"` for complete definitions.
+- `{"action": "inspect", "tool": "mcp_github_create_issue"}` retrieves the full description and input schema. Use `tools` for up to 10 names. The response lists missing or unavailable names separately.
+- `{"action": "call", "tool": "mcp_github_create_issue", "arguments": {...}}` uses the same policy, secret refusal, masking, raw output controls and size limit as a direct call.
+
+Index cards leave out the input schema. When `truncated` is true, inspect the tool before choosing arguments. A short parameter name can hide a nested object with required fields.
+
+If a full search or inspection exceeds the result limit, request one tool at a time. A single definition can exceed the limit so you can retrieve the entire schema. The gateway rejects oversized batches before sending any definitions.
 
 The tool list then stays byte-identical whichever servers connect in time, fail or send `tools/list_changed`, so the provider's prompt cache keeps hitting. The gateway reaches only the MCP tools direct mode would list for the CLI: `tools_config.disabled`, `agent.disabled_toolsets` and custom `platform_toolsets` apply, `/tools enable|disable` and `/reload` update its reach, and disabling `mcp` itself leaves it nothing to reach. A tool policy allowlist must allow `mcp` as well as the MCP tools. The mode covers the servers in `config.yaml`; servers an ACP client passes keep direct mode. Hooks and progress lines name the `mcp` tool, not the MCP tool it calls.
 

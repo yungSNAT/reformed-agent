@@ -386,11 +386,7 @@ fn claim_lock_with(
         if identity(&path).ok() != Some((meta.dev(), meta.ino())) {
             continue;
         }
-        let record =
-            json!({"pid": std::process::id(), "kind": "hermes-gateway", "hermes_home": home});
-        file.set_len(0)
-            .and_then(|()| file.write_all(record.to_string().as_bytes()))
-            .and_then(|()| file.sync_all())
+        write_lock_record(&mut file, home)
             .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
         return Ok(Some(file));
     }
@@ -400,17 +396,27 @@ fn claim_lock_with(
     ))
 }
 
+/// Writes the owner's JSON record to `gateway.lock` without `fsync`: the advisory `flock` is
+/// released on exit or crash, so page-cache visibility suffices for live sibling reads.
+#[cfg(unix)]
+fn write_lock_record(file: &mut std::fs::File, home: &Path) -> std::io::Result<()> {
+    let record = json!({"pid": std::process::id(), "kind": "hermes-gateway", "hermes_home": home});
+    file.set_len(0)
+        .and_then(|()| file.write_all(record.to_string().as_bytes()))
+}
+
 /// Whether `home`'s control socket path fits a Unix socket address (see [`MAX_SOCKET_PATH`]).
 #[cfg(unix)]
 pub fn control_socket_fits(home: &Path) -> bool {
     let home = std::fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
-    staging_socket(&home, "000000").as_os_str().len() <= MAX_SOCKET_PATH
+    home.join(SOCKET).as_os_str().len() <= MAX_SOCKET_PATH
 }
 
-/// Where the control socket is bound before it moves into place: the longest path this binds.
+/// Where the control socket is bound before it moves into place. `.g` and 6 hex digits, then
+/// `s`, is shorter than `gateway.sock`, so any home whose socket fits can stage it.
 #[cfg(unix)]
 fn staging_socket(home: &Path, tag: &str) -> PathBuf {
-    home.join(format!(".g{tag}")).join(SOCKET)
+    home.join(format!(".g{tag}")).join("s")
 }
 
 /// Removes the staging folders a bind killed part-way left in `home` (`.g` and 6 lowercase hex
@@ -425,6 +431,8 @@ fn sweep_staging(home: &Path) {
 
 #[cfg(unix)]
 fn sweep_staging_dir(home: &Path) {
+    use rustix::fs::{statat, unlinkat, AtFlags, FileType};
+
     let Ok(entries) = std::fs::read_dir(home) else {
         return;
     };
@@ -448,8 +456,15 @@ fn sweep_staging_dir(home: &Path) {
             continue;
         };
         if folder.metadata().is_ok_and(|m| m.uid() == own_uid()) {
-            // SAFETY: unlinkat on a descriptor `folder` keeps open, with a NUL-terminated name.
-            unsafe { libc::unlinkat(folder.as_raw_fd(), c"gateway.sock".as_ptr(), 0) };
+            // Older builds staged as `gateway.sock`. Either name may also be unrelated user data.
+            for name in ["s", SOCKET] {
+                if statat(&folder, name, AtFlags::SYMLINK_NOFOLLOW).is_ok_and(|st| {
+                    st.st_uid == own_uid()
+                        && FileType::from_raw_mode(st.st_mode) == FileType::Socket
+                }) {
+                    let _ = unlinkat(&folder, name, AtFlags::empty());
+                }
+            }
             let _ = std::fs::remove_dir(&dir);
         }
     }
@@ -462,10 +477,11 @@ fn bind_control(home: &Path) -> Result<(tokio::net::UnixListener, (u64, u64)), S
     let target = home.join(SOCKET);
     let staged = staging_socket(home, &uuid::Uuid::new_v4().simple().to_string()[..6]);
     let staging = staged.parent().unwrap_or(home).to_path_buf();
-    if staged.as_os_str().len() > MAX_SOCKET_PATH {
+    let length = target.as_os_str().len().max(staged.as_os_str().len());
+    if length > MAX_SOCKET_PATH {
         return Err(format!(
-            "the control socket path {} is longer than {MAX_SOCKET_PATH} bytes; use a shorter HERMES_HOME",
-            staged.display()
+            "the control socket path {} is {length} bytes, longer than {MAX_SOCKET_PATH} bytes; use a shorter HERMES_HOME",
+            target.display()
         ));
     }
     sweep_staging(home);
@@ -886,8 +902,9 @@ pub fn ensure(home: &Path, timeout: Duration, command: Command) -> Verdict {
             "inaccessible",
             "control_path_too_long",
             Some(format!(
-                "the control socket path under {} would be longer than {MAX_SOCKET_PATH} bytes; use a shorter HERMES_HOME",
-                home.display()
+                "the control socket path {} would be {} bytes, longer than {MAX_SOCKET_PATH} bytes; use a shorter HERMES_HOME",
+                home.join(SOCKET).display(),
+                home.join(SOCKET).as_os_str().len()
             )),
         );
     }
@@ -1629,6 +1646,10 @@ mod tests {
         let duplicate = runtime.lock.try_clone().unwrap();
 
         runtime.stop_serving();
+        assert_eq!(
+            super::lock_holder(home.path()),
+            Ok(super::LockHolder::Held(Some(std::process::id())))
+        );
         assert!(lock_held(home.path()));
 
         drop(runtime);
@@ -1704,7 +1725,7 @@ mod tests {
         let long_home = PathBuf::from(format!("/{}", "a".repeat(MAX_SOCKET_PATH)));
         assert!(bind_control(&long_home)
             .unwrap_err()
-            .contains("longer than"));
+            .contains("gateway.sock is 117 bytes, longer than 103"));
         assert!(
             ensure_own_target(Path::new("/tmp/s"), own_uid().wrapping_add(1))
                 .unwrap_err()
