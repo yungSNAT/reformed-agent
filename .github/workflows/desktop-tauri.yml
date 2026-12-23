@@ -139,7 +139,10 @@ jobs:
           cargo llvm-cov --manifest-path desktop/Cargo.toml --locked --lib
           --fail-under-lines 100 --lcov --output-path desktop-coverage.lcov
       - name: Include the webview in desktop coverage
-        run: cat tests/desktop-ui/lcov.info >> desktop-coverage.lcov
+        run: |
+          # cargo-llvm-cov leaves out the last newline, which would join 2 records.
+          sed -i -e '$a\' desktop-coverage.lcov
+          cat tests/desktop-ui/lcov.info >> desktop-coverage.lcov
       - name: Keep the coverage report for Codecov
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
