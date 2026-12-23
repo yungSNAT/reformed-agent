@@ -703,14 +703,13 @@ impl AgentLoop {
         consecutive_error_turns: u32,
         failed_calls: u32,
         total_calls: usize,
-    ) -> Result<Option<Message>, AgentError> {
+    ) -> Result<Message, AgentError> {
         ctx.add_message(Message::system(format!(
             "[SYSTEM] Tool-loop guard triggered after {} consecutive error turn(s). Latest turn failed {}/{} tool call(s). Stop calling tools and provide a concise final response with what succeeded, what failed, and precise next manual step(s).",
             consecutive_error_turns, failed_calls, total_calls
         )));
         self.request_summary(ctx)
             .await
-            .map(Some)
             .map_err(|e| AgentError::LlmApi(e.to_string()))
     }
 

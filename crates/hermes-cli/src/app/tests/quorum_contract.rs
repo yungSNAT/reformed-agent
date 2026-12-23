@@ -500,8 +500,14 @@ fn quorum_artifact_path(home: &Path) -> std::path::PathBuf {
 #[tokio::test]
 async fn a_stop_ends_the_whole_quorum_and_restores_the_model() {
     let _lock = test_env_lock::lock_async().await;
-    // The stop arrives whilst the first voter, or the synthesis, waits for its reply.
-    for (stopped_model, requests) in [("survey-a", 1), ("survey-summary", 4)] {
+    // The stop arrives whilst the first voter, or the synthesis, waits for its reply. It ends the
+    // quorum in the same way when the session cannot be saved.
+    for (stopped_model, requests, can_save) in [
+        ("survey-a", 1, true),
+        ("survey-a", 1, false),
+        ("survey-summary", 4, true),
+        ("survey-summary", 4, false),
+    ] {
         let temp = tempfile::tempdir().unwrap();
         let _env = configure_quorum_fixture_environment(temp.path());
         std::env::set_var("HERMES_QUORUM_VOTER_PASSES", "1");
@@ -522,6 +528,12 @@ async fn a_stop_ends_the_whole_quorum_and_restores_the_model() {
         let (events, _lane) = tokio::sync::mpsc::unbounded_channel();
         app.set_stream_handle(Some(StreamHandle::from(events)));
         app.quorum_armed_once = true;
+        let sessions = temp.path().join("sessions");
+        if !can_save {
+            // A file where the folder belongs.
+            let _ = std::fs::remove_dir_all(&sessions);
+            std::fs::write(&sessions, "").unwrap();
+        }
 
         let stop = app.interrupt_controller.clone();
         let (turn, ()) = tokio::time::timeout(std::time::Duration::from_secs(60), async {
@@ -552,9 +564,13 @@ async fn a_stop_ends_the_whole_quorum_and_restores_the_model() {
             })
             .count();
         assert_eq!(notices, 1);
-        let saved = temp.path().join("sessions").join("test-session.json");
-        let saved = std::fs::read_to_string(saved).expect("the session is saved");
-        assert!(saved.contains("Summarise the fixture surveys."));
+        if can_save {
+            let saved = std::fs::read_to_string(sessions.join("test-session.json"))
+                .expect("the session is saved");
+            assert!(saved.contains("Summarise the fixture surveys."));
+        } else {
+            assert!(sessions.is_file(), "nothing was saved");
+        }
     }
 }
 

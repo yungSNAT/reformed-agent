@@ -487,8 +487,7 @@ impl AgentLoop {
             .await;
         mode.unmute_if_muted();
         match summary {
-            Ok(Some(summary)) => state.ctx.add_message(summary),
-            Ok(None) => {}
+            Ok(summary) => state.ctx.add_message(summary),
             Err(_) if self.interrupt.take_interrupt_graceful().is_some() => {
                 return Ok(state.graceful_interrupt(self));
             }
