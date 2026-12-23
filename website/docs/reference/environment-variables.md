@@ -49,7 +49,7 @@ Azure AI Foundry has no variables of its own. For an OpenAI-style endpoint, set 
 | `GMI_BASE_URL` | Override GMI Cloud base URL (default: `https://api.gmi-serving.com/v1`) |
 | `MINIMAX_API_KEY` | MiniMax API key for the global endpoint and for text-to-speech ([minimax.io](https://www.minimax.io)) |
 | `MINIMAX_BASE_URL` | Override MiniMax base URL (default: `https://api.minimax.io/anthropic`). MiniMax text-to-speech reads the same variable as its full endpoint URL (default: `https://api.minimax.io/v1/t2a_v2`) |
-| `MINIMAX_CN_API_KEY` | MiniMax API key for the China endpoint ([minimaxi.com](https://www.minimaxi.com)). The `minimax-cn` provider uses `MINIMAX_API_KEY` when this is not set |
+| `MINIMAX_CN_API_KEY` | MiniMax API key for the China endpoint ([minimaxi.com](https://www.minimaxi.com)). The `minimax-cn` provider uses `MINIMAX_API_KEY` when this is not set. The standalone HTTP server and desktop gateway do not read this key from the vault, so there a key saved only in the vault counts as not set |
 | `MINIMAX_CN_BASE_URL` | Override MiniMax China base URL (default: `https://api.minimaxi.com/anthropic`) |
 | `KILOCODE_API_KEY` | Kilo Code API key ([kilo.ai](https://kilo.ai)) |
 | `KILOCODE_BASE_URL` | Override Kilo Code base URL (default: `https://api.kilo.ai/api/gateway`) |

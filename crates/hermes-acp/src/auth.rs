@@ -75,7 +75,7 @@ fn normalize_provider_name(provider: &str) -> String {
         "step" | "step-plan" => "stepfun".to_string(),
         "moonshot" | "kimi-coding" | "kimi-coding-cn" => "kimi".to_string(),
         "alibaba" | "alibaba-coding-plan" => "qwen".to_string(),
-        "minimax-cn" | "minimax_cn" | "minimax-china" => "minimax".to_string(),
+        "minimax_cn" | "minimax-china" => "minimax-cn".to_string(),
         "novita-ai" | "novitaai" => "novita".to_string(),
         "kilo" | "kilo-code" | "kilo-gateway" => "kilocode".to_string(),
         "gmi-cloud" | "gmicloud" => "gmi".to_string(),
@@ -331,6 +331,20 @@ mod tests {
     }
 
     #[test]
+    fn minimax_china_reads_only_its_own_entry() {
+        let mut config = GatewayConfig::default();
+        config
+            .llm_providers
+            .insert("minimax".into(), LlmProviderConfig::default());
+        let china = normalize_provider_name("minimax-cn");
+        assert!(provider_config(&config, &china).is_none());
+        config
+            .llm_providers
+            .insert("minimax_cn".into(), LlmProviderConfig::default());
+        assert!(provider_config(&config, &china).is_some());
+    }
+
+    #[test]
     fn credentials_check_the_variables_runs_read() {
         for provider in ["zai", "kimi", "minimax", "stepfun", "huggingface", "nous"] {
             assert_eq!(
@@ -369,8 +383,8 @@ mod tests {
         assert_eq!(normalize_provider_name("gmicloud"), "gmi");
         assert_eq!(normalize_provider_name("arcee-ai"), "arcee");
         assert_eq!(normalize_provider_name("mimo"), "xiaomi");
-        assert_eq!(normalize_provider_name("minimax_cn"), "minimax");
-        assert_eq!(normalize_provider_name("minimax-china"), "minimax");
+        assert_eq!(normalize_provider_name("minimax_cn"), "minimax-cn");
+        assert_eq!(normalize_provider_name("minimax-china"), "minimax-cn");
         assert_eq!(normalize_provider_name("tokenhub"), "tencent-tokenhub");
         assert_eq!(normalize_provider_name("llamafile"), "llama-cpp");
         assert_eq!(normalize_provider_name("vmlx"), "mlx");

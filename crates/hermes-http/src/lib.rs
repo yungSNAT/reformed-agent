@@ -32,13 +32,14 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures::StreamExt;
 use hermes_agent::agent_loop::ToolRegistry as AgentToolRegistry;
-use hermes_agent::provider_profiles::resolve_api_key_literal_or_env_ref;
+use hermes_agent::provider_profiles::{is_minimax, resolve_api_key_literal_or_env_ref};
 use hermes_agent::session_persistence::{persist_gateway_result, SessionPersistence};
 use hermes_agent::smart_model_routing::ApiMode;
 use hermes_agent::{
     build_auxiliary_client_with_main_runtime, run_oneshot_with_client, AgentConfig, AgentLoop,
     AuxiliaryConfig, AuxiliaryMainRuntime, OneShotError, OneShotRequest,
 };
+use hermes_config::managed_policy::load_managed_policy;
 use hermes_config::GatewayConfig;
 use hermes_core::errors::GatewayError;
 use hermes_core::traits::{ParseMode, PlatformAdapter};
@@ -47,7 +48,8 @@ use hermes_gateway::gateway::{GatewayConfig as RuntimeGatewayConfig, IncomingMes
 use hermes_gateway::{DmManager, Gateway, GatewayRuntimeContext, SessionManager};
 use hermes_provider_runtime::{
     active_llm_provider_config, build_provider as build_runtime_provider,
-    normalize_runtime_provider_name, select_startup_model_with_fallback,
+    provider_runtime_diagnostic, select_startup_model_with_fallback, validate_cloud_escalation,
+    validate_zdr_provider, CloudEscalationPolicy, ProviderRuntimeDiagnostic, ZdrPolicy,
 };
 use hermes_tools::ToolRegistry;
 use serde::{Deserialize, Serialize};
@@ -670,8 +672,23 @@ fn rpc_harness_autonomy_payload(params: &Value) -> Value {
     .expect("autonomy is a built-in cockpit action")
 }
 
-/// The session's provider and model for helper calls, with the key and address
-/// saved in its entry, which a turn uses before any environment variable.
+/// Whether the cloud and data retention limits let a turn use `target`.
+fn turn_limits_allow(target: &ProviderRuntimeDiagnostic) -> bool {
+    let Ok(managed) = load_managed_policy() else {
+        return false;
+    };
+    let provider = target.requested_provider.as_str();
+    let runtime = target.runtime_provider.as_str();
+    let base_url = target.base_url.as_deref();
+    let cloud = CloudEscalationPolicy::effective(CloudEscalationPolicy::Allow);
+    let retention = ZdrPolicy::effective(managed.as_ref(), ZdrPolicy::Allow);
+    validate_cloud_escalation(cloud, provider, runtime, base_url).is_ok()
+        && validate_zdr_provider(retention, provider, runtime, base_url).is_ok()
+}
+
+/// The session's provider and model for helper calls. A MiniMax session also
+/// brings the key and address saved in its entry, which a turn uses before any
+/// environment variable, unless a limit would stop that turn.
 fn main_runtime_from_model(
     config: &GatewayConfig,
     model: Option<String>,
@@ -683,8 +700,12 @@ fn main_runtime_from_model(
     if provider.is_empty() || model_part.is_empty() {
         return None;
     }
-    let entry =
-        active_llm_provider_config(config, provider, &normalize_runtime_provider_name(provider));
+    let target = provider_runtime_diagnostic(config, &model);
+    let entry = if is_minimax(provider) && turn_limits_allow(&target) {
+        active_llm_provider_config(config, provider, &target.runtime_provider)
+    } else {
+        None
+    };
     Some(AuxiliaryMainRuntime {
         base_url: entry.and_then(|entry| entry.base_url.clone()),
         api_key: entry
@@ -1148,8 +1169,8 @@ mod tests {
     use super::*;
     use hermes_config::LlmProviderConfig;
     use hermes_provider_runtime::{
-        provider_default_base_url, ARCEE_BASE_URL, GEMINI_BASE_URL, GMI_BASE_URL,
-        TENCENT_TOKENHUB_BASE_URL, XIAOMI_BASE_URL,
+        normalize_runtime_provider_name, provider_default_base_url, ARCEE_BASE_URL,
+        GEMINI_BASE_URL, GMI_BASE_URL, TENCENT_TOKENHUB_BASE_URL, XIAOMI_BASE_URL,
     };
 
     #[test]
@@ -1168,10 +1189,10 @@ mod tests {
         }
     }
 
-    #[test]
-    fn helper_calls_use_the_key_and_address_saved_for_the_model() {
+    /// A key and an address saved for each of `names`.
+    fn config_with_saved_keys(names: &[&str]) -> GatewayConfig {
         let mut config = GatewayConfig::default();
-        for name in ["minimax", "minimax-cn"] {
+        for name in names {
             config.llm_providers.insert(
                 name.to_string(),
                 LlmProviderConfig {
@@ -1181,6 +1202,61 @@ mod tests {
                 },
             );
         }
+        config
+    }
+
+    #[test]
+    fn helper_calls_leave_other_providers_saved_entries_alone() {
+        let names = ["kimi-coding-cn", "qwen", "gemini", "anthropic"];
+        let config = config_with_saved_keys(&names);
+        for provider in names {
+            assert_eq!(
+                main_runtime_from_model(&config, Some(format!("{provider}:some-model"))),
+                Some(AuxiliaryMainRuntime::new(provider, "some-model"))
+            );
+        }
+    }
+
+    #[test]
+    fn helper_calls_never_use_a_saved_key_that_a_limit_keeps_from_a_turn() {
+        const CHILD: &str = "HERMES_HTTP_TEST_HELPER_KEY_LIMIT";
+        if std::env::var_os(CHILD).is_some() {
+            let config = config_with_saved_keys(&["minimax", "minimax-cn"]);
+            for provider in ["minimax", "minimax-cn"] {
+                assert_eq!(
+                    main_runtime_from_model(&config, Some(format!("{provider}:MiniMax-M3"))),
+                    Some(AuxiliaryMainRuntime::new(provider, "MiniMax-M3"))
+                );
+            }
+            return;
+        }
+
+        // The limits are process-wide variables, so each runs in its own process.
+        let qualified = concat!(
+            module_path!(),
+            "::helper_calls_never_use_a_saved_key_that_a_limit_keeps_from_a_turn"
+        );
+        let (_, name) = qualified.split_once("::").unwrap();
+        for (limit, value) in [
+            ("HERMES_CLOUD_ESCALATION", "never"),
+            ("HERMES_REQUIRE_ZDR", "1"),
+        ] {
+            let run = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", name])
+                .env_remove("HERMES_CLOUD_ESCALATION")
+                .env_remove("HERMES_REQUIRE_ZDR")
+                .env(CHILD, "1")
+                .env(limit, value)
+                .output()
+                .unwrap();
+            let passed = String::from_utf8_lossy(&run.stdout).contains("1 passed");
+            assert!(run.status.success() && passed, "{limit}: {run:?}");
+        }
+    }
+
+    #[test]
+    fn helper_calls_use_the_key_and_address_saved_for_the_model() {
+        let config = config_with_saved_keys(&["minimax", "minimax-cn"]);
 
         for (provider, saved) in [("minimax", "minimax"), ("minimax_cn", "minimax-cn")] {
             assert_eq!(

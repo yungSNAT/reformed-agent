@@ -610,7 +610,11 @@ fn a_minimax_name_with_no_key_never_takes_the_other_services() {
     let _env_lock = super::tests::env_test_lock();
     let _env = ScopedEnvVars::apply(&["MINIMAX_API_KEY", "MINIMAX_CN_API_KEY"], &[]);
     // `minimax-oauth` shares the profile that both services have.
-    for (saved, asked) in [("minimax", "minimax-cn"), ("minimax-cn", "minimax-oauth")] {
+    for (saved, asked) in [
+        ("minimax", "minimax-cn"),
+        ("minimax", "minimax-oauth"),
+        ("minimax-cn", "minimax-oauth"),
+    ] {
         for address in [None, Some("https://other-service.example/anthropic")] {
             let agent = agent_with_other_services_key(saved, address);
             assert_eq!(
@@ -620,6 +624,17 @@ fn a_minimax_name_with_no_key_never_takes_the_other_services() {
             );
         }
     }
+}
+
+#[test]
+fn minimax_oauth_reads_its_own_entry() {
+    let agent = agent_with_other_services_key("minimax-oauth", None);
+    assert_eq!(
+        agent
+            .resolve_runtime_api_key("minimax-oauth", None, None)
+            .as_deref(),
+        Some("other-service")
+    );
 }
 
 #[test]

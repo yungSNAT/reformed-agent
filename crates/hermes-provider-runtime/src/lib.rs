@@ -568,7 +568,6 @@ fn resolve_effective_base_url(
         });
     provider_config
         .and_then(|c| c.base_url.clone())
-        .filter(|url| !url.trim().is_empty())
         .or_else(|| provider_base_url_from_env(provider_name))
         .or_else(|| {
             // MiniMax China's key must not go to the global service's address.

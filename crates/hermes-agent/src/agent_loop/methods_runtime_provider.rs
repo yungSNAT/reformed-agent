@@ -68,10 +68,7 @@ impl AgentLoop {
         }
         if let Some(profile) = profile {
             if let Some((_, cfg)) = self.config.runtime_providers.iter().find(|(name, _)| {
-                // China entries share this profile but serve only China names.
-                !crate::provider_profiles::is_minimax_china(name)
-                    && crate::provider_profiles::canonical_provider_profile_id(name)
-                        == Some(profile)
+                crate::provider_profiles::canonical_provider_profile_id(name) == Some(profile)
             }) {
                 return Some(cfg);
             }
@@ -88,13 +85,14 @@ impl AgentLoop {
         if provider.is_empty() {
             return None;
         }
-        if crate::provider_profiles::is_minimax(provider) {
+        let profile = crate::provider_profiles::canonical_provider_profile_id(provider);
+        // The MiniMax names share a profile, but each service has its own keys.
+        if profile == Some("minimax") {
             let entries = &self.config.runtime_providers;
             return crate::provider_profiles::minimax_entry(entries.keys(), provider)
                 .and_then(|name| entries.get(name));
         }
         let canonical = hermes_core::providers::canonical_provider_id(provider);
-        let profile = crate::provider_profiles::canonical_provider_profile_id(provider);
         self.runtime_provider_config_direct(provider, canonical.as_str(), profile)
             .or_else(|| self.runtime_provider_config_scan(provider, canonical.as_str(), profile))
     }
