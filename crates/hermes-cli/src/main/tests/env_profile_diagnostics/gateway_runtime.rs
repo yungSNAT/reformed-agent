@@ -270,6 +270,11 @@ fn best_effort_sweep_handles_invalid_store_without_failing() {
 
     let removed = best_effort_sweep_expired_pending_pastes(reports_dir, 1_000);
     assert_eq!(removed, Vec::<String>::new());
+
+    // The invalid file is gone by now. A folder in its place cannot be read.
+    std::fs::create_dir(&store).expect("create folder");
+    let removed = best_effort_sweep_expired_pending_pastes(reports_dir, 1_000);
+    assert_eq!(removed, Vec::<String>::new());
 }
 
 #[test]
