@@ -1333,9 +1333,10 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "hermes-config"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "directories",
+ "flate2",
  "hermes-core",
  "indexmap",
  "jiff",
@@ -1352,7 +1353,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-core"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2521,7 +2522,7 @@ dependencies = [
 
 [[package]]
 name = "reformed-desktop-tauri"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "clap",
  "futures-util",
@@ -2529,6 +2530,7 @@ dependencies = [
  "hermes-config",
  "serde",
  "serde_json",
+ "socket2",
  "tauri",
  "tauri-build",
  "tempfile",

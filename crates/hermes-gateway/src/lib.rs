@@ -118,11 +118,17 @@ pub use platforms::slack::SlackAdapter;
 #[cfg(feature = "whatsapp")]
 pub use platforms::whatsapp::WhatsAppAdapter;
 
+#[cfg(feature = "whatsapp-cloud")]
+pub use platforms::whatsapp_cloud::WhatsAppCloudAdapter;
+
 #[cfg(feature = "signal")]
 pub use platforms::signal::SignalAdapter;
 
 #[cfg(feature = "matrix")]
 pub use platforms::matrix::MatrixAdapter;
+
+#[cfg(feature = "irc")]
+pub use platforms::irc::IrcAdapter;
 
 #[cfg(feature = "mattermost")]
 pub use platforms::mattermost::MattermostAdapter;
@@ -132,6 +138,9 @@ pub use platforms::dingtalk::DingTalkAdapter;
 
 #[cfg(feature = "feishu")]
 pub use platforms::feishu::FeishuAdapter;
+
+#[cfg(feature = "line")]
+pub use platforms::line::LineAdapter;
 
 #[cfg(feature = "wecom")]
 pub use platforms::wecom::WeComAdapter;
@@ -159,6 +168,9 @@ pub use platforms::homeassistant::HomeAssistantAdapter;
 
 #[cfg(feature = "ntfy")]
 pub use platforms::ntfy::NtfyAdapter;
+
+#[cfg(feature = "google-chat")]
+pub use platforms::google_chat::GoogleChatAdapter;
 
 #[cfg(feature = "api-server")]
 pub use platforms::api_server::ApiServerAdapter;
@@ -482,19 +494,46 @@ pub(crate) mod test_child {
     }
 
     #[cfg(unix)]
+    fn wait_for_reap(grace: Duration, mut present: impl FnMut() -> bool) -> bool {
+        let deadline = Instant::now() + grace;
+        while present() {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        true
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reaping_allows_a_delayed_exit_but_bounds_a_live_child() {
+        let mut probes = [true, false].into_iter();
+        assert!(wait_for_reap(PIPE_DRAIN_GRACE, || probes.next().unwrap()));
+        assert_eq!(probes.next(), None);
+
+        let mut still_running = [true].into_iter();
+        assert!(!wait_for_reap(Duration::ZERO, || still_running
+            .next()
+            .unwrap()));
+        assert_eq!(still_running.next(), None);
+    }
+
+    #[cfg(unix)]
     #[test]
     fn try_run_command_bounded_kills_post_exit_descendant_holding_pipes() {
-        struct KillOnDrop(String);
-        impl Drop for KillOnDrop {
-            fn drop(&mut self) {
-                let _ = Command::new("kill")
-                    .args(["-s", "KILL", "--", &self.0])
-                    .status();
-            }
-        }
-
+        // If an assertion unwinds before the group is killed, dropping the directory
+        // tells this particular descendant to exit on its next check.
+        let lifetime = tempfile::tempdir().unwrap();
         let mut command = Command::new("sh");
-        command.args(["-c", "sleep 30 & pid=$!; printf 'partial:%s\\n' \"$pid\""]);
+        command
+            .args([
+                "-c",
+                r#"(n=0; while [ -d "$1" ] && [ "$n" -lt 30 ]; do sleep 1; n=$((n+1)); done) &
+                    printf 'partial:%s\n' "$!""#,
+                "fixture",
+            ])
+            .arg(lifetime.path());
         let err = try_run_command_bounded(&mut command, "leaked-pipe", Duration::from_millis(120))
             .unwrap_err();
         assert!(err.contains("leaked-pipe timed out after"), "{err}");
@@ -503,13 +542,17 @@ pub(crate) mod test_child {
             .nth(1)
             .and_then(|rest| rest.lines().next())
             .expect("stdout should contain descendant pid")
-            .trim()
-            .to_string();
-        let _cleanup = KillOnDrop(descendant_pid.clone());
-        let alive = Command::new("kill")
-            .args(["-0", &descendant_pid])
-            .status()
-            .is_ok_and(|s| s.success());
-        assert!(!alive, "descendant pid {descendant_pid} survived cleanup");
+            .trim();
+        // A killed orphan can still answer kill -0 until its new parent reaps it.
+        // Only probe this PID. It could be reused before the first check.
+        let gone = wait_for_reap(PIPE_DRAIN_GRACE, || {
+            Command::new("kill")
+                .args(["-0", descendant_pid])
+                .stderr(Stdio::null())
+                .status()
+                .expect("probe descendant")
+                .success()
+        });
+        assert!(gone, "descendant pid {descendant_pid} survived cleanup");
     }
 }

@@ -133,7 +133,21 @@ pub fn is_unsupported_parameter_error(err: &AgentError, param: &str) -> bool {
     if !msg.contains(&param_lower) {
         return false;
     }
-    UNSUPPORTED_PARAM_KEYWORDS.iter().any(|kw| msg.contains(kw))
+    if UNSUPPORTED_PARAM_KEYWORDS.iter().any(|kw| msg.contains(kw)) {
+        return true;
+    }
+    // A rejection of another feature can include the original request.
+    let quotes = ['\'', '"', '`'];
+    let identifier = |c: char| c.is_alphanumeric() || c == '_';
+    msg.match_indices(&param_lower).any(|(at, name)| {
+        let before = msg[..at].trim_end_matches(quotes);
+        let after = msg[at + name.len()..].trim_start_matches(quotes);
+        !before.ends_with(identifier)
+            && !after.starts_with(identifier)
+            && (before.ends_with("doesn't support the ")
+                || before.ends_with("doesn't support ")
+                || after.starts_with(" is deprecated for this model"))
+    })
 }
 
 /// Backward-compatible convenience wrapper for `temperature` rejections.
@@ -178,6 +192,44 @@ mod tests {
 
     #[test]
     fn detects_unsupported_parameter_errors() {
+        for (parameter, message) in [
+            (
+                "temperature",
+                "This model doesn't support the temperature field.",
+            ),
+            ("temperature", "`temperature` is deprecated for this model."),
+            ("max_tokens", "This service doesn't support 'max_tokens'."),
+            ("seed", "SEED is deprecated for this model."),
+            (
+                "temperature",
+                "HTTP 400: unsupported_parameter, param: temperature",
+            ),
+            ("temperature", "This model does not support temperature"),
+            ("max_tokens", "HTTP 400: Unsupported parameter: max_tokens"),
+            (
+                "max_tokens",
+                "Invalid parameter: max_tokens is not supported",
+            ),
+            ("seed", "HTTP 400: unrecognized parameter: seed"),
+            ("top_p", "Error: top_p is not supported for this model"),
+        ] {
+            assert!(
+                is_unsupported_parameter_error(&err(message), parameter),
+                "{message}"
+            );
+        }
+        for message in [
+            "This model doesn't support the seed field.",
+            "This model doesn't support tools. Request: temperature=0.2",
+            "Request included temperature. `seed` is deprecated for this model.",
+            "This service doesn't support temperature_unit.",
+            "min_temperature is deprecated for this model.",
+        ] {
+            assert!(
+                !is_unsupported_parameter_error(&err(message), "temperature"),
+                "{message}"
+            );
+        }
         assert!(is_unsupported_parameter_error(
             &err("HTTP 400: Unsupported parameter: temperature"),
             "temperature"

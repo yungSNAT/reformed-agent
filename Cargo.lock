@@ -1572,7 +1572,7 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "hermes-acp"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1591,7 +1591,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-agent"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -1633,7 +1633,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-app-runtime"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "async-trait",
  "futures",
@@ -1651,7 +1651,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-auth"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "aes-gcm",
  "apple-native-keyring-store",
@@ -1678,7 +1678,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-cli"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "aes-gcm",
  "arboard",
@@ -1730,10 +1730,10 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
- "toml 0.8.23",
+ "toml",
  "tracing",
  "tracing-subscriber",
- "unicode-width 0.1.14",
+ "unicode-width",
  "urlencoding",
  "uuid",
  "windows-sys 0.61.2",
@@ -1745,16 +1745,17 @@ dependencies = [
 
 [[package]]
 name = "hermes-cli-ui"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "hermes-config"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "directories",
+ "flate2",
  "hermes-core",
  "indexmap",
  "jiff",
@@ -1772,7 +1773,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-core"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "async-trait",
  "bytes",
@@ -1794,7 +1795,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-cron"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "async-trait",
  "aws-lc-rs",
@@ -1826,7 +1827,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-desktop-gateway"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "async-trait",
  "axum",
@@ -1845,6 +1846,7 @@ dependencies = [
  "hermes-tool-planning",
  "hermes-tools",
  "libc",
+ "minijinja",
  "percent-encoding",
  "reqwest",
  "rusqlite",
@@ -1865,11 +1867,11 @@ dependencies = [
 
 [[package]]
 name = "hermes-entrypoint"
-version = "0.25.2"
+version = "0.25.3"
 
 [[package]]
 name = "hermes-environments"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "async-trait",
  "hermes-config",
@@ -1887,7 +1889,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-eval"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "async-trait",
  "clap",
@@ -1907,7 +1909,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
- "toml 0.8.23",
+ "toml",
  "tracing",
  "uuid",
  "yaml_serde",
@@ -1915,7 +1917,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-gateway"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "aes 0.8.4",
  "async-trait",
@@ -1962,13 +1964,14 @@ dependencies = [
 
 [[package]]
 name = "hermes-http"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "async-trait",
  "aws-lc-rs",
  "axum",
  "base64 0.22.1",
  "futures",
+ "getrandom 0.4.3",
  "hermes-agent",
  "hermes-auth",
  "hermes-config",
@@ -1977,6 +1980,7 @@ dependencies = [
  "hermes-provider-runtime",
  "hermes-telemetry",
  "hermes-tools",
+ "hex",
  "hmac 0.12.1",
  "http-body-util",
  "jiff",
@@ -1995,11 +1999,13 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
+ "yaml_serde",
+ "zeroize",
 ]
 
 [[package]]
 name = "hermes-intelligence"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "async-trait",
  "futures",
@@ -2021,7 +2027,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-mcp"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2040,7 +2046,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-parity-tests"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "hermes-core",
  "hermes-intelligence",
@@ -2052,7 +2058,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-parity-tools"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "clap",
  "fancy-regex",
@@ -2070,7 +2076,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-protocol-parity-tests"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "async-trait",
  "hermes-acp",
@@ -2085,7 +2091,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-provider-runtime"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2103,7 +2109,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-py"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "finl_unicode",
  "jiff",
@@ -2112,7 +2118,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-skills"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2142,7 +2148,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-source-parity-tests"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "regex",
  "serde",
@@ -2153,7 +2159,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-telemetry"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "base64 0.22.1",
  "once_cell",
@@ -2169,7 +2175,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-tool-planning"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "async-trait",
  "hermes-agent",
@@ -2184,7 +2190,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-tools"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2229,7 +2235,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-upstream-sync"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "clap",
  "hermes-py",
@@ -2689,7 +2695,7 @@ checksum = "fa4804a5e6441082f7b8f2e840c639e489902aba5533c1e95c2fb7f0ab23d96c"
 dependencies = [
  "jiff",
  "phf 0.13.1",
- "winnow 1.0.3",
+ "winnow",
 ]
 
 [[package]]
@@ -3863,7 +3869,7 @@ version = "3.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e67ba7e9b2b56446f1d419b1d807906278ffa1a658a8a5d8a39dcb1f5a78614f"
 dependencies = [
- "toml_edit 0.25.12+spec-1.1.0",
+ "toml_edit",
 ]
 
 [[package]]
@@ -4125,7 +4131,7 @@ dependencies = [
  "thiserror 2.0.21",
  "unicode-segmentation",
  "unicode-truncate",
- "unicode-width 0.2.2",
+ "unicode-width",
 ]
 
 [[package]]
@@ -4167,7 +4173,7 @@ dependencies = [
  "strum",
  "time",
  "unicode-segmentation",
- "unicode-width 0.2.2",
+ "unicode-width",
 ]
 
 [[package]]
@@ -4460,7 +4466,7 @@ dependencies = [
  "ruma-identifiers-validation",
  "serde",
  "syn 3.0.10",
- "toml 1.2.3+spec-1.1.0",
+ "toml",
 ]
 
 [[package]]
@@ -4745,15 +4751,6 @@ dependencies = [
  "itoa",
  "serde",
  "serde_core",
-]
-
-[[package]]
-name = "serde_spanned"
-version = "0.6.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bf41e0cfaf7226dca15e8197172c295a782857fcb97fad1808a166870dee75a3"
-dependencies = [
- "serde",
 ]
 
 [[package]]
@@ -5385,36 +5382,17 @@ dependencies = [
 
 [[package]]
 name = "toml"
-version = "0.8.23"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dc1beb996b9d83529a9e75c17a1686767d148d70663143c7854d8b4a09ced362"
-dependencies = [
- "serde",
- "serde_spanned 0.6.9",
- "toml_datetime 0.6.11",
- "toml_edit 0.22.27",
-]
-
-[[package]]
-name = "toml"
 version = "1.2.3+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "26b1f26e9485c1fa43ee89fe76e9f3fb9e2e52bb227f8594b4d687496b83d073"
 dependencies = [
+ "indexmap",
  "serde_core",
- "serde_spanned 1.1.3",
- "toml_datetime 1.1.3+spec-1.1.0",
+ "serde_spanned",
+ "toml_datetime",
  "toml_parser",
- "winnow 1.0.3",
-]
-
-[[package]]
-name = "toml_datetime"
-version = "0.6.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "22cddaf88f4fbc13c51aebbf5f8eceb5c7c5a9da2ac40a13519eb5b0a0e8f11c"
-dependencies = [
- "serde",
+ "toml_writer",
+ "winnow",
 ]
 
 [[package]]
@@ -5428,28 +5406,14 @@ dependencies = [
 
 [[package]]
 name = "toml_edit"
-version = "0.22.27"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "41fe8c660ae4257887cf66394862d21dbca4a6ddd26f04a3560410406a2f819a"
-dependencies = [
- "indexmap",
- "serde",
- "serde_spanned 0.6.9",
- "toml_datetime 0.6.11",
- "toml_write",
- "winnow 0.7.15",
-]
-
-[[package]]
-name = "toml_edit"
 version = "0.25.12+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2153edc6955a6c354fad8f5efd38b6a8769bdccf9fe50f8e1329f81b0baa5d7"
 dependencies = [
  "indexmap",
- "toml_datetime 1.1.3+spec-1.1.0",
+ "toml_datetime",
  "toml_parser",
- "winnow 1.0.3",
+ "winnow",
 ]
 
 [[package]]
@@ -5458,14 +5422,14 @@ version = "1.1.7+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0bb28d6e049a9766c3bd91a8326e6179f5b132dec87906bb97018ef7a2f3431a"
 dependencies = [
- "winnow 1.0.3",
+ "winnow",
 ]
 
 [[package]]
-name = "toml_write"
-version = "0.1.2"
+name = "toml_writer"
+version = "1.2.0+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5d99f8c9a7727884afe522e9bd5edbfc91a3312b36a77b5fb8926e4c31a41801"
+checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "tower"
@@ -5707,14 +5671,8 @@ checksum = "16b380a1238663e5f8a691f9039c73e1cdae598a30e9855f541d29b08b53e9a5"
 dependencies = [
  "itertools 0.14.0",
  "unicode-segmentation",
- "unicode-width 0.2.2",
+ "unicode-width",
 ]
-
-[[package]]
-name = "unicode-width"
-version = "0.1.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7dd6e30e90baa6f72411720665d41d89b9a3d039dc45b8faea1ddd07f617f6af"
 
 [[package]]
 name = "unicode-width"
@@ -6370,15 +6328,6 @@ name = "windows_x86_64_msvc"
 version = "0.52.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
-
-[[package]]
-name = "winnow"
-version = "0.7.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "df79d97927682d2fd8adb29682d1140b343be4ac0f08fd68b7765d9c059d3945"
-dependencies = [
- "memchr",
-]
 
 [[package]]
 name = "winnow"
