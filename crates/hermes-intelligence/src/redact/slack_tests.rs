@@ -130,7 +130,7 @@ fn redacts_tokens_after_literal_escapes_in_json_source() {
 
 #[test]
 fn masks_sixteen_capitals_after_asia_because_real_key_ids_can_have_no_digit() {
-    let out = redact_sensitive_text(&format!("ASIA{}", "PACIFICOPERATION"));
+    let out = redact_sensitive_text(format!("ASIA{}", "PACIFICOPERATION"));
     assert_eq!(out, "ASIAPA...TION");
     assert_eq!(redact_sensitive_text(&out), out);
 }
