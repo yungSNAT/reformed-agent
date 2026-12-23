@@ -558,7 +558,7 @@ fn minimax_and_minimax_china_never_borrow_each_others_key() {
             ("MINIMAX_CN_API_KEY", "china-variable"),
         ],
     );
-    // The other service's entry holds a key and no address.
+    // The other service's entry holds a key, with or without an address.
     for (saved, asked, url, key) in [
         (
             "minimax",
@@ -573,25 +573,52 @@ fn minimax_and_minimax_china_never_borrow_each_others_key() {
             "global-variable",
         ),
     ] {
-        let entry = RuntimeProviderConfig {
-            api_key: Some("other-service".to_string()),
-            ..Default::default()
-        };
-        let agent = make_agent(
-            AgentConfig {
-                runtime_providers: HashMap::from([(saved.to_string(), entry)]),
-                ..AgentConfig::default()
-            },
-            None,
-        );
-        assert_eq!(
-            agent.resolve_runtime_base_url(asked, None).as_deref(),
-            Some(url)
-        );
-        assert_eq!(
-            agent.resolve_runtime_api_key(asked, None, None).as_deref(),
-            Some(key)
-        );
+        for address in [None, Some("https://other-service.example/anthropic")] {
+            let agent = agent_with_other_services_key(saved, address);
+            assert_eq!(
+                agent.resolve_runtime_base_url(asked, None).as_deref(),
+                Some(url),
+                "{asked} {address:?}"
+            );
+            assert_eq!(
+                agent.resolve_runtime_api_key(asked, None, None).as_deref(),
+                Some(key),
+                "{asked} {address:?}"
+            );
+        }
+    }
+}
+
+/// An agent whose only entry, `saved`, holds a key and maybe an address.
+fn agent_with_other_services_key(saved: &str, address: Option<&str>) -> AgentLoop {
+    let entry = RuntimeProviderConfig {
+        api_key: Some("other-service".to_string()),
+        base_url: address.map(str::to_string),
+        ..Default::default()
+    };
+    make_agent(
+        AgentConfig {
+            runtime_providers: HashMap::from([(saved.to_string(), entry)]),
+            ..AgentConfig::default()
+        },
+        None,
+    )
+}
+
+#[test]
+fn a_minimax_name_with_no_key_never_takes_the_other_services() {
+    let _env_lock = super::tests::env_test_lock();
+    let _env = ScopedEnvVars::apply(&["MINIMAX_API_KEY", "MINIMAX_CN_API_KEY"], &[]);
+    // `minimax-oauth` shares the profile that both services have.
+    for (saved, asked) in [("minimax", "minimax-cn"), ("minimax-cn", "minimax-oauth")] {
+        for address in [None, Some("https://other-service.example/anthropic")] {
+            let agent = agent_with_other_services_key(saved, address);
+            assert_eq!(
+                agent.resolve_runtime_api_key(asked, None, None),
+                None,
+                "{asked} {address:?}"
+            );
+        }
     }
 }
 

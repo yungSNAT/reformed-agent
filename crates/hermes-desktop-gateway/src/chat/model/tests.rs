@@ -625,42 +625,55 @@ fn a_cheap_models_variable_in_another_case_never_sends_a_replaced_key() {
 
 #[test]
 fn a_route_on_the_turn_providers_entry_never_changes_the_turns_key() {
-    // `minimax-cn` reads the `minimax` entry, with its variables in the other order: its key is
-    // for another region's endpoint. The entry holds the turn's key, so the route, which would
-    // send it, is dropped; with no key of its own, the route's key is the turn's and it stays.
-    if !unset(&["MINIMAX_CN_API_KEY"]) {
+    // `kimi-coding-cn`, with no entry of its own, reads the `kimi` entry with its variables in
+    // another order: its key is for another region's endpoint. The entry holds the turn's key, so
+    // the route, which would send it, is dropped; with no key of its own, the route's key is the
+    // turn's and it stays.
+    let kimi = [
+        "KIMI_API_KEY",
+        "KIMI_CODING_API_KEY",
+        "KIMI_CN_API_KEY",
+        "MOONSHOT_API_KEY",
+    ];
+    if !unset(&kimi) {
         return;
     }
     for (cn, kept) in [(Some("cn-key"), false), (None, true)] {
         let mut config = GatewayConfig {
-            fallback_models: vec!["minimax-cn:m".into()],
+            fallback_models: vec!["kimi-coding-cn:m".into()],
             ..GatewayConfig::default()
         };
         let entry = serde_json::from_value(json!({})).unwrap();
-        config.llm_providers.insert("minimax".into(), entry);
+        config.llm_providers.insert("kimi".into(), entry);
         let chat = Chat::new(config);
         if let Some(cn) = cn {
-            chat.keys.set("MINIMAX_CN_API_KEY", Some(cn.into()));
+            chat.keys.set("KIMI_CN_API_KEY", Some(cn.into()));
         }
-        chat.keys.set("MINIMAX_API_KEY", Some("saved-key".into()));
-        let config = chat.turn_config("minimax:m").unwrap();
+        chat.keys.set("KIMI_API_KEY", Some("saved-key".into()));
+        let config = chat.turn_config("kimi:m").unwrap();
         assert_eq!(
-            config.llm_providers["minimax"].api_key.as_deref(),
+            config.llm_providers["kimi"].api_key.as_deref(),
             Some("saved-key"),
             "{cn:?}"
         );
         assert_eq!(
-            config.fallback_models.contains(&"minimax-cn:m".to_string()),
+            config
+                .fallback_models
+                .contains(&"kimi-coding-cn:m".to_string()),
             kept,
             "{cn:?}"
         );
     }
 }
 
+/// The keys a turn on `model` holds for MiniMax and MiniMax China.
+fn minimax_keys(chat: &Chat, model: &str) -> [Option<String>; 2] {
+    let config = chat.turn_config(model).unwrap();
+    ["minimax", "minimax-cn"].map(|name| config.llm_providers.get(name)?.api_key.clone())
+}
+
 #[test]
-fn a_china_route_is_dropped_when_the_global_entry_has_an_address() {
-    // Such an entry serves no China route, so the agent loop would send the key the process
-    // started with, not the one saved since.
+fn a_china_route_beside_the_global_entry_sends_its_own_key() {
     if !unset(&["MINIMAX_CN_API_KEY", "MINIMAX_API_KEY"]) {
         return;
     }
@@ -668,13 +681,79 @@ fn a_china_route_is_dropped_when_the_global_entry_has_an_address() {
         fallback_models: vec!["minimax-cn:m".into()],
         ..GatewayConfig::default()
     };
-    let entry = serde_json::from_value(json!({"base_url": "https://global.example/v1"})).unwrap();
+    let entry = serde_json::from_value(json!({})).unwrap();
     config.llm_providers.insert("minimax".into(), entry);
     let chat = Chat::new(config);
-    chat.keys.set("MINIMAX_API_KEY", Some("saved-key".into()));
+    chat.keys.set("MINIMAX_API_KEY", Some("global-key".into()));
     chat.keys.set("MINIMAX_CN_API_KEY", Some("cn-key".into()));
-    let config = chat.turn_config("MiniMax-M3").unwrap();
-    assert!(config.fallback_models.is_empty());
+    assert_eq!(
+        minimax_keys(&chat, "minimax:m"),
+        [Some("global-key".into()), Some("cn-key".into())]
+    );
+    let config = chat.turn_config("minimax:m").unwrap();
+    assert_eq!(config.fallback_models, ["minimax-cn:m"]);
+}
+
+#[test]
+fn a_china_key_saved_or_reloaded_never_replaces_the_global_key() {
+    if !unset(&["MINIMAX_CN_API_KEY", "MINIMAX_API_KEY"]) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(".env");
+    std::fs::write(&path, "MINIMAX_API_KEY=global-key\n").unwrap();
+    let mut config = GatewayConfig {
+        home_dir: Some(dir.path().to_string_lossy().into_owned()),
+        ..GatewayConfig::default()
+    };
+    let entry = serde_json::from_value(json!({"api_key": "${MINIMAX_API_KEY}"})).unwrap();
+    config.llm_providers.insert("minimax".into(), entry);
+
+    let chat = Chat::new(config.clone());
+    chat.save_key("minimax-cn", "cn-key").unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "MINIMAX_API_KEY=global-key\nMINIMAX_CN_API_KEY=cn-key\n"
+    );
+    assert_eq!(
+        minimax_keys(&chat, "minimax-cn:m")[1].as_deref(),
+        Some("cn-key")
+    );
+
+    // Another gateway learns both keys from the file.
+    let chat = Chat::new(config);
+    chat.reload_env();
+    assert_eq!(
+        minimax_keys(&chat, "minimax-cn:m")[1].as_deref(),
+        Some("cn-key")
+    );
+    assert_eq!(
+        minimax_keys(&chat, "minimax:m")[0].as_deref(),
+        Some("global-key")
+    );
+}
+
+#[test]
+fn a_minimax_route_is_dropped_when_only_the_other_services_entry_is_left() {
+    // The route's own entry, added, would send `MiniMax-M3` to `openai`. The turn's entry serves
+    // only its own service, so the agent loop would send the key the process started with, not
+    // the one saved since.
+    if !unset(&["MINIMAX_CN_API_KEY", "MINIMAX_API_KEY"]) {
+        return;
+    }
+    for (turns, route) in [("minimax", "minimax-cn:m"), ("minimax-cn", "minimax:m")] {
+        let mut config = GatewayConfig {
+            fallback_models: vec![route.into()],
+            ..GatewayConfig::default()
+        };
+        let entry = serde_json::from_value(json!({"base_url": "https://own.example/v1"})).unwrap();
+        config.llm_providers.insert(turns.into(), entry);
+        let chat = Chat::new(config);
+        chat.keys.set("MINIMAX_API_KEY", Some("saved-key".into()));
+        chat.keys.set("MINIMAX_CN_API_KEY", Some("cn-key".into()));
+        let config = chat.turn_config("MiniMax-M3").unwrap();
+        assert!(config.fallback_models.is_empty(), "{route} kept");
+    }
 }
 
 /// Whether none of `vars` is set in the process environment; else the test is skipped.

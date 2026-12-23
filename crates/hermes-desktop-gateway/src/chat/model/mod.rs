@@ -25,9 +25,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::Path;
 
-use hermes_agent::provider_profiles::{
-    canonical_provider_profile_id, is_minimax_china, minimax_china_entry,
-};
+use hermes_agent::provider_profiles::{canonical_provider_profile_id, is_minimax, minimax_entry};
 use hermes_config::loader::{
     dotenv_values_in, env_name_key, env_name_writable, env_value_round_trips, set_env_file_value,
 };
@@ -188,7 +186,7 @@ impl Chat {
         };
         let mut config = Cow::Borrowed(&self.config);
         // The entries whose key is set here, the turn provider's first. A route that reads one
-        // (`minimax-cn` reads `minimax`'s) leaves it: its variables, in another order, may give
+        // (`kimi-coding-cn` reads `kimi`'s) leaves it: its variables, in another order, may give
         // another region's key, and then the route is dropped.
         let mut taken = vec![self
             .slug_entry(&provider)
@@ -239,14 +237,11 @@ impl Chat {
                             let slug = route_provider.trim();
                             let canonical = canonical_provider_id(slug);
                             let profile = canonical_provider_profile_id(slug);
-                            let serving: Vec<&String> = if is_minimax_china(slug) {
+                            let serving: Vec<&String> = if is_minimax(slug) {
                                 // The agent loop has its own rule for these names.
-                                minimax_china_entry(&config.llm_providers, slug, |entry| {
-                                    entry.base_url.as_deref()
-                                })
-                                .map(|(name, _)| name)
-                                .into_iter()
-                                .collect()
+                                minimax_entry(config.llm_providers.keys(), slug)
+                                    .into_iter()
+                                    .collect()
                             } else {
                                 config
                                     .llm_providers
@@ -284,7 +279,7 @@ impl Chat {
                         .is_some_and(|c| c.api_key.as_deref() != Some(key.as_str()))
                     {
                         // The route's entry holds a key set here first: with another key
-                        // (`minimax`'s for a `minimax-cn` route), the route would send that one.
+                        // (`kimi`'s for a `kimi-coding-cn` route), the route would send that one.
                         // A route whose entry was taken out follows the first route to it.
                         drop_route(config.to_mut(), route);
                     }
@@ -476,8 +471,15 @@ impl Chat {
         // gained since takes over at the next restart. Any entry a turn may pick for `slug` counts.
         let trimmed = slug.trim();
         let runtime = hermes_provider_runtime::normalize_runtime_provider_name(trimmed);
+        let picked = |name: &str| {
+            if is_minimax(trimmed) {
+                canonical_provider_id(name) == canonical_provider_id(trimmed)
+            } else {
+                name.eq_ignore_ascii_case(trimmed) || name.eq_ignore_ascii_case(&runtime)
+            }
+        };
         if managed_keys.iter().any(|(name, key, env)| {
-            (name.eq_ignore_ascii_case(trimmed) || name.eq_ignore_ascii_case(&runtime))
+            picked(name)
                 && (sets_key(key, texts.get(name).map(String::as_str), vars)
                     || env.as_deref().is_some_and(|env| !vars.contains(&env)))
         }) {

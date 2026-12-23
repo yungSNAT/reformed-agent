@@ -1230,21 +1230,34 @@ mod tests {
     }
 
     #[test]
-    fn a_minimax_china_key_variable_beats_the_global_entry() {
+    fn a_minimax_name_reads_only_its_own_services_key() {
         let _guard = env_test_lock();
-        let _env = EnvSnapshot::capture(&["MINIMAX_CN_API_KEY"]);
-        // Loading the configuration puts MINIMAX_API_KEY in an entry like this one.
+        let env_vars = ["MINIMAX_API_KEY", "MINIMAX_CN_API_KEY"];
+        let _env = EnvSnapshot::capture(&env_vars);
+        for env_var in env_vars {
+            std::env::remove_var(env_var);
+        }
         let mut config = GatewayConfig::default();
         let entry = LlmProviderConfig {
             api_key: Some("fixture-only".into()),
             ..Default::default()
         };
+        config
+            .llm_providers
+            .insert("mini-max".into(), entry.clone());
         config.llm_providers.insert("minimax".into(), entry);
-        for (own_key, borrowed) in [("", true), ("china-fixture", false)] {
-            std::env::set_var("MINIMAX_CN_API_KEY", own_key);
-            let entry = active_llm_provider_entry(&config, "minimax-cn", "minimax-cn");
-            assert_eq!(entry.is_some(), borrowed, "{own_key}");
-        }
+        let source = |config: &GatewayConfig, model: &str| {
+            provider_runtime_diagnostic(config, model).api_key_source
+        };
+        assert_eq!(source(&config, "minimax-cn:MiniMax-M3"), None);
+
+        // The global entry's key comes before a lone China variable.
+        config.llm_providers.remove("minimax");
+        std::env::set_var("MINIMAX_CN_API_KEY", "china-fixture");
+        assert_eq!(
+            source(&config, "minimax:MiniMax-M3").as_deref(),
+            Some("config.api_key")
+        );
     }
 
     #[tokio::test]

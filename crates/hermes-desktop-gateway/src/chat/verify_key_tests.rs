@@ -471,6 +471,55 @@ async fn authenticated_provider_respects_policy_and_maps_outcomes() {
 }
 
 #[test]
+fn a_minimax_key_is_tested_only_at_its_own_services_address() {
+    let (own, other) = ("https://own.example", "https://other.example");
+    for (config, provider, address) in [
+        (
+            json!({"llm_providers": {"minimax": {"base_url": other}}}),
+            "minimax-cn",
+            None,
+        ),
+        (
+            json!({"llm_providers": {
+                "minimax": {"base_url": other},
+                "MiniMax-China": {"base_url": own}
+            }}),
+            "minimax_cn",
+            Some(own),
+        ),
+        (
+            json!({"llm_providers": {
+                "minimax-cn": {"base_url": other},
+                "mini-max": {"base_url": own}
+            }}),
+            "minimax",
+            Some(own),
+        ),
+        (
+            json!({"model": {"provider": "minimax", "base_url": other}}),
+            "minimax-cn",
+            None,
+        ),
+        (
+            json!({"model": {"provider": "minimax-cn", "base_url": other}}),
+            "minimax",
+            None,
+        ),
+        (
+            json!({"model": {"provider": "minimax_cn", "base_url": own}}),
+            "minimax-cn",
+            Some(own),
+        ),
+    ] {
+        assert_eq!(
+            super::verify_key::configured_base_url(Some(&config), provider, "minimax").as_deref(),
+            address,
+            "{provider} with {config}"
+        );
+    }
+}
+
+#[test]
 fn maps_all_verification_statuses() {
     assert_eq!(
         map_verification_status(ApiKeyVerificationStatus::Valid).unwrap(),

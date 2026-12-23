@@ -32,6 +32,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures::StreamExt;
 use hermes_agent::agent_loop::ToolRegistry as AgentToolRegistry;
+use hermes_agent::provider_profiles::resolve_api_key_literal_or_env_ref;
 use hermes_agent::session_persistence::{persist_gateway_result, SessionPersistence};
 use hermes_agent::smart_model_routing::ApiMode;
 use hermes_agent::{
@@ -45,7 +46,8 @@ use hermes_core::{AgentError, LlmProvider, Message, MessageRole, StreamChunk};
 use hermes_gateway::gateway::{GatewayConfig as RuntimeGatewayConfig, IncomingMessage};
 use hermes_gateway::{DmManager, Gateway, GatewayRuntimeContext, SessionManager};
 use hermes_provider_runtime::{
-    build_provider as build_runtime_provider, select_startup_model_with_fallback,
+    active_llm_provider_config, build_provider as build_runtime_provider,
+    normalize_runtime_provider_name, select_startup_model_with_fallback,
 };
 use hermes_tools::ToolRegistry;
 use serde::{Deserialize, Serialize};
@@ -668,7 +670,12 @@ fn rpc_harness_autonomy_payload(params: &Value) -> Value {
     .expect("autonomy is a built-in cockpit action")
 }
 
-fn main_runtime_from_model(model: Option<String>) -> Option<AuxiliaryMainRuntime> {
+/// The session's provider and model for helper calls, with the key and address
+/// saved in its entry, which a turn uses before any environment variable.
+fn main_runtime_from_model(
+    config: &GatewayConfig,
+    model: Option<String>,
+) -> Option<AuxiliaryMainRuntime> {
     let model = model?;
     let (provider, model_part) = model.split_once(':')?;
     let provider = provider.trim();
@@ -676,7 +683,16 @@ fn main_runtime_from_model(model: Option<String>) -> Option<AuxiliaryMainRuntime
     if provider.is_empty() || model_part.is_empty() {
         return None;
     }
-    Some(AuxiliaryMainRuntime::new(provider, model_part))
+    let entry =
+        active_llm_provider_config(config, provider, &normalize_runtime_provider_name(provider));
+    Some(AuxiliaryMainRuntime {
+        base_url: entry.and_then(|entry| entry.base_url.clone()),
+        api_key: entry
+            .and_then(|entry| entry.api_key.as_deref())
+            .and_then(resolve_api_key_literal_or_env_ref),
+        api_key_env: entry.and_then(|entry| entry.api_key_env.clone()),
+        ..AuxiliaryMainRuntime::new(provider, model_part)
+    })
 }
 
 async fn exec_rpc(
@@ -743,12 +759,13 @@ async fn exec_rpc(
             let user_id = http_user_id(rpc_param_str(&params, "user_id"));
             let main_runtime = match session_id.as_deref() {
                 Some(session_id) => main_runtime_from_model(
+                    &state.config,
                     state
                         .gateway
                         .effective_model_for_session(HTTP_PLATFORM, session_id, &user_id)
                         .await,
                 ),
-                None => main_runtime_from_model(state.config.model.clone()),
+                None => main_runtime_from_model(&state.config, state.config.model.clone()),
             };
             let (client, _summary) =
                 build_auxiliary_client_with_main_runtime(AuxiliaryConfig::default(), main_runtime);
@@ -1131,8 +1148,8 @@ mod tests {
     use super::*;
     use hermes_config::LlmProviderConfig;
     use hermes_provider_runtime::{
-        normalize_runtime_provider_name, provider_default_base_url, ARCEE_BASE_URL,
-        GEMINI_BASE_URL, GMI_BASE_URL, TENCENT_TOKENHUB_BASE_URL, XIAOMI_BASE_URL,
+        provider_default_base_url, ARCEE_BASE_URL, GEMINI_BASE_URL, GMI_BASE_URL,
+        TENCENT_TOKENHUB_BASE_URL, XIAOMI_BASE_URL,
     };
 
     #[test]
@@ -1148,6 +1165,32 @@ mod tests {
         for (alias, canonical, base_url) in cases {
             assert_eq!(normalize_runtime_provider_name(alias), canonical);
             assert_eq!(provider_default_base_url(canonical), Some(base_url));
+        }
+    }
+
+    #[test]
+    fn helper_calls_use_the_key_and_address_saved_for_the_model() {
+        let mut config = GatewayConfig::default();
+        for name in ["minimax", "minimax-cn"] {
+            config.llm_providers.insert(
+                name.to_string(),
+                LlmProviderConfig {
+                    api_key: Some(format!("{name}-key")),
+                    base_url: Some(format!("https://{name}.example/anthropic")),
+                    ..Default::default()
+                },
+            );
+        }
+
+        for (provider, saved) in [("minimax", "minimax"), ("minimax_cn", "minimax-cn")] {
+            assert_eq!(
+                main_runtime_from_model(&config, Some(format!("{provider}:MiniMax-M3"))),
+                Some(
+                    AuxiliaryMainRuntime::new(provider, "MiniMax-M3")
+                        .with_api_key(format!("{saved}-key"))
+                        .with_base_url(format!("https://{saved}.example/anthropic"))
+                )
+            );
         }
     }
 

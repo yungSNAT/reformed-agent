@@ -41,7 +41,7 @@ pub use handoff_switch::{
 };
 pub use hermes_agent::local_backends::LocalBackendSpec;
 use hermes_agent::provider_profiles::{
-    is_minimax_china, minimax_china_entry, resolve_api_key_literal_or_env_ref,
+    is_minimax, is_minimax_china, minimax_entry, resolve_api_key_literal_or_env_ref,
     resolve_provider_api_key_with_env_source,
 };
 pub use hermes_agent::provider_profiles::{
@@ -708,15 +708,16 @@ pub fn active_llm_provider_config<'a>(
 
 /// The `llm_providers` entry a provider build reads: the one named exactly `provider_name`,
 /// else the one named exactly `runtime_provider`, else the first by name of those named
-/// either in another case. MiniMax China has its own rule: see [`minimax_china_entry`].
+/// either in another case. The MiniMax names have their own rule: see [`minimax_entry`].
 pub fn active_llm_provider_entry<'a>(
     config: &'a GatewayConfig,
     provider_name: &str,
     runtime_provider: &str,
 ) -> Option<(&'a String, &'a LlmProviderConfig)> {
     let providers = &config.llm_providers;
-    if is_minimax_china(provider_name) {
-        return minimax_china_entry(providers, provider_name, |cfg| cfg.base_url.as_deref());
+    if is_minimax(provider_name) {
+        return minimax_entry(providers.keys(), provider_name)
+            .and_then(|name| providers.get_key_value(name));
     }
     providers
         .get_key_value(provider_name)

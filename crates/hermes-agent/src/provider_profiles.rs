@@ -16,7 +16,7 @@ use crate::local_backends;
 mod minimax;
 
 pub(crate) use minimax::apply_minimax_messages_reasoning;
-pub use minimax::{is_minimax_china, minimax_china_entry};
+pub use minimax::{is_minimax, is_minimax_china, minimax_entry};
 
 static HYDRATED_OAUTH_ENV_TOKENS: Mutex<BTreeMap<String, [u8; 32]>> = Mutex::new(BTreeMap::new());
 static OAUTH_FINGERPRINT_KEY: OnceLock<[u8; 32]> = OnceLock::new();

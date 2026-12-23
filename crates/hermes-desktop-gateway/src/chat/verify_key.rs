@@ -9,6 +9,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::time::Duration;
 
+use hermes_agent::provider_profiles::{is_minimax, is_minimax_china, minimax_entry};
 use hermes_provider_runtime::{
     is_strict_loopback_url, normalize_runtime_provider_name, verify_api_key,
     ApiKeyVerificationRequest, ApiKeyVerificationStatus, CloudEscalationPolicy,
@@ -217,23 +218,29 @@ pub(super) fn configured_base_url(
     let root = config?;
     let raw_lower = raw_provider.to_ascii_lowercase();
     if let Some(url) = root.get("llm_providers").and_then(|providers| {
-        [raw_lower.as_str(), runtime_provider]
-            .into_iter()
-            .find_map(|key| {
-                providers
-                    .get(key)
-                    .and_then(|entry| entry.get("base_url"))
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-            })
+        // A MiniMax key goes only to an address saved for its own service.
+        let names = if is_minimax(raw_provider) {
+            let own = minimax_entry(providers.as_object()?.keys(), raw_provider);
+            [own.map(String::as_str), None]
+        } else {
+            [Some(raw_lower.as_str()), Some(runtime_provider)]
+        };
+        names.into_iter().flatten().find_map(|key| {
+            providers
+                .get(key)
+                .and_then(|entry| entry.get("base_url"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
     }) {
         return Some(url.to_owned());
     }
     let model = root.get("model")?;
     let model_provider = model.get("provider").and_then(Value::as_str)?;
     let matches_provider = model_provider.eq_ignore_ascii_case(raw_provider)
-        || normalize_runtime_provider_name(model_provider) == runtime_provider;
+        || normalize_runtime_provider_name(model_provider) == runtime_provider
+            && is_minimax_china(model_provider) == is_minimax_china(raw_provider);
     if !matches_provider {
         return None;
     }

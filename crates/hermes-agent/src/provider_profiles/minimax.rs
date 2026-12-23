@@ -1,7 +1,5 @@
 //! MiniMax rules. MiniMax runs separate global and China services, each with
-//! its own keys, so a key must not follow the other service's address.
-
-use std::collections::HashMap;
+//! its own keys, so neither may use the other's saved entry.
 
 use hermes_core::providers::canonical_provider_id;
 use serde_json::{json, Value};
@@ -16,41 +14,25 @@ pub fn is_minimax_china(provider: &str) -> bool {
     canonical_provider_id(provider) == "minimax-cn"
 }
 
-/// The saved entry that the MiniMax China name `provider` reads: its own, in
-/// any spelling, else the `minimax` entry. A `minimax` entry with an address is
-/// left alone, because its key and address belong together. So is any `minimax`
-/// entry when the China key has its own variable, which is the key to send.
-pub fn minimax_china_entry<'a, C>(
-    providers: &'a HashMap<String, C>,
-    provider: &str,
-    address: impl Fn(&C) -> Option<&str>,
-) -> Option<(&'a String, &'a C)> {
-    let own_key = std::env::var("MINIMAX_CN_API_KEY").is_ok_and(|key| !key.trim().is_empty());
-    china_entry(providers, provider, address, own_key)
+/// Whether `provider` names MiniMax or MiniMax China, in any spelling.
+pub fn is_minimax(provider: &str) -> bool {
+    matches!(
+        canonical_provider_id(provider).as_str(),
+        "minimax" | "minimax-cn"
+    )
 }
 
-fn china_entry<'a, C>(
-    providers: &'a HashMap<String, C>,
+/// The saved entry, of those named `names`, that the MiniMax name `provider`
+/// reads: one for the same service in any spelling, its own spelling first.
+/// The other service's entry holds a key that this one must not be sent.
+pub fn minimax_entry<'a>(
+    names: impl Iterator<Item = &'a String>,
     provider: &str,
-    address: impl Fn(&C) -> Option<&str>,
-    own_key: bool,
-) -> Option<(&'a String, &'a C)> {
-    providers
-        .iter()
-        .filter(|&(name, entry)| {
-            is_minimax_china(name)
-                || (!own_key
-                    && canonical_provider_id(name) == "minimax"
-                    && address(entry).is_none_or(|url| url.trim().is_empty()))
-        })
-        .min_by_key(|&(name, _)| {
-            (
-                name != provider,
-                !is_minimax_china(name),
-                name != "minimax",
-                name.as_str(),
-            )
-        })
+) -> Option<&'a String> {
+    let service = canonical_provider_id(provider);
+    names
+        .filter(|name| canonical_provider_id(name) == service)
+        .min_by_key(|name| (*name != provider, **name != service, *name))
 }
 
 /// Moves the person's reasoning setting into the fields MiniMax documents for
@@ -168,54 +150,36 @@ mod tests {
         assert_eq!(shaped("MiniMax-M2.7", setting.clone()), setting);
     }
 
-    /// The entry `provider` reads, where each entry is its saved address.
-    fn read(entries: &[(&str, &str)], provider: &str) -> Option<String> {
-        let entries: HashMap<String, String> = entries
-            .iter()
-            .map(|(name, url)| (name.to_string(), url.to_string()))
-            .collect();
-        china_entry(&entries, provider, |url| Some(url.as_str()), false)
-            .map(|(name, _)| name.clone())
-    }
-
     #[test]
-    fn a_china_key_variable_leaves_the_global_entry_alone() {
-        let entries = HashMap::from([("minimax".to_string(), ())]);
-        for (own_key, found) in [(false, true), (true, false)] {
-            let entry = china_entry(&entries, "minimax-cn", |()| None, own_key);
-            assert_eq!(entry.is_some(), found, "{own_key}");
-        }
-    }
-
-    #[test]
-    fn china_names_read_their_own_entry_first() {
-        let global = ("minimax", "https://global.example");
-        let china = "https://china.example";
-        for provider in ["minimax-cn", "minimax_cn", "minimax-china"] {
-            assert_eq!(read(&[global], provider), None, "{provider}");
-            assert_eq!(
-                read(&[("minimax", " "), ("MiniMax", "")], provider).as_deref(),
-                Some("minimax"),
-                "{provider}"
-            );
-            assert_eq!(
-                read(&[("minimax", ""), ("Minimax-CN", china)], provider).as_deref(),
+    fn each_minimax_name_reads_only_its_own_services_entry() {
+        for (saved, provider, read) in [
+            (&["minimax", "mini-max"][..], "minimax-cn", None),
+            (
+                &["minimax", "Minimax-CN"],
+                "minimax-china",
                 Some("Minimax-CN"),
-                "{provider}"
-            );
+            ),
+            (
+                &["minimax-china", "minimax-cn", "minimax_cn"],
+                "minimax_cn",
+                Some("minimax_cn"),
+            ),
+            (
+                &["MiniMax-China", "minimax-cn"],
+                "minimax_cn",
+                Some("minimax-cn"),
+            ),
+            (&["minimax-cn", "minimax-china"], "minimax", None),
+            (&["minimax-cn", "mini-max"], "minimax", Some("mini-max")),
+            (&["minimax-cn", "minimax"], "mini-max", Some("minimax")),
+            (&["minimax-oauth", "openai"], "minimax", None),
+        ] {
+            let saved: Vec<String> = saved.iter().map(|name| name.to_string()).collect();
             assert_eq!(
-                read(
-                    &[
-                        ("minimax-china", china),
-                        ("minimax-cn", china),
-                        ("minimax_cn", china)
-                    ],
-                    provider
-                )
-                .as_deref(),
-                Some(provider)
+                minimax_entry(saved.iter(), provider).map(String::as_str),
+                read,
+                "{provider} with {saved:?}"
             );
         }
-        assert_eq!(read(&[("openai", "")], "minimax-cn"), None);
     }
 }
