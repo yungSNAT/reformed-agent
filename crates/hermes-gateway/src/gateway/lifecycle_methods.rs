@@ -486,7 +486,7 @@ impl Gateway {
     /// Returns the last adapter's error when adapters are registered and none starts.
     pub async fn start_all(&self) -> Result<(), GatewayError> {
         let adapters = self.adapters.read().await;
-        let mut started = 0;
+        let mut started = 0_usize;
         let mut last_error = None;
         for (name, adapter) in adapters.iter() {
             info!("Starting platform adapter: {}", name);
