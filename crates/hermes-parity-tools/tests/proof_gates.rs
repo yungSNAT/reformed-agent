@@ -312,7 +312,7 @@ fn workstream_report_counts_source_evidence_and_marks_deferred_work() {
     }
     write(
         "crates/hermes-cli/src/runtime_tool_wiring.rs",
-        "pub fn wire_gateway_messaging_backend() {}\npub fn wire_gateway_clarify_backend() {}\npub fn wire_stdio_clarify_backend() {}",
+        "pub fn wire_gateway_messaging_backend() {}\npub fn wire_cron_scheduler_backend() {}\npub fn wire_stdio_clarify_backend() {}",
     );
     write(
         "crates/hermes-cli/tests/e2e_cli.rs",

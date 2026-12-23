@@ -301,7 +301,6 @@ fn build_workstreams(
     let e2e = Regex::new(r"(?m)^fn e2e_").expect("CLI test pattern");
     let has_backend = [
         "wire_gateway_messaging_backend",
-        "wire_gateway_clarify_backend",
         "wire_stdio_clarify_backend",
     ]
     .iter()
@@ -327,7 +326,7 @@ fn build_workstreams(
         ], Py::dict([("wiring_sites_detected", wiring_sites.into())])),
         Workstream::new("WS3", "Tools/adapters parity", has_backend, &[
             "send_message tool wired to live gateway backend in gateway runtime.",
-            "clarify tool wired to channel backend in gateway and stdio backend in CLI runtimes.",
+            "clarify tool wired to stdio backend in CLI runtimes; chat platforms do not offer it.",
             "cronjob tool wired to live scheduler backend.",
         ], Py::dict([("runtime_wiring_functions", runtime_wiring.find_iter(&wiring).count().into())])),
         Workstream::new("WS4", "Skills parity", skills_documented, &[
