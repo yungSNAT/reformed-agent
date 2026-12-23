@@ -2757,4 +2757,4 @@ pub fn load_prefill_messages_file(path: &Path) -> Vec<hermes_core::Message> {
 include!("loader/env_bridges.rs");
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

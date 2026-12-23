@@ -2,6 +2,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
 
+use super::super::tests::settings_files::clear_env;
 use super::super::MANAGED_SCOPE_ENV;
 use super::files_allow_cloud;
 use crate::managed_gateway::test_lock::ENV_LOCK;
@@ -9,6 +10,7 @@ use crate::managed_gateway::test_lock::ENV_LOCK;
 /// The rule of a home that holds `files`, with `managed` as the managed folder.
 fn rule(files: &[(&str, &str)], managed: Option<&OsStr>) -> Result<bool, String> {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    clear_env();
     let home = tempfile::tempdir().unwrap();
     for (name, text) in files {
         fs::write(home.path().join(name), text).unwrap();
@@ -17,7 +19,7 @@ fn rule(files: &[(&str, &str)], managed: Option<&OsStr>) -> Result<bool, String>
         std::env::set_var(MANAGED_SCOPE_ENV, dir);
     }
     let rule = files_allow_cloud(home.path());
-    std::env::remove_var(MANAGED_SCOPE_ENV);
+    clear_env();
     rule
 }
 

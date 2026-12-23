@@ -3,10 +3,15 @@ use std::path::Path;
 use serde_json::json;
 
 use super::SafetyConfig;
+use crate::loader::tests::settings_files::clear_env;
+use crate::managed_gateway::test_lock::ENV_LOCK;
 use crate::{load_user_config_file, save_config_yaml, GatewayConfig};
 
+/// Loading writes environment variables: hold [`ENV_LOCK`] to call this.
 fn load(home: &Path) -> Result<bool, String> {
+    clear_env();
     let config = crate::load_config_keeping_env(home.to_str()).unwrap();
+    clear_env();
     config.safety.allows_cloud()
 }
 
@@ -19,6 +24,8 @@ fn a_rule_is_allow_or_never_and_anything_else_is_an_error() {
         (json!({"cloud_escalation": "NEVER"}), Some(false)),
         (json!({"cloud_escalation": "ask"}), Some(false)),
         (json!({"cloud_escalation": ""}), None),
+        (json!({"cloud_escalation": "bogus"}), None),
+        (json!({"cloud_escalation": 7}), None),
         (json!({"cloud_escalation": null}), None),
         (json!({"cloud_escalation": false}), None),
         (json!("never"), None),
@@ -32,6 +39,7 @@ fn a_rule_is_allow_or_never_and_anything_else_is_an_error() {
 fn the_strictest_settings_file_holds() {
     const NEVER: &str = "safety: {cloud_escalation: never}\n";
     const ALLOW: &str = "safety: {cloud_escalation: allow}\n";
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     for (user, overlay, expected) in [
         ("", "", Some(true)),
         ("max_turns: 9\n", ALLOW, Some(true)),
@@ -65,6 +73,7 @@ fn the_strictest_settings_file_holds() {
 
 #[test]
 fn saving_the_settings_keeps_the_section() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let home = tempfile::tempdir().unwrap();
     let path = home.path().join("config.yaml");
     std::fs::write(&path, "safety: {cloud_escalation: never, other: 1}\n").unwrap();
