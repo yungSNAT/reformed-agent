@@ -13,7 +13,6 @@ pub(crate) fn may_have_arrived(error: &GatewayError) -> bool {
 }
 
 /// Build the error for a message that was handed over but not confirmed.
-#[cfg(any(feature = "email", feature = "weixin"))]
 pub(super) fn unconfirmed_send(reason: &str) -> GatewayError {
     GatewayError::SendFailed(format!("{reason}; the message may have been delivered"))
 }

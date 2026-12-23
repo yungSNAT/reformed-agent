@@ -15,6 +15,7 @@ use hermes_core::traits::{image_fallback_text, ParseMode, PlatformAdapter};
 
 use crate::adapter::{AdapterProxyConfig, BasePlatformAdapter};
 use crate::platforms::helpers::download_media_url;
+use crate::platforms::send_limit::platform_wait;
 use crate::platforms::signal_rate_limit;
 
 // ---------------------------------------------------------------------------
@@ -178,12 +179,14 @@ impl SignalAdapter {
         let b64 = base64::engine::general_purpose::STANDARD.encode(file_bytes);
 
         let started = Instant::now();
-        let waited = {
+        let waited = platform_wait(async {
             let mut scheduler = scheduler.lock().await;
-            scheduler.acquire(1).await.map_err(|err| {
-                GatewayError::SendFailed(format!("Signal attachment scheduler error: {err}"))
-            })?
-        };
+            scheduler.acquire(1).await
+        })
+        .await
+        .map_err(|err| {
+            GatewayError::SendFailed(format!("Signal attachment scheduler error: {err}"))
+        })?;
         if waited >= signal_rate_limit::SIGNAL_BATCH_PACING_NOTICE_THRESHOLD {
             let waited_fmt = signal_rate_limit::format_wait(waited);
             debug!(
@@ -578,6 +581,7 @@ impl PlatformAdapter for SignalAdapter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platforms::send_limit::{counted_from, limit_send};
     use serde_json::json;
     use wiremock::matchers::{body_partial_json, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -861,6 +865,34 @@ mod tests {
             ("a**b".into(), vec!["0:4:ITALIC".into()])
         );
         assert_eq!(markdown_to_signal("_a__").0, "_a__");
+    }
+
+    #[tokio::test]
+    async fn a_wait_for_the_attachment_rate_starts_the_send_limit_again() {
+        let server = MockServer::start().await;
+        Mock::given(path("/v2/send"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
+        let mut adapter = SignalAdapter::new(SignalConfig {
+            phone_number: "+15551234567".into(),
+            api_url: server.uri(),
+            proxy: AdapterProxyConfig::default(),
+        })
+        .unwrap();
+        adapter.client = Client::builder().no_proxy().build().unwrap();
+        let scheduler =
+            tokio::sync::Mutex::new(signal_rate_limit::SignalAttachmentScheduler::default());
+        let send = async {
+            let began = counted_from();
+            let sent = adapter
+                .send_file_bytes_with_scheduler("+1", b"x", None, &scheduler)
+                .await;
+            sent.unwrap();
+            assert!(counted_from() > began);
+            Ok(())
+        };
+        limit_send(send).await.unwrap();
     }
 
     #[tokio::test]

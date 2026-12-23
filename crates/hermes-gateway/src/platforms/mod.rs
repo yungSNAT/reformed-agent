@@ -82,6 +82,7 @@ pub mod webhook_auth;
 pub mod webhook_replay;
 
 pub mod helpers;
+pub(crate) mod send_limit;
 pub(crate) mod unconfirmed;
 
 #[cfg(any(

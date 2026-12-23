@@ -1039,9 +1039,13 @@ impl Gateway {
             text,
             options.delivery_audit_label.as_deref(),
         )?;
-        adapter
-            .send_message_with_options(chat_id, prepared.as_ref(), parse_mode, options)
-            .await
+        limit_send(adapter.send_message_with_options(
+            chat_id,
+            prepared.as_ref(),
+            parse_mode,
+            options,
+        ))
+        .await
     }
 
     async fn send_message_with_options(
@@ -1091,14 +1095,13 @@ impl Gateway {
 
         let mut delivered = !cleaned.is_empty();
         for image in images {
-            let sent = adapter
-                .send_image_url_threaded(
-                    chat_id,
-                    &image.url,
-                    image.alt_text.as_deref(),
-                    options.thread_id.as_deref(),
-                )
-                .await;
+            let sent = limit_send(adapter.send_image_url_threaded(
+                chat_id,
+                &image.url,
+                image.alt_text.as_deref(),
+                options.thread_id.as_deref(),
+            ))
+            .await;
             let fallback = image_fallback_text(&image.url, image.alt_text.as_deref());
             Self::finish_native_send(
                 &adapter,
@@ -1138,9 +1141,13 @@ impl Gateway {
                 continue;
             };
 
-            let sent = adapter
-                .send_file_with_options(chat_id, validated_path, None, options.clone())
-                .await;
+            let sent = limit_send(adapter.send_file_with_options(
+                chat_id,
+                validated_path,
+                None,
+                options.clone(),
+            ))
+            .await;
             let fallback = format!("[media attachment] {validated_path}");
             Self::finish_native_send(
                 &adapter,
@@ -1184,9 +1191,7 @@ impl Gateway {
         let adapter = self.get_adapter(platform).await.ok_or_else(|| {
             GatewayError::Platform(format!("No adapter registered for platform: {}", platform))
         })?;
-        adapter
-            .send_or_update_status(chat_id, status_key, text, parse_mode)
-            .await
+        limit_send(adapter.send_or_update_status(chat_id, status_key, text, parse_mode)).await
     }
 
     /// Send a file to a specific platform chat with an optional caption.
@@ -1206,7 +1211,7 @@ impl Gateway {
         let validated_path = validated_path.to_str().ok_or_else(|| {
             GatewayError::SendFailed("Refusing to deliver non-UTF-8 local file path".to_string())
         })?;
-        adapter.send_file(chat_id, validated_path, caption).await
+        limit_send(adapter.send_file(chat_id, validated_path, caption)).await
     }
 
     // -----------------------------------------------------------------------
