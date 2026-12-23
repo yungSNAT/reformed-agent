@@ -66,9 +66,9 @@ fn skills_parser_uses_only_the_first_name_for_check() {
 fn skills_parser_normalizes_update_apply_flags() {
     for flag in ["--apply", "--APPLY", "-a", "-A"] {
         assert_invocation(
-            &["UPDATE", "ignored", flag],
+            &["UPDATE", "MySkill", flag, "ignored"],
             Some("update"),
-            None,
+            Some("MySkill"),
             Some("--apply"),
         );
     }
@@ -79,6 +79,12 @@ fn skills_parser_normalizes_update_apply_flags() {
         Some("update"),
         None,
         None,
+    );
+    assert_invocation(
+        &["update", "--Force", "MySkill", "--apply"],
+        Some("update"),
+        Some("MySkill"),
+        Some("--force --apply"),
     );
 }
 
@@ -154,6 +160,21 @@ async fn skills_cli_passes_extra_arguments_and_combines_output() {
         .await
         .expect("run the regular extra argument fixture");
     assert!(output.contains("1 passed; 0 failed"), "{output}");
+}
+
+#[tokio::test]
+async fn skills_cli_passes_update_flags() {
+    // libtest names the first option it does not know, which shows what was passed.
+    for (args, flag) in [
+        (&["update", "notes", "--force"][..], "force"),
+        (&["update", "notes", "--apply"][..], "apply"),
+    ] {
+        let invocation = parse_skills_slash_invocation(args).expect("valid /skills arguments");
+        let output = run_skills_subcommand_via_cli(&invocation)
+            .await
+            .expect("run the argument fixture");
+        assert!(output.contains(&format!("'{flag}'")), "{args:?}: {output}");
+    }
 }
 
 #[tokio::test]

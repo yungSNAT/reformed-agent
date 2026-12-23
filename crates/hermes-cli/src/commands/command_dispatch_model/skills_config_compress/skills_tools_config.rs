@@ -54,17 +54,20 @@ fn parse_skills_slash_invocation(args: &[&str]) -> Result<SkillsSlashInvocation,
             extra: None,
         },
         "update" => {
-            let apply = rest
-                .iter()
-                .any(|v| matches!(v.to_ascii_lowercase().as_str(), "--apply" | "-a"));
+            let mut name = None;
+            let mut flags = Vec::new();
+            for value in rest {
+                match value.to_ascii_lowercase().as_str() {
+                    "--apply" | "-a" => flags.push("--apply"),
+                    "--force" => flags.push("--force"),
+                    flag if flag.starts_with('-') => {}
+                    _ => name = name.or(Some(value.to_string())),
+                }
+            }
             SkillsSlashInvocation {
                 action: Some(action),
-                name: None,
-                extra: if apply {
-                    Some("--apply".to_string())
-                } else {
-                    None
-                },
+                name,
+                extra: build_joined(&flags),
             }
         }
         "snapshot" => SkillsSlashInvocation {
@@ -107,7 +110,10 @@ async fn run_skills_subcommand_via_cli(
         cmd.arg(name);
     }
     if let Some(extra) = invocation.extra.as_deref() {
-        if matches!(invocation.action.as_deref(), Some("opt-out" | "opt-in")) {
+        if matches!(
+            invocation.action.as_deref(),
+            Some("opt-out" | "opt-in" | "update")
+        ) {
             for arg in extra.split_whitespace() {
                 cmd.arg(arg);
             }

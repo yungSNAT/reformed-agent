@@ -271,13 +271,14 @@ hermes skills search https://mintlify.com/docs --source well-known
 hermes skills inspect openai/skills/k8s           # Preview before installing
 hermes skills install openai/skills/k8s           # Install with security scan
 hermes skills install official/security/1password
-hermes skills install skills-sh/vercel-labs/json-render/json-render-react --force
+hermes skills install skills-sh/vercel-labs/json-render/json-render-react
 hermes skills install well-known:https://mintlify.com/docs/.well-known/skills/mintlify
 hermes skills install https://sharethis.chat/SKILL.md              # Direct URL (single-file SKILL.md)
 hermes skills install https://example.com/SKILL.md --name my-skill # Override name when frontmatter has none
 hermes skills list --source hub                   # List hub-installed skills
 hermes skills check                               # Check installed hub skills for upstream updates
-hermes skills update                              # Reinstall hub skills with upstream changes when needed
+hermes skills update                              # List hub skills with upstream changes
+hermes skills update --apply                      # Install those changes, keeping skills you have edited
 hermes skills audit                               # Re-scan all hub skills for security
 hermes skills uninstall k8s                       # Remove a hub skill
 hermes skills reset google-workspace              # Un-stick a bundled skill from "user-modified" (see below)
@@ -327,7 +328,7 @@ This is Vercel's public skills directory. Hermes can search it directly, inspect
 ```bash
 hermes skills search react --source skills-sh
 hermes skills inspect skills-sh/vercel-labs/json-render/json-render-react
-hermes skills install skills-sh/vercel-labs/json-render/json-render-react --force
+hermes skills install skills-sh/vercel-labs/json-render/json-render-react
 ```
 
 #### 3. Well-known skill endpoints (`well-known`)
@@ -416,7 +417,7 @@ hermes skills install https://example.com/SKILL.md --name sharethis-chat
 
 Trust level is always `community` — the same security scan runs as for every other source. The URL is stored as the install identifier, so `hermes skills update` re-fetches from the same URL automatically when you want to refresh.
 
-### Security scanning and `--force`
+### Security scanning
 
 All hub-installed skills go through a **security scanner** that checks for data exfiltration, prompt injection, destructive commands, supply-chain signals, and other threats.
 
@@ -428,15 +429,9 @@ All hub-installed skills go through a **security scanner** that checks for data 
 - upstream security audit statuses
 - well-known index/endpoint URLs
 
-Use `--force` when you have reviewed a third-party skill and want to override a non-dangerous policy block:
-
-```bash
-hermes skills install skills-sh/anthropics/skills/pdf --force
-```
-
 Important behavior:
-- `--force` can override policy blocks for caution/warn-style findings.
-- `--force` does **not** override a `dangerous` scan verdict.
+- No flag skips the scan. `--force` works only with `skills update`.
+- `install` does not replace a skill that you wrote or edited. Uninstall that skill first.
 - Official optional skills (`official/...`) are treated as built-in trust and do not show the third-party warning panel.
 
 ### Trust levels
@@ -446,17 +441,20 @@ Important behavior:
 | `builtin` | Ships with Hermes | Always trusted |
 | `official` | `optional-skills/` in the repo | Built-in trust, no third-party warning |
 | `trusted` | Trusted registries/repos such as `openai/skills`, `anthropics/skills` | More permissive policy than community sources |
-| `community` | Everything else (`skills.sh`, well-known endpoints, custom GitHub repos, most marketplaces) | Non-dangerous findings can be overridden with `--force`; `dangerous` verdicts stay blocked |
+| `community` | Everything else (`skills.sh`, well-known endpoints, custom GitHub repos, most marketplaces) | Skills that the scan blocks stay blocked |
 
 ### Update lifecycle
 
 The hub now tracks enough provenance to re-check upstream copies of installed skills:
 
 ```bash
-hermes skills check          # Report which installed hub skills changed upstream
-hermes skills update         # Reinstall only the skills with updates available
-hermes skills update react   # Update one specific installed hub skill
+hermes skills update                 # Report which installed hub skills changed upstream
+hermes skills update --apply         # Install the updates
+hermes skills update react --apply   # Update one specific installed hub skill
+hermes skills update react --force   # Update it even if you have edited it, losing your edits
 ```
+
+An update keeps any skill you have edited since it was installed, and names the files that differ from the new version. Files a skill's own setup adds to its folder also count as edits.
 
 This uses the stored source identifier plus the current upstream bundle content hash to detect drift.
 

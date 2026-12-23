@@ -1011,6 +1011,9 @@ mod skill_search;
 #[path = "command_cli_chat_skills/snapshot_ops.rs"]
 mod skill_snapshot;
 
+#[path = "command_cli_chat_skills/update_apply.rs"]
+mod skill_update;
+
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "command_cli_chat_skills_coverage_gen.rs"]
 mod coverage_gen_commands_command_cli_chat_skills;

@@ -395,13 +395,33 @@ fn skills_update_reports_each_unavailable_source_and_preserves_local_skills() {
         .unwrap();
     let proxy = format!("http://{}", socket.local_addr().unwrap());
     let output = success_text(
-        skills(root, &["update", "--extra=--apply"])
+        skills(root, &["update", "--apply"])
             .env("HTTPS_PROXY", &proxy)
             .env("HTTP_PROXY", &proxy)
             .env("ALL_PROXY", &proxy)
             .assert(),
     );
+    let named = success_text(
+        skills(root, &["update", "tap-notes", "--apply", "--force"])
+            .env("HTTPS_PROXY", &proxy)
+            .env("HTTP_PROXY", &proxy)
+            .env("ALL_PROXY", &proxy)
+            .assert(),
+    );
+    assert!(named.contains("tap-notes"), "{named}");
+    assert!(!named.contains("branch-notes"), "{named}");
     drop(socket);
+    for (args, reason) in [
+        (
+            ["update", "absent"],
+            "'absent' is not a hub-installed skill",
+        ),
+        (["install", "--force"], "only work with `skills update`"),
+    ] {
+        let refused = skills(root, &args).assert().failure();
+        let stderr = String::from_utf8_lossy(&refused.get_output().stderr).into_owned();
+        assert!(stderr.contains(reason), "{stderr}");
+    }
 
     for (name, _, _, error) in cases {
         assert!(
