@@ -1,6 +1,6 @@
 //! Check the resolved built-in colours, including the fallback status fields.
 
-use super::{Color, Theme};
+use super::Color;
 use crate::skin_engine::{resolve_theme, BUILTIN_SKINS};
 use ratatui::style::Modifier;
 
@@ -31,14 +31,9 @@ fn luminance(colour: Color) -> f64 {
     super::luminance(r, g, b)
 }
 
-fn check(theme: &Theme, text: Color, fill: Color) {
+fn contrast(text: Color, fill: Color) -> f64 {
     let (a, b) = (luminance(text), luminance(fill));
-    let contrast = (a.max(b) + 0.05) / (a.min(b) + 0.05);
-    assert!(
-        contrast >= 4.5,
-        "{}: {text:?} on {fill:?} gives {contrast:.2}:1",
-        theme.name
-    );
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
 #[test]
@@ -70,10 +65,17 @@ fn every_skin_has_distinct_readable_styles() {
     for &(name, _) in BUILTIN_SKINS {
         let theme = resolve_theme(name);
         assert_eq!(theme.name, name);
+        let check = |text: Color, fill: Color| {
+            let ratio = contrast(text, fill);
+            assert!(
+                ratio >= 4.5,
+                "{name}: {text:?} on {fill:?} gives {ratio:.2}:1"
+            );
+        };
         let c = theme.colors.to_ratatui_colors();
         luminance(c.primary);
         let selection = c.selection_style();
-        check(&theme, selection.fg.unwrap(), selection.bg.unwrap());
+        check(selection.fg.unwrap(), selection.bg.unwrap());
         for text in [
             c.foreground,
             c.secondary,
@@ -82,7 +84,7 @@ fn every_skin_has_distinct_readable_styles() {
             c.warning,
             c.success,
         ] {
-            check(&theme, text, c.background);
+            check(text, c.background);
         }
         for text in [
             c.status_bar_text,
@@ -93,8 +95,8 @@ fn every_skin_has_distinct_readable_styles() {
             c.status_bar_bad,
             c.status_bar_critical,
         ] {
-            check(&theme, text, c.status_bar_bg);
-            check(&theme, text, c.background);
+            check(text, c.status_bar_bg);
+            check(text, c.background);
         }
         let s = theme.resolved_styles();
         assert!(s.error.add_modifier.contains(Modifier::BOLD), "{name}");
@@ -113,14 +115,12 @@ fn every_skin_has_distinct_readable_styles() {
             s.error,
         ] {
             check(
-                &theme,
                 style.fg.unwrap_or(c.foreground),
                 style.bg.unwrap_or(c.background),
             );
         }
         // The assistant label keeps its fill, but its body uses the canvas.
         assert_eq!(s.assistant_response.bg, Some(c.background));
-        check(&theme, s.assistant_response.fg.unwrap(), c.background);
         let rendering = (c, theme.styles);
         assert!(
             !seen.contains(&rendering),

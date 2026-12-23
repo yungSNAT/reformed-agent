@@ -130,11 +130,12 @@ fn palette_selected_commands_contrast_even_when_the_canvas_matches_the_fill() {
         (Color::Indexed(243), black),
         (Color::Indexed(255), black),
     ] {
-        assert_selected_command(fill, text, fill);
+        assert_eq!(selected_command_colours(fill), (text, fill));
     }
 }
 
-fn assert_selected_command(fill: Color, text: Color, background: Color) {
+/// Text and background colours of the selected command drawn over `fill`.
+fn selected_command_colours(fill: Color) -> (Color, Color) {
     let mut colors = crate::theme::light_theme().colors.to_ratatui_colors();
     colors.background = fill;
     colors.status_bar_strong = fill;
@@ -158,7 +159,7 @@ fn assert_selected_command(fill: Color, text: Color, background: Color) {
         .iter()
         .find(|cell| cell.symbol() == "/")
         .expect("selected command");
-    assert_eq!((command.fg, command.bg), (text, background), "{fill:?}");
+    (command.fg, command.bg)
 }
 
 #[test]
@@ -189,7 +190,11 @@ fn palette_selection_uses_a_readable_fill_when_neither_ink_is_legible() {
     .into_iter()
     .chain((0..16).map(Color::Indexed))
     {
-        assert_selected_command(fill, Color::Rgb(229, 228, 226), Color::Rgb(102, 2, 60));
+        assert_eq!(
+            selected_command_colours(fill),
+            (Color::Rgb(229, 228, 226), Color::Rgb(102, 2, 60)),
+            "{fill:?}"
+        );
     }
 }
 
