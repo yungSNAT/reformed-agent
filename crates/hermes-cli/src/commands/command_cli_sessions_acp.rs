@@ -1809,7 +1809,7 @@ async fn whatsapp_setup_with_base(api_base: &str) -> Result<(), hermes_core::Age
         config_path.display()
     );
     println!("Phone Number ID: {}", phone_number_id);
-    println!("\nRun `hermes whatsapp status` to verify.");
+    println!("\nRun `reformed whatsapp status` to verify.");
     Ok(())
 }
 
@@ -1818,7 +1818,7 @@ async fn whatsapp_status() -> Result<(), hermes_core::AgentError> {
     let config_path = hermes_config::hermes_home().join("config.yaml");
     if !config_path.exists() {
         println!("WhatsApp: not configured");
-        println!("Run `hermes whatsapp setup` to configure.");
+        println!("Run `reformed whatsapp setup` to configure.");
         return Ok(());
     }
 
@@ -1833,7 +1833,7 @@ async fn whatsapp_status() -> Result<(), hermes_core::AgentError> {
     match wa {
         None => {
             println!("WhatsApp: not configured");
-            println!("Run `hermes whatsapp setup` to configure.");
+            println!("Run `reformed whatsapp setup` to configure.");
         }
         Some(wa_cfg) => {
             let phone_id = wa_cfg
