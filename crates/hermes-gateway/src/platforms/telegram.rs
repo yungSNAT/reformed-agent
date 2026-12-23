@@ -347,6 +347,20 @@ pub struct TelegramMessage {
     pub message_thread_id: Option<i64>,
     #[serde(default)]
     pub is_topic_message: Option<bool>,
+    /// Origin of a forwarded message, kept raw so a new origin type still parses.
+    #[serde(default)]
+    pub forward_origin: Option<serde_json::Value>,
+    /// Date of a forwarded message's original. Servers older than Bot API 7.0
+    /// send this and no `forward_origin`.
+    #[serde(default)]
+    pub forward_date: Option<i64>,
+}
+
+impl TelegramMessage {
+    /// Whether the sender forwarded this message rather than writing it.
+    pub fn is_forwarded(&self) -> bool {
+        self.forward_origin.is_some() || self.forward_date.is_some()
+    }
 }
 
 /// Telegram message entity metadata for mention/bot-command gates.
@@ -533,6 +547,8 @@ pub struct IncomingMessage {
     pub message_thread_id: Option<i64>,
     pub chat_type: ChatKind,
     pub is_group: bool,
+    /// Whether the text was forwarded, so it is never a command.
+    pub is_forwarded: bool,
     /// If this is a callback query, its ID (needed for `answerCallbackQuery`).
     pub callback_query_id: Option<String>,
     /// Data payload from a callback query button press.
@@ -628,7 +644,12 @@ impl TelegramTextBatcher {
         if let Some(batch) = pending {
             batch.parts.push(text);
             batch.ready_at = ready_at;
-            batch.message = message;
+            // One forwarded part marks it all, so the joined text never runs as a command.
+            let is_forwarded = batch.message.is_forwarded || message.is_forwarded;
+            batch.message = IncomingMessage {
+                is_forwarded,
+                ..message
+            };
         } else {
             self.pending.push(PendingTextBatch {
                 message,
