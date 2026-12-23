@@ -122,6 +122,48 @@ async fn parts_of_a_long_message_wait_their_turn_in_one_thread() {
 }
 
 #[tokio::test]
+async fn later_parts_follow_the_thread_google_used() {
+    let moved = "spaces/AAA/threads/T2";
+    let named = |name: &str| json!({"thread": {"name": name}}).to_string();
+    for (reply, expected) in [
+        (named(moved), moved),
+        // The part was delivered, so a reply without a usable thread must not fail the send.
+        (named("spaces/BBB/threads/T2"), THREAD),
+        (json!({"thread": {}}).to_string(), THREAD),
+        ("not JSON".to_owned(), THREAD),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(reply.as_str()))
+            .mount(&server)
+            .await;
+        let adapter = quick_adapter(&server);
+        adapter
+            .send_message_threaded(SPACE, &parts(3), None, Some(THREAD))
+            .await
+            .expect("threaded reply");
+        adapter
+            .send_message(SPACE, &parts(2), None)
+            .await
+            .expect("new thread");
+
+        let threads: Vec<Value> = requests(&server)
+            .await
+            .iter()
+            .map(|request| body(request)["thread"].clone())
+            .collect();
+        assert_eq!(threads.len(), 5, "{reply}");
+        assert_eq!(threads[0], json!({"name": THREAD}), "{reply}");
+        for thread in &threads[1..3] {
+            assert_eq!(*thread, json!({"name": expected}), "{reply}");
+        }
+        // Parts that share a key stay together without reading the reply.
+        assert!(threads[3]["threadKey"].is_string(), "{reply}");
+        assert_eq!(threads[3], threads[4], "{reply}");
+    }
+}
+
+#[tokio::test]
 async fn every_write_to_a_space_waits_its_turn() {
     let server = accepting_server().await;
     let adapter = paced_adapter(&server);
@@ -191,6 +233,11 @@ async fn failure_after_the_first_part_reports_what_was_delivered() {
             rendered.matches("Google Chat send").count(),
             1,
             "{rendered}"
+        );
+        assert_ne!(
+            error.send_error_kind(),
+            SendErrorKind::Transient,
+            "HTTP {status}: {rendered}"
         );
         assert_eq!(matches!(error, GatewayError::Auth(_)), status == 401);
         assert_eq!(rendered.contains("retry after 7s"), status == 429);

@@ -358,7 +358,8 @@ impl PlatformAdapter for GoogleChatAdapter {
         let body = text_body(&rendered);
         let label = "Google Chat edit";
         self.send_authed_request(chat_id, Method::PATCH, &url, Some(&body), label)
-            .await
+            .await?;
+        Ok(())
     }
 
     async fn delete_message(&self, chat_id: &str, message_id: &str) -> Result<bool, GatewayError> {

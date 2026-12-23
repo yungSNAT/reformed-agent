@@ -12,6 +12,7 @@ use hermes_core::errors::GatewayError;
 
 use super::format::validate_thread_name;
 use super::GoogleChatAdapter;
+use crate::relay::http_guard::{read_bounded_json, SMALL_HTTP_BODY_MAX_BYTES};
 
 /// Google allows each space 1 write per second, shared by all of its Chat apps.
 pub(super) const WRITE_INTERVAL: Duration = Duration::from_secs(1);
@@ -44,6 +45,14 @@ fn message_thread(
     Ok(Some(json!({"name": valid})))
 }
 
+/// Read which thread Google put a message in, or `None` if its reply does not say.
+async fn reply_thread(space: &str, reply: Response) -> Option<Value> {
+    let message: Value = read_bounded_json(reply, SMALL_HTTP_BODY_MAX_BYTES)
+        .await
+        .ok()?;
+    message_thread(space, message["thread"]["name"].as_str(), 1).ok()?
+}
+
 impl GoogleChatAdapter {
     pub(super) async fn post_chunks(
         &self,
@@ -52,18 +61,25 @@ impl GoogleChatAdapter {
         thread_id: Option<&str>,
     ) -> Result<(), GatewayError> {
         let mut url = format!("{}/{space}/messages", self.api_base);
-        let thread = message_thread(space, thread_id, chunks.len())?;
+        let mut thread = message_thread(space, thread_id, chunks.len())?;
         if thread.is_some() {
             url.push_str("?messageReplyOption=REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD");
         }
+        let mut last_reply = None;
         for (delivered, chunk) in chunks.iter().enumerate() {
+            // Google starts a new thread if the named one is gone. Later parts must follow it.
+            if let (Some(_), Some(reply)) = (thread_id, last_reply.take()) {
+                thread = reply_thread(space, reply).await.or(thread);
+            }
             let mut body = text_body(chunk);
             if let Some(thread) = &thread {
                 body["thread"] = thread.clone();
             }
-            self.send_authed_request(space, Method::POST, &url, Some(&body), SEND_LABEL)
+            let reply = self
+                .send_authed_request(space, Method::POST, &url, Some(&body), SEND_LABEL)
                 .await
                 .map_err(|error| after_partial_delivery(error, delivered, chunks.len()))?;
+            last_reply = Some(reply);
         }
         Ok(())
     }
@@ -89,7 +105,7 @@ impl GoogleChatAdapter {
         url: &str,
         body: Option<&Value>,
         label: &str,
-    ) -> Result<(), GatewayError> {
+    ) -> Result<Response, GatewayError> {
         let mut req = self
             .client
             .request(method, url)
@@ -105,7 +121,7 @@ impl GoogleChatAdapter {
         if !resp.status().is_success() {
             return Err(classify_status_error(resp, label));
         }
-        Ok(())
+        Ok(resp)
     }
 }
 
