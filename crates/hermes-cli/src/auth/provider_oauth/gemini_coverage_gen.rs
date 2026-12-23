@@ -244,37 +244,52 @@ fn callback_ignores_unusable_requests_until_a_valid_code_arrives() {
     assert_callback_response(
         invalid,
         "400 Bad Request",
-        "<html><body><h1>Invalid callback</h1></body></html>",
+        &crate::lumio::error_page("Invalid callback"),
     );
     assert_callback_response(
         wrong_path,
         "404 Not Found",
-        "<html><body><h1>Not found</h1></body></html>",
+        &crate::lumio::error_page("Not found"),
     );
     assert_callback_response(
         no_code,
         "400 Bad Request",
-        "<html><body><h1>Missing authorization code</h1></body></html>",
+        &crate::lumio::error_page("Missing authorization code"),
     );
     assert_callback_response(
         valid,
         "200 OK",
-        "<html><body><h1>Signed in to Google</h1><p>You can close this tab and return to Hermes.</p></body></html>",
+        &crate::lumio::success_page(""),
     );
 }
 
 #[test]
 fn callback_rejects_provider_errors_and_incorrect_state() {
-    for (query, error, body) in [
+    for (query, error, message) in [
         (
-            "code=unused&state=wrong&error=%20consent%20d%C3%A9clined%20",
+            "code=unused&error=%20consent%20d%C3%A9clined%20",
             "Google OAuth authorization failed: consent déclined",
-            "<html><body><h1>Google sign-in failed</h1><p>consent déclined</p></body></html>",
+            "Google sign-in failed: consent déclined",
+        ),
+        (
+            "state=expected&error=%3Cscript%3Ealert(1)%3C/script%3E%26",
+            "Google OAuth authorization failed: <script>alert(1)</script>&",
+            "Google sign-in failed: <script>alert(1)</script>&",
+        ),
+        (
+            "state=wrong&error=access_denied",
+            "Google OAuth callback state mismatch",
+            "State mismatch",
+        ),
+        (
+            "code=unused",
+            "Google OAuth callback state mismatch",
+            "State mismatch",
         ),
         (
             "code=unused&state=wrong",
             "Google OAuth callback state mismatch",
-            "<html><body><h1>State mismatch</h1></body></html>",
+            "State mismatch",
         ),
     ] {
         let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback callback");
@@ -286,8 +301,26 @@ fn callback_rejects_provider_errors_and_incorrect_state() {
             ),
             error
         );
-        assert_callback_response(client, "400 Bad Request", body);
+        assert_callback_response(
+            client,
+            "400 Bad Request",
+            &crate::lumio::error_page(message),
+        );
     }
+}
+
+#[test]
+fn callback_page_escapes_markup_in_the_provider_error() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback callback");
+    let mut client = queue_callback(
+        &listener,
+        &format!("{GEMINI_CALLBACK_PATH}?state=expected&error=%3Cscript%3Ealert(1)%3C/script%3E"),
+    );
+    assert!(wait_for_gemini_oauth_callback(&listener, "expected", 1).is_err());
+    let mut response = String::new();
+    client.read_to_string(&mut response).expect("read page");
+    assert!(response.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+    assert!(!response.contains("<script"));
 }
 
 #[test]
