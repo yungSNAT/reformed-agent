@@ -179,6 +179,74 @@ def test_pending_auth_is_saved_owner_only(setup_module):
     assert json.loads(setup_module.PENDING_AUTH_PATH.read_text(encoding="utf-8"))["code_verifier"] == "v"
 
 
+@pytest.mark.parametrize("gws", [True, False])
+def test_docs_name_further_tabs_and_append_refuses_them(tmp_path, monkeypatch, capsys, gws):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    spec = importlib.util.spec_from_file_location(
+        "google_api_tabs_test", SCRIPT_PATH.with_name("google_api.py")
+    )
+    api = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(api)
+
+    def tab(title, text, children=()):
+        paragraph = {"elements": [{"textRun": {"content": text}}]}
+        content = [{"endIndex": len(text) + 1, "paragraph": paragraph}]
+        return {
+            "tabProperties": {"title": title},
+            "documentTab": {"body": {"content": content}},
+            "childTabs": list(children),
+        }
+
+    doc = {"title": "Plan", "documentId": "doc-1"}
+    writes = []
+
+    def run_gws(parts, *, params=None, body=None):
+        if parts[-1] == "get":
+            assert params == {"documentId": "doc-1", "includeTabsContent": True}
+            return dict(doc)
+        writes.append(body["requests"][0]["insertText"])
+        return {}
+
+    class Documents:
+        def documents(self):
+            return self
+
+        def get(self, **params):
+            return types.SimpleNamespace(execute=lambda: run_gws(["get"], params=params))
+
+        def batchUpdate(self, documentId, body):
+            return types.SimpleNamespace(execute=lambda: run_gws(["batchUpdate"], body=body))
+
+    monkeypatch.setattr(api, "_gws_binary", lambda: "gws" if gws else None)
+    monkeypatch.setattr(api, "_run_gws", run_gws)
+    monkeypatch.setattr(api, "build_service", lambda *_: Documents())
+    args = types.SimpleNamespace(doc_id="doc-1", text="More")
+
+    doc["tabs"] = [tab("One", "First\n", [tab("Nested", "Second\n")]), tab("Last", "Third\n")]
+    api.docs_get(args)
+    result = json.loads(capsys.readouterr().out)
+    assert result["body"] == "First\n"
+    assert result["warning"].endswith(": Nested, Last")
+    with pytest.raises(SystemExit) as stopped:
+        api.docs_append(args)
+    assert stopped.value.code == 1
+    assert "Nested, Last" in capsys.readouterr().err
+    assert writes == []
+
+    # One tab, or a reply with no `tabs` at all, reads and writes as before.
+    doc["tabs"] = [tab("One", "First\n")]
+    for legacy in (False, True):
+        if legacy:
+            doc["body"] = doc.pop("tabs")[0]["documentTab"]["body"]
+        api.docs_get(args)
+        result = json.loads(capsys.readouterr().out)
+        assert result == {"title": "Plan", "documentId": "doc-1", "body": "First\n"}
+        api.docs_append(args)
+        assert json.loads(capsys.readouterr().out)["status"] == "appended"
+        assert writes.pop() == {"location": {"index": 6}, "text": "More\n"}
+
+
 def test_gws_bridge_refresh_writes_token_owner_only(monkeypatch, tmp_path):
     import io
     import urllib.request

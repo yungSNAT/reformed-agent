@@ -957,24 +957,39 @@ def sheets_create(args):
 # =========================================================================
 
 
-def docs_get(args):
-    if _gws_binary():
-        doc = _run_gws(["docs", "documents", "get"], params={"documentId": args.doc_id})
-        result = {
-            "title": doc.get("title", ""),
-            "documentId": doc.get("documentId", ""),
-            "body": _extract_doc_text(doc),
-        }
-        print(json.dumps(result, indent=2, ensure_ascii=False))
-        return
+def _flatten_doc_tabs(tabs: list[dict]) -> list[dict]:
+    """A Doc's tabs in reading order, nested tabs included."""
+    flat = []
+    for tab in tabs:
+        flat += [tab, *_flatten_doc_tabs(tab.get("childTabs", []))]
+    return flat
 
-    service = build_service("docs", "v1")
-    doc = service.documents().get(documentId=args.doc_id).execute()
+
+def _get_doc(doc_id: str) -> tuple[dict, list[str]]:
+    """Fetch a Doc with its first tab as `body`, and the titles of any further tabs."""
+    params = {"documentId": doc_id, "includeTabsContent": True}
+    if _gws_binary():
+        doc = _run_gws(["docs", "documents", "get"], params=params)
+    else:
+        doc = build_service("docs", "v1").documents().get(**params).execute()
+
+    tabs = _flatten_doc_tabs(doc.get("tabs", []))
+    if tabs:
+        doc["body"] = tabs[0].get("documentTab", {}).get("body", {})
+    return doc, [tab.get("tabProperties", {}).get("title", "") for tab in tabs[1:]]
+
+
+def docs_get(args):
+    doc, further_tabs = _get_doc(args.doc_id)
     result = {
         "title": doc.get("title", ""),
         "documentId": doc.get("documentId", ""),
         "body": _extract_doc_text(doc),
     }
+    if further_tabs:
+        result["warning"] = (
+            "Only the first tab was read. Tabs not read: " + ", ".join(further_tabs)
+        )
     print(json.dumps(result, indent=2, ensure_ascii=False))
 
 
@@ -1002,12 +1017,15 @@ def docs_create(args):
 
 
 def docs_append(args):
-    """Append text to the end of an existing Doc."""
-    if _gws_binary():
-        doc = _run_gws(["docs", "documents", "get"], params={"documentId": args.doc_id})
-    else:
-        service = build_service("docs", "v1")
-        doc = service.documents().get(documentId=args.doc_id).execute()
+    """Append text to the end of an existing Doc that has a single tab."""
+    doc, further_tabs = _get_doc(args.doc_id)
+    if further_tabs:
+        print(
+            "ERROR: Nothing was written. This document has more than one tab, and append "
+            "cannot choose between them. Further tabs: " + ", ".join(further_tabs),
+            file=sys.stderr,
+        )
+        sys.exit(1)
 
     # The end-of-body index is one less than the segment endIndex of the body
     # (trailing newline is always at length-1). Docs indexes are 1-based; use

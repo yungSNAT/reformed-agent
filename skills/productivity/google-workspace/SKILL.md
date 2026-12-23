@@ -287,6 +287,8 @@ $GAPI docs create --title "Draft" --body "First paragraph..."
 $GAPI docs append DOC_ID --text "Additional content to append"
 ```
 
+In a Doc with several tabs, `get` reads only the first tab and names the others in `warning`, and `append` writes nothing and exits with an error. Tell the user which tabs were not read.
+
 ## Output Format
 
 All commands return JSON. Parse with `jq` or read directly. Key fields:
