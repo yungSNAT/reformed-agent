@@ -809,7 +809,8 @@ fn cron_home_channel_env_vars(platform: &str) -> &'static [&'static str] {
         "email" => &["EMAIL_HOME_CHANNEL"],
         "whatsapp" => &["WHATSAPP_HOME_CHANNEL"],
         "signal" => &["SIGNAL_HOME_CHANNEL"],
-        "matrix" => &["MATRIX_HOME_ROOM", "MATRIX_HOME_CHANNEL"],
+        // Setup saves the home room as `room_id`, which startup copies to `MATRIX_ROOM_ID`.
+        "matrix" => &["MATRIX_HOME_ROOM", "MATRIX_HOME_CHANNEL", "MATRIX_ROOM_ID"],
         "mattermost" => &["MATTERMOST_HOME_CHANNEL"],
         "dingtalk" => &["DINGTALK_HOME_CHANNEL"],
         "feishu" => &["FEISHU_HOME_CHANNEL"],
