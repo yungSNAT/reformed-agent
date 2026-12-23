@@ -12,7 +12,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - .github/workflows/release.yml
-      - crates/hermes-parity-tools/**
+      - crates/hermes-parity-tools/src/release_secret_scan.rs
       - Cross.toml
       - scripts/install.sh
       - scripts/install.ps1
@@ -26,7 +26,6 @@ on:
       - desktop/Cargo.toml
       - desktop/Cargo.lock
       - desktop/tauri.conf.json
-      - desktop/icons/**
       - server.json
       - docker/Dockerfile.release
 
