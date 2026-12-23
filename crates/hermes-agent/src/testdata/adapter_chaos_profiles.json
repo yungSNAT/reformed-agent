@@ -21,7 +21,7 @@
       "id": "http_5xx_exhaust_then_fallback",
       "seed": 1002,
       "max_retries": 1,
-      "fallback_model": "openrouter:backup-model",
+      "fallback_model": "nous:backup-model",
       "steps": [
         { "kind": "http_5xx", "message": "API error 500 upstream gateway unavailable" },
         { "kind": "http_5xx", "message": "API error 502 upstream retryable" },
@@ -70,7 +70,7 @@
       "id": "auth_expired_fails_closed",
       "seed": 1005,
       "max_retries": 2,
-      "fallback_model": "openrouter:backup-model",
+      "fallback_model": "nous:backup-model",
       "steps": [
         { "kind": "auth_expired", "message": "HTTP 401 Unauthorized: token expired" },
         { "kind": "success", "message": "must-not-run-after-auth-expiry" }

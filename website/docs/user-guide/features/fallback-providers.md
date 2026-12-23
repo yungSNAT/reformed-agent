@@ -87,29 +87,34 @@ Both `provider` and `model` are **required**. If either is missing, the fallback
 | Azure AI Foundry | `azure-foundry` | `AZURE_FOUNDRY_API_KEY` + `AZURE_FOUNDRY_BASE_URL` |
 | LM Studio (local) | `lmstudio` | `LM_API_KEY` (or none for local) + `LM_BASE_URL` |
 | Hugging Face | `huggingface` | `HF_TOKEN` |
-| Custom endpoint | `custom` | `base_url` + `key_env` (see below) |
+| Custom endpoint | `custom` | `base_url` + `api_key_env` (see below) |
 
 ### Custom Endpoint Fallback
 
-For a custom OpenAI-compatible endpoint, add `base_url` and optionally `key_env`:
+For a custom OpenAI-compatible endpoint, add `base_url` and optionally `api_key_env`:
 
 ```yaml
 fallback_model:
   provider: custom
   model: my-local-model
   base_url: http://localhost:8000/v1
-  key_env: MY_LOCAL_KEY              # env var name containing the API key
+  api_key_env: MY_LOCAL_KEY          # env var name containing the API key
 ```
 
 ### When Fallback Triggers
 
 The fallback activates automatically when the primary model fails with:
 
-- **Rate limits** (HTTP 429) — after exhausting retry attempts
+- **Rate limits** (HTTP 429): at once, or after the retries when the credential pool has a spare key
+- **Out of credit** (HTTP 402, or HTTP 400 or 403 with a message that the account has no credit): as for rate limits
 - **Server errors** (HTTP 500, 502, 503) — after exhausting retry attempts
 - **Auth failures** (HTTP 401, 403) — immediately (no point retrying)
 - **Not found** (HTTP 404) — immediately
 - **Invalid responses** — when the API returns malformed or empty responses repeatedly
+
+A fallback on another provider goes to that provider's own address with that provider's own key. It needs a key (a local server does not) and, if Hermes has no built-in address for the provider, a `base_url`. Without them, Hermes reports a configuration error for that entry and tries the next one. To stay on your main provider with another model, use `provider: main`.
+
+While `HERMES_CLOUD_ESCALATION=never` or a zero data retention policy applies, a fallback on another provider is refused, even if it is a local server.
 
 When triggered, Hermes:
 
@@ -154,7 +159,7 @@ fallback_model:
   provider: custom
   model: llama-3.1-70b
   base_url: http://localhost:8000/v1
-  key_env: LOCAL_API_KEY
+  api_key_env: LOCAL_API_KEY
 ```
 
 **Codex OAuth as fallback:**

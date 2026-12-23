@@ -639,8 +639,8 @@ impl AgentLoop {
         }
         match self.resolve_reliability_degrade_model(active_model, None) {
             Some(dynamic) => push_candidate(&dynamic),
-            // Failover sends these model names to the primary runtime, so the
-            // built-in model stays a last resort whatever the provider.
+            // Failover sends the built-in model to the primary runtime, so it
+            // stays a last resort whatever the provider.
             None => push_candidate(Self::BUILTIN_DEGRADE_MODEL),
         }
 

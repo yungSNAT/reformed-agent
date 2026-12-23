@@ -91,6 +91,7 @@ include!("agent_loop/methods_oauth_refresh.rs");
 include!("agent_loop/methods_objective_ledger.rs");
 include!("agent_loop/methods_runtime_provider_dispatch.rs");
 include!("agent_loop/methods_runtime_provider.rs");
+include!("agent_loop/quota_failover.rs");
 include!("agent_loop/methods_prompt_llm.rs");
 include!("agent_loop/methods_run_helpers.rs");
 include!("agent_loop/run_core/state.rs");
@@ -115,6 +116,7 @@ pub(crate) mod tests {
     include!("agent_loop/tests/skill_view_budget.rs");
     include!("agent_loop/tests/compaction_refill.rs");
     include!("agent_loop/tests/refine_review.rs");
+    include!("agent_loop/tests/quota_failover.rs");
 }
 
 #[cfg(test)]

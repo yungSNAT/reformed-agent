@@ -229,10 +229,7 @@ impl AgentLoop {
     }
 
     fn settle_rejected_budget(&self, err: &AgentError) -> Result<(), AgentError> {
-        if matches!(
-            err,
-            AgentError::AuthFailed(_) | AgentError::RateLimited { .. } | AgentError::ContextTooLong
-        ) {
+        if is_unbilled_refusal(err) {
             self.charge_session_budget(0.0)?;
         }
         Ok(())

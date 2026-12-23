@@ -144,9 +144,7 @@ fn maybe_nous_401_diagnostic(
 /// Read from the status the providers write after `API error `, so another
 /// status whose body mentions 401 or 'unauthorized' is left out.
 pub(crate) fn is_unauthorized_error(err: &str) -> bool {
-    const PREFIX: &str = "API error ";
-    err.find(PREFIX)
-        .is_some_and(|at| err[at + PREFIX.len()..].starts_with("401 "))
+    api_error_status(err) == Some("401")
 }
 
 const MODEL_NOT_FOUND_PHRASES: &[&str] = &[
@@ -187,6 +185,7 @@ pub(crate) fn classify_error(err: &str) -> ErrorClass {
         || status("429")
         || lower.contains("too many")
         || lower.contains("throttlingexception")
+        || is_out_of_credit(err)
     {
         ErrorClass::RateLimit
     } else if status("404") || lower.contains("not found") {

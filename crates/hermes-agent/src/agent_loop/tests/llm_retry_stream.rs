@@ -56,7 +56,7 @@
             ..AgentConfig::default()
         };
         cfg.retry.max_retries = 0;
-        cfg.retry.fallback_model = Some("openrouter:backup-model".to_string());
+        cfg.retry.fallback_model = Some("nous:backup-model".to_string());
 
         let provider = Arc::new(RecordingProvider {
             seen_models: seen_models.clone(),
@@ -157,7 +157,7 @@
         cfg.retry.max_retries = 3;
         cfg.retry.base_delay_ms = 0;
         cfg.retry.max_delay_ms = 0;
-        cfg.retry.fallback_model = Some("openrouter:backup-model".to_string());
+        cfg.retry.fallback_model = Some(format!("{provider}:backup-model"));
         if let Some(base_url) = base_url {
             cfg.runtime_providers.insert(
                 provider.to_string(),

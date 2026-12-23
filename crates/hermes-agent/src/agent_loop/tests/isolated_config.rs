@@ -16,7 +16,7 @@
             .env("TEMP", home.path())
             .env("TMP", home.path())
             .env(CHILD, test_name);
-        for name in ["LLVM_PROFILE_FILE", "SystemRoot"] {
+        for name in ["LLVM_PROFILE_FILE", "SystemDrive", "SystemRoot"] {
             if let Some(value) = std::env::var_os(name) {
                 command.env(name, value);
             }

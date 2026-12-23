@@ -865,6 +865,13 @@ impl AgentLoop {
                                     .map(str::trim)
                                     .map(|m| !m.is_empty())
                                     .unwrap_or(false);
+                            // With no fallback or spare key, a retry cannot add credit.
+                            if !configured_failover
+                                && !pool_may_recover
+                                && is_out_of_credit(&err_str)
+                            {
+                                return Err(AgentError::LlmApi(err_str));
+                            }
                             let eager_failover = class == ErrorClass::RateLimit
                                 && !pool_may_recover
                                 && configured_failover;
@@ -881,7 +888,7 @@ impl AgentLoop {
                                     let mut failover_errors = Vec::new();
                                     for fallback in failover_chain {
                                         let reason = if eager_failover {
-                                            "Rate limited; credential pool rotation cannot recover"
+                                            "Rate limited or out of credit; credential pool rotation cannot recover"
                                         } else {
                                             "All retries exhausted"
                                         };
@@ -891,22 +898,13 @@ impl AgentLoop {
                                             model,
                                             fallback
                                         );
-                                        let (fallback_provider_name, fallback_model_name) =
-                                            self.extract_provider_and_model(&fallback);
-                                        let fallback_wire_model_name =
-                                            Self::runtime_wire_model_for_provider(
-                                                fallback_provider_name.as_str(),
-                                                fallback_model_name,
-                                            );
                                         let fallback_result = self
-                                            .metered_completion(self.llm_provider.chat_completion(
+                                            .call_fallback(
+                                                &fallback,
                                                 &api_messages,
                                                 tool_schemas,
                                                 effective_max_tokens,
-                                                self.config.temperature,
-                                                Some(&fallback_wire_model_name),
-                                                default_extra_body.as_ref(),
-                                            ))
+                                            )
                                             .await;
                                         match fallback_result {
                                             Ok(resp) => {
