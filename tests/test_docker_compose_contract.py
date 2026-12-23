@@ -58,6 +58,9 @@ def test_compose_runs_the_gateway_with_the_api_server_off_by_default() -> None:
     assert "  dashboard:" not in text
     assert text.count("    command:") == 1
     assert 'command: ["reformed", "gateway", "run"]' in text
-    assert "# - API_SERVER_ENABLED=true" in text
-    assert "# - API_SERVER_HOST=0.0.0.0" in text
-    assert "# - API_SERVER_KEY=${API_SERVER_KEY}" in text
+    assert "off until platforms.api_server in the mounted config.yaml" in text
+    assert "platforms.api_server.auth_token in the mounted config.yaml" in text
+    assert "A network bind requires a token of 32 to 512 bytes" in text
+    assert "API_SERVER_ENABLED" not in text
+    assert "API_SERVER_HOST=" not in text
+    assert "API_SERVER_KEY=" not in text

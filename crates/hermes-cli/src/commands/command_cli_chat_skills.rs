@@ -261,8 +261,11 @@ pub async fn handle_cli_chat_with_output(
             cron_backend
         };
         register_cronjob_tool(&tool_registry, cron_backend);
-        let mut schemas =
-            hermes_tool_planning::resolve_platform_tool_schemas(&config, "cli", &tool_registry);
+        let mut schemas = hermes_tool_planning::resolve_query_tool_schemas(
+            &config,
+            &tool_registry,
+            query.as_deref(),
+        );
         crate::kanban::offer_kanban_worker_tools(&mut schemas, kanban_binding.as_ref());
         schemas
     } else {
@@ -1183,8 +1186,13 @@ mod cli_chat_skills_extra_tests {
         )
         .await
         .is_err());
-        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed = tokio::net::TcpSocket::new_v4().expect("socket");
+        closed
+            .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+            .expect("bind");
         let proxy = format!("http://{}", closed.local_addr().unwrap());
+        // macOS drops, not refuses, a connection to a port that is not listening.
+        #[cfg(target_os = "macos")]
         drop(closed);
         std::env::set_var("HTTPS_PROXY", &proxy);
         std::env::remove_var("NO_PROXY");

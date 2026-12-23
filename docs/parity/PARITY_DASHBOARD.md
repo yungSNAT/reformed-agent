@@ -1,14 +1,14 @@
 # Parity Dashboard
 
-_Generated from source artifacts: `2026-12-22T10:01:27.318170+00:00`_
+_Generated from source artifacts: `2026-12-22T20:46:01.196553+00:00`_
 
 ## Snapshot
 
 - Upstream target: `upstream/parity-reference` @ `a6d60eda2aa6d0bf59189a79647ca8e35600a141`
-- Workstream snapshot generated: `2026-12-22T20:49:34+11:00`
+- Workstream snapshot generated: `2026-12-23T05:56:30+11:00`
 - Parity matrix generated: `2026-12-21T07:17:42.708240+00:00`
 - Queue snapshot generated: `2026-12-06T20:53:52.715840+00:00`
-- Proof snapshot generated: `2026-12-22T10:01:27.318170+00:00`
+- Proof snapshot generated: `2026-12-22T20:46:01.196553+00:00`
 
 ## Gate Status
 
@@ -18,7 +18,7 @@ _Generated from source artifacts: `2026-12-22T10:01:27.318170+00:00`_
 - SOTA harness matrix: **PASS**
 - Behavioral similarity diff: **PASS**
 - Deep problem-solving diff: **PASS**
-- Release gate failures: min_test_coverage_tracked_behavior_ratio (actual=0.0918, limit=1.0)
+- Release gate failures: min_test_coverage_tracked_behavior_ratio (actual=0.0956, limit=1.0)
 - CI gate failures: none
 - CI gate warnings: none
 
@@ -26,9 +26,9 @@ _Generated from source artifacts: `2026-12-22T10:01:27.318170+00:00`_
 
 | Metric | Value |
 | --- | ---: |
-| Tracked behavior rows | 501 |
-| Covered behavior rows | 46 |
-| Tracked behavior coverage ratio | 0.0918 |
+| Tracked behavior rows | 502 |
+| Covered behavior rows | 48 |
+| Tracked behavior coverage ratio | 0.0956 |
 | Missing Rust test refs | 0 |
 | Critical gaps | 0 |
 
