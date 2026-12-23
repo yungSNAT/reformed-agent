@@ -97,31 +97,6 @@ impl PlatformAdapter for FakeMediaAdapter {
     }
 }
 
-/// Collects the message of every event logged on the current thread.
-struct LogMessages(Arc<Mutex<Vec<String>>>);
-
-impl tracing::Subscriber for LogMessages {
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        event.record(
-            &mut |field: &tracing::field::Field, value: &dyn std::fmt::Debug| {
-                if field.name() == "message" {
-                    self.0.lock().unwrap().push(format!("{value:?}"));
-                }
-            },
-        );
-    }
-}
-
 struct Outcome {
     result: Result<(), GatewayError>,
     calls: Vec<String>,
@@ -150,10 +125,7 @@ async fn send_media(text: &str, accepted_texts: usize, media: Media) -> Outcome 
         file.display()
     );
 
-    let logged = Arc::new(Mutex::new(Vec::new()));
-    let guard = tracing::subscriber::set_default(LogMessages(logged.clone()));
-    // Another test may already have logged from the same place with no subscriber.
-    tracing::callsite::rebuild_interest_cache();
+    let (logged, guard) = crate::test_support::capture_logs();
     let result = gateway
         .send_message("fake-media", "chat1", &message, None)
         .await;
