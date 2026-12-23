@@ -273,7 +273,7 @@ jobs:
           name: coverage-rust
           path: coverage-rust.lcov
           retention-days: 1
-      - uses: ./tests/desktop-ui
+      - uses: $/tests/desktop-ui
         if: needs.changes.outputs.webview != 'false' && hashFiles('desktop/ui/app.js') != ''
 
   # Process trees, command lines, program lookup and file access lists differ

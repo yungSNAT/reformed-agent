@@ -128,5 +128,5 @@ jobs:
           path: coverage-rust.lcov
           if-no-files-found: error
           retention-days: 1
-      - uses: ./tests/desktop-ui
+      - uses: $/tests/desktop-ui
         if: steps.changes.outputs.webview == 'true'

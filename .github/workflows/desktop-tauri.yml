@@ -65,7 +65,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./tests/desktop-ui
+      - uses: $/tests/desktop-ui
         with:
           upload: 'false'
       - name: Install WebKitGTK and Xvfb dependencies

@@ -205,7 +205,7 @@ fn shutdown_interrupts_a_running_command() {
     let home = tempfile::tempdir().expect("profile");
     let config = fixture(home.path(), "silent");
     let (send, inbox) = channel();
-    let worker = std::thread::spawn(move || run(&config, &inbox, Duration::from_secs(5)));
+    let worker = std::thread::spawn(move || run(&config, &inbox, CHILD_WAIT));
     wait_for_ensure(home.path());
     send.send(Event::Stop).expect("stop");
     assert!(matches!(worker.join().expect("join"), Err(Failure::Stop)));
