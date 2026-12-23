@@ -329,7 +329,7 @@ The registry of record is `hermes_cli/commands.py` — every consumer
 /gquota              Show Google Gemini Code Assist quota usage (CLI)
 /status              Session info (gateway)
 /profile             Active profile info
-/debug               Upload debug report (system info + logs) and get shareable links
+/debug               Save a snapshot of this session on this computer (CLI)
 ```
 
 ### Exit

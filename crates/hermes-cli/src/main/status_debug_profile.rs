@@ -485,16 +485,13 @@ fn debug_paste_upload_request() -> reqwest::RequestBuilder {
 #[path = "debug_redaction.rs"]
 mod debug_redaction;
 
-async fn share_debug_report(
+async fn save_debug_report(
     reports_dir: &Path,
-    report: String,
-    expire: u32,
-    local: bool,
-    build_upload: impl FnOnce() -> reqwest::RequestBuilder,
-) -> Result<(), AgentError> {
+    report: &str,
+) -> Result<(PathBuf, String), AgentError> {
     // Every copy (file, stdout, upload) passes through here, so whatever the report
     // gains later is redacted too.
-    let report = debug_redaction::redact_debug_report(&report);
+    let report = debug_redaction::redact_debug_report(report);
     let filename = format!(
         "{}-debug-report.md",
         jiff::Timestamp::now().strftime("%Y%m%dT%H%M%SZ")
@@ -504,12 +501,32 @@ async fn share_debug_report(
         .await
         .map_err(|e| AgentError::Io(format!("write {}: {}", path.display(), e)))?;
     println!("Debug report saved: {}", path.display());
-    if local {
-        println!("{}", report);
-        return Ok(());
-    }
+    Ok((path, report))
+}
 
-    match build_upload()
+/// Whether the person agrees to put the report on the public page. With no terminal to ask in,
+/// only `--yes` agrees.
+async fn confirm_debug_upload(yes: bool, terminal: bool) -> Result<bool, AgentError> {
+    if yes {
+        Ok(true)
+    } else if terminal {
+        prompt_yes_no("Upload this report?", false).await
+    } else {
+        Err(AgentError::Config(
+            "Nothing was uploaded. There is no terminal to ask in, so add --yes to upload the report."
+                .into(),
+        ))
+    }
+}
+
+async fn upload_debug_report(
+    reports_dir: &Path,
+    path: &Path,
+    report: String,
+    expire: u32,
+    request: reqwest::RequestBuilder,
+) {
+    match request
         .header("Content-Type", "text/plain; charset=utf-8")
         .body(report)
         .send()
@@ -540,7 +557,6 @@ async fn share_debug_report(
             );
         }
     }
-    Ok(())
 }
 
 async fn run_debug(
@@ -550,6 +566,7 @@ async fn run_debug(
     lines: u32,
     expire: u32,
     local: bool,
+    yes: bool,
 ) -> Result<(), AgentError> {
     let reports_dir = debug_reports_dir_for_cli(&cli);
     tokio::fs::create_dir_all(&reports_dir)
@@ -559,8 +576,7 @@ async fn run_debug(
     let pending_removed = best_effort_sweep_expired_pending_pastes(&reports_dir, now_unix);
     if pending_removed > 0 {
         println!(
-            "Pruned {} expired pending paste record(s).",
-            pending_removed
+            "Removed {pending_removed} old share link(s) from this computer. This does not delete the shared pages."
         );
     }
     let removed = prune_old_debug_reports(&reports_dir, expire)?;
@@ -571,19 +587,32 @@ async fn run_debug(
         );
     }
 
-    match action.as_deref().unwrap_or("share") {
-        "share" => {
+    match action.as_deref() {
+        None | Some("share") => {
             let report = collect_debug_report(&cli, lines)?;
-            share_debug_report(
-                &reports_dir,
-                report,
-                expire,
-                local,
-                debug_paste_upload_request,
-            )
-            .await?;
+            let (path, report) = save_debug_report(&reports_dir, &report).await?;
+            if local {
+                println!("{report}");
+            } else if action.is_none() {
+                println!(
+                    "Nothing was uploaded. To put a report on a public page, run `reformed debug share`. It asks first."
+                );
+            } else {
+                println!(
+                    "The report holds the Reformed version, your operating system, folder paths (which can show your user name), the model, personality and chat platforms you use, the gateway's process number and the last {lines} log lines (which can hold chat text). Keys that Reformed recognises are masked, but read the report first."
+                );
+                println!(
+                    "It goes to paste.rs, a public page that anyone with the link can read. Reformed cannot take it down."
+                );
+                if confirm_debug_upload(yes, oneshot_login_prompt_available()).await? {
+                    let request = debug_paste_upload_request();
+                    upload_debug_report(&reports_dir, &path, report, expire, request).await;
+                } else {
+                    println!("Nothing was uploaded.");
+                }
+            }
         }
-        "delete" => {
+        Some("delete") => {
             let target = url.ok_or_else(|| {
                 AgentError::Config(
                     "debug delete requires a local report path or file:// URL".into(),
@@ -603,7 +632,7 @@ async fn run_debug(
                 println!("Debug report not found: {}", path.display());
             }
         }
-        "list" => {
+        Some("list") => {
             let dir = reports_dir.clone();
             let mut entries: Vec<PathBuf> = tokio::task::spawn_blocking(move || {
                 std::fs::read_dir(&dir)
@@ -627,7 +656,7 @@ async fn run_debug(
                 }
             }
         }
-        other => {
+        Some(other) => {
             return Err(AgentError::Config(format!(
                 "Unknown debug action '{}'. Use share|delete|list",
                 other

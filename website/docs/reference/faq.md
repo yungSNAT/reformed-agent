@@ -857,4 +857,4 @@ If your issue isn't covered here:
 
 1. **Search existing issues:** [GitHub Issues](https://github.com/NousResearch/hermes-agent/issues)
 2. **Ask the community:** [Nous Research Discord](https://discord.gg/nousresearch)
-3. **File a bug report:** Include your OS, Python version (`python3 --version`), Hermes version (`hermes --version`), and the full error message
+3. **File a bug report:** Include your OS, Python version (`python3 --version`), Hermes version (`hermes --version`), and the full error message. To add diagnostics, run `reformed debug`. It saves a report on your computer and uploads nothing. Read the report before you attach it. If you add your settings from `reformed config show`, check them first: secret values show as `***`, but names and addresses do not

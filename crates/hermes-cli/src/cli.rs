@@ -130,7 +130,7 @@ pub enum CliCommand {
     /// connection ends or the pipe closes.
     DesktopGateway(DesktopGatewayArgs),
 
-    /// Debug diagnostics and support report helpers.
+    /// Save a debug report on this computer, or share it on a public page.
     Debug(DebugArgs),
 
     /// Show recent logs.
@@ -623,19 +623,23 @@ pub struct DashboardArgs {
 
 #[derive(Debug, Clone, Args)]
 pub struct DebugArgs {
-    /// Action: share/delete.
+    /// Action: "share" (asks, then uploads to a public page that `reformed` cannot take down),
+    /// "delete" or "list" (reports on this computer). Omit it to save a report and upload nothing.
     pub action: Option<String>,
-    /// Optional URL argument for delete action.
+    /// Report file on this computer to remove with "delete".
     pub url: Option<String>,
-    /// Number of log lines for debug share.
+    /// Number of log lines in the report.
     #[arg(long, default_value_t = 200)]
     pub lines: u32,
-    /// Expiry days for uploaded report.
+    /// Days to keep reports and share links on this computer. This does not delete a shared page.
     #[arg(long, default_value_t = 7)]
     pub expire: u32,
-    /// Print report locally instead of uploading.
+    /// Print the report and upload nothing.
     #[arg(long)]
     pub local: bool,
+    /// Upload with "share" without asking.
+    #[arg(long)]
+    pub yes: bool,
 }
 
 #[derive(Debug, Clone, Args)]
