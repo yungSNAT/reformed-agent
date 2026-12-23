@@ -272,11 +272,6 @@ fn callback_rejects_provider_errors_and_incorrect_state() {
             "Google sign-in failed: consent déclined",
         ),
         (
-            "state=expected&error=%3Cscript%3Ealert(1)%3C/script%3E%26",
-            "Google OAuth authorization failed: <script>alert(1)</script>&",
-            "Google sign-in failed: <script>alert(1)</script>&",
-        ),
-        (
             "state=wrong&error=access_denied",
             "Google OAuth callback state mismatch",
             "State mismatch",

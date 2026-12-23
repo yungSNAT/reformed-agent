@@ -433,16 +433,12 @@ fn numbered_fallback(
 ) -> ChecklistResult {
     let mut chosen = initial_selected.clone();
 
-    println!("\n  \x1b[33m{}\x1b[0m", title);
-    println!("  \x1b[2mToggle by number, Enter to confirm.\x1b[0m\n");
+    println!("\n  {}", title);
+    println!("  Toggle by number, Enter to confirm.\n");
 
     loop {
         for (i, label) in items.iter().enumerate() {
-            let marker = if chosen.contains(&i) {
-                "\x1b[32m[✓]\x1b[0m"
-            } else {
-                "[ ]"
-            };
+            let marker = if chosen.contains(&i) { "[✓]" } else { "[ ]" };
             let clean = truncate_for_terminal(&sanitize_display_text(label), 160);
             println!("  {} {:>2}. {}", marker, i + 1, clean);
         }
@@ -450,12 +446,12 @@ fn numbered_fallback(
         if let Some(ref sfn) = status_fn {
             let status_text = sfn(&chosen);
             if !status_text.is_empty() {
-                println!("\n  \x1b[2m{}\x1b[0m", status_text);
+                println!("\n  {}", status_text);
             }
         }
 
         println!();
-        print!("  \x1b[2mToggle # (or Enter to confirm): \x1b[0m");
+        print!("  Toggle # (or Enter to confirm): ");
         io::stdout().flush().ok();
 
         let mut input = String::new();
@@ -574,17 +570,14 @@ fn curses_select_inner(
 }
 
 fn numbered_select_fallback(title: &str, items: &[String], initial_index: usize) -> SelectResult {
-    println!("\n  \x1b[33m{}\x1b[0m", title);
+    println!("\n  {}", title);
     for (i, label) in items.iter().enumerate() {
         let marker = if i == initial_index { "*" } else { " " };
         let clean = truncate_for_terminal(&sanitize_display_text(label), 160);
         println!("  {} {:>2}. {}", marker, i + 1, clean);
     }
     println!();
-    print!(
-        "  \x1b[2mChoose # [{}] (Enter keeps default): \x1b[0m",
-        initial_index + 1
-    );
+    print!("  Choose # [{}] (Enter keeps default): ", initial_index + 1);
     io::stdout().flush().ok();
 
     let mut input = String::new();
