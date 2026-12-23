@@ -12,6 +12,7 @@ use hermes_core::errors::{GatewayError, SendErrorKind};
 use hermes_core::traits::PlatformAdapter;
 
 use super::fixture_line_adapter;
+use crate::platforms::line::delivery::classify_transport_error;
 use crate::platforms::line::{LineAdapter, LINE_MAX_MESSAGES_PER_CALL, MAX_LINE_BUBBLE_CHARS};
 
 const REPLY: &str = "/v2/bot/message/reply";
@@ -267,4 +268,63 @@ async fn later_batch_failure_reports_what_was_delivered() {
         assert_eq!(matches!(error, GatewayError::Auth(_)), status == 401);
         assert_eq!(rendered.contains("retry after 7s"), status == 429);
     }
+}
+
+#[tokio::test]
+async fn transport_timeout_and_protocol_error_classification() {
+    use reqwest::Client;
+    use tokio::io::AsyncWriteExt;
+    let slow = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let slow_addr = slow.local_addr().expect("addr");
+    let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
+    tokio::spawn(async move {
+        let _c = slow.accept().await;
+        let _ = done_rx.await;
+    });
+    let client = Client::builder().no_proxy().build().expect("client");
+    let to_err = client
+        .get(format!("http://{slow_addr}"))
+        .timeout(Duration::from_millis(25))
+        .send()
+        .await
+        .expect_err("timeout");
+    // The listener never answers the TLS handshake, so this times out while connecting.
+    let connect_err = Client::builder()
+        .no_proxy()
+        .connect_timeout(Duration::from_millis(25))
+        .build()
+        .expect("connect-timeout client")
+        .get(format!("https://{slow_addr}"))
+        .send()
+        .await
+        .expect_err("connect timeout");
+    drop(done_tx);
+    assert!(connect_err.is_timeout());
+    assert!(matches!(
+        classify_transport_error("LINE", connect_err),
+        GatewayError::ConnectionFailed(_)
+    ));
+    let timeout = classify_transport_error("LINE", to_err);
+    assert!(timeout.to_string().contains("may have been delivered"));
+    assert_ne!(timeout.send_error_kind(), SendErrorKind::Transient);
+    let garbled = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind2");
+    let garbled_addr = garbled.local_addr().expect("addr2");
+    tokio::spawn(async move {
+        if let Ok((mut sock, _)) = garbled.accept().await {
+            let _ = sock.write_all(b"NOTHTTP\r\n\r\n").await;
+        }
+    });
+    let other_err = client
+        .get(format!("http://{garbled_addr}"))
+        .timeout(Duration::from_secs(2))
+        .send()
+        .await
+        .expect_err("protocol");
+    assert!(classify_transport_error("LINE", other_err)
+        .to_string()
+        .contains("request failed before replying"));
 }
