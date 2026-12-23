@@ -950,6 +950,27 @@ fn test_apply_cli_runtime_overrides_applies_provider_to_bare_model() {
 }
 
 #[test]
+fn cli_provider_flag_keeps_minimax_and_minimax_china_apart() {
+    for (flag, expected) in [
+        ("minimax-cn", "minimax-cn:MiniMax-M3"),
+        ("minimax_cn", "minimax-cn:MiniMax-M3"),
+        ("MiniMax-China", "minimax-cn:MiniMax-M3"),
+        ("minimax", "minimax:MiniMax-M3"),
+        ("mini-max", "minimax:MiniMax-M3"),
+    ] {
+        let mut cfg = GatewayConfig {
+            model: Some("openai:MiniMax-M3".to_string()),
+            ..Default::default()
+        };
+        let cli = <Cli as clap::Parser>::try_parse_from(["reformed", "--provider", flag])
+            .expect("parse cli");
+
+        apply_cli_runtime_overrides(&mut cfg, &cli);
+        assert_eq!(cfg.model.as_deref(), Some(expected), "{flag}");
+    }
+}
+
+#[test]
 fn explore_first_defaults_do_not_shadow_configured_delegation_depth() {
     let _guard = env_test_lock();
     let keys = [

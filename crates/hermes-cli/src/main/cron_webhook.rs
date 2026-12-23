@@ -461,7 +461,18 @@ where
     F: FnOnce(String) -> Fut,
     Fut: std::future::Future<Output = Result<String, AgentError>>,
 {
-    if let Some(k) = provider_api_key_from_env(provider) {
+    // A run on one MiniMax service may fall back to the other's variable, but a
+    // sign-in stores the key it finds, so it reads only its own service's variable.
+    let minimax = provider_profiles::is_minimax(provider);
+    let env_key = if minimax {
+        provider_env_var(provider)
+            .and_then(|name| std::env::var(name).ok())
+            .map(|key| key.trim().to_string())
+            .filter(|key| !key.is_empty())
+    } else {
+        provider_api_key_from_env(provider)
+    };
+    if let Some(k) = env_key {
         return Ok(k);
     }
     let vault_path = secret_vault_path_for_cli(cli);
@@ -473,7 +484,17 @@ where
     }
     let cfg =
         load_config(cli.config_dir.as_deref()).map_err(|e| AgentError::Config(e.to_string()))?;
-    if let Some(k) = cfg
+    if minimax {
+        // The entry may use any spelling of the service's name. A reference to an
+        // unset variable is not a key, so it goes on to the prompt.
+        if let Some(k) = provider_profiles::minimax_entry(cfg.llm_providers.keys(), provider)
+            .and_then(|name| cfg.llm_providers.get(name))
+            .and_then(|c| c.api_key.as_deref())
+            .and_then(provider_profiles::resolve_api_key_literal_or_env_ref)
+        {
+            return Ok(k);
+        }
+    } else if let Some(k) = cfg
         .llm_providers
         .get(provider)
         .and_then(|c| c.api_key.as_deref())
