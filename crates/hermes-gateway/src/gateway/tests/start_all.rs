@@ -211,3 +211,24 @@ async fn a_saved_reply_waits_for_its_platform_to_be_registered() {
     assert_eq!(gw.recover_pending_replies().await, 1);
     assert!(attempts(home.path()).is_empty());
 }
+
+#[tokio::test]
+async fn a_used_up_reply_is_dropped_without_its_platform() {
+    let home = tempfile::tempdir().expect("tempdir");
+    left_by_an_earlier_process(home.path(), "test:gone", Some("the lost answer"));
+    let dir = crate::reply_recovery::records_dir(home.path());
+    assert_eq!(crate::reply_recovery::take_over(&dir, |_| false), 1);
+    let (gw, _) = gateway_with(&[0]).await;
+    gw.enable_reply_recovery(home.path(), |_| false);
+    for _ in 0..crate::reply_recovery::MAX_SEND_ATTEMPTS {
+        let (path, mut record) = crate::reply_recovery::recovering(&dir).remove(0);
+        crate::reply_recovery::count_attempt(&dir, &path, &mut record);
+    }
+    assert_eq!(
+        attempts(home.path()),
+        [crate::reply_recovery::MAX_SEND_ATTEMPTS]
+    );
+
+    assert_eq!(gw.recover_pending_replies().await, 0);
+    assert!(attempts(home.path()).is_empty());
+}

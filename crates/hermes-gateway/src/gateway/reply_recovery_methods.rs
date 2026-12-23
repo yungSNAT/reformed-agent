@@ -163,8 +163,11 @@ impl Gateway {
         let mut out = RecoverPassOutcome::default();
         for (path, record) in records {
             // A send would fail and use up an attempt. The reconnect watcher starts the adapter.
+            // A record with no attempts left still goes on, because counting is what removes it.
             let adapter = self.get_adapter(&record.platform).await;
-            if !adapter.is_some_and(|adapter| adapter.is_running()) {
+            if !adapter.is_some_and(|adapter| adapter.is_running())
+                && record.attempts < crate::reply_recovery::MAX_SEND_ATTEMPTS
+            {
                 continue;
             }
             let dir_count = dir.clone();
