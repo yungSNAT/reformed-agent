@@ -147,7 +147,10 @@ async fn journey_reads_local_decisions_and_forwards_graph_diagnostics() {
 
     for telemetry_status in [200, 503] {
         let server = MockServer::start().await;
-        std::env::set_var("CONTEXTLATTICE_ORCHESTRATOR_URL", server.uri());
+        std::env::set_var(
+            "CONTEXTLATTICE_ORCHESTRATOR_URL",
+            format!("{}/secret-token", server.uri()),
+        );
         std::env::set_var("CONTEXTLATTICE_API_KEY", "fixture-graph-access");
         for (endpoint, response) in [
             ("/health", ResponseTemplate::new(200)),
@@ -166,7 +169,7 @@ async fn journey_reads_local_decisions_and_forwards_graph_diagnostics() {
             ),
         ] {
             Mock::given(method("GET"))
-                .and(path(endpoint))
+                .and(path(format!("/secret-token{endpoint}")))
                 .and(header("x-api-key", "fixture-graph-access"))
                 .respond_with(response)
                 .expect(1)
@@ -208,7 +211,10 @@ async fn journey_reads_local_decisions_and_forwards_graph_diagnostics() {
                 output.contains("telemetry/embeddings status=503"),
                 "{output}"
             );
+            let base_url = format!("base_url: {}/<redacted>\n", server.uri());
+            assert!(output.contains(&base_url), "{output}");
         }
+        assert!(!output.contains("secret-token"), "{output}");
         assert!(
             output.contains("recall_telemetry: qps=2.500 hit_rate=0.750"),
             "{output}"
