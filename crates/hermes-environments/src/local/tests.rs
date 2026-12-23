@@ -978,6 +978,8 @@ fn tilde_paths_and_the_real_home_skip_an_empty_home() {
     assert_eq!(resolve_path("~/notes.txt").unwrap(), notes);
     assert_eq!(resolve_path("~wattle-fixture/notes.txt").unwrap(), notes);
     assert_eq!(real_home_dir().as_deref(), Some(td.path()));
+    #[cfg(unix)]
+    assert_eq!(shell_home_dir(None).as_deref(), Some(td.path()));
 
     std::env::remove_var("USERPROFILE");
     assert!(resolve_path("~").is_err());

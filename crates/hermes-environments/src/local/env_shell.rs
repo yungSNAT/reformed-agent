@@ -432,7 +432,7 @@ fn expand_env_refs(input: &str) -> String {
 
 #[cfg(unix)]
 fn shell_home_dir(home_override: Option<&std::path::Path>) -> Option<PathBuf> {
-    home_override.map(PathBuf::from).or_else(home_dir)
+    home_override.map(PathBuf::from).or_else(env_home_dir)
 }
 
 #[cfg(unix)]
