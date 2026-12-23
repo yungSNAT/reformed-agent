@@ -13,39 +13,49 @@ fn test_config() -> FeishuConfig {
     }
 }
 
-/// A client whose every request is routed through a proxy on a closed local
-/// port, so all requests fail fast without touching the real network.
-fn failing_client() -> Client {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-    let port = listener.local_addr().expect("addr").port();
-    drop(listener);
-    Client::builder()
-        .proxy(reqwest::Proxy::all(format!("http://127.0.0.1:{port}")).expect("proxy"))
+#[test]
+fn closed_local_url_uses_its_reserved_loopback_port() {
+    let (url, reserved) = closed_local_url();
+    let addr: std::net::SocketAddr = url.strip_prefix("http://").unwrap().parse().unwrap();
+    assert_eq!(addr.ip(), std::net::Ipv4Addr::LOCALHOST);
+    assert_ne!(addr.port(), 0);
+    assert_eq!(
+        reserved.map(|socket| socket.local_addr().unwrap()),
+        cfg!(not(target_os = "macos")).then_some(addr)
+    );
+}
+
+fn closed_local_url() -> (String, Option<tokio::net::TcpSocket>) {
+    let reserved = tokio::net::TcpSocket::new_v4().expect("socket");
+    reserved
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("bind");
+    let port = reserved.local_addr().expect("addr").port();
+    // macOS drops connections to bound idle sockets instead of refusing them.
+    (
+        format!("http://127.0.0.1:{port}"),
+        cfg!(not(target_os = "macos")).then_some(reserved),
+    )
+}
+
+fn adapter_without_token() -> (FeishuAdapter, Option<tokio::net::TcpSocket>) {
+    let mut adapter = FeishuAdapter::new(test_config()).expect("adapter");
+    let (base, reserved) = closed_local_url();
+    adapter.client = Client::builder()
+        .proxy(reqwest::Proxy::all(base).expect("proxy"))
         .timeout(Duration::from_secs(5))
         .build()
-        .expect("client")
+        .expect("client");
+    (adapter, reserved)
 }
 
-fn closed_local_url() -> String {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-    let port = listener.local_addr().expect("addr").port();
-    drop(listener);
-    format!("http://127.0.0.1:{port}/pic.png")
-}
-
-fn adapter_without_token() -> FeishuAdapter {
-    let mut adapter = FeishuAdapter::new(test_config()).expect("adapter");
-    adapter.client = failing_client();
-    adapter
-}
-
-async fn adapter_with_token() -> FeishuAdapter {
-    let adapter = adapter_without_token();
+async fn adapter_with_token() -> (FeishuAdapter, Option<tokio::net::TcpSocket>) {
+    let (adapter, reserved) = adapter_without_token();
     *adapter.tenant_token.write().await = Some(CachedToken {
         value: "cached-token".to_string(),
         obtained_at: Instant::now(),
     });
-    adapter
+    (adapter, reserved)
 }
 
 fn assert_send_failed(err: GatewayError, needle: &str) {
@@ -257,7 +267,7 @@ fn remote_image_file_name_and_fallback_text() {
 
 #[tokio::test]
 async fn tenant_token_cached_and_invalidated() {
-    let adapter = adapter_with_token().await;
+    let (adapter, _reserved) = adapter_with_token().await;
     assert_eq!(
         adapter.get_tenant_token().await.expect("cached"),
         "cached-token"

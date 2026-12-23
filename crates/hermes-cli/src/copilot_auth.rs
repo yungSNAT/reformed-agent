@@ -149,6 +149,11 @@ async fn poll_device_token(
     poll_interval: Duration,
     timeout: Duration,
 ) -> Result<String, AgentError> {
+    #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
+    use coverage_gen_copilot_auth::poll_delay;
+    #[cfg(not(all(test, any(coverage, feature = "coverage-gen"))))]
+    use tokio::time::sleep as poll_delay;
+
     let deadline = std::time::Instant::now() + timeout;
 
     loop {
@@ -158,7 +163,7 @@ async fn poll_device_token(
             ));
         }
 
-        tokio::time::sleep(poll_interval).await;
+        poll_delay(poll_interval).await;
 
         let poll_body = form_body(&[
             ("client_id", client_id),
@@ -198,7 +203,7 @@ async fn poll_device_token(
         match token_resp.error.as_deref() {
             Some("authorization_pending") => continue,
             Some("slow_down") => {
-                tokio::time::sleep(Duration::from_secs(5)).await;
+                poll_delay(Duration::from_secs(5)).await;
                 continue;
             }
             Some(other) => {

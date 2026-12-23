@@ -93,33 +93,160 @@ fn every_widget_on_every_screen_has_an_accessible_name() {
     assert!(harness.unnamed_widgets().is_empty());
 }
 
-#[test]
-fn light_theme_buttons_draw_platinum_text_on_purple() {
+fn assert_button_colours(
+    harness: &Harness<'_, AppState>,
+    name: &str,
+    fill: eframe::egui::Color32,
+    text: eframe::egui::Color32,
+    border: Option<eframe::egui::Color32>,
+) {
     use eframe::egui::{epaint::Primitive, Shape};
 
-    let mut harness = harness();
-    harness.state_mut().theme = ThemePreference::Light;
-    harness.run();
-    assert_eq!(harness.ctx.theme(), eframe::egui::Theme::Light);
-    let bounds = harness.get_by_label("About").rect();
+    let bounds = harness.get_by_label(name).rect();
     let shapes = &harness.output().shapes;
     assert!(shapes.iter().any(|shape| matches!(&shape.shape,
-        Shape::Rect(rect) if rect.rect.contains(bounds.center()) && rect.fill == palette::TYRIAN_PURPLE
+        Shape::Rect(rect) if rect.rect.contains(bounds.center()) && rect.fill == fill
+            && border.is_none_or(|colour| rect.stroke.color == colour)
     )));
     let label = shapes
         .iter()
-        .find(|shape| {
-            matches!(&shape.shape,
-                Shape::Text(text) if text.galley.text() == "About"
-            )
-        })
-        .expect("About button text");
+        .find(|shape| matches!(&shape.shape, Shape::Text(text) if text.galley.text() == name))
+        .expect("button text");
     let primitives = harness
         .ctx
         .tessellate(vec![label.clone()], harness.output().pixels_per_point);
     assert!(primitives.iter().any(|p| matches!(&p.primitive,
-        Primitive::Mesh(mesh) if !mesh.vertices.is_empty() && mesh.vertices.iter().all(|v| v.color == palette::PLATINUM)
+        Primitive::Mesh(mesh) if !mesh.vertices.is_empty()
+            && mesh.vertices.iter().all(|v| v.color == text)
     )));
+}
+
+#[test]
+fn focused_composer_keeps_its_outline_and_selected_glyphs_in_both_themes() {
+    use eframe::egui::{Modifiers, Shape};
+
+    let mut harness = harness();
+    harness.state_mut().composer = "Quartz".into();
+    for (theme, roles) in [
+        (ThemePreference::Dark, palette::DARK),
+        (ThemePreference::Light, palette::LIGHT),
+    ] {
+        harness.state_mut().theme = theme;
+        harness.run();
+        harness.get_by_label("Message").click();
+        harness.run();
+        harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        harness.run();
+        let bounds = harness.get_by_label("Message").rect();
+        let shapes = &harness.output().shapes;
+        assert!(shapes.iter().any(|shape| matches!(&shape.shape,
+            Shape::Rect(rect) if rect.rect.contains(bounds.center())
+                && rect.stroke.color == roles.text && rect.stroke.width >= 2.0
+        )));
+        let selection = harness.ctx.global_style().visuals.selection;
+        let text = shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                Shape::Text(text) if text.galley.text() == "Quartz" => Some(text),
+                _ => None,
+            })
+            .expect("selected composer text");
+        let row = &text.galley.rows[0];
+        let vertices = &row.visuals.mesh.vertices;
+        assert!(vertices.iter().any(|v| v.color == selection.bg_fill));
+        let glyphs = &vertices[row.visuals.glyph_vertex_range.clone()];
+        assert!(!glyphs.is_empty());
+        assert!(glyphs.iter().all(|v| v.color == selection.stroke.color));
+    }
+}
+
+#[test]
+fn onboarding_mutes_the_draft_and_gives_both_fields_the_same_focus_ring() {
+    use eframe::egui::{accesskit::Role, epaint::Primitive, Shape};
+    use reformed_desktop::onboarding::{OnboardingFlow, ProviderChoice};
+
+    for (theme, roles) in [
+        (ThemePreference::Dark, palette::DARK),
+        (ThemePreference::Light, palette::LIGHT),
+    ] {
+        let mut harness = harness();
+        let state = harness.state_mut();
+        state.theme = theme;
+        state.composer = "Unsent draft".into();
+        state.onboarding = OnboardingFlow::open_if_needed(false, false);
+        state.onboarding.select_provider(ProviderChoice::OpenAi);
+        harness.run();
+
+        for (role, label) in [
+            (Role::PasswordInput, "API key"),
+            (Role::TextInput, "Model (optional)"),
+        ] {
+            harness.get_by_role_and_label(role, label).click();
+            harness.run();
+            let field = harness.get_by_role_and_label(role, label);
+            assert!(field.is_focused(), "{label}");
+            let bounds = field.rect();
+            let focus = harness.ctx.global_style().visuals.selection.stroke;
+            assert!(harness.output().shapes.iter().any(|shape| matches!(&shape.shape,
+                Shape::Rect(rect) if rect.rect.contains(bounds.center()) && rect.stroke == focus
+            )), "{label}");
+        }
+
+        let shapes = &harness.output().shapes;
+        let (draft, pos) = shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                Shape::Text(text) if text.galley.text() == "Unsent draft" => {
+                    Some((shape, text.pos))
+                }
+                _ => None,
+            })
+            .expect("draft behind the modal");
+        assert!(shapes.iter().any(|shape| matches!(&shape.shape,
+            Shape::Rect(rect) if rect.rect.contains(pos) && rect.fill == roles.neutral_fill
+        )));
+        let primitives = harness
+            .ctx
+            .tessellate(vec![draft.clone()], harness.output().pixels_per_point);
+        assert!(primitives.iter().any(|p| matches!(&p.primitive,
+            Primitive::Mesh(mesh) if !mesh.vertices.is_empty()
+                && mesh.vertices.iter().all(|v| v.color == roles.neutral_text)
+        )));
+    }
+}
+
+#[test]
+fn disabled_send_draws_opaque_neutral_colours_in_both_themes() {
+    let mut harness = harness();
+    for (theme, roles) in [
+        (ThemePreference::Dark, palette::DARK),
+        (ThemePreference::Light, palette::LIGHT),
+    ] {
+        harness.state_mut().theme = theme;
+        harness.run();
+        assert_button_colours(
+            &harness,
+            "Send",
+            roles.neutral_fill,
+            roles.neutral_text,
+            Some(roles.neutral_text),
+        );
+    }
+}
+
+#[test]
+fn light_theme_buttons_draw_platinum_text_on_purple() {
+    let mut harness = harness();
+    harness.state_mut().theme = ThemePreference::Light;
+    harness.run();
+    assert_eq!(harness.ctx.theme(), eframe::egui::Theme::Light);
+    assert_button_colours(
+        &harness,
+        "About",
+        palette::TYRIAN_PURPLE,
+        palette::PLATINUM,
+        None,
+    );
 }
 
 #[test]
