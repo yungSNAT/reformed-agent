@@ -140,10 +140,10 @@ returns, base it on evidence such as a failed test after an edit.
 to the gateway and holds no agent logic. Approvals, editing and stopping live in the gateway, so any
 client gains them.
 
-**Why.** Two desktop applications are on `main`. Work on the gateway survives either.
+**Why.** The Tauri app replaced an earlier egui app, and the work on the gateway outlived it.
 
-**Trade-off.** Removing the egui app before the Tauri app can save a provider key would remove a
-working feature. The key form is a condition of the change.
+**Trade-off.** The egui app could check a provider key and the Tauri app cannot yet. Until it can, set
+up a provider with `reformed setup`. No release ships the Tauri app before it has the key form.
 
 ### 9. A sandbox is opt-in
 
