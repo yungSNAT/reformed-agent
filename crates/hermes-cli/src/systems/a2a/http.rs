@@ -14,7 +14,7 @@ use super::{dispatch_a2a_jsonrpc, A2aServerState, A2A_PATH, MAX_A2A_REQUEST_BYTE
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const REQUEST_IO_TIMEOUT: Duration = Duration::from_secs(10);
 /// Most unread input discarded after an early error reply (2 MiB).
-const MAX_DISCARDED_BYTES: usize = 2 * MAX_A2A_REQUEST_BYTES;
+const MAX_DISCARDED_BYTES: usize = 2_097_152;
 /// Longest time spent on discarding that input.
 const DISCARD_TIMEOUT: Duration = Duration::from_secs(2);
 /// Connections served at once, so one stalled client cannot block the others.
@@ -195,9 +195,15 @@ pub(super) fn handle_stream_with_timeout(
 fn discard_input(stream: &mut TcpStream, deadline: Instant) {
     let mut chunk = [0_u8; 8192];
     let mut discarded = 0_usize;
-    while discarded < MAX_DISCARDED_BYTES {
-        match read_with_deadline(stream, &mut chunk, deadline) {
-            Ok(read_len) if read_len > 0 => discarded += read_len,
+    while (0..MAX_DISCARDED_BYTES).contains(&discarded) {
+        let read = io_before(deadline, |remaining| {
+            // macOS refuses a timeout once the client has closed its side too. Such a read
+            // cannot block.
+            let _ = stream.set_read_timeout(Some(remaining));
+            stream.read(&mut chunk)
+        });
+        match read {
+            Ok(read_len @ 1..) => discarded += read_len,
             _ => break,
         }
     }
@@ -293,7 +299,7 @@ fn read_http_request(
     let mut body = tail[..tail.len().min(content_len)].to_vec();
     let mut chunk = [0_u8; 8192];
     while body.len() < content_len {
-        let want = (content_len - body.len()).min(chunk.len());
+        let want = content_len.saturating_sub(body.len()).min(chunk.len());
         let read_len = read_with_deadline(stream, &mut chunk[..want], deadline)?;
         if read_len == 0 {
             return Err(ReadErr::Reply(err_reply(
