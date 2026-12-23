@@ -381,7 +381,7 @@ pub fn validate_cloud_escalation(
             runtime_provider
         )),
         ProviderEndpointCapability::Unknown => Err(format!(
-            "cloud escalation blocked by policy (cloud_escalation=never): provider '{}' has unknown endpoint capability",
+            "cloud escalation blocked by policy (cloud_escalation=never): provider '{}' is not a provider name that this program knows. For a server on this computer, set it up under the name 'custom'",
             runtime_provider
         )),
         ProviderEndpointCapability::BaseUrlHonouring => {
