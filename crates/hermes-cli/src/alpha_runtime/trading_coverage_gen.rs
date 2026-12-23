@@ -407,6 +407,15 @@ fn trading_refresh_env_and_canary_branches() {
 
     // HOME is unset in this child, so ~/... stays literal.
     assert_eq!(expand_home("~/some/dir"), "~/some/dir");
+    let home = PathBuf::from(std::env::var_os("TMP").expect("sandbox"));
+    std::env::set_var("HOME", "");
+    std::env::set_var("USERPROFILE", &home);
+    assert_eq!(
+        expand_home("~/some/dir"),
+        home.join("some/dir").to_string_lossy()
+    );
+    std::env::remove_var("HOME");
+    std::env::remove_var("USERPROFILE");
 
     // HERMES_ALPHA_TRADING_PROJECTS overrides defaults.
     let custom = default_trading_projects();

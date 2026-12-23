@@ -152,11 +152,7 @@ impl Default for SkillCommandRegistry {
 /// Default installed skill roots shared by CLI and gateway surfaces.
 pub fn default_skill_roots() -> Vec<PathBuf> {
     let mut roots = vec![hermes_config::skills_dir()];
-    if let Some(home) = std::env::var("HOME")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .map(PathBuf::from)
-    {
+    if let Some(home) = hermes_config::paths::account_home_dir() {
         roots.push(home.join(".hermes").join("skills"));
     }
     roots.sort();
@@ -609,6 +605,19 @@ mod tests {
             format!("---\n{frontmatter}\n---\n{body}"),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn default_roots_follow_userprofile_when_home_is_empty() {
+        let sandbox = tempdir().unwrap();
+        let roots = crate::test_env::with_env(
+            &[
+                ("HOME", Some(std::path::Path::new(""))),
+                ("USERPROFILE", Some(sandbox.path())),
+            ],
+            default_skill_roots,
+        );
+        assert!(roots.contains(&sandbox.path().join(".hermes").join("skills")));
     }
 
     #[test]
