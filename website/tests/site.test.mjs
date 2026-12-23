@@ -210,6 +210,11 @@ test('a search without a match offers a next step', () => {
   assert.ok(holds('No pages match. Try fewer words.'));
 });
 
+test('a long missing address can wrap in the search button', () => {
+  assert.match(css, /\.docs-actions \.button[^{}]*\{[^}]*overflow-wrap:anywhere/);
+  assert.match(css, /\.docs-actions \.button[^{}]*\{[^}]*white-space:normal/);
+});
+
 test('long commands can wrap in a table of 2 columns', () => {
   assert.match(css, /td:first-child:nth-last-child\(2\) code[^{]*\{[^}]*overflow-wrap:anywhere/);
 });
