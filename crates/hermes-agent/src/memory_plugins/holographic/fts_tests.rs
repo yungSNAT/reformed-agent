@@ -135,6 +135,29 @@ fn search_repairs_a_damaged_index() {
 }
 
 #[test]
+fn search_scores_3_candidates_for_each_result() {
+    let tmp = tempfile::tempdir().expect("create temp dir");
+    let trusted = "fern grows well beside the shaded creek";
+    let plugin = reopen_after(
+        tmp.path(),
+        &[
+            "fern moss",
+            "fern clay",
+            "fern bark",
+            "fern silt",
+            "fern peat",
+            trusted,
+        ],
+        "UPDATE facts SET trust_score = 1.0 WHERE content LIKE '%creek'",
+    );
+
+    // The index ranks the longest fact 6th, and its trust then puts it first.
+    let results = plugin.search_facts("fern", None, 0.0, 2);
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0]["content"], trusted);
+}
+
+#[test]
 fn an_index_that_was_never_filled_is_filled_on_open() {
     let tmp = tempfile::tempdir().expect("create temp dir");
     let conn = Connection::open(tmp.path().join("memory_store.db")).expect("create store");
