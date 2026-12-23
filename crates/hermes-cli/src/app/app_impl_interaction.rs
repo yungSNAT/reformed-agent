@@ -566,7 +566,7 @@ impl App {
     pub fn refresh_agent_tool_snapshot(&mut self) -> AgentToolSnapshotRefresh {
         let before = sorted_tool_schema_names(&self.tool_schemas);
         let next_schemas = hermes_tool_planning::resolve_platform_tool_schemas(
-            &self.config,
+            &crate::app::with_active_model(&self.config, &self.current_model),
             "cli",
             &self.tool_registry,
         );

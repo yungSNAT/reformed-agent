@@ -333,6 +333,8 @@
             second_path.to_str().unwrap().to_owned(),
         );
         let tools = executor.current_tool_schemas();
+        // Editors keep tools the command line leaves out by default.
+        assert!(tools.iter().any(|tool| tool.name == "execute_code"));
         let first_tools = executor.tools_for_prompt(&first_session, &tools);
         let second_tools = executor.tools_for_prompt(&second_session, &tools);
         let first_call = &first_tools.get("terminal").unwrap().handler;

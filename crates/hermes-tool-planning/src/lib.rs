@@ -21,6 +21,7 @@ use std::sync::Arc;
 use hermes_agent::coding_context::coding_toolset_selection;
 use hermes_config::GatewayConfig;
 use hermes_core::ToolSchema;
+use hermes_intelligence::model_metadata::get_model_info;
 use hermes_tools::mcp_gateway::{is_mcp_gateway_registered, is_mcp_server_tool, MCP_GATEWAY_TOOL};
 use hermes_tools::{ToolRegistry, ToolsetManager};
 
@@ -49,9 +50,27 @@ pub fn configured_platform_toolsets(config: &GatewayConfig, platform: &str) -> V
     if let Some(custom) = config.platform_toolsets.get(&key) {
         return custom.clone();
     }
-    default_platform_toolsets()
+    let mut toolsets = default_platform_toolsets()
         .remove(&key)
-        .unwrap_or_else(|| vec!["hermes-telegram".to_string()])
+        .unwrap_or_else(|| vec!["hermes-telegram".to_string()]);
+    if matches!(key.as_str(), "cli" | "tui") && !model_is_text_only(config) {
+        toolsets.push("vision_analyze".to_string());
+    }
+    toolsets
+}
+
+/// Whether the model table names this exact model as taking no images. The
+/// table is partial and matches parts of names, so any other model keeps the
+/// image tool.
+fn model_is_text_only(config: &GatewayConfig) -> bool {
+    let name = config
+        .model
+        .as_deref()
+        .and_then(|model| model.rsplit([':', '/']).next());
+    name.is_some_and(|name| {
+        get_model_info(name)
+            .is_some_and(|info| !info.supports_vision && info.name.eq_ignore_ascii_case(name))
+    })
 }
 
 fn canonical_toolset_token(token: &str) -> String {
@@ -317,6 +336,13 @@ fn requested_tool_names(
         if registry.get_tool(trimmed).is_some() {
             names.insert(trimmed.to_string());
             names_registered = true;
+        } else if matches!(key.as_str(), "cli" | "tui") {
+            // `tools enable browser` turns on the whole toolset, but only here:
+            // this list is shared, and a chat platform may offer less on purpose.
+            if let Some(tools) = resolve_toolset_token(trimmed, manager, registry) {
+                names.extend(tools);
+                names_registered = true;
+            }
         }
     }
     if gateway {
@@ -727,6 +753,78 @@ mod tests {
     }
 
     #[test]
+    fn command_line_default_is_the_short_list_and_chat_platforms_keep_theirs() {
+        let reg = registry_with_minimal_tools();
+        let mut cfg = GatewayConfig {
+            model: Some("deepseek:deepseek-chat".to_string()),
+            ..Default::default()
+        };
+        let mut expected: Vec<String> = hermes_tools::toolset::TOOLSET_CORE
+            .iter()
+            .map(|name| name.to_string())
+            .collect();
+        expected.sort();
+        assert_eq!(expected.len(), 16);
+        for platform in ["cli", "tui", "local"] {
+            assert_eq!(resolve_platform_tool_names(&cfg, platform, &reg), expected);
+        }
+        for platform in ["desktop", "telegram"] {
+            let names = resolve_platform_tool_names(&cfg, platform, &reg);
+            assert!(
+                names.contains(&"browser_navigate".to_string()),
+                "{platform}"
+            );
+        }
+
+        // A model that takes images, or one the table does not list, adds one tool.
+        for model in [
+            Some("openai:gpt-4o"),
+            Some("custom:unlisted"),
+            Some("custom:deepseek-chat-vision"),
+            None,
+        ] {
+            cfg.model = model.map(str::to_string);
+            let names = resolve_platform_tool_names(&cfg, "cli", &reg);
+            assert_eq!(names.len(), 17, "{model:?}");
+            assert!(names.contains(&"vision_analyze".to_string()), "{model:?}");
+        }
+    }
+
+    #[test]
+    fn tools_config_enabled_accepts_a_toolset_name() {
+        let mut cfg = GatewayConfig::default();
+        let reg = registry_with_minimal_tools();
+        let before = resolve_platform_tool_names(&cfg, "cli", &reg);
+        assert!(!before.contains(&"browser_navigate".to_string()));
+
+        cfg.tools_config.enabled = vec!["browser".to_string()];
+        let names = resolve_platform_tool_names(&cfg, "cli", &reg);
+        assert!(names.contains(&"browser_navigate".to_string()));
+        assert!(names.contains(&"browser_click".to_string()));
+        assert!(!names.contains(&"image_generate".to_string()));
+
+        // A chat platform's own list does not grow, whatever the command line enables.
+        cfg.platform_toolsets
+            .insert("telegram".to_string(), vec!["web".to_string()]);
+        for name in ["browser", "all", "*"] {
+            cfg.tools_config.enabled = vec![name.to_string()];
+            assert_eq!(
+                resolve_platform_tool_names(&cfg, "telegram", &reg),
+                ["web_crawl", "web_extract", "web_search"],
+                "{name}"
+            );
+        }
+
+        // A name shared by a tool and a toolset still means the tool.
+        cfg.platform_toolsets
+            .insert("cli".to_string(), vec!["file".to_string()]);
+        cfg.tools_config.enabled = vec!["terminal".to_string()];
+        let names = resolve_platform_tool_names(&cfg, "cli", &reg);
+        assert!(names.contains(&"terminal".to_string()));
+        assert!(!names.contains(&"process".to_string()));
+    }
+
+    #[test]
     fn tools_config_disabled_removes_even_if_platform_enables() {
         let mut cfg = GatewayConfig::default();
         cfg.platform_toolsets
@@ -891,7 +989,8 @@ mod tests {
         let auto_names = resolve_platform_tool_names(&auto_cfg, "cli", &reg);
         assert!(auto_names.contains(&"terminal".to_string()));
         assert!(!auto_names.contains(&"send_message".to_string()));
-        assert!(auto_names.contains(&"image_generate".to_string()));
+        // The coding toolset would add the browser.
+        assert!(!auto_names.contains(&"browser_navigate".to_string()));
 
         let mut custom_focus = GatewayConfig::default();
         custom_focus.agent.coding_context = "focus".to_string();
@@ -1212,13 +1311,13 @@ mod tests {
         let reg = registry_with_minimal_tools();
         register_live_mcp_tool(&reg);
         let mut cfg = GatewayConfig::default();
-        assert_eq!(configured_platform_toolsets(&cfg, "cli"), ["hermes-cli"]);
+        let defaults = configured_platform_toolsets(&cfg, "cli");
+        assert_eq!(defaults, ["core", "vision_analyze"]);
         // With no entry, live MCP tools join the default toolset.
         assert!(resolve_platform_tool_names(&cfg, "cli", &reg)
             .contains(&"mcp_lattice_search".to_string()));
 
-        cfg.platform_toolsets
-            .insert("cli".to_string(), vec!["hermes-cli".to_string()]);
+        cfg.platform_toolsets.insert("cli".to_string(), defaults);
         let names = resolve_platform_tool_names(&cfg, "cli", &reg);
         assert!(names.contains(&"terminal".to_string()));
         // A saved list names its MCP tools, as any other saved list does.

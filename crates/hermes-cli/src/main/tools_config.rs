@@ -52,11 +52,16 @@ async fn run_tools(
             }
 
             println!("Registered tools ({}):", tools.len());
+            let offered = hermes_tool_planning::resolve_platform_tool_names(
+                &runtime_config,
+                platform.as_deref().unwrap_or("cli"),
+                &registry,
+            );
             for tool in &tools {
-                let state = if disabled.iter().any(|t| t == &tool.name) {
-                    "disabled"
-                } else {
+                let state = if offered.contains(&tool.name) {
                     "enabled"
+                } else {
+                    "disabled"
                 };
                 println!("  • {} [{}] — {}", tool.name, state, tool.description);
             }
@@ -116,7 +121,8 @@ async fn run_tools_setup_wizard(cli: &Cli) -> Result<(), AgentError> {
 
     let cfg_path = hermes_state_root(cli).join("config.yaml");
     let (mut disk, edit) = hermes_config::UserConfigEdit::open(&cfg_path).map_err(|e| AgentError::Config(e.to_string()))?;
-    let explicit_enabled = !disk.tools_config.enabled.is_empty();
+    let offered =
+        hermes_tool_planning::resolve_platform_tool_names(&runtime_config, "cli", &registry);
 
     let mut pre_selected: HashSet<usize> = HashSet::new();
     let mut rows: Vec<String> = Vec::with_capacity(tools.len());
@@ -143,18 +149,7 @@ async fn run_tools_setup_wizard(cli: &Cli) -> Result<(), AgentError> {
         }
     };
     for (idx, tool) in tools.iter().enumerate() {
-        let currently_enabled = if explicit_enabled {
-            disk.tools_config
-                .enabled
-                .iter()
-                .any(|name| name == &tool.name)
-        } else {
-            !disk
-                .tools_config
-                .disabled
-                .iter()
-                .any(|name| name == &tool.name)
-        };
+        let currently_enabled = offered.contains(&tool.name);
         if currently_enabled {
             pre_selected.insert(idx);
         }
@@ -181,47 +176,30 @@ async fn run_tools_setup_wizard(cli: &Cli) -> Result<(), AgentError> {
         return Ok(());
     }
 
-    let mut enabled_known: Vec<String> = result
-        .selected
-        .iter()
-        .copied()
-        .filter_map(|idx| tools.get(idx).map(|t| t.name.clone()))
-        .collect();
-    enabled_known.sort();
-    enabled_known.dedup();
-    let enabled_known_set: HashSet<String> = enabled_known.iter().cloned().collect();
-
-    let mut known_tool_names: Vec<String> = tools.iter().map(|t| t.name.clone()).collect();
-    known_tool_names.sort();
-    known_tool_names.dedup();
-    let known_tool_set: HashSet<String> = known_tool_names.iter().cloned().collect();
-
-    let mut disabled_known: Vec<String> = known_tool_names
-        .into_iter()
-        .filter(|name| !enabled_known_set.contains(name))
-        .collect();
-    disabled_known.sort();
-    disabled_known.dedup();
-
-    // Preserve unknown/custom tool keys while replacing known-tool state.
-    disk.tools_config
-        .enabled
-        .retain(|name| !known_tool_set.contains(name));
-    disk.tools_config
-        .disabled
-        .retain(|name| !known_tool_set.contains(name));
-    disk.tools_config.enabled.extend(enabled_known.clone());
-    disk.tools_config.disabled.extend(disabled_known.clone());
-    disk.tools_config.enabled.sort();
-    disk.tools_config.enabled.dedup();
-    disk.tools_config.disabled.sort();
-    disk.tools_config.disabled.dedup();
+    // Save only what the user changed. These lists apply to every platform, so
+    // recording the rest would take tools away from chat platforms.
+    let tools_config = &mut disk.tools_config;
+    for (idx, tool) in tools.iter().enumerate() {
+        let selected = result.selected.contains(&idx);
+        if selected == pre_selected.contains(&idx) {
+            continue;
+        }
+        let (add, remove) = if selected {
+            (&mut tools_config.enabled, &mut tools_config.disabled)
+        } else {
+            (&mut tools_config.disabled, &mut tools_config.enabled)
+        };
+        remove.retain(|name| name != &tool.name);
+        if !add.contains(&tool.name) {
+            add.push(tool.name.clone());
+        }
+    }
 
     edit.save(&disk).map_err(|e| AgentError::Config(e.to_string()))?;
     println!(
         "Updated tools setup: {} enabled, {} disabled (config: {}).",
-        enabled_known.len(),
-        disabled_known.len(),
+        result.selected.len(),
+        tools.len() - result.selected.len(),
         cfg_path.display()
     );
     Ok(())

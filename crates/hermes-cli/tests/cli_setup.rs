@@ -989,23 +989,12 @@ async fn full_setup_keeps_disabled_tools_and_initialises_selected_backends() {
         assert!(output.contains(message), "{output}");
     }
     let config = hermes_config::load_user_config_file(&config_path).unwrap();
-    assert!(config
-        .tools_config
-        .enabled
-        .iter()
-        .any(|name| name == "terminal"));
-    assert!(!config
-        .tools_config
-        .enabled
-        .iter()
-        .any(|name| name == "todo"));
-    for name in ["fixture_custom_disabled", "todo"] {
-        assert!(config
-            .tools_config
-            .disabled
-            .iter()
-            .any(|disabled| disabled == name));
-    }
+    // Confirming without a change saves none: `disabled` would reach chat platforms.
+    assert_eq!(config.tools_config.enabled, Vec::<String>::new());
+    assert_eq!(
+        config.tools_config.disabled,
+        ["fixture_custom_disabled", "todo"]
+    );
     assert_eq!(
         std::fs::read_to_string(memories.join("MEMORY.md")).unwrap(),
         "Keep these notes.\n"
@@ -1060,28 +1049,11 @@ async fn full_setup_changes_known_tools_and_preserves_custom_keys() {
         Some("todo disabled "),
     )
     .await;
-    assert!(
-        result.contains("Updated tools setup: 1 enabled,"),
-        "{result}"
-    );
+    assert!(result.contains("Updated tools setup:"), "{result}");
     let config = hermes_config::load_user_config_file(&config_path).unwrap();
     assert_eq!(
         config.tools_config.enabled,
         ["fixture_custom_enabled", "todo"]
     );
-    assert!(config
-        .tools_config
-        .disabled
-        .iter()
-        .any(|tool| tool == "fixture_custom_disabled"));
-    assert!(config
-        .tools_config
-        .disabled
-        .iter()
-        .any(|tool| tool == "terminal"));
-    assert!(config
-        .tools_config
-        .disabled
-        .iter()
-        .all(|tool| tool != "todo"));
+    assert_eq!(config.tools_config.disabled, ["fixture_custom_disabled"]);
 }
