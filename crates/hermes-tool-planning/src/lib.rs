@@ -190,12 +190,12 @@ fn names_only_withheld_tools(token: &str, manager: &ToolsetManager) -> bool {
 fn warn_if_withheld(token: &str, manager: &ToolsetManager) {
     static WARNED: Once = Once::new();
     if names_only_withheld_tools(token, manager) {
+        let withheld = WITHHELD_TOOLS.join(" and ");
         WARNED.call_once(|| {
             tracing::warn!(
                 "'{token}' in platform_toolsets or tools_config.enabled offers no tool, because \
-                 this release withholds {}. Remove it, and add 'terminal' if the platform needs \
-                 to run commands.",
-                WITHHELD_TOOLS.join(" and ")
+                 this release withholds {withheld}. Remove it, and add 'terminal' if the platform \
+                 needs to run commands."
             );
         });
     }

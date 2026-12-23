@@ -1013,6 +1013,27 @@ fn a_conversation_that_cannot_be_moved_is_kept_and_logged() {
 }
 
 #[test]
+fn a_conversation_that_cannot_be_saved_leaves_the_earlier_one_in_place() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sp = SessionPersistence::new(tmp.path());
+    let first = tool_run("where did the heron nest", "under the willow bridge");
+    let second = tool_run("and the otter", "beside the old mill");
+    save_chat_run(&sp, Some("c1"), &first);
+    open_db(&sp)
+        .execute_batch(
+            "CREATE TRIGGER fail_insert BEFORE INSERT ON messages
+             BEGIN SELECT RAISE(ABORT, 'forced failure'); END",
+        )
+        .unwrap();
+
+    let (_, logged) = capture_storage_logs(|| save_chat_run(&sp, Some("c2"), &second));
+
+    assert!(logged.contains("forced failure"), "{logged:?}");
+    assert_eq!(sp.load_session(CHAT).unwrap(), first.messages);
+    assert_eq!(stored_session_count(&sp), 1);
+}
+
+#[test]
 fn has_session_looks_up_the_exact_id_and_creates_no_database() {
     let tmp = tempfile::tempdir().unwrap();
     let sp = SessionPersistence::new(tmp.path());

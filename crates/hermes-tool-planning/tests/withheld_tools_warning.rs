@@ -79,4 +79,8 @@ fn a_withheld_tool_enabled_by_name_is_warned_about_once() {
         .collect();
     assert_eq!(withheld.len(), 1, "{messages:?}");
     assert!(withheld[0].contains("'execute_code'"), "{messages:?}");
+    assert!(
+        withheld[0].contains("withholds execute_code and ultra-feature-13."),
+        "{messages:?}"
+    );
 }
