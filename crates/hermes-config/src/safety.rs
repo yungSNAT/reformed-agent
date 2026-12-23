@@ -9,7 +9,7 @@ use serde_json::Value;
 #[serde(transparent)]
 pub struct SafetyConfig {
     section: Value,
-    /// Set when a settings file forbids the cloud or cannot be read, whatever the others say.
+    /// What the settings files say together, once read ([`Self::hold`]).
     #[serde(skip)]
     files: Option<Result<bool, String>>,
 }
@@ -31,9 +31,10 @@ impl SafetyConfig {
         self.section.is_null()
     }
 
-    /// Keeps what the settings files say together, unless they allow the cloud.
-    pub(crate) fn hold(&mut self, files: Result<bool, String>) {
-        self.files = (files != Ok(true)).then_some(files);
+    /// Takes `files`, what [`files_allow_cloud`](crate::files_allow_cloud) read, as the rule from
+    /// now on. A program that runs on after its settings change holds a fresh reading.
+    pub fn hold(&mut self, files: Result<bool, String>) {
+        self.files = Some(files);
     }
 }
 

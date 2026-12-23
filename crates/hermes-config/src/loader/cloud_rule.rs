@@ -16,7 +16,7 @@ use crate::safety::section_allows_cloud;
 /// # Errors
 ///
 /// Fails when a file or the managed folder cannot be read, or a rule is not one. Make no call then.
-pub(super) fn files_allow_cloud(home: &Path) -> Result<bool, String> {
+pub fn files_allow_cloud(home: &Path) -> Result<bool, String> {
     check_managed_folder()?;
     let managed = try_load_managed_config_overlay()?;
     let mut allowed = managed.map_or(Ok(true), |(root, _)| root_allows_cloud(&root))?;
