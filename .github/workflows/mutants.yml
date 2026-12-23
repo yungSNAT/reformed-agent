@@ -150,7 +150,8 @@ jobs:
         with:
           tool: cargo-mutants@27.1.0
           fallback: none
-      # Aim for 32 mutations per shard, up to 8 shards. Above 512 mutations,
+      # Each shard spends about 8 minutes on its baseline and 1 minute on each
+      # mutation. Aim for 16 per shard, up to 8 shards. Above 512 mutations,
       # add only the shards needed to keep every job within its budget of 64.
       - name: Count the mutants and plan the shards
         id: plan
@@ -174,7 +175,7 @@ jobs:
             echo "$msg" >&2
             exit 1
           fi
-          n=$(( (count + 31) / 32 ))
+          n=$(( (count + 15) / 16 ))
           if (( n > 8 )); then n=8; fi
           if (( count > n * 64 )); then n=$(( (count + 63) / 64 )); fi
           shards=$(jq -cn --argjson n "$n" '[range($n)]')
