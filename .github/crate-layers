@@ -53,7 +53,6 @@ layer front-ends
 hermes-acp
 hermes-desktop-gateway
 hermes-http
-reformed-desktop
 
 layer cli
 hermes-cli
