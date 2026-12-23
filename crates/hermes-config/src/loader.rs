@@ -11,7 +11,7 @@ use crate::config::{
     DisplayConfig, GatewayConfig, ProxyConfig, TerminalBackendType, TerminalConfig,
     TerminalHomeMode, VertexConfig, WebConfig,
 };
-use crate::merge::{config_as_json, deep_merge, merge_configs};
+use crate::merge::{config_as_json, deep_merge, use_current_names};
 use crate::paths;
 
 const MANAGED_SCOPE_ENV: &str = "HERMES_MANAGED_DIR";
@@ -1920,51 +1920,25 @@ pub fn load_config_keeping_env(home_dir: Option<&str>) -> Result<GatewayConfig, 
         .or_else(|| std::env::var("HERMES_HOME").ok())
         .unwrap_or_else(|| paths::hermes_home().to_string_lossy().to_string());
 
-    let config_yaml_path = Path::new(&effective_home).join("config.yaml");
-    let cli_config_yaml_path = Path::new(&effective_home).join("cli-config.yaml");
-    let gateway_json_path = Path::new(&effective_home).join("gateway.json");
-    let ignore_user_config = user_config_ignored();
-
-    // Start from defaults
-    let mut config = GatewayConfig::default();
-
-    // Layer 1: gateway.json (lowest priority file source)
-    if !ignore_user_config && gateway_json_path.exists() {
-        match load_from_json(&gateway_json_path) {
-            Ok(json_cfg) => config = json_cfg,
-            Err(e) => skip_unloadable_config_file(&gateway_json_path, e)?,
-        }
-    }
-
-    // Layer 2: config.yaml (higher priority file source)
-    if !ignore_user_config && config_yaml_path.exists() {
-        match load_from_yaml(&config_yaml_path) {
-            Ok(yaml_cfg) => {
-                config = merge_configs(&yaml_cfg, &config);
-            }
-            Err(e) => skip_unloadable_config_file(&config_yaml_path, e)?,
-        }
-    }
-
-    // Layer 2.5: cli-config.yaml (CLI-specific + high-priority overlay)
-    if !ignore_user_config && cli_config_yaml_path.exists() {
-        match load_from_yaml(&cli_config_yaml_path) {
-            Ok(cli_cfg) => {
-                config = merge_configs(&cli_cfg, &config);
-            }
-            Err(e) => skip_unloadable_config_file(&cli_config_yaml_path, e)?,
-        }
-    }
+    // Layers 1 to 3: gateway.json, config.yaml, then cli-config.yaml, over the defaults
+    let mut config = if user_config_ignored() {
+        GatewayConfig::default()
+    } else {
+        config_files::read_config_files(
+            Path::new(&effective_home),
+            true,
+            skip_unloadable_config_file,
+        )?
+    };
 
     bridge_terminal_config_to_env(&config.terminal);
     bridge_web_config_to_env(&config.web);
     bridge_display_config_to_env(&config.display);
     bridge_vertex_config_to_env(&config.vertex);
 
-    // Layer 3: environment variables (highest priority)
+    // Layer 4: environment variables (highest priority)
     check_terminal_backend_env()?;
     apply_env_overrides(&mut config);
-    normalize_platform_aliases(&mut config);
     normalize_provider_secrets(&mut config);
 
     // Each path stores the record once from the single overlay read, so a concurrent
@@ -1975,7 +1949,6 @@ pub fn load_config_keeping_env(home_dir: Option<&str>) -> Result<GatewayConfig, 
             let applied =
                 apply_managed_config_overlay(&mut managed_config, &overlay, &overlay_env_sources)
                     .and_then(|()| {
-                        normalize_platform_aliases(&mut managed_config);
                         normalize_provider_secrets(&mut managed_config);
                         validate_config(&managed_config).map_err(|err| err.to_string())
                     });
@@ -2039,6 +2012,11 @@ fn apply_managed_config_overlay(
     overlay: &serde_json::Value,
     overlay_env_sources: &std::collections::HashMap<String, String>,
 ) -> Result<(), String> {
+    let mut current: serde_yaml::Mapping = serde_json::from_value(overlay.clone())
+        .map_err(|err| format!("failed to apply config overlay: {err}"))?;
+    use_current_names(&mut current);
+    let overlay = &serde_json::to_value(current)
+        .map_err(|err| format!("failed to apply config overlay: {err}"))?;
     let mut base =
         config_as_json(config).map_err(|err| format!("failed to serialize base config: {err}"))?;
     merge_managed_overlay(&mut base, overlay);
@@ -2267,14 +2245,18 @@ fn set_env_override(name: &str, value: String) {
 
 /// Load a GatewayConfig from a YAML file.
 pub fn load_from_yaml(path: &Path) -> Result<GatewayConfig, ConfigError> {
-    load_from_yaml_inner(path, true)
+    Ok(load_from_yaml_inner(path, true)?.1)
 }
 
 fn load_from_yaml_preserving_env_refs(path: &Path) -> Result<GatewayConfig, ConfigError> {
-    load_from_yaml_inner(path, false)
+    Ok(load_from_yaml_inner(path, false)?.1)
 }
 
-fn load_from_yaml_inner(path: &Path, expand_env_refs: bool) -> Result<GatewayConfig, ConfigError> {
+/// The file as [`GatewayConfig`] reads it, before and after the defaults fill what it leaves out.
+fn load_from_yaml_inner(
+    path: &Path,
+    expand_env_refs: bool,
+) -> Result<(serde_yaml::Value, GatewayConfig), ConfigError> {
     let contents = std::fs::read_to_string(path).map_err(io_to_config_error)?;
     let mut root: serde_yaml::Value =
         serde_yaml::from_str(&contents).map_err(yaml_to_config_error)?;
@@ -2290,7 +2272,8 @@ fn load_from_yaml_inner(path: &Path, expand_env_refs: bool) -> Result<GatewayCon
     }
     mark_platform_enabled_explicit(&mut root, "slack");
     mark_platform_enabled_explicit(&mut root, "ntfy");
-    let mut config: GatewayConfig = serde_yaml::from_value(root).map_err(yaml_to_config_error)?;
+    let mut config: GatewayConfig =
+        serde_yaml::from_value(root.clone()).map_err(yaml_to_config_error)?;
     for (provider_name, env_var) in api_key_env_sources {
         if let Some(provider) = config.llm_providers.get_mut(&provider_name) {
             provider.api_key_env_source = Some(env_var);
@@ -2300,7 +2283,7 @@ fn load_from_yaml_inner(path: &Path, expand_env_refs: bool) -> Result<GatewayCon
         &mut config.platform_toolsets,
     );
     normalize_platform_aliases(&mut config);
-    Ok(config)
+    Ok((root, config))
 }
 
 fn expand_env_vars_keeping_api_key_refs(value: &mut serde_yaml::Value) {
@@ -2455,25 +2438,24 @@ fn normalize_discord_allow_from_alias(config: &mut GatewayConfig) {
     let Some(discord) = config.platforms.get_mut("discord") else {
         return;
     };
-    if !discord.allowed_users.is_empty() {
-        return;
-    }
-
-    let alias_users = {
-        let direct = discord.extra.get("allow_from");
-        let nested = discord
-            .extra
-            .get("extra")
-            .and_then(|value| value.get("allow_from"));
-        direct
-            .and_then(json_value_to_string_list)
-            .or_else(|| nested.and_then(json_value_to_string_list))
-            .filter(|users| !users.is_empty())
-    };
-
-    if let Some(users) = alias_users {
+    if let Some(users) = discord_allow_from(discord) {
         discord.allowed_users = users;
     }
+}
+
+/// The users a Discord block that lists no `allowed_users` names under `allow_from`.
+pub(crate) fn discord_allow_from(discord: &crate::PlatformConfig) -> Option<Vec<String>> {
+    if !discord.allowed_users.is_empty() {
+        return None;
+    }
+    let direct = discord.extra.get("allow_from");
+    let nested = discord
+        .extra
+        .get("extra")
+        .and_then(|value| value.get("allow_from"));
+    direct
+        .and_then(json_value_to_string_list)
+        .or_else(|| nested.and_then(json_value_to_string_list))
 }
 
 fn json_value_to_string_list(value: &serde_json::Value) -> Option<Vec<String>> {
@@ -2590,6 +2572,8 @@ fn normalize_provider_secrets(config: &mut GatewayConfig) {
 
 include!("loader/user_config_patch.rs");
 
+mod config_files;
+pub use config_files::load_config_files;
 mod config_path;
 mod config_update;
 pub use config_update::{lock_for_update, persist_model_selection, UserConfigEdit};
@@ -2604,6 +2588,11 @@ include!("loader/config_write.rs");
 
 /// Load a GatewayConfig from a JSON file.
 pub fn load_from_json(path: &Path) -> Result<GatewayConfig, ConfigError> {
+    Ok(load_from_json_inner(path)?.1)
+}
+
+/// [`load_from_yaml_inner`] for a JSON file.
+fn load_from_json_inner(path: &Path) -> Result<(serde_yaml::Value, GatewayConfig), ConfigError> {
     let contents = std::fs::read_to_string(path).map_err(io_to_config_error)?;
     let mut config: GatewayConfig =
         serde_json::from_str(&contents).map_err(json_to_config_error)?;
@@ -2611,7 +2600,9 @@ pub fn load_from_json(path: &Path) -> Result<GatewayConfig, ConfigError> {
         &mut config.platform_toolsets,
     );
     normalize_platform_aliases(&mut config);
-    Ok(config)
+    let root: serde_json::Value = serde_json::from_str(&contents).map_err(json_to_config_error)?;
+    let root = serde_yaml::to_value(root).map_err(yaml_to_config_error)?;
+    Ok((root, config))
 }
 
 /// Resolve the prefill JSON file using upstream-compatible precedence.

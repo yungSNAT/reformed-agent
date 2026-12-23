@@ -74,7 +74,7 @@ pub use managed_node::{
     iter_hermes_node_dirs, iter_hermes_node_dirs_in, with_hermes_node_path_var,
     with_hermes_node_path_var_for_home,
 };
-pub use merge::{deep_merge, merge_configs};
+pub use merge::deep_merge;
 pub use owner_only::create_dir_owner_only;
 pub use paths::{
     cli_config_path, config_path, cron_dir, env_path, gateway_json_path, gateway_pid_path,
