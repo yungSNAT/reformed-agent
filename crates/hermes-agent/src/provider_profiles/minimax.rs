@@ -166,6 +166,16 @@ mod tests {
     }
 
     #[test]
+    fn only_the_china_names_are_minimax_china() {
+        for name in ["minimax-cn", "minimax_cn", "MiniMax-China"] {
+            assert!(is_minimax_china(name), "{name}");
+        }
+        for name in ["minimax", "mini-max", "minimax-oauth", "openai"] {
+            assert!(!is_minimax_china(name), "{name}");
+        }
+    }
+
+    #[test]
     fn each_minimax_name_reads_only_its_own_services_entry() {
         for (saved, provider, read) in [
             (&["minimax", "mini-max"][..], "minimax-cn", None),
