@@ -221,11 +221,14 @@ fn exit_on_run_limit(stop: Option<(i32, String)>) {
     }
 }
 
-/// Exit 1 when `--max-turns` or `--max-cost` was given to a run they cannot limit, rather than
-/// run it without them.
-fn refuse_run_limits(limits: hermes_cli::cli::RunLimitArgs, why: &str) {
-    if limits.any() {
+/// Reject query options before running a command that cannot honour them.
+fn refuse_query_options(cli: &Cli, why: &str) {
+    if cli.run_limits.any() {
         eprintln!("Error: --max-turns and --max-cost {why}.");
+        std::process::exit(1);
+    }
+    if cli.output_format != hermes_cli::cli::QueryOutput::Text {
+        eprintln!("Error: structured replies (--output-format) {why}.");
         std::process::exit(1);
     }
 }
@@ -235,8 +238,8 @@ async fn handle_local_slash_query(cli: Cli, query: &str) -> Result<bool, AgentEr
         return Ok(false);
     }
     // `/init` and skill commands can start the model loop there, which reads neither flag.
-    refuse_run_limits(
-        cli.run_limits,
+    refuse_query_options(
+        &cli,
         "do not apply to a slash command, which runs in the app runtime",
     );
     let mut app = App::new(cli).await?;

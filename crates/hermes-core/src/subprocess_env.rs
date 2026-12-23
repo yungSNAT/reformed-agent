@@ -166,7 +166,10 @@ pub const SUBPROCESS_ALWAYS_STRIP_KEYS: &[&str] = &[
     "GITHUB_APP_INSTALLATION_ID",
     "GITHUB_APP_PRIVATE_KEY_PATH",
     "GITHUB_TOKEN",
+    "GOOGLE_CHAT_ACCESS_TOKEN",
     "HASS_TOKEN",
+    "IRC_NICKSERV_PASSWORD",
+    "IRC_SERVER_PASSWORD",
     "HERMES_DASHBOARD_SESSION_TOKEN",
     // A kanban worker's binding is its own process's alone: a terminal or
     // code child that inherited it could act as the worker.
@@ -174,6 +177,8 @@ pub const SUBPROCESS_ALWAYS_STRIP_KEYS: &[&str] = &[
     "HERMES_KANBAN_RUN_ID",
     "HERMES_KANBAN_TASK",
     "HERMES_POLICY_ADMIN_TOKEN",
+    "LINE_CHANNEL_ACCESS_TOKEN",
+    "LINE_CHANNEL_SECRET",
     "MODAL_TOKEN_ID",
     "MODAL_TOKEN_SECRET",
     "OP_CONNECT_HOST",
@@ -187,6 +192,9 @@ pub const SUBPROCESS_ALWAYS_STRIP_KEYS: &[&str] = &[
     "SLACK_BOT_TOKEN",
     "SLACK_SIGNING_SECRET",
     "TELEGRAM_BOT_TOKEN",
+    "WHATSAPP_CLOUD_ACCESS_TOKEN",
+    "WHATSAPP_CLOUD_APP_SECRET",
+    "WHATSAPP_CLOUD_VERIFY_TOKEN",
 ];
 
 /// Credential-like env vars stripped by default. Callers that legitimately
