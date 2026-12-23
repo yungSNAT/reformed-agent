@@ -657,6 +657,26 @@ fn a_route_on_the_turn_providers_entry_never_changes_the_turns_key() {
     }
 }
 
+#[test]
+fn a_china_route_is_dropped_when_the_global_entry_has_an_address() {
+    // Such an entry serves no China route, so the agent loop would send the key the process
+    // started with, not the one saved since.
+    if !unset(&["MINIMAX_CN_API_KEY", "MINIMAX_API_KEY"]) {
+        return;
+    }
+    let mut config = GatewayConfig {
+        fallback_models: vec!["minimax-cn:m".into()],
+        ..GatewayConfig::default()
+    };
+    let entry = serde_json::from_value(json!({"base_url": "https://global.example/v1"})).unwrap();
+    config.llm_providers.insert("minimax".into(), entry);
+    let chat = Chat::new(config);
+    chat.keys.set("MINIMAX_API_KEY", Some("saved-key".into()));
+    chat.keys.set("MINIMAX_CN_API_KEY", Some("cn-key".into()));
+    let config = chat.turn_config("MiniMax-M3").unwrap();
+    assert!(config.fallback_models.is_empty());
+}
+
 /// Whether none of `vars` is set in the process environment; else the test is skipped.
 fn unset(vars: &[&str]) -> bool {
     let set: Vec<_> = vars

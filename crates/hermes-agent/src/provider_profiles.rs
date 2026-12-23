@@ -13,6 +13,11 @@ use sha2::Sha256;
 
 use crate::local_backends;
 
+mod minimax;
+
+pub(crate) use minimax::apply_minimax_messages_reasoning;
+pub use minimax::{is_minimax_china, minimax_china_entry};
+
 static HYDRATED_OAUTH_ENV_TOKENS: Mutex<BTreeMap<String, [u8; 32]>> = Mutex::new(BTreeMap::new());
 static OAUTH_FINGERPRINT_KEY: OnceLock<[u8; 32]> = OnceLock::new();
 /// Reka models whose latest listing in this process declared no reasoning
@@ -416,7 +421,7 @@ pub fn normalize_runtime_provider_name(provider: &str) -> String {
         "step" | "step-plan" => "stepfun".to_string(),
         "moonshot" | "kimi-coding" | "kimi-coding-cn" => "kimi".to_string(),
         name if is_dashscope_runtime_alias(name) => "qwen".to_string(),
-        "minimax-cn" | "minimax_cn" => "minimax".to_string(),
+        "minimax-cn" | "minimax_cn" | "minimax-china" => "minimax".to_string(),
         "novita-ai" | "novitaai" => "novita".to_string(),
         "glm" | "z-ai" | "z_ai" | "zhipu" => "zai".to_string(),
         "aigateway" | "vercel" => "ai-gateway".to_string(),
@@ -454,7 +459,7 @@ pub fn provider_base_url_from_env(provider: &str) -> Option<String> {
         return Some(url);
     }
     let env_var = match raw_provider.as_str() {
-        "minimax-cn" | "minimax_cn" => "MINIMAX_CN_BASE_URL",
+        "minimax-cn" | "minimax_cn" | "minimax-china" => "MINIMAX_CN_BASE_URL",
         "alibaba-cn" | "dashscope-cn" | "alibaba-cloud-cn" => "DASHSCOPE_CN_BASE_URL",
         "alibaba-token-plan" | "dashscope-token-plan" => "ALIBABA_TOKEN_PLAN_BASE_URL",
         "alibaba-token-plan-cn" | "dashscope-token-plan-cn" => "ALIBABA_TOKEN_PLAN_CN_BASE_URL",
@@ -522,7 +527,7 @@ pub fn provider_default_base_url(provider: &str) -> Option<&'static str> {
         "kimi" | "moonshot" => Some(KIMI_LEGACY_BASE_URL),
         "kimi-coding-cn" => Some(KIMI_CN_BASE_URL),
         "minimax" => Some(MINIMAX_BASE_URL),
-        "minimax-cn" | "minimax_cn" => Some(MINIMAX_CN_BASE_URL),
+        "minimax-cn" | "minimax_cn" | "minimax-china" => Some(MINIMAX_CN_BASE_URL),
         "novita" | "novita-ai" | "novitaai" => Some(NOVITA_BASE_URL),
         "xai" => Some(XAI_BASE_URL),
         "nvidia" => Some(NVIDIA_BASE_URL),

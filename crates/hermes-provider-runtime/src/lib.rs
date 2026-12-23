@@ -40,6 +40,10 @@ pub use handoff_switch::{
     MAX_CONTEXT_EXHAUSTION_RETRIES,
 };
 pub use hermes_agent::local_backends::LocalBackendSpec;
+use hermes_agent::provider_profiles::{
+    is_minimax_china, minimax_china_entry, resolve_api_key_literal_or_env_ref,
+    resolve_provider_api_key_with_env_source,
+};
 pub use hermes_agent::provider_profiles::{
     normalize_runtime_provider_name, provider_api_key_from_env, provider_base_url_from_env,
     provider_default_base_url, AI_GATEWAY_BASE_URL, ALIBABA_CODING_PLAN_BASE_URL, ARCEE_BASE_URL,
@@ -49,9 +53,6 @@ pub use hermes_agent::provider_profiles::{
     OLLAMA_CLOUD_BASE_URL, OPENCODE_GO_BASE_URL, OPENCODE_ZEN_BASE_URL, QWEN_BASE_URL,
     STEPFUN_BASE_URL, TENCENT_TOKENHUB_BASE_URL, UPSTAGE_BASE_URL, XAI_BASE_URL, XIAOMI_BASE_URL,
     ZAI_BASE_URL,
-};
-use hermes_agent::provider_profiles::{
-    resolve_api_key_literal_or_env_ref, resolve_provider_api_key_with_env_source,
 };
 pub use key_verify::{
     effective_cloud_escalation_policy, verify_api_key, ApiKeyVerificationRequest,
@@ -201,13 +202,11 @@ pub fn provider_runtime_diagnostic_with_auth_resolver(
     let runtime_provider = normalize_runtime_provider_name(provider_name.as_str());
     let provider_config =
         active_llm_provider_config(config, provider_name.as_str(), runtime_provider.as_str());
-    let default_base_url = provider_default_base_url(provider_name.as_str())
-        .or_else(|| provider_default_base_url(runtime_provider.as_str()));
-    let base_url = provider_config
-        .and_then(|c| c.base_url.clone())
-        .or_else(|| provider_base_url_from_env(provider_name.as_str()))
-        .or_else(|| provider_base_url_from_env(runtime_provider.as_str()))
-        .or_else(|| default_base_url.map(ToString::to_string));
+    let base_url = resolve_effective_base_url(
+        provider_config,
+        provider_name.as_str(),
+        runtime_provider.as_str(),
+    );
     let (api_key_present, api_key_source) = provider_runtime_api_key_source(
         provider_config,
         provider_name.as_str(),
@@ -569,8 +568,14 @@ fn resolve_effective_base_url(
         });
     provider_config
         .and_then(|c| c.base_url.clone())
+        .filter(|url| !url.trim().is_empty())
         .or_else(|| provider_base_url_from_env(provider_name))
-        .or_else(|| provider_base_url_from_env(runtime_provider))
+        .or_else(|| {
+            // MiniMax China's key must not go to the global service's address.
+            (!is_minimax_china(provider_name))
+                .then(|| provider_base_url_from_env(runtime_provider))
+                .flatten()
+        })
         .or_else(|| default_base_url.map(ToString::to_string))
 }
 
@@ -703,13 +708,16 @@ pub fn active_llm_provider_config<'a>(
 
 /// The `llm_providers` entry a provider build reads: the one named exactly `provider_name`,
 /// else the one named exactly `runtime_provider`, else the first by name of those named
-/// either in another case.
+/// either in another case. MiniMax China has its own rule: see [`minimax_china_entry`].
 pub fn active_llm_provider_entry<'a>(
     config: &'a GatewayConfig,
     provider_name: &str,
     runtime_provider: &str,
 ) -> Option<(&'a String, &'a LlmProviderConfig)> {
     let providers = &config.llm_providers;
+    if is_minimax_china(provider_name) {
+        return minimax_china_entry(providers, provider_name, |cfg| cfg.base_url.as_deref());
+    }
     providers
         .get_key_value(provider_name)
         .or_else(|| providers.get_key_value(runtime_provider))
@@ -865,13 +873,11 @@ pub(crate) fn build_provider_with_managed_policy(
         active_llm_provider_config(config, provider_name.as_str(), runtime_provider.as_str());
     let request_timeout_seconds = provider_config.and_then(|c| c.request_timeout_seconds);
 
-    let default_base_url = provider_default_base_url(provider_name.as_str())
-        .or_else(|| provider_default_base_url(runtime_provider.as_str()));
-    let base_url = provider_config
-        .and_then(|c| c.base_url.clone())
-        .or_else(|| provider_base_url_from_env(provider_name.as_str()))
-        .or_else(|| provider_base_url_from_env(runtime_provider.as_str()))
-        .or_else(|| default_base_url.map(ToString::to_string));
+    let base_url = resolve_effective_base_url(
+        provider_config,
+        provider_name.as_str(),
+        runtime_provider.as_str(),
+    );
 
     let effective_policy = CloudEscalationPolicy::effective(policy);
     let effective_base_url = base_url.as_deref().or_else(|| {

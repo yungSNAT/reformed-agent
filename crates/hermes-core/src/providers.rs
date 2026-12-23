@@ -121,6 +121,7 @@ pub const PROVIDER_ALIASES: &[(&str, &[&str])] = &[
     ("together", &["together-ai", "togetherai"]),
     ("reka", &["reka-ai"]),
     ("bf16", &["bf16.ai", "bf16-ai"]),
+    ("minimax", &["mini-max"]),
 ];
 
 /// The canonical id of a lowercase alias listed in `PROVIDER_ALIASES`.
@@ -172,7 +173,7 @@ pub fn canonical_provider_id(provider: &str) -> String {
         "step" | "step-plan" => "stepfun".to_string(),
         "moonshot" | "kimi-coding" | "kimi-coding-cn" => "kimi".to_string(),
         name if is_qwen_dashscope_alias(name) => "qwen".to_string(),
-        "minimax_cn" => "minimax-cn".to_string(),
+        "minimax_cn" | "minimax-china" => "minimax-cn".to_string(),
         "novita-ai" | "novitaai" => "novita".to_string(),
         "glm" | "z-ai" | "z_ai" | "zhipu" => "zai".to_string(),
         "aigateway" | "vercel" => "ai-gateway".to_string(),
@@ -285,7 +286,9 @@ pub fn provider_api_key_env_vars(configured: &str, canonical: &str) -> &'static 
     match configured {
         "kimi-coding" => return &["KIMI_CODING_API_KEY", "KIMI_API_KEY", "MOONSHOT_API_KEY"],
         "kimi-coding-cn" => return &["KIMI_CN_API_KEY", "KIMI_API_KEY", "MOONSHOT_API_KEY"],
-        "minimax-cn" | "minimax_cn" => return &["MINIMAX_CN_API_KEY", "MINIMAX_API_KEY"],
+        "minimax-cn" | "minimax_cn" | "minimax-china" => {
+            return &["MINIMAX_CN_API_KEY", "MINIMAX_API_KEY"]
+        }
         "alibaba-token-plan" | "dashscope-token-plan" => return &["ALIBABA_TOKEN_PLAN_API_KEY"],
         "alibaba-token-plan-cn" | "dashscope-token-plan-cn" => return ALIBABA_TOKEN_PLAN_CN_KEYS,
         _ => {}
@@ -655,6 +658,7 @@ mod tests {
         assert_eq!(canonical_provider_id("amazon-bedrock"), "bedrock");
         assert_eq!(canonical_provider_id("amazon"), "bedrock");
         assert_eq!(canonical_provider_id("minimax_cn"), "minimax-cn");
+        assert_eq!(canonical_provider_id("minimax-china"), "minimax-cn");
         for alias in [
             "vertex",
             "google-vertex",

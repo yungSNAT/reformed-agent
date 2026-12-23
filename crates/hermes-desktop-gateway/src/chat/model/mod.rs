@@ -25,7 +25,9 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::Path;
 
-use hermes_agent::provider_profiles::canonical_provider_profile_id;
+use hermes_agent::provider_profiles::{
+    canonical_provider_profile_id, is_minimax_china, minimax_china_entry,
+};
 use hermes_config::loader::{
     dotenv_values_in, env_name_key, env_name_writable, env_value_round_trips, set_env_file_value,
 };
@@ -237,15 +239,25 @@ impl Chat {
                             let slug = route_provider.trim();
                             let canonical = canonical_provider_id(slug);
                             let profile = canonical_provider_profile_id(slug);
-                            let serving: Vec<&String> = config
-                                .llm_providers
-                                .keys()
-                                .filter(|n| {
-                                    canonical_provider_id(n) == canonical
-                                        || profile.is_some()
-                                            && canonical_provider_profile_id(n) == profile
+                            let serving: Vec<&String> = if is_minimax_china(slug) {
+                                // The agent loop has its own rule for these names.
+                                minimax_china_entry(&config.llm_providers, slug, |entry| {
+                                    entry.base_url.as_deref()
                                 })
-                                .collect();
+                                .map(|(name, _)| name)
+                                .into_iter()
+                                .collect()
+                            } else {
+                                config
+                                    .llm_providers
+                                    .keys()
+                                    .filter(|n| {
+                                        canonical_provider_id(n) == canonical
+                                            || profile.is_some()
+                                                && canonical_provider_profile_id(n) == profile
+                                    })
+                                    .collect()
+                            };
                             let keep = match serving.as_slice() {
                                 [] => {
                                     key_vars(slug).into_iter().flatten().find_map(env_value)

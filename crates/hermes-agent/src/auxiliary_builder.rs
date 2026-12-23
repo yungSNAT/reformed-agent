@@ -453,7 +453,7 @@ fn canonical_provider_label(provider: &str) -> String {
         "deep-infra" | "deepinfra-ai" => "deepinfra".to_string(),
         "fireworks-ai" | "fw" => "fireworks".to_string(),
         "solar" => "upstage".to_string(),
-        "minimax_cn" => "minimax-cn".to_string(),
+        "minimax_cn" | "minimax-china" => "minimax-cn".to_string(),
         "mimo" | "xiaomi-mimo" => "xiaomi".to_string(),
         "tencent" | "tokenhub" | "tencent-cloud" | "tencentmaas" => "tencent-tokenhub".to_string(),
         local if crate::local_backends::local_backend_spec(local).is_some() => {
@@ -832,7 +832,7 @@ mod tests {
                 .and(path(route))
                 .and(header("authorization", "Bearer fixture-only"))
                 .respond_with(ResponseTemplate::new(200).set_body_json(reply))
-                .expect(5)
+                .expect(7)
                 .mount(&server)
                 .await;
         }
@@ -840,7 +840,13 @@ mod tests {
         for saved in ["/anthropic", "/v1"] {
             let base = format!("{}{saved}", server.uri());
             let mut clients = Vec::new();
-            for provider in ["minimax", "minimax-cn", "minimax_cn"] {
+            for provider in [
+                "minimax",
+                "mini-max",
+                "minimax-cn",
+                "minimax_cn",
+                "minimax-china",
+            ] {
                 let main = AuxiliaryMainRuntime::new(provider, "MiniMax-M3")
                     .with_base_url(&base)
                     .with_api_key("fixture-only");

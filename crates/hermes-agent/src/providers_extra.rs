@@ -152,10 +152,13 @@ pub fn minimax_provider_with_policy(
     policy: HttpTransportPolicy,
 ) -> Result<Arc<dyn LlmProvider>, AgentError> {
     let url = base_url.unwrap_or(provider_profiles::MINIMAX_BASE_URL);
-    if detect_api_mode_for_url(url) == Some(ApiMode::AnthropicMessages) {
+    // The client adds `/v1`, but people also save the address with it.
+    let root = url.trim().trim_end_matches('/');
+    let root = root.strip_suffix("/v1").unwrap_or(root);
+    if detect_api_mode_for_url(root) == Some(ApiMode::AnthropicMessages) {
         return Ok(Arc::new(
             AnthropicProvider::new(api_key)
-                .with_bearer_auth()
+                .for_minimax()
                 .with_model(model)
                 .with_base_url(url)
                 .with_optional_request_timeout_seconds(timeout_seconds)

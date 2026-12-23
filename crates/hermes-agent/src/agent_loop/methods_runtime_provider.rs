@@ -67,8 +67,16 @@ impl AgentLoop {
             return Some(cfg);
         }
         if let Some(profile) = profile {
-            if let Some((_, cfg)) = self.config.runtime_providers.iter().find(|(name, _)| {
-                crate::provider_profiles::canonical_provider_profile_id(name) == Some(profile)
+            if let Some((_, cfg)) = self.config.runtime_providers.iter().find(|(name, cfg)| {
+                // A China key saved with no address would go to the global service.
+                let china_key_alone = crate::provider_profiles::is_minimax_china(name)
+                    && cfg
+                        .base_url
+                        .as_deref()
+                        .is_none_or(|url| url.trim().is_empty());
+                !china_key_alone
+                    && crate::provider_profiles::canonical_provider_profile_id(name)
+                        == Some(profile)
             }) {
                 return Some(cfg);
             }
@@ -84,6 +92,14 @@ impl AgentLoop {
         let provider = provider.trim();
         if provider.is_empty() {
             return None;
+        }
+        if crate::provider_profiles::is_minimax_china(provider) {
+            return crate::provider_profiles::minimax_china_entry(
+                &self.config.runtime_providers,
+                provider,
+                |cfg| cfg.base_url.as_deref(),
+            )
+            .map(|(_, cfg)| cfg);
         }
         let canonical = hermes_core::providers::canonical_provider_id(provider);
         let profile = crate::provider_profiles::canonical_provider_profile_id(provider);

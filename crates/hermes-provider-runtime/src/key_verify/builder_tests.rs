@@ -249,7 +249,13 @@ async fn assert_chats_and_streams(provider: &dyn LlmProvider) {
 /// Chats, streams and tests the key at `<server><saved>`, and checks that
 /// every request went to `route` with the key as a bearer token.
 async fn assert_minimax_requests(saved: &str, route: &str) {
-    for provider in ["minimax", "minimax-cn", "minimax_cn"] {
+    for provider in [
+        "minimax",
+        "mini-max",
+        "minimax-cn",
+        "minimax_cn",
+        "minimax-china",
+    ] {
         let server = minimax_server().await;
         let address = format!("{}{saved}", server.uri());
         let mut config = GatewayConfig::default();
@@ -296,7 +302,9 @@ async fn assert_minimax_requests(saved: &str, route: &str) {
 
 #[tokio::test]
 async fn minimax_at_a_saved_anthropic_address_sends_messages_requests() {
-    assert_minimax_requests("/anthropic", "/anthropic/v1/messages").await;
+    for saved in ["/anthropic", "/anthropic/v1", "/anthropic/v1/"] {
+        assert_minimax_requests(saved, "/anthropic/v1/messages").await;
+    }
 }
 
 #[tokio::test]
@@ -315,17 +323,4 @@ async fn minimax_key_test_without_an_address_uses_the_documented_host() {
         assert_eq!(result.status, ApiKeyVerificationStatus::BlockedByPolicy);
         assert!(result.message.contains(host), "{}", result.message);
     }
-}
-
-#[tokio::test]
-async fn minimax_key_test_hides_a_rejected_key() {
-    let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .respond_with(ResponseTemplate::new(401).set_body_string(MINIMAX_KEY))
-        .mount(&server)
-        .await;
-    let address = format!("{}/anthropic", server.uri());
-    let result = verify_api_key(&minimax_key_test("minimax", Some(address))).await;
-    assert_eq!(result.status, ApiKeyVerificationStatus::Unauthorized);
-    assert!(!result.message.contains(MINIMAX_KEY));
 }

@@ -75,7 +75,7 @@ fn normalize_provider_name(provider: &str) -> String {
         "step" | "step-plan" => "stepfun".to_string(),
         "moonshot" | "kimi-coding" | "kimi-coding-cn" => "kimi".to_string(),
         "alibaba" | "alibaba-coding-plan" => "qwen".to_string(),
-        "minimax-cn" => "minimax".to_string(),
+        "minimax-cn" | "minimax_cn" | "minimax-china" => "minimax".to_string(),
         "novita-ai" | "novitaai" => "novita".to_string(),
         "kilo" | "kilo-code" | "kilo-gateway" => "kilocode".to_string(),
         "gmi-cloud" | "gmicloud" => "gmi".to_string(),
@@ -369,6 +369,8 @@ mod tests {
         assert_eq!(normalize_provider_name("gmicloud"), "gmi");
         assert_eq!(normalize_provider_name("arcee-ai"), "arcee");
         assert_eq!(normalize_provider_name("mimo"), "xiaomi");
+        assert_eq!(normalize_provider_name("minimax_cn"), "minimax");
+        assert_eq!(normalize_provider_name("minimax-china"), "minimax");
         assert_eq!(normalize_provider_name("tokenhub"), "tencent-tokenhub");
         assert_eq!(normalize_provider_name("llamafile"), "llama-cpp");
         assert_eq!(normalize_provider_name("vmlx"), "mlx");

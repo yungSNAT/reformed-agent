@@ -1204,8 +1204,10 @@ mod tests {
             }
             [
                 ("minimax", "'https://api.minimax.io'"),
+                ("mini-max", "'https://api.minimax.io'"),
                 ("minimax-cn", "'https://api.minimaxi.com'"),
                 ("minimax_cn", "'https://api.minimaxi.com'"),
+                ("minimax-china", "'https://api.minimaxi.com'"),
             ]
             .map(|(provider, host)| {
                 let built = build_provider_with_policy(
@@ -1218,6 +1220,69 @@ mod tests {
             })
         };
         for (built, host) in built {
+            let err = built
+                .chat_completion(&[], &[], None, None, None, None)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(host), "{err}");
+        }
+    }
+
+    #[tokio::test]
+    async fn minimax_china_never_uses_the_global_address() {
+        // The local-only policy names the address a chat would use and sends nothing.
+        let global = ("minimax", "https://global.example/anthropic");
+        let own = "https://own.example/anthropic";
+        let mut chats = Vec::new();
+        {
+            let _guard = env_test_lock();
+            let _env = EnvSnapshot::capture(&["MINIMAX_BASE_URL", "MINIMAX_CN_BASE_URL"]);
+            std::env::set_var("MINIMAX_BASE_URL", "https://global-variable.example/v1");
+            for (entries, variable, host) in [
+                (vec![global], None, "'https://api.minimaxi.com'"),
+                (
+                    vec![global],
+                    Some("https://variable.example/v1"),
+                    "'https://variable.example'",
+                ),
+                (
+                    vec![global, ("minimax-cn", own)],
+                    None,
+                    "'https://own.example'",
+                ),
+                (
+                    vec![global, ("minimax_cn", own)],
+                    None,
+                    "'https://own.example'",
+                ),
+            ] {
+                match variable {
+                    Some(url) => std::env::set_var("MINIMAX_CN_BASE_URL", url),
+                    None => std::env::remove_var("MINIMAX_CN_BASE_URL"),
+                }
+                let mut config = GatewayConfig::default();
+                for (name, address) in entries {
+                    let entry = LlmProviderConfig {
+                        api_key: Some("fixture-only".into()),
+                        base_url: Some(address.into()),
+                        ..Default::default()
+                    };
+                    config.llm_providers.insert(name.into(), entry);
+                }
+                for provider in ["minimax-cn", "minimax_cn", "minimax-china"] {
+                    let model = format!("{provider}:MiniMax-M3");
+                    let shown = provider_runtime_diagnostic(&config, &model).base_url;
+                    assert!(shown.is_some_and(|url| url.starts_with(host.trim_matches('\''))));
+                    let policy = CloudEscalationPolicy::Never;
+                    chats.push((
+                        build_provider_with_policy(&config, &model, None, policy),
+                        host,
+                    ));
+                }
+            }
+        }
+        for (built, host) in chats {
             let err = built
                 .chat_completion(&[], &[], None, None, None, None)
                 .await
