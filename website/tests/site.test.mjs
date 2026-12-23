@@ -31,6 +31,10 @@ test('the production search index contains the download guide and its headings',
   }
 });
 
+test('the site serves the root llms.txt', () => {
+  assert.equal(readFileSync('build/llms.txt', 'utf8'), readFileSync('../llms.txt', 'utf8'));
+});
+
 test('the build can still format a documentation error', () => {
   const text = new PrettyError().render(new Error('Missing guide'), false, false);
   assert.match(text, /Missing guide/);
