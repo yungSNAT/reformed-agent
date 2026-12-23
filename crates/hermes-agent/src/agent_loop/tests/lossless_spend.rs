@@ -468,6 +468,12 @@ async fn summary_spend_and_unconfirmed_flag_survive_an_error_turn() {
     );
     follow_up.set_session_spent_usd(agent.last_run_known_cost_usd());
     follow_up.set_session_spend_unconfirmed(agent.last_run_spend_unconfirmed());
+    follow_up
+        .last_run_known_cost_usd
+        .store(0.42_f64.to_bits(), Ordering::Relaxed);
+    follow_up
+        .last_run_spend_unconfirmed
+        .store(true, Ordering::Relaxed);
     let refused = follow_up
         .run(vec![Message::user("continue")], None)
         .await
@@ -480,10 +486,21 @@ async fn summary_spend_and_unconfirmed_flag_survive_an_error_turn() {
         .and_then(|m| m.content.as_deref())
         .is_some_and(|text| text.contains("unconfirmed")));
     assert_eq!(follow_up.last_run_known_cost_usd(), 0.0);
+    assert!(!follow_up.last_run_spend_unconfirmed());
     assert!(follow_up_provider.requests(false).is_empty());
-    // A second refused call never leaves or replays stale last_run spend.
+    // `run_stream` also clears stale last_run spend before returning the refusal.
+    follow_up
+        .last_run_known_cost_usd
+        .store(0.42_f64.to_bits(), Ordering::Relaxed);
+    follow_up
+        .last_run_spend_unconfirmed
+        .store(true, Ordering::Relaxed);
     let refused_again = follow_up
-        .run(vec![Message::user("continue again")], None)
+        .run_stream(
+            vec![Message::user("continue again")],
+            None,
+            Some(Box::new(|_| {})),
+        )
         .await
         .unwrap();
     assert!(!refused_again.finished_naturally);

@@ -49,12 +49,6 @@ impl AgentLoop {
         }
     }
 
-    /// Run the agent loop (non-streaming).
-    ///
-    /// Sends the initial messages to the LLM, then iteratively:
-    /// - Executes any tool calls the LLM makes
-    /// - Feeds results back as tool messages
-    /// - Stops when the LLM responds without tool calls, or max turns exceeded
     pub(super) fn clear_last_run_spend(&self) {
         self.last_run_known_cost_usd
             .store(0.0_f64.to_bits(), Ordering::Relaxed);
@@ -62,6 +56,12 @@ impl AgentLoop {
             .store(false, Ordering::Relaxed);
     }
 
+    /// Run the agent loop (non-streaming).
+    ///
+    /// Sends the initial messages to the LLM, then iteratively:
+    /// - Executes any tool calls the LLM makes
+    /// - Feeds results back as tool messages
+    /// - Stops when the LLM responds without tool calls, or max turns exceeded
     pub async fn run(
         &self,
         messages: Vec<Message>,
