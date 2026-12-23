@@ -1,6 +1,6 @@
 //! Regression tests for extended Slack, AWS/GitLab/webhook prefixes and Australian TFN redaction.
 
-use super::{au_tfn, redact_sensitive_text};
+use super::{au_tfn, redact_sensitive_text, IPV4_RE, PHONE_RE};
 
 fn assert_redacted_token(token: &str, expected: &str, secret_middle: &str) {
     let out = redact_sensitive_text(token);
@@ -74,7 +74,7 @@ fn enforces_prefix_length_boundaries() {
     let xoxe_nested_short = format!("xoxe.xoxb-{nine}");
     assert_eq!(redact_sensitive_text(&xoxe_nested_short), xoxe_nested_short);
     let xoxe_nested_min = format!("xoxe.xoxb-{ten}");
-    assert_eq!(redact_sensitive_text(&xoxe_nested_min), "xoxe.x...aaaa");
+    assert_eq!(redact_sensitive_text(&xoxe_nested_min), "xoxe.***");
 
     let fifteen = "B".repeat(15);
     let sixteen = format!("{}WXYZ", "B".repeat(12));
@@ -85,6 +85,54 @@ fn enforces_prefix_length_boundaries() {
         let min_match = format!("{prefix}{sixteen}");
         assert_eq!(redact_sensitive_text(&min_match), expected, "{min_match}");
     }
+}
+
+#[test]
+fn short_tokens_after_the_rotation_marker_show_no_characters() {
+    let cases = [
+        ("xoxe.xoxb-aaaaaabcde12".to_string(), "xoxe.***"),
+        (format!("xoxe.xoxp-{}", "a".repeat(12)), "xoxe.***"),
+        (format!("xoxe.xoxp-{}", "a".repeat(13)), "xoxe.x...aaaa"),
+        (format!("xoxe.xapp-1-{}", "a".repeat(10)), "xoxe.***"),
+    ];
+    for (token, expected) in cases {
+        let out = redact_sensitive_text(&token);
+        assert_eq!(out, expected, "token={token}");
+        assert_eq!(redact_sensitive_text(&out), out, "not idempotent: {out}");
+    }
+}
+
+#[test]
+fn redacts_tokens_after_literal_escapes_in_json_source() {
+    let body = format!("{}MIDDLE1234", "a".repeat(6));
+    let cases = [
+        (format!("xoxb-{body}"), "xoxb-a...1234"),
+        (format!("xoxe-1-{body}"), "xoxe-1...1234"),
+        (format!("xoxe.xoxp-{body}"), "xoxe.x...1234"),
+        (format!("xoxd-{body}"), "xoxd-a...1234"),
+        (format!("xapp-1-{body}"), "xapp-1...1234"),
+        (format!("ASIA{}MIDDLEWXYZ", "0".repeat(6)), "ASIA00...WXYZ"),
+        (format!("glpat-{body}"), "glpat-...1234"),
+        (format!("whsec_{body}"), "whsec_...1234"),
+    ];
+    for (token, expected) in cases {
+        for escape in [r"\n", r"\r", r"\t"] {
+            let json = format!(r#"{{"content":"Details:{escape}{token}"}}"#);
+            let out = redact_sensitive_text(&json);
+            assert_eq!(
+                out,
+                format!(r#"{{"content":"Details:{escape}{expected}"}}"#)
+            );
+            assert_eq!(redact_sensitive_text(&out), out, "not idempotent: {out}");
+        }
+    }
+}
+
+#[test]
+fn masks_sixteen_capitals_after_asia_because_real_key_ids_can_have_no_digit() {
+    let out = redact_sensitive_text("ASIAPACIFICOPERATION");
+    assert_eq!(out, "ASIAPA...TION");
+    assert_eq!(redact_sensitive_text(&out), out);
 }
 
 #[test]
@@ -222,13 +270,121 @@ fn redacts_au_tfns_with_wide_separators() {
 }
 
 #[test]
-fn redacts_au_tfns_after_emails_and_before_phone_numbers() {
-    let cases = [
-        ("user+TFN-123456782@example.com", "[REDACTED_EMAIL]"),
-        ("TFN: 123456782 555 1234", "TFN: [REDACTED_TFN] 555 1234"),
+fn redacts_au_tfns_in_common_cue_layouts() {
+    let layouts = [
+        "**TFN:** {}",
+        "**TFN**: {}",
+        "| TFN | {} |",
+        "<tfn>{}</tfn>",
+        "`TFN`: {}",
+        "TFN \u{2013} {}",
+        "TFN \u{2014} {}",
+        "TFN/{}",
+        "Tax File Number (TFN): {}",
+        "TFN ({})",
+        "TFNs: {}",
+        "Tax file numbers: {}",
+        "TFN{}",
+        "TFN No. {}",
+        "TFN number: {}",
+        "tfn_{}",
+        "tfn_number: {}",
+        "employee_tfn: {}",
+        "employee_tfn_number={}",
+        "employeeTfn: {}",
+        "employeeTFN: {}",
+        "tfnNumber: {}",
+        "employeeTaxFileNumber: {}",
+        r#"{"content":"Details:\nTFN: {}"}"#,
+        r#"{"content":"Details:\r\n\ttfn: {}"}"#,
+        r#"{"content":"TFN:\n{}"}"#,
     ];
-    for (input, expected) in cases {
-        assert_eq!(redact_sensitive_text(input), expected, "input={input}");
+    for layout in layouts {
+        for tfn in ["123456782", "123 456 782", "12345677"] {
+            let input = layout.replace("{}", tfn);
+            let expected = layout.replace("{}", "[REDACTED_TFN]");
+            let out = redact_sensitive_text(&input);
+            assert_eq!(out, expected, "input={input}");
+            assert_eq!(redact_sensitive_text(&out), out, "not idempotent: {out}");
+        }
+    }
+}
+
+#[test]
+fn redacts_au_tfns_after_emails() {
+    assert_eq!(
+        redact_sensitive_text("user+TFN-123456782@example.com"),
+        "[REDACTED_EMAIL]"
+    );
+}
+
+/// The phone and IP address steps alone, as they were before the TFN step.
+fn without_tfn_step(input: &str) -> String {
+    let phones = PHONE_RE.replace_all(input, "[REDACTED_PHONE]");
+    IPV4_RE.replace_all(&phones, "[REDACTED_IP]").into_owned()
+}
+
+#[test]
+fn digits_after_an_au_tfn_stay_masked() {
+    // Input, output without the TFN step, output now.
+    let cases = [
+        (
+            "TFN: 123456782\n0412 345 678",
+            "TFN: [REDACTED_PHONE] 345 678",
+            "TFN: [REDACTED_TFN]\n[REDACTED_PHONE]",
+        ),
+        (
+            "TFN: 123456782 555 1234",
+            "TFN: 123[REDACTED_PHONE]",
+            "TFN: [REDACTED_TFN] [REDACTED_PHONE]",
+        ),
+        (
+            "TFN: 123 456 782 1234",
+            "TFN: [REDACTED_PHONE]",
+            "TFN: [REDACTED_TFN] [REDACTED_PHONE]",
+        ),
+        (
+            "TFN: 123456782 0412345678",
+            "TFN: [REDACTED_PHONE]345678",
+            "TFN: [REDACTED_TFN] [REDACTED_PHONE]",
+        ),
+        (
+            "TFN: 12345677 1234, then 0412345678",
+            "TFN: [REDACTED_PHONE], then [REDACTED_PHONE]",
+            "TFN: [REDACTED_TFN] [REDACTED_PHONE], then [REDACTED_PHONE]",
+        ),
+        (
+            "TFN: 123 456 782.1.2.3",
+            "TFN: 123 456 [REDACTED_IP]",
+            "TFN: [REDACTED_TFN].[REDACTED_PHONE]",
+        ),
+    ];
+    for (input, before, expected) in cases {
+        assert_eq!(without_tfn_step(input), before, "input={input}");
+        let out = redact_sensitive_text(input);
+        assert_eq!(out, expected, "input={input}");
+        let has_run = out
+            .split(|c: char| !c.is_ascii_digit())
+            .any(|run| run.len() >= 4);
+        assert!(!has_run, "4 digits together in {out}");
+        assert_eq!(redact_sensitive_text(&out), out, "not idempotent: {out}");
+    }
+}
+
+#[test]
+fn phone_masking_is_unchanged_without_an_au_tfn() {
+    let inputs = [
+        "Call 0412345678 or 555-123-4567",
+        "123456782\n0412 345 678",
+        "TFN: 123456783 555 1234",
+        "TFN: 123456783\n0412 345 678",
+    ];
+    for input in inputs {
+        assert_eq!(
+            redact_sensitive_text(input),
+            without_tfn_step(input),
+            "input={input}"
+        );
     }
 }
 
@@ -247,7 +403,12 @@ fn preserves_invalid_and_uncued_au_tfn_candidates() {
         "TFN: 123456782a",
         "TFN: 123   456   782",
         "mytfn: 123456782",
+        "mytfn_number: 123456782",
+        "syntax file number 123456782",
         "tax_file_note 123456782",
+        "TFNote 123456782",
+        "TFN is 123456782",
+        "[REDACTED_TFN] 123456782",
     ];
     for input in unchanged {
         assert_eq!(au_tfn::redact_au_tfns(input), input, "tfn input={input}");
