@@ -174,6 +174,19 @@ async fn a_missing_config_is_not_shown_as_a_fault() {
     );
 }
 
+/// Reading a device or pipe could block or never end.
+#[cfg(unix)]
+#[test]
+fn a_config_that_is_not_a_regular_file_is_not_read() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("config.yaml");
+    std::fs::write(&config, "").unwrap();
+    assert!(read_config(home.path()).is_ok());
+    std::fs::remove_file(&config).unwrap();
+    std::os::unix::fs::symlink("/dev/null", config).unwrap();
+    assert_eq!(read_config(home.path()).err(), Some("unreadable"));
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn status_probe_leaves_the_async_worker_free() {
     thread_local! {
@@ -329,7 +342,10 @@ async fn the_stylesheet_is_compiled_in() {
     assert_eq!(reply.body, STYLESHEET);
     // Text follows the browser's own size, and links take the text colour.
     assert!(STYLESHEET.contains("font: 1rem/1.5 "));
-    assert!(STYLESHEET.contains("main a {\n  color: inherit;"));
+    // A Windows checkout can give the file CRLF line endings.
+    assert!(STYLESHEET
+        .replace('\r', "")
+        .contains("main a {\n  color: inherit;"));
     served.stop().await;
 }
 

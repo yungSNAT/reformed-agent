@@ -294,6 +294,11 @@ async fn doctor_says_why_config_yaml_is_not_used_without_quoting_it() {
             format!("terminal:\n  backend: docker\nmax_turns: {CANARY}\n"),
             "a setting is not valid: line 3, column 12",
         ),
+        // The fault is in the variable's value, so it has no place in the file.
+        (
+            "model: example\nmax_turns: ${HERMES_HOME}\n".to_string(),
+            "a setting is not valid",
+        ),
     ] {
         fs::write(&config, text).unwrap();
         let output = command(root, &doctor, 0).await;
