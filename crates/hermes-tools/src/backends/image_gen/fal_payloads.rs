@@ -5,12 +5,7 @@ fn env_optional_nonempty(key: &str) -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
-#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 fn resolve_fal_model_path() -> String {
-    resolve_fal_model_path_with_config(&ConfigYamlCache::new())
-}
-
-fn resolve_fal_model_path_with_config(config: &ConfigYamlCache) -> String {
     for key in ["FAL_IMAGE_MODEL", "HERMES_FAL_IMAGE_MODEL"] {
         if let Some(value) =
             env_optional_nonempty(key).and_then(|value| normalize_fal_model_path(&value))
@@ -18,16 +13,12 @@ fn resolve_fal_model_path_with_config(config: &ConfigYamlCache) -> String {
             return value;
         }
     }
-    if let Some(value) = config
-        .get()
-        .and_then(|root| yaml_get(root, "image_gen"))
-        .and_then(|cfg| {
-            yaml_get(cfg, "fal")
-                .and_then(|fal_cfg| yaml_get_str(fal_cfg, "model"))
-                .and_then(normalize_fal_model_path)
-                .or_else(|| yaml_get_str(cfg, "model").and_then(normalize_fal_model_path))
-        })
-    {
+    if let Some(value) = load_image_gen_config().and_then(|cfg| {
+        yaml_get(&cfg, "fal")
+            .and_then(|fal_cfg| yaml_get_str(fal_cfg, "model"))
+            .and_then(normalize_fal_model_path)
+            .or_else(|| yaml_get_str(&cfg, "model").and_then(normalize_fal_model_path))
+    }) {
         return value;
     }
     DEFAULT_FAL_MODEL_PATH.to_string()

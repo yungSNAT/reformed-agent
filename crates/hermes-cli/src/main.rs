@@ -29,8 +29,8 @@ use hermes_cli::auth::{
     discover_existing_openai_oauth, get_anthropic_oauth_status, get_gemini_oauth_auth_status,
     get_qwen_auth_status, login_anthropic_oauth, login_google_gemini_cli_oauth,
     login_nous_device_code, login_openai_codex_device_code, login_openai_device_code,
-    nous_auth_state_from_runtime_token, nous_auth_state_is_runtime_viable, read_nous_auth_state,
-    read_provider_auth_state, read_valid_nous_auth_state, resolve_gemini_oauth_runtime_credentials,
+    nous_auth_state_from_runtime_token, read_nous_auth_state, read_provider_auth_state,
+    read_valid_nous_auth_state, resolve_gemini_oauth_runtime_credentials,
     resolve_nous_runtime_credentials, resolve_qwen_runtime_credentials, save_codex_auth_state,
     save_nous_auth_state_async, save_openai_auth_state, save_provider_auth_state,
     AnthropicOAuthLoginOptions, CodexDeviceCodeOptions, GeminiOAuthLoginOptions, NousAuthState,
@@ -64,7 +64,7 @@ use hermes_cli::runtime_tool_wiring::{
     wire_cron_scheduler_backend, wire_gateway_clarify_backend, wire_gateway_messaging_backend,
 };
 use hermes_cli::terminal_backend::build_terminal_backend;
-use hermes_cli::{try_open_url, App};
+use hermes_cli::App;
 use hermes_cli_ui::tool_preview::{
     build_gateway_tool_progress_message_with_labels, build_tool_label_from_value, tool_emoji,
 };
@@ -84,6 +84,7 @@ use hermes_gateway::gateway::GatewayConfig as RuntimeGatewayConfig;
 #[cfg(any(
     feature = "gateway-api-server",
     feature = "gateway-dingtalk",
+    feature = "gateway-irc",
     feature = "gateway-ntfy",
     feature = "gateway-telegram",
     feature = "gateway-webhook",
@@ -107,8 +108,12 @@ use hermes_gateway::platforms::discord::{
 use hermes_gateway::platforms::email::{EmailAdapter, EmailConfig};
 #[cfg(feature = "gateway-feishu")]
 use hermes_gateway::platforms::feishu::{FeishuAdapter, FeishuConfig};
+#[cfg(feature = "gateway-google-chat")]
+use hermes_gateway::platforms::google_chat::{GoogleChatAdapter, GoogleChatConfig};
 #[cfg(feature = "gateway-homeassistant")]
 use hermes_gateway::platforms::homeassistant::{HomeAssistantAdapter, HomeAssistantConfig};
+#[cfg(feature = "gateway-irc")]
+use hermes_gateway::platforms::irc::{IrcAdapter, IrcConfig};
 #[cfg(feature = "gateway-matrix")]
 use hermes_gateway::platforms::matrix::{MatrixAdapter, MatrixConfig};
 #[cfg(feature = "gateway-mattermost")]
@@ -137,6 +142,8 @@ use hermes_gateway::platforms::wecom_callback::{
 use hermes_gateway::platforms::weixin::{WeChatAdapter, WeixinConfig};
 #[cfg(feature = "gateway-whatsapp")]
 use hermes_gateway::platforms::whatsapp::{WhatsAppAdapter, WhatsAppConfig};
+#[cfg(feature = "gateway-whatsapp-cloud")]
+use hermes_gateway::platforms::whatsapp_cloud::{WhatsAppCloudAdapter, WhatsAppCloudConfig};
 use hermes_gateway::tool_backends::ClarifyDispatcher;
 use hermes_gateway::{
     ActiveSessionControl, DmManager, Gateway, GatewayRuntimeContext, SessionManager,
@@ -156,6 +163,7 @@ use tokio::sync::broadcast;
 #[cfg(any(
     feature = "gateway-api-server",
     feature = "gateway-dingtalk",
+    feature = "gateway-irc",
     feature = "gateway-ntfy",
     feature = "gateway-webhook",
     feature = "gateway-wecom-callback",

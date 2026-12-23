@@ -155,26 +155,24 @@ fn invalid_or_unrelated_yaml_preserves_video_candidates() {
     let temp = tempfile::tempdir().unwrap();
     let config = temp.path().join("config.yaml");
     let mut models = vec!["existing-model".to_string()];
+    let mut providers = vec!["existing-provider".to_string()];
     for yaml in ["video_gen: [", "unrelated: true"] {
         std::fs::write(&config, yaml).unwrap();
         collect_video_model_candidates(&config, &mut models);
+        collect_video_provider_candidates(&config, &mut providers);
         assert_eq!(models, ["existing-model"]);
-        let parsed = serde_yaml::from_str::<serde_yaml::Value>(yaml).ok();
-        assert_eq!(
-            parsed.as_ref().and_then(video_provider_from_yaml_root),
-            None
-        );
+        assert_eq!(providers, ["existing-provider"]);
     }
 
-    let valid_yaml = "video_gen:\n  fal:\n    model: veo3.1\n  model: happy-horse\n  provider: FAL-AI\n  backend: grok\n";
-    std::fs::write(&config, valid_yaml).unwrap();
+    std::fs::write(
+        &config,
+        "video_gen:\n  fal:\n    model: veo3.1\n  model: happy-horse\n  provider: FAL-AI\n  backend: grok\n",
+    )
+    .unwrap();
     collect_video_model_candidates(&config, &mut models);
+    collect_video_provider_candidates(&config, &mut providers);
     assert_eq!(models, ["existing-model", "veo3.1", "happy-horse"]);
-    let parsed: serde_yaml::Value = serde_yaml::from_str(valid_yaml).unwrap();
-    assert_eq!(video_provider_from_yaml_root(&parsed), Some("fal"));
-    let backend_only: serde_yaml::Value =
-        serde_yaml::from_str("video_gen:\n  backend: grok\n").unwrap();
-    assert_eq!(video_provider_from_yaml_root(&backend_only), Some("xai"));
+    assert_eq!(providers, ["existing-provider", "FAL-AI", "grok"]);
 
     for alias in ["fal", " FAL-AI ", "fal_ai", "Fal-Queue"] {
         assert_eq!(normalize_video_provider(alias), Some("fal"));
@@ -804,8 +802,7 @@ fn xai_auth_store_tokens_are_registered_for_masking() {
     )
     .unwrap();
 
-    let parsed = read_auth_store_json(&path).unwrap();
-    let _ = extract_xai_credentials_from_auth_value(&path, &parsed);
+    let _ = read_xai_credentials_from_auth_store(&path);
 
     for token in [&key, &refresh] {
         assert!(

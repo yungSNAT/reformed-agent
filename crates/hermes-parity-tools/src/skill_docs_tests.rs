@@ -23,6 +23,17 @@ fn fenced_blocks_are_untouched_and_box_art_is_wrapped() {
 }
 
 #[test]
+fn already_wrapped_box_art_keeps_both_guard_pairs() {
+    let start = "<!-- ascii-guard-ignore -->";
+    let end = "<!-- ascii-guard-ignore-end -->";
+    let body = format!("{start}\n```\n│\n```\n{end}");
+    assert_eq!(
+        mdx_escape_body(&body, &tag()),
+        format!("{start}\n{body}\n{end}")
+    );
+}
+
+#[test]
 fn yaml_strings_are_escaped_and_whitespace_collapsed() {
     assert_eq!(
         sanitize_yaml_string(" a \"b\"\n\t\\c "),

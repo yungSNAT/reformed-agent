@@ -92,13 +92,7 @@ fn entrypoint_cli_probe() {
     let code = std::thread::Builder::new()
         .name("hermes-main-probe".to_string())
         .stack_size(MAIN_RUNTIME_STACK_BYTES)
-        .spawn(move || {
-            tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .build()
-                .expect("Failed building the Runtime")
-                .block_on(run_main_with_cli(cli))
-        })
+        .spawn(move || run_cli_on_runtime(cli))
         .expect("spawn main probe thread")
         .join()
         .expect("join main probe thread");
@@ -334,8 +328,7 @@ fn standalone_dispatch_covers_remaining_entrypoint_arms() {
     // Corrupt auth.json triggers scrub_unusable_nous_api_key_for_oauth_state warning path.
     {
         let root = tempfile::tempdir().unwrap();
-        let mut cmd = entrypoint_command(["version"], root.path());
-        cmd.env("NOUS_API_KEY", "stale-key");
+        let cmd = entrypoint_command(["version"], root.path());
         std::fs::write(root.path().join("hermes").join("auth.json"), "{corrupt").unwrap();
         run_child(cmd);
     }

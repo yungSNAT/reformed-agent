@@ -36,18 +36,17 @@ pub fn bridge_offered_tools_with(
 ) -> AgentToolRegistry {
     let tools_clone = tools.clone();
     let overrides = Arc::new(overrides);
-    bridge_offered_schemas(tools, offered, &[], move |name, params| {
+    bridge_offered_schemas(tools, offered, move |name, params| {
         Ok(tools_clone.dispatch_with(name, params, &overrides))
     })
 }
 
 /// The agent's registry over the tools in `offered` that are registered and
-/// available in `tools` and not named in `excluded`, each call going to
-/// `dispatch`. Avoids evaluating availability checks for unoffered tools.
-pub fn bridge_offered_schemas(
+/// available in `tools`, each call going to `dispatch`. Avoids evaluating
+/// availability checks for unoffered tools.
+fn bridge_offered_schemas(
     tools: &ToolRegistry,
     offered: &[ToolSchema],
-    excluded: &[&str],
     dispatch: impl Fn(&str, Value) -> Result<String, hermes_core::ToolError>
         + Clone
         + Send
@@ -58,7 +57,7 @@ pub fn bridge_offered_schemas(
     bridge_schemas_from_defs(
         tools,
         tools.get_definitions_for_names(&wanted),
-        excluded,
+        &[],
         dispatch,
     )
 }

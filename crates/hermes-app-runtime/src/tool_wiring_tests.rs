@@ -181,10 +181,6 @@ fn bridge_offered_schemas_skips_availability_checks_for_unoffered_tools() {
     assert!(bridged.get("computer_use").is_none());
     assert_eq!(unoffered_checks.load(Ordering::SeqCst), 0);
 
-    let excluded = bridge_offered_schemas(&tools, &offered, &["terminal"], |_, _| Ok("ok".into()));
-    assert!(excluded.get("terminal").is_none());
-    assert_eq!(unoffered_checks.load(Ordering::SeqCst), 0);
-
     let opt_in = bridge_offered_tools_with(&tools, &[extra_schema], ToolOverrides::new());
     assert!(opt_in.get("computer_use").is_some());
     assert_eq!(unoffered_checks.load(Ordering::SeqCst), 1);

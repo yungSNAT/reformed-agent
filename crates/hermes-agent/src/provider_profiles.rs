@@ -654,12 +654,6 @@ pub fn resolve_provider_api_key_with_env_source(
     configured_api_key_env: Option<&str>,
     oauth_token: impl Fn(&str) -> Option<String>,
 ) -> Option<(String, bool)> {
-    let unique_names = || {
-        provider_names
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, &name)| (!provider_names[..idx].contains(&name)).then_some(name))
-    };
     configured_api_key
         .and_then(|key| {
             resolve_api_key_literal_or_env_ref_with_source(key, configured_api_key_env_source)
@@ -674,8 +668,17 @@ pub fn resolve_provider_api_key_with_env_source(
             let hydrated = is_hydrated_oauth_env_token(env_name, &val);
             Some((val, hydrated))
         })
-        .or_else(|| unique_names().find_map(provider_api_key_from_env_with_source))
-        .or_else(|| unique_names().find_map(&oauth_token).map(|key| (key, true)))
+        .or_else(|| {
+            provider_names
+                .iter()
+                .find_map(|name| provider_api_key_from_env_with_source(name))
+        })
+        .or_else(|| {
+            provider_names
+                .iter()
+                .find_map(|name| oauth_token(name))
+                .map(|key| (key, true))
+        })
 }
 
 pub fn hermes_client_tag() -> String {
@@ -1650,42 +1653,5 @@ mod tests {
         }
         assert!(!local_control_key_for_profile(Some("openai"), "reasoning"));
         assert!(!local_control_key_for_profile(None, "reasoning_effort"));
-    }
-
-    #[test]
-    fn resolve_provider_api_key_deduplicates_identical_provider_names() {
-        let calls = std::cell::RefCell::new(Vec::<String>::new());
-        let resolved = resolve_provider_api_key_with_env_source(
-            &["dedup-provider-a", "dedup-provider-a"],
-            None,
-            None,
-            None,
-            |name| {
-                calls.borrow_mut().push(name.to_string());
-                None
-            },
-        );
-        assert!(resolved.is_none());
-        assert_eq!(*calls.borrow(), vec!["dedup-provider-a".to_string()]);
-
-        calls.borrow_mut().clear();
-        let resolved = resolve_provider_api_key_with_env_source(
-            &["dedup-provider-a", "dedup-provider-b", "dedup-provider-a"],
-            None,
-            None,
-            None,
-            |name| {
-                calls.borrow_mut().push(name.to_string());
-                (name == "dedup-provider-b").then(|| "tok-b".to_string())
-            },
-        );
-        assert_eq!(resolved, Some(("tok-b".to_string(), true)));
-        assert_eq!(
-            *calls.borrow(),
-            vec![
-                "dedup-provider-a".to_string(),
-                "dedup-provider-b".to_string()
-            ]
-        );
     }
 }

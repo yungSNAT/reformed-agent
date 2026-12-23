@@ -34,8 +34,6 @@ mod tests {
                 "TOOL_GATEWAY_USER_TOKEN",
                 "TOOL_GATEWAY_DOMAIN",
                 "TOOL_GATEWAY_SCHEME",
-                "SPOTIFY_ACCESS_TOKEN",
-                "HERMES_SPOTIFY_ACCESS_TOKEN",
             ];
             let original = keys.iter().map(|k| (*k, std::env::var(k).ok())).collect();
             for k in keys {
@@ -428,49 +426,8 @@ mod tests {
     fn video_gen_provider_selection_reads_config_candidates() {
         let _env = EnvScope::new();
         let config = hermes_config::config_path();
-        std::fs::write(&config, "video_gen:\n  provider: grok-imagine\n").unwrap();
+        std::fs::write(config, "video_gen:\n  provider: grok-imagine\n").unwrap();
         assert_eq!(selected_video_provider(), Some("xai"));
-
-        // Shared ConfigYamlCache reads config.yaml once across callers.
-        let cache = ConfigYamlCache::new();
-        assert_eq!(selected_video_provider_with_config(&cache), Some("xai"));
-        std::fs::remove_file(&config).unwrap();
-        assert_eq!(selected_video_provider_with_config(&cache), Some("xai"));
-
-        // cli-config.yaml takes precedence over config.yaml.
-        let cli_config = hermes_config::cli_config_path();
-        std::fs::write(&cli_config, "video_gen:\n  backend: fal\n").unwrap();
-        assert_eq!(selected_video_provider_with_config(&cache), Some("fal"));
-    }
-
-    #[test]
-    fn startup_auth_stores_share_single_disk_read_across_xai_and_spotify() {
-        let _env = EnvScope::new();
-        let auth_path = hermes_config::paths::auth_json_path();
-        let xai_key = format!("xai-shared-{}", "1".repeat(12));
-        let spotify_tok = format!("spotify-shared-{}", "2".repeat(12));
-        std::fs::write(
-            &auth_path,
-            json!({
-                "providers": {
-                    "xai": { "api_key": xai_key },
-                    "spotify": { "access_token": spotify_tok }
-                }
-            })
-            .to_string(),
-        )
-        .unwrap();
-
-        let stores = StartupAuthStores::new();
-        let xai = resolve_xai_video_credentials_with_stores(&stores).unwrap();
-        assert_eq!(xai.api_key, xai_key);
-
-        // Removing auth.json proves Spotify reuses the cached parsed store without re-reading disk.
-        std::fs::remove_file(&auth_path).unwrap();
-        let spotify =
-            crate::backends::spotify::SpotifyWebApiBackend::from_env_or_auth_stores(&stores)
-                .unwrap();
-        assert_eq!(spotify.credentials().unwrap().access_token, spotify_tok);
     }
 
     #[tokio::test]

@@ -3,11 +3,10 @@
 use async_trait::async_trait;
 use reqwest::{Client, Method, StatusCode};
 use serde_json::{json, Value};
-use std::path::Path;
+use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use crate::backends::video_gen::StartupAuthStores;
 use crate::tools::spotify::{SpotifyApiRequest, SpotifyBackend, SpotifyHttpMethod};
 use hermes_core::ToolError;
 
@@ -48,13 +47,7 @@ impl SpotifyWebApiBackend {
     }
 
     pub fn from_env_or_auth_store() -> Result<Self, ToolError> {
-        Self::from_env_or_auth_stores(&StartupAuthStores::new())
-    }
-
-    pub(crate) fn from_env_or_auth_stores(stores: &StartupAuthStores) -> Result<Self, ToolError> {
-        Ok(Self::new(resolve_spotify_runtime_credentials_with_stores(
-            stores,
-        )?))
+        Ok(Self::new(resolve_spotify_runtime_credentials()?))
     }
 
     pub fn credentials(&self) -> Option<&SpotifyRuntimeCredentials> {
@@ -236,9 +229,7 @@ fn friendly_spotify_error_message(
     }
 }
 
-fn resolve_spotify_runtime_credentials_with_stores(
-    stores: &StartupAuthStores,
-) -> Result<SpotifyRuntimeCredentials, ToolError> {
+fn resolve_spotify_runtime_credentials() -> Result<SpotifyRuntimeCredentials, ToolError> {
     if let Some(access_token) =
         env_string("HERMES_SPOTIFY_ACCESS_TOKEN").or_else(|| env_string("SPOTIFY_ACCESS_TOKEN"))
     {
@@ -253,8 +244,9 @@ fn resolve_spotify_runtime_credentials_with_stores(
         });
     }
 
-    stores
-        .find_map(extract_spotify_credentials_from_auth_value)
+    auth_store_candidates()
+        .into_iter()
+        .find_map(|path| read_spotify_credentials_from_auth_store(&path))
         .ok_or_else(|| ToolError::ExecutionFailed(SPOTIFY_AUTH_ERROR.into()))
 }
 
@@ -265,21 +257,45 @@ fn env_string(name: &str) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-#[cfg(test)]
-fn auth_store_candidates() -> Vec<std::path::PathBuf> {
-    crate::backends::video_gen::auth_store_candidates()
+fn auth_store_candidates() -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(path) = env_string("HERMES_AUTH_FILE") {
+        candidates.push(PathBuf::from(path));
+    }
+    candidates.push(hermes_config::paths::auth_json_path());
+    if let Some(home) = user_home_dir() {
+        candidates.push(home.join(".reformed-agent").join("auth.json"));
+        candidates.push(home.join(".hermes").join("auth.json"));
+    }
+
+    let mut seen = Vec::<PathBuf>::new();
+    candidates
+        .into_iter()
+        .filter(|path| path.is_file())
+        .filter(|path| {
+            if seen.contains(path) {
+                false
+            } else {
+                seen.push(path.clone());
+                true
+            }
+        })
+        .collect()
 }
 
-#[cfg(test)]
-fn read_spotify_credentials_from_auth_store(path: &Path) -> Option<SpotifyRuntimeCredentials> {
-    let value = crate::backends::video_gen::read_auth_store_json(path)?;
-    extract_spotify_credentials_from_auth_value(path, &value)
+fn user_home_dir() -> Option<PathBuf> {
+    std::env::var("HOME")
+        .ok()
+        .or_else(|| std::env::var("USERPROFILE").ok())
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
 }
 
-fn extract_spotify_credentials_from_auth_value(
-    path: &Path,
-    value: &Value,
-) -> Option<SpotifyRuntimeCredentials> {
+fn read_spotify_credentials_from_auth_store(path: &PathBuf) -> Option<SpotifyRuntimeCredentials> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    let value = serde_json::from_str::<Value>(&raw).ok()?;
+    hermes_core::secret_values::register_credential_json("auth", &value);
     let spotify = value
         .get("providers")
         .and_then(Value::as_object)?
@@ -583,8 +599,13 @@ mod tests {
         )
         .contains("failed with status 500"));
 
-        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed = tokio::net::TcpSocket::new_v4().expect("socket");
+        closed
+            .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+            .expect("bind");
         let closed_addr = closed.local_addr().unwrap();
+        // macOS drops, not refuses, a connection to a port that is not listening.
+        #[cfg(target_os = "macos")]
         drop(closed);
         let closed_backend = SpotifyWebApiBackend::new(SpotifyRuntimeCredentials {
             access_token: "tok".into(),

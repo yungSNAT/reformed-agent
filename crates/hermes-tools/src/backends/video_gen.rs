@@ -14,7 +14,6 @@ use std::sync::OnceLock;
 use std::time::Duration;
 use uuid::Uuid;
 
-use crate::backends::image_gen::ConfigYamlCache;
 use crate::tools::video::{VideoGenerateBackend, VideoGenerateRequest};
 use hermes_config::managed_gateway::{
     resolve_managed_tool_gateway, ManagedToolGatewayConfig, ResolveOptions,
@@ -540,18 +539,8 @@ pub enum VideoGenBackend {
 
 impl VideoGenBackend {
     pub fn from_env_or_managed() -> Self {
-        Self::from_env_or_managed_with_sources(&ConfigYamlCache::new(), &StartupAuthStores::new())
-    }
-
-    pub(crate) fn from_env_or_managed_with_sources(
-        config: &ConfigYamlCache,
-        stores: &StartupAuthStores,
-    ) -> Self {
-        match selected_video_provider_with_config(config) {
-            Some("xai") => {
-                XaiVideoGenBackend::resolved(resolve_xai_video_credentials_with_stores(stores))
-                    .into()
-            }
+        match selected_video_provider() {
+            Some("xai") => XaiVideoGenBackend::resolved(resolve_xai_video_credentials()).into(),
             _ => FalVideoGenBackend::from_env_or_managed()
                 .unwrap_or_else(|_| FalVideoGenBackend::unconfigured())
                 .into(),
@@ -980,37 +969,29 @@ fn configured_video_model_candidates() -> Vec<String> {
     out
 }
 
-#[cfg(test)]
 fn selected_video_provider() -> Option<&'static str> {
-    selected_video_provider_with_config(&ConfigYamlCache::new())
+    let mut candidates = Vec::new();
+    if let Some(provider) =
+        env_string("HERMES_VIDEO_GEN_BACKEND").or_else(|| env_string("VIDEO_GEN_BACKEND"))
+    {
+        candidates.push(provider);
+    }
+    candidates.extend(configured_video_provider_candidates());
+
+    candidates
+        .into_iter()
+        .find_map(|candidate| normalize_video_provider(candidate.as_str()))
 }
 
-fn selected_video_provider_with_config(config: &ConfigYamlCache) -> Option<&'static str> {
-    if let Some(provider) = env_string("HERMES_VIDEO_GEN_BACKEND")
-        .or_else(|| env_string("VIDEO_GEN_BACKEND"))
-        .and_then(|candidate| normalize_video_provider(candidate.as_str()))
-    {
-        return Some(provider);
+fn configured_video_provider_candidates() -> Vec<String> {
+    let mut out = Vec::new();
+    for path in [
+        hermes_config::cli_config_path(),
+        hermes_config::config_path(),
+    ] {
+        collect_video_provider_candidates(&path, &mut out);
     }
-    let cli_path = hermes_config::cli_config_path();
-    if let Some(provider) = std::fs::read_to_string(&cli_path)
-        .ok()
-        .and_then(|raw| serde_yaml::from_str::<serde_yaml::Value>(&raw).ok())
-        .and_then(|root| video_provider_from_yaml_root(&root))
-    {
-        return Some(provider);
-    }
-    config.get().and_then(video_provider_from_yaml_root)
-}
-
-fn video_provider_from_yaml_root(root: &serde_yaml::Value) -> Option<&'static str> {
-    let video_gen = root.get("video_gen")?;
-    ["provider", "backend"].into_iter().find_map(|key| {
-        video_gen
-            .get(key)
-            .and_then(serde_yaml::Value::as_str)
-            .and_then(normalize_video_provider)
-    })
+    out
 }
 
 fn collect_video_model_candidates(path: &Path, out: &mut Vec<String>) {
@@ -1035,6 +1016,23 @@ fn collect_video_model_candidates(path: &Path, out: &mut Vec<String>) {
     }
 }
 
+fn collect_video_provider_candidates(path: &Path, out: &mut Vec<String>) {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return;
+    };
+    let Ok(root) = serde_yaml::from_str::<serde_yaml::Value>(&raw) else {
+        return;
+    };
+    let Some(video_gen) = root.get("video_gen") else {
+        return;
+    };
+    for key in ["provider", "backend"] {
+        if let Some(provider) = video_gen.get(key).and_then(serde_yaml::Value::as_str) {
+            out.push(provider.to_string());
+        }
+    }
+}
+
 fn normalize_video_provider(value: &str) -> Option<&'static str> {
     match value.trim().to_ascii_lowercase().as_str() {
         "xai" | "x.ai" | "grok" | "grok-imagine" | "grok-imagine-video" => Some("xai"),
@@ -1054,52 +1052,8 @@ fn env_string(name: &str) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-/// Lazy single-pass cache for candidate `auth.json` stores during tool
-/// registration so multiple tool backends scan and parse each file at most once.
-pub(crate) struct StartupAuthStores {
-    entries: std::cell::OnceCell<Vec<(PathBuf, std::cell::OnceCell<Option<Value>>)>>,
-}
-
-impl StartupAuthStores {
-    pub(crate) fn new() -> Self {
-        Self {
-            entries: std::cell::OnceCell::new(),
-        }
-    }
-
-    pub(crate) fn find_map<T>(&self, mut f: impl FnMut(&Path, &Value) -> Option<T>) -> Option<T> {
-        let entries = self.entries.get_or_init(|| {
-            auth_store_candidates()
-                .into_iter()
-                .map(|path| (path, std::cell::OnceCell::new()))
-                .collect()
-        });
-        for (path, parsed) in entries {
-            if let Some(value) = parsed.get_or_init(|| read_auth_store_json(path)) {
-                if let Some(found) = f(path, value) {
-                    return Some(found);
-                }
-            }
-        }
-        None
-    }
-}
-
-pub(crate) fn read_auth_store_json(path: &Path) -> Option<Value> {
-    let raw = std::fs::read_to_string(path).ok()?;
-    let value = serde_json::from_str::<Value>(&raw).ok()?;
-    hermes_core::secret_values::register_credential_json("auth", &value);
-    Some(value)
-}
-
 /// The xAI key and base URL, or why there are none. Errors carry no key or URL.
 pub(crate) fn resolve_xai_video_credentials() -> Result<XaiVideoCredentials, String> {
-    resolve_xai_video_credentials_with_stores(&StartupAuthStores::new())
-}
-
-pub(crate) fn resolve_xai_video_credentials_with_stores(
-    stores: &StartupAuthStores,
-) -> Result<XaiVideoCredentials, String> {
     if let Some(api_key) = env_string("HERMES_XAI_API_KEY").or_else(|| env_string("XAI_API_KEY")) {
         let base_url = match ["HERMES_XAI_BASE_URL", "XAI_BASE_URL"]
             .into_iter()
@@ -1115,9 +1069,13 @@ pub(crate) fn resolve_xai_video_credentials_with_stores(
         });
     }
 
-    stores
-        .find_map(extract_xai_credentials_from_auth_value)
-        .unwrap_or_else(|| Err(NO_XAI_CREDENTIALS.into()))
+    for path in auth_store_candidates() {
+        if let Some(credentials) = read_xai_credentials_from_auth_store(&path) {
+            return credentials;
+        }
+    }
+
+    Err(NO_XAI_CREDENTIALS.into())
 }
 
 /// Upstream's origin pin: an xAI base URL is kept only when it is HTTPS on
@@ -1146,7 +1104,7 @@ fn pinned_xai_base_url(candidate: &str, setting: &str) -> Result<String, String>
     ))
 }
 
-pub(crate) fn auth_store_candidates() -> Vec<PathBuf> {
+fn auth_store_candidates() -> Vec<PathBuf> {
     let mut candidates = Vec::new();
     if let Some(path) = env_string("HERMES_AUTH_FILE") {
         candidates.push(PathBuf::from(path));
@@ -1181,10 +1139,12 @@ fn user_home_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-fn extract_xai_credentials_from_auth_value(
-    path: &Path,
-    value: &Value,
+fn read_xai_credentials_from_auth_store(
+    path: &PathBuf,
 ) -> Option<Result<XaiVideoCredentials, String>> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    let value = serde_json::from_str::<Value>(&raw).ok()?;
+    hermes_core::secret_values::register_credential_json("auth", &value);
     let providers = value.get("providers").and_then(Value::as_object)?;
     let provider = ["xai", "xai-oauth", "xai_oauth"]
         .into_iter()

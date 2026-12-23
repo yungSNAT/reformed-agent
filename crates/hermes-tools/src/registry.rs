@@ -156,7 +156,7 @@ struct PreparedDispatch {
 /// Thread-safe registry of all available tools.
 pub struct ToolRegistryInner {
     /// Registered tools keyed by name.
-    tools: HashMap<String, ToolEntry>,
+    tools: HashMap<String, Arc<ToolEntry>>,
     /// Explicit aliases for dynamic toolset names, for example an MCP server
     /// name (`dynserver`) pointing at its canonical toolset (`mcp-dynserver`).
     toolset_aliases: HashMap<String, String>,
@@ -360,7 +360,7 @@ impl ToolRegistry {
         };
         let replaced = {
             let mut inner = self.inner.write_or_recover();
-            inner.tools.insert(name, entry)
+            inner.tools.insert(name, Arc::new(entry))
         };
         if let Some(previous) = replaced {
             warn!("Tool '{}' already registered; overwriting", previous.name);
@@ -415,24 +415,32 @@ impl ToolRegistry {
             .collect()
     }
 
-    /// Get tool definitions for the named tools whose `check_fn` returns true.
-    ///
-    /// Only evaluates `check_fn` for tools in `names`, avoiding expensive
-    /// availability probes (such as `$PATH` scans) for unrequested tools.
+    /// [`Self::get_definitions`] for the tools in `names` only, in no set
+    /// order. No other tool's `check_fn` runs.
     pub fn get_definitions_for_names(&self, names: &HashSet<String>) -> Vec<ToolSchema> {
-        let entries: Vec<(ToolSchema, Arc<dyn Fn() -> bool + Send + Sync>)> = {
-            let inner = self.inner.read_or_recover();
-            names
-                .iter()
-                .filter_map(|name| inner.tools.get(name))
-                .map(|entry| (entry.schema.clone(), Arc::clone(&entry.check_fn)))
-                .collect()
-        };
-        entries
-            .into_iter()
-            .filter(|(_, check)| check())
-            .map(|(schema, _)| schema)
-            .collect()
+        self.with_scoped_definitions(names, |defs, _| defs.into_iter().cloned().collect())
+    }
+
+    /// Snapshot scoped entries without cloning schemas. Availability checks and
+    /// search can then run without blocking registrations or reconnects.
+    pub(crate) fn with_scoped_definitions<R>(
+        &self,
+        scope: &HashSet<String>,
+        read: impl FnOnce(Vec<&ToolSchema>, usize) -> R,
+    ) -> R {
+        let inner = self.inner.read_or_recover();
+        let entries: Vec<_> = scope
+            .iter()
+            .filter_map(|name| inner.tools.get(name).cloned())
+            .collect();
+        let max_chars = inner.global_max_result_size_chars;
+        drop(inner);
+        let definitions = entries
+            .iter()
+            .filter(|entry| (entry.check_fn)())
+            .map(|entry| &entry.schema)
+            .collect();
+        read(definitions, max_chars)
     }
 
     /// Dispatch a tool call by name, catching all errors.
@@ -658,13 +666,13 @@ impl ToolRegistry {
     /// Get metadata for a registered tool entry by name, or `None` if absent.
     pub fn get_tool(&self, name: &str) -> Option<ToolEntryInfo> {
         let inner = self.inner.read_or_recover();
-        inner.tools.get(name).map(ToolEntry::to_info)
+        inner.tools.get(name).map(|entry| entry.to_info())
     }
 
     /// List all registered tool entries.
     pub fn list_tools(&self) -> Vec<ToolEntryInfo> {
         let inner = self.inner.read_or_recover();
-        inner.tools.values().map(ToolEntry::to_info).collect()
+        inner.tools.values().map(|entry| entry.to_info()).collect()
     }
 
     /// List distinct toolset names.
@@ -959,6 +967,10 @@ mod tests {
 
         let defs = registry.get_definitions();
         assert_eq!(defs.len(), 1);
+        registry.with_scoped_definitions(&["echo".into()].into(), |schemas, _| {
+            assert_eq!(schemas, [&defs[0]]);
+            assert!(registry.inner.try_write().is_ok());
+        });
         assert_eq!(defs[0].name, "echo");
     }
 

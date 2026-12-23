@@ -371,10 +371,7 @@ fn remote_backends_report_errors_without_sending_requests() {
 #[ignore = "run with isolated credentials by the parent test"]
 async fn missing_remote_credentials() {
     let backend = MultiTtsBackend::default();
-    assert_eq!(
-        backend.tts_config(),
-        &json!({"provider": "coverage-fixture"})
-    );
+    assert_eq!(backend.tts_config, json!({"provider": "coverage-fixture"}));
     assert_eq!(
         execution_failure(
             backend

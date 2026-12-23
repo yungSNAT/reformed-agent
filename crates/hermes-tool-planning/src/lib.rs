@@ -12,6 +12,9 @@
     )
 )]
 
+mod mcp_selection;
+pub use mcp_selection::resolve_query_tool_schemas;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -401,12 +404,13 @@ pub fn resolve_platform_tool_schemas(
     let (mut allowed, names_registered) =
         requested_tool_names(config, platform, registry, &manager, gateway);
     // Only the default toolsets fall back; configured ones never widen.
-    // `append_live_mcp_toolsets` already sets `names_registered = true` when any
-    // `mcp-*` toolset exists, so no MCP server tools exist in the fallback arm.
     let mut defs = if !names_registered
         && !platform_has_custom_toolsets(config, &normalize_platform_key(platform))
     {
         let mut all_defs = registry.get_definitions();
+        if gateway {
+            all_defs.retain(|schema| !is_mcp_server_tool(registry, &schema.name));
+        }
         allowed = all_defs.iter().map(|schema| schema.name.clone()).collect();
         remove_disabled_tools(config, &mut allowed, &manager);
         all_defs.retain(|schema| allowed.contains(&schema.name));
@@ -432,6 +436,9 @@ pub fn tool_definition_summary(defs: &[ToolSchema]) -> Vec<serde_json::Value> {
         })
         .collect()
 }
+
+#[cfg(test)]
+mod mcp_selection_tests;
 
 #[cfg(test)]
 mod mcp_gateway_tests;

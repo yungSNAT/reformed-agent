@@ -206,8 +206,9 @@ pub fn read_provider_auth_state(provider: &str) -> Result<Option<Value>, AgentEr
     // Compatibility with upstream profile behavior: if the active auth store
     // does not include the provider, scan global/root auth stores before
     // reporting "missing".
-    Ok(fallback_hermes_auth_store_paths(&path)
+    Ok(hermes_auth_store_discovery_paths()
         .into_iter()
+        .filter(|candidate| candidate != &path)
         .find_map(|candidate| read_provider_auth_state_from_store_path(&candidate, &provider)))
 }
 
@@ -358,21 +359,6 @@ fn hermes_auth_store_discovery_paths() -> Vec<PathBuf> {
     if let Some(home) = crate::login_home() {
         candidates.push(home.join(".hermes").join("auth.json"));
         candidates.push(home.join(".reformed-agent").join("auth.json"));
-    }
-    existing_unique_paths(candidates)
-}
-
-fn fallback_hermes_auth_store_paths(exclude: &Path) -> Vec<PathBuf> {
-    let mut candidates = Vec::new();
-    if let Some(home) = crate::login_home() {
-        for candidate in [
-            home.join(".hermes").join("auth.json"),
-            home.join(".reformed-agent").join("auth.json"),
-        ] {
-            if candidate != exclude {
-                candidates.push(candidate);
-            }
-        }
     }
     existing_unique_paths(candidates)
 }
@@ -782,7 +768,7 @@ fn default_nous_portal_url() -> String {
     .to_string()
 }
 
-pub fn nous_auth_state_is_runtime_viable(state: &NousAuthState) -> bool {
+fn nous_auth_state_is_runtime_viable(state: &NousAuthState) -> bool {
     if state
         .refresh_token
         .as_deref()
@@ -802,26 +788,12 @@ pub fn nous_auth_state_is_runtime_viable(state: &NousAuthState) -> bool {
 }
 
 pub fn read_nous_auth_state() -> Result<Option<NousAuthState>, AgentError> {
-    let path = auth_json_path();
-    let store = load_auth_store(&path)?;
-    if let Some(state) = store
-        .providers
-        .get("nous")
-        .cloned()
-        .and_then(parse_nous_oauth_state)
-    {
-        return Ok(Some(state));
+    if let Some(raw_state) = read_provider_auth_state("nous")? {
+        if let Some(state) = parse_nous_oauth_state(raw_state) {
+            return Ok(Some(state));
+        }
     }
-    if let Some(imported) = fallback_hermes_auth_store_paths(&path)
-        .into_iter()
-        .find_map(|candidate| load_nous_oauth_import_from_store(&candidate))
-    {
-        return Ok(Some(imported.state));
-    }
-    Ok(nous_oauth_discovery_paths()
-        .into_iter()
-        .find_map(|candidate| load_nous_oauth_import_from_path(&candidate))
-        .map(|imported| imported.state))
+    Ok(discover_existing_nous_oauth()?.map(|imported| imported.state))
 }
 
 pub fn read_valid_nous_auth_state() -> Result<Option<NousAuthState>, AgentError> {

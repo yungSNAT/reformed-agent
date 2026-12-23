@@ -109,19 +109,11 @@ impl XSearchHandler {
     /// Credentials come from the shared xAI lookup (API key first, then the
     /// signed-in auth store); settings from config.yaml.
     pub fn from_env() -> Self {
-        Self::from_env_with_sources(
-            &crate::backends::image_gen::ConfigYamlCache::new(),
-            &crate::backends::video_gen::StartupAuthStores::new(),
-        )
-    }
-
-    pub(crate) fn from_env_with_sources(
-        config: &crate::backends::image_gen::ConfigYamlCache,
-        stores: &crate::backends::video_gen::StartupAuthStores,
-    ) -> Self {
         Self::new(
-            crate::backends::video_gen::resolve_xai_video_credentials_with_stores(stores),
-            XSearchSettings::from_config_root(config.get()),
+            crate::backends::video_gen::resolve_xai_video_credentials(),
+            XSearchSettings::from_config_root(
+                crate::backends::image_gen::load_config_yaml_root().as_ref(),
+            ),
         )
     }
 

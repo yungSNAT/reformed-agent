@@ -54,79 +54,12 @@ function formatRelativeTime(iso?: string): string | null {
   return `${months} month${months === 1 ? "" : "s"} ago`;
 }
 
-const CATEGORY_ICONS: Record<string, string> = {
-  apple: "\u{f179}",
-  "autonomous-ai-agents": "\u{1F916}",
-  blockchain: "\u{26D3}",
-  communication: "\u{1F4AC}",
-  creative: "\u{1F3A8}",
-  "data-science": "\u{1F4CA}",
-  devops: "\u{2699}",
-  dogfood: "\u{1F436}",
-  domain: "\u{1F310}",
-  email: "\u{2709}",
-  feeds: "\u{1F4E1}",
-  gaming: "\u{1F3AE}",
-  gifs: "\u{1F3AC}",
-  github: "\u{1F4BB}",
-  health: "\u{2764}",
-  "inference-sh": "\u{26A1}",
-  leisure: "\u{2615}",
-  mcp: "\u{1F50C}",
-  media: "\u{1F3B5}",
-  migration: "\u{1F4E6}",
-  mlops: "\u{1F9EA}",
-  "note-taking": "\u{1F4DD}",
-  productivity: "\u{2705}",
-  "red-teaming": "\u{1F6E1}",
-  research: "\u{1F50D}",
-  security: "\u{1F512}",
-  "smart-home": "\u{1F3E0}",
-  "social-media": "\u{1F4F1}",
-  "software-development": "\u{1F4BB}",
-  translation: "\u{1F30D}",
-  other: "\u{1F4E6}",
-};
-
-const SOURCE_CONFIG: Record<
-  string,
-  { label: string; color: string; bg: string; border: string; icon: string }
-> = {
-  "built-in": {
-    label: "Built-in",
-    color: "#4ade80",
-    bg: "rgba(74, 222, 128, 0.08)",
-    border: "rgba(74, 222, 128, 0.2)",
-    icon: "\u{2713}",
-  },
-  optional: {
-    label: "Optional",
-    color: "#fbbf24",
-    bg: "rgba(251, 191, 36, 0.08)",
-    border: "rgba(251, 191, 36, 0.2)",
-    icon: "\u{2B50}",
-  },
-  Anthropic: {
-    label: "Anthropic",
-    color: "#d4845a",
-    bg: "rgba(212, 132, 90, 0.08)",
-    border: "rgba(212, 132, 90, 0.2)",
-    icon: "\u{25C6}",
-  },
-  LobeHub: {
-    label: "LobeHub",
-    color: "#60a5fa",
-    bg: "rgba(96, 165, 250, 0.08)",
-    border: "rgba(96, 165, 250, 0.2)",
-    icon: "\u{25CB}",
-  },
-  "Claude Marketplace": {
-    label: "Marketplace",
-    color: "#a78bfa",
-    bg: "rgba(167, 139, 250, 0.08)",
-    border: "rgba(167, 139, 250, 0.2)",
-    icon: "\u{25A0}",
-  },
+const SOURCE_LABELS: Record<string, string> = {
+  "built-in": "Built-in",
+  optional: "Optional",
+  Anthropic: "Anthropic",
+  LobeHub: "LobeHub",
+  "Claude Marketplace": "Marketplace",
 };
 
 const SOURCE_ORDER = ["all", "built-in", "optional", "Anthropic", "LobeHub", "Claude Marketplace"];
@@ -151,7 +84,6 @@ function SkillCard({
   onToggle,
   onCategoryClick,
   onTagClick,
-  style,
 }: {
   skill: Skill;
   query: string;
@@ -159,36 +91,24 @@ function SkillCard({
   onToggle: () => void;
   onCategoryClick: (cat: string) => void;
   onTagClick: (tag: string) => void;
-  style?: React.CSSProperties;
 }) {
-  const src = SOURCE_CONFIG[skill.source] || SOURCE_CONFIG["optional"];
-  const icon = CATEGORY_ICONS[skill.category] || "\u{1F4E6}";
   const skillDocsBase = useBaseUrl("/user-guide/skills/");
 
   return (
     <div
       className={`${styles.card} ${expanded ? styles.cardExpanded : ""}`}
       onClick={onToggle}
-      style={style}
     >
-      <div className={styles.cardAccent} style={{ background: src.color }} />
+      <div className={styles.cardAccent} />
 
       <div className={styles.cardInner}>
         <div className={styles.cardTop}>
-          <span className={styles.cardIcon}>{icon}</span>
           <div className={styles.cardTitleGroup}>
             <h3 className={styles.cardTitle}>
               {highlightMatch(skill.name, query)}
             </h3>
-            <span
-              className={styles.sourcePill}
-              style={{
-                color: src.color,
-                background: src.bg,
-                borderColor: src.border,
-              }}
-            >
-              {src.icon} {src.label}
+            <span className={styles.sourcePill}>
+              {SOURCE_LABELS[skill.source] || skill.source}
             </span>
           </div>
         </div>
@@ -210,7 +130,7 @@ function SkillCard({
           </button>
           {skill.platforms?.map((p) => (
             <span key={p} className={styles.platformPill}>
-              {p === "macos" ? "\u{F8FF} macOS" : p === "linux" ? "\u{1F427} Linux" : p}
+              {p === "macos" ? "macOS" : p === "linux" ? "Linux" : p}
             </span>
           ))}
         </div>
@@ -301,10 +221,10 @@ function SkillCard({
   );
 }
 
-function StatCard({ value, label, color }: { value: number; label: string; color: string }) {
+function StatCard({ value, label }: { value: number; label: string }) {
   return (
     <div className={styles.stat}>
-      <span className={styles.statValue} style={{ color }}>
+      <span className={styles.statValue}>
         {value}
       </span>
       <span className={styles.statLabel}>{label}</span>
@@ -422,7 +342,6 @@ export default function SkillsDashboard() {
     >
       <div className={styles.page}>
         <header className={styles.hero}>
-          <div className={styles.heroGlow} />
           <div className={styles.heroContent}>
             <p className={styles.heroEyebrow}>Reformed Agent</p>
             <h1 className={styles.heroTitle}>Skills Hub</h1>
@@ -450,12 +369,10 @@ export default function SkillsDashboard() {
               <StatCard
                 value={allSkills.filter((s) => s.source === "built-in").length}
                 label="Built-in"
-                color="#4ade80"
               />
               <StatCard
                 value={allSkills.filter((s) => s.source === "optional").length}
                 label="Optional"
-                color="#fbbf24"
               />
               <StatCard
                 value={
@@ -464,12 +381,10 @@ export default function SkillsDashboard() {
                   ).length
                 }
                 label="Community"
-                color="#60a5fa"
               />
               <StatCard
                 value={new Set(allSkills.map((s) => s.category)).size}
                 label="Categories"
-                color="#a78bfa"
               />
             </div>
           </div>
@@ -508,7 +423,6 @@ export default function SkillsDashboard() {
           <div className={styles.sourcePills}>
             {sources.map((src) => {
               const active = sourceFilter === src;
-              const conf = SOURCE_CONFIG[src];
               const count =
                 src === "all"
                   ? allSkills.length
@@ -518,17 +432,9 @@ export default function SkillsDashboard() {
                   key={src}
                   className={`${styles.srcPill} ${active ? styles.srcPillActive : ""}`}
                   onClick={() => handleSourceChange(src)}
-                  style={
-                    active && conf
-                      ? ({
-                          "--pill-color": conf.color,
-                          "--pill-bg": conf.bg,
-                          "--pill-border": conf.border,
-                        } as React.CSSProperties)
-                      : undefined
-                  }
+                  aria-pressed={active}
                 >
-                  {src === "all" ? "All" : conf?.label || src}
+                  {src === "all" ? "All" : SOURCE_LABELS[src] || src}
                   <span className={styles.srcCount}>{count}</span>
                 </button>
               );
@@ -568,12 +474,13 @@ export default function SkillsDashboard() {
             <nav className={styles.catList}>
               <button
                 className={`${styles.catItem} ${categoryFilter === "all" ? styles.catItemActive : ""}`}
+                aria-pressed={categoryFilter === "all"}
                 onClick={() => {
                   setCategoryFilter("all");
                   setSidebarOpen(false);
                 }}
               >
-                <span className={styles.catItemIcon}>{"\u{1F4CB}"}</span>
+
                 <span className={styles.catItemLabel}>All Skills</span>
                 <span className={styles.catItemCount}>{filtered.length}</span>
               </button>
@@ -581,11 +488,10 @@ export default function SkillsDashboard() {
                 <button
                   key={cat.key}
                   className={`${styles.catItem} ${categoryFilter === cat.key ? styles.catItemActive : ""}`}
+                  aria-pressed={categoryFilter === cat.key}
                   onClick={() => handleCategoryClick(cat.key)}
                 >
-                  <span className={styles.catItemIcon}>
-                    {CATEGORY_ICONS[cat.key] || "\u{1F4E6}"}
-                  </span>
+
                   <span className={styles.catItemLabel}>{cat.label}</span>
                   <span className={styles.catItemCount}>{cat.count}</span>
                 </button>
@@ -607,7 +513,7 @@ export default function SkillsDashboard() {
                 )}
                 {sourceFilter !== "all" && (
                   <span className={styles.filterChip}>
-                    {SOURCE_CONFIG[sourceFilter]?.label || sourceFilter}
+                    {SOURCE_LABELS[sourceFilter] || sourceFilter}
                     <button onClick={() => setSourceFilter("all")}>&times;</button>
                   </span>
                 )}
@@ -640,7 +546,6 @@ export default function SkillsDashboard() {
                         }
                         onCategoryClick={handleCategoryClick}
                         onTagClick={handleTagClick}
-                        style={{ animationDelay: `${Math.min(i, 20) * 25}ms` }}
                       />
                     );
                   })}
@@ -658,7 +563,6 @@ export default function SkillsDashboard() {
               </>
             ) : (
               <div className={styles.empty}>
-                <div className={styles.emptyIcon}>{"\u{1F50D}"}</div>
                 <h3 className={styles.emptyTitle}>No skills found</h3>
                 <p className={styles.emptyDesc}>
                   Try a different search term or clear your filters.

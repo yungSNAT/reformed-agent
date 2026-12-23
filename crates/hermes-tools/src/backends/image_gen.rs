@@ -43,6 +43,8 @@ use hermes_core::ToolError;
 /// current upstream `image_generation_tool.py`.
 const DEFAULT_FAL_MODEL_PATH: &str = "fal-ai/flux-2/klein/9b";
 const DEFAULT_FAL_ASPECT_RATIO: &str = "landscape";
+const FAL_UNCONFIGURED: &str =
+    "FAL_KEY not set and Nous-managed fal-queue gateway is not configured.";
 const DEFAULT_CODEX_IMAGE_MODEL: &str = "gpt-image-2-medium";
 const CODEX_IMAGE_API_MODEL: &str = "gpt-image-2";
 const DEFAULT_CODEX_IMAGE_CHAT_MODEL: &str = "gpt-5.5";
@@ -430,11 +432,7 @@ impl FalImageGenBackend {
     /// Priority: direct `FAL_KEY` → Nous-managed `fal-queue` vendor →
     /// `Err` with a hint covering both paths.
     pub fn from_env_or_managed() -> Result<Self, ToolError> {
-        Self::from_env_or_managed_with_config(&ConfigYamlCache::new())
-    }
-
-    fn from_env_or_managed_with_config(config: &ConfigYamlCache) -> Result<Self, ToolError> {
-        let model_path = resolve_fal_model_path_with_config(config);
+        let model_path = resolve_fal_model_path();
         if let Ok(key) = std::env::var("FAL_KEY") {
             let trimmed = key.trim();
             if !trimmed.is_empty() {
@@ -444,9 +442,7 @@ impl FalImageGenBackend {
         if let Some(cfg) = resolve_managed_tool_gateway("fal-queue", ResolveOptions::default()) {
             return Ok(Self::from_managed(&cfg).with_model_path(model_path));
         }
-        Err(ToolError::ExecutionFailed(
-            "FAL_KEY not set and Nous-managed fal-queue gateway is not configured.".into(),
-        ))
+        Err(ToolError::ExecutionFailed(FAL_UNCONFIGURED.into()))
     }
 
     /// Backwards-compatible alias.
@@ -960,11 +956,7 @@ pub enum ImageGenRuntimeBackend {
 
 impl ImageGenRuntimeBackend {
     pub fn from_env_or_managed() -> Self {
-        Self::from_env_or_managed_with_config(&ConfigYamlCache::new())
-    }
-
-    pub(crate) fn from_env_or_managed_with_config(config: &ConfigYamlCache) -> Self {
-        match selected_image_provider_with_config(config) {
+        match selected_image_provider() {
             Some("openai-codex") => OpenAICodexImageGenBackend::from_env_or_auth_store()
                 .unwrap_or_else(|_| OpenAICodexImageGenBackend::unconfigured())
                 .into(),
@@ -995,7 +987,7 @@ impl ImageGenRuntimeBackend {
             Some("xai") => XaiImageGenBackend::from_env_or_auth_store()
                 .unwrap_or_else(|_| XaiImageGenBackend::unconfigured())
                 .into(),
-            _ => FalImageGenBackend::from_env_or_managed_with_config(config)
+            _ => FalImageGenBackend::from_env_or_managed()
                 .unwrap_or_else(|_| FalImageGenBackend::new(String::new()))
                 .into(),
         }

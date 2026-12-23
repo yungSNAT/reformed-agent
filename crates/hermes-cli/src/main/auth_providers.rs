@@ -500,13 +500,8 @@ async fn hydrate_provider_env_from_vault_for_cli(cli: &Cli) -> Result<(), AgentE
 }
 
 fn scrub_unusable_nous_api_key_for_oauth_state() -> Result<(), AgentError> {
-    if std::env::var_os("NOUS_API_KEY").is_none() {
-        return Ok(());
-    }
-    if let Some(state) = read_nous_auth_state()? {
-        if !nous_auth_state_is_runtime_viable(&state) {
-            std::env::remove_var("NOUS_API_KEY");
-        }
+    if read_nous_auth_state()?.is_some() && read_valid_nous_auth_state()?.is_none() {
+        std::env::remove_var("NOUS_API_KEY");
     }
     Ok(())
 }
@@ -516,21 +511,18 @@ async fn hydrate_provider_env_from_vault_for_cli_with_options(
     prefer_nous_runtime_credentials: bool,
 ) -> Result<(), AgentError> {
     let path = secret_vault_path_for_cli(cli);
+    let nous_oauth_state_present =
+        prefer_nous_runtime_credentials && read_nous_auth_state()?.is_some();
     if !path.exists() {
-        if prefer_nous_runtime_credentials
-            && std::env::var_os("NOUS_API_KEY").is_some()
-            && read_nous_auth_state()?.is_some()
-        {
+        if nous_oauth_state_present {
             std::env::remove_var("NOUS_API_KEY");
         }
         return Ok(());
     }
-    let nous_oauth_state_present =
-        prefer_nous_runtime_credentials && read_nous_auth_state()?.is_some();
     let store = FileTokenStore::new(&path).await?;
     let manager = AuthManager::new(store.clone());
 
-    if !nous_oauth_state_present {
+    if !prefer_nous_runtime_credentials {
         if let Some((_provider, token)) = lookup_secret_from_vault(&store, "nous").await {
             hydrate_vault_env_var("NOUS_API_KEY", &path, "nous", &token);
         }
@@ -562,7 +554,13 @@ async fn hydrate_provider_env_from_vault_for_cli_with_options(
             }
             Err(err) => {
                 tracing::debug!("Nous runtime credential refresh skipped: {}", err);
-                std::env::remove_var("NOUS_API_KEY");
+                if nous_oauth_state_present {
+                    std::env::remove_var("NOUS_API_KEY");
+                } else if let Some((_provider, token)) =
+                    lookup_secret_from_vault(&store, "nous").await
+                {
+                    hydrate_vault_env_var("NOUS_API_KEY", &path, "nous", &token);
+                }
             }
         }
     }

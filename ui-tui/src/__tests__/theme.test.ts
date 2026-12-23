@@ -61,11 +61,61 @@ describe('DEFAULT_THEME', () => {
     expect(DEFAULT_THEME.brand.tool).toBe('┊')
   })
 
-  it('has color palette', async () => {
+  it('uses the dark canvas foreground and connector', async () => {
     const { DEFAULT_THEME } = await importThemeWithCleanEnv()
 
-    expect(DEFAULT_THEME.color.primary).toBe('#FFD700')
-    expect(DEFAULT_THEME.color.error).toBe('#ef5350')
+    expect(DEFAULT_THEME.color.primary).toBe('#E5E4E2')
+    expect(DEFAULT_THEME.color.accent).toBe('#FFD32A')
+    expect(DEFAULT_THEME.color.error).not.toBe(DEFAULT_THEME.color.text)
+    expect(DEFAULT_THEME.color.ok).not.toBe(DEFAULT_THEME.color.error)
+  })
+
+  it('keeps selected labels visible on dark, light and custom highlights', async () => {
+    const { DARK_THEME, LIGHT_THEME, highlightInk } = await importThemeWithCleanEnv()
+
+    for (const { color } of [DARK_THEME, LIGHT_THEME]) {
+      expect(highlightInk(color.completionCurrentBg)).toBe('#E5E4E2')
+      expect(highlightInk(color.completionMetaCurrentBg)).toBe('#E5E4E2')
+      expect(highlightInk(color.selectionBg)).toBe('#E5E4E2')
+    }
+
+    expect(highlightInk('#E5E4E2')).toBe('#000000')
+    expect(highlightInk('#000')).toBe('#E5E4E2')
+    expect(highlightInk('#00x')).toBeUndefined()
+    expect(highlightInk('#E5E4E2xx')).toBeUndefined()
+    expect(highlightInk('ansi256(245)', 'custom')).toBe('custom')
+    expect(highlightInk('ansi256(245)')).toBeUndefined()
+  })
+
+  it.each(['light', 'dark'])('keeps the %s palette on terminals with limited colours', async mode => {
+    const { DEFAULT_THEME, fromSkin } = await importThemeWithEnv({
+      HERMES_TUI_THEME: mode,
+      TERM_PROGRAM: 'Apple_Terminal'
+    })
+
+    const palette = new Set([
+      '#000000', '#E5E4E2', '#2A2727', '#A8A8B4', '#5B5B63', '#9B7735',
+      '#FFD32A', '#66023C', '#990024', '#005EB8', '#0F4B32'
+    ])
+
+    for (const colors of [
+      DEFAULT_THEME.color,
+      fromSkin({}, {}).color,
+      fromSkin({ banner_accent: '#66023C' }, {}).color
+    ]) {
+      for (const [key, value] of Object.entries(colors)) {
+        expect(palette.has(value), key + ' ' + value).toBe(true)
+      }
+
+      expect(colors.completionCurrentBg).not.toBe(colors.completionBg)
+      expect(colors.diffAdded).not.toBe(colors.diffRemoved)
+      expect(colors.selectionBg).not.toBe(colors.diffAdded)
+      expect(colors.selectionBg).not.toBe(colors.diffRemoved)
+
+      if (mode === 'light') {
+        expect(Object.values(colors)).not.toContain('#FFD32A')
+      }
+    }
   })
 })
 
@@ -73,10 +123,11 @@ describe('LIGHT_THEME', () => {
   it('avoids bright-yellow accents unreadable on white backgrounds (#11300)', async () => {
     const { LIGHT_THEME } = await importThemeWithCleanEnv()
 
-    expect(LIGHT_THEME.color.primary).not.toBe('#FFD700')
-    expect(LIGHT_THEME.color.accent).not.toBe('#FFBF00')
-    expect(LIGHT_THEME.color.muted).not.toBe('#B8860B')
-    expect(LIGHT_THEME.color.statusWarn).not.toBe('#FFD700')
+    expect(LIGHT_THEME.color.primary).toBe('#66023C')
+    expect(LIGHT_THEME.color.accent).toBe('#005EB8')
+    expect(LIGHT_THEME.color.muted).toBe('#5B5B63')
+    expect(LIGHT_THEME.color.statusWarn).toBe('#990024')
+    expect(LIGHT_THEME.color.sessionBorder).toBe('#5B5B63')
   })
 
   it('keeps the same shape as DARK_THEME', async () => {
@@ -220,6 +271,15 @@ describe('fromSkin', () => {
 
     expect(theme.color.completionBg).toBe('#ffffff')
     expect(theme.color.completionCurrentBg).toBe('#bfbfbf')
+  })
+
+  it('preserves an explicit palette accent without blending another colour', async () => {
+    const { fromSkin } = await importThemeWithCleanEnv()
+    const { color } = fromSkin({ banner_accent: '#005EB8' }, {})
+
+    expect(color.completionCurrentBg).toBe('#005EB8')
+    expect(color.selectionBg).toBe('#005EB8')
+    expect(fromSkin({ completion_menu_bg: '#66023C' }, {}).color.completionCurrentBg).not.toBe('#66023C')
   })
 
   it('uses active completion color as the selection highlight fallback', async () => {

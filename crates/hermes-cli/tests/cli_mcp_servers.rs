@@ -71,7 +71,7 @@ fn serve_fixture(marker: &str) {
 
 /// Configure the fixture as config.yaml lists it on ll (name and command
 /// only), with the `mcp_servers.json` record `hermes mcp add` keeps beside it.
-fn write_home(home: &Path, marker: &Path) {
+fn write_home(home: &Path, marker: &Path, endpoint: &str, settings: &str) {
     let exe = std::env::current_exe().expect("test binary path");
     let exe = exe.to_str().expect("UTF-8 test binary path");
     // A JSON string is a valid YAML scalar, which keeps Windows paths intact.
@@ -83,13 +83,14 @@ fn write_home(home: &Path, marker: &Path) {
 model: local-test:deterministic
 llm_providers:
   local-test:
-    base_url: http://127.0.0.1:9/v1
+    base_url: {endpoint}/v1
     discover_models: false
     models:
       deterministic: {{}}
 mcp_servers:
   - name: fixture
     command: {exe_yaml}
+{settings}
 "#
         ),
     )
@@ -155,9 +156,60 @@ fn oneshot_session_starts_configured_servers(home: &Path, marker: &Path) {
     );
 }
 
-const TEST_NAMES: [&str; 2] = [
+/// Check the schemas sent to the provider, not just the registry on disk.
+fn query_budgets_reach_the_provider(home: &Path, marker: &Path) {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let server = runtime.block_on(MockServer::start());
+    let response = json!({
+        "id": "chatcmpl-fixture", "object": "chat.completion", "model": "deterministic",
+        "created": 0, "choices": [{
+            "index": 0, "message": {"role": "assistant", "content": "ready"},
+            "finish_reason": "stop"
+        }]
+    });
+    runtime.block_on(
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(response))
+            .mount(&server),
+    );
+    for (query, format, settings, expected) in [
+        (&["-z", "ping"][..], "json", "", true),
+        (
+            &["chat", "--query", "ping"][..],
+            "ndjson",
+            "tools_config:\n  mcp_query_max_tools: 0",
+            false,
+        ),
+    ] {
+        write_home(home, marker, &server.uri(), settings);
+        let output = assert_cmd::Command::cargo_bin("reformed")
+            .expect("CLI")
+            .current_dir(home)
+            .args(query)
+            .args(["--output-format", format])
+            .timeout(Duration::from_secs(180))
+            .output()
+            .expect("run query");
+        assert!(output.status.success(), "{output:?}");
+        let result: Value = serde_json::from_slice(&output.stdout).expect("single result");
+        assert_eq!(result["reply"], "ready");
+        let requests = runtime.block_on(server.received_requests()).unwrap();
+        let request = requests.last().unwrap().body_json::<Value>().unwrap();
+        let tools = request["tools"].as_array().expect("direct tools");
+        let offered = |name: &str| tools.iter().any(|tool| tool["function"]["name"] == name);
+        assert!(offered("read_file"));
+        assert_eq!(offered(SESSION_TOOL), expected, "{format}");
+    }
+}
+
+const TEST_NAMES: [&str; 3] = [
     "app_session_registers_configured_server_tools",
     "oneshot_session_starts_configured_servers",
+    "query_budgets_reach_the_provider",
 ];
 
 fn main() {
@@ -181,14 +233,14 @@ fn main() {
         .filter(|arg| !arg.starts_with('-'))
         .collect();
     let selected = |name: &str| filters.is_empty() || filters.iter().any(|f| name.contains(f));
-    let [app_test, oneshot_test] = TEST_NAMES;
-    if !selected(app_test) && !selected(oneshot_test) {
+    let [app_test, oneshot_test, budget_test] = TEST_NAMES;
+    if !TEST_NAMES.into_iter().any(selected) {
         return;
     }
 
     let home = tempfile::tempdir().expect("temp home");
     let marker = home.path().join("fixture-started");
-    write_home(home.path(), &marker);
+    write_home(home.path(), &marker, "http://127.0.0.1:9", "");
     // App::new reads skills, memory and sessions through HERMES_HOME, and the
     // `-z` child inherits this environment. The rest would block the fixture
     // or skip the code under test. No other threads exist yet.
@@ -209,5 +261,9 @@ fn main() {
     if selected(oneshot_test) {
         oneshot_session_starts_configured_servers(home.path(), &marker);
         println!("{oneshot_test}: ok");
+    }
+    if selected(budget_test) {
+        query_budgets_reach_the_provider(home.path(), &marker);
+        println!("{budget_test}: ok");
     }
 }
