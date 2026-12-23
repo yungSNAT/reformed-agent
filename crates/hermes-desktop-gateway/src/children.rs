@@ -86,6 +86,15 @@ fn child_inherits(name: &str) -> bool {
     ALLOWED_ENV.iter().any(allowed) || ALLOWED_ENV_PREFIXES.iter().any(|p| name.starts_with(p))
 }
 
+/// What a child gets for `name`. It starts in its profile's folder, where a relative managed folder
+/// would lead somewhere else and its settings would not count.
+fn child_value(name: &str, value: OsString) -> OsString {
+    if !name.eq_ignore_ascii_case("HERMES_MANAGED_DIR") {
+        return value;
+    }
+    std::path::absolute(&value).map_or(value, PathBuf::into_os_string)
+}
+
 /// The header a parent's dial names its client's [`Origin`] in; a child (`--child`) trusts it
 /// on a dial with its private token, so a forwarded request keeps the client's restrictions.
 pub(crate) const CHILD_ORIGIN_HEADER: &str = "x-hermes-child-origin";
@@ -127,7 +136,11 @@ impl ChildGateways {
     /// Children run `program`, this crate's binary.
     pub fn new(program: PathBuf) -> Self {
         let env = std::env::vars_os()
-            .filter(|(name, _)| name.to_str().is_some_and(child_inherits))
+            .filter_map(|(name, value)| {
+                let text = name.to_str().filter(|name| child_inherits(name))?;
+                let value = child_value(text, value);
+                Some((name, value))
+            })
             .collect();
         Self {
             program,
@@ -792,6 +805,16 @@ mod tests {
             axum::http::HeaderValue::from_static("Local"),
         );
         assert_eq!(child_origin(&headers), Origin::Remote);
+    }
+
+    /// A child starts in its profile's folder, where a relative path leads somewhere else.
+    #[test]
+    fn a_child_gets_the_managed_folder_as_a_full_path() {
+        let here = std::env::current_dir().expect("tests run in a folder");
+        let managed = |value: &str| child_value("HERMES_MANAGED_DIR", value.into());
+        assert_eq!(managed("managed"), here.join("managed"));
+        assert_eq!(managed(""), "", "an empty name still says nothing");
+        assert_eq!(child_value("LANG", "en_AU".into()), "en_AU");
     }
 
     /// The parent's cloud limit and managed settings hold for a named profile too, and nothing
