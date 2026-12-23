@@ -1,11 +1,19 @@
 import assert from 'node:assert/strict';
-import {existsSync, readFileSync} from 'node:fs';
+import {existsSync, readdirSync, readFileSync} from 'node:fs';
 import test from 'node:test';
 import {parse} from '@easyops-cn/docusaurus-search-local/dist/server/server/utils/parse.js';
 import 'domutils/version.test.mjs';
 import PrettyError from 'pretty-error';
 import site from '../.docusaurus/docusaurus.config.mjs';
 import {storyFilters} from '../src/components/UserStoriesCollage/filters.mjs';
+
+const skillPages = readdirSync('build/user-guide/skills', {recursive: true})
+  .map((path) => path.replaceAll('\\', '/'))
+  .filter((path) => path.endsWith('/index.html'))
+  .map((path) => {
+    const html = readFileSync(`build/user-guide/skills/${path}`, 'utf8');
+    return {path: `/reformed-agent/user-guide/skills/${path.replace(/\/index\.html$/, '')}`, html};
+  });
 
 test('the production search index contains the download guide and its headings', () => {
   const [pages, headings] = JSON.parse(readFileSync('build/search-index.json', 'utf8'));
@@ -84,3 +92,32 @@ for (const [mode, ink, paper, comment, keyword, operator] of [
     }
   });
 }
+
+test('every skill page has a menu, breadcrumbs and a link to its catalogue', () => {
+  assert.ok(skillPages.length > 200, `${skillPages.length} skill pages`);
+  for (const {path, html} of skillPages) {
+    const menu = html.match(/<aside.*?<\/aside>/s)?.[0] ?? '';
+    const current = menu.match(/<a [^>]*aria-current="page"[^>]*>/g) ?? [];
+    assert.equal(current.length, 1, path);
+    assert.ok(current[0].includes(`href="${path}"`), path);
+    // A closed group writes no links, so the menu stays small on every page.
+    assert.ok(menu.match(/<a /g).length < 60, path);
+    const crumbs = html.match(/<nav [^>]*theme-doc-breadcrumbs.*?<\/nav>/s)?.[0] ?? '';
+    const catalogue = path.includes('/bundled/') ? 'skills-catalog' : 'optional-skills-catalog';
+    assert.ok(crumbs.includes(`href="/reformed-agent/reference/${catalogue}"`), path);
+  }
+  // The catalogues stay in the menu of the guides.
+  for (const id of ['skills-catalog', 'optional-skills-catalog']) {
+    assert.match(readFileSync(`build/reference/${id}/index.html`, 'utf8'), />Getting Started</);
+  }
+});
+
+test('the build leaves out every page that is held back', () => {
+  const [, docs] = site.plugins.find(([name]) => name === '@docusaurus/plugin-content-docs');
+  const held = docs.exclude.filter((path) => !path.includes('*') && path.endsWith('.{md,mdx}'));
+  assert.ok(held.length > 100, `${held.length} pages held back`);
+  for (const path of held) {
+    const page = path.replace(/(\/index)?\.\{md,mdx\}$/, '');
+    assert.equal(existsSync(`build/${page}/index.html`), false, page);
+  }
+});
