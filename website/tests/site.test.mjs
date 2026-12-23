@@ -1,0 +1,86 @@
+import assert from 'node:assert/strict';
+import {existsSync, readFileSync} from 'node:fs';
+import test from 'node:test';
+import {parse} from '@easyops-cn/docusaurus-search-local/dist/server/server/utils/parse.js';
+import 'domutils/version.test.mjs';
+import PrettyError from 'pretty-error';
+import site from '../.docusaurus/docusaurus.config.mjs';
+import {storyFilters} from '../src/components/UserStoriesCollage/filters.mjs';
+
+test('the production search index contains the download guide and its headings', () => {
+  const [pages, headings] = JSON.parse(readFileSync('build/search-index.json', 'utf8'));
+  const guide = pages.documents.find(({u}) => u.endsWith('/getting-started/install-scripts'));
+  assert.ok(guide?.t);
+  // Run the plugin's parser again on the current Node version, including 22.12.
+  const html = readFileSync('build/getting-started/install-scripts/index.html', 'utf8');
+  const {pageTitle, sections} = parse(html, 'docs', guide.u, {});
+  assert.equal(pageTitle, guide.t);
+  const indexed = headings.documents.filter(({u}) => u === guide.u);
+  assert.ok(indexed.length > 0);
+  for (const {t} of indexed) {
+    assert.ok(sections.some(({title}) => title === t), t);
+  }
+});
+
+test('the build can still format a documentation error', () => {
+  const text = new PrettyError().render(new Error('Missing guide'), false, false);
+  assert.match(text, /Missing guide/);
+});
+
+test('the production build excludes the local story gallery', () => {
+  const [, docs] = site.plugins.find(([name]) => name === '@docusaurus/plugin-content-docs');
+  assert.ok(docs.exclude.includes('guides/story-filters.{md,mdx}'));
+  assert.equal(existsSync('build/guides/story-filters/index.html'), false);
+  assert.equal(existsSync('build/user-stories/index.html'), false);
+});
+
+test('story categories and sources select and reset independently', () => {
+  const stories = [
+    {category: 'a', source: 'x'},
+    {category: 'b', source: 'x'},
+    {category: 'b', source: 'y'},
+  ];
+  let category = 'all';
+  let source = 'all';
+  const filters = storyFilters(stories, {a: 'A', b: 'B', c: 'C'}, {x: 'X', y: 'Y'});
+  assert.deepEqual([filters.categoryCount, filters.sourceCount], [2, 2]);
+  function check(expected) {
+    const {groups, visible} = filters.select(
+      {active: category, select: key => { category = key; }},
+      {active: source, select: key => { source = key; }},
+    );
+    const buttons = groups.map(group => group.buttons);
+    const pressed = buttons.map(group => group.filter(b => b.props['aria-pressed']).map(b => b.key));
+    assert.deepEqual(pressed, [[category], [source]]);
+    assert.deepEqual(visible, expected);
+    return buttons;
+  }
+  const [categories, sources] = check(stories);
+  assert.deepEqual(categories.map(b => [b.label, b.count]), [['All', 3], ['B', 2], ['A', 1]]);
+  assert.deepEqual(sources.map(b => b.label), ['All sources', 'X', 'Y']);
+  categories[2].props.onClick();
+  check([stories[0]])[1][2].props.onClick();
+  check([])[0][0].props.onClick();
+  check([stories[2]])[1][0].props.onClick();
+  check(stories);
+});
+
+test('the pressed story filter uses the selected palette', () => {
+  const css = readFileSync('src/components/UserStoriesCollage/styles.module.css', 'utf8');
+  const pressed = css.match(/\.filterBtn\[aria-pressed="true"\]\s*\{([^}]+)\}/)?.[1];
+  assert.match(pressed, /background:\s*var\(--own\)/);
+  assert.match(pressed, /^\s*color:\s*var\(--on-fill\)/m);
+});
+
+for (const [mode, ink, paper, comment, keyword, operator] of [
+  ['theme', '#000000', '#e5e4e2', '#5b5b63', '#66023c', '#5b5b63'],
+  ['darkTheme', '#e5e4e2', '#000000', '#a8a8b4', '#e5e4e2', '#ffd32a'],
+]) {
+  test(`the built Prism ${mode} uses the expected foreground and token colours`, () => {
+    const {plain, styles} = site.themeConfig.prism[mode];
+    assert.deepEqual(plain, {color: ink, backgroundColor: paper});
+    for (const [token, colour] of Object.entries({comment, keyword, operator})) {
+      assert.equal(styles.find(rule => rule.types.includes(token))?.style.color, colour, token);
+    }
+  });
+}

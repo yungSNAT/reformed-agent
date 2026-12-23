@@ -2,6 +2,8 @@ use super::*;
 
 #[test]
 fn select_hint_shows_the_option_count_and_propagates_a_full_output_buffer() {
+    // The palette test changes the colour setting of the whole process.
+    let _lock = crate::test_env_lock::lock();
     let mut output = Vec::new();
     render_select_hint(&mut output, 3).unwrap();
     assert!(std::str::from_utf8(&output)
@@ -12,6 +14,43 @@ fn select_hint_shows_the_option_count_and_propagates_a_full_output_buffer() {
     let err = render_select_hint(&mut limited.as_mut_slice(), 3).unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::WriteZero);
     assert_eq!(limited.as_slice(), &output[..4]);
+}
+
+#[test]
+fn picker_text_sets_both_palette_colours_on_dark_and_light_skins() {
+    let _lock = crate::test_env_lock::lock();
+    let _env = crate::test_env_lock::EnvGuard::capture(&["HERMES_THEME"]);
+    crossterm::style::force_color_output(true);
+    let (black, platinum, gold, tyrian) = ("0;0;0", "229;228;226", "255;211;42", "102;2;60");
+    for (skin, header, note, row) in [
+        (
+            "reformation",
+            (gold, black),
+            ("168;168;180", black),
+            (black, gold),
+        ),
+        (
+            "light",
+            (tyrian, platinum),
+            ("42;39;39", platinum),
+            (platinum, tyrian),
+        ),
+    ] {
+        std::env::set_var("HERMES_THEME", skin);
+        let mut output = Vec::new();
+        render_header_line(&mut output, 0, "Title", 80).unwrap();
+        render_note(&mut output, "Note").unwrap();
+        render_current_row(&mut output, "Row").unwrap();
+        let output = String::from_utf8(output).unwrap();
+        for ((fg, bg), text) in [
+            (header, "\x1b[1mTitle"),
+            (note, "Note"),
+            (row, "\x1b[1mRow"),
+        ] {
+            let styled = format!("\x1b[48;2;{bg}m\x1b[38;2;{fg}m{text}\x1b[");
+            assert!(output.contains(&styled), "{skin}: {styled:?} in {output:?}");
+        }
+    }
 }
 
 #[test]

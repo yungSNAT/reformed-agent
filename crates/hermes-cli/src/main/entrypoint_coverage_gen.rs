@@ -92,13 +92,7 @@ fn entrypoint_cli_probe() {
     let code = std::thread::Builder::new()
         .name("hermes-main-probe".to_string())
         .stack_size(MAIN_RUNTIME_STACK_BYTES)
-        .spawn(move || {
-            tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .build()
-                .expect("Failed building the Runtime")
-                .block_on(run_main_with_cli(cli))
-        })
+        .spawn(move || run_cli_on_runtime(cli))
         .expect("spawn main probe thread")
         .join()
         .expect("join main probe thread");

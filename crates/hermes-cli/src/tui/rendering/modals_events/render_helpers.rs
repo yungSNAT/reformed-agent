@@ -33,7 +33,7 @@ fn render_completions_popup(
         .unwrap_or(0);
     let popup_max_width = messages_area.width.saturating_sub(2).max(1);
     let popup_min_width = 36u16.min(popup_max_width);
-    let popup_width = (max_item_width as u16 + 8).clamp(popup_min_width, popup_max_width);
+    let popup_width = (max_item_width as u16 + 10).clamp(popup_min_width, popup_max_width);
     let popup_height = (end.saturating_sub(start) as u16 + 2).max(3);
     let right_bound = messages_area.x + messages_area.width.saturating_sub(1);
     let mut x = input_area.x.saturating_add(1);
@@ -49,7 +49,9 @@ fn render_completions_popup(
         height: popup_height,
     };
 
-    let inner_width = popup_width.saturating_sub(4) as usize;
+    // Each row keeps to one line inside the borders, clear of the scrollbar.
+    let scrolls = completions.len() > visible_rows;
+    let row_width = usize::from(popup_width.saturating_sub(2 + u16::from(scrolls)));
     let items: Vec<Line<'static>> = completions
         .iter()
         .enumerate()
@@ -57,22 +59,24 @@ fn render_completions_popup(
         .take(end.saturating_sub(start))
         .map(|(i, cmd)| {
             let style = if selected == Some(i) {
-                Style::default()
-                    .fg(Color::Black)
-                    .bg(colors.status_bar_strong)
-                    .add_modifier(Modifier::BOLD)
+                colors.selection_style().add_modifier(Modifier::BOLD)
             } else {
                 Style::default()
                     .fg(colors.status_bar_text)
                     .bg(colors.status_bar_bg)
             };
             let desc = crate::commands::help_for(cmd).unwrap_or("");
-            let text = if desc.is_empty() {
-                cmd.to_string()
+            // Without colour, only the mark tells the selected row apart.
+            let mark = if selected == Some(i) { "▶" } else { " " };
+            let mut text = if desc.is_empty() {
+                format!("{mark} {cmd}")
             } else {
-                format!("{:<18} {}", cmd, desc)
+                format!("{mark} {cmd:<18} {desc}")
             };
-            Line::from(Span::styled(truncate_chars(&text, inner_width), style))
+            if text.width() > row_width {
+                text = fit_status_line(&text, row_width.saturating_sub(1)) + "…";
+            }
+            Line::from(Span::styled(text, style))
         })
         .collect();
 
@@ -94,7 +98,7 @@ fn render_completions_popup(
                 .border_style(Style::default().fg(colors.status_bar_strong))
                 .title(title),
         )
-        .wrap(Wrap { trim: true });
+        .wrap(Wrap { trim: false });
     frame.render_widget(Clear, popup);
     frame.render_widget(paragraph, popup);
 
@@ -206,19 +210,14 @@ fn render_picker_modal(
                     ""
                 };
                 let row_style = if selected {
-                    Style::default()
-                        .fg(Color::Black)
-                        .bg(colors.status_bar_strong)
-                        .add_modifier(Modifier::BOLD)
+                    colors.selection_style().add_modifier(Modifier::BOLD)
                 } else {
                     Style::default()
                         .fg(colors.status_bar_text)
                         .bg(colors.status_bar_bg)
                 };
                 let detail_style = if selected {
-                    Style::default()
-                        .fg(Color::Black)
-                        .bg(colors.status_bar_strong)
+                    colors.selection_style()
                 } else {
                     Style::default()
                         .fg(colors.status_bar_dim)
@@ -388,6 +387,7 @@ fn status_message_style(message: &str, colors: &crate::theme::RatatuiColors) -> 
         Style::default()
             .fg(colors.status_bar_critical)
             .bg(colors.status_bar_bg)
+            .add_modifier(Modifier::BOLD | Modifier::REVERSED)
     } else if lower.contains("warn") {
         Style::default()
             .fg(colors.status_bar_warn)
