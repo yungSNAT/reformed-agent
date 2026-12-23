@@ -7,6 +7,11 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::fs_bounded::{is_leaf_symlink, read_regular_file_bounded_utf8};
+
+/// Maximum pairing store size on disk (1 MiB).
+const MAX_PAIRING_STORE_BYTES: usize = 1024 * 1024;
+
 /// Persistent store backed by `pairing.json`.
 pub struct PairingStore {
     path: PathBuf,
@@ -57,23 +62,36 @@ impl PairingStore {
 
     /// Load all devices from disk. Returns an empty vec if the file is missing.
     pub fn load(&self) -> Result<Vec<PairedDevice>, String> {
-        if !self.path.exists() {
-            return Ok(Vec::new());
-        }
-        let data = std::fs::read_to_string(&self.path)
-            .map_err(|e| format!("Failed to read {}: {}", self.path.display(), e))?;
+        let data = match read_regular_file_bounded_utf8(&self.path, MAX_PAIRING_STORE_BYTES) {
+            Ok(data) => data,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(err) => {
+                return Err(format!("Failed to read {}: {}", self.path.display(), err));
+            }
+        };
         serde_json::from_str(&data)
             .map_err(|e| format!("Failed to parse {}: {}", self.path.display(), e))
     }
 
-    /// Persist the full device list to disk.
+    /// Persist the full device list to disk with owner-only permissions.
     pub fn save(&self, devices: &[PairedDevice]) -> Result<(), String> {
-        if let Some(parent) = self.path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("Failed to create dir: {}", e))?;
+        if is_leaf_symlink(&self.path) {
+            return Err(format!(
+                "Refusing to write through symlink {}",
+                self.path.display()
+            ));
         }
         let json = serde_json::to_string_pretty(devices)
             .map_err(|e| format!("Serialization error: {}", e))?;
-        std::fs::write(&self.path, json)
+        if json.len() > MAX_PAIRING_STORE_BYTES {
+            return Err(format!(
+                "Pairing store exceeds {MAX_PAIRING_STORE_BYTES} bytes"
+            ));
+        }
+        if let Some(parent) = self.path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("Failed to create dir: {}", e))?;
+        }
+        hermes_config::atomic_write_owner_only(&self.path, json.as_bytes())
             .map_err(|e| format!("Failed to write {}: {}", self.path.display(), e))
     }
 
@@ -134,127 +152,126 @@ impl PairingStore {
     }
 }
 
-/// Generate a 32-byte hex shared secret using random bytes from the OS.
+/// Generate a 32-byte lowercase hex shared secret using the OS CSPRNG.
 fn generate_shared_secret() -> String {
-    use std::fmt::Write;
     let mut buf = [0u8; 32];
-    #[cfg(unix)]
-    {
-        use std::io::Read;
-        if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
-            let _ = f.read_exact(&mut buf);
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        // Fallback: use timestamp + pid as entropy (not cryptographically strong)
-        let ts = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let pid = std::process::id() as u128;
-        let combined = ts ^ pid;
-        buf[..16].copy_from_slice(&combined.to_le_bytes());
-        buf[16..].copy_from_slice(&combined.wrapping_mul(6364136223846793005).to_le_bytes());
-    }
-    let mut hex = String::with_capacity(64);
-    for b in &buf {
-        let _ = write!(hex, "{:02x}", b);
-    }
-    hex
+    rand::fill(&mut buf[..]);
+    hex::encode(buf)
 }
+
+#[cfg(test)]
+#[path = "pairing_store_sec_tests.rs"]
+pub(crate) mod sec_tests;
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn temp_store() -> (tempfile::TempDir, PairingStore) {
+        let dir = tempfile::tempdir().expect("create tempdir");
+        let store = PairingStore::new(dir.path().join("pairing.json"));
+        (dir, store)
+    }
+
+    fn sample_device(
+        device_id: &str,
+        name: Option<&str>,
+        status: PairingStatus,
+        shared_secret: Option<&str>,
+    ) -> PairedDevice {
+        PairedDevice {
+            device_id: device_id.into(),
+            name: name.map(Into::into),
+            status,
+            created_at: "2025-01-01T00:00:00Z".into(),
+            last_seen: None,
+            shared_secret: shared_secret.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn oversized_save_preserves_the_readable_store() {
+        let (_dir, store) = temp_store();
+        let mut device = sample_device("", None, PairingStatus::Pending, None);
+        let overhead = serde_json::to_vec_pretty(&[&device])
+            .expect("serialize device")
+            .len();
+        device.device_id = "x".repeat(MAX_PAIRING_STORE_BYTES - overhead);
+        store
+            .save(std::slice::from_ref(&device))
+            .expect("save at limit");
+        let original = std::fs::read(&store.path).expect("read at limit");
+        assert_eq!(original.len(), 1_048_576);
+
+        device.device_id.push('x');
+        assert!(store.save(&[device]).is_err());
+        assert!(std::fs::read(&store.path).expect("read after failure") == original);
+        assert_eq!(store.load().expect("reload store").len(), 1);
+    }
+
     #[test]
     fn test_roundtrip_empty() {
-        let tmp = tempfile::NamedTempFile::new().unwrap();
-        let store = PairingStore::new(tmp.path().to_path_buf());
-        store.save(&[]).unwrap();
-        let loaded = store.load().unwrap();
+        let (_dir, store) = temp_store();
+        store.save(&[]).expect("save empty store");
+        let loaded = store.load().expect("load empty store");
         assert!(loaded.is_empty());
     }
 
     #[test]
     fn test_approve_pending_device() {
-        let tmp = tempfile::NamedTempFile::new().unwrap();
-        let store = PairingStore::new(tmp.path().to_path_buf());
+        let (_dir, store) = temp_store();
+        let devices = vec![sample_device(
+            "dev-1",
+            Some("Test Phone"),
+            PairingStatus::Pending,
+            None,
+        )];
+        store.save(&devices).expect("save pending device");
 
-        let devices = vec![PairedDevice {
-            device_id: "dev-1".into(),
-            name: Some("Test Phone".into()),
-            status: PairingStatus::Pending,
-            created_at: "2025-01-01T00:00:00Z".into(),
-            last_seen: None,
-            shared_secret: None,
-        }];
-        store.save(&devices).unwrap();
-
-        let approved = store.approve("dev-1").unwrap();
+        let approved = store.approve("dev-1").expect("approve device");
         assert_eq!(approved.status, PairingStatus::Approved);
-        assert!(approved.shared_secret.is_some());
-        assert_eq!(approved.shared_secret.unwrap().len(), 64);
+        let secret = approved
+            .shared_secret
+            .expect("approved device has shared secret");
+        assert_eq!(secret.len(), 64);
     }
 
     #[test]
     fn test_approve_nonexistent_fails() {
-        let tmp = tempfile::NamedTempFile::new().unwrap();
-        let store = PairingStore::new(tmp.path().to_path_buf());
-        store.save(&[]).unwrap();
+        let (_dir, store) = temp_store();
+        store.save(&[]).expect("save empty store");
         assert!(store.approve("no-such-device").is_err());
     }
 
     #[test]
     fn test_revoke_device() {
-        let tmp = tempfile::NamedTempFile::new().unwrap();
-        let store = PairingStore::new(tmp.path().to_path_buf());
+        let (_dir, store) = temp_store();
+        let devices = vec![sample_device(
+            "dev-2",
+            None,
+            PairingStatus::Approved,
+            Some("abc123"),
+        )];
+        store.save(&devices).expect("save approved device");
 
-        let devices = vec![PairedDevice {
-            device_id: "dev-2".into(),
-            name: None,
-            status: PairingStatus::Approved,
-            created_at: "2025-01-01T00:00:00Z".into(),
-            last_seen: None,
-            shared_secret: Some("abc123".into()),
-        }];
-        store.save(&devices).unwrap();
-
-        let revoked = store.revoke("dev-2").unwrap();
+        let revoked = store.revoke("dev-2").expect("revoke device");
         assert_eq!(revoked.status, PairingStatus::Revoked);
         assert!(revoked.shared_secret.is_none());
     }
 
     #[test]
     fn test_clear_pending() {
-        let tmp = tempfile::NamedTempFile::new().unwrap();
-        let store = PairingStore::new(tmp.path().to_path_buf());
-
+        let (_dir, store) = temp_store();
         let devices = vec![
-            PairedDevice {
-                device_id: "pending-1".into(),
-                name: None,
-                status: PairingStatus::Pending,
-                created_at: "2025-01-01T00:00:00Z".into(),
-                last_seen: None,
-                shared_secret: None,
-            },
-            PairedDevice {
-                device_id: "approved-1".into(),
-                name: None,
-                status: PairingStatus::Approved,
-                created_at: "2025-01-01T00:00:00Z".into(),
-                last_seen: None,
-                shared_secret: Some("secret".into()),
-            },
+            sample_device("pending-1", None, PairingStatus::Pending, None),
+            sample_device("approved-1", None, PairingStatus::Approved, Some("secret")),
         ];
-        store.save(&devices).unwrap();
+        store.save(&devices).expect("save mixed devices");
 
-        let removed = store.clear_pending().unwrap();
+        let removed = store.clear_pending().expect("clear pending devices");
         assert_eq!(removed, 1);
 
-        let remaining = store.load().unwrap();
+        let remaining = store.load().expect("reload remaining devices");
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].device_id, "approved-1");
     }
@@ -268,12 +285,12 @@ mod tests {
 
     #[test]
     fn test_save_rejects_uncreatable_parent_and_parentless_root() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().expect("create tempdir");
         let blocker = dir.path().join("file");
-        std::fs::write(&blocker, "x").unwrap();
+        std::fs::write(&blocker, "x").expect("write blocker file");
         let err = PairingStore::new(blocker.join("devices.json"))
             .save(&[])
-            .unwrap_err();
+            .expect_err("parent file should block dir creation");
         assert!(err.contains("Failed to create dir"), "{err}");
 
         assert!(PairingStore::new(PathBuf::from("/")).save(&[]).is_err());
