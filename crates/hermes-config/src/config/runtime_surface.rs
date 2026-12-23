@@ -415,6 +415,12 @@ pub struct ToolsSettings {
     /// Opt-in hashline addressing for `read_file` and `patch` (`false` by default).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hashline_edit: bool,
+    /// Limit unpinned direct MCP tools on one-shot CLI queries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_query_max_tools: Option<usize>,
+    /// Soft JSON byte budget for direct MCP schemas on one-shot CLI queries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_query_max_bytes: Option<usize>,
 }
 
 /// System prompt verbosity profile (`[prompt] profile = "standard" | "minimal"`).

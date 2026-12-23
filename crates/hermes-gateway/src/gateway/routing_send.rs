@@ -1083,7 +1083,12 @@ impl Gateway {
 
         for image in images {
             if let Err(err) = adapter
-                .send_image_url(chat_id, &image.url, image.alt_text.as_deref())
+                .send_image_url_threaded(
+                    chat_id,
+                    &image.url,
+                    image.alt_text.as_deref(),
+                    options.thread_id.as_deref(),
+                )
                 .await
             {
                 warn!(

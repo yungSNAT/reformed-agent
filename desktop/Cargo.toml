@@ -2,7 +2,7 @@
 
 [package]
 name = "reformed-desktop-tauri"
-version = "0.25.2"
+version = "0.25.3"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
@@ -39,6 +39,9 @@ tauri-build = { version = "2.8.1", features = [] }
 
 [dev-dependencies]
 tauri = { version = "2.13.1", default-features = false, features = ["test"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+socket2 = "0.6"
 
 [lints.rust]
 unsafe_code = "forbid"

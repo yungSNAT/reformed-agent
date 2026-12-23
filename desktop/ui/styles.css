@@ -6,7 +6,7 @@
   --color-platinum: #e5e4e2;
   --color-dark-gold: #9b7735;
   --color-tyrian-purple: #66023c;
-  --color-st-patricks-blue: #23297a;
+  --color-nhs-blue: #005eb8;
   --color-decision-red: #e7162f;
   --color-crimson: #990024;
   --color-rhodesian-green: #0f4b32;
@@ -89,9 +89,44 @@ body {
   min-height: 100vh;
 }
 
+::selection {
+  background-color: var(--selection-fill, var(--text));
+  color: var(--selection-text, var(--canvas));
+}
+
+/* These surfaces stay dark even on a light canvas. */
+.skip-link,
+.btn-primary,
+.nav-btn[aria-current="page"],
+.onboarding-banner,
+.session-item[aria-current="true"],
+.chat-message.role-error,
+.field-error,
+.badge-ok,
+.badge-error,
+.badge-external,
+.banner,
+.validation-result.is-valid,
+.validation-result.is-invalid,
+.motto-card,
+.prose pre,
+.prose th {
+  --selection-fill: var(--color-platinum);
+  --selection-text: var(--color-black);
+}
+
+::placeholder {
+  color: var(--neutral-text);
+  opacity: 1;
+}
+
 :focus-visible {
   outline: 2px solid var(--frame);
   outline-offset: 2px;
+}
+
+:is(.onboarding-banner, .banner, .chat-message.role-error, .prose th) :focus-visible {
+  outline-color: var(--color-platinum);
 }
 
 .skip-link {
@@ -193,7 +228,7 @@ button {
   font-size: 0.9375rem;
   font-weight: 600;
   cursor: pointer;
-  transition: transform 150ms ease, border-color 150ms ease;
+  transition: transform 150ms ease;
 }
 
 .btn-primary,
@@ -243,7 +278,7 @@ button {
   padding: var(--space-4);
   border: 1px solid var(--frame);
   border-radius: var(--radius);
-  background-color: var(--color-st-patricks-blue);
+  background-color: var(--color-nhs-blue);
   color: var(--color-platinum);
 }
 
@@ -405,7 +440,7 @@ button {
 }
 
 .chat-message.role-assistant {
-  border-inline-start: 4px solid var(--color-st-patricks-blue);
+  border-inline-start: 4px solid var(--color-nhs-blue);
 }
 
 .chat-message.role-system {
@@ -560,7 +595,7 @@ input:disabled,
 select:disabled {
   background-color: var(--neutral-fill);
   color: var(--neutral-text);
-  border: 1px solid var(--frame);
+  border: 1px solid currentColor;
   cursor: not-allowed;
 }
 
@@ -610,20 +645,21 @@ select:disabled {
 }
 
 .badge-external {
-  background-color: var(--color-st-patricks-blue);
+  background-color: var(--color-nhs-blue);
   color: var(--color-platinum);
 }
 
 .badge-neutral {
   background-color: var(--neutral-fill);
   color: var(--neutral-text);
+  border-color: currentColor;
 }
 
 .banner {
   padding: var(--space-3) var(--space-4);
   border: 1px solid var(--frame);
   border-radius: var(--radius);
-  background-color: var(--color-st-patricks-blue);
+  background-color: var(--color-nhs-blue);
   color: var(--color-platinum);
 }
 
@@ -686,7 +722,7 @@ select:disabled {
   padding: var(--space-3) var(--space-4);
   border: 1px solid var(--frame);
   border-radius: var(--radius);
-  background-color: var(--color-st-patricks-blue);
+  background-color: var(--color-nhs-blue);
   color: var(--color-platinum);
   font-style: italic;
 }
@@ -743,9 +779,8 @@ select:disabled {
 }
 
 .prose a {
-  color: var(--text);
+  color: inherit;
   text-decoration: underline;
-  text-decoration-color: var(--frame);
   text-underline-offset: 3px;
 }
 
@@ -765,7 +800,7 @@ select:disabled {
 }
 
 .prose th {
-  background-color: var(--color-st-patricks-blue);
+  background-color: var(--color-nhs-blue);
   color: var(--color-platinum);
 }
 
