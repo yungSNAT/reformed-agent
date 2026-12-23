@@ -68,7 +68,7 @@ fn protocol_parsing_sanitisation_and_utf8_chunking_are_safe() {
     assert_eq!(chunk_utf8_line("ab cdEF", 6), ["ab cdE", "F"]);
     assert_eq!(chunk_utf8_line("abc defghi", 6), ["abc", "defghi"]);
     assert_eq!(
-        prepare_privmsg_lines("**hi**\n\nline2", "#c", 450, false),
+        prepare_privmsg_lines("**hi**\n\nline2", "#c", 450, true),
         vec!["hi", "line2"]
     );
 }

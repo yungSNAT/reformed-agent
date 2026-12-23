@@ -5,6 +5,7 @@
 //! fixtures (not live-tested against a hosted IRC network).
 
 mod config;
+mod markdown;
 pub mod protocol;
 mod transport;
 
@@ -355,8 +356,8 @@ impl PlatformAdapter for IrcAdapter {
                 .map(|s| s.outbound_tx.clone())
                 .ok_or_else(|| GatewayError::SendFailed("IRC adapter is not connected".into()))?
         };
-        let plain = matches!(parse_mode, Some(ParseMode::Plain));
-        let lines = prepare_privmsg_lines(text, chat_id, self.config.max_message_length, plain);
+        let markdown = matches!(parse_mode, Some(ParseMode::Markdown));
+        let lines = prepare_privmsg_lines(text, chat_id, self.config.max_message_length, markdown);
         let prefix = format!("PRIVMSG {chat_id} :");
         if lines
             .iter()

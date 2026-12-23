@@ -31,7 +31,7 @@ fn irc_defaults_and_plain_text() {
     );
     assert_eq!(chunk_utf8_line("    abcde", 3), ["abc", "de"]);
     assert_eq!(
-        prepare_privmsg_lines("**raw**", "#c", 80, true),
+        prepare_privmsg_lines("**raw**", "#c", 80, false),
         ["**raw**"]
     );
     assert!(parse_inbound_privmsg("alice", "#c", "bot: ", "bot", &[], true).is_none());
@@ -431,4 +431,25 @@ fn io_retries_interrupts_but_stops_on_connection_reset() {
     let mut stream = Interrupted(0);
     drive_irc_io(&mut stream, rx, lines, Arc::new(AtomicBool::new(false)));
     assert_eq!(stream.0, 2);
+}
+
+#[test]
+fn markdown_is_stripped_around_code_but_never_inside_it() {
+    use super::protocol::strip_markdown;
+
+    for (markdown, plain) in [
+        ("**run** `rm *.log *.tmp` now", "run rm *.log *.tmp now"),
+        ("`2*3*4` is *24*", "2*3*4 is 24"),
+        ("see `__init__`", "see __init__"),
+        ("**use `a*b*c` here**", "use a*b*c here"),
+        (
+            "```sh\nrm *.log *.tmp\n[x](y)\n```\n**done**",
+            "rm *.log *.tmp\n[x](y)\n\ndone",
+        ),
+        ("```rm *.log *.tmp```", "rm *.log *.tmp"),
+        ("```py\n__init__ = 2*3*4", "__init__ = 2*3*4"),
+        ("\0**a** `b*c*d` 0\0", "a b*c*d 0"),
+    ] {
+        assert_eq!(strip_markdown(markdown), plain, "{markdown:?}");
+    }
 }

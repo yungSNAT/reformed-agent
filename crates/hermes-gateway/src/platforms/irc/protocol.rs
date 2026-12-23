@@ -1,10 +1,8 @@
 //! Pure-Rust IRC RFC 1459/2812 protocol parsing, formatting and sanitisation helpers.
 
-use std::sync::OnceLock;
-
-use regex::Regex;
-
 use crate::gateway::IncomingMessage;
+
+pub use super::markdown::strip_markdown;
 
 /// Maximum IRC wire line payload before `\r\n` per RFC 1459.
 pub const MAX_IRC_LINE_BYTES: usize = 510;
@@ -80,45 +78,6 @@ pub fn strip_irc_control_chars(text: &str) -> String {
         .collect()
 }
 
-struct IrcMarkdownRegexes {
-    fenced: Regex,
-    bold_star: Regex,
-    bold_under: Regex,
-    italic_star: Regex,
-    inline_code: Regex,
-    image: Regex,
-    link: Regex,
-}
-
-fn md_regexes() -> &'static IrcMarkdownRegexes {
-    static RE: OnceLock<IrcMarkdownRegexes> = OnceLock::new();
-    RE.get_or_init(|| IrcMarkdownRegexes {
-        fenced: Regex::new(r"```[A-Za-z0-9_+-]*\n?").expect("valid fenced regex"),
-        bold_star: Regex::new(r"\*\*(.+?)\*\*").expect("valid bold regex"),
-        bold_under: Regex::new(r"__(.+?)__").expect("valid bold under regex"),
-        italic_star: Regex::new(r"\*(.+?)\*").expect("valid italic regex"),
-        inline_code: Regex::new(r"`([^`]+)`").expect("valid code regex"),
-        image: Regex::new(r"!\[([^\]]*)\]\(([^)]+)\)").expect("valid image regex"),
-        link: Regex::new(r"\[([^\]]+)\]\(([^)]+)\)").expect("valid link regex"),
-    })
-}
-
-/// Strip basic Markdown syntax into plain IRC text whilst preserving URLs.
-#[must_use]
-pub fn strip_markdown(content: &str) -> String {
-    if content.is_empty() {
-        return String::new();
-    }
-    let re = md_regexes();
-    let s = re.fenced.replace_all(content, "");
-    let s = re.image.replace_all(&s, "$2");
-    let s = re.link.replace_all(&s, "$1 ($2)");
-    let s = re.bold_star.replace_all(&s, "$1");
-    let s = re.bold_under.replace_all(&s, "$1");
-    let s = re.italic_star.replace_all(&s, "$1");
-    re.inline_code.replace_all(&s, "$1").into_owned()
-}
-
 /// Compute the maximum payload byte budget for `PRIVMSG <target> :<payload>\r\n`.
 #[must_use]
 pub fn privmsg_byte_budget(target: &str, max_message_length: usize) -> usize {
@@ -162,12 +121,12 @@ pub fn prepare_privmsg_lines(
     content: &str,
     target: &str,
     max_message_length: usize,
-    plain: bool,
+    markdown: bool,
 ) -> Vec<String> {
-    let rendered = if plain {
-        content.to_owned()
-    } else {
+    let rendered = if markdown {
         strip_markdown(content)
+    } else {
+        content.to_owned()
     };
     let budget = privmsg_byte_budget(target, max_message_length);
     let mut lines = Vec::new();
