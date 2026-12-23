@@ -6,7 +6,7 @@ use hermes_config::managed_gateway::resolve_openai_audio_api_key;
 use hermes_core::AgentError;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 
 use crate::voice_mixer::{synth_ambient_pcm, VoiceMixer};
 
@@ -205,7 +205,6 @@ fn gateway_transcription_response_format(provider: &str, model: &str) -> &'stati
 /// Voice mode manager.
 pub struct VoiceManager {
     config: VoiceConfig,
-    client: OnceLock<reqwest::Client>,
     openai_speech_url: Cow<'static, str>,
     deepgram_listen_url: Cow<'static, str>,
     elevenlabs_speech_url: Cow<'static, str>,
@@ -218,7 +217,6 @@ impl VoiceManager {
     pub fn new(config: VoiceConfig) -> Self {
         Self {
             config,
-            client: OnceLock::new(),
             openai_speech_url: Cow::Borrowed("https://api.openai.com/v1/audio/speech"),
             deepgram_listen_url: Cow::Borrowed("https://api.deepgram.com/v1/listen"),
             elevenlabs_speech_url: Cow::Borrowed("https://api.elevenlabs.io/v1/text-to-speech"),
@@ -226,10 +224,6 @@ impl VoiceManager {
             voice_mixers: Mutex::new(HashMap::new()),
             ack_phrase_cursor: Mutex::new(0),
         }
-    }
-
-    fn http_client(&self) -> &reqwest::Client {
-        self.client.get_or_init(reqwest::Client::new)
     }
 
     pub fn is_enabled(&self) -> bool {
@@ -701,7 +695,7 @@ impl VoiceManager {
         response_format: &str,
         send_response_format: bool,
     ) -> Result<String, AgentError> {
-        let client = self.http_client();
+        let client = reqwest::Client::new();
         let part = reqwest::multipart::Part::bytes(audio_data.to_vec())
             .file_name(format!("audio.{}", format))
             .mime_str(&format!("audio/{}", format))
@@ -783,7 +777,7 @@ impl VoiceManager {
         }
         let url = format!("{}?model={model}", self.deepgram_listen_url);
 
-        let client = self.http_client();
+        let client = reqwest::Client::new();
         let resp = client
             .post(&url)
             .header("Authorization", format!("Token {}", api_key))
@@ -819,7 +813,7 @@ impl VoiceManager {
         format: &str,
     ) -> Result<String, AgentError> {
         let mime = format!("audio/{}", format);
-        let client = self.http_client();
+        let client = reqwest::Client::new();
         let mut req = client
             .post(url)
             .header("Content-Type", &mime)
@@ -876,7 +870,7 @@ impl VoiceManager {
             ));
         }
 
-        let client = self.http_client();
+        let client = reqwest::Client::new();
         let body = serde_json::json!({
             "model": "tts-1",
             "input": text,
@@ -921,7 +915,7 @@ impl VoiceManager {
 
         let url = format!("{}/{voice_id}", self.elevenlabs_speech_url);
 
-        let client = self.http_client();
+        let client = reqwest::Client::new();
         let model_id = std::env::var("ELEVENLABS_MODEL_ID")
             .unwrap_or_else(|_| "eleven_turbo_v2_5".to_string());
         if !model_id
@@ -960,7 +954,7 @@ impl VoiceManager {
     }
 
     async fn tts_custom(&self, url: &str, text: &str) -> Result<Vec<u8>, AgentError> {
-        let client = self.http_client();
+        let client = reqwest::Client::new();
         let payload = serde_json::json!({ "input": text });
         let mut req = client.post(url).json(&payload);
         if let Ok(h) = std::env::var("HERMES_CUSTOM_TTS_AUTH_HEADER") {
@@ -990,7 +984,7 @@ mod tests {
     use super::*;
     use crate::voice_mixer::{FRAME_SIZE, SILENCE_FRAME};
     use std::f32::consts::PI;
-    use std::sync::{Mutex as StdMutex, MutexGuard};
+    use std::sync::{Mutex as StdMutex, MutexGuard, OnceLock};
 
     static ENV_LOCK: OnceLock<StdMutex<()>> = OnceLock::new();
 
@@ -1388,16 +1382,6 @@ mod tests {
         }
         assert_eq!(std::env::var(RESTORE_KEY).as_deref(), Ok("restored"));
         std::env::remove_var(RESTORE_KEY);
-    }
-
-    #[test]
-    fn voice_manager_lazily_initializes_and_reuses_http_client() {
-        let mgr = VoiceManager::new(VoiceConfig::default());
-        assert!(mgr.client.get().is_none());
-        let first = mgr.http_client();
-        assert!(mgr.client.get().is_some());
-        let second = mgr.http_client();
-        assert!(std::ptr::eq(first, second));
     }
 }
 

@@ -596,7 +596,7 @@ fn strip_html_tags(html: &str) -> String {
 
 /// Real Exa API search backend.
 pub struct ExaSearchBackend {
-    client: OnceLock<Client>,
+    client: Client,
     api_key: String,
     base_url: String,
 }
@@ -614,14 +614,10 @@ impl ExaSearchBackend {
             normalized_base
         };
         Self {
-            client: OnceLock::new(),
+            client: Client::new(),
             api_key,
             base_url,
         }
-    }
-
-    fn http_client(&self) -> &Client {
-        self.client.get_or_init(Client::new)
     }
 
     /// Create from environment variable `EXA_API_KEY`.
@@ -667,7 +663,7 @@ impl WebSearchBackend for ExaSearchBackend {
         }
 
         let resp = self
-            .http_client()
+            .client
             .post(format!("{}/search", self.base_url))
             .header("x-api-key", &self.api_key)
             .header("Content-Type", "application/json")
@@ -714,7 +710,7 @@ impl WebSearchBackend for ExaSearchBackend {
 
 /// Real Exa API content extraction backend.
 pub struct ExaExtractBackend {
-    client: OnceLock<Client>,
+    client: Client,
     api_key: String,
     base_url: String,
 }
@@ -732,14 +728,10 @@ impl ExaExtractBackend {
             normalized_base
         };
         Self {
-            client: OnceLock::new(),
+            client: Client::new(),
             api_key,
             base_url,
         }
-    }
-
-    fn http_client(&self) -> &Client {
-        self.client.get_or_init(Client::new)
     }
 
     pub fn from_env() -> Result<Self, ToolError> {
@@ -772,7 +764,7 @@ impl WebExtractBackend for ExaExtractBackend {
         });
 
         let resp = self
-            .http_client()
+            .client
             .post(format!("{}/contents", self.base_url))
             .header("x-api-key", &self.api_key)
             .header("Content-Type", "application/json")
@@ -875,7 +867,7 @@ fn normalize_exa_documents(response: &Value, requested_urls: &[&str]) -> Vec<Val
 
 /// Real Tavily API search backend.
 pub struct TavilySearchBackend {
-    client: OnceLock<Client>,
+    client: Client,
     api_key: String,
     base_url: String,
 }
@@ -889,14 +881,10 @@ impl TavilySearchBackend {
             normalized_base
         };
         Self {
-            client: OnceLock::new(),
+            client: Client::new(),
             api_key,
             base_url,
         }
-    }
-
-    fn http_client(&self) -> &Client {
-        self.client.get_or_init(Client::new)
     }
 
     /// Create from environment variables:
@@ -938,7 +926,7 @@ impl WebSearchBackend for TavilySearchBackend {
 
         let endpoint = format!("{}/search", self.base_url);
         let resp = self
-            .http_client()
+            .client
             .post(endpoint)
             .header("Content-Type", "application/json")
             .json(&body)
@@ -999,7 +987,7 @@ fn tavily_search_payload(api_key: &str, query: &str, num_results: usize, topic: 
 
 /// Real Tavily API extract backend using `/extract`.
 pub struct TavilyExtractBackend {
-    client: OnceLock<Client>,
+    client: Client,
     api_key: String,
     base_url: String,
 }
@@ -1013,14 +1001,10 @@ impl TavilyExtractBackend {
             normalized_base
         };
         Self {
-            client: OnceLock::new(),
+            client: Client::new(),
             api_key,
             base_url,
         }
-    }
-
-    fn http_client(&self) -> &Client {
-        self.client.get_or_init(Client::new)
     }
 
     pub fn from_env() -> Result<Self, ToolError> {
@@ -1054,7 +1038,7 @@ impl WebExtractBackend for TavilyExtractBackend {
         });
 
         let resp = self
-            .http_client()
+            .client
             .post(format!("{}/extract", self.base_url))
             .header("Content-Type", "application/json")
             .json(&body)
@@ -1089,7 +1073,7 @@ impl WebExtractBackend for TavilyExtractBackend {
 
 /// Real Tavily API crawl backend using `/crawl`.
 pub struct TavilyCrawlBackend {
-    client: OnceLock<Client>,
+    client: Client,
     api_key: String,
     base_url: String,
 }
@@ -1103,14 +1087,10 @@ impl TavilyCrawlBackend {
             normalized_base
         };
         Self {
-            client: OnceLock::new(),
+            client: Client::new(),
             api_key,
             base_url,
         }
-    }
-
-    fn http_client(&self) -> &Client {
-        self.client.get_or_init(Client::new)
     }
 
     pub fn from_env() -> Result<Self, ToolError> {
@@ -1144,7 +1124,7 @@ impl WebCrawlBackend for TavilyCrawlBackend {
     ) -> Result<String, ToolError> {
         let body = tavily_crawl_payload(&self.api_key, url, instructions, depth, limit);
         let resp = self
-            .http_client()
+            .client
             .post(format!("{}/crawl", self.base_url))
             .bearer_auth(&self.api_key)
             .header("Content-Type", "application/json")
@@ -1300,20 +1280,16 @@ fn normalize_tavily_documents(response: &Value, fallback_url: &str) -> Vec<Value
 
 /// Real SearXNG backend using `/search?format=json`.
 pub struct SearxngSearchBackend {
-    client: OnceLock<Client>,
+    client: Client,
     base_url: String,
 }
 
 impl SearxngSearchBackend {
     pub fn new(base_url: String) -> Self {
         Self {
-            client: OnceLock::new(),
+            client: Client::new(),
             base_url: base_url.trim().trim_end_matches('/').to_string(),
         }
-    }
-
-    fn http_client(&self) -> &Client {
-        self.client.get_or_init(Client::new)
     }
 
     /// Create from `SEARXNG_BASE_URL` or upstream-compatible `SEARXNG_URL`.
@@ -1351,7 +1327,7 @@ impl WebSearchBackend for SearxngSearchBackend {
         num_results: usize,
         category: Option<&str>,
     ) -> Result<String, ToolError> {
-        let mut req = self.http_client().get(self.endpoint()).query(&[
+        let mut req = self.client.get(self.endpoint()).query(&[
             ("q", query),
             ("format", "json"),
             ("pageno", "1"),
@@ -1410,7 +1386,7 @@ impl WebSearchBackend for SearxngSearchBackend {
 
 /// Brave Search API backend using the free web endpoint.
 pub struct BraveFreeSearchBackend {
-    client: OnceLock<Client>,
+    client: Client,
     api_key: String,
     endpoint: String,
 }
@@ -1418,14 +1394,10 @@ pub struct BraveFreeSearchBackend {
 impl BraveFreeSearchBackend {
     pub fn new(api_key: String, endpoint: String) -> Self {
         Self {
-            client: OnceLock::new(),
+            client: Client::new(),
             api_key,
             endpoint,
         }
-    }
-
-    fn http_client(&self) -> &Client {
-        self.client.get_or_init(Client::new)
     }
 
     pub fn from_env() -> Result<Self, ToolError> {
@@ -1458,7 +1430,7 @@ impl WebSearchBackend for BraveFreeSearchBackend {
     ) -> Result<String, ToolError> {
         let count = num_results.clamp(1, 20).to_string();
         let resp = self
-            .http_client()
+            .client
             .get(&self.endpoint)
             .header("X-Subscription-Token", &self.api_key)
             .query(&[("q", query), ("count", count.as_str())])
@@ -1514,7 +1486,7 @@ fn normalize_brave_results(response: &Value, limit: usize) -> Vec<Value> {
 
 /// Keyless DuckDuckGo Instant Answer backend.
 pub struct DuckDuckGoSearchBackend {
-    client: OnceLock<Client>,
+    client: Client,
     endpoint: String,
     timeout: Duration,
 }
@@ -1529,14 +1501,10 @@ impl DuckDuckGoSearchBackend {
 
     pub fn with_timeout(endpoint: String, timeout: Duration) -> Self {
         Self {
-            client: OnceLock::new(),
+            client: Client::new(),
             endpoint,
             timeout: timeout.max(Duration::from_millis(50)),
         }
-    }
-
-    fn http_client(&self) -> &Client {
-        self.client.get_or_init(Client::new)
     }
 
     pub fn from_env() -> Result<Self, ToolError> {
@@ -1569,7 +1537,7 @@ impl WebSearchBackend for DuckDuckGoSearchBackend {
         _category: Option<&str>,
     ) -> Result<String, ToolError> {
         let resp = self
-            .http_client()
+            .client
             .get(&self.endpoint)
             .query(&[
                 ("q", query),
@@ -1857,50 +1825,6 @@ mod redirect_tests {
         .await
         .expect_err("the hops together outlast the deadline");
         assert!(matches!(err, ToolError::Timeout(_)), "{err}");
-    }
-
-    #[test]
-    fn configured_web_backends_build_clients_lazily_and_reuse_them() {
-        macro_rules! assert_lazy_client {
-            ($backend:expr) => {{
-                let backend = $backend;
-                assert!(backend.client.get().is_none());
-                let first = backend.http_client();
-                assert!(backend.client.get().is_some());
-                assert!(std::ptr::eq(first, backend.http_client()));
-            }};
-        }
-
-        assert_lazy_client!(ExaSearchBackend::new("k".into()));
-        assert_lazy_client!(ExaExtractBackend::new("k".into()));
-        assert_lazy_client!(TavilySearchBackend::new(
-            "k".into(),
-            TAVILY_BASE_URL_DEFAULT.into()
-        ));
-        assert_lazy_client!(TavilyExtractBackend::new(
-            "k".into(),
-            TAVILY_BASE_URL_DEFAULT.into()
-        ));
-        assert_lazy_client!(TavilyCrawlBackend::new(
-            "k".into(),
-            TAVILY_BASE_URL_DEFAULT.into()
-        ));
-        assert_lazy_client!(SearxngSearchBackend::new("https://searxng.invalid".into()));
-        assert_lazy_client!(BraveFreeSearchBackend::new(
-            "k".into(),
-            BRAVE_SEARCH_URL_DEFAULT.into()
-        ));
-        assert_lazy_client!(DuckDuckGoSearchBackend::new(
-            DDG_INSTANT_ANSWER_URL_DEFAULT.into()
-        ));
-        assert_lazy_client!(ParallelWebBackend::with_endpoints(
-            Some("k".into()),
-            PARALLEL_BASE_URL_DEFAULT.into(),
-            "basic".into()
-        ));
-        assert_lazy_client!(XaiWebSearchBackend::new("k".into()));
-        assert_lazy_client!(FirecrawlSearchBackend::new("k".into()));
-        assert_lazy_client!(FirecrawlExtractBackend::new("k".into()));
     }
 }
 

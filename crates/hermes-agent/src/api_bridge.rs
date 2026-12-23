@@ -21,9 +21,9 @@ use hermes_core::{
 
 use crate::credential_pool::{mark_if_rate_limited, CredentialPool, ReplacedKey};
 use crate::provider::{
-    cached_provider_http_client, codex_cloudflare_headers, format_reqwest_error,
-    is_openai_dynamic_model_alias, HttpTransportPolicy, OPENAI_CODEX_BASE_URL,
-    OPENAI_CODEX_DYNAMIC_WIRE_MODEL,
+    build_provider_http_client_with_policy, cached_provider_http_client, codex_cloudflare_headers,
+    format_reqwest_error, is_openai_dynamic_model_alias, HttpTransportPolicy,
+    OPENAI_CODEX_BASE_URL, OPENAI_CODEX_DYNAMIC_WIRE_MODEL,
 };
 use crate::rate_limit::RateLimitTracker;
 use crate::sse_buffer::SseEvents;
@@ -111,7 +111,8 @@ impl CodexProvider {
         policy: HttpTransportPolicy,
     ) -> Result<Self, AgentError> {
         self.transport_policy = policy;
-        self.client = Arc::new(Mutex::new(None));
+        let client = build_provider_http_client_with_policy(self.request_timeout, policy)?;
+        self.client = Arc::new(Mutex::new(Some(client)));
         Ok(self)
     }
 
@@ -140,12 +141,7 @@ impl CodexProvider {
     }
 
     fn uses_chatgpt_codex_backend(&self) -> bool {
-        self.chatgpt_codex_backend
-            || self
-                .base_url
-                .trim()
-                .to_ascii_lowercase()
-                .contains("chatgpt.com/backend-api/codex")
+        self.chatgpt_codex_backend || crate::provider::is_chatgpt_codex_base_url(&self.base_url)
     }
 
     fn effective_wire_model(&self, requested_model: &str) -> String {
@@ -826,15 +822,11 @@ mod tests {
 
     #[test]
     fn codex_provider_lazily_builds_and_resets_http_client() {
-        let provider = CodexProvider::new("sk-test")
-            .with_optional_request_timeout_seconds(None)
-            .with_transport_policy(HttpTransportPolicy::SameOriginRedirect)
-            .unwrap();
+        let provider = CodexProvider::new("sk-test").with_optional_request_timeout_seconds(None);
         assert!(provider.client.lock().unwrap().is_none());
 
         let _ = provider.current_client();
         assert!(provider.client.lock().unwrap().is_some());
-        let _ = provider.current_client();
 
         let detached = provider
             .clone()
@@ -842,13 +834,10 @@ mod tests {
         assert!(detached.client.lock().unwrap().is_none());
         assert!(provider.client.lock().unwrap().is_some());
 
-        let _ = detached.current_client();
-        assert!(detached.client.lock().unwrap().is_some());
-
         let restricted = detached
             .with_transport_policy(HttpTransportPolicy::NoRedirect)
             .unwrap();
-        assert!(restricted.client.lock().unwrap().is_none());
+        assert!(restricted.client.lock().unwrap().is_some());
     }
 
     #[test]

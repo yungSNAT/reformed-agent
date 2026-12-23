@@ -6,7 +6,7 @@
 ///
 /// Uses Parallel's v1 REST endpoints and requires `PARALLEL_API_KEY`.
 pub struct ParallelWebBackend {
-    client: OnceLock<Client>,
+    client: Client,
     api_key: Option<String>,
     rest_base_url: String,
     search_mode: String,
@@ -24,21 +24,15 @@ impl ParallelWebBackend {
 
     fn with_endpoints(api_key: Option<String>, rest_base_url: String, search_mode: String) -> Self {
         Self {
-            client: OnceLock::new(),
+            client: Client::builder()
+                .timeout(std::time::Duration::from_secs(30))
+                .user_agent(PARALLEL_USER_AGENT)
+                .build()
+                .unwrap_or_else(|_| Client::new()),
             api_key,
             rest_base_url: rest_base_url.trim().trim_end_matches('/').to_string(),
             search_mode,
         }
-    }
-
-    fn http_client(&self) -> &Client {
-        self.client.get_or_init(|| {
-            Client::builder()
-                .timeout(std::time::Duration::from_secs(30))
-                .user_agent(PARALLEL_USER_AGENT)
-                .build()
-                .expect("parallel HTTP client")
-        })
     }
 
     fn new_session_id() -> String {
@@ -99,7 +93,7 @@ impl ParallelWebBackend {
         body: &Value,
     ) -> Result<Value, ToolError> {
         let mut req = self
-            .http_client()
+            .client
             .post(endpoint)
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .header(reqwest::header::USER_AGENT, PARALLEL_USER_AGENT)
@@ -526,7 +520,7 @@ fn env_optional_nonempty(name: &str) -> Option<String> {
 
 /// xAI Responses API search backend using the server-side `web_search` tool.
 pub struct XaiWebSearchBackend {
-    client: OnceLock<Client>,
+    client: Client,
     api_key: String,
     base_url: String,
     model: String,
@@ -538,7 +532,10 @@ pub struct XaiWebSearchBackend {
 impl XaiWebSearchBackend {
     pub fn new(api_key: String) -> Self {
         Self {
-            client: OnceLock::new(),
+            client: Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .expect("build xAI HTTP client"),
             api_key,
             base_url: XAI_BASE_URL_DEFAULT.to_string(),
             model: XAI_WEB_MODEL_DEFAULT.to_string(),
@@ -546,10 +543,6 @@ impl XaiWebSearchBackend {
             excluded_domains: Vec::new(),
             timeout_secs: XAI_WEB_TIMEOUT_SECS_DEFAULT,
         }
-    }
-
-    fn http_client(&self) -> &Client {
-        self.client.get_or_init(Client::new)
     }
 
     pub fn from_env() -> Result<Self, ToolError> {
@@ -560,7 +553,8 @@ impl XaiWebSearchBackend {
         })?;
         let mut backend = Self::new(api_key);
         if let Some(base_url) = env_optional_nonempty("XAI_BASE_URL") {
-            backend.base_url = base_url.trim_end_matches('/').to_string();
+            backend.base_url = pinned_xai_base_url(&base_url, "XAI_BASE_URL")
+                .map_err(ToolError::ExecutionFailed)?;
         }
         if let Some(model) = env_optional_nonempty("HERMES_WEB_XAI_MODEL") {
             backend.model = model;
@@ -668,7 +662,7 @@ impl WebSearchBackend for XaiWebSearchBackend {
         });
 
         let resp = self
-            .http_client()
+            .client
             .post(format!("{}/responses", self.base_url))
             .bearer_auth(&self.api_key)
             .header("Content-Type", "application/json")
@@ -678,7 +672,10 @@ impl WebSearchBackend for XaiWebSearchBackend {
             .send()
             .await
             .map_err(|e| {
-                ToolError::ExecutionFailed(format!("xAI web search request failed: {e}"))
+                ToolError::ExecutionFailed(format!(
+                    "xAI web search request failed: {}",
+                    e.without_url()
+                ))
             })?;
 
         let text = read_success_body(resp, "xAI web search").await?;
@@ -702,6 +699,46 @@ impl WebSearchBackend for XaiWebSearchBackend {
         });
         Ok(format!("{out:#}"))
     }
+}
+
+/// Validates an xAI base URL override before an API key is sent to it.
+///
+/// Allows only `https://` on `x.ai` or a `*.x.ai` host on the default port
+/// (443), with no userinfo, backslash, query, fragment, whitespace or control
+/// characters. Errors name `setting` without echoing the URL or falling back
+/// to the default host.
+fn pinned_xai_base_url(candidate: &str, setting: &str) -> Result<String, String> {
+    let candidate = candidate.trim().trim_end_matches('/');
+    let rest = candidate
+        .get(..8)
+        .filter(|prefix| prefix.eq_ignore_ascii_case("https://"))
+        .and_then(|_| candidate.get(8..));
+    let safe = rest.is_some_and(|rest| {
+        let authority = rest.split_once('/').map_or(rest, |(a, _)| a);
+        !authority.is_empty()
+            && authority.is_ascii()
+            && !authority.contains(['@', '%'])
+            && !candidate.contains(['\\', '?', '#'])
+            && !candidate
+                .chars()
+                .any(|c| c.is_control() || c.is_whitespace())
+    });
+    let on_origin = safe
+        && Url::parse(candidate).is_ok_and(|url| {
+            url.port_or_known_default() == Some(443) && url.host_str().is_some_and(is_xai_host)
+        });
+    if on_origin {
+        return Ok(candidate.to_string());
+    }
+    Err(format!(
+        "{setting} is not an allowed xAI base URL: it must be https on x.ai or a *.x.ai host \
+         on port 443 with no userinfo, query, fragment or backslash. Nothing was sent; correct \
+         or remove it."
+    ))
+}
+
+fn is_xai_host(host: &str) -> bool {
+    (host == "x.ai" || host.ends_with(".x.ai")) && host.split('.').all(|label| !label.is_empty())
 }
 
 fn parse_domain_filter_env(name: &str) -> Vec<String> {
@@ -944,14 +981,14 @@ fn firecrawl_transport_from_env_or_managed() -> Result<FirecrawlTransport, ToolE
 /// Firecrawl search backend using `/v1/search`.
 #[derive(Debug)]
 pub struct FirecrawlSearchBackend {
-    client: OnceLock<Client>,
+    client: Client,
     transport: FirecrawlTransport,
 }
 
 impl FirecrawlSearchBackend {
     pub fn new(api_key: String) -> Self {
         Self {
-            client: OnceLock::new(),
+            client: Client::new(),
             transport: FirecrawlTransport::Direct {
                 endpoint_root: FIRECRAWL_BASE_URL_DEFAULT.to_string(),
                 api_key: Some(api_key),
@@ -961,7 +998,7 @@ impl FirecrawlSearchBackend {
 
     pub fn from_managed(cfg: &ManagedToolGatewayConfig) -> Self {
         Self {
-            client: OnceLock::new(),
+            client: Client::new(),
             transport: FirecrawlTransport::Managed {
                 endpoint_root: normalize_firecrawl_endpoint_root(&cfg.gateway_origin),
                 nous_token: cfg.nous_user_token.clone(),
@@ -971,13 +1008,9 @@ impl FirecrawlSearchBackend {
 
     pub fn from_env_or_managed() -> Result<Self, ToolError> {
         Ok(Self {
-            client: OnceLock::new(),
+            client: Client::new(),
             transport: firecrawl_transport_from_env_or_managed()?,
         })
-    }
-
-    fn http_client(&self) -> &Client {
-        self.client.get_or_init(Client::new)
     }
 
     pub fn transport_label(&self) -> &'static str {
@@ -998,7 +1031,7 @@ impl WebSearchBackend for FirecrawlSearchBackend {
             "limit": num_results,
         });
         let mut req = self
-            .http_client()
+            .client
             .post(self.transport.endpoint("search"))
             .header("Content-Type", "application/json")
             .json(&body);
@@ -1069,7 +1102,7 @@ fn normalize_firecrawl_search_results(response: &Value) -> Result<Vec<Value>, To
 /// where the request actually went.
 #[derive(Debug)]
 pub struct FirecrawlExtractBackend {
-    client: OnceLock<Client>,
+    client: Client,
     transport: FirecrawlTransport,
 }
 
@@ -1077,7 +1110,7 @@ impl FirecrawlExtractBackend {
     /// Construct a direct backend from an explicit API key.
     pub fn new(api_key: String) -> Self {
         Self {
-            client: OnceLock::new(),
+            client: Client::new(),
             transport: FirecrawlTransport::Direct {
                 endpoint_root: FIRECRAWL_BASE_URL_DEFAULT.to_string(),
                 api_key: Some(api_key),
@@ -1088,7 +1121,7 @@ impl FirecrawlExtractBackend {
     /// Construct a managed-mode backend from a resolved gateway config.
     pub fn from_managed(cfg: &ManagedToolGatewayConfig) -> Self {
         Self {
-            client: OnceLock::new(),
+            client: Client::new(),
             transport: FirecrawlTransport::Managed {
                 endpoint_root: normalize_firecrawl_endpoint_root(&cfg.gateway_origin),
                 nous_token: cfg.nous_user_token.clone(),
@@ -1102,13 +1135,9 @@ impl FirecrawlExtractBackend {
     /// Nous-managed `firecrawl` vendor → `Err` with a hint covering both paths.
     pub fn from_env_or_managed() -> Result<Self, ToolError> {
         Ok(Self {
-            client: OnceLock::new(),
+            client: Client::new(),
             transport: firecrawl_transport_from_env_or_managed()?,
         })
-    }
-
-    fn http_client(&self) -> &Client {
-        self.client.get_or_init(Client::new)
     }
 
     /// Backwards-compatible alias of [`from_env_or_managed`]. Kept for any
@@ -1135,7 +1164,7 @@ impl WebExtractBackend for FirecrawlExtractBackend {
         });
 
         let resp = self
-            .http_client()
+            .client
             .post(self.transport.endpoint("scrape"))
             .header("Content-Type", "application/json")
             .json(&body);
@@ -1186,3 +1215,7 @@ impl WebExtractBackend for FirecrawlExtractBackend {
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "parallel_xai_firecrawl_coverage_gen.rs"]
 mod coverage_gen_backends_web_parallel_xai_firecrawl;
+
+#[cfg(test)]
+#[path = "parallel_xai_firecrawl_xai_url_tests.rs"]
+mod xai_url_tests;

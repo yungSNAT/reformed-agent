@@ -4,7 +4,6 @@ use hermes_core::ToolError;
 use reqwest::{redirect::Policy, Client};
 use serde::Deserialize;
 use serde_json::json;
-use std::sync::OnceLock;
 use std::time::Duration;
 use url::Url;
 
@@ -16,7 +15,7 @@ const MAX_RESULTS: usize = 20;
 const MAX_RESPONSE_BYTES: usize = 512 * 1024;
 
 pub(super) struct PerplexitySearchBackend {
-    client: OnceLock<Client>,
+    client: Client,
     api_key: Option<String>,
     base_url: String,
 }
@@ -43,23 +42,16 @@ impl PerplexitySearchBackend {
     }
 
     fn new(base_url: &str, api_key: Option<String>) -> Result<Self, ToolError> {
-        Ok(Self {
-            client: OnceLock::new(),
-            api_key,
-            base_url: base_url.to_owned(),
-        })
-    }
-
-    fn http_client(&self) -> Result<&Client, ToolError> {
-        if let Some(client) = self.client.get() {
-            return Ok(client);
-        }
         let client = Client::builder()
             .redirect(Policy::none())
             .timeout(Duration::from_secs(60))
             .build()
             .map_err(client_setup_error)?;
-        Ok(self.client.get_or_init(|| client))
+        Ok(Self {
+            client,
+            api_key,
+            base_url: base_url.to_owned(),
+        })
     }
 }
 
@@ -101,7 +93,7 @@ impl WebSearchBackend for PerplexitySearchBackend {
         })?;
         let limit = num_results.clamp(1, MAX_RESULTS);
         let mut response = self
-            .http_client()?
+            .client
             .post(search_endpoint(&self.base_url)?)
             .bearer_auth(key)
             .json(&json!({
@@ -385,15 +377,5 @@ mod tests {
         assert!(client_setup_error("TLS setup")
             .to_string()
             .contains("TLS setup"));
-    }
-
-    #[test]
-    fn perplexity_backend_initializes_client_lazily_and_reuses_it() {
-        let backend = PerplexitySearchBackend::new(DEFAULT_BASE_URL, Some("mock".into())).unwrap();
-        assert!(backend.client.get().is_none());
-        let first = backend.http_client().unwrap();
-        assert!(backend.client.get().is_some());
-        let second = backend.http_client().unwrap();
-        assert!(std::ptr::eq(first, second));
     }
 }

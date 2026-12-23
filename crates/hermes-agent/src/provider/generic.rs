@@ -81,7 +81,7 @@ impl GenericProvider {
     /// Connect directly to this endpoint, including after a transport rebuild.
     pub fn with_direct_endpoint(mut self) -> Result<Self, AgentError> {
         self.direct_endpoint = true;
-        self.client = Arc::new(Mutex::new(None));
+        self.client = Arc::new(Mutex::new(Some(self.build_client()?)));
         Ok(self)
     }
 
@@ -91,7 +91,7 @@ impl GenericProvider {
         policy: HttpTransportPolicy,
     ) -> Result<Self, AgentError> {
         self.transport_policy = policy;
-        self.client = Arc::new(Mutex::new(None));
+        self.client = Arc::new(Mutex::new(Some(self.build_client()?)));
         Ok(self)
     }
 

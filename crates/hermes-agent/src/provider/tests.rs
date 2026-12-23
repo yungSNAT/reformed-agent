@@ -127,17 +127,37 @@ fn build_restricted_http_client_fails_closed_and_supports_no_redirect_no_proxy()
     .is_ok());
 }
 
+#[tokio::test]
+async fn cached_provider_http_client_returns_the_stored_client() {
+    let server = wiremock::MockServer::start().await;
+    let stored = Client::builder()
+        .no_proxy()
+        .user_agent("stored-client")
+        .build()
+        .unwrap();
+    let slot = Mutex::new(Some(stored));
+    for _ in 0..2 {
+        cached_provider_http_client(&slot, None, HttpTransportPolicy::NoRedirectNoProxy)
+            .get(server.uri())
+            .send()
+            .await
+            .unwrap();
+    }
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 2);
+    for request in requests {
+        assert_eq!(request.headers["user-agent"], "stored-client");
+    }
+}
+
 #[test]
 fn generic_provider_lazily_builds_and_resets_http_client() {
     let provider = GenericProvider::new("http://127.0.0.1:1", "sk-test", "gpt-4o")
-        .with_optional_request_timeout_seconds(None)
-        .with_transport_policy(HttpTransportPolicy::SameOriginRedirect)
-        .unwrap();
+        .with_optional_request_timeout_seconds(None);
     assert!(provider.client.lock().unwrap().is_none());
 
     let _ = provider.current_client();
     assert!(provider.client.lock().unwrap().is_some());
-    let _ = provider.current_client();
 
     let clone = provider.clone();
     assert!(clone.client.lock().unwrap().is_some());
@@ -146,17 +166,15 @@ fn generic_provider_lazily_builds_and_resets_http_client() {
     assert!(timed.client.lock().unwrap().is_none());
     assert!(provider.client.lock().unwrap().is_some());
 
-    let _ = timed.current_client();
-    assert!(timed.client.lock().unwrap().is_some());
+    let direct = timed.clone().with_direct_endpoint().unwrap();
+    assert!(direct.client.lock().unwrap().is_some());
 
-    let direct = timed.with_direct_endpoint().unwrap();
-    assert!(direct.client.lock().unwrap().is_none());
-
-    let restricted = direct
+    let restricted = timed
+        .clone()
         .with_transport_policy(HttpTransportPolicy::NoRedirect)
         .unwrap();
-    assert!(restricted.client.lock().unwrap().is_none());
-
-    restricted.refresh_client("test-refresh");
     assert!(restricted.client.lock().unwrap().is_some());
+
+    timed.refresh_client("test-refresh");
+    assert!(timed.client.lock().unwrap().is_some());
 }
