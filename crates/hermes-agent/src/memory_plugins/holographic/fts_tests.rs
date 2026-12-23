@@ -1,7 +1,7 @@
-use super::fts::{ensure_fts_schema, FTS_SCHEMA};
+use super::fts::{ensure_fts_schema, is_index_damage, FTS_SCHEMA};
 use super::{HolographicMemoryPlugin, SCHEMA};
 use crate::memory_manager::MemoryProviderPlugin;
-use rusqlite::Connection;
+use rusqlite::{ffi, Connection};
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -93,6 +93,32 @@ fn fact_writes_repair_a_damaged_index() {
         let plugin = reopen_after(tmp.path(), &["first fern note"], damage);
         plugin.record_feedback(1, true).expect("record feedback");
         assert_index_matches_facts(&plugin);
+    }
+}
+
+#[test]
+fn index_damage_is_told_apart_from_a_duplicate_key_with_the_same_code() {
+    let conn = Connection::open_in_memory().expect("open store");
+    conn.execute_batch(SCHEMA).expect("create tables");
+    conn.execute_batch(FTS_SCHEMA).expect("create index");
+    conn.execute_batch("INSERT INTO facts (content) VALUES ('first fern note')")
+        .expect("add fact");
+    conn.execute_batch(DAMAGE[1]).expect("damage the index");
+
+    for (sql, damaged) in [
+        ("INSERT INTO facts (content) VALUES ('fern')", true),
+        (
+            "INSERT INTO facts (fact_id, content) VALUES (1, 'moss')",
+            false,
+        ),
+    ] {
+        let err = conn.execute(sql, []).expect_err("the write fails");
+        assert_eq!(
+            err.sqlite_extended_error_code(),
+            Some(ffi::SQLITE_CONSTRAINT_PRIMARYKEY),
+            "{err}"
+        );
+        assert_eq!(is_index_damage(&err), damaged, "{err}");
     }
 }
 

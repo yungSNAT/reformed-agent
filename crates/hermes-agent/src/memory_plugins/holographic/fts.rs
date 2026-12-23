@@ -1,6 +1,6 @@
 //! Full-text index of the holographic memory provider: creation, readiness check and repair.
 
-use rusqlite::{ffi, Connection, ErrorCode, Transaction, TransactionBehavior};
+use rusqlite::{Connection, ErrorCode, Transaction, TransactionBehavior};
 
 pub(super) const FTS_SCHEMA: &str = "
 CREATE VIRTUAL TABLE IF NOT EXISTS facts_fts
@@ -72,11 +72,18 @@ pub(super) fn ensure_fts_schema(conn: &Connection) -> Result<bool, String> {
     classify_fts_init_result(build_fts(conn))
 }
 
-/// A damaged index fails as a corrupt database or as a constraint error with no extended code.
-/// Constraints on the store's own tables always carry an extended code.
-fn is_index_damage(err: &rusqlite::Error) -> bool {
-    err.sqlite_error_code() == Some(ErrorCode::DatabaseCorrupt)
-        || err.sqlite_extended_error_code() == Some(ffi::SQLITE_CONSTRAINT)
+/// A damaged index fails as a corrupt database or as a constraint error inside the index. The
+/// extended code of the latter also covers duplicate keys in the store's own tables, but only
+/// those errors name a table and column in the message.
+pub(super) fn is_index_damage(err: &rusqlite::Error) -> bool {
+    let rusqlite::Error::SqliteFailure(error, message) = err else {
+        return false;
+    };
+    match error.code {
+        ErrorCode::DatabaseCorrupt => true,
+        ErrorCode::ConstraintViolation => message.as_deref() == Some("constraint failed"),
+        _ => false,
+    }
 }
 
 /// Runs `op`. If a damaged index makes it fail, rebuilds the index and runs `op` once more.
