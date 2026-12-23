@@ -68,18 +68,20 @@ fn protocol_parsing_sanitisation_and_utf8_chunking_are_safe() {
     assert_eq!(chunk_utf8_line("ab cdEF", 6), ["ab cdE", "F"]);
     assert_eq!(chunk_utf8_line("abc defghi", 6), ["abc", "defghi"]);
     assert_eq!(
-        prepare_privmsg_lines("**hi**\n\nline2", "#c", 450, true),
+        prepare_privmsg_lines("**hi**\n\nline2", 450, true),
         vec!["hi", "line2"]
     );
 }
 
 #[test]
 fn outbound_frames_respect_the_wire_limit_before_writing() {
-    assert_eq!(super::protocol::privmsg_byte_budget("#a", usize::MAX), 498);
-    assert_eq!(
-        super::protocol::privmsg_byte_budget("#café", usize::MAX),
-        494
-    );
+    use super::protocol::privmsg_wire_room;
+
+    // ":bot!" + 10 + "@" + 63 + " " is 80 bytes and "PRIVMSG #a :" is 12.
+    assert_eq!(privmsg_wire_room("bot", "#a"), 510 - 80 - 12);
+    assert_eq!(privmsg_wire_room("longer-bot", "#a"), 510 - 87 - 12);
+    assert_eq!(privmsg_wire_room("bot", "#café"), 510 - 80 - 16);
+    assert_eq!(privmsg_wire_room("bot", &"a".repeat(500)), 0);
     let mut wire = Vec::new();
     let full = "é".repeat(255);
     write_irc_line(&mut wire, &full).expect("510 bytes plus CRLF");
@@ -249,6 +251,7 @@ async fn spawn_mock_irc_server() -> (u16, Arc<Mutex<Vec<String>>>, tokio::task::
                     .write_all(format!(":{nick}!b@h NICK {nick}2\r\n").as_bytes())
                     .await;
             } else if line.starts_with("JOIN ") {
+                let _ = w.write_all(b":hermes_2!b@h JOIN #hermes\r\n").await;
                 let _ = w
                     .write_all(b":alice!u@h PRIVMSG #hermes :hermes_2: ping\r\n")
                     .await;
@@ -306,12 +309,13 @@ async fn recorded_fixture_loopback_irc_session_lifecycle() {
         ("#hermes", "ping")
     );
 
-    let exact = format!("#{}", "b".repeat(495));
+    // The relayed line is ":hermes_2!" + 10 + "@" + 63 + " PRIVMSG " + target + " :" + text.
+    let exact = "b".repeat(411);
     adapter
         .send_message(&exact, "🎉", None)
         .await
         .expect("a 510-byte frame fits");
-    let long_target = format!("#{}", "a".repeat(497));
+    let long_target = "a".repeat(413);
     assert!(
         adapter
             .send_message(&long_target, "a\n🎉", None)
@@ -344,7 +348,10 @@ async fn recorded_fixture_loopback_irc_session_lifecycle() {
 
     let transcript = seen.lock().await.join("\n");
     assert!(transcript.contains("PASS :srv-secret") && transcript.contains("PONG :tok-42"));
-    assert!(transcript.contains("PRIVMSG NickServ :IDENTIFY ns-secret"));
+    assert!(
+        !transcript.contains("ns-secret"),
+        "identified as another nick"
+    );
     assert!(transcript.contains("JOIN #hermes") && transcript.contains("PRIVMSG #hermes :pong"));
     assert!(transcript.contains(&format!("PRIVMSG {exact} :🎉")));
     assert!(!transcript.contains("x.txt"));
@@ -361,6 +368,8 @@ async fn serve_welcome(stream: tokio::net::TcpStream) {
     while let Ok(Some(line)) = lines.next_line().await {
         if line.starts_with("NICK ") {
             let _ = w.write_all(b":srv 001 hermes2 :Welcome\r\n").await;
+        } else if line.starts_with("JOIN ") {
+            let _ = w.write_all(b":hermes2!b@h JOIN #hermes\r\n").await;
         } else if line.starts_with("QUIT") {
             break;
         }
@@ -435,9 +444,9 @@ async fn server_disconnect_marks_adapter_stopped() {
         let mut lines = BufReader::new(r).lines();
         while let Some(line) = lines.next_line().await.expect("registration line") {
             if line.starts_with("NICK ") {
-                w.write_all(b":srv 001 hermes :Welcome\r\n")
+                w.write_all(b":srv 001 hermes2 :Welcome\r\n:hermes2!b@h JOIN #hermes\r\n")
                     .await
-                    .expect("welcome");
+                    .expect("welcome and join");
                 registered.await.expect("registration completed");
                 w.shutdown().await.expect("disconnect");
                 return;

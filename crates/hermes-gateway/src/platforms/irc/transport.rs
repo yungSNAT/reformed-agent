@@ -4,12 +4,13 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use hermes_core::errors::GatewayError;
 
+use super::pacing::{Keepalive, LinkTiming, Liveness, Pacer};
 use super::protocol::{parse_irc_message, strip_irc_control_chars, IrcMessage, MAX_IRC_LINE_BYTES};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -103,72 +104,183 @@ pub(super) fn write_irc_line(stream: &mut impl Write, line: &str) -> std::io::Re
     stream.flush()
 }
 
-fn forward_irc_message(
-    stream: &mut impl Write,
-    inbound: &mpsc::Sender<IrcMessage>,
-    msg: IrcMessage,
-) -> bool {
-    if msg.command == "PING" {
-        let token = msg.params.first().map(String::as_str).unwrap_or_default();
-        let pong = format!("PONG :{}", strip_irc_control_chars(token));
-        return write_irc_line(stream, &pong).is_ok();
-    }
-    if let Err(err) = inbound.try_send(msg) {
-        if matches!(err, mpsc::error::TrySendError::Full(_)) {
-            tracing::warn!("IRC inbound line queue full; disconnecting");
-        }
-        return false;
-    }
-    true
+/// One queued line. `written` resolves once the line is on the wire; dropping the line
+/// unsent resolves it as an error.
+pub(super) struct OutboundLine {
+    pub(super) text: String,
+    pub(super) written: Option<oneshot::Sender<()>>,
 }
 
-/// Poll for server commands between writes. Answer PING here so a busy queue cannot drop PONG.
-pub(super) fn drive_irc_io<S: Read + Write>(
-    mut stream: S,
-    mut outbound_rx: mpsc::Receiver<String>,
-    inbound_line_tx: mpsc::Sender<IrcMessage>,
-    stop_flag: Arc<AtomicBool>,
-) {
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 4096];
-    loop {
-        let stopping = stop_flag.load(Ordering::Acquire);
-        if stopping {
-            outbound_rx.close();
+impl From<String> for OutboundLine {
+    fn from(text: String) -> Self {
+        Self {
+            text,
+            written: None,
         }
-        while let Ok(line) = outbound_rx.try_recv() {
-            if write_irc_line(&mut stream, &line).is_err() {
+    }
+}
+
+/// Whether the connection can carry on after a step.
+#[derive(PartialEq, Eq)]
+enum Link {
+    Open,
+    Closed,
+}
+
+impl From<std::io::Result<()>> for Link {
+    fn from(result: std::io::Result<()>) -> Self {
+        if result.is_ok() {
+            Self::Open
+        } else {
+            Self::Closed
+        }
+    }
+}
+
+/// Owns the socket and moves lines between it and the adapter until either side ends.
+pub(super) struct IrcPump<S> {
+    stream: S,
+    outbound: mpsc::Receiver<OutboundLine>,
+    inbound: mpsc::Sender<IrcMessage>,
+    stop: Arc<AtomicBool>,
+    pacer: Pacer,
+    liveness: Liveness,
+    buffer: Vec<u8>,
+}
+
+impl<S: Read + Write> IrcPump<S> {
+    pub(super) fn new(
+        stream: S,
+        outbound: mpsc::Receiver<OutboundLine>,
+        inbound: mpsc::Sender<IrcMessage>,
+        stop: Arc<AtomicBool>,
+        timing: LinkTiming,
+    ) -> Self {
+        let now = Instant::now();
+        Self {
+            stream,
+            outbound,
+            inbound,
+            stop,
+            pacer: Pacer::new(timing.line_interval, now),
+            liveness: Liveness::new(timing, now),
+            buffer: Vec::new(),
+        }
+    }
+
+    /// Poll for server commands between writes, so a busy queue cannot hold up a PONG.
+    pub(super) fn run(mut self) {
+        while !self.is_stopping() {
+            if self.write_next() == Link::Closed
+                || self.keep_alive() == Link::Closed
+                || self.read_available() == Link::Closed
+            {
                 return;
             }
-            if !stopping {
+        }
+        self.drain_and_quit();
+    }
+
+    fn is_stopping(&self) -> bool {
+        self.stop.load(Ordering::Acquire)
+    }
+
+    fn write_next(&mut self) -> Link {
+        if !self.pacer.is_ready(Instant::now()) {
+            return Link::Open;
+        }
+        match self.outbound.try_recv() {
+            Ok(line) => self.write_paced(line),
+            Err(_) => Link::Open,
+        }
+    }
+
+    fn write_paced(&mut self, line: OutboundLine) -> Link {
+        if write_irc_line(&mut self.stream, &line.text).is_err() {
+            return Link::Closed;
+        }
+        self.pacer.record_line(Instant::now());
+        if let Some(written) = line.written {
+            let _ = written.send(());
+        }
+        Link::Open
+    }
+
+    /// Send what flood control still allows. Anything left is dropped with the queue,
+    /// which reports a failed send to its caller.
+    fn drain_and_quit(mut self) {
+        self.outbound.close();
+        while self.pacer.is_ready(Instant::now()) {
+            let Ok(line) = self.outbound.try_recv() else {
                 break;
+            };
+            if self.write_paced(line) == Link::Closed {
+                return;
             }
         }
-        if stopping {
-            let _ = write_irc_line(&mut stream, "QUIT :Hermes Agent disconnecting");
-            return;
+        let _ = write_irc_line(&mut self.stream, "QUIT :Hermes Agent disconnecting");
+    }
+
+    fn keep_alive(&mut self) -> Link {
+        match self.liveness.poll(Instant::now()) {
+            Keepalive::Healthy => Link::Open,
+            Keepalive::PingDue => write_irc_line(&mut self.stream, "PING :keepalive").into(),
+            Keepalive::Dead => {
+                tracing::warn!("IRC server stopped responding; disconnecting");
+                Link::Closed
+            }
         }
-        match stream.read(&mut chunk) {
-            Ok(0) => return,
+    }
+
+    fn read_available(&mut self) -> Link {
+        let mut chunk = [0u8; 4096];
+        match self.stream.read(&mut chunk) {
+            Ok(0) => Link::Closed,
+            Ok(n) if self.buffer.len().saturating_add(n) > MAX_LINE_BUFFER_BYTES => Link::Closed,
             Ok(n) => {
-                if buf.len().saturating_add(n) > MAX_LINE_BUFFER_BYTES {
-                    return;
-                }
-                buf.extend_from_slice(&chunk[..n]);
-                while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
-                    let msg = parse_irc_message(&String::from_utf8_lossy(&buf[..pos]));
-                    buf.drain(..=pos);
-                    if !forward_irc_message(&mut stream, &inbound_line_tx, msg) {
-                        return;
-                    }
-                }
+                self.liveness.record_traffic(Instant::now());
+                self.buffer.extend_from_slice(&chunk[..n]);
+                self.forward_buffered_lines()
             }
             Err(err)
                 if matches!(
                     err.kind(),
                     ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
-                ) => {}
-            Err(_) => return,
+                ) =>
+            {
+                Link::Open
+            }
+            Err(_) => Link::Closed,
         }
+    }
+
+    fn forward_buffered_lines(&mut self) -> Link {
+        while let Some(pos) = self.buffer.iter().position(|&b| b == b'\n') {
+            let msg = parse_irc_message(&String::from_utf8_lossy(&self.buffer[..pos]));
+            self.buffer.drain(..=pos);
+            if self.forward(msg) == Link::Closed {
+                return Link::Closed;
+            }
+        }
+        Link::Open
+    }
+
+    fn forward(&mut self, msg: IrcMessage) -> Link {
+        if msg.command == "PING" {
+            let token = msg.params.first().map(String::as_str).unwrap_or_default();
+            let pong = format!("PONG :{}", strip_irc_control_chars(token));
+            return write_irc_line(&mut self.stream, &pong).into();
+        }
+        let Err(err) = self.inbound.try_send(msg) else {
+            return Link::Open;
+        };
+        if self.is_stopping() {
+            // The reader ends before the socket does. Queued replies and QUIT still go out.
+            return Link::Open;
+        }
+        if matches!(err, mpsc::error::TrySendError::Full(_)) {
+            tracing::warn!("IRC inbound line queue full; disconnecting");
+        }
+        Link::Closed
     }
 }

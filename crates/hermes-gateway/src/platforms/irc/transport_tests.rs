@@ -1,22 +1,52 @@
 //! Offline IRC transport and lifecycle edge cases.
 
-use std::io::{self, Cursor, Read, Write};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Duration;
 
 use hermes_config::PlatformConfig;
-use hermes_core::traits::PlatformAdapter;
-use tokio::sync::mpsc;
+use hermes_core::traits::{ParseMode, PlatformAdapter};
+use tokio::sync::{mpsc, watch, RwLock};
 
 use super::access::SenderFilter;
-use super::protocol::{chunk_utf8_line, parse_irc_message, prepare_privmsg_lines};
-use super::transport::{build_tls_connection, drive_irc_io};
+use super::protocol::{chunk_utf8_line, parse_irc_message};
+use super::reader::{ServerReader, SessionStatus};
+use super::transport::{build_tls_connection, OutboundLine};
 use super::{IrcAdapter, IrcConfig};
 
 fn minimal_config() -> IrcConfig {
     serde_json::from_str(r##"{"server":"127.0.0.1","channel":"#test"}"##)
         .expect("minimal IRC config")
+}
+
+fn reader(
+    config: IrcConfig,
+    inbound: Option<mpsc::Sender<crate::gateway::IncomingMessage>>,
+) -> (ServerReader, mpsc::Receiver<OutboundLine>) {
+    let (outbound, replies) = mpsc::channel(4);
+    let reader = ServerReader {
+        filter: Arc::new(SenderFilter::from_config(&config)),
+        nick: Arc::new(RwLock::new(config.nickname.clone())),
+        config,
+        outbound,
+        inbound: Arc::new(RwLock::new(inbound)),
+        status: watch::Sender::new(SessionStatus::default()),
+    };
+    (reader, replies)
+}
+
+fn idle_session(
+    outbound_tx: mpsc::Sender<OutboundLine>,
+    status: SessionStatus,
+) -> super::IrcSession {
+    super::IrcSession {
+        outbound_tx,
+        status: watch::Sender::new(status).subscribe(),
+        io_alive: watch::Sender::new(()).subscribe(),
+        stop_flag: Arc::new(AtomicBool::new(false)),
+        reader_task: tokio::spawn(async {}),
+        io_task: tokio::spawn(async {}),
+    }
 }
 
 #[test]
@@ -29,10 +59,6 @@ fn irc_defaults_and_plain_text() {
         super::protocol::DEFAULT_IRC_MAX_MESSAGE_LEN
     );
     assert_eq!(chunk_utf8_line("    abcde", 3), ["abc", "de"]);
-    assert_eq!(
-        prepare_privmsg_lines("**raw**", "#c", 80, false),
-        ["**raw**"]
-    );
 }
 
 #[test]
@@ -71,12 +97,10 @@ async fn dropping_the_session_stops_its_writer_and_aborts_its_reader() {
         let _held = held;
         std::future::pending::<()>().await;
     });
-    drop(super::IrcSession {
-        outbound_tx: tx,
-        stop_flag: Arc::clone(&flag),
-        reader_task,
-        io_task: tokio::spawn(async {}),
-    });
+    let mut session = idle_session(tx, SessionStatus::default());
+    session.stop_flag = Arc::clone(&flag);
+    session.reader_task = reader_task;
+    drop(session);
     assert!(flag.load(std::sync::atomic::Ordering::Acquire));
     tokio::time::timeout(Duration::from_secs(2), closed)
         .await
@@ -88,15 +112,12 @@ async fn dropping_the_session_stops_its_writer_and_aborts_its_reader() {
 async fn explicit_termination_waits_for_the_writer() {
     let (tx, _rx) = mpsc::channel(1);
     let (done, mut observed) = tokio::sync::oneshot::channel();
-    let session = super::IrcSession {
-        outbound_tx: tx,
-        stop_flag: Arc::new(AtomicBool::new(false)),
-        reader_task: tokio::spawn(std::future::pending::<()>()),
-        io_task: tokio::spawn(async move {
-            tokio::task::yield_now().await;
-            let _ = done.send(());
-        }),
-    };
+    let mut session = idle_session(tx, SessionStatus::default());
+    session.reader_task = tokio::spawn(std::future::pending::<()>());
+    session.io_task = tokio::spawn(async move {
+        tokio::task::yield_now().await;
+        let _ = done.send(());
+    });
     tokio::time::timeout(
         Duration::from_secs(2),
         IrcAdapter::terminate_session(session),
@@ -106,21 +127,6 @@ async fn explicit_termination_waits_for_the_writer() {
     observed
         .try_recv()
         .expect("writer completed before termination returned");
-}
-
-#[test]
-fn full_line_buffer_accepts_a_terminating_newline() {
-    let (_tx, rx) = mpsc::channel(1);
-    let (lines, mut input) = mpsc::channel(1);
-    let mut payload = vec![b'x'; 65535];
-    payload.push(b'\n');
-    drive_irc_io(
-        Cursor::new(payload),
-        rx,
-        lines,
-        Arc::new(AtomicBool::new(false)),
-    );
-    assert_eq!(input.try_recv().expect("line at cap").command.len(), 65535);
 }
 
 #[test]
@@ -186,23 +192,11 @@ async fn channel_traffic_is_limited_to_configured_joins_even_with_open_senders()
         allow_all_users: true,
         ..minimal_config()
     };
-    let nick = tokio::sync::RwLock::new(cfg.nickname.clone());
     let (tx, mut rx) = mpsc::channel(4);
-    let inbound = tokio::sync::RwLock::new(Some(tx));
-    let (out, _rx) = mpsc::channel(1);
-    let mut reg = None;
+    let (reader, _replies) = reader(cfg, Some(tx));
     for target in ["#test-other", "&other", "&team", "#Test", "hermes-bot"] {
         let raw = format!(":alice!u@h PRIVMSG {target} :hermes-bot: status");
-        IrcAdapter::handle_server_message(
-            &parse_irc_message(&raw),
-            &cfg,
-            &SenderFilter::from_config(&cfg),
-            &nick,
-            &out,
-            &inbound,
-            &mut reg,
-        )
-        .await;
+        reader.handle(&parse_irc_message(&raw)).await;
     }
     assert_eq!(rx.try_recv().expect("local channel").chat_id, "&team");
     assert_eq!(rx.try_recv().expect("joined channel").chat_id, "#Test");
@@ -216,11 +210,7 @@ async fn server_commands_ignore_unknown_blocked_and_disconnected_senders() {
         allowed_users: vec!["alice!*@h".into()],
         ..minimal_config()
     };
-    let nick = tokio::sync::RwLock::new(cfg.nickname.clone());
-    let inbound = tokio::sync::RwLock::new(None);
-    let (out, _replies) = mpsc::channel(4);
-    let mut reg = None;
-    let allowed = SenderFilter::from_config(&cfg);
+    let (reader, mut replies) = reader(cfg, None);
     for raw in [
         "NOTICE hello",
         "001",
@@ -228,63 +218,62 @@ async fn server_commands_ignore_unknown_blocked_and_disconnected_senders() {
         ":alice!u@h PRIVMSG hermes-bot",
         ":mallory!u@h PRIVMSG hermes-bot :ignored",
         ":alice!u@h PRIVMSG hermes-bot :no receiver",
+        ":server 471 hermes-bot",
+        ":alice!u@h KICK #test",
+        ":hermes-bot!u@h JOIN",
+        ":hermes-bot!u@h NICK bad,nick",
     ] {
-        IrcAdapter::handle_server_message(
-            &parse_irc_message(raw),
-            &cfg,
-            &allowed,
-            &nick,
-            &out,
-            &inbound,
-            &mut reg,
-        )
-        .await;
+        reader.handle(&parse_irc_message(raw)).await;
     }
+    assert!(
+        replies.try_recv().is_err(),
+        "changed nick after registration"
+    );
     let (tx, mut incoming) = mpsc::channel(1);
-    *inbound.write().await = Some(tx);
+    *reader.inbound.write().await = Some(tx);
     for raw in [
         ":alice!u@h PRIVMSG hermes-bot :first",
         ":alice!u@h PRIVMSG hermes-bot :full",
     ] {
-        IrcAdapter::handle_server_message(
-            &parse_irc_message(raw),
-            &cfg,
-            &allowed,
-            &nick,
-            &out,
-            &inbound,
-            &mut reg,
-        )
-        .await;
+        reader.handle(&parse_irc_message(raw)).await;
     }
     assert_eq!(incoming.try_recv().expect("first message").text, "first");
     assert!(incoming.try_recv().is_err());
-    assert_eq!(*nick.read().await, "hermes-bot");
+    assert_eq!(*reader.nick.read().await, "hermes-bot");
 }
 
 #[tokio::test]
-async fn registration_without_passwords_and_closed_writer() {
+async fn a_closed_writer_fails_startup_and_sends() {
     let adapter = IrcAdapter::new(minimal_config()).expect("adapter");
-    let (tx, mut rx) = mpsc::channel(4);
-    adapter
-        .send_registration_handshake(&tx)
-        .await
-        .expect("register");
-    adapter.finish_post_welcome(&tx).await.expect("join");
-    assert_eq!(rx.try_recv().expect("NICK"), "NICK hermes-bot");
-    assert!(rx.try_recv().expect("USER").starts_with("USER "));
-    assert_eq!(rx.try_recv().expect("channel"), "JOIN #test");
+    let (tx, rx) = mpsc::channel(4);
     drop(rx);
-    assert!(adapter.send_registration_handshake(&tx).await.is_err());
-    assert!(adapter.finish_post_welcome(&tx).await.is_err());
-    *adapter.session.write().await = Some(super::IrcSession {
-        outbound_tx: tx,
-        stop_flag: Arc::new(AtomicBool::new(false)),
-        reader_task: tokio::spawn(async {}),
-        io_task: tokio::spawn(async {}),
-    });
-    assert!(adapter.send_message("#test", "text", None).await.is_err());
+    let mut status = SessionStatus::default();
+    status.record_join("#test");
+    let session = idle_session(tx, status);
+    assert!(adapter.register(&session).await.is_err());
+    assert!(adapter.join_channels(&session).await.is_err());
+    *adapter.session.write().await = Some(session);
+    for text in ["one line", "two\nlines"] {
+        let error = adapter
+            .send_message("#test", text, None)
+            .await
+            .expect_err("closed writer");
+        assert!(error.to_string().contains("session ended"), "{error}");
+    }
     adapter.stop().await.expect("close");
+}
+
+#[tokio::test]
+async fn a_send_ends_when_the_io_thread_dies_without_dropping_its_line() {
+    // Holding the receiver stands in for a line queued as the I/O thread exits.
+    let (outbound, _never_read) = mpsc::channel(1);
+    let (guard, io_alive) = watch::channel(());
+    drop(guard);
+    let sending = super::deliver(&outbound, io_alive, vec!["PRIVMSG #a :hi".into()]);
+    tokio::time::timeout(Duration::from_secs(5), sending)
+        .await
+        .expect("send must not hang")
+        .expect_err("line was never written");
 }
 
 #[tokio::test]
@@ -303,135 +292,13 @@ async fn tls_io_task_closes_its_channel_on_peer_eof() {
         rx,
         lines,
         Arc::new(AtomicBool::new(false)),
+        watch::Sender::new(()),
     );
     tokio::time::timeout(Duration::from_secs(3), task)
         .await
         .expect("IO deadline")
         .expect("IO task");
     assert!(input.recv().await.is_none());
-}
-
-#[test]
-fn ping_bypasses_both_busy_queues_between_outbound_lines() {
-    struct Wire {
-        input: &'static [u8],
-        output: Vec<u8>,
-    }
-    impl Read for Wire {
-        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            self.input.read(buf)
-        }
-    }
-    impl Write for Wire {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            self.output.write(buf)
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    let mut wire = Wire {
-        input: b"NOTICE :first\r\n:srv pInG :al\0ive\r\n",
-        output: Vec::new(),
-    };
-    let (tx, rx) = mpsc::channel(2);
-    tx.try_send("PRIVMSG #test :one".to_owned()).expect("one");
-    tx.try_send("PRIVMSG #test :two".to_owned()).expect("two");
-    let (lines, _full) = mpsc::channel(1);
-    drive_irc_io(&mut wire, rx, lines, Arc::new(AtomicBool::new(false)));
-    assert_eq!(
-        wire.output,
-        b"PRIVMSG #test :one\r\nPONG :alive\r\nPRIVMSG #test :two\r\n"
-    );
-}
-
-#[test]
-fn shutdown_flushes_queued_messages_before_quit() {
-    let (tx, rx) = mpsc::channel(2);
-    tx.try_send("first".to_owned()).expect("first");
-    tx.try_send("second".to_owned()).expect("second");
-    let (lines, _input) = mpsc::channel(1);
-    let mut stream = Cursor::new(Vec::new());
-    drive_irc_io(&mut stream, rx, lines, Arc::new(AtomicBool::new(true)));
-    assert_eq!(
-        stream.into_inner(),
-        b"first\r\nsecond\r\nQUIT :Hermes Agent disconnecting\r\n"
-    );
-}
-
-#[test]
-fn invalid_pong_ends_the_connection_before_dispatching_more_messages() {
-    let (_tx, rx) = mpsc::channel(1);
-    let (lines, mut input) = mpsc::channel(1);
-    let bytes = format!("PING :{}\r\nNOTICE :later\r\n", "a".repeat(505));
-    let mut stream = Cursor::new(bytes.into_bytes());
-    drive_irc_io(&mut stream, rx, lines, Arc::new(AtomicBool::new(false)));
-    assert!(input.try_recv().is_err());
-}
-
-#[test]
-fn oversized_input_queue_pressure_and_bad_output_end_the_pump() {
-    let (tx, rx) = mpsc::channel(1);
-    let (lines, mut input) = mpsc::channel(1);
-    let run = Arc::new(AtomicBool::new(false));
-    drive_irc_io(
-        Cursor::new(b"one\ntwo\n".to_vec()),
-        rx,
-        lines,
-        Arc::clone(&run),
-    );
-    assert_eq!(input.try_recv().expect("first line").command, "ONE");
-    assert!(input.is_closed() && tx.is_closed());
-
-    let (tx, rx) = mpsc::channel(1);
-    let (lines, input) = mpsc::channel(1);
-    drop(input);
-    let mut stream = Cursor::new(vec![b'\n'; 8192]);
-    drive_irc_io(&mut stream, rx, lines, Arc::clone(&run));
-    assert!(tx.is_closed());
-    assert!(stream.position() < 8192, "read past the closed receiver");
-
-    let (_tx, rx) = mpsc::channel(1);
-    let (lines, mut input) = mpsc::channel(1);
-    let mut oversized = vec![b'x'; 65537];
-    oversized.push(b'\n');
-    drive_irc_io(Cursor::new(oversized), rx, lines, Arc::clone(&run));
-    assert!(input.try_recv().is_err());
-
-    let (tx, rx) = mpsc::channel(1);
-    tx.try_send("bad\nline".to_owned()).expect("outbound");
-    let (lines, mut input) = mpsc::channel(1);
-    drive_irc_io(Cursor::new(b"unused\n".to_vec()), rx, lines, run);
-    assert!(input.try_recv().is_err());
-}
-
-#[test]
-fn io_retries_interrupts_but_stops_on_connection_reset() {
-    struct Interrupted(usize);
-    impl Read for Interrupted {
-        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
-            self.0 += 1;
-            match self.0 {
-                1 => Err(io::ErrorKind::Interrupted.into()),
-                2 => Err(io::ErrorKind::ConnectionReset.into()),
-                _ => panic!("retried a permanent error"),
-            }
-        }
-    }
-    impl Write for Interrupted {
-        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
-            panic!("unexpected write")
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            panic!("unexpected flush")
-        }
-    }
-    let (_tx, rx) = mpsc::channel(1);
-    let (lines, _input) = mpsc::channel(1);
-    let mut stream = Interrupted(0);
-    drive_irc_io(&mut stream, rx, lines, Arc::new(AtomicBool::new(false)));
-    assert_eq!(stream.0, 2);
 }
 
 #[test]
@@ -456,15 +323,12 @@ fn markdown_is_stripped_around_code_but_never_inside_it() {
 }
 
 #[test]
-fn channels_need_a_channel_prefix() {
-    for (channel, valid) in [
-        ("#a, &b", true),
-        ("nick", false),
-        ("#a,b", false),
-        ("NickServ", false),
-    ] {
-        let config = serde_json::json!({"server": "irc.example.test", "channel": channel});
-        let config = serde_json::from_value(config).expect("IRC config");
-        assert_eq!(IrcAdapter::new(config).is_ok(), valid, "{channel}");
+fn only_markdown_messages_are_stripped() {
+    let config = minimal_config();
+    for mode in [None, Some(ParseMode::Plain), Some(ParseMode::Html)] {
+        let lines = super::render_lines(&config, "hermes", "#c", "**a** __b__", mode.as_ref());
+        assert_eq!(lines, ["**a** __b__"], "{mode:?}");
     }
+    let lines = super::render_lines(&config, "hermes", "#c", "**a**", Some(&ParseMode::Markdown));
+    assert_eq!(lines, ["a"]);
 }

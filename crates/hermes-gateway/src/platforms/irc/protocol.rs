@@ -7,6 +7,11 @@ pub use super::markdown::strip_markdown;
 /// Maximum IRC wire line payload before `\r\n` per RFC 1459.
 pub const MAX_IRC_LINE_BYTES: usize = 510;
 
+/// Bytes reserved for the user name in the prefix a server adds when relaying a line.
+const RELAY_USER_BYTES: usize = 10;
+/// Bytes reserved for the host name in the prefix a server adds when relaying a line.
+const RELAY_HOST_BYTES: usize = 63;
+
 /// Default maximum message body length before splitting.
 pub const DEFAULT_IRC_MAX_MESSAGE_LEN: usize = 450;
 
@@ -84,12 +89,14 @@ pub fn is_channel(target: &str) -> bool {
     target.starts_with(['#', '&'])
 }
 
-/// Compute the maximum payload byte budget for `PRIVMSG <target> :<payload>\r\n`.
+/// Bytes left for text in `:nick!user@host PRIVMSG <target> :<payload>\r\n`.
+///
+/// The server adds the prefix when relaying the line and cuts whatever no longer fits.
 #[must_use]
-pub fn privmsg_byte_budget(target: &str, max_message_length: usize) -> usize {
-    let overhead = "PRIVMSG ".len() + target.len() + " :".len();
-    let wire_cap = MAX_IRC_LINE_BYTES.saturating_sub(overhead).max(1);
-    max_message_length.max(1).min(wire_cap)
+pub fn privmsg_wire_room(nick: &str, target: &str) -> usize {
+    let relay = ":!@ ".len() + nick.len() + RELAY_USER_BYTES + RELAY_HOST_BYTES;
+    let command = "PRIVMSG  :".len() + target.len();
+    MAX_IRC_LINE_BYTES.saturating_sub(relay + command)
 }
 
 /// Split a single line into UTF-8 chunks of at most `byte_limit` bytes.
@@ -123,25 +130,19 @@ pub fn chunk_utf8_line(line: &str, byte_limit: usize) -> Vec<String> {
 
 /// Prepare outbound text into sanitised, UTF-8 byte-bounded IRC lines.
 #[must_use]
-pub fn prepare_privmsg_lines(
-    content: &str,
-    target: &str,
-    max_message_length: usize,
-    markdown: bool,
-) -> Vec<String> {
+pub fn prepare_privmsg_lines(content: &str, byte_limit: usize, markdown: bool) -> Vec<String> {
     let rendered = if markdown {
         strip_markdown(content)
     } else {
         content.to_owned()
     };
-    let budget = privmsg_byte_budget(target, max_message_length);
     let mut lines = Vec::new();
     for raw_para in rendered.split('\n') {
         let clean = strip_irc_control_chars(raw_para);
         if clean.trim().is_empty() {
             continue;
         }
-        lines.extend(chunk_utf8_line(&clean, budget));
+        lines.extend(chunk_utf8_line(&clean, byte_limit));
     }
     lines
 }

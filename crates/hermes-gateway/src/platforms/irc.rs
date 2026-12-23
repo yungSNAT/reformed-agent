@@ -7,7 +7,9 @@
 mod access;
 mod config;
 mod markdown;
+mod pacing;
 pub mod protocol;
+mod reader;
 mod transport;
 
 use std::net::TcpStream;
@@ -16,7 +18,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use tokio::sync::{mpsc, oneshot, RwLock};
+use tokio::sync::{mpsc, oneshot, watch, RwLock};
 use tracing::{info, warn};
 
 use hermes_core::errors::GatewayError;
@@ -28,21 +30,55 @@ use crate::gateway::IncomingMessage;
 use access::SenderFilter;
 use config::validate_config;
 pub use config::IrcConfig;
+use pacing::LinkTiming;
 use protocol::{
-    extract_nick, is_valid_irc_token, next_collision_nick, parse_inbound_privmsg,
-    prepare_privmsg_lines, IrcMessage, MAX_IRC_LINE_BYTES,
+    is_channel, is_valid_irc_token, prepare_privmsg_lines, privmsg_wire_room, IrcMessage,
 };
-use transport::{connect_tcp, drive_irc_io, handshake_and_set_poll};
+use reader::{ServerReader, SessionStatus};
+use transport::{connect_tcp, handshake_and_set_poll, IrcPump, OutboundLine};
 
 const REGISTRATION_TIMEOUT: Duration = Duration::from_secs(10);
+/// Longest wait for a NickServ answer before joining without one.
+const IDENTIFY_TIMEOUT: Duration = Duration::from_secs(5);
+/// Longest wait for the server to confirm or refuse the configured channels.
+const JOIN_TIMEOUT: Duration = Duration::from_secs(5);
 const INBOUND_LINE_CAPACITY: usize = 256;
 const OUTBOUND_LINE_CAPACITY: usize = 256;
 
 struct IrcSession {
-    outbound_tx: mpsc::Sender<String>,
+    outbound_tx: mpsc::Sender<OutboundLine>,
+    status: watch::Receiver<SessionStatus>,
+    /// Closes when the I/O thread ends for any reason.
+    io_alive: watch::Receiver<()>,
     stop_flag: Arc<AtomicBool>,
     reader_task: tokio::task::JoinHandle<()>,
     io_task: tokio::task::JoinHandle<()>,
+}
+
+impl IrcSession {
+    async fn queue(&self, text: String) -> Result<(), GatewayError> {
+        self.outbound_tx
+            .send(text.into())
+            .await
+            .map_err(|_| GatewayError::ConnectionFailed("IRC outbound closed".into()))
+    }
+
+    /// Wait until the server has confirmed `condition`, or return `false` after `limit`.
+    async fn wait_until(
+        &self,
+        limit: Duration,
+        condition: impl FnMut(&SessionStatus) -> bool,
+    ) -> Result<bool, GatewayError> {
+        let mut status = self.status.clone();
+        let outcome = tokio::time::timeout(limit, status.wait_for(condition)).await;
+        match outcome {
+            Ok(Ok(_)) => Ok(true),
+            Ok(Err(_)) => Err(GatewayError::ConnectionFailed(
+                "IRC server closed the session during startup".into(),
+            )),
+            Err(_) => Ok(false),
+        }
+    }
 }
 
 impl Drop for IrcSession {
@@ -61,6 +97,48 @@ pub struct IrcAdapter {
     current_nick: Arc<RwLock<String>>,
     inbound_tx: Arc<RwLock<Option<mpsc::Sender<IncomingMessage>>>>,
     session: RwLock<Option<IrcSession>>,
+}
+
+fn render_lines(
+    config: &IrcConfig,
+    nick: &str,
+    target: &str,
+    text: &str,
+    parse_mode: Option<&ParseMode>,
+) -> Vec<String> {
+    let room = privmsg_wire_room(nick, target);
+    let byte_limit = config.max_message_length.min(room).max(1);
+    let markdown = matches!(parse_mode, Some(ParseMode::Markdown));
+    prepare_privmsg_lines(text, byte_limit, markdown)
+}
+
+/// Queue the lines in order and wait until the last one has been written.
+async fn deliver(
+    outbound: &mpsc::Sender<OutboundLine>,
+    mut io_alive: watch::Receiver<()>,
+    mut lines: Vec<String>,
+) -> Result<(), GatewayError> {
+    let ended = || {
+        GatewayError::SendFailed("IRC session ended before the whole message was written".into())
+    };
+    let Some(last) = lines.pop() else {
+        return Ok(());
+    };
+    for text in lines {
+        outbound.send(text.into()).await.map_err(|_| ended())?;
+    }
+    let (written, mut confirmed) = oneshot::channel();
+    let last = OutboundLine {
+        text: last,
+        written: Some(written),
+    };
+    outbound.send(last).await.map_err(|_| ended())?;
+    tokio::select! {
+        biased;
+        result = &mut confirmed => result.map_err(|_| ended()),
+        // A line queued as the I/O thread exits may never be dropped, so watch the thread too.
+        _ = io_alive.changed() => confirmed.try_recv().map_err(|_| ended()),
+    }
 }
 
 impl IrcAdapter {
@@ -100,136 +178,81 @@ impl IrcAdapter {
         }
     }
 
-    async fn handle_server_message(
-        msg: &IrcMessage,
-        cfg: &IrcConfig,
-        filter: &SenderFilter,
-        current_nick: &RwLock<String>,
-        outbound_tx: &mpsc::Sender<String>,
-        inbound_tx: &RwLock<Option<mpsc::Sender<IncomingMessage>>>,
-        reg_tx: &mut Option<oneshot::Sender<()>>,
-    ) {
-        match msg.command.as_str() {
-            "001" => {
-                if let Some(confirmed) = msg.params.first().filter(|n| is_valid_irc_token(n)) {
-                    *current_nick.write().await = confirmed.clone();
-                }
-                if let Some(tx) = reg_tx.take() {
-                    let _ = tx.send(());
-                }
-            }
-            "433" if reg_tx.is_some() => {
-                let mut guard = current_nick.write().await;
-                let next = next_collision_nick(&cfg.nickname, &guard);
-                *guard = next.clone();
-                drop(guard);
-                let _ = outbound_tx.try_send(format!("NICK {next}"));
-            }
-            "NICK" => Self::maybe_update_nick(msg, current_nick).await,
-            "PRIVMSG" if msg.params.len() >= 2 => {
-                Self::dispatch_privmsg(msg, cfg, filter, current_nick, inbound_tx).await;
-            }
-            _ => {}
-        }
-    }
-
-    async fn maybe_update_nick(msg: &IrcMessage, current_nick: &RwLock<String>) {
-        if let Some(new_nick) = msg.params.first().filter(|n| is_valid_irc_token(n)) {
-            let sender = extract_nick(&msg.prefix);
-            let mut guard = current_nick.write().await;
-            if sender.eq_ignore_ascii_case(&guard) {
-                *guard = new_nick.clone();
-            }
-        }
-    }
-
-    async fn dispatch_privmsg(
-        msg: &IrcMessage,
-        cfg: &IrcConfig,
-        filter: &SenderFilter,
-        current_nick: &RwLock<String>,
-        inbound_tx: &RwLock<Option<mpsc::Sender<IncomingMessage>>>,
-    ) {
-        if !filter.admits(&msg.prefix) {
-            return;
-        }
-        let nick = current_nick.read().await.clone();
-        let sender = extract_nick(&msg.prefix);
-        let Some(incoming) = parse_inbound_privmsg(sender, &msg.params[0], &msg.params[1], &nick)
-        else {
-            return;
-        };
-        if !incoming.is_dm
-            && !cfg
-                .parsed_channels()
-                .any(|channel| channel.eq_ignore_ascii_case(&incoming.chat_id))
-        {
-            return;
-        }
-        if let Some(tx) = inbound_tx.read().await.clone() {
-            if let Err(err) = tx.try_send(incoming) {
-                warn!("IRC inbound message not queued: {err}");
-            }
-        }
-    }
-
-    async fn send_registration_handshake(
-        &self,
-        outbound_tx: &mpsc::Sender<String>,
-    ) -> Result<(), GatewayError> {
+    async fn register(&self, session: &IrcSession) -> Result<(), GatewayError> {
         if let Some(pass) = self.config.server_password.as_deref() {
-            outbound_tx
-                .send(format!("PASS :{pass}"))
-                .await
-                .map_err(|_| GatewayError::ConnectionFailed("IRC outbound closed".into()))?;
+            session.queue(format!("PASS :{pass}")).await?;
         }
-        outbound_tx
-            .send(format!("NICK {}", self.config.nickname))
-            .await
-            .map_err(|_| GatewayError::ConnectionFailed("IRC outbound closed".into()))?;
-        outbound_tx
-            .send(format!("USER {} 0 * :Hermes Agent", self.config.nickname))
-            .await
-            .map_err(|_| GatewayError::ConnectionFailed("IRC outbound closed".into()))?;
+        let nick = &self.config.nickname;
+        session.queue(format!("NICK {nick}")).await?;
+        session
+            .queue(format!("USER {nick} 0 * :Hermes Agent"))
+            .await?;
+        if session
+            .wait_until(REGISTRATION_TIMEOUT, |s| s.registered)
+            .await?
+        {
+            return Ok(());
+        }
+        Err(GatewayError::ConnectionFailed(
+            "IRC registration failed before 001 RPL_WELCOME".into(),
+        ))
+    }
+
+    /// Identify before joining, because some channels admit only identified users.
+    async fn identify(&self, session: &IrcSession) -> Result<(), GatewayError> {
+        let Some(password) = self.config.nickserv_password.as_deref() else {
+            return Ok(());
+        };
+        let nick = self.current_nick.read().await.clone();
+        if !nick.eq_ignore_ascii_case(&self.config.nickname) {
+            warn!("IRC nickname is taken; not sending the NickServ password from another nick");
+            return Ok(());
+        }
+        session
+            .queue(format!("PRIVMSG NickServ :IDENTIFY {password}"))
+            .await?;
+        if !session
+            .wait_until(IDENTIFY_TIMEOUT, |s| s.identify_answered)
+            .await?
+        {
+            warn!("NickServ did not answer; joining IRC channels anyway");
+        }
         Ok(())
     }
 
-    async fn finish_post_welcome(
-        &self,
-        outbound_tx: &mpsc::Sender<String>,
-    ) -> Result<(), GatewayError> {
-        if let Some(ns_pw) = self.config.nickserv_password.as_deref() {
-            outbound_tx
-                .send(format!("PRIVMSG NickServ :IDENTIFY {ns_pw}"))
-                .await
-                .map_err(|_| GatewayError::ConnectionFailed("IRC outbound closed".into()))?;
-        }
+    async fn join_channels(&self, session: &IrcSession) -> Result<(), GatewayError> {
         for channel in self.config.parsed_channels() {
-            outbound_tx
-                .send(format!("JOIN {channel}"))
-                .await
-                .map_err(|_| GatewayError::ConnectionFailed("IRC outbound closed".into()))?;
+            session.queue(format!("JOIN {channel}")).await?;
+        }
+        let settled = |s: &SessionStatus| self.config.parsed_channels().all(|c| s.is_settled(c));
+        if !session.wait_until(JOIN_TIMEOUT, settled).await? {
+            warn!("IRC server has not confirmed every channel yet");
         }
         Ok(())
+    }
+
+    async fn open_session(&self, session: &IrcSession) -> Result<(), GatewayError> {
+        self.register(session).await?;
+        self.identify(session).await?;
+        self.join_channels(session).await
     }
 
     fn spawn_io_task(
         tcp: TcpStream,
         tls_conn: Option<rustls::ClientConnection>,
-        outbound_rx: mpsc::Receiver<String>,
+        outbound_rx: mpsc::Receiver<OutboundLine>,
         line_tx: mpsc::Sender<IrcMessage>,
         stop_flag: Arc<AtomicBool>,
+        io_guard: watch::Sender<()>,
     ) -> tokio::task::JoinHandle<()> {
+        let timing = LinkTiming::default();
         tokio::task::spawn_blocking(move || {
+            let _io_guard = io_guard;
             if let Some(conn) = tls_conn {
-                drive_irc_io(
-                    rustls::StreamOwned::new(conn, tcp),
-                    outbound_rx,
-                    line_tx,
-                    stop_flag,
-                );
+                let stream = rustls::StreamOwned::new(conn, tcp);
+                IrcPump::new(stream, outbound_rx, line_tx, stop_flag, timing).run();
             } else {
-                drive_irc_io(tcp, outbound_rx, line_tx, stop_flag);
+                IrcPump::new(tcp, outbound_rx, line_tx, stop_flag, timing).run();
             }
         })
     }
@@ -238,46 +261,36 @@ impl IrcAdapter {
         &self,
         tcp: TcpStream,
         tls_conn: Option<rustls::ClientConnection>,
-    ) -> (IrcSession, oneshot::Receiver<()>) {
-        let (outbound_tx, outbound_rx) = mpsc::channel::<String>(OUTBOUND_LINE_CAPACITY);
-        let (line_tx, mut line_rx) = mpsc::channel(INBOUND_LINE_CAPACITY);
+    ) -> IrcSession {
+        let (outbound_tx, outbound_rx) = mpsc::channel(OUTBOUND_LINE_CAPACITY);
+        let (line_tx, line_rx) = mpsc::channel(INBOUND_LINE_CAPACITY);
+        let (status_tx, status) = watch::channel(SessionStatus::default());
+        let (io_guard, io_alive) = watch::channel(());
         let stop_flag = Arc::new(AtomicBool::new(false));
-        let io_task =
-            Self::spawn_io_task(tcp, tls_conn, outbound_rx, line_tx, Arc::clone(&stop_flag));
-        let (reg_tx, reg_rx) = oneshot::channel::<()>();
-        let (cfg, filter) = (self.config.clone(), Arc::clone(&self.filter));
-        let (nick, out_clone, in_clone, done_flag) = (
-            Arc::clone(&self.current_nick),
-            outbound_tx.clone(),
-            Arc::clone(&self.inbound_tx),
-            Arc::clone(&self.reader_done),
-        );
+        let stop = Arc::clone(&stop_flag);
+        let io_task = Self::spawn_io_task(tcp, tls_conn, outbound_rx, line_tx, stop, io_guard);
+        let reader = ServerReader {
+            config: self.config.clone(),
+            filter: Arc::clone(&self.filter),
+            nick: Arc::clone(&self.current_nick),
+            outbound: outbound_tx.clone(),
+            inbound: Arc::clone(&self.inbound_tx),
+            status: status_tx,
+        };
+        let done_flag = Arc::clone(&self.reader_done);
         done_flag.store(false, Ordering::Release);
         let reader_task = tokio::spawn(async move {
-            let mut pending_reg = Some(reg_tx);
-            while let Some(msg) = line_rx.recv().await {
-                Self::handle_server_message(
-                    &msg,
-                    &cfg,
-                    &filter,
-                    &nick,
-                    &out_clone,
-                    &in_clone,
-                    &mut pending_reg,
-                )
-                .await;
-            }
+            reader.run(line_rx).await;
             done_flag.store(true, Ordering::Release);
         });
-        (
-            IrcSession {
-                outbound_tx,
-                stop_flag,
-                reader_task,
-                io_task,
-            },
-            reg_rx,
-        )
+        IrcSession {
+            outbound_tx,
+            status,
+            io_alive,
+            stop_flag,
+            reader_task,
+            io_task,
+        }
     }
 
     async fn terminate_session(mut session: IrcSession) {
@@ -312,21 +325,8 @@ impl PlatformAdapter for IrcAdapter {
             handshake_and_set_poll(tcp, use_tls, &server)
         });
         let (tcp, tls_conn) = transport::wait_for_connection(setup).await?;
-        let (session, reg_rx) = self.spawn_io_and_reader(tcp, tls_conn);
-        if let Err(err) = self.send_registration_handshake(&session.outbound_tx).await {
-            Self::terminate_session(session).await;
-            return Err(err);
-        }
-        if !matches!(
-            tokio::time::timeout(REGISTRATION_TIMEOUT, reg_rx).await,
-            Ok(Ok(()))
-        ) {
-            Self::terminate_session(session).await;
-            return Err(GatewayError::ConnectionFailed(
-                "IRC registration failed before 001 RPL_WELCOME".into(),
-            ));
-        }
-        if let Err(err) = self.finish_post_welcome(&session.outbound_tx).await {
+        let session = self.spawn_io_and_reader(tcp, tls_conn);
+        if let Err(err) = self.open_session(&session).await {
             Self::terminate_session(session).await;
             return Err(err);
         }
@@ -345,6 +345,8 @@ impl PlatformAdapter for IrcAdapter {
         Ok(())
     }
 
+    /// Returns `Ok` once the last line is on the wire. Flood control allows 5 lines at
+    /// once and then one every 2 seconds, so a long reply takes a while.
     async fn send_message(
         &self,
         chat_id: &str,
@@ -354,30 +356,29 @@ impl PlatformAdapter for IrcAdapter {
         if !is_valid_irc_token(chat_id) {
             return Err(GatewayError::SendFailed("Invalid IRC target".into()));
         }
-        let tx = {
+        let (outbound, io_alive) = {
             let guard = self.session.read().await;
-            guard
+            let session = guard
                 .as_ref()
-                .map(|s| s.outbound_tx.clone())
-                .ok_or_else(|| GatewayError::SendFailed("IRC adapter is not connected".into()))?
+                .ok_or_else(|| GatewayError::SendFailed("IRC adapter is not connected".into()))?;
+            if is_channel(chat_id) && !session.status.borrow().is_joined(chat_id) {
+                return Err(GatewayError::SendFailed("IRC channel is not joined".into()));
+            }
+            (session.outbound_tx.clone(), session.io_alive.clone())
         };
-        let markdown = matches!(parse_mode, Some(ParseMode::Markdown));
-        let lines = prepare_privmsg_lines(text, chat_id, self.config.max_message_length, markdown);
-        let prefix = format!("PRIVMSG {chat_id} :");
-        if lines
-            .iter()
-            .any(|line| prefix.len() + line.len() > MAX_IRC_LINE_BYTES)
-        {
+        let nick = self.current_nick.read().await.clone();
+        let lines = render_lines(&self.config, &nick, chat_id, text, parse_mode.as_ref());
+        let room = privmsg_wire_room(&nick, chat_id);
+        if lines.iter().any(|line| line.len() > room) {
             return Err(GatewayError::SendFailed(
                 "IRC target leaves too little room for text".into(),
             ));
         }
-        for line in lines {
-            tx.send(format!("{prefix}{line}"))
-                .await
-                .map_err(|_| GatewayError::SendFailed("IRC outbound channel closed".into()))?;
-        }
-        Ok(())
+        let commands = lines
+            .into_iter()
+            .map(|line| format!("PRIVMSG {chat_id} :{line}"))
+            .collect();
+        deliver(&outbound, io_alive, commands).await
     }
 
     async fn edit_message(
@@ -420,3 +421,11 @@ mod tests;
 #[cfg(test)]
 #[path = "irc/transport_tests.rs"]
 mod transport_tests;
+
+#[cfg(test)]
+#[path = "irc/session_tests.rs"]
+mod session_tests;
+
+#[cfg(test)]
+#[path = "irc/pump_tests.rs"]
+mod pump_tests;

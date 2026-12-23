@@ -72,7 +72,8 @@ pub struct IrcConfig {
     /// Skip the local sender filter without bypassing gateway access checks.
     #[serde(default)]
     pub allow_all_users: bool,
-    /// Maximum payload bytes per `PRIVMSG` line (clamped to RFC 1459 wire budget).
+    /// Maximum payload bytes per `PRIVMSG` line, reduced where needed so that the line
+    /// still fits once the server adds the sender prefix.
     #[serde(default = "default_max_message_len")]
     pub max_message_length: usize,
 }
