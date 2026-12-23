@@ -50,6 +50,7 @@ fn config_and_url_validation_cover_extra_fields_and_errors() {
     };
     let cfg = LineConfig::from_platform_config(&platform);
     assert_eq!(cfg.allowed_users, ["U1"]);
+    assert!(cfg.allow_all_users);
     let dbg = format!("{cfg:?}");
     assert!(dbg.contains("channel_access_token") && dbg.contains("fp="));
     assert!(!dbg.contains("line-tok") && !dbg.contains("sec-1"));
@@ -144,6 +145,7 @@ async fn recorded_fixture_reply_token_preference_and_push_fallback() {
         .await;
     let adapter = fixture_line_adapter(server.uri());
     assert!(adapter.splits_long_messages());
+    assert!(adapter.auth_header.is_sensitive());
     adapter
         .stash_reply_token("U1", "00000000000000000000000000000000".into())
         .await;
@@ -209,6 +211,15 @@ async fn image_validation_caption_chunking_status_errors_and_bad_chat() {
         let mut tpl = ResponseTemplate::new(status);
         if status == 429 {
             tpl = tpl.insert_header("retry-after", "7");
+        }
+        if status == 302 {
+            // A client that followed this would report success.
+            tpl = tpl.insert_header("location", format!("{}/followed", srv.uri()));
+            Mock::given(method("GET"))
+                .and(path("/followed"))
+                .respond_with(ResponseTemplate::new(200))
+                .mount(&srv)
+                .await;
         }
         Mock::given(method("POST"))
             .and(path("/v2/bot/message/push"))
@@ -430,6 +441,7 @@ async fn webhook_dispatches_allowed_deduplicates_and_stop_clears_tx() {
     assert_eq!(rx.recv().await.expect("grp").chat_id, "C1");
     assert_eq!(rx.recv().await.expect("rm").chat_id, "R1");
     adapter.stop().await.expect("stop");
+    assert!(adapter.reply_tokens.lock().await.is_empty());
     let err = adapter
         .handle_webhook_payload(&body, Some(&sig))
         .await
@@ -448,8 +460,15 @@ async fn default_blank_fallback_reply_cap_transport_errors_and_dedup_eviction() 
     });
     assert_eq!(defaults.channel_access_token, "extra-line-tok");
     assert_eq!(defaults.api_base_url, super::DEFAULT_LINE_API_BASE);
+    assert!(!defaults.allow_all_users);
     let adapter = fixture_line_adapter("http://127.0.0.1:9".into());
-    for i in 0..=super::MAX_REPLY_TOKENS {
+    let soonest = std::time::Instant::now() + super::LINE_REPLY_TOKEN_TTL / 2;
+    adapter
+        .reply_tokens
+        .lock()
+        .await
+        .insert("C0".into(), ("rt-0".into(), soonest));
+    for i in 1..=super::MAX_REPLY_TOKENS {
         adapter
             .stash_reply_token(&format!("C{i}"), format!("rt-{i}"))
             .await;
@@ -458,6 +477,7 @@ async fn default_blank_fallback_reply_cap_transport_errors_and_dedup_eviction() 
         adapter.reply_tokens.lock().await.len(),
         super::MAX_REPLY_TOKENS
     );
+    assert!(!adapter.reply_tokens.lock().await.contains_key("C0"));
     let newest = format!("C{}", super::MAX_REPLY_TOKENS);
     adapter.stash_reply_token(&newest, "refreshed".into()).await;
     assert_eq!(
@@ -500,10 +520,28 @@ async fn transport_timeout_and_protocol_error_classification() {
         .send()
         .await
         .expect_err("timeout");
+    // The listener never answers the TLS handshake, so this times out while connecting.
+    let connect_err = Client::builder()
+        .no_proxy()
+        .connect_timeout(std::time::Duration::from_millis(25))
+        .build()
+        .expect("connect-timeout client")
+        .get(format!("https://{slow_addr}"))
+        .send()
+        .await
+        .expect_err("connect timeout");
     drop(done_tx);
-    assert!(super::delivery::classify_transport_error("LINE", to_err)
-        .to_string()
-        .contains("timed out"));
+    assert!(connect_err.is_timeout());
+    assert!(matches!(
+        super::delivery::classify_transport_error("LINE", connect_err),
+        super::GatewayError::ConnectionFailed(_)
+    ));
+    let timeout = super::delivery::classify_transport_error("LINE", to_err);
+    assert!(timeout.to_string().contains("may have been delivered"));
+    assert_ne!(
+        timeout.send_error_kind(),
+        hermes_core::errors::SendErrorKind::Transient
+    );
     let garbled = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind2");

@@ -46,8 +46,10 @@ pub(super) fn validate_line_base_url(raw: &str) -> Result<Url, GatewayError> {
     Ok(parsed)
 }
 
-/// Validate a LINE `image_url` (must be `https://`, no control chars, no userinfo).
-pub(super) fn validate_image_url(raw: &str) -> Result<(), GatewayError> {
+/// Parse a LINE `image_url` (must be `https://`, no control chars, no userinfo).
+///
+/// The parsed form is percent-encoded, so send it rather than the original text.
+pub(super) fn validate_image_url(raw: &str) -> Result<Url, GatewayError> {
     let trimmed = raw.trim();
     if raw.bytes().any(|b| b.is_ascii_control()) || trimmed.is_empty() {
         return Err(GatewayError::Platform(
@@ -65,7 +67,7 @@ pub(super) fn validate_image_url(raw: &str) -> Result<(), GatewayError> {
             "LINE image URL must be HTTPS without userinfo".into(),
         ));
     }
-    Ok(())
+    Ok(parsed)
 }
 
 /// Verify LINE's `X-Line-Signature` header (`base64(HMAC-SHA256(secret, body))`) in constant time.
@@ -82,10 +84,7 @@ pub fn verify_line_signature(
     if secret.is_empty() {
         return false;
     }
-    let Some(presented) = signature_header
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && s.len() <= 64)
-    else {
+    let Some(presented) = signature_header.map(str::trim) else {
         return false;
     };
     let Ok(decoded) = STANDARD.decode(presented) else {
@@ -242,6 +241,10 @@ pub fn parse_line_events(payload: &Value) -> Vec<LineInboundEvent> {
     };
     let mut out = Vec::new();
     for event in events {
+        // In standby another service is answering this chat, so the bot must stay silent.
+        if event.get("mode").and_then(Value::as_str) == Some("standby") {
+            continue;
+        }
         let Some(src) = extract_source(event) else {
             continue;
         };

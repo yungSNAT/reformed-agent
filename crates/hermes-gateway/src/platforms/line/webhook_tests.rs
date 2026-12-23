@@ -36,7 +36,7 @@ fn line_signature_and_markdown_stripping_match_protocol() {
 fn line_event_parsing_covers_user_group_room_postback_and_rejects_unknown() {
     let payload = json!({
         "events": [
-            {"type": "message", "replyToken": "rt-1", "source": {"type": "user", "userId": "U1"},
+            {"type": "message", "mode": "active", "replyToken": "rt-1", "source": {"type": "user", "userId": "U1"},
              "message": {"id": "m1", "type": "text", "text": "hello"}},
             {"type": "message", "replyToken": "rt-2", "source": {"type": "group", "groupId": "C1", "userId": "U2"},
              "message": {"id": "m2", "type": "text", "text": "group hi"}},
@@ -49,6 +49,8 @@ fn line_event_parsing_covers_user_group_room_postback_and_rejects_unknown() {
              "message": {"id": "m9", "type": "text", "text": "unknown source"}},
             {"type": "message", "source": {"type": "user", "userId": "U1"},
              "message": {"id": "m4", "type": "sticker"}},
+            {"type": "message", "mode": "standby", "source": {"type": "user", "userId": "U1"},
+             "message": {"id": "m5", "type": "text", "text": "standby"}},
             {"type": "follow", "source": {"type": "user", "userId": "U1"}}
         ]
     });

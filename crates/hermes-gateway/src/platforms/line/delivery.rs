@@ -1,4 +1,6 @@
 //! Outbound LINE Messaging API calls: batching, reply-token fallback and error mapping.
+//!
+//! Pushes carry no retry key, so a resend after a timeout or 5xx can duplicate a message.
 
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, RETRY_AFTER};
 use reqwest::{Response, StatusCode};
@@ -100,7 +102,9 @@ enum TransportErrorKind {
 
 fn classify_transport_kind(label: &str, kind: TransportErrorKind) -> GatewayError {
     let reason = match kind {
-        TransportErrorKind::Timeout => "request timed out",
+        TransportErrorKind::Timeout => {
+            "no reply before the deadline; the message may have been delivered"
+        }
         TransportErrorKind::Connect => "connection failed",
         TransportErrorKind::Other => "request failed before replying",
     };
@@ -113,10 +117,11 @@ fn classify_transport_kind(label: &str, kind: TransportErrorKind) -> GatewayErro
 }
 
 pub(super) fn classify_transport_error(label: &str, err: reqwest::Error) -> GatewayError {
-    let kind = if err.is_timeout() {
-        TransportErrorKind::Timeout
-    } else if err.is_connect() {
+    // A connect timeout matches both checks, and nothing was sent, so test for it first.
+    let kind = if err.is_connect() {
         TransportErrorKind::Connect
+    } else if err.is_timeout() {
+        TransportErrorKind::Timeout
     } else {
         TransportErrorKind::Other
     };

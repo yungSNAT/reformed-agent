@@ -8,7 +8,7 @@ use tokio::io::AsyncReadExt;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-use hermes_core::errors::GatewayError;
+use hermes_core::errors::{GatewayError, SendErrorKind};
 use hermes_core::traits::PlatformAdapter;
 
 use super::fixture_line_adapter;
@@ -117,7 +117,11 @@ async fn timed_out_reply_is_not_pushed() {
         .await
         .expect_err("timeout");
 
-    assert!(error.to_string().contains("timed out"), "{error}");
+    assert!(
+        error.to_string().contains("may have been delivered"),
+        "{error}"
+    );
+    assert_ne!(error.send_error_kind(), SendErrorKind::Transient);
     let calls = calls(&server).await;
     assert!(calls.iter().all(|(path, _)| path == REPLY), "{calls:?}");
 }
@@ -180,6 +184,26 @@ async fn leading_blank_lines_do_not_produce_an_empty_bubble() {
     );
     assert_eq!(sent[0].concat(), words);
     assert_eq!(sent[1].concat(), format!("start{words}{words}"));
+}
+
+#[tokio::test]
+async fn image_urls_are_sent_percent_encoded() {
+    let server = MockServer::start().await;
+    mount(&server, PUSH, ok()).await;
+
+    fixture_line_adapter(server.uri())
+        .send_image_url("U1", "https://img.example.test/日本 1.png", None)
+        .await
+        .expect("image");
+
+    let calls = calls(&server).await;
+    let image = &calls[0].1["messages"][0];
+    for field in ["originalContentUrl", "previewImageUrl"] {
+        assert_eq!(
+            image[field],
+            "https://img.example.test/%E6%97%A5%E6%9C%AC%201.png"
+        );
+    }
 }
 
 #[tokio::test]

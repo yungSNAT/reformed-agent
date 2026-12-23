@@ -239,7 +239,7 @@ impl LineAdapter {
         }
         let now = Instant::now();
         let mut map = self.reply_tokens.lock().await;
-        map.retain(|_, (_, expires_at)| *expires_at > now);
+        map.retain(|_, (_, expires_at)| !expires_at.saturating_duration_since(now).is_zero());
         if map.len() >= MAX_REPLY_TOKENS && !map.contains_key(chat_id) {
             if let Some(oldest_key) = map
                 .iter()
@@ -257,7 +257,8 @@ impl LineAdapter {
 
     async fn take_valid_reply_token(&self, chat_id: &str) -> Option<String> {
         let (token, expires_at) = self.reply_tokens.lock().await.remove(chat_id)?;
-        (Instant::now() < expires_at).then_some(token)
+        let remaining = expires_at.saturating_duration_since(Instant::now());
+        (!remaining.is_zero()).then_some(token)
     }
 
     fn verify_and_parse_webhook(
@@ -415,16 +416,15 @@ impl PlatformAdapter for LineAdapter {
         image_url: &str,
         caption: Option<&str>,
     ) -> Result<(), GatewayError> {
-        validate_image_url(image_url)?;
+        let url = validate_image_url(image_url)?;
         let mut messages = Vec::new();
         if let Some(cap) = caption.map(str::trim).filter(|c| !c.is_empty()) {
             messages = text_messages(cap);
         }
-        let url = image_url.trim();
         messages.push(json!({
             "type": "image",
-            "originalContentUrl": url,
-            "previewImageUrl": url,
+            "originalContentUrl": url.as_str(),
+            "previewImageUrl": url.as_str(),
         }));
         self.post_line_messages(chat_id, &messages).await
     }
