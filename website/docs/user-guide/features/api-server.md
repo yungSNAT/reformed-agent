@@ -14,6 +14,8 @@ The gateway runs your agent for each request and returns its final answer as tex
 
 ### 1. Enable the API server
 
+Set up a model provider first with `reformed setup`, if you have not done so.
+
 Create a token of 32 to 512 characters, using only letters and digits. On macOS and Linux this command makes one:
 
 ```bash
@@ -87,7 +89,7 @@ For Open WebUI, follow the [Open WebUI guide](/user-guide/messaging/open-webui).
 
 ## Choosing a model
 
-The gateway passes the `model` value in a request to your model provider. If you leave `model` out, as in the curl example, the gateway uses the model in `config.yaml`.
+The gateway passes the `model` value in a request to your model provider. If you leave `model` out, as in the curl example, the gateway uses the model in `config.yaml`. In a continued session, the last `model` you sent still applies.
 
 `GET /v1/models` lists `hermes-agent` and `hermes`. These are not provider models, so enter your model ID by hand if your client offers only those 2.
 
@@ -132,7 +134,7 @@ The server reads these fields:
 | `messages` | Required. Include at least one message with the role `user`. Each message needs `role` and `content` |
 | `model` | See [Choosing a model](#choosing-a-model) |
 | `stream` | `true` returns the answer as Server-Sent Events. The default is `false` |
-| `user` | The name checked against `allowed_users`. The default is `api-client` |
+| `user` | The name checked against `allowed_users`. The default is `api-client`. The client chooses it, so it does not prove who is connecting |
 | `session_id` | Continues a gateway session. See [Sessions](#sessions) |
 | `provider` | The provider for a `model` value that has no `provider:` prefix |
 | `personality` | The name of a [personality](/user-guide/features/personality) |
@@ -225,7 +227,7 @@ Returns a stored response, in the same format as above.
 
 ### DELETE /v1/responses/\{id\}
 
-Deletes a stored response:
+Deletes a stored response. The gateway session can still remember the conversation until it resets.
 
 ```json
 {"id": "resp_0123456789abcdef01234567", "object": "response.deleted", "deleted": true}
@@ -312,7 +314,7 @@ Returns the current state of the run:
 
 `status` is `queued`, `running`, `stopping`, `completed`, `failed` or `cancelled`. The reply also includes `model`, `provider` and `personality` if you sent them. `usage` is an estimate based on the length of the text.
 
-The gateway keeps up to 256 runs in `api_runs.json` in the profile's folder and removes finished runs first when it needs space. A run that was active when the gateway stopped is marked `failed` after the restart.
+The gateway keeps up to 256 runs, or 4 MiB, in `api_runs.json` in the profile's folder and removes finished runs first when it needs space. A run that was active when the gateway stopped is marked `failed` after the restart.
 
 ### GET /v1/runs/\{run_id\}/events
 
@@ -356,10 +358,10 @@ Creates a job:
 |-------|-------------|
 | `name` | Required. Up to 200 characters |
 | `schedule` | Required. A cron expression, with times in UTC |
-| `prompt` | The task for the agent. Up to 5,000 characters |
+| `prompt` | Required. The task for the agent. Up to 5,000 characters |
 | `skills` | An array of skill names |
 | `repeat` | How many scheduled runs before the job is complete. Omit it for no limit |
-| `deliver` | Where to send the result. The default is `local`, which writes it to the gateway's log |
+| `deliver` | Where to send the result. The default is `local`, which does not send it anywhere. Read `last_output` in the job |
 | `enabled` | Set to `false` to create the job paused |
 
 To send results to a chat, set `deliver` to an object with the platform and chat ID, such as `{"target": "telegram", "platform": "123456789"}`. That platform must be set up in the same gateway.
@@ -392,7 +394,7 @@ To run a job now, use `reformed cron run <job-id>` on the gateway's computer.
 
 Each Chat Completions request starts a new gateway session unless you send `session_id`. With the same `session_id`, the gateway remembers the earlier messages, so send only the new message.
 
-By default, a session starts again after 30 minutes without a request. To change this, set `session.reset_policy` in `config.yaml`. Sessions also start again when the gateway restarts.
+By default, a session starts again after 30 minutes without a request. To change this, set `mode` and `idle_minutes` under `session_reset` in `config.yaml`. See [Session Settings](/reference/environment-variables#session-settings). Sessions also start again when the gateway restarts.
 
 `session_id`, `user`, `conversation` and `previous_response_id` can each be up to 128 bytes. They cannot contain `/`, `\`, `:`, `..` or control characters.
 
@@ -427,10 +429,10 @@ These settings go under `platforms.api_server`. The [quick start](#1-enable-the-
 | Setting | Default | Description |
 |---------|---------|-------------|
 | `enabled` | `false` | Turns on the API server |
-| `host` | `127.0.0.1` | IP address to listen on. A name such as `localhost` does not work |
+| `host` | `127.0.0.1` | IP address to listen on. A name such as `localhost` does not work. Write an IPv6 address in brackets, such as `"[::1]"` |
 | `port` | `8090` | Port to listen on |
 | `auth_token` | none | Token that clients send |
-| `allowed_users` | empty | User names that can use the API |
+| `allowed_users` | empty | User names that the gateway answers. The client chooses the name it sends, so this does not prove who is connecting. The token controls access |
 
 The server uses `platforms.api_server.token` first. If that value is blank, it uses `platforms.api_server.auth_token`. The gateway expands variables once. If the resulting token still contains `${`, the server refuses to start. Check that the variable is set and that the token itself does not contain this reserved sequence.
 
@@ -438,7 +440,7 @@ To choose the tools that API clients get, set `platform_toolsets.api_server` to 
 
 ### Without an auth token
 
-Without a token, the server accepts only a loopback bind. On Linux it also checks which user owns each connecting socket. It returns `403 Forbidden` in these cases.
+Without a token, the server accepts only a loopback bind. On macOS and Windows, any user on the computer can then connect. On Linux the server also checks which user owns each connecting socket, and returns `403 Forbidden` in these cases.
 
 - The client runs as another user, including a monitoring service, a container health check or root when the gateway runs as a different user.
 - The gateway cannot read the kernel socket table, for example with systemd's `ProcSubset=pid`.
@@ -556,5 +558,5 @@ In your frontend, add separate connections for `http://127.0.0.1:8643/v1` and `h
 - **Text only**: the server ignores images and files in requests.
 - **One at a time**: the gateway answers one request at a time, so other requests and runs wait.
 - **120 seconds**: the gateway waits up to 120 seconds for an answer, including time in the queue. A request then returns `504` with the message `Gateway response timeout`, and a run becomes `failed`. The agent may keep working, so check what it did before you send the request again.
-- **Approvals**: API clients cannot approve terminal commands, so the gateway blocks commands that need approval.
+- **Approvals**: API clients cannot approve commands, so the terminal tool refuses those that need approval. This is not a sandbox. Anyone who can use the API can have the agent run code and change files with the gateway's permissions.
 - **Response storage**: the server keeps up to 1,024 stored responses in memory and removes the least recently used first. They are lost when the gateway restarts.
