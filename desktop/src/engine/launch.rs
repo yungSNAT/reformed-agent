@@ -87,12 +87,12 @@ pub(super) fn resolve_relative_env_path(
 pub(super) fn describe_admissions_lock_error(path: &Path, err: &io::Error) -> String {
     if err.kind() == io::ErrorKind::WouldBlock {
         format!(
-            "Another gateway already owns this profile's prompt store (lock {}). Close that gateway or connect to it directly in Gateway settings.",
+            "Another gateway already owns this profile's prompt store (lock {}). Stop it with `reformed gateway stop`, then reopen the app.",
             path.display()
         )
     } else {
         format!(
-            "Cannot verify prompt-store ownership ({}): {err}. Close any other gateway or connect to it directly in Gateway settings.",
+            "Cannot verify prompt-store ownership ({}): {err}. Stop any other gateway for this profile with `reformed gateway stop`, then reopen the app.",
             path.display()
         )
     }

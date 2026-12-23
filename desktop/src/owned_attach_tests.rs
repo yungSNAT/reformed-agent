@@ -2,7 +2,10 @@
 //! only credential sent, a lost connection reattaches with a fresh ticket, and closing the app
 //! ends only the attach loop.
 
+use std::fs::File;
 use std::net::SocketAddr;
+use std::net::TcpStream;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicUsize;
@@ -14,12 +17,17 @@ use std::time::Duration;
 use std::time::Instant;
 
 use tauri::Manager;
+use tauri::test::MockRuntime;
 use tempfile::TempDir;
 
+use crate::background::Choice;
+use crate::engine::Config;
 use crate::engine::EngineState;
 use crate::engine::Resolve;
 use crate::engine::Supervisor;
 use crate::engine::launch_tests::FastClock;
+use crate::engine::launch_tests::fake_engine_config;
+use crate::gateway::GatewayMode;
 use crate::rpc::GatewayToken;
 use crate::rpc::mock_server::BlockingMockGateway;
 use crate::rpc::mock_server::MockBehavior;
@@ -30,6 +38,8 @@ use crate::state::AppState;
 use super::attach_loop_takes_connect;
 use super::shutdown;
 use super::start_attached_with_clock;
+use super::start_owned_with_discovery;
+use super::start_private_or_join;
 use super::tests::StatusLog;
 use super::tests::build_app;
 use super::tests::collect_owned_events;
@@ -46,6 +56,32 @@ fn wait_for(what: &str, done: impl Fn() -> bool) {
     }
 }
 
+fn ticket_gateway() -> (BlockingMockGateway, SocketAddr) {
+    let server = BlockingMockGateway::start_with_behavior(
+        MockBehavior::Ticket,
+        Some(TICKET.to_owned()),
+        SetupMode::Ready,
+        MockFaults::default(),
+        true,
+    );
+    let addr = url::Url::parse(&server.url)
+        .expect("mock url")
+        .socket_addrs(|| None)
+        .expect("mock addr")[0];
+    (server, addr)
+}
+
+fn fake_engine(home: &Path, port: u16) -> Config {
+    fake_engine_config(
+        home,
+        "ready",
+        port,
+        env!("CARGO_PKG_VERSION"),
+        &[],
+        Arc::new(Mutex::new(Vec::new())),
+    )
+}
+
 /// A ticket-only mock gateway and an attach-mode app whose resolver permanently refuses the
 /// first `refusals` discoveries and then hands out `ticket`, counting each discovery and logging
 /// every published status.
@@ -60,17 +96,7 @@ fn attach_fixture(
     Arc<AtomicUsize>,
     StatusLog,
 ) {
-    let server = BlockingMockGateway::start_with_behavior(
-        MockBehavior::Ticket,
-        Some(TICKET.to_owned()),
-        SetupMode::Ready,
-        MockFaults::default(),
-        true,
-    );
-    let addr: SocketAddr = url::Url::parse(&server.url)
-        .expect("mock url")
-        .socket_addrs(|| None)
-        .expect("mock addr")[0];
+    let (server, addr) = ticket_gateway();
     let calls = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&calls);
     let ticket = ticket.to_owned();
@@ -84,16 +110,7 @@ fn attach_fixture(
     let home = Some(temp.path().to_path_buf());
     let app = build_app(AppState::with_home(true, false, None, home));
     let (statuses, _) = collect_owned_events(&app);
-    let config = background.then(|| {
-        crate::engine::launch_tests::fake_engine_config(
-            temp.path(),
-            "ready",
-            addr.port(),
-            env!("CARGO_PKG_VERSION"),
-            &[],
-            Arc::new(Mutex::new(Vec::new())),
-        )
-    });
+    let config = background.then(|| fake_engine(temp.path(), addr.port()));
     start_attached_with_clock(
         app.handle(),
         resolve,
@@ -101,6 +118,87 @@ fn attach_fixture(
         config,
     );
     (server, temp, app, calls, statuses)
+}
+
+/// Holds the lock that a gateway keeps for as long as it serves `home`.
+fn hold_lock(home: &Path) -> File {
+    let lock = File::create(home.join("desktop_admissions.lock")).expect("create the lock file");
+    lock.try_lock().expect("hold the lock");
+    lock
+}
+
+/// Starts the app as a person does, with no choice about a shared gateway made yet, on a home
+/// whose gateway answers at `addr`. Returns how often that gateway was looked for.
+fn start_as_a_person(home: &Path, addr: SocketAddr) -> (tauri::App<MockRuntime>, Arc<AtomicUsize>) {
+    let mut state = AppState::with_home(false, false, None, Some(home.to_path_buf()));
+    state.background = Some(Choice::Ask);
+    let app = build_app(state);
+    let looked = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&looked);
+    let resolve: Resolve = Arc::new(move || {
+        counted.fetch_add(1, Ordering::SeqCst);
+        Ok((
+            addr,
+            GatewayToken::ticket(TICKET.to_owned()).expect("ticket"),
+        ))
+    });
+    let config = fake_engine(home, addr.port());
+    start_private_or_join(
+        app.handle(),
+        config,
+        resolve,
+        Some(Arc::new(FastClock::default())),
+    );
+    (app, looked)
+}
+
+#[test]
+fn a_gateway_that_already_runs_is_joined_and_left_running() {
+    let (server, addr) = ticket_gateway();
+    let home = TempDir::new().expect("tempdir");
+    let _lock = hold_lock(home.path());
+    let (app, looked) = start_as_a_person(home.path(), addr);
+    let state = || app.state::<AppState>().gateway_status();
+    wait_for("the window to join", || state().state == "connected");
+    assert_eq!(state().mode, GatewayMode::Attached);
+    assert_eq!(state().endpoint.as_deref(), Some(server.url.as_str()));
+    assert!(with_owned_slot(&app, |slot| slot.attach.is_some()));
+
+    app.state::<AppState>().close_active_client_now();
+    wait_for("a fresh ticket", || looked.load(Ordering::SeqCst) == 2);
+    wait_for("the window to join again", || state().state == "connected");
+    shutdown(app.handle());
+    TcpStream::connect(addr).expect("closing the app leaves the gateway running");
+}
+
+#[test]
+fn with_no_gateway_running_the_app_starts_its_own_and_looks_for_none() {
+    let (_server, addr) = ticket_gateway();
+    let home = TempDir::new().expect("tempdir");
+    let (app, looked) = start_as_a_person(home.path(), addr);
+    let state = || app.state::<AppState>().gateway_status();
+    wait_for("the private engine to start", || {
+        !matches!(state().state.as_str(), "standby" | "starting")
+    });
+    assert_eq!(state().mode, GatewayMode::Owned);
+    assert_eq!(looked.load(Ordering::SeqCst), 0);
+    shutdown(app.handle());
+}
+
+#[test]
+fn a_lock_with_no_gateway_behind_it_stops_with_advice_that_works() {
+    let home = TempDir::new().expect("tempdir");
+    let _lock = hold_lock(home.path());
+    let mut state = AppState::with_home(false, false, None, Some(home.path().to_path_buf()));
+    state.background = Some(Choice::Stop);
+    let app = build_app(state);
+    start_owned_with_discovery(app.handle(), &mut |home| Ok(fake_engine(home, 9)));
+    let state = || app.state::<AppState>().gateway_status();
+    wait_for("the refusal", || state().state == "stopped");
+    let reason = state().detail.expect("a reason");
+    assert!(reason.contains("reformed gateway stop"), "{reason}");
+    assert_eq!(state().mode, GatewayMode::Owned);
+    shutdown(app.handle());
 }
 
 #[test]

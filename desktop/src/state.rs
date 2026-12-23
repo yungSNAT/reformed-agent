@@ -191,6 +191,12 @@ impl AppState {
         });
     }
 
+    /// Records that this window joined the profile's shared gateway, which was already running.
+    pub(crate) fn join_shared(&self) {
+        self.gateway_status
+            .send_modify(|status| status.mode = GatewayMode::Attached);
+    }
+
     /// Returns the configured Hermes home directory, if known.
     #[must_use]
     pub fn home_dir(&self) -> Option<PathBuf> {

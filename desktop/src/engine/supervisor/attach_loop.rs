@@ -23,6 +23,8 @@ use crate::engine::Event;
 use crate::engine::Policy;
 use crate::engine::Resolve;
 use crate::engine::ensure;
+use crate::engine::launch::check_admissions_lock;
+use crate::engine::launch::resolve_config_home;
 use crate::rpc::GatewayToken;
 
 const DETACHED: &str = "Detached from the shared gateway.";
@@ -76,6 +78,34 @@ impl Supervisor {
                     super::supervise(&config, &*clock, inbox, events, shared);
                 }
             }
+        })
+    }
+}
+
+impl Supervisor {
+    /// Starts a private gateway. When another gateway already holds the lock that a private one
+    /// needs and `resolve` can verify it, this window joins that gateway instead and calls
+    /// `joined` first.
+    pub(crate) fn private_or_join(
+        config: Config,
+        resolve: Resolve,
+        clock: Arc<dyn Clock>,
+        on_change: Arc<dyn Fn(&EngineState) + Send + Sync>,
+        joined: Box<dyn FnOnce() + Send>,
+    ) -> Self {
+        Self::spawn(on_change, move |inbox, events, shared| {
+            let held = check_admissions_lock(&resolve_config_home(&config.home)).is_err();
+            let running = if held { resolve().ok() } else { None };
+            let Some(first) = running else {
+                super::supervise(&config, &*clock, inbox, events, shared);
+                return;
+            };
+            // Stop can arrive whilst the running gateway is being verified.
+            if matches!(inbox.try_recv(), Ok(Event::Stop)) {
+                return;
+            }
+            joined();
+            attach_loop(&resolve, &*clock, inbox, shared, Some(first));
         })
     }
 }

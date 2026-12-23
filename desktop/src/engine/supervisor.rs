@@ -40,7 +40,7 @@ mod attach_loop;
 const POLL: Duration = Duration::from_millis(250);
 
 const STOPPED_CLOSING: &str = "The engine was stopped because the app is closing.";
-const STOPPED_VOLATILE: &str = "The private engine could not claim durable prompt storage and was stopped to avoid dropping queued prompts. Close any other gateway or connect to it directly in Gateway settings.";
+const STOPPED_VOLATILE: &str = "The private engine could not claim durable prompt storage and was stopped to avoid dropping queued prompts. Stop any other gateway for this profile with `reformed gateway stop`, then reopen the app.";
 
 /// Signals delivered to the supervisor thread by the app, output pumps, and readiness probes.
 #[derive(Debug)]

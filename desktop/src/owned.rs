@@ -139,6 +139,11 @@ pub(crate) fn start_owned_with_discovery<R: Runtime>(
         return;
     }
     match discover(&home) {
+        // `--private-engine` leaves no choice in `background`, and it never joins.
+        Ok(config) if state.background.is_some() => {
+            let resolve: Resolve = Arc::new(move || crate::attach::resolve(&home));
+            start_private_or_join(app, config, resolve, None);
+        }
         Ok(config) => start_owned_with_config(app, config),
         Err(reason) => publish_if_active(app, "stopped", None, Some(reason)),
     }
@@ -189,6 +194,31 @@ pub(crate) fn start_attached_with_clock<R: Runtime>(
                 handle.state::<AppState>().fall_back(reason);
             }),
         )
+    });
+}
+
+/// Starts a private gateway, or joins the profile's shared gateway when that already runs.
+/// Closing the app never stops a gateway that it joined.
+pub(crate) fn start_private_or_join<R: Runtime>(
+    app: &AppHandle<R>,
+    config: Config,
+    resolve: Resolve,
+    clock: Option<Arc<dyn Clock>>,
+) {
+    let clock = clock.unwrap_or_else(|| Arc::new(SystemClock(std::time::Instant::now())));
+    let attach = (Arc::clone(&resolve), Arc::clone(&clock));
+    let handle = app.clone();
+    let joined = Box::new(move || {
+        let owned = handle.state::<OwnedGateway>();
+        let mut slot = owned
+            .inner
+            .lock()
+            .expect("owned gateway lock should not be poisoned");
+        slot.attach = Some(attach);
+        handle.state::<AppState>().join_shared();
+    });
+    start_supervised(app, None, |on_change| {
+        Supervisor::private_or_join(config, resolve, clock, on_change, joined)
     });
 }
 
