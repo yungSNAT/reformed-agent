@@ -106,7 +106,8 @@ mod tests {
         let mut sent = Vec::new();
         for tick in 0..=100 {
             let now = start + SECOND * tick / 10;
-            while pacer.is_ready(now) {
+            // The cap ends the test if the pacer never says stop.
+            while sent.len() < 20 && pacer.is_ready(now) {
                 pacer.record_line(now);
                 sent.push(tick);
             }

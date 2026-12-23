@@ -81,7 +81,10 @@ impl Session {
         adapter.set_inbound_sender(tx).await;
         let starting = Arc::clone(&adapter);
         let start = tokio::spawn(async move { starting.start().await });
-        let (stream, _) = listener.accept().await.expect("accept");
+        let (stream, _) = timeout(DEADLINE, listener.accept())
+            .await
+            .expect("accept deadline")
+            .expect("accept");
         let (reader, writer) = stream.into_split();
         let lines = BufReader::new(reader).lines();
         let mut server = Server { lines, writer };
@@ -171,10 +174,11 @@ async fn unverified_nicks_are_admitted_only_when_opted_in() {
 #[tokio::test]
 async fn lines_leave_room_for_the_relayed_sender_prefix() {
     let mut session = Session::joined(json!({})).await;
-    session
-        .adapter
-        .send_message("#test", &"x".repeat(800), None)
+    let message = "x".repeat(800);
+    let sending = session.adapter.send_message("#test", &message, None);
+    timeout(DEADLINE, sending)
         .await
+        .expect("send deadline")
         .expect("send");
     let relay_prefix = format!(":hermes!{}@{} ", "u".repeat(10), "h".repeat(63));
     let mut text = String::new();
