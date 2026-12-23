@@ -2,6 +2,8 @@
 
 #[path = "mock_replies.rs"]
 mod replies;
+#[path = "mock_settings.rs"]
+mod settings;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -219,7 +221,7 @@ fn build_state(
                     "Cedar **reply** 4242 <script>alert(1)</script>".to_owned(),
                 ),
             ],
-            defaults: replies::unset_defaults(),
+            defaults: settings::unset_defaults(),
         });
     }
     ServerState {
