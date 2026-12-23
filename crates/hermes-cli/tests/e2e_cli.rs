@@ -703,6 +703,51 @@ fn oneshot_reply() -> serde_json::Value {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn e2e_cli_oneshot_without_reply_text_exits_1() {
+    for (args, content) in [
+        (&[][..], serde_json::json!("")),
+        (&[][..], serde_json::json!(null)),
+        (&["--output-format", "json"][..], serde_json::json!(" \n")),
+    ] {
+        let mut reply = oneshot_reply();
+        reply["choices"][0]["message"]["content"] = content;
+        let (_dir, output) = run_oneshot_with(
+            tempfile::tempdir().expect("tempdir"),
+            &[],
+            args,
+            "",
+            vec![(200, reply)],
+            std::process::Stdio::piped(),
+        )
+        .await;
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert_eq!(
+            last_stderr_line(&output),
+            "Error: the model returned no reply text."
+        );
+        if !args.is_empty() {
+            let result: serde_json::Value =
+                serde_json::from_slice(&output.stdout).expect("json result");
+            assert_eq!(result["exit_code"], 1, "{result}");
+        }
+    }
+
+    // A turn limit set only in config still exits 0, whatever the last reply holds.
+    let mut reply = read_again_reply();
+    reply["choices"][0]["message"]["content"] = "".into();
+    let (_dir, output) = run_oneshot_with(
+        home_with_notes(),
+        &[],
+        &[],
+        "max_turns: 1\n",
+        vec![(200, reply)],
+        std::process::Stdio::piped(),
+    )
+    .await;
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn e2e_cli_oneshot_saves_session() {
     let (dir, output) = run_oneshot_against_mock(
         tempfile::tempdir().expect("tempdir"),
