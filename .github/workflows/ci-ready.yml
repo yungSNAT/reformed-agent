@@ -846,45 +846,44 @@ jobs:
             target: aarch64-apple-darwin
           - runner: macos-latest
             target: x86_64-apple-darwin
-    runs-on: ${{ matrix.runner }}
+    # Hosted Macs are scarce, so a pull request takes one here only when it needs it. One
+    # with no Rust change does not. Nor does an Apple silicon build that is not release
+    # sensitive, because macos-test's linked-home test builds and starts that program.
+    runs-on: >-
+      ${{ (github.event_name != 'pull_request' || needs.changes.result != 'success' ||
+      (needs.changes.outputs.rust_changed != 'false' &&
+      (matrix.target != 'aarch64-apple-darwin' || needs.changes.outputs.release_sensitive != 'false'))) &&
+      matrix.runner || 'ubuntu-latest' }}
     timeout-minutes: 60
     env:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: "0"
-      RUN_RUST: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.rust_changed != 'false' }}
     steps:
-      - name: Docs/metadata fast-pass
-        if: env.RUN_RUST != 'true'
-        run: echo "No Rust changes; fast-passed required macos-build (${{ matrix.target }}) check."
+      - name: Pass the required check without a Mac
+        if: runner.os != 'macOS'
+        run: echo "No Rust changes, or macos-test builds ${{ matrix.target }} for this pull request."
       - name: Checkout
-        if: env.RUN_RUST == 'true'
+        if: runner.os == 'macOS'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install the pinned Rust toolchain
-        if: env.RUN_RUST == 'true'
+        if: runner.os == 'macOS'
         run: |
           rustup toolchain install
           rustup target add ${{ matrix.target }}
       - name: Cache cargo
-        if: env.RUN_RUST == 'true'
+        if: runner.os == 'macOS'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           # Match the profile main saves, even for a dev build on a pull request.
           key: ${{ matrix.target }}-${{ matrix.target == 'x86_64-apple-darwin' && 'check' || 'release' }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build hermes
-        if: env.RUN_RUST == 'true' && matrix.target == 'aarch64-apple-darwin'
-        env:
-          BUILD_RELEASE: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.release_sensitive == 'true' }}
-        run: |
-          if [ "$BUILD_RELEASE" = "true" ]; then
-            cargo build --locked --release --target ${{ matrix.target }} -p hermes-cli
-          else
-            cargo build --locked --target ${{ matrix.target }} -p hermes-cli
-          fi
+        if: runner.os == 'macOS' && matrix.target == 'aarch64-apple-darwin'
+        run: cargo build --locked --release --target ${{ matrix.target }} -p hermes-cli
       - name: Check hermes
-        if: env.RUN_RUST == 'true' && matrix.target == 'x86_64-apple-darwin'
+        if: runner.os == 'macOS' && matrix.target == 'x86_64-apple-darwin'
         run: cargo check --locked --target ${{ matrix.target }} -p hermes-cli
 
   macos-test:
