@@ -272,6 +272,71 @@ async fn diagnostics_list_and_remove_local_reports_and_read_recent_logs() {
 }
 
 #[tokio::test]
+async fn doctor_says_why_config_yaml_is_not_used_without_quoting_it() {
+    const CANARY: &str = "canary-secret-6b1d0c9e";
+    let sandbox = tempfile::tempdir().unwrap();
+    let root = sandbox.path();
+    let config = root.join("hermes/config.yaml");
+    fs::create_dir(root.join("hermes")).unwrap();
+    let doctor = ["doctor", "--snapshot", "--snapshot-path", "doctor.json"];
+    let ignoring = [&["--ignore-user-config"], &doctor[..]].concat();
+    for (text, reason) in [
+        (
+            format!("model: example\napi_key: [{CANARY}\n"),
+            "not valid YAML: line 3, column 1",
+        ),
+        (
+            format!("model: example\nmax_turns: {CANARY}\n"),
+            "a setting is not valid: line 2, column 12",
+        ),
+        // The loader refuses this one, with an error that quotes the value.
+        (
+            format!("terminal:\n  backend: docker\nmax_turns: {CANARY}\n"),
+            "a setting is not valid: line 3, column 12",
+        ),
+        // The fault is in the variable's value, so it has no place in the file.
+        (
+            "model: example\nmax_turns: ${HERMES_HOME}\n".to_string(),
+            "a setting is not valid",
+        ),
+    ] {
+        fs::write(&config, text).unwrap();
+        let output = command(root, &doctor, 0).await;
+        assert!(
+            output.contains(&format!("\nconfig.yaml... ✗ ({reason})\n")),
+            "{output}"
+        );
+        let unused = format!("config.yaml was not used: {reason}");
+        assert!(
+            output.contains(&format!("  Loading config... ✗ ({unused})\n")),
+            "{output}"
+        );
+        let saved = fs::read_to_string(root.join("doctor.json")).unwrap();
+        assert!(!output.contains(CANARY), "{output}");
+        assert!(!saved.contains(CANARY), "{saved}");
+        let saved: Value = serde_json::from_str(&saved).unwrap();
+        assert_eq!(saved["config_summary"]["loaded"], false);
+        for (name, error) in [("config_yaml", reason), ("config_load", unused.as_str())] {
+            let checks = saved["checks"].as_array().unwrap();
+            let check = checks.iter().find(|check| check["name"] == name).unwrap();
+            assert_eq!(check["ok"], false, "{name}");
+            assert_eq!(check["error"], error, "{name}");
+        }
+    }
+    // A run that ignores the file loads without it.
+    let output = command(root, &ignoring, 0).await;
+    assert!(output.contains("  Loading config... ✓\n"), "{output}");
+
+    fs::remove_file(&config).unwrap();
+    fs::create_dir(&config).unwrap();
+    let output = command(root, &doctor, 0).await;
+    assert!(
+        output.contains("\nconfig.yaml... ✗ (cannot be read: "),
+        "{output}"
+    );
+}
+
+#[tokio::test]
 async fn doctor_snapshot_verification_detects_tampering_and_key_rotation() {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -358,4 +423,43 @@ async fn doctor_snapshot_verification_detects_tampering_and_key_rotation() {
     let after_rotation: Value = serde_json::from_str(&command(root, &verify, 0).await).unwrap();
     assert_eq!(after_rotation["ok"], false);
     assert_eq!(after_rotation["code"], "signature_mismatch");
+}
+
+#[tokio::test]
+async fn profile_export_redacts_handwritten_credentials_and_preserves_env_refs() {
+    let sandbox = tempfile::tempdir().expect("tempdir");
+    let root = sandbox.path();
+    let profiles = root.join("hermes/profiles");
+    fs::create_dir_all(&profiles).expect("profiles dir");
+    let secret_yaml = "\
+name: ops
+model: offline:ops
+api_key: handwritten-live-key
+env_token: '${OPS_TOKEN}'
+api_key_env: OPS_TOKEN
+base_url: https://ops:supersecret@api.example.com/v1
+";
+    fs::write(profiles.join("ops.yaml"), secret_yaml).expect("write profile");
+
+    let out = command(
+        root,
+        &["profile", "export", "ops", "--output", "ops.export.yaml"],
+        0,
+    )
+    .await;
+    assert!(out.contains("Exported profile 'ops'"), "{out}");
+
+    let exported = fs::read_to_string(root.join("ops.export.yaml")).expect("read exported");
+    assert!(!exported.contains("handwritten-live-key"), "{exported}");
+    assert!(!exported.contains("supersecret"), "{exported}");
+    let parsed: serde_yaml::Value = serde_yaml::from_str(&exported).expect("parse exported");
+    assert_eq!(parsed["name"].as_str(), Some("ops"));
+    assert_eq!(parsed["model"].as_str(), Some("offline:ops"));
+    assert_eq!(parsed["api_key"].as_str(), Some("[REDACTED]"));
+    assert_eq!(parsed["env_token"].as_str(), Some("${OPS_TOKEN}"));
+    assert_eq!(parsed["api_key_env"].as_str(), Some("OPS_TOKEN"));
+    assert_eq!(
+        parsed["base_url"].as_str(),
+        Some("https://[REDACTED]@api.example.com/v1")
+    );
 }

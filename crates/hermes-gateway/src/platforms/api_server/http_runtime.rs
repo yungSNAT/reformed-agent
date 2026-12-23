@@ -211,20 +211,13 @@ async fn handle_connection(
         }
         ("GET", _) if parse_run_events_path(path).is_some() => {
             let run_id = parse_run_events_path(path).expect("guard checked path");
-            let record = wait_for_run_event_snapshot(runtime.run_store.clone(), run_id).await;
-            if let Some(record) = record {
-                let header = sse_http_header();
-                writer.write_all(header.as_bytes()).await?;
-                let data = run_events_sse_body(&record);
-                writer.write_all(data.as_bytes()).await?;
-            } else {
-                write_json(
-                    &mut writer,
-                    HTTP_NOT_FOUND,
-                    &api_error("Run not found", "not_found", 404),
-                )
-                .await?;
-            }
+            handle_get_run_events(
+                &mut writer,
+                &runtime,
+                run_id,
+                req.headers.single("last-event-id"),
+            )
+            .await?;
         }
         ("GET", _) if parse_get_run_path(path).is_some() => {
             let run_id = parse_get_run_path(path).expect("guard checked path");

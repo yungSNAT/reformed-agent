@@ -655,6 +655,36 @@ mod tests {
         assert_eq!(cfg.auth_token.as_deref(), Some("platform-token"));
     }
 
+    #[cfg(feature = "gateway-api-server")]
+    #[test]
+    fn api_server_token_reference_in_config_yaml_expands() {
+        if !crate::isolated_test_profile::enter(
+            "tests::api_server_token_reference_in_config_yaml_expands",
+        ) {
+            return;
+        }
+        let home = hermes_home();
+        std::fs::write(home.join(".env"), "API_SERVER_KEY=from-env-file\n").unwrap();
+        std::fs::write(
+            home.join("config.yaml"),
+            "platforms:\n  api_server:\n    port: 9123\n    auth_token: ${API_SERVER_KEY}\n",
+        )
+        .unwrap();
+
+        let adapter_config =
+            || build_api_server_config(&load_config(None).unwrap().platforms["api_server"]);
+        let cfg = adapter_config();
+        assert_eq!(cfg.port, 9123);
+        assert_eq!(cfg.auth_token.as_deref(), Some("from-env-file"));
+
+        std::fs::remove_file(home.join(".env")).unwrap();
+        std::env::set_var("API_SERVER_KEY", "from-environment");
+        assert_eq!(
+            adapter_config().auth_token.as_deref(),
+            Some("from-environment")
+        );
+    }
+
     #[test]
     fn cron_deliver_config_preserves_chat_id_and_telegram_thread_env() {
         let _guard = env_lock();
@@ -1607,6 +1637,8 @@ mod tests {
     include!("tests/uninstall.rs");
 
     include!("tests/storage_cli_contract.rs");
+
+    include!("tests/runtime_startup.rs");
 
     mod env_profile_diagnostics;
 }

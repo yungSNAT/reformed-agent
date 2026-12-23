@@ -4,20 +4,38 @@
 
 /// How long the provider keeps a cached prompt prefix after its last use.
 /// Applies to Claude models, whose requests carry explicit cache markers.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub enum PromptCacheTtl {
-    /// The provider's default lifetime; requests carry no `ttl`.
-    #[default]
+    /// Pin the 5-minute lifetime; requests carry no `ttl`.
     #[serde(rename = "5m")]
     FiveMinutes,
-    /// The 1-hour tier: cache writes cost 2x base input instead of 1.25x.
+    /// Pin the 1-hour tier: cache writes cost 2x base input instead of 1.25x.
     #[serde(rename = "1h")]
     OneHour,
-    /// `1h` for a chat a person types into, from its first request after its
-    /// 5-minute entry expired; `5m` before that and for sub-agents and
-    /// machine-paced platforms. Opt-in: it can cost more than `5m`.
+    /// Upstream v1.0 default: `1h` for a chat a person types into, from its
+    /// first request after its 5-minute entry expired; `5m` before that and
+    /// for sub-agents and machine-paced platforms.
+    #[default]
     #[serde(rename = "auto")]
     Auto,
+}
+
+impl<'de> Deserialize<'de> for PromptCacheTtl {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "5m" => Ok(Self::FiveMinutes),
+            "1h" => Ok(Self::OneHour),
+            "auto" => Ok(Self::Auto),
+            other => Err(serde::de::Error::unknown_variant(
+                other,
+                &["auto", "5m", "1h"],
+            )),
+        }
+    }
 }
 
 impl PromptCacheTtl {
