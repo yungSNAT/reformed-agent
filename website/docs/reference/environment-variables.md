@@ -382,6 +382,7 @@ These related settings are in `config.yaml`:
 
 | Variable | Description |
 |----------|-------------|
+| `HERMES_ALLOW_SECRET_STDOUT` | Set to `1` to let commands such as `reformed config show` print secret values in full. By default they are masked. |
 | `HERMES_TUI_RESUME` | Session ID for the TypeScript TUI to resume at launch instead of starting a new session. Takes priority over `display.tui_auto_resume_recent`. The TypeScript TUI runs from the `ui-tui` folder of a source checkout. |
 | `HERMES_TUI_LIGHT` | Set the TypeScript TUI to light (`1`) or dark (`0`). This setting takes priority over the other theme hints. |
 | `HERMES_TUI_THEME` | Choose `light` or `dark` for the TypeScript TUI. |

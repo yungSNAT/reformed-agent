@@ -103,7 +103,7 @@ reformed chat [flags]
 ```
 reformed setup [section]      Interactive wizard (model|terminal|gateway|tools|agent)
 reformed model                Interactive model/provider picker
-reformed config               View current config
+reformed config               View current config (secret values show as ***)
 reformed config edit          Open config.yaml in $EDITOR
 reformed config set KEY VAL   Set a config value
 reformed config path          Print config.yaml path
