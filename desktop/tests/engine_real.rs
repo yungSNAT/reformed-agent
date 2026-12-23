@@ -17,13 +17,17 @@ use std::sync::mpsc::channel;
 use std::time::Duration;
 use std::time::Instant;
 
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 use serde_json::json;
+use tauri::App;
 use tauri::Listener;
+use tauri::WebviewWindow;
 use tauri::WebviewWindowBuilder;
 use tauri::ipc::CallbackFn;
 use tauri::ipc::InvokeBody;
 use tauri::test::INVOKE_KEY;
+use tauri::test::MockRuntime;
 use tauri::test::get_ipc_response;
 use tauri::test::mock_builder;
 use tauri::test::mock_context;
@@ -209,14 +213,13 @@ fn wait_owned_outcome(slot: &Arc<Mutex<Option<ConnectOutcome>>>) -> ConnectOutco
         .expect("owned lifecycle should connect to real engine")
 }
 
-#[test]
-fn real_engine_runs_through_tauri_owned_lifecycle_and_shuts_down_on_exit() {
-    let Some(engine) = require_or_skip_engine() else {
-        return;
-    };
-    let home = TempDir::new().expect("tempdir");
-    let cfg = isolated_config(&engine, home.path(), Arc::new(Mutex::new(Vec::new())));
-    let state = AppState::with_home(false, false, None, Some(home.path().to_path_buf()));
+/// Opens a mock window that owns `engine` and waits until it is connected.
+fn open_owned_window(
+    engine: &Path,
+    home: &Path,
+) -> (App<MockRuntime>, WebviewWindow<MockRuntime>, ConnectOutcome) {
+    let cfg = isolated_config(engine, home, Arc::new(Mutex::new(Vec::new())));
+    let state = AppState::with_home(false, false, None, Some(home.to_path_buf()));
     let app = ipc::configure_builder(mock_builder(), state)
         .build(mock_context(noop_assets()))
         .expect("mock tauri app");
@@ -235,29 +238,77 @@ fn real_engine_runs_through_tauri_owned_lifecycle_and_shuts_down_on_exit() {
 
     owned::start_owned_with_config(app.handle(), cfg);
     let outcome = wait_owned_outcome(&connected);
+    (app, webview, outcome)
+}
+
+fn invoke<T: DeserializeOwned>(webview: &WebviewWindow<MockRuntime>, cmd: &str, body: Value) -> T {
+    let req = InvokeRequest {
+        cmd: cmd.to_owned(),
+        callback: CallbackFn(0),
+        error: CallbackFn(1),
+        url: webview.url().expect("webview url"),
+        body: InvokeBody::Json(body),
+        headers: Default::default(),
+        invoke_key: INVOKE_KEY.to_owned(),
+    };
+    get_ipc_response(webview, req)
+        .expect("IPC command must succeed")
+        .deserialize()
+        .expect("IPC reply must have the expected shape")
+}
+
+#[test]
+fn real_engine_runs_through_tauri_owned_lifecycle_and_shuts_down_on_exit() {
+    let Some(engine) = require_or_skip_engine() else {
+        return;
+    };
+    let home = TempDir::new().expect("tempdir");
+    let (app, webview, outcome) = open_owned_window(&engine, home.path());
     assert_eq!(outcome.status.state, "connected");
     assert_eq!(outcome.status.protocol, GATEWAY_PROTOCOL);
     let addr = resolve_loopback_target(outcome.status.endpoint.as_deref().expect("endpoint"))
         .expect("valid endpoint")
         .addr;
 
-    let req = InvokeRequest {
-        cmd: "list_sessions".to_owned(),
-        callback: CallbackFn(0),
-        error: CallbackFn(1),
-        url: webview.url().expect("webview url"),
-        body: InvokeBody::Json(json!({})),
-        headers: Default::default(),
-        invoke_key: INVOKE_KEY.to_owned(),
-    };
-    let page: SessionListPage = get_ipc_response(&webview, req)
-        .expect("list_sessions IPC must succeed")
-        .deserialize()
-        .expect("valid SessionListPage");
+    let page: SessionListPage = invoke(&webview, "list_sessions", json!({}));
     assert!(page.sessions.is_empty());
 
     owned::shutdown(app.handle());
     assert_port_closes_within_10s(addr);
+}
+
+#[test]
+fn real_engine_sets_and_clears_the_model_of_a_new_chat() {
+    const MODEL: &str = "ollama:llama3:8b";
+    let Some(engine) = require_or_skip_engine() else {
+        return;
+    };
+    let home = TempDir::new().expect("tempdir");
+    let (app, webview, _) = open_owned_window(&engine, home.path());
+
+    let fresh: Value = invoke(&webview, "session_settings", json!({ "sessionId": null }));
+    assert_eq!(fresh["session"], Value::Null);
+
+    let chosen: Value = invoke(
+        &webview,
+        "update_session_settings",
+        json!({ "sessionId": null, "setting": "model", "value": MODEL }),
+    );
+    assert_eq!(chosen["error"], Value::Null);
+    assert_eq!(chosen["session"]["override"]["model"], MODEL);
+
+    let sid = &chosen["session"]["session_id"];
+    let cleared: Value = invoke(
+        &webview,
+        "update_session_settings",
+        json!({ "sessionId": sid, "setting": "model", "value": null }),
+    );
+    assert_eq!(cleared["error"], Value::Null);
+    let settings: Value = invoke(&webview, "session_settings", json!({ "sessionId": sid }));
+    assert_eq!(&settings["session"]["session_id"], sid);
+    assert_eq!(settings["session"]["override"]["model"], Value::Null);
+
+    owned::shutdown(app.handle());
 }
 
 #[test]

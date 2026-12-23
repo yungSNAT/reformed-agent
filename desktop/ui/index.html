@@ -191,6 +191,27 @@
                   Stop
                 </button>
               </div>
+
+              <div class="chat-settings">
+                <div class="field-group">
+                  <label for="chat-model">Model</label>
+                  <select
+                    id="chat-model"
+                    aria-describedby="chat-settings-hint chat-settings-error"
+                    disabled
+                  ></select>
+                </div>
+                <div class="field-group">
+                  <label for="chat-effort">Effort</label>
+                  <select
+                    id="chat-effort"
+                    aria-describedby="chat-settings-hint chat-settings-error"
+                    disabled
+                  ></select>
+                </div>
+              </div>
+              <p id="chat-settings-hint" class="field-hint">Changes apply from your next message.</p>
+              <p id="chat-settings-error" class="field-error" role="alert" hidden></p>
             </form>
           </div>
         </div>

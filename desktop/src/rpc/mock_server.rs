@@ -76,6 +76,8 @@ pub(super) struct MockSession {
     pub(super) id: String,
     pub(super) title: String,
     pub(super) messages: Vec<(String, String)>,
+    /// The chat's own model and effort, as `session.defaults.get` reports them.
+    pub(super) defaults: Value,
 }
 
 /// Async loopback mock gateway running on an ephemeral `127.0.0.1` port.
@@ -201,6 +203,7 @@ fn build_state(
                     "Cedar **reply** 4242 <script>alert(1)</script>".to_owned(),
                 ),
             ],
+            defaults: replies::unset_defaults(),
         });
     }
     ServerState {

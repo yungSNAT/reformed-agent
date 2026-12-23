@@ -36,6 +36,9 @@ export const history = (id, messages = []) => ({
 export const message = (id, content) => ({
   id, content, role: "assistant", status: "complete", blocks: [],
 });
+export const settings = (overrides = {}) => ({
+  providers: [], provider: "", model: "", session: null, ...overrides,
+});
 export const info = {
   theme: "system",
   version: "1.2.3",
@@ -56,6 +59,7 @@ function nativeHost(commands, calls, errors) {
     gateway_status: () => standby,
     first_frame_ready: () => {},
     recovery_notice: () => ({ lines: [], dismissible: false }),
+    session_settings: () => settings(),
     "plugin:event|listen": ({ event, handler }) => {
       listeners.set(event, callbacks.get(handler));
       return handler;

@@ -48,6 +48,8 @@ use crate::state::ThemePreference;
 
 #[path = "ipc_connect.rs"]
 mod connect;
+#[path = "ipc_settings.rs"]
+mod settings;
 
 const ATTACH_MANAGED: &str = "Attach mode connects to the shared gateway on its own.";
 const ATTACH_RESTARTED: &str =
@@ -464,6 +466,10 @@ pub fn configure_builder<R: Runtime>(builder: Builder<R>, state: AppState) -> Bu
                     dispatch_async(invoke, |app, args: SessionIdArgs| {
                         cancel_turn(app, args.session_id)
                     });
+                }
+                "session_settings" => dispatch_async(invoke, settings::session_settings),
+                "update_session_settings" => {
+                    dispatch_async(invoke, settings::update_session_settings);
                 }
                 _ => return dispatch_sync_command(invoke),
             }

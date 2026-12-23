@@ -196,7 +196,8 @@ button {
   transition: transform 150ms ease, border-color 150ms ease;
 }
 
-button:disabled {
+button:disabled,
+select:disabled {
   background-color: var(--neutral-fill);
   color: var(--neutral-text);
   border: 1px solid var(--frame);
@@ -445,6 +446,23 @@ button:disabled {
   padding-top: var(--space-3);
 }
 
+.chat-settings {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  margin: var(--space-4) 0 var(--space-2);
+}
+
+.chat-settings .field-group {
+  flex: 1 1 200px;
+  min-width: 0;
+  margin-bottom: 0;
+}
+
+#chat-settings-error {
+  margin-top: var(--space-2);
+}
+
 .markdown-sandbox summary {
   cursor: pointer;
   font-weight: 600;
@@ -481,6 +499,7 @@ label {
 }
 
 input[type="url"],
+select,
 textarea {
   width: 100%;
   min-width: 0;

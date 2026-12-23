@@ -11,6 +11,8 @@ const GATEWAY_CONNECTED_EVENT = "desktop://gateway-connected";
 const SESSION_PAGE_SIZE = 50;
 const MAX_BUFFERED_SESSIONS = 64;
 const MAX_BUFFERED_EVENTS_PER_SESSION = 512;
+// Offered until a chat exists and the gateway can say which levels its model supports.
+const NEW_CHAT_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 const SAMPLE_MARKDOWN = [
   "# Reformed Agent Desktop",
   "",
@@ -65,6 +67,19 @@ const SAMPLE_MARKDOWN = [
 
 /**
  * @typedef {{
+ *   providers: Array<{ slug: string; source: string; models: string[] }>;
+ *   provider: string;
+ *   model: string;
+ *   session: {
+ *     session_id: string;
+ *     override: { model: string | null; reasoning_effort: string | null };
+ *     supported_efforts: string[];
+ *   } | null;
+ * }} ChatSettings
+ */
+
+/**
+ * @typedef {{
  *   view: string;
  *   theme: string;
  *   motto: string;
@@ -87,6 +102,9 @@ const SAMPLE_MARKDOWN = [
  *   messages: ChatMessage[];
  *   streaming: boolean;
  *   pendingSend: PendingSendContext | null;
+ *   chatSettings: ChatSettings | null;
+ *   chatSettingsBusy: "" | "loading" | "saving";
+ *   chatSettingsGen: number;
  * }} AppState
  */
 
@@ -114,6 +132,9 @@ const appState = {
   messages: [],
   streaming: false,
   pendingSend: null,
+  chatSettings: null,
+  chatSettingsBusy: "",
+  chatSettingsGen: 0,
 };
 let pendingSendSeq = 0;
 
@@ -501,6 +522,121 @@ function updateStreamingControls(isStreaming) {
   } else {
     setBadge(badge, "Idle", "badge-neutral");
   }
+  syncChatSettings();
+}
+
+// The gateway reads the text before the first colon as the provider, so `llama3:8b` needs one.
+function qualifiedModel(provider, model) {
+  return model.startsWith(`${provider}:`) ? model : `${provider}:${model}`;
+}
+
+function fillChatSelect(select, defaultLabel, values, chosen) {
+  const options = [["", defaultLabel]];
+  for (const value of new Set(chosen ? [...values, chosen] : values)) {
+    options.push([value, value]);
+  }
+  select.replaceChildren(
+    ...options.map(([value, label]) => {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = label;
+      return option;
+    })
+  );
+  select.value = chosen || "";
+}
+
+// Rebuilding closes an open list, so call this only after a load or a save.
+function renderChatSettings(error = "") {
+  const settings = appState.chatSettings;
+  const own = settings?.session?.override;
+  const providers = settings?.providers ?? [];
+  fillChatSelect(
+    document.getElementById("chat-model"),
+    settings?.model ? `Default (${qualifiedModel(settings.provider, settings.model)})` : "Default",
+    providers.flatMap(({ slug, models }) => models.map((model) => qualifiedModel(slug, model))),
+    own?.model
+  );
+  fillChatSelect(
+    document.getElementById("chat-effort"),
+    "Automatic",
+    settings?.session?.supported_efforts ?? NEW_CHAT_EFFORTS,
+    own?.reasoning_effort
+  );
+  const errorEl = document.getElementById("chat-settings-error");
+  errorEl.textContent = error;
+  errorEl.hidden = !error;
+}
+
+function syncChatSettings() {
+  const pending = appState.pendingSend;
+  const model = document.getElementById("chat-model");
+  const effort = document.getElementById("chat-effort");
+  model.disabled =
+    !appState.gatewayConnected ||
+    !appState.chatSettings ||
+    Boolean(appState.chatSettingsBusy) ||
+    pending?.targetSessionId === null;
+  effort.disabled = model.disabled || effort.options.length === 1;
+  document.getElementById("chat-send-btn").disabled =
+    Boolean(pending) || appState.chatSettingsBusy === "saving";
+}
+
+async function loadChatSettings() {
+  const generation = ++appState.chatSettingsGen;
+  let error = "";
+  appState.chatSettings = null;
+  appState.chatSettingsBusy = appState.gatewayConnected ? "loading" : "";
+  syncChatSettings();
+  if (appState.gatewayConnected) {
+    try {
+      const settings = await invokeCommand("session_settings", {
+        sessionId: appState.activeSessionId,
+      });
+      if (generation !== appState.chatSettingsGen) return;
+      appState.chatSettings = settings;
+    } catch (err) {
+      if (generation !== appState.chatSettingsGen) return;
+      error = `Could not load the model settings: ${String(err)}`;
+    }
+  }
+  appState.chatSettingsBusy = "";
+  renderChatSettings(error);
+  syncChatSettings();
+}
+
+// Resolves to whether the gateway applied the change to the chat still on screen.
+async function changeChatSetting(setting, value) {
+  const generation = ++appState.chatSettingsGen;
+  // Disabling the list for the save drops its focus.
+  const focused = document.activeElement;
+  let error = "";
+  appState.chatSettingsBusy = "saving";
+  syncChatSettings();
+  try {
+    const update = await invokeCommand("update_session_settings", {
+      sessionId: appState.activeSessionId,
+      setting,
+      value: value || null,
+    });
+    if (generation !== appState.chatSettingsGen) return false;
+    appState.activeSessionId = update.session.session_id;
+    appState.chatSettings.session = update.session;
+    if (update.error) {
+      error = `Could not change this setting: ${update.error}.`;
+      if (setting === "model" && update.session.override.reasoning_effort) {
+        error += " Set Effort to Automatic, then choose the model again.";
+      }
+    }
+  } catch (err) {
+    if (generation !== appState.chatSettingsGen) return false;
+    error = `Could not change this setting: ${String(err)}`;
+  }
+  appState.chatSettingsBusy = "";
+  renderChatSettings(error);
+  syncChatSettings();
+  if (document.activeElement === document.body) focused.focus();
+  return !error;
 }
 
 function renderTranscript() {
@@ -565,14 +701,13 @@ function renderTranscript() {
 
 function applySessionHistory(history) {
   appState.pendingSend = null;
-  const sendBtn = document.getElementById("chat-send-btn");
-  if (sendBtn) sendBtn.disabled = false;
   if (!history) {
     appState.activeSessionId = null;
     appState.messages = [];
     updateStreamingControls(false);
     renderSessionSidebar();
     renderTranscript();
+    void loadChatSettings();
     return;
   }
   appState.activeSessionId = history.session_id;
@@ -580,6 +715,7 @@ function applySessionHistory(history) {
   updateStreamingControls(Boolean(history.running));
   renderSessionSidebar();
   renderTranscript();
+  void loadChatSettings();
 }
 
 function bufferPendingStreamEvent(event) {
@@ -734,8 +870,6 @@ function handleStreamEvent(event) {
       appState.gatewayEventEpoch += 1;
       appState.gatewayConnected = false;
       appState.pendingSend = null;
-      const sendBtn = document.getElementById("chat-send-btn");
-      if (sendBtn) sendBtn.disabled = false;
       appState.selectionGen += 1;
       invalidateSessionRequests();
       updateStreamingControls(false);
@@ -882,12 +1016,11 @@ async function handleSelectSession(sessionId) {
 
 async function handleSendMessage(event) {
   event.preventDefault();
-  if (appState.pendingSend) {
+  if (appState.pendingSend || appState.chatSettingsBusy === "saving") {
     return;
   }
   const inputEl = document.getElementById("chat-input");
   const errorEl = document.getElementById("chat-error");
-  const sendBtn = document.getElementById("chat-send-btn");
   const text = inputEl ? inputEl.value.trim() : "";
 
   if (errorEl) {
@@ -922,8 +1055,8 @@ async function handleSendMessage(event) {
   appState.messages.push(optimisticMsg);
   if (inputEl) inputEl.value = "";
   renderTranscript();
+  syncChatSettings();
 
-  if (sendBtn) sendBtn.disabled = true;
   try {
     const ack = await invokeCommand("send_message", {
       sessionId: targetSessionId,
@@ -953,6 +1086,7 @@ async function handleSendMessage(event) {
       }
       renderSessionSidebar();
       renderTranscript();
+      if (targetSessionId === null) void loadChatSettings();
     }
     void refreshSessions();
   } catch (err) {
@@ -974,7 +1108,7 @@ async function handleSendMessage(event) {
       }
     }
   } finally {
-    if (sendBtn) sendBtn.disabled = Boolean(appState.pendingSend);
+    syncChatSettings();
     void refreshRecoveryNotice();
   }
 }
@@ -1401,6 +1535,13 @@ function wireEvents() {
     });
   }
 
+  document.getElementById("chat-model").addEventListener("change", (event) => {
+    void changeChatSetting("model", event.target.value);
+  });
+  document.getElementById("chat-effort").addEventListener("change", (event) => {
+    void changeChatSetting("reasoning_effort", event.target.value);
+  });
+
   const renderBtn = document.getElementById("md-render-btn");
   if (renderBtn) {
     renderBtn.addEventListener("click", () => {
@@ -1502,6 +1643,7 @@ async function bootstrap() {
       if (gwStatus.state === "connected") {
         appState.gatewayConnected = true;
         updateStreamingControls(false);
+        void loadChatSettings();
         void refreshRecoveryNotice();
         await refreshSessions();
         if (
