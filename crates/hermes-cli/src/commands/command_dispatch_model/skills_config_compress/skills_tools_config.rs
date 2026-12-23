@@ -32,12 +32,24 @@ fn parse_skills_slash_invocation(args: &[&str]) -> Result<SkillsSlashInvocation,
             name: build_joined(rest),
             extra: None,
         },
-        "search" | "install" | "inspect" | "uninstall" | "remove" | "publish" | "subscribe"
-        | "reset" => SkillsSlashInvocation {
-            action: Some(action),
-            name: build_joined(rest),
-            extra: None,
-        },
+        "search" | "install" | "inspect" | "remove" | "publish" | "subscribe" => {
+            SkillsSlashInvocation {
+                action: Some(action),
+                name: build_joined(rest),
+                extra: None,
+            }
+        }
+        "uninstall" | "reset" => {
+            let (yes, name): (Vec<&str>, Vec<&str>) = rest
+                .iter()
+                .copied()
+                .partition(|value| matches!(value.to_ascii_lowercase().as_str(), "--yes" | "-y"));
+            SkillsSlashInvocation {
+                action: Some(action),
+                name: build_joined(&name),
+                extra: (!yes.is_empty()).then(|| "--yes".to_string()),
+            }
+        }
         "sync" => SkillsSlashInvocation {
             action: Some(action),
             name: None,
@@ -96,11 +108,9 @@ fn parse_skills_slash_invocation(args: &[&str]) -> Result<SkillsSlashInvocation,
     Ok(parsed)
 }
 
-async fn run_skills_subcommand_via_cli(
-    invocation: &SkillsSlashInvocation,
-) -> Result<String, AgentError> {
-    let exe = std::env::current_exe()
-        .map_err(|e| AgentError::Io(format!("Could not determine current executable: {}", e)))?;
+/// The CLI call for a `/skills` command. The call has no terminal to ask on, so `uninstall` and
+/// `reset` are refused unless the user typed `--yes`.
+fn skills_cli_command(exe: &Path, invocation: &SkillsSlashInvocation) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new(exe);
     cmd.arg("skills");
     if let Some(action) = invocation.action.as_deref() {
@@ -112,7 +122,7 @@ async fn run_skills_subcommand_via_cli(
     if let Some(extra) = invocation.extra.as_deref() {
         if matches!(
             invocation.action.as_deref(),
-            Some("opt-out" | "opt-in" | "update")
+            Some("opt-out" | "opt-in" | "update" | "uninstall" | "reset")
         ) {
             for arg in extra.split_whitespace() {
                 cmd.arg(arg);
@@ -121,10 +131,15 @@ async fn run_skills_subcommand_via_cli(
             cmd.arg("--extra").arg(extra);
         }
     }
-    if matches!(invocation.action.as_deref(), Some("uninstall" | "reset")) {
-        // The runner has no terminal to ask on. Typing the command in the chat is the consent.
-        cmd.arg("--yes");
-    }
+    cmd
+}
+
+async fn run_skills_subcommand_via_cli(
+    invocation: &SkillsSlashInvocation,
+) -> Result<String, AgentError> {
+    let exe = std::env::current_exe()
+        .map_err(|e| AgentError::Io(format!("Could not determine current executable: {}", e)))?;
+    let cmd = skills_cli_command(&exe, invocation);
     skills_cli_runner::run_skills_cli(cmd, invocation.action.as_deref()).await
 }
 

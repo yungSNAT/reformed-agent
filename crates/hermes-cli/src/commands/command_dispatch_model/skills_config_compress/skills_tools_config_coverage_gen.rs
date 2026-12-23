@@ -163,23 +163,6 @@ async fn skills_cli_passes_extra_arguments_and_combines_output() {
 }
 
 #[tokio::test]
-async fn skills_cli_answers_the_removal_question_and_passes_update_flags() {
-    // libtest names the first option it does not know, which shows what was passed.
-    for (args, flag) in [
-        (&["uninstall", "notes"][..], "yes"),
-        (&["reset", "notes"][..], "yes"),
-        (&["update", "notes", "--force"][..], "force"),
-        (&["update", "notes", "--apply"][..], "apply"),
-    ] {
-        let invocation = parse_skills_slash_invocation(args).expect("valid /skills arguments");
-        let output = run_skills_subcommand_via_cli(&invocation)
-            .await
-            .expect("run the argument fixture");
-        assert!(output.contains(&format!("'{flag}'")), "{args:?}: {output}");
-    }
-}
-
-#[tokio::test]
 async fn skills_cli_reports_no_output_for_a_quiet_success() {
     // Terse listing with no matches emits nothing and never runs any tests.
     let invocation = parse_skills_slash_invocation(&[

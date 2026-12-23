@@ -92,7 +92,7 @@ Type `/` to open the completion menu. Type command names in lower case. You can 
 | `/toolsets` | Prints the toolsets configured for each platform. |
 | `/toolcards export` | Writes the tool cards from this session to `logs/toolcards-export.txt`. |
 | `/simulate [status\|<tool> [json]]` | Prints what the tool policy would decide for a call. It does not run the tool. |
-| `/skills [subcommand]` (aliases: `/skill`, `/curator`) | Lists installed skills. Subcommands include `browse`, `search`, `inspect`, `install`, `uninstall`, `check` and `update`. `update` only lists updates unless you add `--apply`, and keeps skills you have edited unless you add `--force`. |
+| `/skills [subcommand]` (aliases: `/skill`, `/curator`) | Lists installed skills. Subcommands include `browse`, `search`, `inspect`, `install`, `uninstall`, `check` and `update`. `update` only lists updates unless you add `--apply`, and keeps skills you have edited unless you add `--force`. `uninstall` and `reset` delete nothing unless you add `--yes`. |
 | `/bundles` | Lists skill bundles, which load several skills at once. |
 | `/learn <text>` | Records a lesson in the learning ledger and adds it to the next turn. |
 | `/refine [focus]` | Reviews this conversation in the background and saves lessons to memory and skills. |
