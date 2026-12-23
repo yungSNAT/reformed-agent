@@ -473,17 +473,50 @@ impl Gateway {
     }
 
     /// Start all registered and enabled platform adapters.
+    ///
+    /// An adapter that fails is logged by name and does not stop the others.
+    /// `platform_reconnect_watcher` tries it again whilst it is not running.
+    ///
+    /// # Errors
+    ///
+    /// Returns the last adapter's error when adapters are registered and none starts.
     pub async fn start_all(&self) -> Result<(), GatewayError> {
         let adapters = self.adapters.read().await;
+        let mut started = 0;
+        let mut last_error = None;
         for (name, adapter) in adapters.iter() {
             info!("Starting platform adapter: {}", name);
-            if let Err(e) = adapter.start().await {
-                error!("Failed to start adapter '{}': {}", name, e);
-                return Err(e);
+            match adapter.start().await {
+                Ok(()) => started += 1,
+                Err(e) => {
+                    error!("Failed to start adapter '{}': {}", name, e);
+                    last_error = Some(e);
+                }
             }
         }
-        info!("All platform adapters started successfully");
-        Ok(())
+        info!("Started {started} of {} platform adapters", adapters.len());
+        match last_error {
+            Some(e) if started == 0 => Err(e),
+            _ => Ok(()),
+        }
+    }
+
+    /// Monitors adapter health and attempts reconnect through stop/start.
+    pub async fn platform_reconnect_watcher(&self, interval_secs: u64) {
+        let mut ticker =
+            tokio::time::interval(std::time::Duration::from_secs(interval_secs.max(20)));
+        loop {
+            ticker.tick().await;
+            let snapshot = self.adapters.read().await.clone();
+            for (name, adapter) in snapshot {
+                if !adapter.is_running() {
+                    tracing::warn!(platform = %name, "Adapter appears offline, reconnecting");
+                    if let Err(e) = adapter.start().await {
+                        warn!("Failed to reconnect adapter '{}': {}", name, e);
+                    }
+                }
+            }
+        }
     }
 
     /// Stop all platform adapters gracefully.

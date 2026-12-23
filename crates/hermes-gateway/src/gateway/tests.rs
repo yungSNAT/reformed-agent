@@ -1720,4 +1720,5 @@ mod compress_recovery_fencing;
 mod hook_lifecycle;
 mod routing_contract;
 mod runtime_controls;
+mod start_all;
 mod yolo_gate;
