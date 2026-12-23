@@ -615,6 +615,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_index_that_cannot_be_used_is_not_searched() {
+        let (tmp, _backend) = backend_with_db();
+        let conn = db_conn(&tmp);
+        insert_session(&conn, "indexed", None, None, None, None, "2026-01-01T00:00:00Z");
+        insert_message(&conn, "indexed", "user", "kilo nectarine");
+        let backend = SqliteSessionSearchBackend::from_open_connection(conn, false);
+
+        let output = backend
+            .search(Some("nectarine"), None, 5, None)
+            .await
+            .expect("search");
+        assert_eq!(parsed(&output)["count"], 0, "{output}");
+        assert_eq!(parsed(&output)["search_degraded"], "fts5_unavailable");
+    }
+
+    #[tokio::test]
     async fn search_ignores_inactive_rewound_messages() {
         let (_tmp, backend) = backend_with_db();
         backend.with_open_conn(|conn| {
