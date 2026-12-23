@@ -308,7 +308,10 @@ async fn a_missing_price_preserves_token_counts_but_never_reports_a_partial_tota
     );
     follow_up_agent.set_session_spent_usd(agent.last_run_known_cost_usd());
     follow_up_agent.set_session_spend_unconfirmed(agent.last_run_spend_unconfirmed());
-    let stopped = run_in_loop(&follow_up_agent, vec![Message::user("continue")], false);
+    let stopped = follow_up_agent
+        .run(vec![Message::user("continue")], None)
+        .await
+        .unwrap();
     assert!(!stopped.finished_naturally);
     assert_eq!(stopped.session_cost_usd, None);
     assert!(follow_up_provider.requests(false).is_empty());
