@@ -41,6 +41,15 @@ fn passes_in_child(test: &str, envs: &[(std::ffi::OsString, std::ffi::OsString)]
 }
 
 #[test]
+fn irc_passwords_are_stripped_even_when_credentials_are_inherited() {
+    assert!(should_strip_subprocess_env_key("IRC_SERVER_PASSWORD", true));
+    assert!(should_strip_subprocess_env_key(
+        "IRC_NICKSERV_PASSWORD",
+        true
+    ));
+}
+
+#[test]
 fn a_variable_that_is_not_utf8_is_skipped_not_fatal() {
     if std::env::var_os("REFORMED_TEST_CHILD").is_some() {
         let env = hermes_subprocess_env(false);
@@ -98,6 +107,22 @@ fn provider_keys_are_stripped_by_default() {
     assert!(!env.contains_key("OPENAI_API_KEY"));
     assert!(!env.contains_key("HERMES_OPENAI_API_KEY"));
     assert!(!env.contains_key("ANTHROPIC_API_KEY"));
+}
+
+#[test]
+fn whatsapp_cloud_secrets_never_reach_a_child() {
+    for key in [
+        "WHATSAPP_CLOUD_ACCESS_TOKEN",
+        "WHATSAPP_CLOUD_APP_SECRET",
+        "WHATSAPP_CLOUD_VERIFY_TOKEN",
+    ] {
+        for inherit_credentials in [false, true] {
+            assert!(
+                should_strip_subprocess_env_key(key, inherit_credentials),
+                "{key} reached the child"
+            );
+        }
+    }
 }
 
 #[test]
@@ -319,9 +344,39 @@ fn vertex_credential_paths_are_stripped_by_default() {
 }
 
 #[test]
-fn line_secrets_never_reach_a_child() {
-    for key in ["LINE_CHANNEL_ACCESS_TOKEN", "LINE_CHANNEL_SECRET"] {
+fn platform_secrets_never_reach_a_child() {
+    for key in [
+        "DINGTALK_CLIENT_SECRET",
+        "LINE_CHANNEL_ACCESS_TOKEN",
+        "LINE_CHANNEL_SECRET",
+        "MATRIX_ACCESS_TOKEN",
+        "MATTERMOST_TOKEN",
+        "NTFY_TOKEN",
+        "QQ_CLIENT_SECRET",
+        "TELEGRAM_WEBHOOK_SECRET",
+        "WEIXIN_TOKEN",
+    ] {
+        assert!(should_strip_subprocess_env_key(key, false), "{key}");
         assert!(should_strip_subprocess_env_key(key, true), "{key}");
+        assert_eq!(normalize_env_passthrough_name(key), None, "{key}");
+        assert!(!is_forceable_subprocess_env_key(key), "{key}");
+    }
+}
+
+#[test]
+fn graph_credentials_reach_a_child_only_through_the_passthrough_list() {
+    for key in [
+        "MSGRAPH_ACCESS_TOKEN",
+        "MSGRAPH_CLIENT_SECRET",
+        "TEAMS_GRAPH_ACCESS_TOKEN",
+    ] {
+        assert!(should_strip_subprocess_env_key(key, false), "{key}");
+        assert!(!should_strip_subprocess_env_key(key, true), "{key}");
+        assert_eq!(
+            normalize_env_passthrough_name(key).as_deref(),
+            Some(key),
+            "{key}"
+        );
     }
 }
 
@@ -335,6 +390,7 @@ fn provider_keys_can_be_inherited_but_tier1_stays_stripped() {
             ("TELEGRAM_BOT_TOKEN", "bot-secret"),
             ("HERMES_GATEWAY_TOKEN", "gateway-secret"),
             ("REFORMED_SUPERVISOR_TOKEN", "supervisor-secret"),
+            ("GOOGLE_CHAT_ACCESS_TOKEN", "chat-secret"),
         ],
         true,
     );
@@ -350,6 +406,7 @@ fn provider_keys_can_be_inherited_but_tier1_stays_stripped() {
     assert!(!env.contains_key("TELEGRAM_BOT_TOKEN"));
     assert!(!env.contains_key("HERMES_GATEWAY_TOKEN"));
     assert!(!env.contains_key("REFORMED_SUPERVISOR_TOKEN"));
+    assert!(!env.contains_key("GOOGLE_CHAT_ACCESS_TOKEN"));
 }
 
 #[test]

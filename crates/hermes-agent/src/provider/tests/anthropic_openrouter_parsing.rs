@@ -236,13 +236,13 @@ async fn openrouter_sends_cache_controls_and_reuses_successful_replies() {
     provider.inner = provider
         .inner
         .with_base_url(format!("{}/api/v1", server.uri()));
-    provider.inner.client = Arc::new(Mutex::new(
+    provider.inner.client = Arc::new(Mutex::new(Some(
         reqwest::Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(5))
             .build()
             .unwrap(),
-    ));
+    )));
 
     let model = "openai/gpt-4o";
     let messages = [Message::user(format!("Survey {}", uuid::Uuid::new_v4()))];
