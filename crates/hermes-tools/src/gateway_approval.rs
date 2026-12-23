@@ -102,12 +102,12 @@ impl SessionGeneration {
 
     /// Count one turn's spend; negative or non-finite values count as nothing.
     pub fn add_spent_usd(&self, usd: f64) {
-        if usd.is_finite() && usd > 0.0 {
+        if usd.is_finite() {
             *self
                 .state
                 .spent_usd
                 .lock()
-                .unwrap_or_else(|e| e.into_inner()) += usd;
+                .unwrap_or_else(|e| e.into_inner()) += usd.max(0.0);
         }
     }
 }

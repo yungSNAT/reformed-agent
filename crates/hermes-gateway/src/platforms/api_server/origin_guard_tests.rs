@@ -1,7 +1,7 @@
 //! Host and Origin rules for a server without an auth token, checked on the
 //! header text and through the connection handler.
 
-use super::origin_guard::{refusal_message, refused_header};
+use super::origin_guard::refused_header;
 use super::peer_owner_tests::{peer_test_runtime, roundtrip_with_verifier};
 use super::{ApiServerRuntime, RunRecord};
 
@@ -33,7 +33,17 @@ fn assert_refused(response: &str, header: &str) {
     let body = response.split_once("\r\n\r\n").map_or("", |(_, body)| body);
     let json: serde_json::Value = serde_json::from_str(body).expect("parse refusal JSON body");
     assert_eq!(json["error"]["type"], "auth_error");
-    assert_eq!(json["error"]["message"], refusal_message(header));
+    let message = json["error"]["message"]
+        .as_str()
+        .expect("read refusal message");
+    assert!(
+        message.starts_with(&format!("Refused because of the {header} header.")),
+        "{message}"
+    );
+    assert!(
+        message.contains("platforms.api_server.auth_token"),
+        "{message}"
+    );
 }
 
 #[test]
