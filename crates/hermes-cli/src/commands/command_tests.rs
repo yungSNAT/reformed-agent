@@ -1453,6 +1453,7 @@ note the fixtures"));
         let tools_config = &mut Arc::make_mut(&mut app.config).tools_config;
         tools_config.enabled = vec!["document_preview".into()];
         tools_config.disabled = vec!["terminal".into()];
+        app.refresh_agent_tool_snapshot();
         let result = handle_slash_command(&mut app, "/tools", &["list"])
             .await
             .unwrap();

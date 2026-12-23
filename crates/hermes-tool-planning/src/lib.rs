@@ -63,13 +63,12 @@ pub fn configured_platform_toolsets(config: &GatewayConfig, platform: &str) -> V
 /// table is partial and matches parts of names, so any other model keeps the
 /// image tool.
 fn model_is_text_only(config: &GatewayConfig) -> bool {
-    let name = config
-        .model
-        .as_deref()
-        .and_then(|model| model.rsplit([':', '/']).next());
-    name.is_some_and(|name| {
-        get_model_info(name)
-            .is_some_and(|info| !info.supports_vision && info.name.eq_ignore_ascii_case(name))
+    let model = config.model.as_deref().unwrap_or_default().to_lowercase();
+    get_model_info(&model).is_some_and(|info| {
+        !info.supports_vision
+            && model
+                .strip_suffix(&info.name.to_lowercase())
+                .is_some_and(|provider| provider.is_empty() || provider.ends_with([':', '/']))
     })
 }
 
@@ -755,18 +754,24 @@ mod tests {
     #[test]
     fn command_line_default_is_the_short_list_and_chat_platforms_keep_theirs() {
         let reg = registry_with_minimal_tools();
-        let mut cfg = GatewayConfig {
-            model: Some("deepseek:deepseek-chat".to_string()),
-            ..Default::default()
-        };
+        let mut cfg = GatewayConfig::default();
         let mut expected: Vec<String> = hermes_tools::toolset::TOOLSET_CORE
             .iter()
             .map(|name| name.to_string())
             .collect();
         expected.sort();
         assert_eq!(expected.len(), 16);
-        for platform in ["cli", "tui", "local"] {
-            assert_eq!(resolve_platform_tool_names(&cfg, platform, &reg), expected);
+        for model in [
+            "deepseek-chat",
+            "deepseek:deepseek-chat",
+            "openrouter:deepseek/deepseek-chat",
+            "zai-org/glm-5.3-uncensored",
+        ] {
+            cfg.model = Some(model.to_string());
+            for platform in ["cli", "tui", "local"] {
+                let names = resolve_platform_tool_names(&cfg, platform, &reg);
+                assert_eq!(names, expected, "{model} on {platform}");
+            }
         }
         for platform in ["desktop", "telegram"] {
             let names = resolve_platform_tool_names(&cfg, platform, &reg);
@@ -781,6 +786,7 @@ mod tests {
             Some("openai:gpt-4o"),
             Some("custom:unlisted"),
             Some("custom:deepseek-chat-vision"),
+            Some("custom:my-deepseek-chat"),
             None,
         ] {
             cfg.model = model.map(str::to_string);

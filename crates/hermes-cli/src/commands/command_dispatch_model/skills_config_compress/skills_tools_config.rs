@@ -271,14 +271,10 @@ fn handle_tools_command(app: &mut App, args: &[&str]) -> Result<CommandResult, A
     if tools.is_empty() {
         emit_command_output(app, "No tools registered.");
     } else {
-        let offered = hermes_tool_planning::resolve_platform_tool_names(
-            &app.config,
-            "cli",
-            &app.tool_registry,
-        );
         let mut out = format!("Registered tools ({}):\n", tools.len());
         for tool in &tools {
-            let state = if offered.contains(&tool.name) {
+            let offered = app.tool_schemas.iter().any(|schema| schema.name == tool.name);
+            let state = if offered {
                 "enabled"
             } else {
                 "disabled"

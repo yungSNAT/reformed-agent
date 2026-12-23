@@ -310,7 +310,10 @@
         let second = tempfile::tempdir().unwrap();
         let first_path = first.path().canonicalize().unwrap();
         let second_path = second.path().canonicalize().unwrap();
-        let config = GatewayConfig::default();
+        let mut config = GatewayConfig::default();
+        config
+            .platform_toolsets
+            .insert("desktop".into(), Vec::new());
         let backend = crate::terminal_backend::build_terminal_backend(&config);
         let tool_registry = Arc::new(hermes_tools::ToolRegistry::new());
         let skill_store = Arc::new(hermes_skills::FileSkillStore::new(first_path.join("skills")));
@@ -333,7 +336,8 @@
             second_path.to_str().unwrap().to_owned(),
         );
         let tools = executor.current_tool_schemas();
-        // Editors keep tools the command line leaves out by default.
+        // Editors keep tools the command line leaves out by default, whatever
+        // the desktop app's own list says.
         assert!(tools.iter().any(|tool| tool.name == "execute_code"));
         let first_tools = executor.tools_for_prompt(&first_session, &tools);
         let second_tools = executor.tools_for_prompt(&second_session, &tools);

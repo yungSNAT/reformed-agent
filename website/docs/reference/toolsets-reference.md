@@ -47,6 +47,9 @@ reformed tools enable browser
 reformed tools enable hermes-cli        # the full list offered before `core`
 ```
 
+A toolset name applies to the command line only. The name of a single tool, such as `cronjob`, adds it
+on every platform, including chat platforms with a list of their own.
+
 ### Interactive management
 
 ```bash

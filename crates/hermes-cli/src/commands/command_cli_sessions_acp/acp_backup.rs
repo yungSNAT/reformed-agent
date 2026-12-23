@@ -275,14 +275,16 @@ impl CliAcpPromptExecutor {
 
     fn current_tool_schemas(&self) -> Vec<hermes_core::ToolSchema> {
         // Editors follow a saved command line list, but not its short default:
-        // the desktop default is the full list.
-        let platform = if self.config.platform_toolsets.contains_key("cli") {
+        // the desktop default is the full list. A saved desktop list is not theirs.
+        let mut config = self.config.as_ref().clone();
+        let platform = if config.platform_toolsets.contains_key("cli") {
             "cli"
         } else {
+            config.platform_toolsets.remove("desktop");
             "desktop"
         };
         hermes_tool_planning::resolve_platform_tool_schemas(
-            self.config.as_ref(),
+            &config,
             platform,
             &self.tool_registry,
         )
