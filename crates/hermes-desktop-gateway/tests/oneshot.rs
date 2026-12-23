@@ -10,9 +10,12 @@ use support::{call, connect, start};
 
 /// The review pane's request: the `commit_message` template with the diff, recent subjects and
 /// the message to avoid, at the temperature it asks for; the fence the model added is removed.
+/// The configured model carries its provider (`mock:mock-model`), which the request leaves out.
 #[tokio::test]
 async fn the_commit_message_template_goes_to_the_model() {
-    let (addr, requests, _home) = start(true).await;
+    let (addr, requests, home) = start(true).await;
+    let config = hermes_config::load_config(home.path().to_str()).unwrap();
+    assert_eq!(config.model.as_deref(), Some("mock:mock-model"));
     let mut socket = connect(addr).await;
     let params = json!({
         "template": "commit_message",
@@ -30,6 +33,7 @@ async fn the_commit_message_template_goes_to_the_model() {
     let requests = requests.lock().unwrap();
     assert_eq!(requests.len(), 1);
     let body = &requests[0];
+    assert_eq!(body["model"], "mock-model");
     assert_eq!(body["temperature"], 0.8);
     assert_eq!(body["max_tokens"], 1024);
     let messages = body["messages"].as_array().unwrap();
