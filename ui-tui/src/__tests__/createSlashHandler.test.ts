@@ -501,7 +501,7 @@ describe('createSlashHandler', () => {
 
       expect(createSlashHandler(ctx)(command)).toBe(true)
       expect(ctx.transcript.sys).toHaveBeenCalledExactlyOnceWith(
-        'Nothing was reloaded: this gateway cannot refresh MCP tools.'
+        'Nothing was reloaded: this gateway cannot refresh MCP tools. Use the classic CLI for them.'
       )
       expect(rpc).not.toHaveBeenCalled()
       expect(sent).not.toHaveBeenCalled()

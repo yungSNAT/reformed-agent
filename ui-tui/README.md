@@ -29,7 +29,7 @@ WebSocket: JSON-RPC requests, responses, events
 gateway stdout and stderr: captured into an in-memory log ring
 ```
 
-The preview gateway lists its registered methods in `gateway.ready.payload.supported_methods`. The terminal checks that list before sending a request. If `reload.mcp` is missing, the terminal says that MCP tools were not reloaded and does not retry. Each method still needs the caller's permission. Older gateways without a list handle requests as before.
+The preview gateway lists its registered methods in `gateway.ready.payload.supported_methods`. The terminal checks that list before sending a request. If `reload.mcp` is missing, `/reload mcp` says that nothing was reloaded and sends no request. Each method still needs the caller's permission. Older gateways without a list handle requests as before.
 
 Set `display.tui_auto_resume_recent` to `true` to resume the most recently updated CLI, TUI or desktop conversation with an active user message. An explicit session ID takes priority. If no eligible conversation exists or the lookup fails, the terminal starts a new session.
 

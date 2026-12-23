@@ -63,7 +63,7 @@ interface SkillsReloadResponse {
 
 function reloadMcp(mode: string, ctx: SlashRunCtx) {
   if (!ctx.gateway.gw.supports('reload.mcp')) {
-    return ctx.transcript.sys('Nothing was reloaded: this gateway cannot refresh MCP tools.')
+    return ctx.transcript.sys('Nothing was reloaded: this gateway cannot refresh MCP tools. Use the classic CLI for them.')
   }
 
   // Parse arg: `now` / `always` skip the confirmation gate.
