@@ -442,6 +442,30 @@ select:disabled {
   font-weight: 600;
 }
 
+.tool-calls {
+  margin-top: var(--space-2);
+  font-size: 0.875rem;
+}
+
+.tool-calls summary {
+  padding: var(--space-3) 0;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.tool-calls ol {
+  margin: 0;
+  padding-inline-start: var(--space-8);
+}
+
+.tool-calls p {
+  margin: 0;
+}
+
+.tool-calls p:first-child {
+  font-weight: 600;
+}
+
 .chat-composer {
   border-top: 1px solid var(--connector);
   padding-top: var(--space-3);

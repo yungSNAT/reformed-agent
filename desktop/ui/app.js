@@ -11,6 +11,9 @@ const GATEWAY_CONNECTED_EVENT = "desktop://gateway-connected";
 const SESSION_PAGE_SIZE = 50;
 const MAX_BUFFERED_SESSIONS = 64;
 const MAX_BUFFERED_EVENTS_PER_SESSION = 512;
+const MAX_TOOL_CALLS = 100;
+// How far from its end, in pixels, the transcript still follows new text.
+const FOLLOW_DISTANCE = 24;
 // Offered until a chat exists and the gateway can say which levels its model supports.
 const NEW_CHAT_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 const SAMPLE_MARKDOWN = [
@@ -48,11 +51,23 @@ const SAMPLE_MARKDOWN = [
 
 /**
  * @typedef {{
+ *   tool_id: string;
+ *   name: string;
+ *   context: string;
+ *   state: "running" | "done" | "failed";
+ *   result: string;
+ * }} ToolCall
+ */
+
+/**
+ * @typedef {{
  *   id: string;
  *   role: string;
  *   content: string;
  *   blocks?: Array<Record<string, unknown>>;
  *   status?: string;
+ *   toolCalls?: ToolCall[];
+ *   el?: HTMLElement;
  * }} ChatMessage
  */
 
@@ -100,6 +115,7 @@ const SAMPLE_MARKDOWN = [
  *   renderGeneration: number;
  *   activeSessionId: string | null;
  *   messages: ChatMessage[];
+ *   transcriptTop: number;
  *   streaming: boolean;
  *   pendingSend: PendingSendContext | null;
  *   chatSettings: ChatSettings | null;
@@ -130,6 +146,8 @@ const appState = {
   renderGeneration: 0,
   activeSessionId: null,
   messages: [],
+  // Scroll position to restore, or Infinity to follow the end.
+  transcriptTop: Infinity,
   streaming: false,
   pendingSend: null,
   chatSettings: null,
@@ -199,6 +217,7 @@ function setTheme(theme) {
 }
 
 function switchView(targetView) {
+  readTranscriptScroll();
   appState.view = targetView;
   appState.mottoBuffer = "";
 
@@ -209,6 +228,7 @@ function switchView(targetView) {
       panel.hidden = name !== targetView;
     }
   }
+  applyTranscriptScroll();
 
   const navButtons = document.querySelectorAll(".nav-btn");
   for (const btn of navButtons) {
@@ -649,7 +669,55 @@ async function changeChatSetting(setting, value) {
   return !error;
 }
 
-function renderTranscript() {
+// In another view the transcript has no layout, so its last known position stands.
+function readTranscriptScroll() {
+  if (appState.view !== "workspace") return;
+  const { clientHeight, scrollHeight, scrollTop } = document.getElementById("chat-transcript");
+  appState.transcriptTop =
+    scrollHeight - scrollTop - clientHeight <= FOLLOW_DISTANCE ? Infinity : scrollTop;
+}
+
+function applyTranscriptScroll() {
+  const transcriptEl = document.getElementById("chat-transcript");
+  transcriptEl.scrollTop = Math.min(appState.transcriptTop, transcriptEl.scrollHeight);
+}
+
+function toolCallLabel(msg, { state }) {
+  if (state === "failed") return "Failed";
+  if (state === "done") return "Done";
+  return msg.status === "streaming" && appState.gatewayConnected ? "Running" : "No result";
+}
+
+function renderToolCalls(msg) {
+  let details = msg.el.querySelector(".tool-calls");
+  if (!details) {
+    details = document.createElement("details");
+    details.className = "tool-calls";
+    details.setAttribute("aria-live", "off");
+    details.append(document.createElement("summary"), document.createElement("ol"));
+    msg.el.append(details);
+  }
+  const calls = msg.toolCalls;
+  const [summary, list] = details.children;
+  const failed = calls.filter(({ state }) => state === "failed").length;
+  summary.textContent =
+    `Tool calls: ${calls.length < MAX_TOOL_CALLS ? "" : "first "}${calls.length}` +
+    (failed ? `, ${failed} failed` : "");
+  list.replaceChildren(
+    ...calls.map((call) => {
+      const item = document.createElement("li");
+      const lines = [`${call.name}: ${toolCallLabel(msg, call)}`, call.context, call.result];
+      for (const text of lines.filter(Boolean)) {
+        const line = document.createElement("p");
+        line.textContent = text;
+        item.append(line);
+      }
+      return item;
+    })
+  );
+}
+
+function renderTranscript(toEnd = false) {
   const transcriptEl = document.getElementById("chat-transcript");
   const emptyEl = document.getElementById("chat-empty");
   const titleEl = document.getElementById("workspace-heading");
@@ -664,7 +732,12 @@ function renderTranscript() {
         : "Conversation";
   }
 
-  transcriptEl.replaceChildren();
+  if (toEnd) appState.transcriptTop = Infinity;
+  else readTranscriptScroll();
+  const kept = new Set(appState.messages.map(({ el }) => el));
+  for (const el of Array.from(transcriptEl.children)) {
+    if (!kept.has(el)) el.remove();
+  }
   if (appState.messages.length === 0) {
     transcriptEl.hidden = true;
     if (emptyEl) emptyEl.hidden = false;
@@ -674,9 +747,10 @@ function renderTranscript() {
   if (emptyEl) emptyEl.hidden = true;
   transcriptEl.hidden = false;
 
-  const fragment = document.createDocumentFragment();
   for (const msg of appState.messages) {
-    const article = document.createElement("article");
+    // Moving a tool list would drop its focus and any click under way, so its message stays put.
+    msg.el ??= document.createElement("article");
+    const article = msg.el;
     article.className =
       msg.status === "failed"
         ? `chat-message role-${msg.role} status-failed`
@@ -701,12 +775,16 @@ function renderTranscript() {
       body.appendChild(p);
     }
 
-    article.appendChild(head);
-    article.appendChild(body);
-    fragment.appendChild(article);
+    if (article.isConnected) {
+      article.children[0].replaceWith(head);
+      article.children[1].replaceWith(body);
+    } else {
+      article.replaceChildren(head, body);
+      transcriptEl.appendChild(article);
+    }
+    if (msg.toolCalls) renderToolCalls(msg);
   }
-  transcriptEl.appendChild(fragment);
-  transcriptEl.scrollTop = transcriptEl.scrollHeight;
+  applyTranscriptScroll();
 }
 
 function applySessionHistory(history) {
@@ -716,7 +794,7 @@ function applySessionHistory(history) {
     appState.messages = [];
     updateStreamingControls(false);
     renderSessionSidebar();
-    renderTranscript();
+    renderTranscript(true);
     void loadChatSettings();
     return;
   }
@@ -724,7 +802,7 @@ function applySessionHistory(history) {
   appState.messages = Array.isArray(history.messages) ? history.messages : [];
   updateStreamingControls(Boolean(history.running));
   renderSessionSidebar();
-  renderTranscript();
+  renderTranscript(true);
   void loadChatSettings();
 }
 
@@ -809,6 +887,22 @@ function applyMessageStreamEvent(event, options = {}) {
       renderTranscript();
       break;
     }
+    case "tool_call": {
+      const starts = event.state === "running";
+      // A finish that arrives without its start must not create an empty reply.
+      const target = starts
+        ? getOrCreateAssistantMessage(event.message_id, "streaming")
+        : appState.messages.find((m) => m.id === event.message_id);
+      const known = target?.toolCalls?.find((call) => call.tool_id === event.tool_id);
+      if (!starts && known) {
+        known.state = event.state;
+        known.result = event.result;
+      } else if (starts && !known && (target.toolCalls ??= []).length < MAX_TOOL_CALLS) {
+        target.toolCalls.push({ ...event });
+      }
+      renderTranscript();
+      break;
+    }
     case "message_complete": {
       const target = getOrCreateAssistantMessage(
         event.message_id,
@@ -865,7 +959,8 @@ function handleStreamEvent(event) {
   switch (event.kind) {
     case "message_start":
     case "message_delta":
-    case "message_complete": {
+    case "message_complete":
+    case "tool_call": {
       // A recovered turn may finish in a session this window is not showing.
       if (event.kind === "message_complete") {
         void refreshRecoveryNotice();
@@ -884,6 +979,7 @@ function handleStreamEvent(event) {
       invalidateSessionRequests();
       updateStreamingControls(false);
       renderSessionSidebar();
+      renderTranscript();
       const stateEl = document.getElementById("gw-state");
       if (stateEl) stateEl.textContent = "disconnected";
       const headerStatus = document.getElementById("header-status");
@@ -1064,7 +1160,7 @@ async function handleSendMessage(event) {
   appState.pendingSend = sendContext;
   appState.messages.push(optimisticMsg);
   if (inputEl) inputEl.value = "";
-  renderTranscript();
+  renderTranscript(true);
   syncChatSettings();
 
   try {

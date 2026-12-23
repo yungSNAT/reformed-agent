@@ -21,6 +21,11 @@ pub const DEFAULT_SESSION_LIMIT: u32 = 50;
 pub const MAX_SESSION_LIMIT: u32 = 200;
 
 const MAX_ACTIVE_STREAMS: usize = 32;
+const MAX_TOOL_ID_BYTES: usize = 128;
+const MAX_TOOL_NAME_BYTES: usize = 64;
+// The gateway sends at most 200 and 400 characters, of up to 4 bytes each.
+const MAX_TOOL_CONTEXT_BYTES: usize = 800;
+const MAX_TOOL_RESULT_BYTES: usize = 1600;
 
 /// Summary row for one stored session returned by `session.list`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -113,6 +118,15 @@ pub struct ConnectOutcome {
     pub onboarding: OnboardingStatus,
 }
 
+/// Progress of one tool call, as far as the gateway reported it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ToolCallState {
+    Running,
+    Done,
+    Failed,
+}
+
 /// Live streaming event emitted over Tauri IPC (`CHAT_STREAM_EVENT`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -139,6 +153,15 @@ pub enum StreamEvent {
         warning: Option<String>,
         reply_saved: bool,
         seq: Option<u64>,
+    },
+    ToolCall {
+        session_id: String,
+        message_id: String,
+        tool_id: String,
+        name: String,
+        context: String,
+        state: ToolCallState,
+        result: String,
     },
     GatewayDisconnected {
         reason: String,
@@ -266,6 +289,7 @@ impl StreamAccumulator {
             "message.start" => Some(self.on_start(note)),
             "message.delta" => Some(self.on_delta(note)),
             "message.complete" => Some(self.on_complete(note)),
+            "tool.start" | "tool.complete" => self.on_tool(note),
             _ => None,
         }
     }
@@ -353,6 +377,42 @@ impl StreamAccumulator {
             reply_saved,
             seq: note.seq,
         }
+    }
+
+    /// Returns `None` for a call that names no reply or has no id to pair its 2 events.
+    fn on_tool(&self, note: &GatewayNotification) -> Option<StreamEvent> {
+        let session_id = note.session_id.clone().unwrap_or_default();
+        let message_id =
+            explicit_message_id(note).or_else(|| self.active_turns.get(&session_id).cloned())?;
+        let field = |name: &str, max_bytes: usize| {
+            note.payload[name]
+                .as_str()
+                .map(|text| bound_utf8(text, max_bytes).to_owned())
+        };
+        let tool_id = field("tool_id", MAX_TOOL_ID_BYTES).filter(|id| !id.is_empty())?;
+        let (state, result) = if note.kind == "tool.start" {
+            (ToolCallState::Running, String::new())
+        } else if let Some(error) = field("error", MAX_TOOL_RESULT_BYTES) {
+            (ToolCallState::Failed, error)
+        } else {
+            let summary = field("summary", MAX_TOOL_RESULT_BYTES).unwrap_or_default();
+            // A tool that fails still completes, with the tool registry's error as its summary.
+            let state = if summary.starts_with(r#"{"error":""#) {
+                ToolCallState::Failed
+            } else {
+                ToolCallState::Done
+            };
+            (state, summary)
+        };
+        Some(StreamEvent::ToolCall {
+            session_id,
+            message_id,
+            tool_id,
+            name: field("name", MAX_TOOL_NAME_BYTES).unwrap_or_default(),
+            context: field("context", MAX_TOOL_CONTEXT_BYTES).unwrap_or_default(),
+            state,
+            result,
+        })
     }
 }
 

@@ -348,3 +348,92 @@ fn skips_active_turn_tracking_when_session_id_is_missing() {
         }) if session_id.is_empty() && message_id == "assistant-21"
     ));
 }
+
+fn tool_call(acc: &mut StreamAccumulator, note: &GatewayNotification) -> Option<serde_json::Value> {
+    acc.translate(note)
+        .map(|event| serde_json::to_value(event).expect("a stream event must serialise"))
+}
+
+#[test]
+fn a_tool_call_names_its_reply_from_the_admission_or_the_active_turn() {
+    let mut acc = StreamAccumulator::default();
+    let payload = json!({ "tool_id": "t-1", "name": "read_file", "context": "/tmp/a" });
+    let mut expected = json!({
+        "kind": "tool_call",
+        "session_id": "s1",
+        "message_id": "adm-1",
+        "tool_id": "t-1",
+        "name": "read_file",
+        "context": "/tmp/a",
+        "state": "running",
+        "result": ""
+    });
+
+    let admitted = make_note("tool.start", 1, Some("adm-1"), payload.clone());
+    assert_eq!(tool_call(&mut acc, &admitted), Some(expected.clone()));
+    let unnamed = make_note("tool.start", 2, None, payload);
+    assert_eq!(tool_call(&mut acc, &unnamed), None, "no reply is known");
+
+    let turn = json!({ "turn_id": "turn-1" });
+    let _ = acc.translate(&make_note("message.start", 3, None, turn));
+    expected["message_id"] = json!("turn-1");
+    assert_eq!(tool_call(&mut acc, &unnamed), Some(expected));
+
+    let _ = acc.translate(&make_note("message.complete", 4, None, json!({})));
+    assert_eq!(tool_call(&mut acc, &unnamed), None, "the turn has ended");
+}
+
+#[test]
+fn a_finished_tool_call_is_failed_only_when_it_reports_an_error() {
+    let mut acc = StreamAccumulator::default();
+    for (field, text, state) in [
+        ("summary", "3 lines", "done"),
+        ("summary", r#"{"errors":0}"#, "done"),
+        ("summary", r#"{"error":"no such file"}"#, "failed"),
+        ("error", "stopped before it finished", "failed"),
+    ] {
+        let payload = json!({ "tool_id": "t-1", "name": "read_file", field: text });
+        let note = make_note("tool.complete", 1, Some("adm-1"), payload);
+        let event = tool_call(&mut acc, &note).expect("a finished call must be forwarded");
+        assert_eq!(event["state"], state, "{text}");
+        assert_eq!(event["result"], text);
+    }
+
+    let bare = json!({ "tool_id": "t-1" });
+    let note = make_note("tool.complete", 2, Some("adm-1"), bare);
+    let event = tool_call(&mut acc, &note).expect("a finish without a result must be forwarded");
+    assert_eq!(event["state"], "done");
+    assert_eq!(event["result"], "");
+}
+
+#[test]
+fn drops_a_tool_call_without_an_id_and_bounds_long_text() {
+    let mut acc = StreamAccumulator::default();
+    for payload in [json!({ "name": "todo" }), json!({ "tool_id": "" })] {
+        let note = make_note("tool.start", 1, Some("adm-1"), payload);
+        assert_eq!(tool_call(&mut acc, &note), None);
+    }
+
+    // Each character takes 3 bytes, so every limit falls inside one.
+    let long = "\u{20ac}".repeat(2000);
+    let payload = json!({ "tool_id": long, "name": long, "context": long, "summary": long });
+    let note = make_note("tool.complete", 2, Some("adm-1"), payload);
+    let event = tool_call(&mut acc, &note).expect("a long call must be forwarded");
+    for (field, chars) in [
+        ("tool_id", 42),
+        ("name", 21),
+        ("context", 266),
+        ("result", 533),
+    ] {
+        assert_eq!(event[field], "\u{20ac}".repeat(chars), "{field}");
+    }
+
+    // The longest text the gateway sends arrives whole, even at 4 bytes a character.
+    let context = "\u{1f600}".repeat(200);
+    let summary = "\u{1f600}".repeat(400);
+    let payload = json!({ "tool_id": "t-1", "context": context, "summary": summary });
+    let note = make_note("tool.complete", 3, Some("adm-1"), payload);
+    let event = tool_call(&mut acc, &note).expect("the longest call must be forwarded");
+    assert_eq!(event["context"], context);
+    assert_eq!(event["result"], summary);
+}
