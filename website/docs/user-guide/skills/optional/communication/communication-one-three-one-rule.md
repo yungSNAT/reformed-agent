@@ -2,6 +2,7 @@
 title: "One Three One Rule — Structured decision-making framework for technical proposals and trade-off analysis"
 sidebar_label: "One Three One Rule"
 description: "Structured decision-making framework for technical proposals and trade-off analysis"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}

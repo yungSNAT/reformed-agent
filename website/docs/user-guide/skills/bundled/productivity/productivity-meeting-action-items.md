@@ -2,6 +2,7 @@
 title: "Meeting Action Items — Turn meeting notes into cited decisions, owners, tickets"
 sidebar_label: "Meeting Action Items"
 description: "Turn meeting notes into cited decisions, owners, tickets"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}

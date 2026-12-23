@@ -2,6 +2,7 @@
 title: "Lambda Labs Gpu Cloud — Reserved and on-demand GPU cloud instances for ML training and inference"
 sidebar_label: "Lambda Labs Gpu Cloud"
 description: "Reserved and on-demand GPU cloud instances for ML training and inference"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}

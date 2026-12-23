@@ -2,6 +2,7 @@
 title: "Hermes Atropos Environments — Build, test, and debug Hermes Agent RL environments for Atropos training"
 sidebar_label: "Hermes Atropos Environments"
 description: "Build, test, and debug Hermes Agent RL environments for Atropos training"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}

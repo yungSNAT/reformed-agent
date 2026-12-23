@@ -2,6 +2,7 @@
 title: "Stripe Projects — Provision SaaS services + sync creds via Stripe Projects"
 sidebar_label: "Stripe Projects"
 description: "Provision SaaS services + sync creds via Stripe Projects"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}

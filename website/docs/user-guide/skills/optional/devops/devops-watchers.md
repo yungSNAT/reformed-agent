@@ -2,6 +2,7 @@
 title: "Watchers — Poll RSS, JSON APIs, and GitHub with watermark dedup"
 sidebar_label: "Watchers"
 description: "Poll RSS, JSON APIs, and GitHub with watermark dedup"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}

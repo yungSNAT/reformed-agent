@@ -2,6 +2,7 @@
 title: "Chroma — Open-source embedding database for AI applications"
 sidebar_label: "Chroma"
 description: "Open-source embedding database for AI applications"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}

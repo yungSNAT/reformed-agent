@@ -2,6 +2,7 @@
 title: "Code Wiki — Generate wiki docs + Mermaid diagrams for any codebase"
 sidebar_label: "Code Wiki"
 description: "Generate wiki docs + Mermaid diagrams for any codebase"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}

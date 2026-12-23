@@ -2,6 +2,7 @@
 title: "Draw Your Font — Turn a handwriting photo into an installable TTF font"
 sidebar_label: "Draw Your Font"
 description: "Turn a handwriting photo into an installable TTF font"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}

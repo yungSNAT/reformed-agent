@@ -2,6 +2,7 @@
 title: "Ideation — Generate ideas via named methods from creative practice"
 sidebar_label: "Ideation"
 description: "Generate ideas via named methods from creative practice"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}

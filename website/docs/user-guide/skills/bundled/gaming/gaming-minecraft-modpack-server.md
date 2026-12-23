@@ -2,6 +2,7 @@
 title: "Minecraft Modpack Server — Host modded Minecraft servers (CurseForge, Modrinth)"
 sidebar_label: "Minecraft Modpack Server"
 description: "Host modded Minecraft servers (CurseForge, Modrinth)"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}

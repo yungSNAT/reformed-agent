@@ -2,6 +2,7 @@
 title: "Modal Serverless Gpu — Serverless GPU cloud platform for running ML workloads"
 sidebar_label: "Modal Serverless Gpu"
 description: "Serverless GPU cloud platform for running ML workloads"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}

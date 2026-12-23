@@ -2,6 +2,7 @@
 title: "Findmy"
 sidebar_label: "Findmy"
 description: "Find devices | with a pipe and a very long description that keeps going well past the one hundred and sixty character limit so that the short description mus..."
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}

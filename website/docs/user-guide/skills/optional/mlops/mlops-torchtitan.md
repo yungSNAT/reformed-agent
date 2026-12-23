@@ -2,6 +2,7 @@
 title: "Distributed Llm Pretraining Torchtitan"
 sidebar_label: "Distributed Llm Pretraining Torchtitan"
 description: "Provides PyTorch-native distributed LLM pretraining using torchtitan with 4D parallelism (FSDP2, TP, PP, CP)"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}

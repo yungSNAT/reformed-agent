@@ -2,6 +2,7 @@
 title: "Github Pr Workflow — GitHub PR lifecycle: branch, commit, open, CI, merge"
 sidebar_label: "Github Pr Workflow"
 description: "GitHub PR lifecycle: branch, commit, open, CI, merge"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}

@@ -2,6 +2,7 @@
 title: "Simple English — Rewrite text to ASD-STE100 Simplified Technical English"
 sidebar_label: "Simple English"
 description: "Rewrite text to ASD-STE100 Simplified Technical English"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}

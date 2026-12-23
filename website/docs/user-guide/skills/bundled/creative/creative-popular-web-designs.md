@@ -2,6 +2,7 @@
 title: "Popular Web Designs — 54 real design systems (Stripe, Linear, Vercel) as HTML/CSS"
 sidebar_label: "Popular Web Designs"
 description: "54 real design systems (Stripe, Linear, Vercel) as HTML/CSS"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}

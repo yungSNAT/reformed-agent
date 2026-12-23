@@ -2,6 +2,7 @@
 title: "Faiss — Facebook's library for efficient similarity search and clustering of dense vectors"
 sidebar_label: "Faiss"
 description: "Facebook's library for efficient similarity search and clustering of dense vectors"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}

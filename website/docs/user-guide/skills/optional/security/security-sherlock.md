@@ -2,6 +2,7 @@
 title: "Sherlock — OSINT username search across 400+ social networks"
 sidebar_label: "Sherlock"
 description: "OSINT username search across 400+ social networks"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}

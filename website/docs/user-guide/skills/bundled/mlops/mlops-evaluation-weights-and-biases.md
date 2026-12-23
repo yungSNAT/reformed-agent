@@ -2,6 +2,7 @@
 title: "Weights And Biases — W&B: log ML experiments, sweeps, model registry, dashboards"
 sidebar_label: "Weights And Biases"
 description: "W&B: log ML experiments, sweeps, model registry, dashboards"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}

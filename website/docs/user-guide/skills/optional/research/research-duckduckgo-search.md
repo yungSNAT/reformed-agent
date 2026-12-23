@@ -2,6 +2,7 @@
 title: "Duckduckgo Search — Free web search via DuckDuckGo — text, news, images, videos"
 sidebar_label: "Duckduckgo Search"
 description: "Free web search via DuckDuckGo — text, news, images, videos"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}

@@ -408,7 +408,7 @@ fn render_page(skill: &Skill, index: &BTreeMap<String, &Meta>, p: &Patterns) -> 
     let body = mdx_escape_body(&body, &p.tag);
     let description = mdx_escape_body(&description, &p.tag);
     format!(
-        "---\ntitle: \"{fm_title}\"\nsidebar_label: \"{label}\"\ndescription: \"{fm_desc}\"\n---\n\n\
+        "---\ntitle: \"{fm_title}\"\nsidebar_label: \"{label}\"\ndescription: \"{fm_desc}\"\ntoc_max_heading_level: 2\n---\n\n\
          {GENERATED_NOTE}\n\n# {display}\n\n{description}\n\n## Skill metadata\n\n\
          | Field | Value |\n|---|---|\n{info}\n\n## Reference: full SKILL.md\n\n:::info\n\
          The following is the complete skill definition that Reformed Agent loads when this skill is triggered. \

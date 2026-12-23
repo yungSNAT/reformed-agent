@@ -2,6 +2,7 @@
 title: "Peft Fine Tuning — Parameter-efficient fine-tuning for LLMs using LoRA, QLoRA, and 25+ methods"
 sidebar_label: "Peft Fine Tuning"
 description: "Parameter-efficient fine-tuning for LLMs using LoRA, QLoRA, and 25+ methods"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}

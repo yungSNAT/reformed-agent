@@ -2,6 +2,7 @@
 title: "Webhook Subscriptions — Webhook subscriptions: event-driven agent runs"
 sidebar_label: "Webhook Subscriptions"
 description: "Webhook subscriptions: event-driven agent runs"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}

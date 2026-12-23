@@ -2,6 +2,7 @@
 title: "Agent Merge Conflict Arbiter — Neutral arbiter for merge conflicts between two agents"
 sidebar_label: "Agent Merge Conflict Arbiter"
 description: "Neutral arbiter for merge conflicts between two agents"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}

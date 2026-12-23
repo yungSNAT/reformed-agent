@@ -2,6 +2,7 @@
 title: "Shopify — Shopify Admin & Storefront GraphQL APIs via curl"
 sidebar_label: "Shopify"
 description: "Shopify Admin & Storefront GraphQL APIs via curl"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}

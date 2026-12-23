@@ -2,6 +2,7 @@
 title: "Research Paper Writing — Write ML papers for NeurIPS/ICML/ICLR: design→submit"
 sidebar_label: "Research Paper Writing"
 description: "Write ML papers for NeurIPS/ICML/ICLR: design→submit"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
