@@ -66,7 +66,8 @@ impl LlmProvider for ScriptedDualProvider {
             .tool_calls
             .as_ref()
             .is_some_and(|t| !t.is_empty());
-        if has_content || has_tools {
+        let has_reasoning = resp.message.reasoning_content.is_some();
+        if has_content || has_tools || has_reasoning {
             let tool_deltas = resp.message.tool_calls.as_ref().map(|calls| {
                 calls
                     .iter()
@@ -81,11 +82,16 @@ impl LlmProvider for ScriptedDualProvider {
                     })
                     .collect()
             });
+            let extra = resp
+                .message
+                .reasoning_content
+                .as_deref()
+                .map(|text| serde_json::json!({ "thinking": text }));
             chunks.push(Ok(StreamChunk {
                 delta: Some(hermes_core::StreamDelta {
                     content: resp.message.content.clone(),
                     tool_calls: tool_deltas,
-                    extra: None,
+                    extra,
                 }),
                 finish_reason: None,
                 usage: None,

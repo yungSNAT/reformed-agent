@@ -193,24 +193,30 @@ fn is_non_path_token(lower: &str) -> bool {
 }
 
 fn has_unfinished_path(text: &str) -> bool {
+    let mut location = false;
     for raw in text.split_whitespace() {
         let word = raw
             .trim_start_matches(['`', '\'', '"', '(', '[', '*'])
             .trim_end_matches(['`', '\'', '"', ')', ']', ',', ';', ':', '.', '?', '!', '*']);
         let lower = word.to_ascii_lowercase();
         if is_non_path_token(&lower) {
+            location = false;
             continue;
         }
-        if word.contains(['/', '\\'])
+        let base = lower.rsplit(['/', '\\']).next().unwrap_or(lower.as_str());
+        let special_file = matches!(
+            base,
+            "readme" | "makefile" | "dockerfile" | "licence" | "license" | "justfile"
+        );
+        let dir_location = location && !special_file && Path::new(word).extension().is_none();
+        if (!dir_location && word.contains(['/', '\\']))
             || word.starts_with('.')
             || (Path::new(word).extension().is_some() && word.parse::<f64>().is_err())
-            || matches!(
-                lower.as_str(),
-                "readme" | "makefile" | "dockerfile" | "licence" | "license" | "justfile"
-            )
+            || special_file
         {
             return true;
         }
+        location = matches!(lower.as_str(), "in" | "under" | "inside" | "within");
     }
     false
 }

@@ -253,9 +253,9 @@ impl AgentLoop {
             ) {
                 return SemanticLoopOutcome::Ready(Box::new(r), turn_usage_acc);
             }
-            // A hidden-only or reasoning-only stream still owes the caller its
-            // first visible answer. Other semantic retries keep the blocking fallback.
-            stream_attempt = Self::is_reasoning_only(&r.message);
+            // A hidden-only stream still owes the caller its first visible answer.
+            // Other semantic retries (including reasoning_content-only) keep the blocking fallback.
+            stream_attempt = Self::only_thinking_blocks(&r.message);
         }
     }
 
