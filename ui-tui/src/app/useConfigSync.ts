@@ -92,6 +92,8 @@ export interface ServerReloadState {
   applied?: Revision
   refused?: { failures: number; retryAt: number; revision: Revision; sid: string }
   reloading?: boolean
+  /** The revision last reported as not reloaded, because the gateway leaves out `reload.mcp`. */
+  unsupported?: Revision
 }
 
 const quietRpc = async <T extends Record<string, any> = Record<string, any>>(
@@ -184,6 +186,18 @@ export function watchDisplayConfig(
     const refused = servers.refused?.sid === sid && servers.refused.revision === revision ? servers.refused : undefined
 
     if (!active || servers.reloading || revision === undefined || revision === servers.applied) {
+      return
+    }
+
+    if (!gw.supports('reload.mcp')) {
+      if (servers.unsupported !== revision) {
+        servers.unsupported = revision
+        turnController.pushActivity(
+          'Display settings reloaded. MCP tools were not: this gateway cannot refresh them.',
+          'warn'
+        )
+      }
+
       return
     }
 

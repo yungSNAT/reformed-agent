@@ -5,6 +5,8 @@ import { getOverlayState, resetOverlayState } from '../app/overlayStore.js'
 import { getUiState, patchUiState, resetUiState } from '../app/uiStore.js'
 import { TUI_SESSION_MODEL_FLAG } from '../domain/slash.js'
 
+import { advertisedGateway } from './advertisedGateway.js'
+
 describe('createSlashHandler', () => {
   beforeEach(() => {
     resetOverlayState()
@@ -476,6 +478,35 @@ describe('createSlashHandler', () => {
     createSlashHandler(ctx)('/reload mcp')
     await vi.waitFor(() => expect(ctx.transcript.sys).toHaveBeenCalledExactlyOnceWith('Server is busy'))
   })
+
+  it.each([
+    ['present', ['reload.mcp']],
+    ['not advertised', undefined]
+  ])('reloads MCP tools when the method is %s', async (_case, methods) => {
+    const { gw, sent } = advertisedGateway(methods, async () => ({ status: 'reloaded' }))
+    const rpc = vi.fn((method, params) => gw.request(method, params)) as any
+    const ctx = buildCtx({ gateway: { gw, rpc } as any })
+
+    createSlashHandler(ctx)('/reload mcp now')
+    await vi.waitFor(() => expect(ctx.transcript.sys).toHaveBeenCalledExactlyOnceWith('MCP tools refreshed'))
+    expect(sent).toHaveBeenCalledExactlyOnceWith('reload.mcp', { confirm: true, session_id: null })
+  })
+
+  it.each(['/reload mcp', '/reload mcp now', '/reload mcp always'])(
+    'says nothing was reloaded for %s when the gateway leaves the method out',
+    command => {
+      const { gw, sent } = advertisedGateway(['config.get'], async () => ({ status: 'reloaded' }))
+      const rpc = vi.fn()
+      const ctx = buildCtx({ gateway: { gw, rpc } as any })
+
+      expect(createSlashHandler(ctx)(command)).toBe(true)
+      expect(ctx.transcript.sys).toHaveBeenCalledExactlyOnceWith(
+        'Nothing was reloaded: this gateway cannot refresh MCP tools.'
+      )
+      expect(rpc).not.toHaveBeenCalled()
+      expect(sent).not.toHaveBeenCalled()
+    }
+  )
 
   it('renders browser connect progress messages from the gateway', async () => {
     const rpc = vi.fn(() =>
@@ -1102,7 +1133,8 @@ const buildComposer = () => ({
 const buildGateway = () => ({
   gw: {
     getLogTail: vi.fn(() => ''),
-    request: vi.fn(() => Promise.resolve({}))
+    request: vi.fn(() => Promise.resolve({})),
+    supports: vi.fn(() => true)
   },
   rpc: vi.fn(() => Promise.resolve({}))
 })
