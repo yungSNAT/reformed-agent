@@ -164,6 +164,81 @@ fn refuses_damaged_copies_kept_beside_a_linked_sign_in_store() {
     allowed(&fx, touch(&fx.outside.join("store.json.corrupted")));
 }
 
+/// The guard built whilst `HERMES_AUTH_FILE` names `store`.
+fn guard_with_auth_file(store: &Path) -> ReadSafetyGuard {
+    let _lock = crate::managed_gateway::test_lock::lock();
+    let saved = std::env::var_os("HERMES_AUTH_FILE");
+    std::env::set_var("HERMES_AUTH_FILE", store);
+    let guard = ReadSafetyGuard::new();
+    match saved {
+        Some(value) => std::env::set_var("HERMES_AUTH_FILE", value),
+        None => std::env::remove_var("HERMES_AUTH_FILE"),
+    }
+    guard
+}
+
+#[test]
+fn refuses_the_store_that_hermes_auth_file_names_and_its_damaged_copies() {
+    let fx = fixture();
+    let guard = guard_with_auth_file(&fx.outside.join("login.json"));
+    for name in [
+        "login.json",
+        "login.json.corrupt",
+        "login.json.corrupt.7",
+        "login.json.corrupt.tmp-4321-0",
+    ] {
+        let path = touch(&fx.outside.join(name)).to_path_buf();
+        for error in [
+            guard.read_block_error(&path),
+            guard.credential_store_error(&path),
+        ] {
+            let error = error.unwrap_or_else(|| panic!("{name} must be refused"));
+            assert!(error.contains("credential store"), "{name}: {error}");
+        }
+    }
+    for name in ["login.json.corrupted", "login.jsonl", "notes.md"] {
+        let path = touch(&fx.outside.join(name)).to_path_buf();
+        assert_eq!(guard.read_block_error(&path), None, "{name}");
+        assert_eq!(guard.credential_store_error(&path), None, "{name}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn refuses_copies_beside_a_linked_hermes_auth_file_and_beside_its_target() {
+    let fx = fixture();
+    let store = touch(&fx.outside.join("store.json")).to_path_buf();
+    let link = fx.outside.join("login.json");
+    std::os::unix::fs::symlink(&store, &link).expect("store link");
+    let guard = guard_with_auth_file(&link);
+    for path in [
+        store,
+        link,
+        fx.outside.join("store.json.corrupt.1"),
+        fx.outside.join("login.json.corrupt.1"),
+    ] {
+        if !path.exists() {
+            touch(&path);
+        }
+        let shown = path.display();
+        assert!(guard.read_block_error(&path).is_some(), "{shown}");
+        assert!(guard.credential_store_error(&path).is_some(), "{shown}");
+    }
+}
+
+#[test]
+fn the_credential_store_check_covers_the_home_and_leaves_other_refusals_to_the_read_guard() {
+    let fx = fixture();
+    let guard = ReadSafetyGuard::for_home(&fx.home, cfg!(windows), FOLD_CASE);
+    for name in ["auth.json", "auth.json.corrupt.7", "auth/tokens.json"] {
+        let path = touch(&home_path(&fx.home, name)).to_path_buf();
+        assert!(guard.credential_store_error(&path).is_some(), "{name}");
+    }
+    let env = touch(&fx.outside.join(".env")).to_path_buf();
+    assert!(guard.read_block_error(&env).is_some());
+    assert_eq!(guard.credential_store_error(&env), None);
+}
+
 #[test]
 fn refuses_each_credential_tree_and_its_files() {
     let fx = fixture();
@@ -279,6 +354,10 @@ fn an_unlisted_set_of_earlier_installations_refuses_reads() {
     );
     assert_eq!(
         guard.read_block_error(touch(&fx.outside.join("notes.txt"))),
+        Some("Cannot enumerate protected profiles: fixture listing failure".to_string())
+    );
+    assert_eq!(
+        guard.credential_store_error(&fx.outside.join("notes.txt")),
         Some("Cannot enumerate protected profiles: fixture listing failure".to_string())
     );
 }

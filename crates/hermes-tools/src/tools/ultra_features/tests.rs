@@ -1,6 +1,5 @@
 use super::*;
 
-#[cfg(unix)]
 use crate::test_env::with_env;
 
 /// Drives one edit family at `path` (a relative path) to change `Thing`.
@@ -266,6 +265,102 @@ async fn resource_reader_reads_file_and_searches_path() {
         .await
         .unwrap();
     assert!(search.contains("alpha again"));
+}
+
+/// Runs `check` with a Hermes home, its sign-in stores and a store that `HERMES_AUTH_FILE` names,
+/// each holding a line with `needle` and a conflict hunk, beside notes that hold the same.
+fn with_sign_in_stores(check: impl std::ops::AsyncFnOnce(&Path, &[PathBuf], &UltraFeatureState)) {
+    const MARKED: &str = "needle\n<<<<<<< ours\nneedle\n=======\nright\n>>>>>>> theirs\n";
+    let tmp = tempfile::tempdir().unwrap();
+    let state = UltraFeatureState::new(tmp.path().join("state"));
+    let root = tmp.path().join("root");
+    let home = root.join("home");
+    fs::create_dir_all(home.join("auth")).unwrap();
+    let stores = [
+        "home/auth.json",
+        "home/auth.json.corrupt",
+        "home/auth.json.corrupt.7",
+        "home/auth/tokens.json",
+        "login.json",
+        "login.json.corrupt.1",
+    ]
+    .map(|name| root.join(name));
+    for file in stores.iter().chain([&root.join("notes.json")]) {
+        fs::write(file, MARKED).unwrap();
+    }
+    with_env(
+        &[
+            ("HERMES_HOME", Some(&home)),
+            ("HERMES_AUTH_FILE", Some(&root.join("login.json"))),
+        ],
+        || {
+            tokio::runtime::Runtime::new()
+                .unwrap()
+                .block_on(check(&root, &stores, &state));
+        },
+    );
+}
+
+fn assert_store_refused(result: Result<String, ToolError>, store: &Path) {
+    let error = result.expect_err(&format!("{} was read", store.display()));
+    assert!(error.to_string().contains("credential store"), "{error}");
+}
+
+#[test]
+fn resource_tools_refuse_sign_in_stores_and_search_past_them() {
+    with_sign_in_stores(async |root, stores, state| {
+        for store in stores {
+            for uri in [
+                store.display().to_string(),
+                format!("file://{}", store.display()),
+            ] {
+                assert_store_refused(read_resource(json!({"uri":uri}), state).await, store);
+                let search = search_resource(json!({"uri":uri,"pattern":"needle"}), state).await;
+                assert_store_refused(search, store);
+            }
+        }
+        let folder = root.join("home").join("auth");
+        let search = search_resource(json!({"uri":folder,"pattern":"needle"}), state).await;
+        assert_store_refused(search, &folder);
+
+        let found = search_resource(json!({"uri":root,"pattern":"right"}), state)
+            .await
+            .unwrap();
+        let found: Value = serde_json::from_str(&found).unwrap();
+        assert_eq!(found["matches"].as_array().unwrap().len(), 1, "{found}");
+        assert_eq!(found["matches"][0]["path"], json!(root.join("notes.json")));
+    });
+}
+
+#[test]
+fn code_and_conflict_tools_refuse_sign_in_stores() {
+    with_sign_in_stores(async |root, stores, _| {
+        for store in stores {
+            let references = json!({"action":"references","path":store,"symbol":"needle"});
+            assert_store_refused(lsp_inspect(references).await, store);
+            let conflicts = json!({"action":"list","path":store});
+            assert_store_refused(resolve_conflict(conflicts).await, store);
+        }
+        let conflicts = find_conflicts(root).unwrap();
+        assert_eq!(conflicts.len(), 1);
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_skill_or_agent_file_does_not_reach_a_sign_in_store() {
+    with_sign_in_stores(async |root, stores, state| {
+        let work = root.join("work");
+        let skill = work.join("skill");
+        fs::create_dir_all(&skill).unwrap();
+        for link in [skill.join("SKILL.md"), work.join("AGENTS.md")] {
+            std::os::unix::fs::symlink(&stores[0], link).unwrap();
+        }
+        // An absolute name replaces the skills folder it is joined to.
+        let uri = format!("skill://{}", skill.display());
+        assert_store_refused(read_resource(json!({"uri":uri}), state).await, &skill);
+        assert!(scan_agent_configs(&work, 4_000).is_empty());
+    });
 }
 
 #[tokio::test]

@@ -243,19 +243,37 @@ pub struct ReadSafetyGuard {
 
 impl Default for ReadSafetyGuard {
     fn default() -> Self {
-        Self::for_installations(
+        let mut guard = Self::for_installations(
             &crate::paths::hermes_home(),
             crate::paths::protected_agent_homes(&crate::paths::user_home_dir()),
             cfg!(windows),
             cfg!(any(windows, target_os = "macos")),
             &mut DefaultInstallFs,
-        )
+        );
+        if let Some(store) = crate::paths::auth_json_override() {
+            guard.protect_sign_in_store(&store);
+        }
+        guard
     }
 }
 
 impl ReadSafetyGuard {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Adds a sign-in store outside the homes and its damaged copies, which are kept beside the
+    /// file that a linked store leads to. A copy made before `store` became a link is beside `store`.
+    fn protect_sign_in_store(&mut self, store: &Path) {
+        let [first_copy, ..] = corrupt_copies(store);
+        for path in [store, first_copy.as_path()] {
+            if let Some(resolved) = resolve_path_chain(path).pop() {
+                let base = deny_key(&resolved, self.windows, self.fold_case);
+                self.credential_bases
+                    .push(format!("{base}{CORRUPT_SUFFIX}"));
+                self.credential_bases.push(base);
+            }
+        }
     }
 
     #[cfg(test)]
@@ -404,6 +422,23 @@ impl ReadSafetyGuard {
 
     pub fn read_block_error(&self, path: &Path) -> Option<String> {
         self.check_read_chain(path).0
+    }
+
+    /// Why `path`, with its links followed, must not be read: it is a Hermes credential store, or
+    /// the stores cannot all be listed. For a route that may read what [`Self::read_block_error`]
+    /// also refuses, such as a file on a network share.
+    pub fn credential_store_error(&self, path: &Path) -> Option<String> {
+        if let Some(error) = &self.incomplete_profiles_error {
+            return Some(error.clone());
+        }
+        let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let target = deny_key(&resolved, self.windows, self.fold_case);
+        matches_any_base(&target, &self.credential_bases, self.windows).then(|| {
+            format!(
+                "Access denied: {} is a Hermes credential store and cannot be read directly.",
+                path.display()
+            )
+        })
     }
 
     fn classify_read_block(

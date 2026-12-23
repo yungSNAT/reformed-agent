@@ -84,6 +84,25 @@ fn dangling_inside_link_loop_and_parent_traversal_are_classified_consistently() 
 }
 
 #[test]
+fn a_custom_sign_in_store_and_its_damaged_copies_are_sensitive() {
+    let t = tree();
+    let r = roots(&t);
+    // The store is this test's own file, so a test that runs beside this one is unaffected.
+    std::env::set_var("HERMES_AUTH_FILE", t.root.join("proj/login.json"));
+    let refusals = ["login.json", "login.json.corrupt", "login.json.corrupt.7"].map(|name| {
+        let rel = format!("proj/{name}");
+        std::fs::write(t.root.join(&rel), "{}").unwrap();
+        resolve(&at(&t, &rel), &r, Some(&t.root)).err()
+    });
+    let other = resolve(&at(&t, "proj/src/main.rs"), &r, Some(&t.root)).is_ok();
+    std::env::remove_var("HERMES_AUTH_FILE");
+    for refusal in refusals {
+        assert_eq!(refusal, Some(Refusal::Sensitive));
+    }
+    assert!(other);
+}
+
+#[test]
 fn curdir_prefixed_nonexistent_refused_path_anchors_to_cwd_and_fails_without_cwd() {
     let cwd = std::fs::canonicalize(std::env::current_dir().unwrap()).unwrap();
     let r = Roots::new(&[], &[PathBuf::from("./nonexistent-curdir-test/secret")]);

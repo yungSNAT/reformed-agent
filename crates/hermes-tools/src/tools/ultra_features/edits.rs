@@ -242,6 +242,7 @@ pub(super) async fn resolve_conflict(params: Value) -> Result<String, ToolError>
 }
 
 pub(super) fn find_conflicts(path: &Path) -> Result<Vec<ConflictHunk>, ToolError> {
+    refuse_credential_read(path)?;
     let files = if path.is_file() {
         vec![path.to_path_buf()]
     } else {
