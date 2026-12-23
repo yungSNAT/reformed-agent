@@ -16,8 +16,7 @@ use hermes_agent::provider::{
 };
 use hermes_agent::provider_profiles;
 use hermes_agent::providers_extra::{
-    minimax_provider, minimax_provider_with_policy, CopilotProvider, KimiProvider, NousProvider,
-    QwenProvider,
+    minimax_provider, minimax_provider_with_policy, CopilotProvider, NousProvider, QwenProvider,
 };
 use hermes_agent::vertex::{
     has_vertex_credentials, VertexProvider, VERTEX_AUTH_SOURCE, VERTEX_PROVIDER_ID,
@@ -1079,15 +1078,6 @@ pub(crate) fn build_provider_with_managed_policy(
         }
         "qwen" | "qwen-oauth" => {
             let mut p = QwenProvider::new(&api_key)
-                .with_model(model_name.as_str())
-                .with_optional_request_timeout_seconds(request_timeout_seconds);
-            if let Some(url) = base_url {
-                p = p.with_base_url(url);
-            }
-            Arc::new(p)
-        }
-        "kimi" | "moonshot" => {
-            let mut p = KimiProvider::new(&api_key)
                 .with_model(model_name.as_str())
                 .with_optional_request_timeout_seconds(request_timeout_seconds);
             if let Some(url) = base_url {

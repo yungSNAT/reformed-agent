@@ -344,6 +344,6 @@ async fn minimax_key_test_without_an_address_uses_the_documented_host() {
     ] {
         let result = verify_api_key(&minimax_key_test(provider, None)).await;
         assert_eq!(result.status, ApiKeyVerificationStatus::BlockedByPolicy);
-        assert!(result.message.contains(host), "{}", result.message);
+        assert!(result.message.contains(host), "{provider}");
     }
 }
