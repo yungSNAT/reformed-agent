@@ -1654,6 +1654,27 @@ async fn gateway_telegram_reactions_require_explicit_policy_enable() {
             "add:123:457:👍".to_string()
         ]
     );
+
+    // A command gets no reaction, and the same text forwarded does.
+    let command = IncomingMessage {
+        text: "/version".into(),
+        message_id: Some("458".into()),
+        ..second_incoming
+    };
+    gw.route_message(&command).await.unwrap();
+    assert_eq!(reactions.lock().unwrap().len(), 3);
+    let forwarded = IncomingMessage {
+        message_id: Some("459".into()),
+        ..command
+    };
+    let sender = IncomingSender {
+        is_forwarded: true,
+        ..IncomingSender::human()
+    };
+    gw.route_message_from_sender(&forwarded, sender)
+        .await
+        .unwrap();
+    assert_eq!(reactions.lock().unwrap().len(), 6);
 }
 
 #[tokio::test]
