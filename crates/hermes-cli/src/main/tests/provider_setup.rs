@@ -752,6 +752,37 @@
     }
 
     #[test]
+    fn a_discord_user_list_replaces_the_one_of_a_lower_file() {
+        for (above, allowed) in [
+            ("allowed_users: [high]", "high"),
+            ("allow_from: [high]", "high"),
+            ("allowed_users: []", "low"),
+            ("allow_from: []", "low"),
+        ] {
+            for below in ["allow_from: [low]", "allowed_users: [low]"] {
+                let home = tempfile::tempdir().unwrap();
+                for (name, users) in [("config.yaml", below), ("cli-config.yaml", above)] {
+                    let text = format!("platforms: {{discord: {{enabled: true, {users}}}}}");
+                    std::fs::write(home.path().join(name), text).unwrap();
+                }
+                let config =
+                    hermes_config::loader::load_config_files(home.path(), |_, err| Err(err))
+                        .unwrap();
+                let policies = build_gateway_platform_access_policies_with_lookup(&config, |_| None);
+                let discord = &policies["discord"];
+                assert_eq!(discord.group_mode, GroupAccessMode::Allowlist);
+                for user in ["low", "high"] {
+                    assert_eq!(
+                        discord.is_user_allowed(user),
+                        user == allowed,
+                        "{user}: {below}, then {above}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn gateway_allowlist_startup_warning_matches_env_contract() {
         let env_lookup = |pairs: &[(&str, &str)]| {
             let env = pairs

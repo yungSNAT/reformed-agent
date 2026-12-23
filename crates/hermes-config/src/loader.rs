@@ -2541,7 +2541,7 @@ pub(crate) fn discord_allow_from(discord: &crate::PlatformConfig) -> Option<Vec<
         .or_else(|| nested.and_then(json_value_to_string_list))
 }
 
-fn json_value_to_string_list(value: &serde_json::Value) -> Option<Vec<String>> {
+pub(crate) fn json_value_to_string_list(value: &serde_json::Value) -> Option<Vec<String>> {
     match value {
         serde_json::Value::String(raw) => Some(comma_separated_values(raw)),
         serde_json::Value::Array(items) => {

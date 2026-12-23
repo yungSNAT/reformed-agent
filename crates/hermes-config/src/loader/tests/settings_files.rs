@@ -21,7 +21,10 @@ fn home_with(files: &[(&str, &str)]) -> tempfile::TempDir {
 }
 
 /// `load_config` of a home with `files`, under a managed `config.yaml` when one is given.
-fn try_load(files: &[(&str, &str)], managed: Option<&str>) -> Result<GatewayConfig, ConfigError> {
+pub(super) fn try_load(
+    files: &[(&str, &str)],
+    managed: Option<&str>,
+) -> Result<GatewayConfig, ConfigError> {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     clear_env();
     let home = home_with(files);
@@ -30,6 +33,12 @@ fn try_load(files: &[(&str, &str)], managed: Option<&str>) -> Result<GatewayConf
         set_test_env("HERMES_MANAGED_DIR", managed.path());
     }
     let config = load_config(home.path().to_str());
+    if let Ok(config) = &config {
+        // Commands run where this variable says.
+        let backend = serde_json::to_value(config.terminal.backend).unwrap();
+        let named = std::env::var("TERMINAL_ENV").unwrap_or_else(|_| "local".to_string());
+        assert_eq!(named, backend);
+    }
     clear_env();
     config.map(|config| GatewayConfig {
         home_dir: None,
@@ -37,7 +46,7 @@ fn try_load(files: &[(&str, &str)], managed: Option<&str>) -> Result<GatewayConf
     })
 }
 
-fn load(files: &[(&str, &str)]) -> GatewayConfig {
+pub(super) fn load(files: &[(&str, &str)]) -> GatewayConfig {
     try_load(files, None).unwrap()
 }
 
@@ -401,6 +410,10 @@ fn no_file_resets_a_setting_that_only_another_file_names() {
         assert_eq!(all.pointer(&path), loaded.pointer(&path), "{path}");
         assert_ne!(all.pointer(&path), defaults.pointer(&path), "{path}");
         let (one, rest) = split(&all, &path);
+        // `settings_layers.rs` covers these 2, as a key or an address is only for its provider.
+        if ["/auxiliary/vision/base_url", "/auxiliary/vision/provider"].contains(&path.as_str()) {
+            continue;
+        }
         for (below, above) in [(&one, &rest), (&rest, &one)] {
             for names in [
                 ["gateway.json", "config.yaml"],

@@ -11,6 +11,8 @@ use serde_json::Value;
 use serde_yaml::{Mapping, Value as Yaml};
 
 use crate::config::GatewayConfig;
+use crate::loader::{discord_allow_from, json_value_to_string_list};
+use crate::PlatformConfig;
 
 // ---------------------------------------------------------------------------
 // deep_merge
@@ -74,9 +76,40 @@ const OLD_NAMES: &[(&str, &str, &str)] = &[
     ("terminal", "env_type", "backend"),
 ];
 
+fn drop_null(section: &mut Mapping, name: &str) {
+    if section.get(name).is_some_and(Yaml::is_null) {
+        section.remove(name);
+    }
+}
+
+/// A name left blank says nothing. Where both names have a value both stay, as the types refuse
+/// that.
 fn rename(section: &mut Mapping, old: &str, new: &str) {
-    if let Some(value) = section.remove(old) {
-        section.entry(new.into()).or_insert(value);
+    drop_null(section, old);
+    drop_null(section, new);
+    if !section.contains_key(new) {
+        let value = section.remove(old);
+        section.extend(value.map(|value| (new.into(), value)));
+    }
+}
+
+/// Puts the users a Discord block names under `allow_from` in `allowed_users`, as the bot lets in
+/// both. An empty list says nothing: over the list of another file it would let everybody in.
+fn use_one_user_list(discord: &mut Mapping) {
+    drop_null(discord, "allowed_users");
+    // The types refuse a block that does not read.
+    let Ok(read) = serde_yaml::from_value::<PlatformConfig>(Yaml::Mapping(discord.clone())) else {
+        return;
+    };
+    let named = discord_allow_from(&read).or_else(|| {
+        let direct = read.extra.get("allow_from")?;
+        json_value_to_string_list(direct)
+    });
+    let users = [read.allowed_users, named.unwrap_or_default()].concat();
+    discord.remove("allow_from");
+    discord.remove("allowed_users");
+    if !users.is_empty() {
+        discord.insert("allowed_users".into(), users.into());
     }
 }
 
@@ -111,10 +144,7 @@ pub(crate) fn use_current_names(file: &mut Mapping) {
         .get_mut("platforms")
         .and_then(|platforms| platforms.get_mut("discord"));
     if let Some(Yaml::Mapping(discord)) = discord {
-        let read = serde_yaml::from_value(Yaml::Mapping(discord.clone())).unwrap_or_default();
-        if let Some(users) = crate::loader::discord_allow_from(&read) {
-            discord.insert("allowed_users".into(), users.into());
-        }
+        use_one_user_list(discord);
     }
 }
 
@@ -177,6 +207,21 @@ impl FileSettings {
         }
         Self { said, alone }
     }
+
+    /// Drops the limits the file sets to 0, which no command or turn can run under, and gives
+    /// their names.
+    pub(crate) fn drop_zero_limits(&mut self) -> Vec<&'static str> {
+        let mut dropped = vec![];
+        if self.alone.max_turns == 0 && self.said.remove("max_turns").is_some() {
+            dropped.push("max_turns");
+        }
+        if let Some(Yaml::Mapping(terminal)) = self.said.get_mut("terminal") {
+            if self.alone.terminal.timeout == 0 && terminal.remove("timeout").is_some() {
+                dropped.push("terminal.timeout");
+            }
+        }
+        dropped
+    }
 }
 
 /// [`deep_merge`] for YAML, which can hold keys that JSON cannot.
@@ -194,6 +239,35 @@ fn lay_over(base: &mut Mapping, file: &Mapping) {
     }
 }
 
+/// The key of an auxiliary task is for the endpoint it was written with. Where `file` moves a task
+/// to another endpoint, drops the key and, for another provider, the address from the files below.
+fn leave_old_endpoints(said: &mut Mapping, file: &Mapping) {
+    let (Some(Yaml::Mapping(tasks)), Some(Yaml::Mapping(moved))) =
+        (said.get_mut("auxiliary"), file.get("auxiliary"))
+    else {
+        return;
+    };
+    for (task, above) in moved {
+        let Some(Yaml::Mapping(below)) = tasks.get_mut(task) else {
+            continue;
+        };
+        if !below.contains_key("provider") && !below.contains_key("base_url") {
+            continue;
+        }
+        let changes = |name: &str| {
+            let value = above.get(name);
+            value.is_some() && value != below.get(name)
+        };
+        let provider = changes("provider");
+        if provider || changes("base_url") {
+            below.remove("api_key");
+        }
+        if provider {
+            below.remove("base_url");
+        }
+    }
+}
+
 /// Merges settings files, lowest priority first. A setting keeps the value of the last file that
 /// names it, and only one that no file names takes its default.
 ///
@@ -201,6 +275,7 @@ fn lay_over(base: &mut Mapping, file: &Mapping) {
 pub(crate) fn merge_configs(files: &[FileSettings]) -> Result<GatewayConfig, serde_yaml::Error> {
     let mut said = Mapping::new();
     for file in files {
+        leave_old_endpoints(&mut said, &file.said);
         lay_over(&mut said, &file.said);
     }
     let mut merged: GatewayConfig = serde_yaml::from_value(Yaml::Mapping(said))?;
@@ -451,13 +526,21 @@ mod tests {
                 "extra: {allow_from: 'high'}",
                 &["high"],
             ),
-            ("allow_from: [low]", "allowed_users: []", &[]),
-            ("allowed_users: [low]", "allow_from: []", &[]),
+            // An empty list names nobody, so it does not open the bot to everybody.
+            ("allow_from: [low]", "allowed_users: []", &["low"]),
+            ("allowed_users: [low]", "allow_from: []", &["low"]),
             ("allow_from: [low]", "enabled: true", &["low"]),
+            // One file that gives both lets in the users of both.
+            (
+                "allowed_users: [low]",
+                "allowed_users: [a], allow_from: b",
+                &["a", "b"],
+            ),
         ] {
             let merged = merge_yaml(&[&discord(below), &discord(above)]);
-            let users = &merged.platforms["discord"].allowed_users;
-            assert_eq!(users, expected, "{below}, then {above}");
+            let discord = &merged.platforms["discord"];
+            assert_eq!(discord.allowed_users, expected, "{below}, then {above}");
+            assert!(!discord.extra.contains_key("allow_from"), "{below}");
         }
     }
 

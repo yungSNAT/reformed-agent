@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use crate::managed_gateway::test_lock::ENV_LOCK;
 
 mod settings_files;
+mod settings_layers;
 mod terminal_bridge_contract;
 
 #[test]
