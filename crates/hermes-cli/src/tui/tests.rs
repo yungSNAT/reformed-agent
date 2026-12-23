@@ -569,6 +569,30 @@ mod tests {
     }
 
     #[test]
+    fn completions_popup_marks_the_selected_command_without_colour() {
+        let rendered = rendered_frame(92, 23, |frame, colors| {
+            render_completions_popup(
+                frame,
+                &[
+                    "/clear-queue".to_string(),
+                    "/dump-format".to_string(),
+                    "/fixture".to_string(),
+                ],
+                Some(1),
+                Rect::new(0, 0, 92, 20),
+                Rect::new(0, 19, 92, 3),
+                colors,
+            );
+        });
+        assert!(rendered.contains("│  /clear-queue"));
+        assert!(rendered.contains("│  /fixture"));
+        // The mark must not cut the end of the longest description.
+        assert!(rendered
+            .contains("│▶ /dump-format       Show concrete transcript snapshot schema  │"));
+        assert_eq!(rendered.matches('▶').count(), 1);
+    }
+
+    #[test]
     fn completions_popup_scrolls_to_the_current_match() {
         let commands = (0..12)
             .map(|n| format!("/fixture-{n:02}"))

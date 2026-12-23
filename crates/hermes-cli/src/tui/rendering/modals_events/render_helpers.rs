@@ -33,7 +33,7 @@ fn render_completions_popup(
         .unwrap_or(0);
     let popup_max_width = messages_area.width.saturating_sub(2).max(1);
     let popup_min_width = 36u16.min(popup_max_width);
-    let popup_width = (max_item_width as u16 + 8).clamp(popup_min_width, popup_max_width);
+    let popup_width = (max_item_width as u16 + 10).clamp(popup_min_width, popup_max_width);
     let popup_height = (end.saturating_sub(start) as u16 + 2).max(3);
     let right_bound = messages_area.x + messages_area.width.saturating_sub(1);
     let mut x = input_area.x.saturating_add(1);
@@ -64,10 +64,12 @@ fn render_completions_popup(
                     .bg(colors.status_bar_bg)
             };
             let desc = crate::commands::help_for(cmd).unwrap_or("");
+            // Without colour, only the mark tells the selected row apart.
+            let mark = if selected == Some(i) { "▶" } else { " " };
             let text = if desc.is_empty() {
-                cmd.to_string()
+                format!("{mark} {cmd}")
             } else {
-                format!("{:<18} {}", cmd, desc)
+                format!("{mark} {cmd:<18} {desc}")
             };
             Line::from(Span::styled(truncate_chars(&text, inner_width), style))
         })
@@ -91,7 +93,7 @@ fn render_completions_popup(
                 .border_style(Style::default().fg(colors.status_bar_strong))
                 .title(title),
         )
-        .wrap(Wrap { trim: true });
+        .wrap(Wrap { trim: false });
     frame.render_widget(Clear, popup);
     frame.render_widget(paragraph, popup);
 

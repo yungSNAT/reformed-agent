@@ -13,6 +13,10 @@ use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 use crossterm::{cursor, execute, terminal};
+use ratatui::backend::IntoCrossterm;
+use ratatui::style::{Modifier, Style};
+
+use crate::theme::RatatuiColors;
 
 /// Optional callback that renders a status line for the current selection.
 type StatusFn<'a> = Option<&'a dyn Fn(&HashSet<usize>) -> String>;
@@ -187,21 +191,51 @@ fn sanitize_display_text(text: &str) -> String {
     replaced.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+fn skin_colors() -> RatatuiColors {
+    crate::skin_engine::resolve_theme(crate::skin_engine::active_skin_name())
+        .colors
+        .to_ratatui_colors()
+}
+
+/// Write `text` in a style that sets both colours, so it stays readable on dark
+/// and light terminals.
+fn write_styled(out: &mut impl Write, style: Style, text: &str) -> io::Result<()> {
+    write!(out, "{}", style.into_crossterm().apply(text))
+}
+
+fn render_note(out: &mut impl Write, text: &str) -> io::Result<()> {
+    let colors = skin_colors();
+    let style = Style::default()
+        .fg(colors.status_bar_dim)
+        .bg(colors.status_bar_bg);
+    write_styled(out, style, text)
+}
+
+fn render_current_row(out: &mut impl Write, text: &str) -> io::Result<()> {
+    let style = skin_colors().selection_style();
+    write_styled(out, style.add_modifier(Modifier::BOLD), text)
+}
+
 fn render_header_line(
-    stdout: &mut io::Stdout,
+    stdout: &mut impl Write,
     y: u16,
     text: &str,
     max_x: usize,
 ) -> Result<(), io::Error> {
     let shown = truncate_for_terminal(text, max_x);
     execute!(stdout, cursor::MoveTo(0, y))?;
-    write!(stdout, "\x1b[1;38;5;213m{shown}\x1b[0m")
+    let colors = skin_colors();
+    let style = Style::default()
+        .fg(colors.accent)
+        .bg(colors.background)
+        .add_modifier(Modifier::BOLD);
+    write_styled(stdout, style, &shown)
 }
 
 fn render_select_hint(stdout: &mut impl Write, count: usize) -> io::Result<()> {
-    write!(
+    render_note(
         stdout,
-        "\x1b[38;5;245m  ↑↓ navigate  ENTER confirm  ESC cancel  •  {count} option(s)\x1b[0m"
+        &format!("  ↑↓ navigate  ENTER confirm  ESC cancel  •  {count} option(s)"),
     )
 }
 
@@ -320,7 +354,12 @@ fn curses_checklist_inner(
         render_header_line(&mut stdout, 0, &title_text, max_x)?;
         execute!(stdout, cursor::MoveTo(0, 1))?;
         let sel_count = chosen.len();
-        write!(stdout, "\x1b[38;5;245m  ↑↓ navigate  SPACE toggle  ENTER confirm  ESC cancel  •  {sel_count} selected\x1b[0m")?;
+        render_note(
+            &mut stdout,
+            &format!(
+                "  ↑↓ navigate  SPACE toggle  ENTER confirm  ESC cancel  •  {sel_count} selected"
+            ),
+        )?;
 
         // Items
         for (draw_i, i) in
@@ -335,7 +374,7 @@ fn curses_checklist_inner(
 
             execute!(stdout, cursor::MoveTo(0, y as u16))?;
             if i == cursor_pos {
-                write!(stdout, "\x1b[1;38;5;231;48;5;27m{}\x1b[0m", truncated)?;
+                render_current_row(&mut stdout, &truncated)?;
             } else {
                 write!(stdout, "{}", truncated)?;
             }
@@ -352,7 +391,7 @@ fn curses_checklist_inner(
             max_x,
         );
         execute!(stdout, cursor::MoveTo(0, (max_y.saturating_sub(1)) as u16))?;
-        write!(stdout, "\x1b[38;5;99m{page_hint}\x1b[0m")?;
+        render_note(&mut stdout, &page_hint)?;
 
         if let Some(status_text) = status_fn.and_then(|sfn| {
             let text = sfn(&chosen);
@@ -362,7 +401,7 @@ fn curses_checklist_inner(
             let sy = max_y.saturating_sub(2) as u16;
             let shown = truncate_for_terminal(&status_text, max_x);
             execute!(stdout, cursor::MoveTo(sx, sy))?;
-            write!(stdout, "\x1b[38;5;245m{shown}\x1b[0m")?;
+            render_note(&mut stdout, &shown)?;
         }
 
         stdout.flush()?;
@@ -494,7 +533,7 @@ fn curses_select_inner(
 
             execute!(stdout, cursor::MoveTo(0, y as u16))?;
             if i == cursor_pos {
-                write!(stdout, "\x1b[1;38;5;231;48;5;27m{}\x1b[0m", truncated)?;
+                render_current_row(&mut stdout, &truncated)?;
             } else {
                 write!(stdout, "{}", truncated)?;
             }
@@ -510,7 +549,7 @@ fn curses_select_inner(
             max_x,
         );
         execute!(stdout, cursor::MoveTo(0, max_y.saturating_sub(1) as u16))?;
-        write!(stdout, "\x1b[38;5;99m{footer}\x1b[0m")?;
+        render_note(&mut stdout, &footer)?;
 
         stdout.flush()?;
 
