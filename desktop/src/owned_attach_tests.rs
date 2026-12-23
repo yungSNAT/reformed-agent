@@ -172,6 +172,37 @@ fn a_gateway_that_already_runs_is_joined_and_left_running() {
 }
 
 #[test]
+fn a_chosen_gateway_that_answers_late_is_tried_again_and_not_replaced() {
+    let (_server, addr) = ticket_gateway();
+    let home = TempDir::new().expect("tempdir");
+    let _lock = hold_lock(home.path());
+    let state = AppState::with_home(true, false, None, Some(home.path().to_path_buf()));
+    let app = build_app(state);
+    let looked = AtomicUsize::new(0);
+    let resolve: Resolve = Arc::new(move || match looked.fetch_add(1, Ordering::SeqCst) {
+        0 => Err("the gateway is still starting".to_owned()),
+        _ => Ok((
+            addr,
+            GatewayToken::ticket(TICKET.to_owned()).expect("ticket"),
+        )),
+    });
+    start_attached_with_clock(
+        app.handle(),
+        resolve,
+        Some(Arc::new(FastClock::default())),
+        Some(fake_engine(home.path(), addr.port())),
+    );
+    let state = || app.state::<AppState>().gateway_status();
+    wait_for("the second look", || {
+        matches!(state().state.as_str(), "connected" | "stopped")
+    });
+    assert_eq!(state().state, "connected", "{:?}", state().detail);
+    assert_eq!(state().mode, GatewayMode::Attached);
+    assert_eq!(state().background_error, None);
+    shutdown(app.handle());
+}
+
+#[test]
 fn with_no_gateway_running_the_app_starts_its_own_and_looks_for_none() {
     let (_server, addr) = ticket_gateway();
     let home = TempDir::new().expect("tempdir");

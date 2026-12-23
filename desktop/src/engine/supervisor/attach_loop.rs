@@ -73,6 +73,12 @@ impl Supervisor {
             match initial {
                 Ok(first) => attach_loop(&resolve, &*clock, inbox, shared, Some(first)),
                 Err(ensure::Failure::Stop) => {}
+                // A private gateway cannot start beside one that holds the lock, so keep trying.
+                Err(ensure::Failure::Fallback(_))
+                    if check_admissions_lock(&resolve_config_home(&config.home)).is_err() =>
+                {
+                    attach_loop(&resolve, &*clock, inbox, shared, None);
+                }
                 Err(ensure::Failure::Fallback(reason)) => {
                     fallback(reason);
                     super::supervise(&config, &*clock, inbox, events, shared);
