@@ -18,9 +18,10 @@ const REDACTED: &str = "<redacted>";
 /// Lowercase key assignments and flags the shared redactor leaves alone
 /// (`aws_secret_access_key=…`, `--token …`, `Bearer …` after masking).
 static SECRET_RE: LazyLock<Regex> = LazyLock::new(|| {
-    crate::v4a_patch::static_regex(
+    Regex::new(
         r#"(?i)(?:([A-Za-z0-9_.-]*(?:api[_-]?key|token|secret|password|passwd)[A-Za-z0-9_.-]*)(?:\s*[:=]\s*|\s+)|(bearer)\s+)["']?([^\s"',;&]{8,})"#,
     )
+    .expect("valid trace secret regex")
 });
 
 /// Streams `reader` line by line, holding at most one line of
