@@ -84,8 +84,9 @@ impl AgentLoop {
     }
 
     fn maybe_retry_evidence_finalizer(&self, state: &mut RunLoopState, content: &str) -> bool {
-        // Go by the request and the recorded edits. The words of a reply cannot show
-        // whether a check ran, so they never cause another request here.
+        // Recorded edits that cover the whole request are enough, unless it also asked
+        // for a check or evidence. Otherwise the reply's wording still counts: on repo
+        // work, a claim such as "fixed" or "done" needs evidence and a confidence level.
         if self.config.isolated
             || completed_requested_edit(
                 &finalizer_task(&state.steers, state.ctx.get_messages()),

@@ -121,6 +121,70 @@ async fn plain_final_answer_is_accepted_once() {
     }
 }
 
+/// Edits a file on turn 1, then rolls back on turn 2. Returns the turns taken and
+/// the last reply.
+async fn run_edit_then_rollback(checkpoint_interval_turns: u32) -> (u32, Option<String>) {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut registry, schema) = fixture_registry(EDIT, dir.path().join("fixture"));
+    let failing = ToolSchema::new("failing_tool", "Fixture", JsonSchema::new("object"));
+    registry.register(
+        "failing_tool",
+        failing.clone(),
+        Arc::new(|_| Err(hermes_core::ToolError::ExecutionFailed("boom".into()))),
+    );
+    let mut failures = tool_call_response("fail-0", "failing_tool", r#"{"n":0}"#);
+    let calls = failures.message.tool_calls.as_mut().unwrap();
+    for n in 1..3 {
+        let mut call = calls[0].clone();
+        call.id = format!("fail-{n}");
+        call.function.arguments = serde_json::json!({ "n": n }).to_string();
+        calls.push(call);
+    }
+    let args = serde_json::json!({"path": EDIT.path}).to_string();
+    let provider = Arc::new(ScriptedDualProvider::new(vec![
+        tool_call_response("edit", EDIT.tool, &args),
+        failures,
+        text_response("Fixed src/lib.rs.", 20, 10),
+        text_response("Fixed src/lib.rs. file=src/lib.rs confidence=low", 20, 10),
+    ]));
+    let config = AgentConfig {
+        hermes_home: Some(dir.path().to_string_lossy().into_owned()),
+        max_turns: 6,
+        checkpoint_interval_turns,
+        rollback_on_tool_error_threshold: 3,
+        ..AgentConfig::default()
+    };
+    let result = AgentLoop::new(config, Arc::new(registry), provider)
+        .run(
+            vec![Message::user(EDIT.prompt)],
+            Some(vec![schema, failing]),
+        )
+        .await
+        .unwrap();
+    assert!(result.messages.iter().any(|m| m
+        .content
+        .as_deref()
+        .is_some_and(|text| text.contains("Auto-rollback"))));
+    let last = result.messages.last().unwrap().content.clone();
+    (result.total_turns, last)
+}
+
+#[tokio::test]
+async fn a_rollback_drops_only_the_file_work_after_the_checkpoint() {
+    if crate::agent_loop::tests::run_isolated_agent_test(
+        "agent_loop::unified_run_parity_tests::final_answers::a_rollback_drops_only_the_file_work_after_the_checkpoint",
+    ) {
+        return;
+    }
+    // A checkpoint on every turn covers the edit, so the first reply is accepted.
+    let (turns, last) = run_edit_then_rollback(1).await;
+    assert_eq!((turns, last.as_deref()), (3, Some("Fixed src/lib.rs.")));
+    // The only checkpoint before the rollback is older than the edit.
+    let (turns, last) = run_edit_then_rollback(3).await;
+    assert_eq!(turns, 4);
+    assert!(last.unwrap().contains("confidence=low"));
+}
+
 fn reasoning_response(prompt_tokens: u64) -> LlmResponse {
     let mut reply = text_response("", prompt_tokens, 2);
     reply.message.reasoning_content = Some("Done.".into());

@@ -85,6 +85,7 @@ fn finalizer_task<'a>(turn: &'a TurnSteers, history: &[Message]) -> Cow<'a, [Mes
 // Record completed work when it runs. A rewrite or compaction can remove or repeat messages.
 enum CompletedFile {
     Read(String),
+    /// Changed by `patch` or `write_file`.
     Patch(String),
 }
 
@@ -109,19 +110,24 @@ fn completed_files_with_status(
         return None;
     }
     let name = result.name.as_deref()?;
-    if !matches!(name, "read_file" | "patch") {
+    if !matches!(name, "read_file" | "patch" | "write_file") {
         return None;
     }
     let id = result.tool_call_id.as_ref()?;
     let call = calls
         .iter()
         .find(|call| &call.id == id && call.function.name == name)?;
+    let args: Value = serde_json::from_str(&call.function.arguments).ok()?;
+    let path = args["path"].as_str().filter(|s| !s.trim().is_empty());
     if trusted_ok && name == "read_file" {
-        let args: Value = serde_json::from_str(&call.function.arguments).ok()?;
-        let path = args["path"].as_str().filter(|s| !s.trim().is_empty())?;
-        return Some(file_aliases(path, workspace_dir, CompletedFile::Read));
+        return Some(file_aliases(path?, workspace_dir, CompletedFile::Read));
     }
     let mut text = result.content.as_deref()?;
+    if name == "write_file" {
+        // This tool replies with a sentence, not JSON.
+        let file = path.filter(|_| text.starts_with("Successfully wrote "))?;
+        return Some(file_aliases(file, workspace_dir, CompletedFile::Patch));
+    }
     if name == "patch" {
         // Both patch formats can append a stale-read warning after the JSON.
         text = text.split("\n\nWarning: ").next()?;
@@ -130,8 +136,6 @@ fn completed_files_with_status(
     if body.get("error").is_some() {
         return None;
     }
-    let args: Value = serde_json::from_str(&call.function.arguments).ok()?;
-    let path = args["path"].as_str().filter(|s| !s.trim().is_empty());
     if name == "patch" {
         return patched_files(&args, path, &body, workspace_dir);
     }

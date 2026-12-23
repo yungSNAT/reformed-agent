@@ -237,6 +237,23 @@ fn patch_evidence_survives_a_warning_but_not_a_failed_or_malformed_reply() {
 }
 
 #[test]
+fn a_written_file_counts_as_an_edit_only_when_the_write_succeeded() {
+    let mut messages = turn();
+    messages[0] = Message::user("Fix src/a.rs.");
+    for (path, reply, expected) in [
+        ("src/a.rs", "Successfully wrote 2 bytes to src/a.rs", false),
+        ("src/b.rs", "Successfully wrote 2 bytes to src/b.rs", true),
+        ("src/a.rs", "Error: Write denied", true),
+    ] {
+        let function = &mut messages[1].tool_calls.as_mut().unwrap()[0].function;
+        function.name = "write_file".into();
+        function.arguments = json!({"path": path, "content": "ok"}).to_string();
+        messages[2] = Message::tool_result_with_name("read1", "write_file", reply);
+        assert_eq!(retry(&messages, "Done."), expected, "{path}, {reply}");
+    }
+}
+
+#[test]
 fn a_literal_arrow_in_a_filename_never_grants_credit_for_another_path() {
     let mut messages = turn();
     messages[0] = Message::user("Fix b.rs.");
