@@ -186,18 +186,20 @@ async fn a_command_is_not_joined_to_its_senders_earlier_text() {
     let (adapter, gateway, captured) = setup_gateway_with_capture(&server.uri()).await;
     let delay = Duration::from_secs(60);
     let mut batcher = TelegramTextBatcher::new(delay);
-    for (id, sender_chat, text) in [
-        (1, Some(-100111), "from a channel"),
-        (2, None, "hello"),
-        (3, None, "/help"),
-    ] {
-        let update = serde_json::from_value(json!({"update_id":id, "message":{
+    let update = |id: i64, sender_chat: Option<i64>, text: &str| -> Update {
+        serde_json::from_value(json!({"update_id":id, "message":{
             "message_id":id, "chat":{"id":-1001, "type":"supergroup"},
             "from":{"id":42, "is_bot":false},
-            "sender_chat":sender_chat.map(|id: i64| json!({"id":id, "type":"channel"})),
+            "sender_chat":sender_chat.map(|id| json!({"id":id, "type":"channel"})),
             "text":text
         }}))
-        .expect("command fixture");
+        .expect("command fixture")
+    };
+    for update in [
+        update(1, Some(-100111), "from a channel"),
+        update(2, None, "hello"),
+        update(3, None, "/help"),
+    ] {
         adapter
             .handle_polled_update(&gateway, update, delay, &mut batcher)
             .await;
@@ -206,6 +208,16 @@ async fn a_command_is_not_joined_to_its_senders_earlier_text() {
     assert_eq!(batcher.pending_len(), 1, "the channel's text still waits");
     let replies = server.received_requests().await.expect("record requests");
     assert!(replies.len() > 1, "the command gets its own reply");
+
+    adapter
+        .handle_polled_update(&gateway, update(4, None, "/help"), delay, &mut batcher)
+        .await;
+    assert_eq!(batcher.pending_len(), 1, "the channel's text still waits");
+    let later = server.received_requests().await.expect("record requests");
+    assert!(
+        later.len() > replies.len(),
+        "a command with no earlier text is answered at once"
+    );
 }
 
 #[tokio::test]
