@@ -441,7 +441,7 @@ async fn get_access_token_does_not_retry_when_handler_returns_expired_token() {
         .await
         .expect_err("expired refresh result must fail");
     assert!(
-        matches!(err, AgentError::AuthFailed(ref msg) if msg.contains("already expired")),
+        matches!(err, hermes_core::AgentError::AuthFailed(ref msg) if msg.contains("already expired")),
         "{err:?}"
     );
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
@@ -485,7 +485,7 @@ async fn get_access_token_errors_when_adopted_credentials_remain_expired() {
         .await
         .expect_err("exhausted refresh loop must fail");
     assert!(
-        matches!(err, AgentError::AuthFailed(ref msg) if msg.contains("remained expired")),
+        matches!(err, hermes_core::AgentError::AuthFailed(ref msg) if msg.contains("remained expired")),
         "{err:?}"
     );
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
