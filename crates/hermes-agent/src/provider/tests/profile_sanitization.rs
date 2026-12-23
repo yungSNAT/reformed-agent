@@ -1012,6 +1012,33 @@ fn reasoning_only_replies_are_not_sent() {
 }
 
 #[test]
+fn a_reasoning_reply_that_calls_a_tool_is_still_sent() {
+    let call = ToolCall {
+        id: "call_1".to_string(),
+        function: FunctionCall {
+            name: "skills_list".to_string(),
+            arguments: "{}".to_string(),
+        },
+        extra_content: None,
+    };
+    let mut reply = Message::assistant_with_tool_calls(None, vec![call]);
+    reply.reasoning_content = Some("plan".to_string());
+    let messages = [
+        Message::user("hello"),
+        reply,
+        Message::tool_result("call_1", "3 skills"),
+    ];
+    for base_url in [LOCAL_SERVER_URL, "https://api.mistral.ai/v1"] {
+        let sent = sent_messages(base_url, &messages);
+        assert_eq!(
+            sent[1]["tool_calls"][0]["function"]["name"], "skills_list",
+            "{base_url}: {sent}"
+        );
+        assert_eq!(sent[2]["role"], "tool", "{base_url}: {sent}");
+    }
+}
+
+#[test]
 fn hosts_without_a_reasoning_field_are_sent_no_reasoning() {
     let messages = [
         Message::user("hello"),
