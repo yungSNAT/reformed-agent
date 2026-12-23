@@ -441,7 +441,7 @@ mod tests {
         // Guards: text that repeats the server's reasoning stays hidden, as does a closed block.
         assert_split_beside(" plan first\n", "<think>\nplan</thi", "", "plan");
         assert_split_beside("plan", "<think>other</think>Done", "Done", "other");
-        assert_split_beside("plan", "<think>other</think><think>\n", "", "other");
+        assert_split_beside("plan", "<think>other</think><think>\n", "", "other\n");
         let call = r#"try <tool_call name="echo"><argument name="text">a</argument></tool_call>"#;
         assert_split_beside("plan", &format!("<think>{call}"), "", call);
     }
