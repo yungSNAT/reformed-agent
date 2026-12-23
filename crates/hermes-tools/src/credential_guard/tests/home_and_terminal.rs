@@ -36,14 +36,14 @@ fn write_deny_expands_tilde_as_the_local_backend_does() {
         || is_write_denied(Path::new("~//.ssh/authorized_keys")),
     );
     assert!(denied);
-    // With `HOME` empty the backend writes `~/x` to `x` under the process
-    // directory, not under the account's home.
-    let cwd = std::env::current_dir().expect("cwd");
+    // The backend skips an empty `HOME`, so `~/x` is `x` under `USERPROFILE`,
+    // not under the process directory.
     let denied = with_env(
         &[
             ("HOME", Some(Path::new(""))),
+            ("USERPROFILE", Some(&home)),
             ("TERMINAL_CWD", None),
-            ("HERMES_WRITE_SAFE_ROOT", Some(&cwd)),
+            ("HERMES_WRITE_SAFE_ROOT", Some(&home)),
         ],
         || is_write_denied(Path::new("~/notes.txt")),
     );
@@ -52,11 +52,12 @@ fn write_deny_expands_tilde_as_the_local_backend_does() {
 
 #[test]
 fn write_deny_does_not_take_an_expanded_tilde_path_for_a_user_name() {
-    // With `HOME` empty the backend writes `~/~draft/notes.txt` to
-    // `~draft/notes.txt` under the process directory: not a `~user` path.
+    // The backend writes `~/~draft/notes.txt` to `~draft/notes.txt` under the
+    // home: not a `~user` path.
+    let home = tempfile::tempdir().expect("tempdir");
     let denied = with_env(
         &[
-            ("HOME", Some(Path::new(""))),
+            ("HOME", Some(home.path())),
             ("TERMINAL_CWD", None),
             ("HERMES_WRITE_SAFE_ROOT", None),
         ],
@@ -67,18 +68,16 @@ fn write_deny_does_not_take_an_expanded_tilde_path_for_a_user_name() {
 
 #[test]
 fn write_deny_expands_tilde_only_once() {
-    // With `HOME` empty the backend writes `~/~/notes.txt` to
-    // `~/notes.txt` under the process directory, so a safe root that
-    // holds only the account's `~/notes.txt` must not admit it.
-    let account_home = with_env(&[("HOME", Some(Path::new("")))], dirs::home_dir)
-        .expect("the account's home directory");
+    // The backend writes `~/~/notes.txt` to `~/notes.txt` under the home, so a
+    // safe root that holds only the home's own `notes.txt` must not admit it.
+    let home = tempfile::tempdir().expect("tempdir");
     let denied = with_env(
         &[
-            ("HOME", Some(Path::new(""))),
+            ("HOME", Some(home.path())),
             ("TERMINAL_CWD", None),
             (
                 "HERMES_WRITE_SAFE_ROOT",
-                Some(&account_home.join("notes.txt")),
+                Some(&home.path().join("notes.txt")),
             ),
         ],
         || is_write_denied(Path::new("~/~/notes.txt")),
