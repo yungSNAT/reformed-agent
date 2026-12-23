@@ -31,6 +31,7 @@ fn spawn_sidecar(
     feature = "gateway-signal",
     feature = "gateway-whatsapp",
     feature = "gateway-feishu",
+    feature = "gateway-line",
     feature = "gateway-wecom",
     feature = "gateway-qqbot",
     feature = "gateway-bluebubbles",

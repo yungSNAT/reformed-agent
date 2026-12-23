@@ -461,6 +461,17 @@ async fn register_gateway_adapters(
         }
     }
 
+    #[cfg(feature = "gateway-line")]
+    if let Some(platform_cfg) = config.platforms.get("line").filter(|c| c.enabled) {
+        use hermes_gateway::platforms::line::{LineAdapter, LineConfig};
+
+        let line_cfg = LineConfig::from_platform_config(platform_cfg);
+        if let Some(adapter) = log_adapter_init_result("LINE", LineAdapter::new(line_cfg)) {
+            tracing::warn!("LINE uses push messages only. The CLI has no inbound webhook route.");
+            gateway.register_adapter("line", Arc::new(adapter)).await;
+        }
+    }
+
     #[cfg(feature = "gateway-wecom")]
     if let Some(platform_cfg) = config.platforms.get("wecom").filter(|c| c.enabled) {
         let corp_id = extra_string(platform_cfg, "corp_id").unwrap_or_default();

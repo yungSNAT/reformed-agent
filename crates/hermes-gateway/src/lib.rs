@@ -136,6 +136,9 @@ pub use platforms::dingtalk::DingTalkAdapter;
 #[cfg(feature = "feishu")]
 pub use platforms::feishu::FeishuAdapter;
 
+#[cfg(feature = "line")]
+pub use platforms::line::LineAdapter;
+
 #[cfg(feature = "wecom")]
 pub use platforms::wecom::WeComAdapter;
 
