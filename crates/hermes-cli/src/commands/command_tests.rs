@@ -961,6 +961,13 @@ note the fixtures"));
             assert!(fallback.get_envs().all(|(key, _)| key != "PATH"));
         }
         std::fs::create_dir_all(first.join("editor")).expect("not a program");
+        std::fs::create_dir(&second).unwrap();
+        let mode = |path: &Path, mode| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        for dir in [tmp.path(), &tools, &first, &second] {
+            mode(dir, 0o700);
+        }
         std::fs::write(first.join("pico"), b"").expect("not executable");
         let draft = || {
             compose_prompt_in_editor("")
@@ -980,10 +987,6 @@ note the fixtures"));
             assert_eq!(draft(), name);
         }
         let named = second.join("editor");
-        let mode = |path: &Path, mode| {
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
-        };
-        mode(tmp.path(), 0o700);
         mode(&tools, 0o1777);
         assert_eq!(draft(), "editor");
         mode(&second, 0o1777);
@@ -994,7 +997,7 @@ note the fixtures"));
         mode(&named, 0o775);
         assert_eq!(draft(), "nano");
         mode(&named, 0o755);
-        let actual = tmp.path().join("private/editor");
+        let actual = tmp.path().canonicalize().unwrap().join("private/editor-driver");
         write_test_executable(&actual);
         std::fs::remove_file(&named).unwrap();
         symlink(&actual, &named).unwrap();
@@ -1005,6 +1008,14 @@ note the fixtures"));
         mode(actual.parent().unwrap(), 0o755);
         std::fs::write(&actual, "#!/bin/sh\nprintf trusted > \"$1\"\n").unwrap();
         assert_eq!(draft(), "trusted");
+        std::fs::write(&actual, "#!/bin/sh\nprintf '%s' \"${0##*/}\" > \"$1\"\n").unwrap();
+        assert_eq!(draft(), "editor");
+        // An indirect alias must use the verified canonical script path.
+        let indirect = second.join("driver");
+        symlink(&actual, &indirect).unwrap();
+        std::fs::remove_file(&named).unwrap();
+        symlink("driver", &named).unwrap();
+        assert_eq!(draft(), "editor-driver");
         {
             let _relative = EnvVarGuard::set("PATH", "bin:.");
             let command = prompt_editor_command().unwrap();
