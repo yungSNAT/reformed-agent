@@ -281,8 +281,7 @@ hermes skills update                              # List hub skills with upstrea
 hermes skills update --apply                      # Install those changes, keeping skills you have edited
 hermes skills audit                               # Re-scan all hub skills for security
 hermes skills uninstall k8s                       # Remove a hub skill (asks first; --yes skips the question)
-hermes skills reset google-workspace              # Un-stick a bundled skill from "user-modified" (see below)
-hermes skills reset google-workspace --restore    # Also restore the bundled version, deleting your local edits
+hermes skills reset productivity/google-workspace # Replace a skill with an empty placeholder (asks first; see below)
 hermes skills publish skills/my-skill --to github --repo owner/repo
 hermes skills snapshot export setup.json          # Export skill config
 hermes skills tap add myorg/skills-repo           # Add a custom GitHub source
@@ -454,7 +453,9 @@ hermes skills update react --apply   # Update one specific installed hub skill
 hermes skills update react --force   # Update it even if you have edited it, losing your edits
 ```
 
-An update keeps any skill you have edited since it was installed, and names the files that differ from the new version. Files a skill's own setup adds to its folder also count as edits.
+An update keeps any skill you have edited since it was installed, and names the files that differ from the new version. Links and the files that a skill's own setup adds to its folder also count as edits. `.DS_Store`, `Thumbs.db`, `*.pyc` and anything in `__pycache__` do not, unless they came with the skill.
+
+If a skill's setup commands need confirmation and there is no terminal to ask on, they do not run. Set `HERMES_SKILL_BOOTSTRAP_ASSUME_YES=1` to allow them.
 
 This uses the stored source identifier plus the current upstream bundle content hash to detect drift.
 
@@ -575,7 +576,7 @@ Inside a running session:
 
 Taps are stored in `~/.hermes/.hub/taps.json` (created on demand).
 
-## Bundled skill updates (`hermes skills reset`)
+## Bundled skill updates
 
 Hermes ships with a set of bundled skills in `skills/` inside the repo. On install and on every `hermes update`, a sync pass copies those into `~/.hermes/skills/` and records a manifest at `~/.hermes/skills/.bundled_manifest` mapping each skill name to the content hash at the time it was synced (the **origin hash**).
 
@@ -586,30 +587,28 @@ On each sync, Hermes recomputes the hash of your local copy and compares it to t
 
 The protection is good, but it has one sharp edge. If you edit a bundled skill and then later want to abandon your changes and go back to the bundled version by just copy-pasting from `~/.hermes/hermes-agent/skills/`, the manifest still holds the *old* origin hash from whenever the last successful sync ran. Your fresh copy-paste contents (current bundled hash) won't match that stale origin hash, so sync keeps flagging it as user-modified.
 
-`hermes skills reset` is the escape hatch:
+### Restore the bundled version
+
+This deletes your copy of the skill, including your edits:
+
+1. Delete the line that starts with the skill's name from `~/.hermes/skills/.bundled_manifest`.
+2. Remove the skill's folder, then copy the bundled version in again:
 
 ```bash
-# Safe: clears the manifest entry for this skill. Your current copy is preserved,
-# but the next sync re-baselines against it so future updates work normally.
-hermes skills reset google-workspace
-
-# Full restore: also deletes your local copy and re-copies the current bundled
-# version. Use this when you want the pristine upstream skill back.
-hermes skills reset google-workspace --restore
-
-# Non-interactive (e.g. in scripts or TUI mode) — skip the --restore confirmation.
-hermes skills reset google-workspace --restore --yes
+hermes skills uninstall productivity/google-workspace
+hermes skills sync
 ```
 
-The same command works in chat as a slash command:
+`hermes skills reset <category>/<name>` does not restore anything. It deletes the skill's folder, including your edits, and leaves a placeholder `SKILL.md`.
+
+`uninstall` and `reset` ask before they delete a folder. In chat and in scripts there is no terminal to ask on, so they delete nothing unless you add `--yes`:
 
 ```text
-/skills reset google-workspace
-/skills reset google-workspace --restore
+/skills uninstall productivity/google-workspace --yes
 ```
 
 :::note Profiles
-Each profile has its own `.bundled_manifest` under its own `HERMES_HOME`, so `hermes -p coder skills reset <name>` only affects that profile.
+Each profile has its own `.bundled_manifest` under its own `HERMES_HOME`, so `hermes -p coder skills sync` only affects that profile.
 :::
 
 ### Slash commands (inside chat)
@@ -621,10 +620,10 @@ All the same commands work with `/skills`:
 /skills search react --source skills-sh
 /skills search https://mintlify.com/docs --source well-known
 /skills inspect skills-sh/vercel-labs/json-render/json-render-react
-/skills install openai/skills/skill-creator --force
+/skills install openai/skills/skill-creator
 /skills check
 /skills update
-/skills reset google-workspace
+/skills uninstall k8s --yes
 /skills list
 ```
 
