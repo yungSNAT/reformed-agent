@@ -424,51 +424,65 @@ impl SessionPersistence {
     fn ensure_fts_schema(conn: &rusqlite::Connection, db_path: &Path) -> Result<bool, AgentError> {
         // Preparing a query on messages_fts opens its virtual table. Avoid that read
         // during a concurrent save unless the insert trigger needs repair.
-        let insert_trigger_missing = conn
-            .query_row(
-                "SELECT COUNT(*) = 0 FROM sqlite_master WHERE type = 'trigger' AND name = 'messages_ai'",
-                [],
+        let in_schema = |kind: &str, name: &str| {
+            conn.query_row(
+                "SELECT COUNT(*) > 0 FROM sqlite_master WHERE type = ?1 AND name = ?2",
+                [kind, name],
                 |row| row.get::<_, bool>(0),
             )
             .map_err(|e| {
                 AgentError::Io(format!("Failed to inspect the sessions FTS triggers: {e}"))
-            })?;
-        if insert_trigger_missing && Self::fts_table_exists(conn)? {
-            // Rebuild from messages to include rows saved whilst the trigger was missing.
+            })
+        };
+        if !in_schema("trigger", "messages_ai")? {
             // A rebuild that failed for a reason other than another connection's lock is not
-            // retried in this process, so it does not fail every open; until a later process
-            // repairs it, the store runs without indexing.
-            if Self::repair_failed_before(&FTS_INDEX_REBUILD_FAILURES, db_path) {
+            // retried in this process, so it does not fail every open or wait for a lock; until
+            // a later process repairs it, the store runs without indexing.
+            if Self::repair_failed_before(&FTS_INDEX_REBUILD_FAILURES, db_path)
+                && in_schema("table", "messages_fts")?
+            {
                 return Ok(false);
             }
-            // One transaction: if the rebuild fails, the trigger stays missing.
-            let restored = rusqlite::Transaction::new_unchecked(
+            // Another connection may be making the index now. Opening the index whilst the
+            // schema changes fails with SQLITE_SCHEMA, which the busy timeout does not cover,
+            // so look again, and open it, under the write lock.
+            let tx = rusqlite::Transaction::new_unchecked(
                 conn,
                 rusqlite::TransactionBehavior::Immediate,
             )
-            .and_then(|tx| {
-                tx.execute_batch(Self::FTS_INSERT_TRIGGER_SQL)?;
-                tx.execute(
-                    "INSERT INTO messages_fts(messages_fts) VALUES('rebuild')",
-                    [],
-                )?;
-                tx.commit()
-            });
-            restored.map_err(|e| {
-                if !matches!(
-                    e.sqlite_error_code(),
-                    Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
-                ) {
-                    Self::claim_repair_attempt(&FTS_INDEX_REBUILD_FAILURES, db_path);
-                }
+            .map_err(|e| {
                 AgentError::Io(format!(
-                    "Failed to restore the sessions FTS insert trigger and rebuild the index: {e}"
+                    "Failed to restore the sessions FTS insert trigger: {e}"
                 ))
             })?;
-            let db_display = db_path.display();
-            tracing::info!(
-                "rebuilt the sessions FTS index after restoring its insert trigger ({db_display})"
-            );
+            if !in_schema("trigger", "messages_ai")? && Self::fts_table_exists(conn)? {
+                // Rebuild from messages to include rows saved whilst the trigger was missing.
+                // One transaction: if the rebuild fails, the trigger stays missing.
+                let restored = tx
+                    .execute_batch(Self::FTS_INSERT_TRIGGER_SQL)
+                    .and_then(|()| {
+                        tx.execute(
+                            "INSERT INTO messages_fts(messages_fts) VALUES('rebuild')",
+                            [],
+                        )
+                    })
+                    .and_then(|_| tx.commit());
+                restored.map_err(|e| {
+                    if !matches!(
+                        e.sqlite_error_code(),
+                        Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+                    ) {
+                        Self::claim_repair_attempt(&FTS_INDEX_REBUILD_FAILURES, db_path);
+                    }
+                    AgentError::Io(format!(
+                        "Failed to restore the sessions FTS insert trigger and rebuild the index: {e}"
+                    ))
+                })?;
+                let db_display = db_path.display();
+                tracing::info!(
+                    "rebuilt the sessions FTS index after restoring its insert trigger ({db_display})"
+                );
+            }
         }
         Self::ensure_fts_tables_and_triggers(conn, db_path)
     }
