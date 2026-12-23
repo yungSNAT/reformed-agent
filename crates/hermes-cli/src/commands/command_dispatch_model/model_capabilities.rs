@@ -508,9 +508,8 @@ async fn guard_provider_model_selection_for_config(
     if matches!(provider.as_str(), "opencode-go" | "opencode-zen") && !requested.is_empty() {
         let listed = |id: &str| catalog.iter().any(|m| m.trim().eq_ignore_ascii_case(id));
         if !listed(&requested) {
-            requested = hermes_agent::model_normalize::normalize_model_for_provider(
-                &requested, &provider,
-            );
+            requested =
+                hermes_agent::model_normalize::normalize_model_for_provider(&requested, &provider);
         }
         if !listed(&requested) {
             return Ok((

@@ -272,9 +272,18 @@ async fn recap_prints_stored_messages_without_terminal_controls() {
         hermes_core::Message::assistant("\x1b]0;retitled\x07fixture \u{9b}31manswer\x08"),
     ];
     let recap = command_output(&mut app, "/recap", &[]).await;
-    assert!(recap.contains("latest_user: fixture\nquestion\n"), "{recap:?}");
-    assert!(recap.ends_with("latest_hermes: fixture answer"), "{recap:?}");
-    assert!(!recap.contains(|c: char| c.is_control() && c != '\n'), "{recap:?}");
+    assert!(
+        recap.contains("latest_user: fixture\nquestion\n"),
+        "{recap:?}"
+    );
+    assert!(
+        recap.ends_with("latest_hermes: fixture answer"),
+        "{recap:?}"
+    );
+    assert!(
+        !recap.contains(|c: char| c.is_control() && c != '\n'),
+        "{recap:?}"
+    );
 }
 
 #[tokio::test]
