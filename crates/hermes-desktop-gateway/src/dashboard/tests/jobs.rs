@@ -8,8 +8,8 @@ use super::*;
 const NOW: &str = "2026-12-23T01:00:00Z";
 const DELIVERY_NOTE: &str = "A run can succeed when its message did not arrive. This page cannot \
      tell, because delivery is not recorded. If a message is missing, check the platform and the \
-     gateway's output. Only the gateway sends these messages. A run started by a terminal chat or \
-     by reformed cron run does not.";
+     gateway's output. Only the gateway sends these messages. A run started by a terminal chat, an \
+     editor session or reformed cron run does not.";
 
 fn now() -> Timestamp {
     NOW.parse().unwrap()
@@ -26,7 +26,7 @@ pub(super) fn job(id: &str, status: JobStatus, minutes: i64) -> CronJob {
     job
 }
 
-fn named(mut job: CronJob, name: &str) -> CronJob {
+pub(super) fn named(mut job: CronJob, name: &str) -> CronJob {
     job.name = Some(name.into());
     job
 }
@@ -39,20 +39,29 @@ fn sending(mut job: CronJob, target: DeliverTarget) -> CronJob {
     job
 }
 
-fn files(jobs: Vec<CronJob>) -> JobFiles {
+pub(super) fn files(jobs: Vec<CronJob>) -> JobFiles {
     JobFiles {
         jobs,
         ..JobFiles::default()
     }
 }
 
-/// The page for `found` at [`now`], as HTML.
-fn drawn(found: &JobFiles) -> String {
-    let dashboard = Dashboard::new(".".into(), "127.0.0.1:9119".parse().unwrap(), stopped);
+/// The page for `found` at [`now`], as HTML, with the gateway running.
+pub(super) fn drawn(found: &JobFiles) -> String {
+    drawn_when(running, found)
+}
+
+fn drawn_when(probe: GatewayProbe, found: &JobFiles) -> String {
+    let dashboard = Dashboard::new(".".into(), "127.0.0.1:9119".parse().unwrap(), probe);
     let template = dashboard.templates.get_template("jobs.html").unwrap();
+    let listed = listing(found, &probe(Path::new(".")), now());
     template
-        .render(context! { home => "made-up-home", ..listing(found, now()) })
+        .render(context! { home => "made-up-home", folder => "made-up-home/cron", ..listed })
         .unwrap()
+}
+
+fn probe_failed(_: &Path) -> std::io::Result<Option<u32>> {
+    Err(std::io::Error::other("fixture probe failed"))
 }
 
 /// What `html` says, without its tags, each run of whitespace 1 space.
@@ -61,12 +70,15 @@ pub(super) fn text(html: &str) -> String {
         .split('<')
         .map(|part| part.split_once('>').map_or(part, |(_, after)| after))
         .collect();
-    let words = words.replace("&#x2f;", "/").replace("&#x27;", "'");
+    let words = words
+        .replace("&#x2f;", "/")
+        .replace("&#x27;", "'")
+        .replace("&quot;", "\"");
     words.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// What the page says of the only job in `found`.
-fn said(only: CronJob) -> String {
+pub(super) fn said(only: CronJob) -> String {
     text(&drawn(&files(vec![only])))
 }
 
@@ -83,16 +95,13 @@ fn a_stopped_job_says_how_to_get_it_going_again() {
     let page = said(job("job_1", JobStatus::Failed, -60));
     assert_says(
         &page,
-        "Stopped (1) Job job_1 State Stopped after a failed run. It will not run again by itself. \
-         The reason is not stored here. Fix the cause, then put it back on schedule with reformed \
-         cron pause job_1 and then reformed cron resume job_1. The missed run is skipped. \
-         To run it now instead, use reformed cron run job_1. This repeats everything the job does. \
-         Was due",
-    );
-    assert_says(
-        &page,
-        "These jobs are in made-up-home. If your terminal uses another home folder, add -C and \
-         this folder to each command.",
+        "Look at these jobs: Stopped (1). The gateway is running (PID 4242). Stopped (1) A stopped \
+         job does not run again by itself. The reason is not stored here. Fix the cause, then use \
+         the job's commands. Back on schedule skips the missed run. Run now repeats everything \
+         the job does. These jobs are in made-up-home. If your terminal uses another home folder, \
+         add -C and this folder to each command. Job job_1 State Stopped after a failed run. Back \
+         on schedule reformed cron pause job_1 then reformed cron resume job_1 Run now reformed \
+         cron run job_1 Was due",
     );
     assert_says(&page, "Sends to Not sent anywhere");
     for absent in ["interrupted", "does not send", "message", "Inbox"] {
@@ -105,88 +114,133 @@ fn a_stopped_job_says_how_to_get_it_going_again() {
     ));
     assert_says(
         &page,
-        "This repeats everything the job does. It does not send the result to Telegram. Was due",
+        "reformed cron run a This does not send the result to Telegram. Was due",
     );
     let page = said(sending(
         job("a", JobStatus::Failed, -60),
         DeliverTarget::Inbox,
     ));
-    assert_says(&page, "Stopped after a failed run or Inbox delivery. It");
-    assert_says(&page, "everything the job does. Was due");
-
-    // An ID that is not safe in a command is not shown at all.
-    let page = said(named(job("a;b", JobStatus::Failed, -60), "Kept"));
     assert_says(
         &page,
-        "Kept State Stopped after a failed run. It will not run again by itself. The reason is \
-         not stored here. Was due",
+        "State Stopped after a failed run or Inbox delivery. Back",
     );
-    for absent in ["reformed cron", "a;b", "These jobs are in"] {
-        assert_silent(&page, absent);
+    assert_says(&page, "reformed cron run a Was due");
+
+    // The advice comes once, whatever the number of jobs.
+    let page = text(&drawn(&files(vec![
+        job("a", JobStatus::Failed, -60),
+        job("b", JobStatus::Failed, -60),
+    ])));
+    for once in ["Fix the cause", "These jobs are in"] {
+        assert_eq!(page.matches(once).count(), 1, "{once}");
     }
 }
 
 #[test]
 fn an_interrupted_run_is_not_mistaken_for_a_whole_one() {
-    let mut stopped = job("a", JobStatus::Failed, -60);
-    stopped.scheduled_claim = stopped.next_run;
+    let mut failed = job("a", JobStatus::Failed, -60);
+    failed.scheduled_claim = failed.next_run;
     let warned = "State It may have been interrupted part way. Check what it did before you run \
-                  it again. Stopped after a failed run.";
-    assert_says(&said(stopped.clone()), warned);
+                  it again. Stopped after a failed run. Back";
+    assert_says(&said(failed.clone()), warned);
     // A claim on another due time is an earlier run's.
-    stopped.scheduled_claim = stopped.last_run;
-    assert_silent(&said(stopped.clone()), "interrupted");
-    stopped.scheduled_claim = None;
-    stopped.next_run = None;
-    let page = said(stopped);
+    failed.scheduled_claim = failed.last_run;
+    assert_silent(&said(failed.clone()), "interrupted");
+    failed.scheduled_claim = None;
+    failed.next_run = None;
+    let page = said(failed);
     assert_silent(&page, "interrupted");
     assert_silent(&page, "Was due");
 
     let mut active = job("a", JobStatus::Active, -60);
     active.scheduled_claim = active.next_run;
-    let page = said(active);
+    let found = files(vec![active]);
+    for probe in [running, probe_failed] {
+        let page = text(&drawn_when(probe, &found));
+        assert_says(
+            &page,
+            "Active (1) Job a State Started or waiting to start, and not finished. Was due",
+        );
+        assert_says(&page, "No job has stopped, is overdue or needs a check.");
+    }
+    let page = text(&drawn_when(stopped, &found));
+    assert_says(&page, "Look at these jobs: Needs a check (1). Warning:");
     assert_says(
         &page,
-        "Active (1) Job a State Started and not finished. Was due",
+        "Needs a check (1) Job a State Started or waiting to start, and not finished. It may have \
+         been interrupted, unless a terminal chat or an editor session is running it. Was due",
     );
-    assert_silent(&page, "Overdue");
 }
 
 #[test]
 fn an_active_job_is_overdue_only_after_6_minutes() {
     let mut late = job("a", JobStatus::Active, -6);
-    let page = said(late.clone());
-    assert_says(&page, "Active (1) Job a State Active Next run");
+    for probe in [running, stopped] {
+        let page = text(&drawn_when(probe, &files(vec![late.clone()])));
+        assert_says(&page, "Active (1) Job a State Active Next run");
+    }
     late.next_run = late.next_run.map(|due| due - SignedDuration::from_nanos(1));
     let page = said(late.clone());
+    assert_says(&page, "Look at these jobs: Overdue (1). The gateway");
     assert_says(
         &page,
-        "Overdue (1) Job a State It was due and has not started. Was due",
+        "Overdue (1) Job a State It was due and has not started. Check the gateway's output. Was \
+         due",
     );
     assert_silent(&page, "These jobs are in");
+    let page = text(&drawn_when(stopped, &files(vec![late.clone()])));
+    assert_says(&page, "State It was due and has not started. Was due");
     late.next_run = None;
     let page = said(late);
     assert_says(
         &page,
-        "Active (1) Job a State No next run. Check its schedule. Last recorded run",
+        "Needs a check (1) Job a State No next run. Check its schedule. Last recorded run",
     );
 }
 
 #[test]
+fn a_gateway_that_is_off_is_a_warning_only_when_a_job_waits_for_it() {
+    let off = "gateway is not running. Jobs run only whilst the gateway, a terminal chat or an \
+               editor session (reformed acp) is open.";
+    let start = "Start the gateway with reformed gateway run.";
+    for (status, warned) in [
+        (JobStatus::Active, "Warning: the"),
+        (JobStatus::Paused, "The"),
+    ] {
+        let mut found = files(vec![job("a", status, 5)]);
+        let page = text(&drawn_when(stopped, &found));
+        let healthy = "Scheduled jobs No job has stopped, is overdue or needs a check.";
+        assert_says(&page, &format!("{healthy} {warned} {off} {start}"));
+        // The gateway cannot start whilst a job file is bad.
+        found.unreadable = vec!["bad.json".into()];
+        let page = text(&drawn_when(stopped, &found));
+        assert_says(&page, &format!("{warned} {off} "));
+        assert_silent(&page, start);
+        assert_silent(&page, "No job has stopped");
+    }
+}
+
+#[test]
 fn the_groups_come_worst_first_and_each_has_its_count() {
+    let mut no_next_run = job("odd", JobStatus::Active, 0);
+    no_next_run.next_run = None;
     let page = text(&drawn(&files(vec![
         job("paused", JobStatus::Paused, -90),
-        job("later", JobStatus::Active, 60),
+        job("same", JobStatus::Active, 60),
         job("done", JobStatus::Completed, -90),
         job("sooner", JobStatus::Active, 30),
         job("late", JobStatus::Active, -90),
         job("stopped", JobStatus::Failed, -90),
-        job("same", JobStatus::Active, 60),
+        no_next_run,
+        job("later", JobStatus::Active, 60),
     ])));
     let mut rest = page.as_str();
     for heading in [
-        "Stopped (1) Job stopped",
+        "Look at these jobs: Stopped (1), Overdue (1), Needs a check (1).",
+        "Stopped (1) A stopped",
+        "Job stopped",
         "Overdue (1) Job late",
+        "Needs a check (1) Job odd",
         "Active (3) Job sooner",
         "Job later",
         "Job same",
@@ -204,7 +258,7 @@ fn the_groups_come_worst_first_and_each_has_its_count() {
 }
 
 #[test]
-fn a_job_shows_its_times_schedule_runs_and_kind() {
+fn a_job_shows_its_times_schedule_and_runs() {
     let mut plain = job("a", JobStatus::Active, 60);
     plain.run_count = 12;
     let html = drawn(&files(vec![plain.clone()]));
@@ -227,7 +281,7 @@ fn a_job_shows_its_times_schedule_runs_and_kind() {
     let page = said(plain.clone());
     assert_says(&page, "Unnamed job State Active");
     assert_says(&page, "Last recorded run None Schedule");
-    assert_says(&page, "Scheduled runs 12 of 20 What it does Runs a script");
+    assert_says(&page, "Scheduled runs 12 of 20 Sends to");
     assert_silent(&page, CANARY);
     // A name with nothing to see is no name.
     assert_says(&said(named(plain, " \u{200b}")), "Unnamed job State");
@@ -242,7 +296,7 @@ fn a_job_that_sends_to_a_platform_brings_the_delivery_note_once() {
         (DeliverTarget::Inbox, "Inbox"),
     ] {
         let page = said(active(target));
-        assert_says(&page, &format!("Sends to {shown} This page"));
+        assert_says(&page, &format!("Sends to {shown} This page is"));
         assert_silent(&page, DELIVERY_NOTE);
     }
     let page = text(&drawn(&files(vec![
@@ -250,8 +304,10 @@ fn a_job_that_sends_to_a_platform_brings_the_delivery_note_once() {
         active(DeliverTarget::HomeAssistant),
     ])));
     assert_says(&page, "Sends to Discord");
-    assert_says(&page, "Sends to Home Assistant");
-    assert_says(&page, &format!("{DELIVERY_NOTE} Active (2)"));
+    assert_says(
+        &page,
+        &format!("Sends to Home Assistant {DELIVERY_NOTE} This page is"),
+    );
     assert_eq!(page.matches(DELIVERY_NOTE).count(), 1);
     assert_silent(&page, CANARY);
 }
@@ -266,12 +322,21 @@ fn the_page_stops_at_100_jobs_and_says_so() {
     assert_eq!(page.matches("<h3>").count(), 100);
     assert_silent(&page, "jobs are shown");
     jobs.insert(0, job("last", JobStatus::Active, 200));
-    let page = drawn(&files(jobs));
+    jobs.push(job("resting", JobStatus::Paused, 0));
+    let mut found = files(jobs);
+    let page = drawn(&found);
     assert_eq!(page.matches("<h3>").count(), 100);
     let page = text(&page);
-    assert_says(&page, "The first 100 of 101 jobs are shown. Stopped (1)");
-    assert_says(&page, "Active (100)");
+    let shown = "The first 100 of 102 jobs are shown, stopped jobs first.";
+    let list = "reformed cron list --all prints every job.";
+    assert_says(&page, &format!("{shown} {list} Stopped (1)"));
+    assert_says(&page, "Active (100) Job 0");
+    assert_says(&page, "Paused (1) Not shown.");
     assert_silent(&page, "Job last");
+    found.unreadable = vec!["bad.json".into()];
+    let page = text(&drawn(&found));
+    assert_says(&page, &format!("{shown} Stopped (1)"));
+    assert_silent(&page, list);
 }
 
 #[test]
@@ -279,96 +344,92 @@ fn files_that_were_not_read_are_named_up_to_10() {
     let names = |count| -> Vec<String> { (0..count).map(|n| format!("f{n}.json")).collect() };
     let page = |unreadable, too_large| {
         text(&drawn(&JobFiles {
+            jobs: vec![job("a", JobStatus::Failed, -60)],
             unreadable: names(unreadable),
             too_large: names(too_large),
             ..JobFiles::default()
         }))
     };
+    let blocked = "The commands do not work until you deal with the job file warning above.";
     let one = page(1, 0);
     assert_says(
         &one,
-        "Warning: 1 job file cannot be read: f0.json. No scheduled job runs and reformed cron \
-         does not work until you fix or remove it.",
+        "Warning: no scheduled job runs, because 1 job file cannot be read. Until you fix it or \
+         move it out of made-up-home/cron, reformed cron does not work, and the gateway, terminal \
+         chats and editor sessions (reformed acp) cannot start. The error from reformed cron list \
+         gives the reason. Cannot be read: f0.json.",
     );
+    assert_says(&one, &format!("to each command. {blocked} Job a"));
     assert_silent(&one, "too large");
     let one = page(0, 1);
     assert_says(
         &one,
-        "Warning: 1 job file is too large to show here: f0.json. The gateway",
+        "Warning: 1 job file is too large to show here, so stopped jobs may be missing. reformed \
+         cron list shows them. Too large: f0.json. Look",
     );
-    assert_silent(&one, "cannot be read");
+    assert_silent(&one, "annot be read");
+    assert_silent(&one, blocked);
     let ten = "f0.json, f1.json, f2.json, f3.json, f4.json, f5.json, f6.json, f7.json, f8.json, \
                f9.json";
     let page = page(10, 12);
     assert_says(
         &page,
-        &format!("Warning: 10 job files cannot be read: {ten}. No scheduled job"),
+        "because 10 job files cannot be read. Until you fix them or move them out of",
     );
-    assert_says(&page, "until you fix or remove them.");
+    assert_says(&page, &format!("Cannot be read: {ten}. Warning"));
     assert_says(
         &page,
-        &format!("Warning: 12 job files are too large to show here: {ten} and 2 more."),
+        &format!(
+            "Warning: 12 job files are too large to show here, so stopped jobs may be missing. \
+             Too large: {ten} and 2 more."
+        ),
     );
-    assert_silent(&page, "No scheduled jobs yet");
+}
 
+#[test]
+fn a_page_that_may_be_wrong_or_short_does_not_say_that_all_is_well() {
+    let well = "No job has stopped, is overdue or needs a check.";
+    let whole = || files(vec![job("a", JobStatus::Active, 5)]);
+    assert_says(&text(&drawn(&whole())), well);
+    let name = || vec!["odd.json".to_string()];
+    for (found, warning) in [
+        (
+            JobFiles {
+                stopped_early: true,
+                ..whole()
+            },
+            "Warning: not every job file was read. Stopped jobs may be missing.",
+        ),
+        (
+            JobFiles {
+                too_large: name(),
+                ..whole()
+            },
+            "Warning: 1 job file is too large",
+        ),
+        (
+            files(vec![
+                job("a", JobStatus::Active, 5),
+                job("a", JobStatus::Paused, 5),
+            ]),
+            "Warning: 2 or more job files have the same job ID. Only 1 of them is used, and this \
+             page cannot tell which. Keep 1 file for each job in made-up-home/cron.",
+        ),
+    ] {
+        let page = text(&drawn(&found));
+        assert_says(&page, warning);
+        assert_silent(&page, well);
+        let page = text(&drawn(&JobFiles {
+            jobs: Vec::new(),
+            ..found
+        }));
+        assert_silent(&page, well);
+    }
     let early = JobFiles {
         stopped_early: true,
         ..JobFiles::default()
     };
-    let page = text(&drawn(&early));
-    assert_says(
-        &page,
-        "Warning: not every job file was read. Stopped jobs may be missing.",
-    );
-    assert_silent(&page, "No scheduled jobs yet");
-}
-
-#[test]
-fn stored_text_is_cleaned_masked_cut_and_escaped() {
-    let known = "quokka-4471-lantern-9920";
-    hermes_core::secret_values::register("dashboard test", known);
-    let shaped = "sk-Zq8vN3xK7mP2wR9tY4bL6cD1fG5hJ0";
-    let heading = |name: &str| {
-        let page = drawn(&files(vec![named(job("a", JobStatus::Active, 5), name)]));
-        let start = page.find("<h3>").unwrap() + 4;
-        page[start..page.find("</h3>").unwrap()].to_string()
-    };
-    assert_eq!(heading("\u{1b}[31mRed\u{1b}[0m \n line"), "Red line");
-    assert_eq!(heading("ab\u{202e}cd"), "abcd");
-    assert_eq!(heading("<script>'\"&"), "&lt;script&gt;&#x27;&quot;&amp;");
-    assert_eq!(heading(&"é".repeat(100)), "é".repeat(100));
-    assert_eq!(
-        heading(&"é".repeat(101)),
-        format!("{}… (cut)", "é".repeat(100))
-    );
-    assert_eq!(heading(known), "***");
-    // Masked first, or the cut would leave the start of the secret.
-    let across = heading(&format!("{} {known}", "a".repeat(89)));
-    assert_eq!(across, format!("{} ***", "a".repeat(89)));
-    for split in ["", "\u{200b}", "\u{202e}", "\u{1b}[0m"] {
-        let shown = heading(&format!("{}{split}{}", &shaped[..15], &shaped[15..]));
-        assert_eq!(shown, "sk-Zq8...5hJ0", "{split:?}");
-    }
-
-    // Schedules and file names go the same way.
-    let mut odd = job("a", JobStatus::Active, 5);
-    odd.schedule = format!("<b>\u{1b}[1m{known}</b>");
-    let page = drawn(&JobFiles {
-        jobs: vec![odd],
-        unreadable: vec![format!("<i>{known}.json")],
-        too_large: vec![format!("\u{202e}{shaped}.json")],
-        ..JobFiles::default()
-    });
-    for shown in [
-        "<code>&lt;b&gt;***&lt;&#x2f;b&gt;</code> (UTC)",
-        "<code>&lt;i&gt;***.json</code>",
-        "<code>sk-Zq8...5hJ0.json</code>",
-    ] {
-        assert_says(&page, shown);
-    }
-    for hidden in [known, shaped, "<b>", "<i>", "\u{1b}", "\u{202e}"] {
-        assert_silent(&page, hidden);
-    }
+    assert_silent(&text(&drawn(&early)), "No scheduled jobs yet");
 }
 
 /// A stopped job with [`CANARY`] in each field the page must not show.

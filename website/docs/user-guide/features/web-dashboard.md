@@ -57,16 +57,18 @@ If there is no `config.yaml` yet, the page asks you to run `reformed setup`. If 
 
 The page answers 2 questions: has a job stopped, and does anything stop every job?
 
-- Jobs come in groups: Stopped, Overdue, Active, Paused and Finished. A job is overdue when it has not started more than 6 minutes after it was due.
+- Jobs come in groups: Stopped, Overdue, Needs a check, Active, Paused and Finished. A line at the top says whether any job is in the first 3 groups.
+- A job is overdue when it has not started more than 6 minutes after it was due. A job needs a check when it has no next run, or when it started and has not finished whilst the gateway is off.
 - One failed scheduled run normally stops a job for good. The page gives the commands that put it back on schedule or run it now. The reason for the failure is not stored in the job.
 - Each job shows its next or missed run, last recorded run, schedule, number of scheduled runs and where it sends its result. Schedules are in UTC. Other times are in the time zone of the computer that runs the dashboard, with the offset.
-- One job file that cannot be read stops every scheduled job and every `reformed cron` command. The page names the file.
+- One job file that cannot be read stops every scheduled job and every `reformed cron` command. The gateway, terminal chats and editor sessions (`reformed acp`) cannot start either. The page names the file and its folder. Fix the file or move it out of that folder. The error from `reformed cron list` gives the reason.
+- If 2 job files have the same job ID, only 1 of them is used. The page warns you, but it cannot tell which one.
 
-A run can succeed when its message did not arrive. The page cannot tell, because delivery is not recorded. Only the gateway sends results to a chat platform. A run started by a terminal chat or by `reformed cron run` does not.
+A run can succeed when its message did not arrive. The page cannot tell, because delivery is not recorded. Only the gateway sends results to a chat platform. A run started by a terminal chat, an editor session or `reformed cron run` does not.
 
 The page never shows a job's prompt, last result, script, working folder, owner or delivery address. `reformed cron history <id>` prints the prompt and result.
 
-The page shows at most 100 jobs, stopped jobs first. It does not read a job file over 1 MiB. It stops after 1,000 files, 32 MiB or 5 seconds and says so.
+The page shows at most 100 jobs, stopped jobs first. `reformed cron list --all` prints every job. The page does not show a job file over 1 MiB, or a name or schedule over 1,000 bytes. It stops after 1,000 files, 32 MiB or 5 seconds and says so.
 
 ### Appearance
 

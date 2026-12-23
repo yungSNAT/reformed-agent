@@ -5,6 +5,7 @@
 mod host_and_origin;
 mod jobs;
 mod jobs_over_http;
+mod jobs_text;
 mod limits;
 mod pages_and_secrets;
 mod sessions_and_tickets;

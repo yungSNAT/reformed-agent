@@ -33,6 +33,10 @@ nav a {
   justify-content: center;
 }
 
+nav a[aria-current] {
+  font-weight: 600;
+}
+
 nav a:hover,
 nav a:active {
   text-decoration-thickness: 2px;

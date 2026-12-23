@@ -12,6 +12,7 @@ fn every_template_is_named_html_so_it_is_escaped() {
     for name in names {
         assert!(name.ends_with(".html"), "{name}");
     }
+    assert_eq!(dashboard.home, std::env::current_dir().unwrap());
     let missing = dashboard.page(StatusCode::OK, "absent.html", context! {});
     assert_eq!(missing.status(), StatusCode::INTERNAL_SERVER_ERROR);
 }

@@ -30,13 +30,16 @@ async fn jobs_page(served: &Served) -> Reply {
 #[tokio::test]
 async fn a_home_without_jobs_says_how_to_create_one() {
     let served = Served::start(PLAIN_CONFIG, stopped).await;
-    let empty = "No scheduled jobs yet. Create one with reformed cron create.";
+    let empty =
+        "No scheduled jobs yet. Create one with reformed cron create --schedule \"0 9 * * *\" \
+                 --prompt \"Say hello\". The schedule is in UTC.";
     let page = text(&jobs_page(&served).await.body);
     assert_says(&page, empty);
     assert_says(
         &page,
-        "The gateway is not running. Jobs run only whilst the gateway or a terminal chat is open. \
-         Start it with reformed gateway run.",
+        "Scheduled jobs The gateway is not running. Jobs run only whilst the gateway, a terminal \
+         chat or an editor session (reformed acp) is open. Start the gateway with reformed gateway \
+         run.",
     );
     assert_silent(&page, "Warning:");
     assert!(!served.home.path().join("cron").exists());
@@ -49,10 +52,12 @@ async fn a_home_without_jobs_says_how_to_create_one() {
     save(&served, "b.json", "{");
     let page = text(&jobs_page(&served).await.body);
     assert_silent(&page, empty);
-    assert_says(&page, "1 job file cannot be read: b.json.");
-    assert_says(&page, "Stopped (1) Job a");
-    let home = served.home.path().display().to_string();
-    assert_says(&page, &format!("These jobs are in {home}. If"));
+    assert_says(&page, "Cannot be read: b.json.");
+    assert_says(&page, "Job a State Stopped");
+    let home = served.home.path();
+    assert_says(&page, &format!("jobs are in {}. If", home.display()));
+    let folder = home.join("cron");
+    assert_says(&page, &format!("move it out of {},", folder.display()));
 
     std::fs::remove_dir_all(served.home.path().join("cron")).unwrap();
     std::fs::write(served.home.path().join("cron"), "a file").unwrap();

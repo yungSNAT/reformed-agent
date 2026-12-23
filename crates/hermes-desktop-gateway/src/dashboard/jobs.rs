@@ -4,8 +4,12 @@
 //! The prompt, last result, script, folder, shell, owner and delivery address stay off the page:
 //! they can hold private text and answer neither question.
 
+use std::collections::HashSet;
+use std::io;
+
 use axum::http::StatusCode;
 use axum::response::Response;
+use hermes_core::secret_values::mask;
 use hermes_core::time::local_words;
 use hermes_cron::persistence::{read_jobs, JobFiles};
 use hermes_cron::scheduler::is_valid_context_job_ref;
@@ -15,6 +19,7 @@ use hermes_tools::ansi_strip::strip_ansi;
 use jiff::{SignedDuration, Timestamp};
 use minijinja::{context, Value};
 use serde::Serialize;
+use uuid::Uuid;
 
 use super::Dashboard;
 use crate::chat::catalog_mcp_rpc::platform_name;
@@ -26,6 +31,9 @@ const MAX_JOBS: usize = 100;
 const MAX_FILE_NAMES: usize = 10;
 /// Most characters shown of a name, schedule or file name.
 const MAX_TEXT_CHARS: usize = 100;
+/// Longest stored text that is cleaned, in bytes. A job file can hold 1 MiB of it, and removing
+/// terminal codes can take time that grows with the square of the length.
+const MAX_STORED_BYTES: usize = 1_000;
 /// How long past its due time a job is overdue. The scheduler looks at most 5 minutes apart.
 const OVERDUE_AFTER: SignedDuration = SignedDuration::from_secs(6 * 60);
 
@@ -34,6 +42,8 @@ const OVERDUE_AFTER: SignedDuration = SignedDuration::from_secs(6 * 60);
 enum Group {
     Stopped,
     Overdue,
+    #[serde(rename = "Needs a check")]
+    Check,
     Active,
     Paused,
     Finished,
@@ -44,21 +54,46 @@ fn unfinished(job: &CronJob) -> bool {
     job.next_run.is_some() && job.scheduled_claim == job.next_run
 }
 
-fn group(job: &CronJob, now: Timestamp) -> Group {
+/// The gateway starts most runs, so with it off a started run may have been interrupted.
+fn group(job: &CronJob, now: Timestamp, gateway_off: bool) -> Group {
     let late = |due| now.duration_since(due) > OVERDUE_AFTER;
     match job.status {
         JobStatus::Failed => Group::Stopped,
         JobStatus::Paused => Group::Paused,
         JobStatus::Completed => Group::Finished,
+        JobStatus::Active if job.next_run.is_none() || (gateway_off && unfinished(job)) => {
+            Group::Check
+        }
         JobStatus::Active if !unfinished(job) && job.next_run.is_some_and(late) => Group::Overdue,
         JobStatus::Active => Group::Active,
+    }
+}
+
+/// Whether `c` draws nothing, besides the characters [`visible_words`] removes.
+fn invisible(c: char) -> bool {
+    matches!(c,
+        '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180b}'..='\u{180f}'
+        | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{ffa0}' | '\u{e0000}'..='\u{e0fff}')
+}
+
+/// `text` without its secrets. Digits in a UUID can look like a phone number, and a job and its
+/// file are named by one, so only known secrets are masked in it.
+fn masked(text: &str) -> String {
+    if Uuid::try_parse(text.strip_suffix(".json").unwrap_or(text)).is_ok() {
+        mask(text).into_owned()
+    } else {
+        redact_sensitive_text(text)
     }
 }
 
 /// Stored text as 1 short line: no terminal codes or invisible characters, and no secret that is
 /// known or looks like one. It is masked before it is cut, as half a secret matches nothing.
 fn one_line(text: &str) -> String {
-    let mut line = redact_sensitive_text(visible_words(&strip_ansi(text)));
+    if text.len() > MAX_STORED_BYTES {
+        return "Too long to show here".into();
+    }
+    let seen = strip_ansi(text).replace(invisible, "");
+    let mut line = masked(&visible_words(&seen));
     if let Some((end, _)) = line.char_indices().nth(MAX_TEXT_CHARS) {
         line.truncate(end);
         line.push_str("… (cut)");
@@ -75,9 +110,10 @@ fn platform(job: &CronJob) -> Option<&'static str> {
         .map(platform_name)
 }
 
-/// The job's ID for a command, if it is safe in one.
+/// The job's ID for a command, if it is safe in one, is not read as an option and can be shown.
 fn command_id(job: &CronJob) -> Option<&str> {
-    Some(job.id.as_str()).filter(|id| is_valid_context_job_ref(id))
+    Some(job.id.as_str())
+        .filter(|id| is_valid_context_job_ref(id) && !id.starts_with('-') && one_line(id) == **id)
 }
 
 fn moment(at: Timestamp) -> Value {
@@ -95,7 +131,6 @@ fn job_view(job: &CronJob) -> Value {
         schedule => one_line(&job.schedule),
         run_count => job.run_count,
         repeat => job.repeat,
-        script => job.script.is_some(),
         inbox => target == Some(&DeliverTarget::Inbox),
         platform => platform(job),
     }
@@ -106,40 +141,52 @@ fn file_names(names: &[String]) -> Value {
     context! { count => names.len(), shown => shown.collect::<Vec<_>>() }
 }
 
-pub(super) fn listing(found: &JobFiles, now: Timestamp) -> Value {
+pub(super) fn listing(
+    found: &JobFiles,
+    gateway: &io::Result<Option<u32>>,
+    now: Timestamp,
+) -> Value {
+    let gateway_off = matches!(gateway, Ok(None));
     let mut jobs: Vec<(Group, &CronJob)> = found
         .jobs
         .iter()
-        .map(|job| (group(job, now), job))
+        .map(|job| (group(job, now, gateway_off), job))
         .collect();
     jobs.sort_by_key(|&(group, job)| (group, job.next_run, &job.name, &job.id));
-    let shown = &jobs[..jobs.len().min(MAX_JOBS)];
-    let groups = shown.chunk_by(|a, b| a.0 == b.0).map(|chunk| {
-        let group = chunk[0].0;
+    let ids: HashSet<&str> = found.jobs.iter().map(|job| job.id.as_str()).collect();
+    let mut room = MAX_JOBS;
+    let groups = jobs.chunk_by(|a, b| a.0 == b.0).map(|chunk| {
+        let shown = &chunk[..chunk.len().min(room)];
+        room -= shown.len();
         context! {
-            name => group,
-            count => jobs.iter().filter(|(other, _)| *other == group).count(),
-            jobs => chunk.iter().map(|(_, job)| job_view(job)).collect::<Vec<_>>(),
+            name => chunk[0].0,
+            count => chunk.len(),
+            jobs => shown.iter().map(|(_, job)| job_view(job)).collect::<Vec<_>>(),
         }
     });
     context! {
         groups => groups.collect::<Vec<_>>(),
         total => jobs.len(),
-        shown => shown.len(),
-        has_commands => shown
+        most => MAX_JOBS,
+        waiting => found.jobs.iter().any(|job| job.status == JobStatus::Active),
+        has_commands => jobs
             .iter()
             .any(|(group, job)| *group == Group::Stopped && command_id(job).is_some()),
-        has_platform => shown.iter().any(|(_, job)| platform(job).is_some()),
+        has_platform => found.jobs.iter().any(|job| platform(job).is_some()),
+        same_id => ids.len() < jobs.len(),
         unreadable => file_names(&found.unreadable),
         too_large => file_names(&found.too_large),
         stopped_early => found.stopped_early,
+        gateway_checked => gateway.is_ok(),
+        gateway_pid => gateway.as_ref().ok(),
     }
 }
 
 // The gateway process probe and the job files both use synchronous I/O.
 pub(super) fn render(dashboard: &Dashboard) -> Response {
     let gateway = (dashboard.gateway)(&dashboard.home);
-    let found = read_jobs(&dashboard.home.join("cron"));
+    let folder = dashboard.home.join("cron");
+    let found = read_jobs(&folder);
     dashboard.page(
         StatusCode::OK,
         "jobs.html",
@@ -147,10 +194,9 @@ pub(super) fn render(dashboard: &Dashboard) -> Response {
             title => "Scheduled jobs",
             signed_in => true,
             home => dashboard.home.display().to_string(),
-            gateway_checked => gateway.is_ok(),
-            gateway_pid => gateway.ok().flatten(),
+            folder => folder.display().to_string(),
             folder_unreadable => found.is_err(),
-            ..listing(&found.unwrap_or_default(), Timestamp::now())
+            ..listing(&found.unwrap_or_default(), &gateway, Timestamp::now())
         },
     )
 }

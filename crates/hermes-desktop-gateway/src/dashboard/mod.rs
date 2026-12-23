@@ -134,7 +134,8 @@ impl Dashboard {
         }
         templates.add_global("pages", Value::from_serialize(PAGES));
         Dashboard {
-            home,
+            // A page names the home folder for a terminal in any folder.
+            home: std::path::absolute(&home).unwrap_or(home),
             local,
             // Browsers share cookies across ports on the same host.
             cookie_name: format!("ra_dashboard_{}", local.port()),
