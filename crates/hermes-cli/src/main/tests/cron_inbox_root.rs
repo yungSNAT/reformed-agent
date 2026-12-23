@@ -49,4 +49,63 @@ async fn runtime_and_gateway_cron_builders_isolate_inbox_to_selected_config_dir(
     assert_eq!(items.len(), 2);
     assert!(items.iter().any(|i| i.output == "inbox-runtime-ok"));
     assert!(items.iter().any(|i| i.output == "inbox-gateway-ok"));
+
+    let listed = cron_inbox_output(&selected_cron_dir, None).expect("list delivered results");
+    assert_eq!(listed.matches("[unread]").count(), 2, "{listed}");
+    assert!(listed.find(&items[0].id) < listed.find(&items[1].id));
+    assert!(items[0].output.ends_with("gateway-ok"), "newest first");
+
+    let opened = cron_inbox_output(&selected_cron_dir, Some(&items[0].id)).expect("open a result");
+    assert!(opened.contains("inbox-gateway-ok"), "{opened}");
+    let listed = cron_inbox_output(&selected_cron_dir, None).expect("list after opening");
+    for (item, state) in [(&items[0], "[read]"), (&items[1], "[unread]")] {
+        let row = listed.lines().find(|row| row.contains(&item.id));
+        assert!(row.is_some_and(|row| row.contains(state)), "{listed}");
+    }
+}
+
+fn cron_inbox_output(cron_dir: &Path, id: Option<&str>) -> Result<String, AgentError> {
+    let mut out = Vec::new();
+    cron_inbox::show(cron_dir, id, &mut out)?;
+    Ok(String::from_utf8(out).expect("UTF-8 output"))
+}
+
+#[test]
+fn cron_inbox_removes_control_sequences_and_keeps_to_its_profile() {
+    let home = tempfile::tempdir().expect("home tempdir");
+    let cron_dir = home.path().join("cron");
+    let cfg = hermes_cron::InboxDeliveryConfig::for_cron_dir(&cron_dir);
+    let owner = hermes_cron::CronJobOwner::local_cli(Vec::new());
+    let mut store =
+        hermes_cron::CronInboxStore::open(&cfg.db_path, cfg.limits).expect("open inbox");
+    let mut record = |profile: &str, name: Option<&str>, output: &str| {
+        let scope = hermes_cron::InboxOwnerScope::from_validated_owner(profile, &owner)
+            .expect("owner scope");
+        let request = hermes_cron::InboxDeliveryRequest {
+            job_id: format!("job-{profile}"),
+            job_name: name.map(str::to_owned),
+            run_id: "run-1".into(),
+            session_id: None,
+            kind: hermes_cron::InboxItemKind::Result,
+            output: output.into(),
+        };
+        store.record_delivery(&scope, &request).expect("record").id
+    };
+    // The nested sequence only becomes whole once the one inside it is removed.
+    let own = record(
+        &cfg.profile_id,
+        Some("night\x1b[2J\nheron"),
+        "\x1b]0;title\x07one\r\n\x1b\x1b[0m[31mtwo\x08\tthree",
+    );
+    let foreign = record("another-profile", None, "not yours");
+
+    let listed = cron_inbox_output(&cron_dir, None).expect("list");
+    assert!(listed.contains(&own), "{listed}");
+    assert!(listed.contains("night heron"), "{listed}");
+    assert!(!listed.contains(&foreign), "{listed}");
+    let error = cron_inbox_output(&cron_dir, Some(&foreign)).expect_err("another profile's id");
+    assert!(error.to_string().contains("unknown inbox id"), "{error}");
+
+    let opened = cron_inbox_output(&cron_dir, Some(&own)).expect("open");
+    assert!(opened.ends_with("\n\none\n[31mtwo\tthree\n"), "{opened:?}");
 }

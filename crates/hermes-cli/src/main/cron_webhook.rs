@@ -93,12 +93,16 @@ async fn run_cron(
     all: bool,
 ) -> Result<(), AgentError> {
     let data_dir = hermes_state_root(&cli).join("cron");
+    let resolved_id = job_id.or(id).filter(|s| !s.trim().is_empty());
+    // Before the folder is created: reading an empty Inbox leaves nothing behind.
+    if action.as_deref() == Some("inbox") {
+        return cron_inbox::show(&data_dir, resolved_id.as_deref(), &mut std::io::stdout());
+    }
     tokio::fs::create_dir_all(&data_dir)
         .await
         .map_err(|e| AgentError::Io(format!("cron dir {}: {}", data_dir.display(), e)))?;
     let sched = cron_scheduler_for_data_dir(data_dir.clone());
     sched.load_persisted_jobs().await.map_err(cron_cli_error)?;
-    let resolved_id = job_id.or(id).filter(|s| !s.trim().is_empty());
 
     match action.as_deref().unwrap_or("list") {
         "list" => {
@@ -367,7 +371,7 @@ async fn run_cron(
         }
         other => {
             return Err(AgentError::Config(format!(
-                "Unknown cron action: {} (use list|create|edit|pause|resume|run|remove|delete|history|status|tick)",
+                "Unknown cron action: {} (use list|create|edit|pause|resume|run|remove|delete|history|status|tick|inbox)",
                 other
             )));
         }
