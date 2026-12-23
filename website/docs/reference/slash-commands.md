@@ -147,7 +147,7 @@ Type `/` to open the completion menu. Type command names in lower case. You can 
 | `/autopilot [status\|run\|recommend\|apply\|profile\|mode\|clear]` (alias: `/pilot`) | Runs performance checks and prints or applies the result. It needs a source checkout. |
 | `/eval [status\|run\|latest]` | Scores up to 25 saved sessions and prints the report. |
 | `/qos [status\|health\|autotune [plan\|apply]]` | Prints provider routing health. `autotune plan` prints tuning values and `autotune apply` saves them. |
-| `/dashboard [status\|on\|off\|url] [host] [port]` | Prints the dashboard address, or saves whether it is on and where it listens. It does not start or stop a running process. |
+| `/dashboard [status\|on\|off\|url] [host] [port]` | Prints the API server's address, or saves whether the API server is on and where it listens. It does not start or stop a running process, and it does not open the web dashboard. For that, run `reformed dashboard` in a shell. |
 | `/platforms` (alias: `/gateway`) | Lists the configured messaging platforms. |
 | `/platform [list\|pause <name>\|resume <name>]` | Lists platforms. `pause` and `resume` only print advice. |
 | `/integrations [status\|all\|auth\|providers\|gateway\|memory\|repair\|snapshot]` | Prints the state of each integration. `repair` only prints steps and `snapshot` writes a file. |
