@@ -441,6 +441,7 @@ jobs:
                 'hooks::exec_guard_tests::run_bounded_command_returns_when_leader_exits_with_detached_background_descendant',
                 'hooks::exec_guard_tests::run_bounded_command_kills_child_when_future_is_dropped',
                 'media::tests::media_delivery_blocks_credentials_in_both_homes',
+                'media::tests::media_delivery_keeps_a_denied_home_the_environment_does_not_name',
                 'media::coverage_gen::environment_overrides_are_parsed_in_an_isolated_process'
               )
             },
