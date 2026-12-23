@@ -7,8 +7,8 @@ use std::path::PathBuf;
 use serde_json::{json, Value};
 
 use super::roots::{
-    blocked_entry, relative_under, RefusedEntry, SENSITIVE_DIRS, SENSITIVE_EXTENSIONS,
-    SENSITIVE_FILES,
+    blocked_entry, relative_under, RefusedEntry, CORRUPT_AUTH_COPY, SENSITIVE_DIRS,
+    SENSITIVE_EXTENSIONS, SENSITIVE_FILES,
 };
 
 #[cfg(test)]
@@ -42,6 +42,9 @@ fn push_refused_pathspecs(
 }
 
 fn push_sensitive_pathspecs(specs: &mut Vec<OsString>) {
+    specs.push(OsString::from(format!(
+        ":(top,exclude,icase,glob)**/{CORRUPT_AUTH_COPY}*"
+    )));
     for name in SENSITIVE_FILES {
         specs.push(OsString::from(format!(
             ":(top,exclude,icase,glob)**/{name}"

@@ -224,7 +224,13 @@ async fn refresh_oauth_store_credential(
         client_secret: None,
         client_auth_method: hermes_auth::OAuth2ClientAuthMethod::default(),
     };
-    let mut refreshed = exchange_refresh_token(provider, &endpoints, refresh_token).await?;
+    // The store lock is held meanwhile, so an endpoint that never answers must not hold the agent.
+    let mut refreshed = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        exchange_refresh_token(provider, &endpoints, refresh_token),
+    )
+    .await
+    .map_err(|_| AgentError::Timeout("the token endpoint did not answer within 30 s".into()))??;
     refreshed.provider = provider.to_string();
     Ok(refreshed)
 }
@@ -232,7 +238,6 @@ async fn refresh_oauth_store_credential(
 async fn ensure_openai_oauth_credential(
     provider: &str,
     token_store: &FileTokenStore,
-    manager: &AuthManager,
 ) -> Result<Option<OAuthCredential>, AgentError> {
     if let Some(existing) = token_store.get(provider).await {
         return Ok(Some(existing));
@@ -259,8 +264,11 @@ async fn ensure_openai_oauth_credential(
         scope: None,
         expires_at,
     };
-    manager.save_credential(credential.clone()).await?;
-    Ok(Some(credential))
+    // Another process may have saved this sign-in since the store was opened.
+    let lock = token_store.lock().await?;
+    token_store
+        .compare_and_swap_refresh(lock, provider, None, credential)
+        .await
 }
 
 fn auth_verify_error_detail(error: &AgentError) -> &'static str {
@@ -474,7 +482,7 @@ async fn verify_single_oauth_provider(
     let mut stored_credential = token_store.get(&provider).await;
 
     if matches!(provider.as_str(), "openai" | "openai-codex") && stored_credential.is_none() {
-        stored_credential = ensure_openai_oauth_credential(&provider, token_store, manager).await?;
+        stored_credential = ensure_openai_oauth_credential(&provider, token_store).await?;
     }
 
     let stored_present = stored_credential
@@ -627,17 +635,21 @@ async fn verify_single_oauth_provider(
             }
         },
         "anthropic" => {
-            let oauth_state = read_provider_auth_state("anthropic")?;
-            let refresh_token = oauth_state.as_ref().and_then(|state| {
-                let object = state.as_object()?;
-                object
-                    .get("refresh_token")
-                    .or_else(|| object.get("refreshToken"))
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-            });
+            match renew_anthropic_sign_in(token_store, store_path).await {
+                Ok(Some(renewed)) => {
+                    result.outcome = AuthVerifyOutcome::ValidRefreshed;
+                    result.source = "hermes_pkce_refresh".to_string();
+                    result.expires_at = renewed.expires_at.map(hermes_core::time::rfc3339);
+                    result.credential_present = true;
+                    return Ok(result);
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    result.outcome = AuthVerifyOutcome::RefreshFailed;
+                    result.detail = Some(auth_verify_error_detail(&err).to_string());
+                    return Ok(result);
+                }
+            }
             let status = get_anthropic_oauth_status().await;
             if status.logged_in && status.api_key.is_some() {
                 result.outcome = AuthVerifyOutcome::Valid;
@@ -651,44 +663,6 @@ async fn verify_single_oauth_provider(
                     .map(hermes_core::time::rfc3339);
                 result.credential_present = true;
                 return Ok(result);
-            }
-            if let Some(refresh_token) = refresh_token {
-                match refresh_oauth_store_credential(
-                    "anthropic",
-                    &OAuthCredential {
-                        provider: "anthropic".to_string(),
-                        access_token: status.api_key.unwrap_or_default(),
-                        refresh_token: Some(refresh_token.clone()),
-                        token_type: "bearer".to_string(),
-                        scope: None,
-                        expires_at: parse_unix_millis_utc(status.expires_at_ms),
-                    },
-                    store_path,
-                )
-                .await
-                {
-                    Ok(refreshed) => {
-                        manager.save_credential(refreshed.clone()).await?;
-                        let expires_at_ms = refreshed.expires_at.map(|dt| dt.as_millisecond());
-                        let auth_state = serde_json::json!({
-                            "access_token": refreshed.access_token,
-                            "refresh_token": refreshed.refresh_token,
-                            "expires_at_ms": expires_at_ms,
-                            "source": "hermes_pkce_refresh",
-                        });
-                        let _ = save_provider_auth_state("anthropic", auth_state)?;
-                        result.outcome = AuthVerifyOutcome::ValidRefreshed;
-                        result.source = "hermes_pkce_refresh".to_string();
-                        result.expires_at = refreshed.expires_at.map(hermes_core::time::rfc3339);
-                        result.credential_present = true;
-                        return Ok(result);
-                    }
-                    Err(err) => {
-                        result.outcome = AuthVerifyOutcome::RefreshFailed;
-                        result.detail = Some(auth_verify_error_detail(&err).to_string());
-                        return Ok(result);
-                    }
-                }
             }
             if let Some(expires_ms) = status.expires_at_ms {
                 let expired = jiff::Timestamp::now().as_millisecond() >= expires_ms;
@@ -720,33 +694,22 @@ async fn verify_single_oauth_provider(
                     result.credential_present = true;
                     return Ok(result);
                 }
-                if credential
-                    .refresh_token
-                    .as_deref()
-                    .map(str::trim)
-                    .is_some_and(|v| !v.is_empty())
-                {
-                    match refresh_oauth_store_credential(provider.as_str(), &credential, store_path)
-                        .await
-                    {
-                        Ok(refreshed) => {
-                            manager.save_credential(refreshed.clone()).await?;
-                            result.outcome = AuthVerifyOutcome::ValidRefreshed;
+                match renew_stored_credential(&provider, token_store, store_path).await {
+                    Ok((outcome, credential)) => {
+                        if outcome == AuthVerifyOutcome::ValidRefreshed {
                             result.source = "token_store_refresh".to_string();
-                            result.expires_at =
-                                refreshed.expires_at.map(hermes_core::time::rfc3339);
-                            result.credential_present = true;
-                            return Ok(result);
                         }
-                        Err(err) => {
-                            result.outcome = AuthVerifyOutcome::RefreshFailed;
-                            result.detail = Some(auth_verify_error_detail(&err).to_string());
-                            return Ok(result);
-                        }
+                        result.outcome = outcome;
+                        result.expires_at = credential
+                            .as_ref()
+                            .and_then(|c| c.expires_at.map(hermes_core::time::rfc3339));
+                        result.credential_present = env_present || credential.is_some();
+                    }
+                    Err(err) => {
+                        result.outcome = AuthVerifyOutcome::RefreshFailed;
+                        result.detail = Some(auth_verify_error_detail(&err).to_string());
                     }
                 }
-                result.outcome = AuthVerifyOutcome::Expired;
-                result.expires_at = credential.expires_at.map(hermes_core::time::rfc3339);
                 return Ok(result);
             }
             if env_present {
@@ -924,7 +887,7 @@ mod coverage_close_auth_commands {
             })
             .await
             .unwrap();
-        let existing = ensure_openai_oauth_credential("openai", &store, &manager)
+        let existing = ensure_openai_oauth_credential("openai", &store)
             .await
             .unwrap()
             .expect("existing credential");
@@ -1061,6 +1024,7 @@ mod coverage_close_auth_commands {
 }
 
 include!("auth_commands/portal_secrets.rs");
+include!("auth_commands/renewal.rs");
 
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "auth_commands_coverage_gen.rs"]

@@ -297,28 +297,25 @@ fn media_delivery_denied_paths(policy: &MediaDeliveryPolicy) -> Vec<PathBuf> {
 }
 
 fn path_under_denied_prefix(resolved: &Path, policy: &MediaDeliveryPolicy) -> bool {
+    // Copies the CLI keeps of a damaged `auth.json` hold its tokens: `auth.json.corrupt`,
+    // `auth.json.corrupt.1` and so on.
+    let name = resolved.file_name().unwrap_or_default().to_string_lossy();
+    if name.to_ascii_lowercase().starts_with("auth.json.corrupt") {
+        return true;
+    }
     let home = policy
         .home
         .as_ref()
         .and_then(|home| canonicalize_or_absolute(home));
 
-    for denied in media_delivery_denied_paths(policy) {
-        let Some(resolved_denied) = canonicalize_or_absolute(&denied) else {
-            continue;
-        };
-        if !(resolved == resolved_denied || resolved.starts_with(&resolved_denied)) {
-            continue;
-        }
+    media_delivery_denied_paths(policy)
+        .iter()
+        .filter_map(|denied| canonicalize_or_absolute(denied))
         // Root-run gateways have $HOME=/root; the home tree itself can contain
         // legitimate deliverables, while credential subpaths remain separate
         // more-specific denylist entries.
-        if home.as_deref() == Some(resolved_denied.as_path()) {
-            continue;
-        }
-        return true;
-    }
-
-    false
+        .filter(|denied| home.as_ref() != Some(denied))
+        .any(|denied| resolved.starts_with(denied))
 }
 
 fn file_is_recently_produced(path: &Path, window: Duration) -> bool {
@@ -1180,19 +1177,18 @@ mod tests {
     }
 
     #[test]
-    fn media_delivery_blocks_hermes_env_under_home_exception() {
+    fn media_delivery_blocks_hermes_credentials_under_home_exception() {
         let tmp = tempfile::tempdir().unwrap();
         let fake_home = tmp.path().join("root");
         let hermes_home = fake_home.join(".hermes");
         std::fs::create_dir_all(&hermes_home).unwrap();
-        let env_file = hermes_home.join(".env");
-        std::fs::write(&env_file, b"OPENROUTER_API_KEY=sk-test").unwrap();
         let policy = test_media_policy(&fake_home, &hermes_home, vec![fake_home.clone()]);
-
-        assert!(
-            validate_media_delivery_path_with_policy(&env_file.to_string_lossy(), &policy)
-                .is_none()
-        );
+        for name in [".env", "auth.json.corrupt", "Auth.json.corrupt.7"] {
+            let file = hermes_home.join(name);
+            std::fs::write(&file, b"test fixture credential marker").unwrap();
+            let sent = validate_media_delivery_path_with_policy(&file.to_string_lossy(), &policy);
+            assert!(sent.is_none(), "{name}");
+        }
     }
 
     #[test]

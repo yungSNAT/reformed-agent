@@ -71,18 +71,6 @@ fn save_auth_store_with_guard(
     store: &AuthStore,
     guard: Option<corrupt_preserve::CorruptRebuildGuard>,
 ) -> Result<(), AgentError> {
-    // Keep upstream pools verbatim as JSON values, including an explicit null.
-    // Refuse unsupported sections on both login and logout.
-    if store
-        .extensions
-        .iter()
-        .any(|(key, value)| key != "credential_pool" || !(value.is_object() || value.is_null()))
-    {
-        return Err(AgentError::Config(format!(
-            "parse {}: unsupported auth store section",
-            path.display()
-        )));
-    }
     if let Ok(value) = serde_json::to_value(store) {
         register_credential_json("auth", &value);
     }

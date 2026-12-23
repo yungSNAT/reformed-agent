@@ -112,6 +112,7 @@ fn safe_paths_with_key_like_stems_or_benign_suffixes_are_allowed() {
         "/h/.config/nvim/init.lua",
         "/h/proj/cookie-banner.tsx",
         "/h/envelope.txt",
+        "/h/proj/auth.json.md",
     ] {
         assert!(!sensitive(Path::new(allowed)), "false positive: {allowed}");
     }
@@ -130,6 +131,9 @@ fn existing_env_file_and_directory_rules_are_preserved() {
         "/h/.env.example::$DATA",
         "/h/.env/sub",
         "/h/Auth.JSON",
+        "/h/auth.json.corrupt",
+        "/h/Auth.JSON.Corrupt.7",
+        "/h/auth.json.corrupt.tmp-4321-0",
         "/h/backup/id_ed25519",
         "/h/.mozilla/firefox/p/prefs.js",
         "/Users/u/Library/Application Support/Google/Chrome/Default/Preferences",

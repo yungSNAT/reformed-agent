@@ -242,6 +242,7 @@ struct AuthStore {
     active_provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     updated_at: Option<String>,
+    /// Sections this program does not use, written back as they were read.
     #[serde(flatten)]
     extensions: BTreeMap<String, Value>,
 }

@@ -37,6 +37,10 @@ pub(crate) const SENSITIVE_FILES: [&str; 32] = [
     "login data",
 ];
 
+/// Start of the name of each copy the CLI keeps of a damaged `auth.json`: this name alone, or with
+/// a number or a staging mark after it. Matched like [`SENSITIVE_FILES`].
+pub(crate) const CORRUPT_AUTH_COPY: &str = "auth.json.corrupt";
+
 /// Private key, certificate bundle, and password store file extensions, matched
 /// case-insensitively on any path component (after stripping Windows trailing dots and spaces).
 pub(crate) const SENSITIVE_EXTENSIONS: [&str; 8] =
@@ -97,7 +101,8 @@ fn component_has_sensitive_extension(part: &str) -> bool {
 
 fn leaf_is_sensitive_file(leaf: &str) -> bool {
     let trimmed = trim_trailing_dots_and_spaces(leaf);
-    SENSITIVE_FILES.contains(&trimmed)
+    trimmed.starts_with(CORRUPT_AUTH_COPY)
+        || SENSITIVE_FILES.contains(&trimmed)
         || ads_base(trimmed).is_some_and(|base| SENSITIVE_FILES.contains(&base))
 }
 

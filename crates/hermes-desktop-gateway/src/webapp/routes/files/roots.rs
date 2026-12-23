@@ -22,7 +22,7 @@ pub(crate) use super::roots_refused::{
     blocked_with, normalize_refused_with, trace_path, unresolved_refusal_with, NormalizedRefused,
 };
 pub(crate) use super::sensitive::{
-    sensitive, SENSITIVE_DIRS, SENSITIVE_EXTENSIONS, SENSITIVE_FILES,
+    sensitive, CORRUPT_AUTH_COPY, SENSITIVE_DIRS, SENSITIVE_EXTENSIONS, SENSITIVE_FILES,
 };
 use crate::webapp::api::{ApiError, Caller};
 

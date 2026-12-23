@@ -107,7 +107,6 @@ fn valid_object_with_malformed_or_duplicate_providers_is_refused_untouched() {
         br#"{"version":1,"providers":["recoverable"]}"#.as_slice(),
         br#"{"providers":{"a":{"token":"one","token":"two"}}}"#.as_slice(),
         br#"{"providers":{"a":[{"name":"one","\u006eame":"two"}]}}"#.as_slice(),
-        br#"{"providers":{},"other":{"token":"keep"}}"#.as_slice(),
         br#"{"version":1,"providers":{"a":{"token":"1"}},"providers":{"b":{"token":"2"}}}"#
             .as_slice(),
         br#"{"version":1,"providers":{"openai":{"token":"1"},"openai":{"token":"2"}}}"#.as_slice(),
@@ -122,43 +121,46 @@ fn valid_object_with_malformed_or_duplicate_providers_is_refused_untouched() {
 }
 
 #[test]
-fn provider_updates_preserve_the_upstream_credential_pool() {
+fn provider_updates_preserve_every_unknown_section() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("auth.json");
     for pool in [
         json!({"peer": [{"name": "first", "options": {"priority": 2}}, {"name": "second"}]}),
         json!({}),
         json!(null),
+        json!(42),
     ] {
-        let source = json!({"credential_pool": pool, "providers": {"peer": {"keep": true}}});
+        let suppressed = json!({"nous": ["device_code"]});
+        let source = json!({
+            "credential_pool": pool,
+            "suppressed_sources": suppressed,
+            "providers": {"peer": {"keep": true}},
+        });
         fs::write(&path, source.to_string()).unwrap();
         save_provider_auth_state_at(&path, "current", json!({"new": true})).unwrap();
         let read =
             || serde_json::from_slice::<serde_json::Value>(&fs::read(&path).unwrap()).unwrap();
         let saved = read();
         assert_eq!(saved.get("credential_pool"), Some(&pool));
+        assert_eq!(saved.get("suppressed_sources"), Some(&suppressed));
         assert_eq!(saved["providers"]["current"], json!({"new": true}));
         assert!(clear_provider_auth_state_at(&path, "current").unwrap());
         let cleared = read();
         assert_eq!(cleared.get("credential_pool"), Some(&pool));
+        assert_eq!(cleared.get("suppressed_sources"), Some(&suppressed));
         assert_eq!(cleared["providers"], source["providers"]);
     }
 }
 
 #[test]
-fn clearing_a_provider_refuses_ambiguous_or_unsupported_sections() {
+fn clearing_a_provider_refuses_an_ambiguous_section() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("auth.json");
-    for source in [
-        r#"{"providers":{"current":{}},"other":{"keep":true}}"#,
-        r#"{"providers":{"current":{}},"credential_pool":{"peer":[],"peer":[{}]}}"#,
-        r#"{"providers":{"current":{}},"credential_pool":42}"#,
-    ] {
-        fs::write(&path, source).unwrap();
-        assert!(clear_provider_auth_state_at(&path, "current").is_err());
-        assert_eq!(fs::read_to_string(&path).unwrap(), source);
-        assert!(!dir.path().join("auth.json.corrupt").exists());
-    }
+    let source = r#"{"providers":{"current":{}},"credential_pool":{"peer":[],"peer":[{}]}}"#;
+    fs::write(&path, source).unwrap();
+    assert!(clear_provider_auth_state_at(&path, "current").is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), source);
+    assert!(!dir.path().join("auth.json.corrupt").exists());
 }
 
 #[test]
