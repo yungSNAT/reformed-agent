@@ -52,6 +52,18 @@ impl AgentLoop {
         if let Some(capped) = self.check_cost_guard(state, &response.message) {
             return LlmTurnOutcome::EarlyReturn(Ok(capped));
         }
+        if state.last_content_with_tools.is_none()
+            && response
+                .message
+                .tool_calls
+                .as_ref()
+                .is_none_or(Vec::is_empty)
+            && Self::only_thinking_blocks(&response.message)
+        {
+            return LlmTurnOutcome::EarlyReturn(Err(AgentError::LlmApi(
+                "The provider returned reasoning without a visible answer.".into(),
+            )));
+        }
         LlmTurnOutcome::Response {
             response,
             turn_governor_runtime,
@@ -246,6 +258,14 @@ impl AgentLoop {
         }
     }
 
+    fn only_thinking_blocks(message: &Message) -> bool {
+        message
+            .content
+            .as_deref()
+            .is_some_and(|text| text.contains('<'))
+            && !Self::assistant_visible_text_after_think_blocks(message)
+    }
+
     fn should_retry_semantic_response(
         &self,
         state: &mut RunLoopState,
@@ -260,16 +280,18 @@ impl AgentLoop {
             .tool_calls
             .as_ref()
             .is_some_and(|tc| !tc.is_empty());
+        let hidden = !has_tools && Self::only_thinking_blocks(&r.message);
         if self
             .config
             .max_cost_usd
             .is_some_and(|limit| spent_usd >= limit)
             || has_tools
-            || Self::assistant_visible_text(&r.message)
+            || (Self::assistant_visible_text(&r.message)
+                && (!hidden || state.last_content_with_tools.is_some()))
         {
             return false;
         }
-        let has_reasoning = Self::assistant_has_reasoning(&r.message);
+        let has_reasoning = hidden || Self::assistant_has_reasoning(&r.message);
         if has_reasoning && *inner_thinking < self.config.thinking_prefill_max_retries {
             *inner_thinking += 1;
             self.emit_status(

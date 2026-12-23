@@ -89,7 +89,7 @@ fn completed_files(calls: &[ToolCall], result: &Message) -> Option<Vec<Completed
     if name == "read_file"
         && (body["result"].is_string() || (hashline && body["content"].is_string()))
     {
-        return Some(vec![CompletedFile::Read(path?.to_owned())]);
+        return Some(file_aliases(path?, CompletedFile::Read));
     }
     if name != "patch" || body["status"] != "ok" {
         return None;
@@ -99,19 +99,43 @@ fn completed_files(calls: &[ToolCall], result: &Message) -> Option<Vec<Completed
             || hashline
             || body["message"] == "Content appended";
         let file = path?;
-        return edited.then(|| vec![CompletedFile::Patch(file.to_owned())]);
+        return edited.then(|| file_aliases(file, CompletedFile::Patch));
     }
     args["patch"].as_str().filter(|s| !s.trim().is_empty())?;
     patched_paths(&body)
 }
 
+// Resolve only a workspace prefix. Never match a basename in another directory.
+fn file_aliases(file: &str, action: fn(String) -> CompletedFile) -> Vec<CompletedFile> {
+    let mut files = vec![action(file.into())];
+    let path = std::path::Path::new(file);
+    let relative = if path.is_absolute() {
+        std::env::var_os("TERMINAL_CWD")
+            .filter(|s| !s.is_empty())
+            .map(std::path::PathBuf::from)
+            .or_else(|| std::env::current_dir().ok())
+            .and_then(|base| path.strip_prefix(base).ok())
+    } else {
+        Some(path.strip_prefix(".").unwrap_or(path))
+    };
+    if let Some(name) = relative.and_then(|s| s.to_str()).filter(|s| !s.is_empty()) {
+        #[cfg(windows)]
+        let normal = name.replace('\\', "/");
+        #[cfg(windows)]
+        let name = normal.as_str();
+        if name != file {
+            files.push(action(name.to_owned()));
+        }
+        if !file.starts_with("./") {
+            files.push(action(format!("./{name}")));
+        }
+    }
+    files
+}
+
 fn patched_paths(body: &Value) -> Option<Vec<CompletedFile>> {
     // V4A returns the actual absolute paths, including both ends of a move.
     let mut files = Vec::new();
-    let base = std::env::var_os("TERMINAL_CWD")
-        .filter(|s| !s.is_empty())
-        .map(std::path::PathBuf::from)
-        .or_else(|| std::env::current_dir().ok());
     for key in ["files_modified", "files_created", "files_deleted"] {
         for item in body[key].as_array()? {
             let name = item.as_str()?;
@@ -120,15 +144,7 @@ fn patched_paths(body: &Value) -> Option<Vec<CompletedFile>> {
                 if file.trim().is_empty() {
                     return None;
                 }
-                files.push(CompletedFile::Patch(file.to_owned()));
-                if let Some(relative) = base
-                    .as_ref()
-                    .and_then(|base| std::path::Path::new(file).strip_prefix(base).ok())
-                    .and_then(|path| path.to_str())
-                    .filter(|s| !s.is_empty())
-                {
-                    files.push(CompletedFile::Patch(relative.to_owned()));
-                }
+                files.extend(file_aliases(file, CompletedFile::Patch));
             }
         }
     }
@@ -259,13 +275,19 @@ fn all_named_files_completed<'a>(
     matched && (!require_edit || edited) && !has_unfinished_path(&remaining)
 }
 
+fn objective_files_complete(goal: &str, files: &[CompletedFile]) -> bool {
+    !requests_verification(goal)
+        && (!has_unfinished_path(goal) || all_named_files_completed(goal, files.iter(), false))
+}
+
 fn completed_requested_edit(messages: &[Message], files: &[CompletedFile]) -> bool {
     let Some(user) = latest_user_content(messages) else {
         return false;
     };
     !requests_verification(&user)
         && !detect_research_evidence_intent(messages)
-        && !extract_session_objective(messages).is_some_and(|goal| requests_verification(&goal))
+        && extract_session_objective(messages)
+            .is_none_or(|goal| objective_files_complete(&goal, files))
         && all_named_files_completed(&user, files.iter(), true)
 }
 
@@ -296,13 +318,16 @@ fn finalizer_task_focus_requires_retry(
                 && file_mentions(assistant_text, path).next().is_some();
             let explicit_read = file_mentions(&user, path)
                 .any(|span| requested_edit(&user[..span.start]) == Some(false));
-            let direct =
-                anchors.contains(&path.to_ascii_lowercase()) && (!needs_action || explicit_read);
+            let direct = anchors.contains(&path.trim_start_matches('.').to_ascii_lowercase())
+                && (!needs_action || explicit_read);
             (named || direct) && !(needs_action && objective.is_some())
         }
         CompletedFile::Patch(_) => true,
     });
-    if !requests_verification(&user) && all_named_files_completed(&user, completed, false) {
+    if !requests_verification(&user)
+        && objective.as_deref().is_none_or(|goal| objective_files_complete(goal, files))
+        && all_named_files_completed(&user, completed, false)
+    {
         return false;
     }
     let lower = assistant_text.to_ascii_lowercase();

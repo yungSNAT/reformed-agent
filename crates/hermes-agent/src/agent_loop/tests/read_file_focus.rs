@@ -442,6 +442,58 @@ fn an_edit_cannot_satisfy_another_file_or_a_test_run() {
 }
 
 #[test]
+fn a_completed_edit_must_also_cover_named_objective_files() {
+    use super::{completed_requested_edit, CompletedFile::Patch, SESSION_OBJECTIVE_PREFIX};
+
+    let task = [
+        Message::system(format!("{SESSION_OBJECTIVE_PREFIX}Fix src/a.rs.")),
+        Message::user("Fix src/b.rs."),
+    ];
+    let files = [Patch("src/b.rs".into()), Patch("src/a.rs".into())];
+    assert!(!completed_requested_edit(&task, &files[..1]));
+    assert!(finalizer_task_focus_requires_retry(
+        &task,
+        &files[..1],
+        "Done.",
+        0
+    ));
+    assert!(completed_requested_edit(&task, &files));
+    assert!(!finalizer_task_focus_requires_retry(
+        &task, &files, "Done.", 0
+    ));
+}
+
+#[test]
+fn absolute_tool_paths_and_dot_relative_requests_share_the_same_file() {
+    if super::tests::run_isolated_agent_test(
+        "agent_loop::read_file_focus::absolute_tool_paths_and_dot_relative_requests_share_the_same_file",
+    ) {
+        return;
+    }
+    let base = std::env::current_dir().unwrap();
+    for (tool, verb, body) in [
+        ("read_file", "Read", json!({"result":"ok"})),
+        ("patch", "Fix", json!({"status":"ok", "replacements":1})),
+    ] {
+        let mut task = turn();
+        let call = &mut task[1].tool_calls.as_mut().unwrap()[0];
+        call.function.name = tool.into();
+        call.function.arguments = json!({"path":base.join("src/score.rs")}).to_string();
+        task[2] = Message::tool_result_with_name("read1", tool, body.to_string());
+        for (path, expected) in [
+            ("src/score.rs", false),
+            ("./src/score.rs", false),
+            ("../src/score.rs", true),
+            ("other/score.rs", true),
+            ("score.rs", true),
+        ] {
+            task[0] = Message::user(format!("{verb} `{path}`."));
+            assert_eq!(retry(&task, "Done."), expected, "{verb} {path}");
+        }
+    }
+}
+
+#[test]
 fn opening_request_keeps_its_objective_across_a_rewrite() {
     use super::{
         completed_requested_edit, finalizer_task, CompletedFile, SESSION_OBJECTIVE_PREFIX,
