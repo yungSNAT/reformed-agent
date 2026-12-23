@@ -623,7 +623,7 @@
       "coverage_tags": [
         "model/provider/api_mode"
       ],
-      "rationale": "crates/hermes-agent/src/smart_model_routing.rs::detect_api_mode_for_url covers api.openai.com/api.x.ai -> CodexResponses, */anthropic path suffix -> AnthropicMessages and localhost/lookalike rejection, but direct host == api.anthropic.com mapping to AnthropicMessages is not yet ported.",
+      "rationale": "The helper is ported and tested but its AnthropicMessages result is not wired to provider selection. crates/hermes-agent/src/smart_model_routing.rs::detect_api_mode_for_url maps api.anthropic.com and */anthropic gateways to AnthropicMessages and api.openai.com and api.x.ai to CodexResponses. It returns None for a lookalike host (api.anthropic.com.attacker.test), for a URL with the name only in its path (proxy.example.test/api.anthropic.com) and for localhost (crates/hermes-agent/tests/detect_api_mode_parity.rs). However, the main provider builder in crates/hermes-provider-runtime/src/lib.rs never calls it, and the cheap-model and delegation callers pass the mode to dispatch_runtime_provider, which acts only on CodexResponses. A custom provider with one of these Anthropic base URLs therefore still posts to /chat/completions instead of /v1/messages.",
       "status": "deferred_not_covered",
       "path": "tests/hermes_cli/test_detect_api_mode_for_url.py",
       "rust_tests": [],
