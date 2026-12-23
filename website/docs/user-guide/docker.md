@@ -107,7 +107,6 @@ The `/data` volume is the single source of truth for all Hermes state. It maps t
 | `cron/` | Scheduled job definitions |
 | `hooks/` | Event hooks |
 | `logs/` | Runtime logs |
-| `skins/` | Custom CLI skins |
 
 :::warning
 Never run two Hermes **gateway** containers against the same data directory simultaneously — session files and memory stores are not designed for concurrent write access.
