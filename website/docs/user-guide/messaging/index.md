@@ -205,7 +205,6 @@ MATRIX_ALLOWED_USERS=@alice:matrix.org
 DINGTALK_ALLOWED_USERS=user-id-1
 FEISHU_ALLOWED_USERS=ou_xxxxxxxx,ou_yyyyyyyy
 WECOM_ALLOWED_USERS=user-id-1,user-id-2
-WECOM_CALLBACK_ALLOWED_USERS=user-id-1,user-id-2
 TEAMS_ALLOWED_USERS=aad-object-id-1,aad-object-id-2
 
 # Or allow
@@ -214,6 +213,8 @@ GATEWAY_ALLOWED_USERS=123456789,987654321
 # Or explicitly allow all users (NOT recommended for bots with terminal access):
 GATEWAY_ALLOW_ALL_USERS=true
 ```
+
+On IRC, `IRC_ALLOWED_USERS` only filters senders by `nick!user@host` mask. Also list each nickname in `platforms.irc.allow_from` in `config.yaml`, or set `platforms.irc.group_policy: open` to answer everyone in the channel who matches a mask. See the [IRC guide](irc.md).
 
 ### DM Pairing (Alternative to Allowlists)
 

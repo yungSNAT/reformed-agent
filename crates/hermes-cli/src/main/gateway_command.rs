@@ -195,12 +195,9 @@ async fn run_gateway_with_config(
                     "Note: no chat platforms enabled in config.yaml — gateway still runs cron + HTTP webhooks."
                 );
             } else if gateway_allowlist_startup_would_warn(&config) {
-                tracing::warn!(
-                    "No gateway user allowlist or allow-all override configured; set platform *_ALLOWED_USERS or explicit *_ALLOW_ALL_USERS to silence this warning"
-                );
-                println!(
-                    "Warning: no gateway user allowlist configured. Set platform *_ALLOWED_USERS or explicit *_ALLOW_ALL_USERS=true if this is intentional."
-                );
+                let notice = gateway_allowlist_startup_notice(&config);
+                tracing::warn!("{notice}");
+                println!("Warning: {notice}");
             }
             let requirement_issues = gateway_requirement_issues(&config);
             if !requirement_issues.is_empty() {

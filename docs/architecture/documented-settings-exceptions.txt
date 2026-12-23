@@ -180,7 +180,6 @@ wrong|website/docs/user-guide/messaging/feishu.md|HERMES_FEISHU_TEXT_BATCH_DELAY
 wrong|website/docs/user-guide/messaging/feishu.md|HERMES_FEISHU_TEXT_BATCH_MAX_CHARS
 wrong|website/docs/user-guide/messaging/feishu.md|HERMES_FEISHU_TEXT_BATCH_MAX_MESSAGES
 wrong|website/docs/user-guide/messaging/index.md|HERMES_BACKGROUND_NOTIFICATIONS
-wrong|website/docs/user-guide/messaging/index.md|WECOM_CALLBACK_ALLOWED_USERS
 wrong|website/docs/user-guide/messaging/mattermost.md|MATTERMOST_FREE_RESPONSE_CHANNELS
 wrong|website/docs/user-guide/messaging/mattermost.md|MATTERMOST_REPLY_MODE
 wrong|website/docs/user-guide/messaging/mattermost.md|MATTERMOST_REQUIRE_MENTION
