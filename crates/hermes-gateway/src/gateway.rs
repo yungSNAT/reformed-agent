@@ -571,4 +571,8 @@ use reply_recovery_methods::*;
 mod routing_send_tests;
 
 #[cfg(test)]
+#[path = "gateway/tests/stop_all.rs"]
+mod stop_all_tests;
+
+#[cfg(test)]
 mod tests;
