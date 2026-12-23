@@ -109,18 +109,29 @@ fn manual_callback_input_accepts_codes_and_ignores_empty_parameters() {
         ("  raw-code  ", Some("raw-code")),
         (" \t\n", None),
         (
-            " https://localhost/callback?state=x&code=+++&code=%20a%2Bb%20 ",
+            " https://localhost/callback?state=+&state=%20x&code=+++&code=%20a%2Bb%20 ",
             Some("a+b"),
         ),
         ("http://localhost/callback?state=x&code=++", None),
         ("http://[", None),
-        ("?error=denied&code=+&code=%20next%20", Some("next")),
+        ("?error=denied&code=+&code=%20next%20&state=x", Some("next")),
         ("?code=++&state=x", None),
+        ("127.0.0.1:8085/oauth2callback?code=bare&state=x", Some("bare")),
     ] {
         assert_eq!(
-            parse_code_from_manual_input(input).as_deref(),
+            parse_code_from_manual_input(input, "x").unwrap().as_deref(),
             expected,
             "input: {input:?}"
+        );
+    }
+    for input in [
+        "https://localhost/callback?state=other&code=pasted",
+        "?code=pasted",
+        "127.0.0.1:8085/oauth2callback?state=other&code=pasted",
+    ] {
+        assert_auth_failure(
+            parse_code_from_manual_input(input, "x"),
+            "The pasted address is not from this Google sign-in (state mismatch). Start again and paste the new address.",
         );
     }
 }
@@ -134,7 +145,7 @@ fn manual_prompt_uses_piped_input_without_opening_browser() {
         let line = prompt_line_blocking(PROMPT).expect("read piped input");
         assert_eq!(line, "?state=expected&code=example");
         assert_eq!(
-            parse_code_from_manual_input(&line).as_deref(),
+            parse_code_from_manual_input(&line, "expected").unwrap().as_deref(),
             Some("example")
         );
         return;
@@ -229,6 +240,16 @@ fn callback_ignores_unusable_requests_until_a_valid_code_arrives() {
         &listener,
         &format!("{GEMINI_CALLBACK_PATH}?state=expected&code=+++"),
     );
+    let wrong_state = [
+        ("state=wrong&code=other", "State mismatch"),
+        ("code=other", "State mismatch"),
+        ("state=wrong&error=denied", "Google sign-in failed: denied"),
+        ("error=denied", "Google sign-in failed: denied"),
+    ]
+    .map(|(query, message)| {
+        let target = format!("{GEMINI_CALLBACK_PATH}?{query}");
+        (queue_callback(&listener, &target), message)
+    });
     let valid = queue_callback(
         &listener,
         &format!(
@@ -256,6 +277,13 @@ fn callback_ignores_unusable_requests_until_a_valid_code_arrives() {
         "400 Bad Request",
         &crate::lumio::error_page("Missing authorization code"),
     );
+    for (client, message) in wrong_state {
+        assert_callback_response(
+            client,
+            "400 Bad Request",
+            &crate::lumio::error_page(message),
+        );
+    }
     assert_callback_response(
         valid,
         "200 OK",
@@ -264,27 +292,17 @@ fn callback_ignores_unusable_requests_until_a_valid_code_arrives() {
 }
 
 #[test]
-fn callback_rejects_provider_errors_and_incorrect_state() {
+fn callback_reports_provider_errors_without_control_characters() {
     for (query, error, message) in [
         (
-            "code=unused&error=%20consent%20d%C3%A9clined%20",
+            "state=expected&code=unused&error=%20consent%20d%C3%A9clined%20",
             "Google OAuth authorization failed: consent déclined",
             "Google sign-in failed: consent déclined",
         ),
         (
-            "state=wrong&error=access_denied",
-            "Google OAuth callback state mismatch",
-            "State mismatch",
-        ),
-        (
-            "code=unused",
-            "Google OAuth callback state mismatch",
-            "State mismatch",
-        ),
-        (
-            "code=unused&state=wrong",
-            "Google OAuth callback state mismatch",
-            "State mismatch",
+            "state=expected&error=%1B%5B31mdenied%07%0D%0A%C2%9B2J",
+            "Google OAuth authorization failed: [31mdenied2J",
+            "Google sign-in failed: [31mdenied2J",
         ),
     ] {
         let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback callback");
@@ -357,11 +375,13 @@ async fn oauth_helpers_and_gemini_fallbacks_cover_remaining_branches() {
 
     // 3. resolve_gemini_oauth_code handles manual fallback (valid & empty).
     assert_eq!(
-        resolve_gemini_oauth_code(None, |_| Ok("https://localhost/?code=abc123".to_string()))
-            .unwrap(),
+        resolve_gemini_oauth_code(None, "sent", |_| {
+            Ok("https://localhost/?state=sent&code=abc123".to_string())
+        })
+        .unwrap(),
         "abc123"
     );
-    assert!(resolve_gemini_oauth_code(None, |_| Ok("   ".to_string())).is_err());
+    assert!(resolve_gemini_oauth_code(None, "sent", |_| Ok("   ".to_string())).is_err());
 
     // 4. read_oauth_response_text maps truncated HTTP body read error to AuthFailed.
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
