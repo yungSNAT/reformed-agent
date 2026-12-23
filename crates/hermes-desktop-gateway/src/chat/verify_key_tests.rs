@@ -382,13 +382,13 @@ async fn unauthenticated_ollama_rejects_non_loopback_and_checks_local_server() {
         }),
     ))
     .await;
-    assert_eq!(
-        probe_unauthenticated_local_ollama_with_limit(&format!("{redir_base}/v1"), 1024)
-            .await
-            .unwrap_err()
-            .0,
-        PROVIDER_ERROR
-    );
+    let base = format!("{redir_base}/v1");
+    let probe = probe_unauthenticated_local_ollama_with_limit(&base, 1024);
+    let err = tokio::time::timeout(std::time::Duration::from_secs(5), probe)
+        .await
+        .expect("redirect probe timed out")
+        .expect_err("local Ollama must refuse redirects");
+    assert_eq!(err.0, PROVIDER_ERROR);
     assert!(tokio::time::timeout(
         std::time::Duration::from_millis(50),
         target_listener.accept()

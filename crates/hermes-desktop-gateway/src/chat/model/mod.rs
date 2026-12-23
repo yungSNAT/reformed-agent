@@ -628,10 +628,14 @@ impl Chat {
     /// removed, as upstream removes a known key gone from a readable home `.env`, or takes the
     /// value a fresh start would give it from the shell or the project `.env` (upstream drops
     /// it); one only the shell or the project `.env` set stays. Other variables and a value
-    /// that would not read back as itself take effect at the next start.
+    /// that would not read back as itself take effect at the next start. A home `.env` that cannot
+    /// be read, or is over the size limit, changes nothing: its names could not be recorded, so a
+    /// key it set could never be removed.
     fn reload_env(&self) -> usize {
         let _write = env_write();
-        let home_names = home_env_names(&self.home);
+        let Some(home_names) = home_env_names(&self.home) else {
+            return 0;
+        };
         // After the read that sanitises the project file, as at start-up.
         let values: HashMap<String, String> = dotenv_values_in(&self.home)
             .into_iter()
@@ -648,15 +652,13 @@ impl Chat {
                 // Gone from the home `.env`, or read only as a value that would not read back
                 // as itself: what a fresh start would read.
                 _ => {
-                    home_names
-                        .as_ref()
-                        .is_some_and(|names| !names.contains(&env_name_key(var)))
+                    !home_names.contains(&env_name_key(var))
                         && self.keys.came_from_home_file(var)
                         && self.keys.drop_home_value(var, project.as_ref())
                 }
             })
             .count();
-        self.keys.saw_in_home_file(home_names.unwrap_or_default());
+        self.keys.saw_in_home_file(home_names);
         if changed > 0 {
             self.catalog_watchers
                 .notify(self.replay_epoch(), "env_reloaded", None, Some(changed));
