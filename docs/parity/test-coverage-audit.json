@@ -1,7 +1,7 @@
 {
   "advisory_gaps": [
     {
-      "count": 154,
+      "count": 152,
       "kind": "coverage_manifest_deferred",
       "message": "docs/parity/python-test-suite-coverage.json has rows deferred without Rust test coverage"
     },
@@ -204,12 +204,10 @@
         "tests/tools/test_memory_tool_schema.py",
         "tests/tools/test_modal_sandbox_fixes.py",
         "tests/tools/test_notify_on_complete.py",
-        "tests/tools/test_parse_env_var.py",
         "tests/tools/test_patch_parser.py",
         "tests/tools/test_read_loop_detection.py",
         "tests/tools/test_shared_container_task_id.py",
         "tests/tools/test_terminal_exit_semantics.py",
-        "tests/tools/test_terminal_none_command_guard.py",
         "tests/tools/test_terminal_output_transform_hook.py",
         "tests/tools/test_terminal_tool.py",
         "tests/tools/test_terminal_tool_pty_fallback.py",
@@ -232,12 +230,12 @@
       "missing_rust_tests_entries": [],
       "not_rechecked_entries": [],
       "path": "docs/parity/python-test-suite-coverage.json",
-      "referenced_rust_tests": 46,
+      "referenced_rust_tests": 49,
       "status_counts": {
-        "covered_by_rust_test_suite_contracts": 10,
-        "deferred_not_covered": 154
+        "covered_by_rust_test_suite_contracts": 12,
+        "deferred_not_covered": 152
       },
-      "valid_entries_with_rust_tests": 10
+      "valid_entries_with_rust_tests": 12
     },
     {
       "deferred_entries": [
@@ -676,11 +674,11 @@
     "upstream_missing_queue": "docs/parity/upstream-missing-queue.json"
   },
   "summary": {
-    "coverage_manifest_deferred_entries": 454,
+    "coverage_manifest_deferred_entries": 452,
     "coverage_manifest_entries": 492,
-    "coverage_manifest_entries_with_valid_rust_tests": 38,
+    "coverage_manifest_entries_with_valid_rust_tests": 40,
     "coverage_manifest_not_rechecked_entries": 0,
-    "covered_behavior_rows": 48,
+    "covered_behavior_rows": 50,
     "divergence_errors": 0,
     "divergence_review_overdue": 0,
     "divergence_unowned": 0,
@@ -690,7 +688,7 @@
     "test_intent_mapping_ratio": 1.0,
     "test_intents_mapped": 10,
     "test_intents_total": 10,
-    "tracked_behavior_coverage_ratio": 0.0956,
+    "tracked_behavior_coverage_ratio": 0.0996,
     "tracked_behavior_rows": 502
   }
 }
