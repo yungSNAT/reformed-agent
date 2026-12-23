@@ -36,6 +36,7 @@ use hermes_cron::{
 use hermes_intelligence::model_metadata::{get_model_context_length, get_model_info};
 use hermes_intelligence::models_dev::default_client;
 use hermes_intelligence::{build_swarm_execution_plan, swarm_runtime_status, SwarmExecutionMode};
+use hermes_tools::ansi_strip::sanitize_display_text;
 use hermes_tools::skill_commands::{
     build_skill_reload_system_note, installed_skill_slash_command_snapshot,
     render_skill_slash_command_snapshot, resolve_installed_skill_slash_command,
