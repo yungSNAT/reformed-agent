@@ -30,7 +30,7 @@ Run the setup wizard:
 reformed setup
 ```
 
-For most providers, setup at a terminal offers to test a key you type with one short request. If the test fails, you can type another key or keep the one you entered.
+For most providers, setup at a terminal offers to test a key you type with one short request. If the test fails, you can type another key or keep the one you entered. `reformed gateway setup` offers the same for a Telegram, Discord or Slack bot token, and names the bot it belongs to.
 
 Or set the model directly as `<provider>:<model>`:
 

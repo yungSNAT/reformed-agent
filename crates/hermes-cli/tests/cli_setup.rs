@@ -765,6 +765,50 @@ async fn an_accepted_key_keeps_its_address_when_config_is_overwritten() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn a_bot_token_typed_at_a_terminal_can_be_tested_before_it_is_saved() {
+    // Refuses every tunnel, so no platform is reached.
+    let proxy = MockServer::start().await;
+    for (platform, label) in [
+        ("telegram", "Telegram"),
+        ("discord", "Discord"),
+        ("slack", "Slack"),
+    ] {
+        let sandbox = tempfile::tempdir().unwrap();
+        let (typing, terminal) = terminal_input();
+        let mut typing = tokio::fs::File::from_std(typing);
+        // Test the first token, type a second and keep it, then skip the other questions.
+        typing
+            .write_all(b"fixture-first-token\ny\nfixture-second-token\n\n\n\n\n")
+            .await
+            .unwrap();
+        let run = isolated_hermes::isolated_hermes(sandbox.path())
+            .env("HTTPS_PROXY", proxy.uri())
+            .args(["auth", "login", platform])
+            .stdin(terminal)
+            .output();
+        let output = tokio::time::timeout(Duration::from_secs(30), run)
+            .await
+            .expect("sign-in timed out")
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{stdout}");
+        let question = format!("Test this token with {label} now?");
+        assert!(stdout.contains(&question), "{stdout}");
+        let failed = format!("Could not confirm the token. {label} could not be reached.");
+        assert_eq!(stdout.matches(&failed).count(), 2, "{stdout}");
+        assert!(!stdout.contains("fixture-"), "{stdout}");
+        let config =
+            hermes_config::load_user_config_file(&sandbox.path().join("hermes/config.yaml"))
+                .unwrap();
+        assert_eq!(
+            config.platforms[platform].token.as_deref(),
+            Some("fixture-second-token")
+        );
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn setup_at_a_terminal_offers_to_test_the_key_before_saving_it() {
     let sandbox = tempfile::tempdir().unwrap();
     // No sign-in, first key, test it, second key, keep it, no vault.
