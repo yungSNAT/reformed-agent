@@ -99,7 +99,7 @@ fn yaml_whole_number(value: Option<&serde_yaml::Value>) -> Option<i64> {
 
 /// The `x_search` tool over the xAI Responses API.
 pub struct XSearchHandler {
-    client: Client,
+    client: std::sync::OnceLock<Client>,
     /// The credentials, or why there are none (reported on each call).
     credentials: Result<XaiVideoCredentials, String>,
     settings: XSearchSettings,
@@ -118,17 +118,22 @@ impl XSearchHandler {
     }
 
     fn new(credentials: Result<XaiVideoCredentials, String>, settings: XSearchSettings) -> Self {
-        // No redirects: the query and key go to the configured base URL only.
-        // Like `Client::new`, this panics only if the TLS backend cannot start.
-        let client = Client::builder()
-            .redirect(redirect::Policy::none())
-            .build()
-            .expect("the HTTP client builds");
         Self {
-            client,
+            client: std::sync::OnceLock::new(),
             credentials,
             settings,
         }
+    }
+
+    fn http_client(&self) -> &Client {
+        self.client.get_or_init(|| {
+            // No redirects: the query and key go to the configured base URL only.
+            // Like `Client::new`, this panics only if the TLS backend cannot start.
+            Client::builder()
+                .redirect(redirect::Policy::none())
+                .build()
+                .expect("the HTTP client builds")
+        })
     }
 
     /// True once a key is found, even with a refused base URL, so the call can
@@ -146,7 +151,7 @@ impl XSearchHandler {
         let mut attempt = 0;
         loop {
             let sent = self
-                .client
+                .http_client()
                 .post(&url)
                 .bearer_auth(&credentials.api_key)
                 .header("User-Agent", "hermes-agent/x_search")

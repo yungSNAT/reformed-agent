@@ -63,7 +63,7 @@ fn restore_var(key: &str, value: Option<std::ffi::OsString>) {
 }
 
 /// Runs `body` with `HOME` set to a fresh folder and neither home variable set.
-fn with_clean_home(body: impl FnOnce(&Path)) {
+pub(super) fn with_clean_home(body: impl FnOnce(&Path)) {
     let _guard = crate::managed_gateway::test_lock::lock();
     let saved: Vec<(&str, Option<std::ffi::OsString>)> = [
         "HOME",
@@ -115,7 +115,7 @@ fn an_unconfigured_default_needs_a_choice_until_a_profile_is_selected() {
 }
 
 /// Every path under `root`, without following links.
-fn tree(root: &Path) -> Vec<PathBuf> {
+pub(super) fn tree(root: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut pending = vec![root.to_path_buf()];
     while let Some(dir) = pending.pop() {
@@ -304,6 +304,56 @@ fn a_profile_choice_names_the_earlier_home_when_it_exists() {
             )),
             "{message}"
         );
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_settings_do_not_switch_to_the_earlier_profile() {
+    use std::os::unix::fs::PermissionsExt;
+
+    with_clean_home(|user_home| {
+        let own = user_home.join(DEFAULT_HOME_DIR);
+        with_data(&own);
+        with_data(&user_home.join(EARLIER_HOME_DIR));
+        let permissions = own.metadata().unwrap().permissions();
+        std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let probe = own.join("config.yaml").symlink_metadata();
+        let selected = select_home_at_start();
+        std::fs::set_permissions(&own, permissions).unwrap();
+
+        // A privileged test process can still read its own fixture.
+        if let Err(error) = probe {
+            assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+        }
+        selected.unwrap();
+        assert_eq!(hermes_home(), own);
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_profile_lookup_error_does_not_adopt_another_home() {
+    with_clean_home(|user_home| {
+        let own = user_home.join(DEFAULT_HOME_DIR);
+        std::os::unix::fs::symlink(&own, &own).unwrap();
+        with_data(&user_home.join(EARLIER_HOME_DIR));
+        let error = select_home_at_start().unwrap_err();
+        assert!(error.contains("config.yaml"), "{error}");
+        assert_eq!(hermes_home(), own);
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_dangling_settings_entry_prevents_silent_profile_switches() {
+    with_clean_home(|user_home| {
+        let own = user_home.join(DEFAULT_HOME_DIR);
+        std::fs::create_dir(&own).unwrap();
+        std::os::unix::fs::symlink("missing", own.join("config.yaml")).unwrap();
+        with_data(&user_home.join(EARLIER_HOME_DIR));
+        select_home_at_start().unwrap();
+        assert_eq!(hermes_home(), own);
     });
 }
 

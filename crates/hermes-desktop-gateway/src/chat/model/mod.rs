@@ -551,6 +551,9 @@ impl Chat {
             ));
         }
         let _write = env_write();
+        // Before the write: a tool may read the file at once, and a write that fails may still
+        // have replaced it.
+        hermes_core::secret_values::register(var, key);
         set_env_file_value(&self.home.join(".env"), var, Some(key)).map_err(|_| {
             (
                 SAVE_FAILED,

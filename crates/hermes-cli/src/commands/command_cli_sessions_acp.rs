@@ -669,11 +669,13 @@ fn render_sessions_html(sessions: &[SessionExportSnapshot]) -> String {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{}</title>
 <style>
-:root {{ color-scheme: light dark; --bg:#f8f4ec; --fg:#1d1912; --panel:#fffaf0; --muted:#756957; --border:#d9c6a3; --accent:#9a5a18; --tool:#ebf5ff; }}
-@media (prefers-color-scheme: dark) {{ :root {{ --bg:#11100d; --fg:#f7ecd7; --panel:#1e1a14; --muted:#c7bca7; --border:#5b4a31; --accent:#ffb84d; --tool:#132232; }} }}
-body {{ margin:0; background:radial-gradient(circle at top left, rgba(154,90,24,.18), transparent 36rem), var(--bg); color:var(--fg); font:16px/1.5 ui-serif, Georgia, serif; }}
+:root {{ color-scheme: light dark; --bg:#e5e4e2; --fg:#000000; --muted:#2a2727; --border:#9b7735; --accent:#66023c; }}
+@media (prefers-color-scheme: dark) {{ :root {{ --bg:#000000; --fg:#e5e4e2; --muted:#a8a8b4; --accent:#e5e4e2; }} }}
+body {{ margin:0; background:var(--bg); color:var(--fg); font:16px/1.5 ui-serif, Georgia, serif; }}
+::selection {{ color:var(--bg); background:var(--fg); }}
+:focus-visible {{ outline:2px solid currentColor; outline-offset:2px; }}
 .layout {{ display:flex; min-height:100vh; }}
-.sidebar {{ width:18rem; padding:1.25rem; border-right:1px solid var(--border); background:color-mix(in srgb, var(--panel) 86%, transparent); position:sticky; top:0; height:100vh; overflow:auto; }}
+.sidebar {{ width:18rem; padding:1.25rem; border-right:1px solid var(--border); background:var(--bg); position:sticky; top:0; height:100vh; overflow:auto; }}
 .sidebar ul {{ list-style:none; margin:0; padding:0; }}
 .sidebar a {{ color:var(--fg); display:block; padding:.7rem 0; text-decoration:none; border-bottom:1px solid var(--border); }}
 .sidebar span {{ color:var(--muted); display:block; font:12px ui-monospace, SFMono-Regular, Menlo, monospace; }}
@@ -682,9 +684,9 @@ main {{ width:min(72rem, 100%); margin:0 auto; padding:3rem 1.25rem; }}
 .eyebrow {{ color:var(--accent); font:700 12px ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing:.1em; text-transform:uppercase; }}
 h1 {{ font-size:clamp(2rem, 5vw, 4rem); line-height:1; margin:.25rem 0; }}
 .session-id {{ color:var(--muted); font:13px ui-monospace, SFMono-Regular, Menlo, monospace; }}
-.message {{ background:var(--panel); border:1px solid var(--border); border-radius:18px; box-shadow:0 18px 50px rgba(0,0,0,.08); margin:1rem 0; padding:1rem; }}
-.message-user {{ border-left:5px solid var(--accent); }}
-.message-tool {{ background:var(--tool); }}
+.message {{ border:1px solid var(--border); border-radius:18px; margin:1rem 0; padding:1rem; }}
+.message-user, .message-tool {{ background:#66023c; color:#e5e4e2; --muted:#e5e4e2; border-color:var(--fg); }}
+.message-tool {{ background:#005eb8; }}
 .message-meta {{ display:flex; justify-content:space-between; gap:1rem; color:var(--muted); font:12px ui-monospace, SFMono-Regular, Menlo, monospace; text-transform:uppercase; }}
 pre {{ white-space:pre-wrap; word-break:break-word; font:13px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; }}
 details {{ margin-top:.75rem; }}
@@ -1807,7 +1809,7 @@ async fn whatsapp_setup_with_base(api_base: &str) -> Result<(), hermes_core::Age
         config_path.display()
     );
     println!("Phone Number ID: {}", phone_number_id);
-    println!("\nRun `hermes whatsapp status` to verify.");
+    println!("\nRun `reformed whatsapp status` to verify.");
     Ok(())
 }
 
@@ -1816,7 +1818,7 @@ async fn whatsapp_status() -> Result<(), hermes_core::AgentError> {
     let config_path = hermes_config::hermes_home().join("config.yaml");
     if !config_path.exists() {
         println!("WhatsApp: not configured");
-        println!("Run `hermes whatsapp setup` to configure.");
+        println!("Run `reformed whatsapp setup` to configure.");
         return Ok(());
     }
 
@@ -1831,7 +1833,7 @@ async fn whatsapp_status() -> Result<(), hermes_core::AgentError> {
     match wa {
         None => {
             println!("WhatsApp: not configured");
-            println!("Run `hermes whatsapp setup` to configure.");
+            println!("Run `reformed whatsapp setup` to configure.");
         }
         Some(wa_cfg) => {
             let phone_id = wa_cfg
@@ -1914,39 +1916,25 @@ async fn whatsapp_qr() -> Result<(), hermes_core::AgentError> {
             println!("  WhatsApp → Settings → Linked Devices → Link a Device");
         }
         Ok(resp) => {
-            println!(
-                "Bridge returned HTTP {}. Is the bridge server running?",
-                resp.status()
-            );
-            println!("Start it with: {}", whatsapp_bridge_start_command());
+            println!("Bridge returned HTTP {}.", resp.status());
+            println!("\n{}", whatsapp_bridge_help(&qr_url, &config_path));
         }
         Err(e) => {
             println!("Could not connect to bridge at {}: {}", bridge_url, e);
-            println!("\nMake sure the WhatsApp Web bridge is running:");
-            println!("  {}", whatsapp_bridge_start_command());
-            println!("  # or: docker run -p 3000:3000 hermes/whatsapp-bridge");
+            println!("\n{}", whatsapp_bridge_help(&qr_url, &config_path));
         }
     }
     Ok(())
 }
 
-fn whatsapp_bridge_start_command() -> String {
-    find_node_executable("npx")
-        .map(|path| format!("{} hermes-whatsapp-bridge", quote_shell_arg(&path)))
-        .unwrap_or_else(|| "npx hermes-whatsapp-bridge".to_string())
-}
-
-fn quote_shell_arg(path: &Path) -> String {
-    let value = path.display().to_string();
-    if !value.is_empty()
-        && value
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "@%_+=:,./-\\".contains(c))
-    {
-        value
-    } else {
-        format!("'{}'", value.replace('\'', "'\\''"))
-    }
+fn whatsapp_bridge_help(qr_url: &str, config_path: &Path) -> String {
+    format!(
+        "This command needs a WhatsApp Web bridge that you run yourself.\n\
+         Reformed Agent does not include one.\n\
+         The command looks for the QR code at {qr_url}.\n\
+         To use another address, set 'platforms.whatsapp.bridge_url' in {}.",
+        config_path.display()
+    )
 }
 
 /// Print `data` as a scannable QR code in Unicode half-blocks.

@@ -5,7 +5,7 @@
 //! interact with the Hermes Agent gateway.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
+use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -26,6 +26,17 @@ use hermes_tools::{ToolRegistry, ToolsetManager};
 
 use crate::adapter::BasePlatformAdapter;
 
+mod peer_owner;
+mod run_persistence;
+
+use peer_owner::validate_bind_auth_token;
+#[cfg(test)]
+use peer_owner::{is_network_accessible, is_network_accessible_with_lookup};
+use run_persistence::{
+    default_run_store_path, handle_get_run_events, validate_or_bad_request,
+    DEFAULT_MAX_PERSISTED_RUNS,
+};
+
 // ---------------------------------------------------------------------------
 // Configuration
 // ---------------------------------------------------------------------------
@@ -45,94 +56,6 @@ fn default_host() -> String {
 }
 fn default_port() -> u16 {
     8090
-}
-
-fn ip_is_network_accessible(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => !v4.is_loopback(),
-        IpAddr::V6(v6) => {
-            if v6.is_loopback() {
-                return false;
-            }
-            if let Some(mapped) = v6.to_ipv4_mapped() {
-                return !mapped.is_loopback();
-            }
-            true
-        }
-    }
-}
-
-fn is_network_accessible_with_lookup<F>(host: &str, lookup: F) -> bool
-where
-    F: Fn(&str) -> std::io::Result<Vec<IpAddr>>,
-{
-    let trimmed = host.trim();
-    let candidate = trimmed
-        .strip_prefix('[')
-        .and_then(|v| v.strip_suffix(']'))
-        .unwrap_or(trimmed);
-    if candidate.is_empty() {
-        return true;
-    }
-
-    if let Ok(ip) = candidate.parse::<IpAddr>() {
-        return ip_is_network_accessible(ip);
-    }
-
-    match lookup(candidate) {
-        Ok(ips) => {
-            if ips.is_empty() {
-                return true;
-            }
-            ips.into_iter().any(ip_is_network_accessible)
-        }
-        Err(_) => true,
-    }
-}
-
-fn is_network_accessible(host: &str) -> bool {
-    is_network_accessible_with_lookup(host, |candidate| {
-        (candidate, 0_u16)
-            .to_socket_addrs()
-            .map(|iter| iter.map(|addr| addr.ip()).collect())
-    })
-}
-
-const MIN_NETWORK_AUTH_TOKEN_LEN: usize = 32;
-const MAX_NETWORK_AUTH_TOKEN_LEN: usize = 512;
-
-fn validate_bind_auth_token(host: &str, auth_token: Option<&str>) -> Result<(), String> {
-    let raw = auth_token.unwrap_or_default();
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return if is_network_accessible(host) {
-            Err(format!(
-                "Refusing to bind API server to '{host}' without auth token. Set api_server.auth_token (or API_SERVER_KEY) or bind to loopback."
-            ))
-        } else {
-            Ok(())
-        };
-    }
-    if trimmed
-        .bytes()
-        .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
-    {
-        return Err(
-            "API server auth token must not contain control characters or embedded whitespace."
-                .to_string(),
-        );
-    }
-    if trimmed.len() > MAX_NETWORK_AUTH_TOKEN_LEN {
-        return Err(format!(
-            "API server auth token exceeds maximum length of {MAX_NETWORK_AUTH_TOKEN_LEN} bytes."
-        ));
-    }
-    if is_network_accessible(host) && trimmed.len() < MIN_NETWORK_AUTH_TOKEN_LEN {
-        return Err(format!(
-            "Refusing to bind API server to '{host}' with an auth token shorter than {MIN_NETWORK_AUTH_TOKEN_LEN} bytes."
-        ));
-    }
-    Ok(())
 }
 
 impl Default for ApiServerConfig {
@@ -368,7 +291,7 @@ pub struct ChatChoice {
     pub finish_reason: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct UsageInfo {
     pub prompt_tokens: u32,
     pub completion_tokens: u32,
@@ -426,6 +349,7 @@ pub struct ApiServerAdapter {
     response_store: Arc<RwLock<ResponseStore>>,
     run_cancels: Arc<RwLock<RunCancelRegistry>>,
     run_store: Arc<RwLock<RunStore>>,
+    run_store_path: std::path::PathBuf,
     cron_scheduler: Arc<CronScheduler>,
     inbound_tx: Arc<RwLock<Option<mpsc::Sender<ApiInboundRequest>>>>,
 }
@@ -447,11 +371,19 @@ impl ApiServerAdapter {
             response_store: Arc::new(RwLock::new(ResponseStore::default())),
             run_cancels: Arc::new(RwLock::new(RunCancelRegistry::default())),
             run_store: Arc::new(RwLock::new(RunStore::default())),
+            run_store_path: default_run_store_path(),
             cron_scheduler: Arc::new(hermes_cron::cron_scheduler_for_data_dir(
                 hermes_config::paths::cron_dir(),
             )),
             inbound_tx: Arc::new(RwLock::new(None)),
         }
+    }
+
+    #[cfg(test)]
+    fn with_run_store_path(config: ApiServerConfig, run_store_path: std::path::PathBuf) -> Self {
+        let mut adapter = Self::new(config);
+        adapter.run_store_path = run_store_path;
+        adapter
     }
 
     pub fn config(&self) -> &ApiServerConfig {
@@ -528,6 +460,35 @@ impl ApiServerAdapter {
     }
 }
 
+async fn serve_listener(
+    addr: SocketAddr,
+    run_store_path: std::path::PathBuf,
+    runtime: ApiServerRuntime,
+    mut shutdown_rx: tokio::sync::oneshot::Receiver<()>,
+) {
+    let listener = match tokio::net::TcpListener::bind(addr).await {
+        Ok(l) => l,
+        Err(e) => {
+            error!("API server failed to bind: {e}");
+            return;
+        }
+    };
+    *runtime.run_store.write().await =
+        RunStore::load_from_path(run_store_path, DEFAULT_MAX_PERSISTED_RUNS);
+    info!("API server listening on {addr}");
+    loop {
+        tokio::select! {
+            accept = listener.accept() => {
+                handle_api_accept_result(accept, &runtime);
+            }
+            _ = &mut shutdown_rx => {
+                info!("API server shutting down");
+                break;
+            }
+        }
+    }
+}
+
 #[async_trait]
 impl PlatformAdapter for ApiServerAdapter {
     async fn start(&self) -> Result<(), GatewayError> {
@@ -565,32 +526,9 @@ impl PlatformAdapter for ApiServerAdapter {
 
         let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
         *self.shutdown_tx.write().await = Some(shutdown_tx);
+        let run_store_path = self.run_store_path.clone();
 
-        tokio::spawn(async move {
-            let listener = match tokio::net::TcpListener::bind(addr).await {
-                Ok(l) => l,
-                Err(e) => {
-                    error!("API server failed to bind: {e}");
-                    return;
-                }
-            };
-
-            info!("API server listening on {addr}");
-
-            let mut shutdown_rx = shutdown_rx;
-
-            loop {
-                tokio::select! {
-                    accept = listener.accept() => {
-                        handle_api_accept_result(accept, &runtime);
-                    }
-                    _ = &mut shutdown_rx => {
-                        info!("API server shutting down");
-                        break;
-                    }
-                }
-            }
-        });
+        tokio::spawn(serve_listener(addr, run_store_path, runtime, shutdown_rx));
 
         self.base.mark_running();
         Ok(())
@@ -744,21 +682,6 @@ fn run_response_body(record: &RunRecord) -> serde_json::Value {
     body
 }
 
-fn run_events_sse_body(record: &RunRecord) -> String {
-    let mut out = String::new();
-    for event in &record.events {
-        let event_type = event["type"].as_str().unwrap_or("run.event");
-        out.push_str("event: ");
-        out.push_str(event_type);
-        out.push('\n');
-        out.push_str("data: ");
-        out.push_str(&event.to_string());
-        out.push_str("\n\n");
-    }
-    out.push_str("data: [DONE]\n\n");
-    out
-}
-
 async fn wait_for_run_event_snapshot(
     run_store: Arc<RwLock<RunStore>>,
     run_id: &str,
@@ -800,6 +723,45 @@ fn log_connection_result(
     }
 }
 
+async fn serve_accepted_connection_with<F, Fut>(
+    mut stream: tokio::net::TcpStream,
+    peer: SocketAddr,
+    runtime: ApiServerRuntime,
+    verify_peer: F,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>>
+where
+    F: FnOnce(SocketAddr, SocketAddr) -> Fut,
+    Fut: std::future::Future<Output = Result<(), peer_owner::PeerOwnerError>>,
+{
+    if peer_owner::requires_loopback_peer_check(runtime.auth_token.as_deref()) {
+        let local_addr = stream.local_addr()?;
+        let peer_check = match peer_owner::check_loopback_addresses(local_addr, peer) {
+            Ok(()) => verify_peer(local_addr, peer).await,
+            Err(err) => Err(err),
+        };
+        if let Err(err) = peer_check {
+            warn!(peer = %peer, error = %err, "Refusing unauthenticated API peer");
+            peer_owner::write_peer_forbidden(&mut stream).await;
+            return Ok(());
+        }
+    }
+    handle_connection(stream, peer, runtime).await
+}
+
+async fn serve_accepted_connection(
+    stream: tokio::net::TcpStream,
+    peer: SocketAddr,
+    runtime: ApiServerRuntime,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    serve_accepted_connection_with(
+        stream,
+        peer,
+        runtime,
+        peer_owner::verify_loopback_peer_owner,
+    )
+    .await
+}
+
 fn handle_api_accept_result(
     accept: std::io::Result<(tokio::net::TcpStream, SocketAddr)>,
     runtime: &ApiServerRuntime,
@@ -808,7 +770,8 @@ fn handle_api_accept_result(
         Ok((stream, peer)) => {
             let runtime = runtime.clone();
             tokio::spawn(async move {
-                log_connection_result(peer, handle_connection(stream, peer, runtime).await);
+                let res = serve_accepted_connection(stream, peer, runtime).await;
+                log_connection_result(peer, res);
             });
         }
         Err(e) => {
@@ -1336,6 +1299,10 @@ include!("api_server/http_runtime.rs");
 include!("api_server/http_runtime_handlers.rs");
 
 #[cfg(test)]
+mod peer_owner_refusal_tests;
+#[cfg(test)]
+mod peer_owner_tests;
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
@@ -1552,8 +1519,8 @@ mod cov_tests {
             body
         );
         let resp = roundtrip_http(rt.clone(), req.as_bytes()).await;
+        assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
         responder.await.unwrap();
-        assert!(resp.starts_with("HTTP/1.1 200 OK"));
 
         // wait_for_run_event_snapshot missing notifier + timeout
         let store = Arc::new(RwLock::new(RunStore::default()));

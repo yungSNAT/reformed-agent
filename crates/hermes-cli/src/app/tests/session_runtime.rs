@@ -621,10 +621,47 @@ fn oneshot_saves_never_evict_interactive_snapshots_under_count_or_size_limits() 
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn a_save_that_cannot_free_enough_disk_space_deletes_no_other_conversation() {
+    let _guard = env_test_lock();
+    let _env = EnvSnapshot::capture(&SNAPSHOT_LIMIT_KEYS);
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (a, old, b) = snapshots_around_a_oneshot(tmp.path());
+
+    // No disk has this much free, so deleting every snapshot could not help.
+    set_snapshot_limits(0, 0, u64::MAX);
+    let error = write_test_snapshot(tmp.path(), "interactive-c")
+        .expect_err("the save reports the shortage")
+        .to_string();
+    assert!(error.contains("blocked by disk guardrail"), "{error}");
+    assert!(a.exists() && old.exists() && b.exists());
+    assert!(a.with_file_name("interactive-c.json").exists());
+}
+
+#[test]
+fn a_new_save_replaces_the_snapshot_file_instead_of_emptying_it() {
+    let _guard = env_test_lock();
+    let _env = EnvSnapshot::capture(&SNAPSHOT_LIMIT_KEYS);
+    set_snapshot_limits(0, 0, 0);
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let path = write_test_snapshot(tmp.path(), "interactive-a").expect("write snapshot");
+    std::fs::write(&path, "first save").expect("mark the first save");
+    // Writing in place would change this second name for the same file too.
+    let first = tmp.path().join("first");
+    std::fs::hard_link(&path, &first).expect("link the first save");
+
+    write_test_snapshot(tmp.path(), "interactive-a").expect("write snapshot");
+    assert_eq!(std::fs::read_to_string(&first).unwrap(), "first save");
+    assert!(std::fs::read_to_string(&path)
+        .unwrap()
+        .contains("snapshot payload"));
+}
+
 // The free-space check reads statvfs, so it has no effect off Unix.
 #[cfg(unix)]
 #[test]
-fn oneshot_saves_never_evict_interactive_snapshots_when_disk_is_low() {
+fn oneshot_saves_remove_only_themselves_when_disk_stays_low() {
     let _guard = env_test_lock();
     let _env = EnvSnapshot::capture(&SNAPSHOT_LIMIT_KEYS);
     let tmp = tempfile::tempdir().expect("tempdir");
@@ -633,8 +670,8 @@ fn oneshot_saves_never_evict_interactive_snapshots_when_disk_is_low() {
     set_snapshot_limits(0, 0, u64::MAX);
     let new = write_test_snapshot(tmp.path(), &oneshot_id(2))
         .expect("a one-shot save does not fail on low disk");
-    assert!(!new.exists() && !old.exists(), "one-shots pruned");
-    assert!(a.exists() && b.exists(), "interactive snapshots kept");
+    assert!(!new.exists(), "the new one-shot is not kept");
+    assert!(a.exists() && old.exists() && b.exists());
 }
 
 #[test]
@@ -689,6 +726,20 @@ fn named_snapshots_cannot_take_a_oneshot_id_but_other_oneshot_names_stay_ordinar
     let new = write_test_snapshot(tmp.path(), &oneshot_id(2)).expect("write snapshot");
     assert!(notes.exists(), "the named session is kept");
     assert!(!new.exists(), "the one-shot is not kept");
+}
+
+#[test]
+fn a_session_name_with_a_folder_in_it_is_refused() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let app = build_minimal_test_app_with_state_root(tmp.path().to_path_buf());
+    for name in ["notes/july", "../notes"] {
+        let err = app
+            .persist_session_snapshot(Some(name))
+            .expect_err("a folder in the name")
+            .to_string();
+        assert!(err.contains("must be a plain file name"), "{err}");
+    }
+    assert!(!tmp.path().join("notes.json").exists());
 }
 
 #[test]
@@ -916,6 +967,7 @@ fn test_apply_cli_runtime_overrides_applies_provider_to_prefixed_model() {
         ignore_user_config: false,
         ignore_rules: false,
         run_limits: Default::default(),
+        output_format: Default::default(),
     };
 
     apply_cli_runtime_overrides(&mut cfg, &cli);
@@ -941,6 +993,7 @@ fn test_apply_cli_runtime_overrides_applies_provider_to_bare_model() {
         ignore_user_config: false,
         ignore_rules: false,
         run_limits: Default::default(),
+        output_format: Default::default(),
     };
 
     apply_cli_runtime_overrides(&mut cfg, &cli);

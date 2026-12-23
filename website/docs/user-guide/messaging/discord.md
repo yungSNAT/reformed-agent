@@ -512,15 +512,7 @@ Discord's per-upload size limit depends on the server's boost tier (25 MB free, 
 
 ## Home Channel
 
-You can designate a "home channel" where the bot sends proactive messages (such as cron job output, reminders, and notifications). There are two ways to set it:
-
-### Using the Slash Command
-
-Type `/sethome` in any Discord channel where the bot is present. That channel becomes the home channel.
-
-### Manual Configuration
-
-Add these to your `~/.hermes/.env`:
+You can designate a "home channel" where the bot sends proactive messages (such as cron job output, reminders, and notifications). Add these to your `~/.hermes/.env`:
 
 ```bash
 DISCORD_HOME_CHANNEL=123456789012345678

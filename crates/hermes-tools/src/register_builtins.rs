@@ -148,8 +148,8 @@ pub fn browser_tool_handlers(browser: SharedBrowser) -> [(Arc<dyn ToolHandler>, 
 
 /// [`register_builtin_tools_with_browser`], keeping the tools' own data (autonomy and feature
 /// state) under `data_dir` instead of the process's Hermes home: for a host that serves a home
-/// other than its process's, such as the desktop gateway. Without `session_search`, nothing
-/// opens `<data_dir>/sessions.db`, which registering that tool creates and may index.
+/// other than its process's, such as the desktop gateway. Without `session_search`, the tool is
+/// omitted; when enabled, it opens `<data_dir>/sessions.db` lazily on first use.
 pub fn register_builtin_tools_with_data_dir(
     registry: &ToolRegistry,
     terminal_backend: Arc<dyn TerminalBackend>,
@@ -551,9 +551,9 @@ pub fn register_builtin_tools_with_data_dir(
     // -- Session search ------------------------------------------------------
     if session_search {
         let db_path = data_dir.join("sessions.db");
-        if let Ok(backend) = crate::backends::session_search::SqliteSessionSearchBackend::new(
-            &db_path.to_string_lossy(),
-        ) {
+        if let Ok(backend) =
+            crate::backends::session_search::SqliteSessionSearchBackend::new_lazy(db_path)
+        {
             reg(
                 registry,
                 "session_search",
@@ -700,13 +700,14 @@ pub fn register_builtin_tools_with_data_dir(
     }
 
     // -- TTS -----------------------------------------------------------------
+    let tts_backend = Arc::new(crate::backends::tts::MultiTtsBackend::new());
     reg(
         registry,
         "tts",
         Arc::new(HostOnly(
-            Arc::new(crate::tools::tts::TextToSpeechHandler::new(Arc::new(
-                crate::backends::tts::MultiTtsBackend::new(),
-            ))),
+            Arc::new(crate::tools::tts::TextToSpeechHandler::new(
+                tts_backend.clone(),
+            )),
             &[HostParam::Path("output_path")],
         )),
         "🔊",
@@ -763,7 +764,9 @@ pub fn register_builtin_tools_with_data_dir(
     reg(
         registry,
         "tts",
-        Arc::new(crate::tools::tts_premium::TtsPremiumHandler::default()),
+        Arc::new(crate::tools::tts_premium::TtsPremiumHandler::new(
+            tts_backend,
+        )),
         "🎵",
         vec!["ELEVENLABS_API_KEY".into()],
     );
@@ -1084,7 +1087,7 @@ pub(crate) mod tests {
         names
     }
 
-    fn registered_all_names_with_data_dir(data_dir: PathBuf, session_search: bool) -> Vec<String> {
+    fn registry_with_data_dir(data_dir: PathBuf, session_search: bool) -> ToolRegistry {
         let registry = ToolRegistry::new();
         register_builtin_tools_with_data_dir(
             &registry,
@@ -1094,6 +1097,11 @@ pub(crate) mod tests {
             SharedBrowser::lazy(crate::backends::browser::browser_backend_from_env),
             session_search,
         );
+        registry
+    }
+
+    fn registered_all_names_with_data_dir(data_dir: PathBuf, session_search: bool) -> Vec<String> {
+        let registry = registry_with_data_dir(data_dir, session_search);
         let mut names: Vec<String> = registry
             .list_tools()
             .into_iter()
@@ -1465,19 +1473,27 @@ pub(crate) mod tests {
         let _home = EnvGuard::set("HOME", home.path().to_string_lossy().as_ref());
         let _hermes_home =
             EnvGuard::set("HERMES_HOME", hermes_home.path().to_string_lossy().as_ref());
-        let names = registered_all_names_with_data_dir(hermes_home.path().to_path_buf(), true);
+        let registry = registry_with_data_dir(hermes_home.path().to_path_buf(), true);
+        let names: Vec<String> = registry
+            .list_tools()
+            .into_iter()
+            .map(|tool| tool.name)
+            .collect();
 
         assert!(names.contains(&"terminal".to_string()));
         assert!(names.contains(&"process".to_string()));
         assert!(names.contains(&"execute_code".to_string()));
-        assert!(
-            hermes_home.path().join("sessions.db").is_file(),
-            "session search should initialize under HERMES_HOME"
-        );
-        assert!(
-            !home.path().join(".hermes").join("sessions.db").exists(),
-            "HERMES_HOME must not be nested below HOME/.hermes"
-        );
+        assert!(names.contains(&"session_search".to_string()));
+        assert!(!hermes_home.path().join("sessions.db").exists());
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime");
+        let out =
+            runtime.block_on(registry.dispatch_async("session_search", serde_json::json!({})));
+        assert!(out.contains("\"mode\":\"recent\""));
+        assert!(hermes_home.path().join("sessions.db").is_file());
+        assert!(!home.path().join(".hermes").join("sessions.db").exists());
     }
 
     /// Built without `session_search` (as the desktop gateway builds it), the registry lacks the

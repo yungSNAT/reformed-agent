@@ -4,7 +4,6 @@ mod tests {
     use crate::tools::session_search::SessionSearchBackend;
     use rusqlite::Connection;
     use serde_json::Value;
-    use std::sync::Mutex;
     use tempfile::TempDir;
 
     #[test]
@@ -77,10 +76,7 @@ mod tests {
             "user",
             "uniquephrase only exists in plain messages",
         );
-        SqliteSessionSearchBackend {
-            conn: Mutex::new(conn),
-            fts_enabled: false,
-        }
+        SqliteSessionSearchBackend::from_open_connection(conn, false)
     }
 
     fn insert_session(
@@ -619,12 +615,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_index_that_cannot_be_used_is_not_searched() {
+        let (tmp, _backend) = backend_with_db();
+        let conn = db_conn(&tmp);
+        insert_session(&conn, "indexed", None, None, None, None, "2026-01-01T00:00:00Z");
+        insert_message(&conn, "indexed", "user", "kilo nectarine");
+        let backend = SqliteSessionSearchBackend::from_open_connection(conn, false);
+
+        let output = backend
+            .search(Some("nectarine"), None, 5, None)
+            .await
+            .expect("search");
+        assert_eq!(parsed(&output)["count"], 0, "{output}");
+        assert_eq!(parsed(&output)["search_degraded"], "fts5_unavailable");
+    }
+
+    #[tokio::test]
     async fn search_ignores_inactive_rewound_messages() {
         let (_tmp, backend) = backend_with_db();
-        {
-            let conn = backend.conn.lock().unwrap();
+        backend.with_open_conn(|conn| {
             insert_session(
-                &conn,
+                conn,
                 "rewound-search",
                 None,
                 None,
@@ -632,9 +643,9 @@ mod tests {
                 None,
                 "2026-01-01T00:00:00Z",
             );
-            insert_message(&conn, "rewound-search", "user", "visible active phrase");
-            insert_inactive_message(&conn, "rewound-search", "user", "hiddenrewoundphrase");
-        }
+            insert_message(conn, "rewound-search", "user", "visible active phrase");
+            insert_inactive_message(conn, "rewound-search", "user", "hiddenrewoundphrase");
+        });
 
         let output = backend
             .search(Some("hiddenrewoundphrase"), None, 5, None)
@@ -649,10 +660,9 @@ mod tests {
     #[tokio::test]
     async fn recent_preview_uses_latest_active_message() {
         let (_tmp, backend) = backend_with_db();
-        {
-            let conn = backend.conn.lock().unwrap();
+        backend.with_open_conn(|conn| {
             insert_session(
-                &conn,
+                conn,
                 "rewound-recent",
                 None,
                 None,
@@ -660,9 +670,9 @@ mod tests {
                 None,
                 "2026-01-01T00:00:00Z",
             );
-            insert_message(&conn, "rewound-recent", "user", "visible preview");
-            insert_inactive_message(&conn, "rewound-recent", "user", "hidden preview");
-        }
+            insert_message(conn, "rewound-recent", "user", "visible preview");
+            insert_inactive_message(conn, "rewound-recent", "user", "hidden preview");
+        });
 
         let output = backend.search(None, None, 5, None).await.expect("recent");
         let value = parsed(&output);
@@ -999,5 +1009,152 @@ mod tests {
         let opened = reopen(&tmp);
         release.join().expect("writer");
         assert!(opened.is_ok(), "an open during another write fails at once");
+    }
+
+    #[test]
+    fn schema_ready_requires_all_objects_and_messages_active() {
+        let conn = Connection::open_in_memory().expect("in-memory sqlite");
+        assert!(
+            !SqliteSessionSearchBackend::schema_ready(&conn).expect("check empty"),
+            "empty db must not be ready"
+        );
+        assert!(
+            SqliteSessionSearchBackend::init_schema_in_tx(&conn, "mem").expect("batched init"),
+            "batched init must enable fts5"
+        );
+        assert!(
+            SqliteSessionSearchBackend::schema_ready(&conn).expect("check ready"),
+            "initialised db must be ready"
+        );
+        // Dropping any required index must fail readiness even when all columns exist.
+        conn.execute("DROP INDEX idx_messages_session_active", [])
+            .expect("drop index");
+        assert!(
+            !SqliteSessionSearchBackend::schema_ready(&conn).expect("check missing index"),
+            "missing index must fail readiness"
+        );
+        // Missing messages.active column must fail readiness even when all 8 objects exist.
+        // Recreating `messages` drops its triggers, so reinstall FTS triggers before asserting.
+        conn.execute_batch(
+            "DROP TABLE messages;
+             CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT, created_at TEXT NOT NULL);
+             CREATE INDEX idx_messages_session ON messages(session_id);
+             CREATE INDEX idx_messages_session_active ON messages(session_id, id);",
+        )
+        .expect("recreate messages without active");
+        conn.execute_batch(SqliteSessionSearchBackend::FTS_SCHEMA_SQL)
+            .expect("reinstall triggers so all 8 objects exist");
+        assert!(
+            !SqliteSessionSearchBackend::schema_ready(&conn).expect("check missing active"),
+            "missing messages.active must fail readiness"
+        );
+    }
+
+    #[test]
+    fn schema_ready_requires_session_compat_columns_and_handles_read_only() {
+        let (tmp, initial) = backend_with_db();
+        assert!(initial.is_fts_enabled(), "cold init must enable fts5");
+        drop(initial);
+        let warm = reopen(&tmp).expect("warm reopen");
+        assert!(warm.is_fts_enabled());
+        drop(warm);
+
+        let legacy = Connection::open_in_memory().expect("legacy sqlite");
+        legacy
+            .execute_batch(
+                "CREATE TABLE sessions (id TEXT PRIMARY KEY, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, parent_session_id TEXT, model_config TEXT, end_reason TEXT, ended_at TEXT);
+                 CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT, created_at TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1);
+                 CREATE INDEX idx_messages_session ON messages(session_id);
+                 CREATE INDEX idx_messages_session_active ON messages(session_id, active, id);",
+            )
+            .expect("seed legacy without rewind_count");
+        assert!(
+            SqliteSessionSearchBackend::ensure_fts_schema(&legacy, "legacy").expect("fts helper"),
+            "ensure_fts_schema must install fts5 on existing tables"
+        );
+        assert!(
+            !SqliteSessionSearchBackend::schema_ready(&legacy).expect("check missing rewind_count"),
+            "missing sessions.rewind_count must fail readiness"
+        );
+        assert!(
+            SqliteSessionSearchBackend::ensure_fts_schema(&legacy, "legacy")
+                .expect("idempotent fts"),
+            "already-complete fts must remain enabled"
+        );
+
+        let ro = Connection::open_in_memory().expect("ro sqlite");
+        ro.execute_batch("PRAGMA query_only = ON;")
+            .expect("enable query_only");
+        assert!(
+            SqliteSessionSearchBackend::init_schema_in_tx(&ro, "ro").is_err(),
+            "read-only init must propagate error"
+        );
+        assert!(
+            SqliteSessionSearchBackend::ensure_fts_schema(&ro, "ro").is_err(),
+            "read-only fts helper must propagate error"
+        );
+    }
+
+    #[tokio::test]
+    async fn new_lazy_defers_db_open_and_matches_eager_search() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db_path = tmp.path().join("sessions.db");
+        let lazy = SqliteSessionSearchBackend::new_lazy(db_path.clone()).unwrap();
+        assert!(!db_path.exists());
+        assert!(lazy.conn.lock().unwrap().is_none());
+
+        let empty_out = lazy.search(None, None, 5, None).await.unwrap();
+        assert!(db_path.is_file());
+        let empty = parsed(&empty_out);
+        assert_eq!(empty["mode"], "recent");
+        assert_eq!(empty["count"], 0);
+
+        lazy.with_open_conn(|conn| {
+            insert_session(
+                conn,
+                "lazy-s1",
+                None,
+                None,
+                None,
+                None,
+                "2026-01-01T00:00:00Z",
+            );
+        });
+        lazy.index_message(
+            "lazy-s1",
+            "user",
+            "quasar telemetry calibration",
+            "2026-01-01T00:00:01Z",
+        )
+        .unwrap();
+
+        let warm_lazy = SqliteSessionSearchBackend::new_lazy(db_path.clone()).unwrap();
+        assert!(warm_lazy.conn.lock().unwrap().is_none());
+        let lazy_out = warm_lazy
+            .search(Some("quasar"), None, 5, None)
+            .await
+            .unwrap();
+        let eager = SqliteSessionSearchBackend::new(db_path.to_str().unwrap()).unwrap();
+        let eager_out = eager.search(Some("quasar"), None, 5, None).await.unwrap();
+        assert_eq!(result_ids(&lazy_out), result_ids(&eager_out));
+        assert_eq!(parsed(&lazy_out)["count"], 1);
+    }
+
+    #[tokio::test]
+    async fn new_lazy_rejects_directory_and_surfaces_deferred_open_errors() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir_db = tmp.path().join("dir.db");
+        std::fs::create_dir(&dir_db).unwrap();
+        let dir_err = SqliteSessionSearchBackend::new_lazy(dir_db).err().unwrap();
+        assert!(dir_err.to_string().contains("Failed to open sessions DB"));
+
+        let blocker = tmp.path().join("blocker");
+        std::fs::write(&blocker, b"x").unwrap();
+        let blocked_db = blocker.join("sub").join("sessions.db");
+        let lazy = SqliteSessionSearchBackend::new_lazy(blocked_db).unwrap();
+        let err = lazy.search(None, None, 5, None).await.unwrap_err();
+        assert!(err
+            .to_string()
+            .contains("Failed to create session db directory"));
     }
 }

@@ -1,5 +1,5 @@
 import {execFileSync} from 'node:child_process';
-import {themes as prismThemes} from 'prism-react-renderer';
+import type {PrismTheme} from 'prism-react-renderer';
 import type {Options as DocsOptions} from '@docusaurus/plugin-content-docs';
 import type {UserThemeConfig} from '@docusaurus/theme-common';
 import type {Options as ThemeOptions} from '@docusaurus/theme-classic';
@@ -7,6 +7,29 @@ import type {Config, ThemeConfig} from '@docusaurus/types';
 import {excludedDocs} from './excludedDocs';
 
 const isProd = process.env.NODE_ENV === 'production';
+
+function codeTheme(dark: boolean): PrismTheme {
+  return {
+    plain: {
+      color: dark ? '#e5e4e2' : '#000000',
+      backgroundColor: dark ? '#000000' : '#e5e4e2',
+    },
+    styles: [
+      {
+        types: ['comment', 'prolog', 'doctype', 'cdata'],
+        style: {color: dark ? '#a8a8b4' : '#5b5b63', fontStyle: 'italic'},
+      },
+      {
+        types: ['keyword', 'tag', 'selector', 'function', 'property'],
+        style: {color: dark ? '#e5e4e2' : '#66023c', fontWeight: 'bold'},
+      },
+      {
+        types: ['operator', 'punctuation'],
+        style: {color: dark ? '#ffd32a' : '#5b5b63'},
+      },
+    ],
+  };
+}
 
 // The commit the site is built from; the install page links it, as the
 // installers under /install/ are copied from that checkout.
@@ -19,6 +42,33 @@ function builtCommit(): string {
   }
 }
 
+
+const softwareApplicationJsonLd = {
+  '@context': 'https://schema.org',
+  '@type': 'SoftwareApplication',
+  name: 'Reformed Agent',
+  applicationCategory: 'DeveloperApplication',
+  operatingSystem: 'Linux, macOS, Windows',
+  license: 'https://github.com/yungSNAT/reformed-agent/blob/main/LICENSE',
+  codeRepository: 'https://github.com/yungSNAT/reformed-agent',
+  programmingLanguage: 'Rust',
+  url: 'https://yungsnat.github.io/reformed-agent/',
+  description:
+    'Local-first autonomous agent runtime written in Rust for Linux, macOS and Windows without Python or Node.js. Supports local OpenAI-compatible inference, Model Context Protocol (MCP), Agent Client Protocol (ACP), in-process PDF, XLSX and DOCX extraction, approval gates, credential redaction and offline audit ledger verification for privacy-sensitive workflows including Australian accounting practices.',
+  offers: {
+    '@type': 'Offer',
+    price: '0',
+    priceCurrency: 'AUD',
+  },
+  featureList: [
+    'Single native CLI executable for Linux, macOS and Windows with no Python or Node.js runtime',
+    'Local loopback inference across 13 built-in OpenAI-compatible self-hosted provider presets including Ollama and llama.cpp',
+    'In-process document extraction for PDF, DOCX, XLSX, PPTX, OpenDocument, EPUB and Jupyter notebooks',
+    'Dangerous command approval gates, fail-closed external tool guard and runtime tool policy engine',
+    'Automatic credential redaction, AES-256-GCM sealed local token storage and offline SHA-256 decision ledger verification',
+    'Bidirectional Model Context Protocol (MCP), Agent Client Protocol (ACP), 17 built-in chat platforms, scheduled cron jobs and state snapshots',
+  ],
+};
 
 const config: Config = {
   title: 'Reformed Agent',
@@ -34,6 +84,16 @@ const config: Config = {
   onBrokenAnchors: 'throw',
 
   customFields: {commit: builtCommit()},
+
+  headTags: [
+    {
+      tagName: 'script',
+      attributes: {
+        type: 'application/ld+json',
+      },
+      innerHTML: JSON.stringify(softwareApplicationJsonLd),
+    },
+  ],
 
   markdown: {
     mermaid: true,
@@ -65,6 +125,8 @@ const config: Config = {
           '**/_*/**',
           '**/*.test.{js,jsx,ts,tsx}',
           '**/__tests__/**',
+          // A local filter check must never publish the excluded story gallery.
+          ...(isProd ? ['guides/story-filters.{md,mdx}'] : []),
           // Pages left out of the build; see excludedDocs.ts.
           ...excludedDocs.map((id) => `${id}.{md,mdx}`),
         ],
@@ -113,6 +175,35 @@ const config: Config = {
   ],
 
   themeConfig: {
+    metadata: [
+      {
+        name: 'description',
+        content:
+          'Reformed Agent is a local-first Rust autonomous agent runtime with no Python or Node.js dependency, built-in PDF, XLSX and DOCX extraction, loopback inference, approval gates, credential redaction and offline audit verification for privacy-focused teams including Australian accounting practices.',
+      },
+      {
+        name: 'keywords',
+        content:
+          'Reformed Agent, Rust autonomous agent, local-first AI agent, Australian accounting automation, BAS workpapers, local LLM Ollama, Model Context Protocol, MCP, ACP, approval gates, credential redaction, offline audit ledger',
+      },
+      {
+        property: 'og:type',
+        content: 'website',
+      },
+      {
+        property: 'og:site_name',
+        content: 'Reformed Agent',
+      },
+      {
+        property: 'og:description',
+        content:
+          'Local-first Rust autonomous agent runtime with no Python or Node.js dependency, local OpenAI-compatible inference, in-process PDF, XLSX and DOCX extraction, approval gates and offline audit verification.',
+      },
+      {
+        name: 'twitter:card',
+        content: 'summary',
+      },
+    ],
     colorMode: {
       defaultMode: 'dark',
       respectPrefersColorScheme: true,
@@ -147,6 +238,7 @@ const config: Config = {
           items: [
             { label: 'Getting Started', to: '/getting-started/quickstart' },
             { label: 'Installation', to: '/getting-started/installation' },
+            { label: 'Verify downloads', to: '/getting-started/install-scripts' },
             { label: 'Reference', to: '/reference/cli-commands' },
           ],
         },
@@ -175,12 +267,27 @@ const config: Config = {
       ].join('<br />'),
     },
     prism: {
-      theme: prismThemes.github,
-      darkTheme: prismThemes.dracula,
+      theme: codeTheme(false),
+      darkTheme: codeTheme(true),
       additionalLanguages: ['bash', 'yaml', 'json', 'python', 'toml'],
     },
     mermaid: {
-      theme: {light: 'neutral', dark: 'dark'},
+      theme: {light: 'base', dark: 'base'},
+      options: {
+        themeVariables: {
+          primaryColor: '#66023c',
+          primaryBorderColor: '#e5e4e2',
+          primaryTextColor: '#e5e4e2',
+          secondaryColor: '#005eb8',
+          secondaryTextColor: '#e5e4e2',
+          tertiaryColor: '#000000',
+          tertiaryTextColor: '#e5e4e2',
+          lineColor: '#9b7735',
+          actorBkg: '#66023c',
+          actorBorder: '#e5e4e2',
+          actorTextColor: '#e5e4e2',
+        },
+      },
     },
   } satisfies ThemeConfig & UserThemeConfig,
 };

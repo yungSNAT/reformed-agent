@@ -1,9 +1,9 @@
-// Keep the coverage filter usable even when graph_backend.rs is included
-// directly in teams_pipeline instead of being declared as a Rust module.
+// graph_backend.rs is a module, so these tests already sit under
+// `teams_pipeline::graph_backend::coverage_gen`; the nested modules repeat that path.
 mod teams_pipeline {
     mod graph_backend {
         mod coverage_gen {
-            use super::super::super::super::*;
+            use super::super::super::super::{meetings::*, *};
 
             fn token_provider(direct_access_token: Option<&str>) -> MicrosoftGraphTokenProvider {
                 MicrosoftGraphTokenProvider {
@@ -721,6 +721,8 @@ mod teams_pipeline {
                             client: self.client.clone(),
                             token_provider: token_provider(Some("direct-token")),
                             base_url: BASE_URL.into(),
+                            max_retries: 0,
+                            retry_base_delay: Duration::ZERO,
                         }
                     }
 
@@ -770,8 +772,8 @@ mod teams_pipeline {
                     let after = Timestamp::now();
                     let cached = provider.cache.lock().await.clone().unwrap();
                     assert_eq!(cached.access_token, "refreshed");
-                    assert!(cached.expires_at >= before + SignedDuration::from_secs(60));
-                    assert!(cached.expires_at <= after + SignedDuration::from_secs(60));
+                    assert!(cached.expires_at >= before + SignedDuration::from_secs(1));
+                    assert!(cached.expires_at <= after + SignedDuration::from_secs(1));
 
                     for request in stub.finish().await {
                         assert_eq!(request.method, "POST");

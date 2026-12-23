@@ -93,12 +93,16 @@ async fn run_cron(
     all: bool,
 ) -> Result<(), AgentError> {
     let data_dir = hermes_state_root(&cli).join("cron");
+    let resolved_id = job_id.or(id).filter(|s| !s.trim().is_empty());
+    // Before the folder is created: reading an empty Inbox leaves nothing behind.
+    if action.as_deref() == Some("inbox") {
+        return cron_inbox::show(&data_dir, resolved_id.as_deref(), &mut std::io::stdout());
+    }
     tokio::fs::create_dir_all(&data_dir)
         .await
         .map_err(|e| AgentError::Io(format!("cron dir {}: {}", data_dir.display(), e)))?;
     let sched = cron_scheduler_for_data_dir(data_dir.clone());
     sched.load_persisted_jobs().await.map_err(cron_cli_error)?;
-    let resolved_id = job_id.or(id).filter(|s| !s.trim().is_empty());
 
     match action.as_deref().unwrap_or("list") {
         "list" => {
@@ -367,7 +371,7 @@ async fn run_cron(
         }
         other => {
             return Err(AgentError::Config(format!(
-                "Unknown cron action: {} (use list|create|edit|pause|resume|run|remove|delete|history|status|tick)",
+                "Unknown cron action: {} (use list|create|edit|pause|resume|run|remove|delete|history|status|tick|inbox)",
                 other
             )));
         }
@@ -545,7 +549,7 @@ async fn run_webhook(
             }
             println!("Webhooks ({}):", path.display());
             for w in &store.webhooks {
-                println!("  {}  {}  {}", w.id, w.url, w.created_at);
+                println!("  {}  {}  {}", w.id, redact_url_origin(&w.url), w.created_at);
             }
         }
         "subscribe" => {
@@ -623,7 +627,7 @@ async fn run_webhook(
             };
             store.webhooks.push(rec.clone());
             hermes_cli::webhook_delivery::save_webhook_store(&path, &store)?;
-            println!("Added webhook {} -> {}", rec.id, rec.url);
+            println!("Added webhook {} -> {}", rec.id, redact_url_origin(&url));
         }
         "remove" | "rm" => {
             if let Some(route) = name.filter(|s| !s.trim().is_empty()) {
@@ -679,19 +683,10 @@ async fn run_webhook(
                 .unwrap_or(8644);
             let display_host = if host == "0.0.0.0" { "127.0.0.1" } else { host };
             let target_url = format!("http://{}:{}/webhooks/{}", display_host, port, route);
-            let client = reqwest::Client::new();
-            let resp = client
-                .post(&target_url)
-                .header("Content-Type", "application/json")
-                .header("X-Hub-Signature-256", sig)
-                .header("X-GitHub-Event", "test")
-                .body(body)
-                .send()
-                .await
-                .map_err(|e| AgentError::Io(format!("webhook test send: {}", e)))?;
-            let status = resp.status();
-            let text = resp.text().await.unwrap_or_default();
-            println!("Test POST {} -> {}", target_url, status);
+            let (status, text) =
+                hermes_cli::webhook_delivery::send_signed_webhook_test(&target_url, &sig, body)
+                    .await?;
+            println!("Test POST {} -> {}", redact_url_origin(&target_url), status);
             if !text.trim().is_empty() {
                 println!("{}", text);
             }
@@ -706,12 +701,34 @@ async fn run_webhook(
     Ok(())
 }
 
+async fn next_cron_completion_event(
+    rx: &mut broadcast::Receiver<CronCompletionEvent>,
+) -> Option<CronCompletionEvent> {
+    use tokio::sync::broadcast::error::RecvError;
+
+    loop {
+        match rx.recv().await {
+            Ok(ev) => return Some(ev),
+            Err(RecvError::Lagged(n)) => {
+                tracing::debug!(n, "cron webhook receiver lagged; skipped messages");
+            }
+            Err(RecvError::Closed) => return None,
+        }
+    }
+}
+
 /// POST each [`CronCompletionEvent`] to every URL in `webhooks.json` (same file as `hermes webhook`).
+/// Defers HTTP client construction until the first completion event arrives so idle
+/// gateways avoid loading system TLS roots at startup.
 async fn run_cron_webhook_delivery_loop(
-    rx: broadcast::Receiver<CronCompletionEvent>,
+    mut rx: broadcast::Receiver<CronCompletionEvent>,
     webhooks_json: PathBuf,
 ) {
-    run_cron_webhook_delivery_loop_with_client(
+    let Some(first) = next_cron_completion_event(&mut rx).await else {
+        return;
+    };
+    run_cron_webhook_delivery_loop_with_first(
+        Some(first),
         rx,
         webhooks_json,
         hermes_cli::webhook_delivery::webhook_http_client(),
@@ -719,13 +736,21 @@ async fn run_cron_webhook_delivery_loop(
     .await;
 }
 
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 async fn run_cron_webhook_delivery_loop_with_client(
+    rx: broadcast::Receiver<CronCompletionEvent>,
+    webhooks_json: PathBuf,
+    client_result: Result<reqwest::Client, AgentError>,
+) {
+    run_cron_webhook_delivery_loop_with_first(None, rx, webhooks_json, client_result).await;
+}
+
+async fn run_cron_webhook_delivery_loop_with_first(
+    mut pending: Option<CronCompletionEvent>,
     mut rx: broadcast::Receiver<CronCompletionEvent>,
     webhooks_json: PathBuf,
     client_result: Result<reqwest::Client, AgentError>,
 ) {
-    use tokio::sync::broadcast::error::RecvError;
-
     let client = match client_result {
         Ok(c) => c,
         Err(e) => {
@@ -734,15 +759,10 @@ async fn run_cron_webhook_delivery_loop_with_client(
         }
     };
 
-    loop {
-        let ev = match rx.recv().await {
-            Ok(ev) => ev,
-            Err(RecvError::Lagged(n)) => {
-                tracing::debug!(n, "cron webhook receiver lagged; skipped messages");
-                continue;
-            }
-            Err(RecvError::Closed) => break,
-        };
+    while let Some(ev) = match pending.take() {
+        Some(ev) => Some(ev),
+        None => next_cron_completion_event(&mut rx).await,
+    } {
 
         if let Err(e) = hermes_cli::webhook_delivery::deliver_cron_completion_to_webhooks(
             &webhooks_json,
@@ -793,7 +813,8 @@ fn cron_home_channel_env_vars(platform: &str) -> &'static [&'static str] {
         "email" => &["EMAIL_HOME_CHANNEL"],
         "whatsapp" => &["WHATSAPP_HOME_CHANNEL"],
         "signal" => &["SIGNAL_HOME_CHANNEL"],
-        "matrix" => &["MATRIX_HOME_ROOM", "MATRIX_HOME_CHANNEL"],
+        // Setup saves the home room as `room_id`, which startup copies to `MATRIX_ROOM_ID`.
+        "matrix" => &["MATRIX_HOME_ROOM", "MATRIX_HOME_CHANNEL", "MATRIX_ROOM_ID"],
         "mattermost" => &["MATTERMOST_HOME_CHANNEL"],
         "dingtalk" => &["DINGTALK_HOME_CHANNEL"],
         "feishu" => &["FEISHU_HOME_CHANNEL"],
@@ -1131,6 +1152,9 @@ fn resolve_cli_cron_owner(
 #[path = "cron_webhook_coverage_gen.rs"]
 mod coverage_gen;
 #[cfg(test)]
+#[path = "cron_webhook_redirect_tests.rs"]
+mod cron_webhook_redirect_tests;
+#[cfg(test)]
 #[path = "cron_webhook_silent_tests.rs"]
 mod cron_webhook_silent_tests;
 
@@ -1149,5 +1173,57 @@ mod cron_owner_cli_tests {
                 .unwrap()
                 .is_local_cli()
         );
+    }
+
+    fn sample_cron_event(id: &str) -> CronCompletionEvent {
+        CronCompletionEvent {
+            event: "cron_job_finished",
+            trigger: "manual",
+            job_id: id.to_string(),
+            job_name: None,
+            schedule: "0 * * * *".to_string(),
+            prompt: "hi".to_string(),
+            deliver: None,
+            ok: true,
+            error: None,
+            total_turns: Some(1),
+            assistant_output: None,
+            assistant_snippet: None,
+            finished_at: hermes_core::time::now_rfc3339(),
+        }
+    }
+
+    #[tokio::test]
+    async fn cron_webhook_loop_exits_on_close_and_recovers_from_lag_before_first_event() {
+        use wiremock::matchers::{body_string_contains, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("webhooks.json");
+        let (tx, rx) = broadcast::channel::<CronCompletionEvent>(1);
+        drop(tx);
+        run_cron_webhook_delivery_loop(rx, store.clone()).await;
+
+        let server = MockServer::start().await;
+        for id in ["lagged-2", "after-first"] {
+            Mock::given(method("POST"))
+                .and(path("/hook"))
+                .and(body_string_contains(id))
+                .respond_with(ResponseTemplate::new(200))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let webhooks_json = serde_json::json!({
+            "webhooks": [{ "id": "wh-1", "url": format!("{}/hook", server.uri()) }]
+        });
+        std::fs::write(&store, webhooks_json.to_string()).unwrap();
+
+        let (tx, rx) = broadcast::channel::<CronCompletionEvent>(2);
+        for id in ["lagged-1", "lagged-2", "after-first"] {
+            tx.send(sample_cron_event(id)).unwrap();
+        }
+        drop(tx);
+        run_cron_webhook_delivery_loop(rx, store).await;
     }
 }
