@@ -1,6 +1,3 @@
-use std::time::Duration;
-
-use super::super::auth;
 use super::*;
 
 #[test]
@@ -23,54 +20,36 @@ fn a_body_over_the_limit_or_of_unstated_length_is_unbounded() {
     assert!(with(&[(header::TRANSFER_ENCODING, "chunked")]));
 }
 
-#[test]
-fn failed_redemptions_are_limited_per_window() {
-    let failures = auth::Failures::default();
-    let t0 = Instant::now();
-    for _ in 0..auth::MAX_FAILURES - 1 {
-        assert_eq!(failures.attempt(t0, || false), Some(false));
+/// Any website can make the launch page post made-up tickets, so they must never block a real one.
+#[tokio::test]
+async fn failed_redemptions_never_block_a_valid_ticket() {
+    let served = Served::start(PLAIN_CONFIG, stopped).await;
+    for attempt in 0..50 {
+        let reply = served.redeem(&format!("wrong-{attempt}")).await;
+        assert_eq!(reply.status, 403, "attempt {attempt}");
+        reply.assert_strict();
     }
-    assert_eq!(
-        failures.attempt(t0, || true),
-        Some(true),
-        "a success is not counted"
-    );
-    assert_eq!(failures.attempt(t0, || false), Some(false));
-    let unchecked = failures.attempt(t0, || panic!("not attempted past the limit"));
-    assert_eq!(unchecked, None);
-    let almost = t0 + auth::WINDOW - Duration::from_secs(1);
-    assert_eq!(failures.attempt(almost, || true), None);
-    assert_eq!(failures.attempt(t0 + auth::WINDOW, || true), Some(true));
-}
-
-#[test]
-fn failures_older_than_a_window_do_not_count() {
-    let failures = auth::Failures::default();
-    let start = Instant::now();
-    for _ in 0..auth::MAX_FAILURES {
-        assert_eq!(failures.attempt(start, || false), Some(false));
-    }
-    let later = start + auth::WINDOW + Duration::from_secs(1);
-    assert_eq!(failures.attempt(later, || true), Some(true));
+    assert_eq!(served.redeem(&served.ticket(false)).await.status, 204);
+    served.stop().await;
 }
 
 #[tokio::test]
-async fn the_eleventh_failed_redemption_in_a_minute_is_refused_unchecked() {
+async fn a_half_sent_request_cannot_hold_up_stopping() {
     let served = Served::start(PLAIN_CONFIG, stopped).await;
-    for attempt in 0..auth::MAX_FAILURES {
-        let reply = served.redeem(&format!("wrong-{attempt}")).await;
-        assert_eq!(reply.status, 403, "attempt {attempt}");
-    }
-    let ticket = served.ticket(false);
-    let limited = served.redeem(&ticket).await;
-    assert_eq!(limited.status, 429);
-    limited.assert_strict();
-    assert_eq!(
-        served.dashboard.tickets.take_handoff(&ticket, || true),
-        Some(GENERATION),
-        "the limited request did not spend the ticket"
+    let mut half_sent = tokio::net::TcpStream::connect(served.addr).await.unwrap();
+    half_sent.write_all(b"GET / HTTP/1.1\r\n").await.unwrap();
+    // The server reads the half-sent request, which came first, before it answers this one.
+    assert_eq!(served.call("GET", "/", &[]).await.status, 401);
+    tokio::time::pause();
+    let asked = tokio::time::Instant::now();
+    tokio::time::timeout(2 * SHUTDOWN_GRACE, served.stop())
+        .await
+        .expect("stopping has a deadline");
+    assert!(
+        asked.elapsed() >= SHUTDOWN_GRACE,
+        "a request in progress gets time to finish"
     );
-    served.stop().await;
+    drop(half_sent);
 }
 
 #[tokio::test]

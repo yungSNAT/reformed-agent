@@ -10,8 +10,13 @@
 //! Every request needs a `Host` naming loopback and this port (DNS rebinding). Every method but
 //! `GET` and `HEAD` needs exactly this listener's `Origin` and, when the browser sends one,
 //! `Sec-Fetch-Site: same-origin`. A body over [`MAX_BODY`], or of unstated length, is refused
-//! unread. No response carries CORS headers; every one carries a strict policy. Nothing is served
-//! from the filesystem: the templates and stylesheet are compiled in.
+//! unread. No response carries CORS headers; every one carries a strict policy and refuses to load
+//! into another origin's page. Nothing is served from the filesystem: the templates and stylesheet
+//! are compiled in.
+//!
+//! Failed sign-ins are not limited. A ticket is 32 random bytes that work once within a minute, and
+//! any website can open `/launch` with a made-up ticket, so a shared limit would only let it lock
+//! the user out.
 //!
 //! Threat model: browsers do not keep cookies apart by port, so any other listener on this
 //! machine's loopback receives the session cookie. A hostile local process is out of scope, as it
@@ -22,14 +27,14 @@ mod auth;
 #[cfg(test)]
 mod tests;
 
-use std::future::Future;
+use std::future::{Future, IntoFuture};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::Duration;
 
 use axum::extract::{ConnectInfo, Request, State};
-use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
+use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -37,10 +42,12 @@ use axum::Router;
 use minijinja::{context, Environment, Value};
 
 use crate::webapp::handoff::{self, own_origin, single_header, Kind, Tickets};
-use auth::{Failures, Sessions};
+use auth::{Moment, Sessions};
 
 /// Largest request body, in bytes, on any route.
 pub const MAX_BODY: u64 = 16 << 10;
+/// How long requests in progress may hold up stopping.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
 /// Header the launch page sends the ticket in.
 const TICKET_HEADER: &str = "x-dashboard-ticket";
 /// The dashboard has no sign-out of every browser, so its tickets share one generation.
@@ -60,23 +67,21 @@ const TEMPLATES: [(&str, &str); 3] = [
     ("status.html", include_str!("templates/status.html")),
 ];
 
-/// The launch page's script: spends the fragment's ticket, then enters the dashboard at a clean
-/// address. The cookie it earns is `HttpOnly`, so no script ever holds a credential.
+/// The launch page's script: spends the fragment's ticket, then loads the dashboard at a clean
+/// address, whatever the answer. The server then shows Status to a browser that is signed in, by
+/// this link or an earlier one, and how to sign in to any other. The cookie is `HttpOnly`, so no
+/// script ever holds a credential.
 const LAUNCH_SCRIPT: &str = r#"
 const params = new URLSearchParams(location.hash.slice(1));
 // Leave /launch so a fresh link in this tab loads a new document even after failure.
 history.replaceState(null, '', '/');
 const ticket = params.get('ticket') || '';
-const fail = () => {
-  document.getElementById('status').textContent =
-    'This link was already used or has expired. Stop reformed dashboard and run it again for a new one.';
-};
-if (!/^[A-Za-z0-9_-]{43}$/.test(ticket)) {
-  fail();
-} else {
+const enter = () => location.reload();
+if (/^[A-Za-z0-9_-]{43}$/.test(ticket)) {
   fetch('/launch/redeem', {method: 'POST', credentials: 'same-origin', headers: {'X-Dashboard-Ticket': ticket}})
-    .then(response => { if (!response.ok) throw new Error(); location.reload(); })
-    .catch(fail);
+    .then(enter, enter);
+} else {
+  enter();
 }
 "#;
 
@@ -90,7 +95,6 @@ pub struct Dashboard {
     gateway: GatewayProbe,
     tickets: Tickets,
     sessions: Sessions,
-    failures: Failures,
     templates: Environment<'static>,
 }
 
@@ -129,7 +133,6 @@ impl Dashboard {
             gateway,
             tickets: Tickets::default(),
             sessions: Sessions::default(),
-            failures: Failures::default(),
             templates,
         }
     }
@@ -144,7 +147,7 @@ impl Dashboard {
 
     fn signed_in(&self, headers: &HeaderMap) -> bool {
         auth::session_cookie(headers, &self.cookie_name)
-            .is_some_and(|id| self.sessions.check(id, Instant::now()))
+            .is_some_and(|id| self.sessions.check(id, Moment::now()))
     }
 
     fn page(&self, status: StatusCode, name: &str, context: Value) -> Response {
@@ -167,7 +170,8 @@ impl Dashboard {
     }
 }
 
-/// Serves `dashboard` on `listener` until `shutdown` completes.
+/// Serves `dashboard` on `listener` until `shutdown` completes, then gives requests in progress
+/// [`SHUTDOWN_GRACE`] to finish: a client that never finishes its request must not hold the process.
 pub async fn serve(
     listener: std::net::TcpListener,
     dashboard: Arc<Dashboard>,
@@ -176,9 +180,19 @@ pub async fn serve(
     listener.set_nonblocking(true)?;
     let listener = tokio::net::TcpListener::from_std(listener)?;
     let app = router(dashboard).into_make_service_with_connect_info::<SocketAddr>();
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown)
-        .await
+    let (stopping, stopped) = tokio::sync::oneshot::channel();
+    let server = axum::serve(listener, app).with_graceful_shutdown(async move {
+        shutdown.await;
+        let _ = stopping.send(());
+    });
+    let deadline = async {
+        let _ = stopped.await;
+        tokio::time::sleep(SHUTDOWN_GRACE).await;
+    };
+    tokio::select! {
+        result = server.into_future() => result,
+        () = deadline => Ok(()),
+    }
 }
 
 fn router(dashboard: Arc<Dashboard>) -> Router {
@@ -212,7 +226,8 @@ fn plain(status: StatusCode) -> Response {
         .into_response()
 }
 
-/// Refuse caching and cross-origin referrers on every response, refusals included.
+/// Refuse caching, cross-origin referrers and loading by other origins' pages (which could tell
+/// from the stylesheet that the dashboard runs here) on every response, refusals included.
 async fn hardened(request: Request, next: Next) -> Response {
     let status_page = request.uri().path() == "/";
     let mut response = next.run(request).await;
@@ -231,6 +246,10 @@ async fn hardened(request: Request, next: Next) -> Response {
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         (header::REFERRER_POLICY, referrer),
         (header::CACHE_CONTROL, "no-store"),
+        (
+            HeaderName::from_static("cross-origin-resource-policy"),
+            "same-origin",
+        ),
     ] {
         headers.insert(name, HeaderValue::from_static(value));
     }
@@ -322,27 +341,21 @@ async fn redeem(
         .get(TICKET_HEADER)
         .and_then(|t| t.to_str().ok())
         .unwrap_or_default();
-    let spent = dashboard.failures.attempt(Instant::now(), || {
-        dashboard
-            .tickets
-            .take_handoff(ticket, || same_user(client, dashboard.local))
-            .is_some()
-    });
-    match spent {
-        None => plain(StatusCode::TOO_MANY_REQUESTS),
-        Some(false) => plain(StatusCode::FORBIDDEN),
-        Some(true) => {
-            let session = dashboard.sessions.start(Instant::now());
-            (
-                StatusCode::NO_CONTENT,
-                [(
-                    header::SET_COOKIE,
-                    auth::cookie(&dashboard.cookie_name, &session),
-                )],
-            )
-                .into_response()
-        }
+    let spent = dashboard
+        .tickets
+        .take_handoff(ticket, || same_user(client, dashboard.local));
+    if spent.is_none() {
+        return plain(StatusCode::FORBIDDEN);
     }
+    let session = dashboard.sessions.start(Moment::now());
+    (
+        StatusCode::NO_CONTENT,
+        [(
+            header::SET_COOKIE,
+            auth::cookie(&dashboard.cookie_name, &session),
+        )],
+    )
+        .into_response()
 }
 
 /// Whether the client end of a loopback connection belongs to this user (Linux's

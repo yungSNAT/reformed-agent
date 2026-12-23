@@ -1,9 +1,8 @@
 //! The dashboard's sign-in state: sessions a launch ticket buys, named by a cookie and held in
-//! memory only, and the limit on failed redemptions.
+//! memory only.
 
-use std::collections::VecDeque;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use axum::http::{header, HeaderMap};
 use subtle::ConstantTimeEq;
@@ -16,9 +15,6 @@ pub const IDLE: Duration = Duration::from_secs(30 * 60);
 pub const LIFETIME: Duration = Duration::from_secs(8 * 60 * 60);
 /// Most sessions held at once; a new one past it ends the oldest.
 pub const MAX_SESSIONS: usize = 16;
-/// Failed redemptions allowed in one [`WINDOW`]; the next attempt gets 429 unchecked.
-pub const MAX_FAILURES: usize = 10;
-pub const WINDOW: Duration = Duration::from_secs(60);
 
 /// The `Set-Cookie` value for session `id`: no `Max-Age`, so the browser drops it on exit.
 pub fn cookie(name: &str, id: &str) -> String {
@@ -43,15 +39,38 @@ fn same(a: &str, b: &str) -> bool {
     bool::from(a.as_bytes().ct_eq(b.as_bytes()))
 }
 
+/// One moment on 2 clocks: on Linux and macOS `Instant` stops whilst the computer sleeps, and the
+/// system clock can be set back.
+#[derive(Clone, Copy)]
+pub struct Moment {
+    pub steady: Instant,
+    pub wall: SystemTime,
+}
+
+impl Moment {
+    pub fn now() -> Self {
+        Moment {
+            steady: Instant::now(),
+            wall: SystemTime::now(),
+        }
+    }
+
+    /// The time since `earlier`, by whichever clock counted more.
+    fn since(self, earlier: Moment) -> Duration {
+        let wall = self.wall.duration_since(earlier.wall).unwrap_or_default();
+        self.steady.duration_since(earlier.steady).max(wall)
+    }
+}
+
 struct Session {
     id: String,
-    started: Instant,
-    seen: Instant,
+    started: Moment,
+    seen: Moment,
 }
 
 impl Session {
-    fn alive(&self, now: Instant) -> bool {
-        now.duration_since(self.seen) < IDLE && now.duration_since(self.started) < LIFETIME
+    fn alive(&self, now: Moment) -> bool {
+        now.since(self.seen) < IDLE && now.since(self.started) < LIFETIME
     }
 }
 
@@ -63,7 +82,7 @@ pub struct Sessions {
 
 impl Sessions {
     /// A new session's id.
-    pub fn start(&self, now: Instant) -> String {
+    pub fn start(&self, now: Moment) -> String {
         let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
         live.retain(|s| s.alive(now));
         if live.len() >= MAX_SESSIONS {
@@ -80,7 +99,7 @@ impl Sessions {
 
     /// Whether `id` names a live session, compared in constant time; using it restarts its idle
     /// clock.
-    pub fn check(&self, id: &str, now: Instant) -> bool {
+    pub fn check(&self, id: &str, now: Moment) -> bool {
         let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
         live.retain(|s| s.alive(now));
         match live.iter_mut().find(|s| same(&s.id, id)) {
@@ -95,31 +114,5 @@ impl Sessions {
     pub fn end(&self, id: &str) {
         let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
         live.retain(|s| !same(&s.id, id));
-    }
-}
-
-/// When recent redemptions failed, newest last.
-#[derive(Default)]
-pub struct Failures {
-    at: Mutex<VecDeque<Instant>>,
-}
-
-impl Failures {
-    /// Runs `attempt` unless [`MAX_FAILURES`] attempts failed in the last [`WINDOW`] (None), and
-    /// records its failure. The check and the record share one lock, so parallel attempts cannot
-    /// pass the limit together.
-    pub fn attempt(&self, now: Instant, attempt: impl FnOnce() -> bool) -> Option<bool> {
-        let mut at = self.at.lock().unwrap_or_else(|e| e.into_inner());
-        while at.front().is_some_and(|t| now.duration_since(*t) >= WINDOW) {
-            at.pop_front();
-        }
-        if at.len() >= MAX_FAILURES {
-            return None;
-        }
-        let spent = attempt();
-        if !spent {
-            at.push_back(now);
-        }
-        Some(spent)
     }
 }

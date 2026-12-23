@@ -33,7 +33,12 @@ async fn the_launch_page_holds_no_credential_and_allows_only_its_script() {
     assert!(policy.contains("frame-ancestors 'none'"), "{policy}");
     assert!(page.body.contains("fetch('/launch/redeem'"));
     assert!(page.body.contains("history.replaceState(null, '', '/')"));
-    assert!(page.body.contains("location.reload()"));
+    // A refused, unusable or unsent ticket loads the dashboard too: only the server knows whether
+    // this browser still has a session.
+    assert!(page.body.contains("const enter = () => location.reload();"));
+    assert!(page.body.contains(".then(enter, enter);"));
+    assert!(page.body.contains("} else {\n  enter();\n}"));
+    assert!(page.body.contains("This page needs JavaScript."));
     assert!(!page.body.contains(&ticket));
     served.stop().await;
 }

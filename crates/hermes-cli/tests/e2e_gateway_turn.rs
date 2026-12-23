@@ -5,6 +5,7 @@ mod support;
 
 use serde_json::{json, Value};
 use std::fs;
+use std::io::Write;
 use std::net::TcpListener;
 use std::process::Stdio;
 use std::time::Duration;
@@ -176,6 +177,9 @@ async fn live_dashboard_serves_its_sign_in_page_and_leaves_the_api_server_off() 
     assert_signed_out_page(port).await;
     assert_eq!(fs::read_to_string(&config).unwrap(), initial);
 
+    // A client that never finishes its request does not keep the process alive.
+    let mut half_sent = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    half_sent.write_all(b"GET / HTTP/1.1\r\n").unwrap();
     let pid = i32::try_from(child.id().unwrap()).unwrap();
     // The PID belongs to the direct child whose handle we still hold.
     assert_eq!(unsafe { libc::kill(pid, libc::SIGINT) }, 0);

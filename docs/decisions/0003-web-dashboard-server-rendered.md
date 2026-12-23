@@ -29,9 +29,10 @@ Pages show and never change state until writes have per-action authorisation, se
 - The listener binds loopback only (`127.0.0.1`, `::1` or `localhost`). Other hosts are refused until the dashboard has a password sign-in.
 - Every request needs a `Host` naming loopback and the bound port. Every method but `GET` and `HEAD` needs exactly the listener's own `Origin`.
 - Sign-in spends a one-use launch ticket for an `HttpOnly; SameSite=Strict` session cookie. The session is held in memory only.
-- Responses carry a strict Content-Security-Policy and no CORS headers. Bodies are capped at 16 KiB, and failed sign-ins are limited to 10 a minute.
+- Failed sign-ins are not limited. A ticket is 32 random bytes that work once within 60 seconds, so a limit adds almost no protection. Any website can open the launch page with a made-up ticket, so a shared limit would let it lock the user out.
+- Responses carry a strict Content-Security-Policy, `Cross-Origin-Resource-Policy: same-origin` and no CORS headers. Bodies are capped at 16 KiB.
 
-Threat model: browsers do not keep cookies apart by port, so any other listener on this machine's loopback receives the session cookie. A hostile local process is out of scope, as it is for the Webapp. The session is short-lived (30 minutes idle, 8 hours at most) and ends with the process. If the dashboard ever serves HTTPS on loopback, a host-only `__Host-` cookie should be reconsidered.
+Threat model: browsers do not keep cookies apart by port, so any other listener on this machine's loopback receives the session cookie. A hostile local process is out of scope, as it is for the Webapp. The session is short-lived (30 minutes idle, 8 hours at most, counting time the computer is asleep) and ends with the process. If the dashboard ever serves HTTPS on loopback, a host-only `__Host-` cookie should be reconsidered.
 
 ## Consequences
 

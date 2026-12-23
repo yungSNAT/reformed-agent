@@ -123,6 +123,10 @@ impl Reply {
         );
         assert_eq!(self.header("referrer-policy").as_deref(), Some(referrer));
         assert_eq!(self.header("cache-control").as_deref(), Some("no-store"));
+        assert_eq!(
+            self.header("cross-origin-resource-policy").as_deref(),
+            Some("same-origin")
+        );
         assert!(
             !self.head.to_ascii_lowercase().contains("access-control-"),
             "no CORS header: {}",

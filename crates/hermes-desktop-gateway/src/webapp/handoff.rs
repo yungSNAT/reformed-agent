@@ -287,7 +287,8 @@ pub fn handoff_page(title: &str, status: &str, script: &str) -> (String, String)
          <meta name=\"referrer\" content=\"no-referrer\"><title>{title}</title>\
          <style nonce=\"{nonce}\">{style}</style></head><body><main>\
          <p id=\"status\" role=\"status\">{status}</p>\
-         <noscript>Enable JavaScript to open this link.</noscript></main>\
+         <noscript>This page needs JavaScript. Turn it on, then reload before the link \
+         expires.</noscript></main>\
          <script nonce=\"{nonce}\">{script}</script></body></html>"
     );
     let policy = format!(
