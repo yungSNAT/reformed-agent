@@ -379,6 +379,18 @@ fn homes_linked_to_one_store_share_its_lock() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn a_store_linked_into_a_missing_folder_is_reported_and_not_created() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let missing = tmp.path().join("missing");
+    std::os::unix::fs::symlink(missing.join("shared.json"), store_path(tmp.path()))
+        .expect("link store");
+    let reply = handle_mute(tmp.path(), "a:1", "", || 1.0);
+    assert!(reply.starts_with("❌ Could not save the mute"), "{reply}");
+    assert!(!missing.exists(), "the missing folder was created");
+}
+
 #[tokio::test]
 async fn waiting_for_the_lock_leaves_the_runtime_free() {
     let tmp = tempfile::tempdir().expect("tempdir");
