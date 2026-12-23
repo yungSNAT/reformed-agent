@@ -41,20 +41,23 @@ fn tree(root: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// Starts `command` with its output in `log` and waits until the gateway says it is ready.
-async fn start(mut command: Command, log: &Path) -> Child {
+/// Wait for the command's own ready message without printing a launch ticket on failure.
+async fn start(mut command: Command, log: &Path, ready: &str) -> Child {
     let output = fs::File::create(log).unwrap();
     command.stdout(output.try_clone().unwrap()).stderr(output);
     let mut child = command.spawn().unwrap();
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         let transcript = fs::read_to_string(log).unwrap_or_default();
-        if transcript.contains("Gateway is ready") {
+        if transcript
+            .split_inclusive('\n')
+            .any(|line| line.ends_with('\n') && line.contains(ready))
+        {
             return child;
         }
         if child.try_wait().unwrap().is_some() || Instant::now() > deadline {
             let _ = child.kill().await;
-            panic!("the gateway did not start:\n{transcript}");
+            panic!("server did not report readiness: {ready}");
         }
         sleep(Duration::from_millis(50)).await;
     }
@@ -88,23 +91,52 @@ fn listening(pid: u32) -> Vec<String> {
         .collect()
 }
 
-/// Whether a port `child` listens on answers `/health` with 200 within 10 s. Started with
-/// `--port 0`, the server chooses its port, so no other process can hold it first.
-async fn answers_health(child: &Child) -> bool {
-    for _ in 0..100 {
-        for address in listening(child.id().unwrap()) {
-            let port = u16::from_str_radix(address.rsplit(':').next().unwrap(), 16).unwrap();
-            let url = format!("http://127.0.0.1:{port}/health");
-            if reqwest::get(&url)
-                .await
-                .is_ok_and(|answer| answer.status() == 200)
-            {
-                return true;
-            }
-        }
-        sleep(Duration::from_millis(100)).await;
-    }
-    false
+/// Redeem the test launch link only on the loopback port owned by this child.
+async fn dashboard_status(serve: Command, sandbox: &Path) -> String {
+    let log = sandbox.join("serve.log");
+    let mut child = start(serve, &log, "/launch#ticket=").await;
+    let sockets = listening(child.id().unwrap());
+    assert_eq!(sockets.len(), 1);
+    let (host, port) = sockets[0].split_once(':').unwrap();
+    assert_eq!(host, "0100007F");
+    let port = u16::from_str_radix(port, 16).unwrap();
+    let origin = format!("http://127.0.0.1:{port}");
+    let prefix = format!("{origin}/launch#ticket=");
+    let output = fs::read_to_string(log).unwrap();
+    let ticket = output
+        .lines()
+        .find_map(|line| line.trim().strip_prefix(&prefix))
+        .unwrap();
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+    let login = client
+        .post(format!("{origin}/launch/redeem"))
+        .header("origin", &origin)
+        .header("x-dashboard-ticket", ticket)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(login.status(), reqwest::StatusCode::NO_CONTENT);
+    let cookie = login.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    let status = client
+        .get(&origin)
+        .header("cookie", cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(status.status(), reqwest::StatusCode::OK);
+    let page = status.text().await.unwrap();
+    child.kill().await.unwrap();
+    page
 }
 
 /// Every listening address of `child` is on loopback.
@@ -123,18 +155,10 @@ async fn a_fresh_home_serves_on_the_default_home_over_loopback_only() {
     let dir = tempfile::tempdir().unwrap();
     let sandbox = dir.path();
     let serve = unselected(sandbox, &["serve", "--no-open", "--port", "0"]);
-    let mut child = start(serve, &sandbox.join("serve.log")).await;
-    assert!(answers_health(&child).await);
-    assert_loopback_only(&child);
-    child.kill().await.unwrap();
-    let config: serde_yaml::Value = serde_yaml::from_str(
-        &fs::read_to_string(sandbox.join(".reformed-agent/config.yaml")).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(
-        config["platforms"]["api_server"]["host"].as_str(),
-        Some("127.0.0.1")
-    );
+    let page = dashboard_status(serve, sandbox).await;
+    assert!(page.contains(".reformed-agent</code>"));
+    assert!(page.contains("reformed setup"));
+    assert!(!sandbox.join(".reformed-agent/config.yaml").exists());
     assert!(!sandbox.join(".hermes").exists());
 
     let dir = tempfile::tempdir().unwrap();
@@ -142,7 +166,7 @@ async fn a_fresh_home_serves_on_the_default_home_over_loopback_only() {
     let mut run = unselected(sandbox, &["gateway", "run"]);
     // What launchd gives a process that a terminal, not the gateway service, started.
     run.env("XPC_SERVICE_NAME", "application.com.apple.Terminal");
-    let mut child = start(run, &sandbox.join("run.log")).await;
+    let mut child = start(run, &sandbox.join("run.log"), "Gateway is ready").await;
     assert_loopback_only(&child);
     child.kill().await.unwrap();
     assert!(sandbox.join(".reformed-agent/cron").is_dir());
@@ -284,7 +308,7 @@ async fn a_home_beside_the_default_still_needs_a_profile_choice() {
 }
 
 #[tokio::test]
-async fn an_explicit_home_serves_as_before_beside_upstreams() {
+async fn serve_reads_the_explicit_home_without_changing_either_config() {
     let dir = tempfile::tempdir().unwrap();
     let sandbox = dir.path();
     let upstream = sandbox.join(".hermes");
@@ -292,12 +316,18 @@ async fn an_explicit_home_serves_as_before_beside_upstreams() {
     fs::write(upstream.join("config.yaml"), "model: kept\n").unwrap();
     let selected = sandbox.join("selected");
     fs::create_dir(&selected).unwrap();
+    let config = selected.join("config.yaml");
+    let initial = "model: selected-model\n";
+    fs::write(&config, initial).unwrap();
     let mut serve = unselected(sandbox, &["serve", "--no-open", "--port", "0"]);
     serve.env("HERMES_HOME", &selected);
-    let mut child = start(serve, &sandbox.join("serve.log")).await;
-    assert!(answers_health(&child).await);
-    child.kill().await.unwrap();
-    assert!(selected.join("config.yaml").is_file());
+    let page = dashboard_status(serve, sandbox).await;
+    assert!(page.contains("selected-model"));
+    assert_eq!(fs::read_to_string(config).unwrap(), initial);
     assert!(!sandbox.join(".reformed-agent").exists());
     assert_eq!(tree(&upstream), [upstream.join("config.yaml")]);
+    assert_eq!(
+        fs::read_to_string(upstream.join("config.yaml")).unwrap(),
+        "model: kept\n"
+    );
 }

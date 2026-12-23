@@ -107,12 +107,72 @@ async fn logs_missing_and_present() {
 }
 
 #[tokio::test]
-async fn dashboard_refuses_non_local_without_insecure() {
+async fn dashboard_refuses_a_non_loopback_bind_and_a_taken_port() {
     let tmp = tempfile::tempdir().unwrap();
-    let m =
-        config_err(run_dashboard(cli_for(tmp.path()), " 0.0.0.0 ".into(), 8080, true, false).await);
-    assert!(m.contains("--insecure"));
+    for host in [" 0.0.0.0 ", "192.0.2.1", "::"] {
+        let m = config_err(run_dashboard(cli_for(tmp.path()), host.into(), 0, true).await);
+        assert!(m.contains("loopback only"), "{host}: {m}");
+    }
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = taken.local_addr().unwrap().port();
+    let m = config_err(run_dashboard(cli_for(tmp.path()), "127.0.0.1".into(), port, true).await);
+    assert!(m.contains("cannot bind the dashboard"), "{m}");
     assert!(!tmp.path().join("config.yaml").exists());
+}
+
+/// The dashboard serves until stopped and leaves `config.yaml` alone: it no longer turns the API
+/// server on.
+#[tokio::test]
+async fn dashboard_serves_without_writing_the_api_server_into_config() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config = tmp.path().join("config.yaml");
+    let initial = "model: m\nplatforms:\n  api_server:\n    enabled: false\n";
+    std::fs::write(&config, initial).unwrap();
+    let served = tokio::time::timeout(
+        std::time::Duration::from_millis(300),
+        run_dashboard(cli_for(tmp.path()), "localhost".into(), 0, true),
+    )
+    .await;
+    assert!(
+        served.is_err(),
+        "the dashboard was still serving: {served:?}"
+    );
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), initial);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_dashboard_finds_a_live_gateway_by_its_pid_file() {
+    let home = tempfile::tempdir().unwrap();
+    assert_eq!(
+        running_gateway_pid(home.path()).unwrap(),
+        None,
+        "no pid file"
+    );
+    std::fs::write(gateway_pid_path_in(home.path()), "invalid").unwrap();
+    assert_eq!(
+        running_gateway_pid(home.path()).unwrap_err().kind(),
+        std::io::ErrorKind::InvalidData
+    );
+    // Block in a shell builtin until wait closes stdin, leaving no child process.
+    let mut gateway = std::process::Command::new("sh")
+        .args(["-c", "read -r line || :", "reformed gateway"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::fs::write(
+        gateway_pid_path_in(home.path()),
+        format!("{}\n", gateway.id()),
+    )
+    .unwrap();
+    let live_pid = running_gateway_pid(home.path());
+    assert!(gateway.wait().unwrap().success());
+    assert_eq!(live_pid.unwrap(), Some(gateway.id()));
+    assert_eq!(
+        running_gateway_pid(home.path()).unwrap(),
+        None,
+        "a dead pid"
+    );
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -196,6 +256,8 @@ mod local_operator_commands {
 
     #[test]
     fn dashboard_opener_passes_one_url_argument_and_reports_errors() {
+        use hermes_cli::try_open_url;
+
         isolated(
             "dashboard_opener_passes_one_url_argument_and_reports_errors",
             |root| {
@@ -532,86 +594,138 @@ async fn status_debug_log_and_profile_edge_cases() {
 }
 
 #[cfg(unix)]
+const SDP_COV_MODE: &str = "HERMES_SDP_COV_MODE";
+#[cfg(unix)]
+const SDP_COV_PASS: &str = "sdp_cov_pass";
+
+/// The subprocess side: runs one mode, then prints the pass marker.
+#[cfg(unix)]
+async fn run_cov_mode_child(mode: &str) {
+    let tmp = tempfile::tempdir().unwrap();
+    let cli = cli_for(tmp.path());
+    if mode.starts_with("dashboard") && mode != "dashboard-stuck" {
+        let no_open = mode == "dashboard-no-open";
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_millis(800),
+            run_dashboard(cli, "127.0.0.1".into(), 0, no_open),
+        )
+        .await;
+    } else {
+        assert!(matches!(mode, "logs-ctrl-c" | "dashboard-stuck"));
+        let log_dir = tmp.path().join("logs");
+        std::fs::create_dir_all(&log_dir).unwrap();
+        std::fs::write(log_dir.join("hermes.log"), "hello\n").unwrap();
+        let ready_file = tmp.path().join("tail.ready");
+        std::env::set_var("HERMES_SDP_TAIL_READY", &ready_file);
+        let pid = std::process::id() as libc::pid_t;
+        let interrupt = async {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !ready_file.exists() && std::time::Instant::now() < deadline {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            // SAFETY: send SIGINT only to this isolated test process.
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+            assert_eq!(unsafe { libc::kill(pid, libc::SIGINT) }, 0);
+        };
+        // Start waiting before the mock tail can signal readiness.
+        let command = async {
+            if mode == "dashboard-stuck" {
+                run_dashboard(cli, "127.0.0.1".into(), 0, false).await
+            } else {
+                run_logs(cli, 5, true).await
+            }
+        };
+        let ((), result) = tokio::join!(biased; interrupt, command);
+        result.unwrap();
+        assert!(ready_file.exists());
+    }
+    println!("{SDP_COV_PASS}");
+}
+
+/// The parent side: re-runs this test in a subprocess with `bin_name` faked on `PATH`.
+#[cfg(unix)]
+fn run_cov_mode_parent(mode: &str, bin_name: &str, script: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let bin_dir = tempfile::tempdir().unwrap();
+    let bin = bin_dir.path().join(bin_name);
+    std::fs::write(&bin, script).unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let orig_path = std::env::var("PATH").unwrap_or_default();
+    let mut cmd = std::process::Command::new(std::env::current_exe().unwrap()); // nosemgrep: rust.lang.security.current-exe.current-exe
+    cmd.arg("--exact")
+        .arg(format!(
+            "{module}::dashboard_auto_open_and_logs_follow_ctrl_c_subprocess"
+        ))
+        .arg("--nocapture")
+        .env(SDP_COV_MODE, mode)
+        .env("HERMES_SDP_OPENED", bin_dir.path().join("opened"))
+        .env("PATH", format!("{}:{orig_path}", bin_dir.path().display()))
+        .env_remove("HERMES_NO_BROWSER");
+    if mode == "dashboard-no-browser" {
+        cmd.env("HERMES_NO_BROWSER", "1");
+    }
+    if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+        cmd.env("LLVM_PROFILE_FILE", std::path::absolute(profile).unwrap());
+    }
+    let (status, stdout, _) = crate::test_subprocess_helpers::run_bounded(
+        &mut cmd,
+        None,
+        std::time::Duration::from_secs(15),
+        &format!("mode={mode}"),
+    );
+    assert!(
+        status.success() && stdout.contains(SDP_COV_PASS),
+        "mode={mode} failed ({status})"
+    );
+    // A link goes to the browser only where its redeemer can be checked and opening is
+    // wanted; otherwise, or when the browser does not open, it is printed.
+    let opened = mode == "dashboard-opened"
+        && hermes_desktop_gateway::webapp::handoff::launch_links_checked();
+    if mode == "dashboard-stuck" {
+        assert!(stdout.contains("Press Ctrl+C to stop the dashboard."));
+        assert!(!stdout.contains("#ticket="));
+    } else if opened {
+        assert!(stdout.contains("Opened the dashboard in your browser."));
+        assert!(!stdout.contains("#ticket="));
+    } else if mode.starts_with("dashboard") {
+        assert!(stdout.contains("/launch#ticket="));
+        if mode == "dashboard" && hermes_desktop_gateway::webapp::handoff::launch_links_checked() {
+            let attempted = std::fs::read_to_string(bin_dir.path().join("opened")).unwrap();
+            assert!(attempted.contains("/launch#ticket="));
+            assert!(
+                !stdout.contains(attempted.trim()),
+                "reused a failed launch ticket"
+            );
+        }
+    } else {
+        assert!(stdout.contains("Stopped tailing logs."));
+    }
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn dashboard_auto_open_and_logs_follow_ctrl_c_subprocess() {
-    const MODE: &str = "HERMES_SDP_COV_MODE";
-    const PASS: &str = "sdp_cov_pass";
-    if let Ok(mode) = std::env::var(MODE) {
-        let tmp = tempfile::tempdir().unwrap();
-        let cli = cli_for(tmp.path());
-        if mode == "dashboard" {
-            let port = std::net::TcpListener::bind("127.0.0.1:0")
-                .unwrap()
-                .local_addr()
-                .unwrap()
-                .port();
-            let _ = tokio::time::timeout(
-                std::time::Duration::from_millis(1600),
-                run_dashboard(cli, "0.0.0.0".into(), port, false, true),
-            )
-            .await;
-        } else {
-            assert_eq!(mode, "logs-ctrl-c");
-            let log_dir = tmp.path().join("logs");
-            std::fs::create_dir_all(&log_dir).unwrap();
-            std::fs::write(log_dir.join("hermes.log"), "hello\n").unwrap();
-            let ready_file = tmp.path().join("tail.ready");
-            let ready_for_signal = ready_file.clone();
-            std::env::set_var("HERMES_SDP_TAIL_READY", &ready_file);
-            let pid = std::process::id() as libc::pid_t;
-            tokio::spawn(async move {
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-                while !ready_for_signal.exists() && std::time::Instant::now() < deadline {
-                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-                // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-                unsafe {
-                    libc::kill(pid, libc::SIGINT);
-                }
-            });
-            run_logs(cli, 5, true).await.unwrap();
-        }
-        println!("{PASS}");
+    if let Ok(mode) = std::env::var(SDP_COV_MODE) {
+        run_cov_mode_child(&mode).await;
         return;
     }
 
-    use std::os::unix::fs::PermissionsExt;
-    let (_, module) = module_path!().split_once("::").unwrap();
     for (mode, bin_name, script) in [
-        ("dashboard", "xdg-open", "#!/bin/sh\nexit 1\n"),
+        ("dashboard", "xdg-open", "#!/bin/sh\nprintf '%s\\n' \"$1\" > \"$HERMES_SDP_OPENED\"\nexit 1\n"),
+        ("dashboard-opened", "xdg-open", "#!/bin/sh\nexit 0\n"),
+        #[cfg(target_os = "linux")]
+        ("dashboard-stuck", "xdg-open", "#!/bin/sh\ntouch \"$HERMES_SDP_TAIL_READY\"\nexec sleep 30\n"),
+        ("dashboard-no-open", "xdg-open", "#!/bin/sh\nexit 0\n"),
+        ("dashboard-no-browser", "xdg-open", "#!/bin/sh\nexit 0\n"),
         (
             "logs-ctrl-c",
             "tail",
             "#!/bin/sh\n[ -n \"$HERMES_SDP_TAIL_READY\" ] && : > \"$HERMES_SDP_TAIL_READY\"\nexec sleep 10\n",
         ),
     ] {
-        let bin_dir = tempfile::tempdir().unwrap();
-        let bin = bin_dir.path().join(bin_name);
-        std::fs::write(&bin, script).unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let orig_path = std::env::var("PATH").unwrap_or_default();
-        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap()); // nosemgrep: rust.lang.security.current-exe.current-exe
-        cmd.arg("--exact")
-            .arg(format!(
-                "{module}::dashboard_auto_open_and_logs_follow_ctrl_c_subprocess"
-            ))
-            .arg("--nocapture")
-            .env(MODE, mode)
-            .env("PATH", format!("{}:{orig_path}", bin_dir.path().display()));
-        if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
-            cmd.env("LLVM_PROFILE_FILE", std::path::absolute(profile).unwrap());
-        }
-        let (status, stdout, stderr) = crate::test_subprocess_helpers::run_bounded(
-            &mut cmd,
-            None,
-            std::time::Duration::from_secs(15),
-            &format!("mode={mode}"),
-        );
-        assert!(
-            status.success() && stdout.contains(PASS),
-            "mode={mode} failed ({status}):\nstdout:\n{stdout}\nstderr:\n{stderr}"
-        );
+        run_cov_mode_parent(mode, bin_name, script);
     }
 
     report_tail_wait_status(Err(std::io::Error::other("wait failed")));
@@ -638,20 +752,4 @@ fn status_empty_profiles_log_boundary_and_parentless_aliases_cover_edges() {
 
     // Parentless root path exercises `path.parent()` None branch (line 743).
     assert!(save_profile_aliases(Path::new("/"), &std::collections::BTreeMap::new()).is_err());
-}
-
-#[tokio::test]
-async fn open_dashboard_url_after_delay_handles_ok_and_error() {
-    open_dashboard_url_after_delay(
-        "http://127.0.0.1:8080/".to_string(),
-        std::time::Duration::ZERO,
-        |_| Ok(()),
-    )
-    .await;
-    open_dashboard_url_after_delay(
-        "http://127.0.0.1:8080/".to_string(),
-        std::time::Duration::ZERO,
-        |_| Err(AgentError::Io("simulated opener failure".into())),
-    )
-    .await;
 }
