@@ -394,6 +394,8 @@ mod non_anthropic_cache_pricing_tests {
             "openai:o3",
             "openai:o3-mini",
             "deepseek:deepseek-flash",
+            "deepseek:deepseek-v4-flash",
+            "deepseek:deepseek-v4-flash-vision-exp",
             "deepseek:deepseek-chat",
             "deepseek:deepseek-reasoner",
             "deepseek:deepseek-v4-pro",
