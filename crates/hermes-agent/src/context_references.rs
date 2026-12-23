@@ -790,11 +790,10 @@ fn lookup_home_for_username(username: &str) -> Option<PathBuf> {
 }
 
 fn ensure_reference_path_allowed(path: &Path) -> Result<(), String> {
-    let mut homes: Vec<PathBuf> = hermes_config::paths::account_home_dirs()
+    let homes: Vec<PathBuf> = hermes_config::paths::account_home_dirs()
         .iter()
         .map(|home| canonicalize_or_normalize(home))
         .collect();
-    homes.dedup();
     check_reference_homes(path, &homes)
 }
 
