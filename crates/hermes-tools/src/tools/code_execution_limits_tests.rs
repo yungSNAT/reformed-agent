@@ -345,25 +345,26 @@ async fn handler_surfaces_refusal_warning_even_when_script_swallows_error() {
 
 #[tokio::test]
 async fn handler_reports_refusals_without_losing_the_backend_error() {
-    for attempted_calls in [1, 3] {
-        let backend = Arc::new(SwallowingBudgetBackend {
-            max_tool_calls: Some(1),
-            attempted_calls,
-            result: Err(ToolError::Timeout("deadline reached".into())),
-        });
-        let error = ExecuteCodeHandler::new(backend)
-            .execute(json!({"code": "x", "language": "javascript"}))
-            .await
-            .unwrap_err();
-        let ToolError::Timeout(message) = error else {
-            panic!("lost the timeout");
-        };
-        if attempted_calls == 1 {
-            assert_eq!(message, "deadline reached");
-        } else {
-            assert!(message.starts_with("deadline reached\nIncomplete batch: "));
-            assert!(message.contains("2 tool calls were refused"));
-            assert!(message.contains("limit of 1 (1 dispatched)"));
+    let kinds: [fn(String) -> ToolError; 5] = [
+        ToolError::ExecutionFailed,
+        ToolError::InvalidParams,
+        ToolError::NotFound,
+        ToolError::Timeout,
+        ToolError::SchemaViolation,
+    ];
+    let warned = "stopped\nIncomplete batch: 2 tool calls were refused after reaching the limit of 1 (1 dispatched). The script may have swallowed the refusal error; verify skipped work.";
+    for kind in kinds {
+        for (attempted_calls, message) in [(1, "stopped"), (3, warned)] {
+            let backend = Arc::new(SwallowingBudgetBackend {
+                max_tool_calls: Some(1),
+                attempted_calls,
+                result: Err(kind("stopped".into())),
+            });
+            let error = ExecuteCodeHandler::new(backend)
+                .execute(json!({"code": "x", "language": "javascript"}))
+                .await
+                .unwrap_err();
+            assert_eq!(error.to_string(), kind(message.into()).to_string());
         }
     }
 }
