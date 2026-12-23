@@ -516,7 +516,7 @@ async fn a_cut_reply_is_finished_as_one_message() {
             conversation(&requests[1])[1..],
             [
                 (MessageRole::Assistant, "Part one"),
-                (MessageRole::User, CONTINUE_CUT_REPLY)
+                (MessageRole::User, cut_reply::CONTINUE_CUT_REPLY)
             ]
         );
     }
@@ -586,7 +586,9 @@ async fn open_reasoning_or_a_written_tool_call_is_not_continued() {
             assert_eq!(checked_requests(&provider), 1, "{text}");
         }
     }
-    assert!(can_continue_text("<think>weighed</think>The answer is"));
+    assert!(cut_reply::can_continue_text(
+        "<think>weighed</think>The answer is"
+    ));
 }
 
 #[tokio::test]

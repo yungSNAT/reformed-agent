@@ -361,7 +361,7 @@ async fn a_cut_anthropic_reply_is_asked_for_the_rest_with_a_user_message_last() 
             "{rows:?}"
         );
         assert!(
-            rows[2].0 == "user" && rows[2].1 == CONTINUE_CUT_REPLY,
+            rows[2].0 == "user" && rows[2].1 == cut_reply::CONTINUE_CUT_REPLY,
             "{rows:?}"
         );
     }

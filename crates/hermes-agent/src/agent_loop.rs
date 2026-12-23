@@ -73,6 +73,7 @@ use crate::steer::{format_steer_marker, TurnSteers, STEER_CHANNEL_NOTE};
 use crate::tool_call_args::{repair_tool_call_arguments, ToolArgumentRepair};
 
 mod compaction_gate;
+mod cut_reply;
 mod delegation_origin;
 mod otel_genai;
 mod repo_report_intent;

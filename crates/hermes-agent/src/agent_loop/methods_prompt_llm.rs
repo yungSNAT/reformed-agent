@@ -1,6 +1,3 @@
-/// Shown in the stream when a dropped connection is retried. It is not part of the reply.
-const STREAM_RECONNECT_MARKER: &str = "\n\n[connection dropped mid tool-call; reconnecting...]\n\n";
-
 impl AgentLoop {
     fn credential_pool_for_route<'a>(
         &'a self,
@@ -1329,6 +1326,9 @@ impl AgentLoop {
         }
     }
 }
+
+/// Shown in the stream when a dropped connection is retried. It is not part of the reply.
+const STREAM_RECONNECT_MARKER: &str = "\n\n[connection dropped mid tool-call; reconnecting...]\n\n";
 
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "methods_prompt_llm_coverage_gen.rs"]
