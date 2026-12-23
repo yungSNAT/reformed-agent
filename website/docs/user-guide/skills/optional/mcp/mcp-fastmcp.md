@@ -1,13 +1,13 @@
 ---
-title: "Fastmcp — Build, test, inspect, install, and deploy MCP servers with FastMCP in Python"
-sidebar_label: "Fastmcp"
+title: "FastMCP — Build, test, inspect, install, and deploy MCP servers with FastMCP in Python"
+sidebar_label: "FastMCP"
 description: "Build, test, inspect, install, and deploy MCP servers with FastMCP in Python"
 toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Fastmcp
+# FastMCP
 
 Build, test, inspect, install, and deploy MCP servers with FastMCP in Python. Use when creating a new MCP server, wrapping an API or database as MCP tools, exposing resources or prompts, or preparing a FastMCP server for Claude Code, Cursor, or HTTP deployment.
 

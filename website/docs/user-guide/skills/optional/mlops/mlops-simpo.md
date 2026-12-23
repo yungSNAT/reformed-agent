@@ -1,13 +1,13 @@
 ---
-title: "Simpo Training — Simple Preference Optimization for LLM alignment"
-sidebar_label: "Simpo Training"
+title: "SimPO Training — Simple Preference Optimization for LLM alignment"
+sidebar_label: "SimPO Training"
 description: "Simple Preference Optimization for LLM alignment"
 toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Simpo Training
+# SimPO Training
 
 Simple Preference Optimization for LLM alignment. Reference-free alternative to DPO with better performance (+6.4 points on AlpacaEval 2.0). No reference model needed, more efficient than DPO. Use for preference alignment when want simpler, faster training than DPO/PPO.
 

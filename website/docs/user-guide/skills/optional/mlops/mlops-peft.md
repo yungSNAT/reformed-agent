@@ -1,13 +1,13 @@
 ---
-title: "Peft Fine Tuning — Parameter-efficient fine-tuning for LLMs using LoRA, QLoRA, and 25+ methods"
-sidebar_label: "Peft Fine Tuning"
+title: "PEFT Fine Tuning — Parameter-efficient fine-tuning for LLMs using LoRA, QLoRA, and 25+ methods"
+sidebar_label: "PEFT Fine Tuning"
 description: "Parameter-efficient fine-tuning for LLMs using LoRA, QLoRA, and 25+ methods"
 toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Peft Fine Tuning
+# PEFT Fine Tuning
 
 Parameter-efficient fine-tuning for LLMs using LoRA, QLoRA, and 25+ methods. Use when fine-tuning large models (7B-70B) with limited GPU memory, when you need to train &lt;1% of parameters with minimal accuracy loss, or for multi-adapter serving. HuggingFace's official library integrated with transformers ecosystem.
 

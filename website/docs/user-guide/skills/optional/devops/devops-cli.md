@@ -1,13 +1,13 @@
 ---
-title: "Inference Sh Cli — Run 150+ AI apps via inference"
-sidebar_label: "Inference Sh Cli"
+title: "Inference Sh CLI — Run 150+ AI apps via inference"
+sidebar_label: "Inference Sh CLI"
 description: "Run 150+ AI apps via inference"
 toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Inference Sh Cli
+# Inference Sh CLI
 
 Run 150+ AI apps via inference.sh CLI (infsh) — image generation, video creation, LLMs, search, 3D, social automation. Uses the terminal tool. Triggers: inference.sh, infsh, ai apps, flux, veo, image generation, video generation, seedream, seedance, tavily
 

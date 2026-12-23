@@ -1,13 +1,13 @@
 ---
-title: "Distributed Llm Pretraining Torchtitan"
-sidebar_label: "Distributed Llm Pretraining Torchtitan"
+title: "Distributed LLM Pretraining TorchTitan"
+sidebar_label: "Distributed LLM Pretraining TorchTitan"
 description: "Provides PyTorch-native distributed LLM pretraining using torchtitan with 4D parallelism (FSDP2, TP, PP, CP)"
 toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Distributed Llm Pretraining Torchtitan
+# Distributed LLM Pretraining TorchTitan
 
 Provides PyTorch-native distributed LLM pretraining using torchtitan with 4D parallelism (FSDP2, TP, PP, CP). Use when pretraining Llama 3.1, DeepSeek V3, or custom models at scale from 8 to 512+ GPUs with Float8, torch.compile, and distributed checkpointing.
 

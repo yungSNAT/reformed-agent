@@ -1,13 +1,13 @@
 ---
-title: "P5Js — p5"
-sidebar_label: "P5Js"
+title: "p5js — p5"
+sidebar_label: "p5js"
 description: "p5"
 toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# P5Js
+# p5js
 
 p5.js sketches: gen art, shaders, interactive, 3D.
 

@@ -1,13 +1,13 @@
 ---
-title: "Findmy — Optional duplicate name"
-sidebar_label: "Findmy"
+title: "FindMy — Optional duplicate name"
+sidebar_label: "FindMy"
 description: "Optional duplicate name"
 toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Findmy
+# FindMy
 
 Optional duplicate name
 

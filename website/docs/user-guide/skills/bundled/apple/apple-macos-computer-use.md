@@ -1,13 +1,13 @@
 ---
-title: "Macos Computer Use"
-sidebar_label: "Macos Computer Use"
+title: "macOS Computer Use"
+sidebar_label: "macOS Computer Use"
 description: "Drive the macOS desktop in the background — screenshots, mouse, keyboard, scroll, drag — without stealing the user's cursor, keyboard focus, or Space"
 toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Macos Computer Use
+# macOS Computer Use
 
 Drive the macOS desktop in the background — screenshots, mouse, keyboard,
 scroll, drag — without stealing the user's cursor, keyboard focus, or

@@ -1,13 +1,13 @@
 ---
-title: "Arxiv — Search arXiv papers by keyword, author, category, or ID"
-sidebar_label: "Arxiv"
+title: "arXiv — Search arXiv papers by keyword, author, category, or ID"
+sidebar_label: "arXiv"
 description: "Search arXiv papers by keyword, author, category, or ID"
 toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Arxiv
+# arXiv
 
 Search arXiv papers by keyword, author, category, or ID.
 

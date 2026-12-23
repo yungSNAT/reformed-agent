@@ -1,13 +1,13 @@
 ---
-title: "Modal Serverless Gpu — Serverless GPU cloud platform for running ML workloads"
-sidebar_label: "Modal Serverless Gpu"
+title: "Modal Serverless GPU — Serverless GPU cloud platform for running ML workloads"
+sidebar_label: "Modal Serverless GPU"
 description: "Serverless GPU cloud platform for running ML workloads"
 toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Modal Serverless Gpu
+# Modal Serverless GPU
 
 Serverless GPU cloud platform for running ML workloads. Use when you need on-demand GPU access without infrastructure management, deploying ML models as APIs, or running batch jobs with automatic scaling.
 

@@ -1,13 +1,13 @@
 ---
-title: "Openhands — Delegate coding to OpenHands CLI (model-agnostic, LiteLLM)"
-sidebar_label: "Openhands"
+title: "OpenHands — Delegate coding to OpenHands CLI (model-agnostic, LiteLLM)"
+sidebar_label: "OpenHands"
 description: "Delegate coding to OpenHands CLI (model-agnostic, LiteLLM)"
 toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Openhands
+# OpenHands
 
 Delegate coding to OpenHands CLI (model-agnostic, LiteLLM).
 

@@ -1,13 +1,13 @@
 ---
-title: "Audiocraft Audio Generation — AudioCraft: MusicGen text-to-music, AudioGen text-to-sound"
-sidebar_label: "Audiocraft Audio Generation"
+title: "AudioCraft Audio Generation — AudioCraft: MusicGen text-to-music, AudioGen text-to-sound"
+sidebar_label: "AudioCraft Audio Generation"
 description: "AudioCraft: MusicGen text-to-music, AudioGen text-to-sound"
 toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Audiocraft Audio Generation
+# AudioCraft Audio Generation
 
 AudioCraft: MusicGen text-to-music, AudioGen text-to-sound.
 

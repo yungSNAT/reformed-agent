@@ -1,13 +1,13 @@
 ---
-title: "Ocr And Documents — Extract text from PDFs/scans (pymupdf, marker-pdf)"
-sidebar_label: "Ocr And Documents"
+title: "OCR And Documents — Extract text from PDFs/scans (pymupdf, marker-pdf)"
+sidebar_label: "OCR And Documents"
 description: "Extract text from PDFs/scans (pymupdf, marker-pdf)"
 toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Ocr And Documents
+# OCR And Documents
 
 Extract text from PDFs/scans (pymupdf, marker-pdf).
 

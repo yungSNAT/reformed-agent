@@ -1,13 +1,13 @@
 ---
-title: "Adversarial Ux Test — Roleplay the most difficult, tech-resistant user for your product"
-sidebar_label: "Adversarial Ux Test"
+title: "Adversarial UX Test — Roleplay the most difficult, tech-resistant user for your product"
+sidebar_label: "Adversarial UX Test"
 description: "Roleplay the most difficult, tech-resistant user for your product"
 toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Adversarial Ux Test
+# Adversarial UX Test
 
 Roleplay the most difficult, tech-resistant user for your product. Browse the app as that persona, find every UX pain point, then filter complaints through a pragmatism layer to separate real problems from noise. Creates actionable tickets from genuine issues only.
 

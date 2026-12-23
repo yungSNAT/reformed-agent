@@ -1,13 +1,13 @@
 ---
-title: "Sdlc Review — Review Kanban handoffs and route verified outcomes"
-sidebar_label: "Sdlc Review"
+title: "SDLC Review — Review Kanban handoffs and route verified outcomes"
+sidebar_label: "SDLC Review"
 description: "Review Kanban handoffs and route verified outcomes"
 toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Sdlc Review
+# SDLC Review
 
 Review Kanban handoffs and route verified outcomes.
 

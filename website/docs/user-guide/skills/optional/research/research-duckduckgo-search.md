@@ -1,13 +1,13 @@
 ---
-title: "Duckduckgo Search — Free web search via DuckDuckGo — text, news, images, videos"
-sidebar_label: "Duckduckgo Search"
+title: "DuckDuckGo Search — Free web search via DuckDuckGo — text, news, images, videos"
+sidebar_label: "DuckDuckGo Search"
 description: "Free web search via DuckDuckGo — text, news, images, videos"
 toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Duckduckgo Search
+# DuckDuckGo Search
 
 Free web search via DuckDuckGo — text, news, images, videos. No API key needed. Prefer the `ddgs` CLI when installed; use the Python DDGS library only after verifying that `ddgs` is available in the current runtime.
 

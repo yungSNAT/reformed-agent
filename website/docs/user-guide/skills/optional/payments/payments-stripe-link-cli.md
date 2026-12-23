@@ -1,13 +1,13 @@
 ---
-title: "Stripe Link Cli — Agent payments via Stripe Link — cards, SPT, approvals"
-sidebar_label: "Stripe Link Cli"
+title: "Stripe Link CLI — Agent payments via Stripe Link — cards, SPT, approvals"
+sidebar_label: "Stripe Link CLI"
 description: "Agent payments via Stripe Link — cards, SPT, approvals"
 toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Stripe Link Cli
+# Stripe Link CLI
 
 Agent payments via Stripe Link — cards, SPT, approvals.
 

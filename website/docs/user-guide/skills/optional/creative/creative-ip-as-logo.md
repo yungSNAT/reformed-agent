@@ -1,13 +1,13 @@
 ---
-title: "Ip As Logo — Design minimal cute IP mascot marks readable at 32px"
-sidebar_label: "Ip As Logo"
+title: "IP As Logo — Design minimal cute IP mascot marks readable at 32px"
+sidebar_label: "IP As Logo"
 description: "Design minimal cute IP mascot marks readable at 32px"
 toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Ip As Logo
+# IP As Logo
 
 Design minimal cute IP mascot marks readable at 32px.
 

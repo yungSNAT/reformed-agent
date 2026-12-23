@@ -303,6 +303,29 @@ fn ticked(value: &Py) -> String {
         .join(", ")
 }
 
+/// Words whose usual spelling is not a capital followed by small letters. Each entry may differ
+/// from the skill's own name only in its capitals, so [`drop_title_h1`] still finds the title.
+const PROPER_WORDS: &str = "\
+    AI arXiv ASCII AudioCraft BCI CLI CLIP ComfyUI DCF debugpy DSPy DuckDuckGo EVM FAISS \
+    FastMCP FindMy FSDP GIF GitHub GitNexus GPU GraphQL here.now HuggingFace iMessage IP \
+    LBO LLaVA LLM LLMs macOS MCP MCPorter NeMo NeuroSkill OAuth OCR OpenClaw OpenCode \
+    OpenHands OpenHue OSINT OSS p5js PDF PEFT PowerPoint PPTX PR PyTorch QMD REST RL SDLC \
+    SearXNG SimPO SiYuan TensorRT TorchTitan TouchDesigner TRL TUI UX vLLM xurl YouTube";
+
+/// The name that readers see: `github-pr-workflow` becomes `GitHub PR Workflow`.
+fn display_name(name: &str) -> String {
+    title(&name.replace(['-', '_'], " "))
+        .split(' ')
+        .map(|word| {
+            PROPER_WORDS
+                .split(' ')
+                .find(|proper| proper.eq_ignore_ascii_case(word))
+                .unwrap_or(word)
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// The page prints `# {label}` itself, so a body that opens with the same H1
 /// would repeat it; drop that one line and keep everything else.
 fn drop_title_h1(body: &str, label: &str) -> String {
@@ -326,7 +349,7 @@ fn render_page(skill: &Skill, index: &BTreeMap<String, &Meta>, p: &Patterns) -> 
     if short.chars().count() > 160 {
         short = format!("{}...", take_chars(&short, 157));
     }
-    let display = title(&name.replace(['-', '_'], " "));
+    let display = display_name(&name);
     let hermes = fm
         .get("metadata")
         .filter(|m| truthy(m))
@@ -627,6 +650,19 @@ mod tests;
 #[cfg(test)]
 mod extra_tests {
     use super::*;
+
+    #[test]
+    fn skill_names_use_the_usual_capitals() {
+        for (name, shown) in [
+            ("github-pr-workflow", "GitHub PR Workflow"),
+            ("serving_llms-vllm", "Serving LLMs vLLM"),
+            ("here.now", "here.now"),
+            ("apple-notes", "Apple Notes"),
+            ("price-list", "Price List"),
+        ] {
+            assert_eq!(display_name(name), shown);
+        }
+    }
 
     #[test]
     fn skill_docs_edge_cases_cover_scalar_items_deep_layout_and_unclosed_sidebar() {

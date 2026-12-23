@@ -1,13 +1,13 @@
 ---
-title: "Pytorch Lightning"
-sidebar_label: "Pytorch Lightning"
+title: "PyTorch Lightning"
+sidebar_label: "PyTorch Lightning"
 description: "High-level PyTorch framework with Trainer class, automatic distributed training (DDP/FSDP/DeepSpeed), callbacks system, and minimal boilerplate"
 toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Pytorch Lightning
+# PyTorch Lightning
 
 High-level PyTorch framework with Trainer class, automatic distributed training (DDP/FSDP/DeepSpeed), callbacks system, and minimal boilerplate. Scales from laptop to supercomputer with same code. Use when you want clean training loops with built-in best practices.
 

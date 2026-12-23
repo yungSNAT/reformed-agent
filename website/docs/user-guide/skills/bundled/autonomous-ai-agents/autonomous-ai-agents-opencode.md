@@ -1,13 +1,13 @@
 ---
-title: "Opencode — Delegate coding to OpenCode CLI (features, PR review)"
-sidebar_label: "Opencode"
+title: "OpenCode — Delegate coding to OpenCode CLI (features, PR review)"
+sidebar_label: "OpenCode"
 description: "Delegate coding to OpenCode CLI (features, PR review)"
 toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Opencode
+# OpenCode
 
 Delegate coding to OpenCode CLI (features, PR review).
 

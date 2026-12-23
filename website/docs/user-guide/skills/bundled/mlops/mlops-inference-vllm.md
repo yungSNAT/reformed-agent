@@ -1,13 +1,13 @@
 ---
-title: "Serving Llms Vllm — vLLM: high-throughput LLM serving, OpenAI API, quantization"
-sidebar_label: "Serving Llms Vllm"
+title: "Serving LLMs vLLM — vLLM: high-throughput LLM serving, OpenAI API, quantization"
+sidebar_label: "Serving LLMs vLLM"
 description: "vLLM: high-throughput LLM serving, OpenAI API, quantization"
 toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Serving Llms Vllm
+# Serving LLMs vLLM
 
 vLLM: high-throughput LLM serving, OpenAI API, quantization.
 

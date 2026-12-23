@@ -1,13 +1,13 @@
 ---
-title: "Ascii Video — ASCII video: convert video/audio to colored ASCII MP4/GIF"
-sidebar_label: "Ascii Video"
+title: "ASCII Video — ASCII video: convert video/audio to colored ASCII MP4/GIF"
+sidebar_label: "ASCII Video"
 description: "ASCII video: convert video/audio to colored ASCII MP4/GIF"
 toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Ascii Video
+# ASCII Video
 
 ASCII video: convert video/audio to colored ASCII MP4/GIF.
 

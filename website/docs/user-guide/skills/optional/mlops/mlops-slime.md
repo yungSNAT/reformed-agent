@@ -1,13 +1,13 @@
 ---
-title: "Slime Rl Training — Provides guidance for LLM post-training with RL using slime, a Megatron+SGLang framework"
-sidebar_label: "Slime Rl Training"
+title: "Slime RL Training — Provides guidance for LLM post-training with RL using slime, a Megatron+SGLang framework"
+sidebar_label: "Slime RL Training"
 description: "Provides guidance for LLM post-training with RL using slime, a Megatron+SGLang framework"
 toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Slime Rl Training
+# Slime RL Training
 
 Provides guidance for LLM post-training with RL using slime, a Megatron+SGLang framework. Use when training GLM models, implementing custom data generation workflows, or needing tight Megatron-LM integration for RL scaling.
 

@@ -1,13 +1,13 @@
 ---
-title: "Pptx Author — Build PowerPoint decks headless with python-pptx"
-sidebar_label: "Pptx Author"
+title: "PPTX Author — Build PowerPoint decks headless with python-pptx"
+sidebar_label: "PPTX Author"
 description: "Build PowerPoint decks headless with python-pptx"
 toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Pptx Author
+# PPTX Author
 
 Build PowerPoint decks headless with python-pptx. Pairs with excel-author for model-backed decks where every number traces to a workbook cell. Use for pitch decks, IC memos, earnings notes.
 

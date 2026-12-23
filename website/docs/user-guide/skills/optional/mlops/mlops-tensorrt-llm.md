@@ -1,13 +1,13 @@
 ---
-title: "Tensorrt Llm — Optimizes LLM inference with NVIDIA TensorRT for maximum throughput and lowest latency"
-sidebar_label: "Tensorrt Llm"
+title: "TensorRT LLM — Optimizes LLM inference with NVIDIA TensorRT for maximum throughput and lowest latency"
+sidebar_label: "TensorRT LLM"
 description: "Optimizes LLM inference with NVIDIA TensorRT for maximum throughput and lowest latency"
 toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Tensorrt Llm
+# TensorRT LLM
 
 Optimizes LLM inference with NVIDIA TensorRT for maximum throughput and lowest latency. Use for production deployment on NVIDIA GPUs (A100/H100), when you need 10-100x faster inference than PyTorch, or for serving models with quantization (FP8/INT4), in-flight batching, and multi-GPU scaling.
 

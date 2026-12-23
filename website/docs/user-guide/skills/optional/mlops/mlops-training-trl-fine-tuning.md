@@ -1,13 +1,13 @@
 ---
-title: "Fine Tuning With Trl — TRL: SFT, DPO, PPO, GRPO, reward modeling for LLM RLHF"
-sidebar_label: "Fine Tuning With Trl"
+title: "Fine Tuning With TRL — TRL: SFT, DPO, PPO, GRPO, reward modeling for LLM RLHF"
+sidebar_label: "Fine Tuning With TRL"
 description: "TRL: SFT, DPO, PPO, GRPO, reward modeling for LLM RLHF"
 toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Fine Tuning With Trl
+# Fine Tuning With TRL
 
 TRL: SFT, DPO, PPO, GRPO, reward modeling for LLM RLHF.
 

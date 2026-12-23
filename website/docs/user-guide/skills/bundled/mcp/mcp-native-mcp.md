@@ -1,13 +1,13 @@
 ---
-title: "Native Mcp — MCP client: connect servers, register tools (stdio/HTTP)"
-sidebar_label: "Native Mcp"
+title: "Native MCP — MCP client: connect servers, register tools (stdio/HTTP)"
+sidebar_label: "Native MCP"
 description: "MCP client: connect servers, register tools (stdio/HTTP)"
 toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Native Mcp
+# Native MCP
 
 MCP client: connect servers, register tools (stdio/HTTP).
 

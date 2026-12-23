@@ -1,13 +1,13 @@
 ---
-title: "Openclaw Migration — Migrate a user's OpenClaw customization footprint into Hermes Agent"
-sidebar_label: "Openclaw Migration"
+title: "OpenClaw Migration — Migrate a user's OpenClaw customization footprint into Hermes Agent"
+sidebar_label: "OpenClaw Migration"
 description: "Migrate a user's OpenClaw customization footprint into Hermes Agent"
 toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Openclaw Migration
+# OpenClaw Migration
 
 Migrate a user's OpenClaw customization footprint into Hermes Agent. Imports Hermes-compatible memories, SOUL.md, command allowlists, user skills, and selected workspace assets from ~/.openclaw, then reports exactly what could not be migrated and why.
 

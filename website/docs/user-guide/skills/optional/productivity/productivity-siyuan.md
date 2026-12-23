@@ -1,13 +1,13 @@
 ---
-title: "Siyuan"
-sidebar_label: "Siyuan"
+title: "SiYuan"
+sidebar_label: "SiYuan"
 description: "SiYuan Note API for searching, reading, creating, and managing blocks and documents in a self-hosted knowledge base via curl"
 toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Siyuan
+# SiYuan
 
 SiYuan Note API for searching, reading, creating, and managing blocks and documents in a self-hosted knowledge base via curl.
 

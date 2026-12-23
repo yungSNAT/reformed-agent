@@ -1,13 +1,13 @@
 ---
-title: "Github Issues — Create, triage, label, assign GitHub issues via gh or REST"
-sidebar_label: "Github Issues"
+title: "GitHub Issues — Create, triage, label, assign GitHub issues via gh or REST"
+sidebar_label: "GitHub Issues"
 description: "Create, triage, label, assign GitHub issues via gh or REST"
 toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Github Issues
+# GitHub Issues
 
 Create, triage, label, assign GitHub issues via gh or REST.
 
