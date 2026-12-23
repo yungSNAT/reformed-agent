@@ -75,10 +75,10 @@ jobs:
         with:
           path: website/build
 
-  # CI skips the Rust tests when only a guide changed, so this runs the one that
-  # reads the guides.
+  # CI skips the Rust tests when only a guide changed, so this runs the ones that
+  # read the guides.
   settings:
-    name: Settings named in the guides
+    name: Settings and commands named in the guides
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -90,8 +90,10 @@ jobs:
           persist-credentials: false
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install
-      - name: Check that the code has each setting
-        run: cargo test --locked -p hermes-source-parity-tests --test documented_settings_contract
+      - name: Check the settings and slash commands against the code
+        run: >-
+          cargo test --locked -p hermes-source-parity-tests
+          --test documented_settings_contract --test slash_command_docs_contract
 
   deploy:
     if: github.ref == 'refs/heads/main'

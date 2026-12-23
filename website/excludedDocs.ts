@@ -76,7 +76,6 @@ export const deferred = [
   'reference/mcp-config-reference',
   'reference/model-catalog',
   'reference/profile-commands',
-  'reference/slash-commands',
   'reference/tools-reference',
   'reference/toolsets-reference',
   'user-guide/checkpoints-and-rollback',
