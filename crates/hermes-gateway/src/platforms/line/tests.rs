@@ -29,6 +29,9 @@ fn sign_line(secret: &str, body: &[u8]) -> String {
 #[path = "webhook_tests.rs"]
 mod webhook_tests;
 
+#[path = "delivery_tests.rs"]
+mod delivery_tests;
+
 #[test]
 fn config_and_url_validation_cover_extra_fields_and_errors() {
     let mut extra = HashMap::new();
@@ -498,7 +501,7 @@ async fn transport_timeout_and_protocol_error_classification() {
         .await
         .expect_err("timeout");
     drop(done_tx);
-    assert!(super::classify_transport_error("LINE", to_err)
+    assert!(super::delivery::classify_transport_error("LINE", to_err)
         .to_string()
         .contains("timed out"));
     let garbled = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -516,7 +519,7 @@ async fn transport_timeout_and_protocol_error_classification() {
         .send()
         .await
         .expect_err("protocol");
-    assert!(super::classify_transport_error("LINE", other_err)
+    assert!(super::delivery::classify_transport_error("LINE", other_err)
         .to_string()
         .contains("request failed before replying"));
 }

@@ -5,6 +5,7 @@
 //! falls back to metered push (`POST /v2/bot/message/push`), verifying inbound webhooks
 //! with constant-time `X-Line-Signature` (base64 HMAC-SHA256).
 
+mod delivery;
 pub mod webhook;
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -12,8 +13,8 @@ use std::fmt;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use reqwest::header::{HeaderValue, AUTHORIZATION, CONTENT_TYPE, RETRY_AFTER};
-use reqwest::{Client, StatusCode};
+use reqwest::header::HeaderValue;
+use reqwest::Client;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, Mutex, RwLock};
@@ -28,8 +29,8 @@ use crate::adapter::{
 };
 use crate::dm::DmManager;
 use crate::gateway::IncomingMessage;
-use crate::platforms::helpers::split_long_message;
 
+use self::delivery::text_messages;
 use self::webhook::{
     parse_line_events, strip_markdown_preserving_urls, validate_image_url, validate_line_base_url,
     verify_line_signature, LineInboundEvent,
@@ -363,89 +364,6 @@ impl LineAdapter {
         }
         seen.push_back(id);
     }
-
-    async fn post_line_messages(
-        &self,
-        chat_id: &str,
-        messages: &[Value],
-    ) -> Result<(), GatewayError> {
-        if chat_id.trim().is_empty() || chat_id.bytes().any(|b| b.is_ascii_control()) {
-            return Err(GatewayError::Platform("Invalid LINE chat_id".into()));
-        }
-        for batch in messages.chunks(LINE_MAX_MESSAGES_PER_CALL) {
-            let (endpoint, body) = match self.take_valid_reply_token(chat_id).await {
-                Some(reply_token) => (
-                    format!("{}/v2/bot/message/reply", self.api_base),
-                    json!({"replyToken": reply_token, "messages": batch}),
-                ),
-                None => (
-                    format!("{}/v2/bot/message/push", self.api_base),
-                    json!({"to": chat_id, "messages": batch}),
-                ),
-            };
-            let resp = self
-                .client
-                .post(&endpoint)
-                .header(AUTHORIZATION, self.auth_header.clone())
-                .header(CONTENT_TYPE, "application/json")
-                .json(&body)
-                .send()
-                .await
-                .map_err(|e| classify_transport_error("LINE send", e))?;
-            if !resp.status().is_success() {
-                return Err(classify_status_error(resp, "LINE send"));
-            }
-        }
-        Ok(())
-    }
-}
-
-#[derive(Clone, Copy)]
-enum TransportErrorKind {
-    Timeout,
-    Connect,
-    Other,
-}
-
-fn classify_transport_kind(label: &str, kind: TransportErrorKind) -> GatewayError {
-    let reason = match kind {
-        TransportErrorKind::Timeout => "request timed out",
-        TransportErrorKind::Connect => "connection failed",
-        TransportErrorKind::Other => "request failed before replying",
-    };
-    let message = format!("{label}: {reason}");
-    if matches!(kind, TransportErrorKind::Connect) {
-        GatewayError::ConnectionFailed(message)
-    } else {
-        GatewayError::SendFailed(message)
-    }
-}
-
-fn classify_transport_error(label: &str, err: reqwest::Error) -> GatewayError {
-    let kind = if err.is_timeout() {
-        TransportErrorKind::Timeout
-    } else if err.is_connect() {
-        TransportErrorKind::Connect
-    } else {
-        TransportErrorKind::Other
-    };
-    classify_transport_kind(label, kind)
-}
-
-fn classify_status_error(resp: reqwest::Response, label: &str) -> GatewayError {
-    let status = resp.status();
-    if status == StatusCode::TOO_MANY_REQUESTS {
-        let retry_after_secs = resp
-            .headers()
-            .get(RETRY_AFTER)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.trim().parse::<u64>().ok());
-        return GatewayError::RateLimited { retry_after_secs };
-    }
-    if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
-        return GatewayError::Auth(format!("{label}: HTTP {status}"));
-    }
-    GatewayError::SendFailed(format!("{label}: HTTP {status}"))
 }
 
 #[async_trait]
@@ -478,11 +396,8 @@ impl PlatformAdapter for LineAdapter {
         if rendered.trim().is_empty() {
             return Ok(());
         }
-        let messages: Vec<Value> = split_long_message(&rendered, MAX_LINE_BUBBLE_CHARS)
-            .into_iter()
-            .map(|chunk| json!({"type": "text", "text": chunk}))
-            .collect();
-        self.post_line_messages(chat_id, &messages).await
+        self.post_line_messages(chat_id, &text_messages(&rendered))
+            .await
     }
 
     async fn edit_message(
@@ -503,9 +418,7 @@ impl PlatformAdapter for LineAdapter {
         validate_image_url(image_url)?;
         let mut messages = Vec::new();
         if let Some(cap) = caption.map(str::trim).filter(|c| !c.is_empty()) {
-            for chunk in split_long_message(cap, MAX_LINE_BUBBLE_CHARS) {
-                messages.push(json!({"type": "text", "text": chunk}));
-            }
+            messages = text_messages(cap);
         }
         let url = image_url.trim();
         messages.push(json!({
