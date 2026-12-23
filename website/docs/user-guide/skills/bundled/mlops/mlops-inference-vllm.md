@@ -12,7 +12,7 @@ vLLM: high-throughput LLM serving, OpenAI API, quantization.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/mlops/inference/vllm` |

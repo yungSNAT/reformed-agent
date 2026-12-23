@@ -12,7 +12,7 @@ Pharmaceutical research assistant for drug discovery workflows. Search bioactive
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/research/drug-discovery` |
 | Path | `optional-skills/research/drug-discovery` |

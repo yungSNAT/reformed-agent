@@ -12,7 +12,7 @@ Generate wiki docs + Mermaid diagrams for any codebase.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/software-development/code-wiki` |
 | Path | `optional-skills/software-development/code-wiki` |

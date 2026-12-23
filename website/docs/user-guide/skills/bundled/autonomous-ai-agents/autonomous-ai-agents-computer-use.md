@@ -12,7 +12,7 @@ Drive the desktop background-first; escalate on signal.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/autonomous-ai-agents/computer-use` |

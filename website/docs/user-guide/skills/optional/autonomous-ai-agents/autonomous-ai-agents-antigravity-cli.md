@@ -12,7 +12,7 @@ Operate the Antigravity CLI (agy): plugins, auth, sandbox.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/autonomous-ai-agents/antigravity-cli` |
 | Path | `optional-skills/autonomous-ai-agents/antigravity-cli` |

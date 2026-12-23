@@ -12,7 +12,7 @@ ASCII art: pyfiglet, cowsay, boxes, image-to-ascii.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/creative/ascii-art` |

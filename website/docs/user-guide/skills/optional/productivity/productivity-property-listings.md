@@ -12,7 +12,7 @@ Present property and rental listings as desktop cards.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/productivity/property-listings` |
 | Path | `optional-skills/productivity/property-listings` |

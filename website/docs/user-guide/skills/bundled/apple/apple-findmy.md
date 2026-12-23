@@ -12,7 +12,7 @@ Track Apple devices/AirTags via FindMy.app on macOS.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/apple/findmy` |

@@ -12,7 +12,7 @@ Unsloth: 2-5x faster LoRA/QLoRA fine-tuning, less VRAM.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/mlops/training/unsloth` |
 | Path | `optional-skills/mlops/training/unsloth` |

@@ -12,7 +12,7 @@ Create HTML-based video compositions, animated title cards, social overlays, cap
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/creative/hyperframes` |
 | Path | `optional-skills/creative/hyperframes` |

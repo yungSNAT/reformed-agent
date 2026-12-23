@@ -12,7 +12,7 @@ Stock quotes, history, search, compare, crypto via Yahoo.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/finance/stocks` |
 | Path | `optional-skills/finance/stocks` |

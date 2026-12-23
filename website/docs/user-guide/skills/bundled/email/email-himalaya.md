@@ -12,7 +12,7 @@ Himalaya CLI: IMAP/SMTP email from terminal.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/email/himalaya` |

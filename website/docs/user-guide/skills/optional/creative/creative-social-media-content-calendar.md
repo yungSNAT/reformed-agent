@@ -12,7 +12,7 @@ Plan multi-platform social campaigns: briefs to posting.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/creative/social-media-content-calendar` |
 | Path | `optional-skills/creative/social-media-content-calendar` |

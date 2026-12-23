@@ -12,7 +12,7 @@ llama.cpp local GGUF inference + HF Hub model discovery.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/mlops/inference/llama-cpp` |

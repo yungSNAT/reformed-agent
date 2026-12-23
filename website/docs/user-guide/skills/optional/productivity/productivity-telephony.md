@@ -12,7 +12,7 @@ Give Hermes phone capabilities without core tool changes. Provision and persist 
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/productivity/telephony` |
 | Path | `optional-skills/productivity/telephony` |

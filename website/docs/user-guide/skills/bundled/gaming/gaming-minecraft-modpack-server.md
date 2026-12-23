@@ -12,7 +12,7 @@ Host modded Minecraft servers (CurseForge, Modrinth).
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/gaming/minecraft-modpack-server` |

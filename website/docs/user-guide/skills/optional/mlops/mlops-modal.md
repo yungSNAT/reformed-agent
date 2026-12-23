@@ -12,7 +12,7 @@ Serverless GPU cloud platform for running ML workloads. Use when you need on-dem
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/mlops/modal` |
 | Path | `optional-skills/mlops/modal` |

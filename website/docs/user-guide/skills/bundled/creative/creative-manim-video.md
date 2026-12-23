@@ -12,7 +12,7 @@ Manim CE animations: 3Blue1Brown math/algo videos.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/creative/manim-video` |

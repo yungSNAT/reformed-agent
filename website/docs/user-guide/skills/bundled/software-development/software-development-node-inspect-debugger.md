@@ -12,7 +12,7 @@ Debug Node.js via --inspect + Chrome DevTools Protocol CLI.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/software-development/node-inspect-debugger` |

@@ -12,7 +12,7 @@ Build comparable company analysis in Excel — operating metrics, valuation mult
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/finance/comps-analysis` |
 | Path | `optional-skills/finance/comps-analysis` |

@@ -12,7 +12,7 @@ Build and inspect large embedding visualizations with Apple's Embedding Atlas (P
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/creative/embedding-atlas` |
 | Path | `optional-skills/creative/embedding-atlas` |

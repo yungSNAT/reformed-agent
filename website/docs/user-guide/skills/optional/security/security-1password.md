@@ -12,7 +12,7 @@ Set up and use 1Password CLI (op). Use when installing the CLI, enabling desktop
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/security/1password` |
 | Path | `optional-skills/security/1password` |

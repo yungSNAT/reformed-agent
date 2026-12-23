@@ -12,7 +12,7 @@ Build fully-integrated 3-statement models (IS, BS, CF) in Excel with working cap
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/finance/3-statement-model` |
 | Path | `optional-skills/finance/3-statement-model` |

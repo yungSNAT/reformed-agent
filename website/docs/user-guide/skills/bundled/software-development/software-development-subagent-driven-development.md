@@ -12,7 +12,7 @@ Execute plans via delegate_task subagents (2-stage review).
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/software-development/subagent-driven-development` |

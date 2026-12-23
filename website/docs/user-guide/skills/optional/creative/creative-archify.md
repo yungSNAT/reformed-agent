@@ -12,7 +12,7 @@ Validated interactive HTML diagrams, upstream-maintained.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/creative/archify` |
 | Path | `optional-skills/creative/archify` |

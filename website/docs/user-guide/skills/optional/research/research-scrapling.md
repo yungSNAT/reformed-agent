@@ -12,7 +12,7 @@ Web scraping with Scrapling - HTTP fetching, stealth browser automation, Cloudfl
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/research/scrapling` |
 | Path | `optional-skills/research/scrapling` |

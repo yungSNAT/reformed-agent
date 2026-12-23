@@ -12,7 +12,7 @@ Embed alibaba/page-agent into your own web application — a pure-JavaScript in-
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/web-development/page-agent` |
 | Path | `optional-skills/web-development/page-agent` |

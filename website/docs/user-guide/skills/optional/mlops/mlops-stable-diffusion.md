@@ -12,7 +12,7 @@ State-of-the-art text-to-image generation with Stable Diffusion models via Huggi
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/mlops/stable-diffusion` |
 | Path | `optional-skills/mlops/stable-diffusion` |

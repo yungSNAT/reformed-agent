@@ -12,7 +12,7 @@ Frontend design guidance, upstream-maintained (impeccable).
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/creative/impeccable` |
 | Path | `optional-skills/creative/impeccable` |

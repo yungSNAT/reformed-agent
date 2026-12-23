@@ -12,7 +12,7 @@ ASCII video: convert video/audio to colored ASCII MP4/GIF.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/creative/ascii-video` |

@@ -12,7 +12,7 @@ Humanize text: strip AI-isms and add real voice.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/creative/humanizer` |

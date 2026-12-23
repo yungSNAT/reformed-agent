@@ -12,7 +12,7 @@ Build, test, inspect, install, and deploy MCP servers with FastMCP in Python. Us
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/mcp/fastmcp` |
 | Path | `optional-skills/mcp/fastmcp` |

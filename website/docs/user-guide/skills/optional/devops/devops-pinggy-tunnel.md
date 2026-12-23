@@ -12,7 +12,7 @@ Zero-install localhost tunnels over SSH via Pinggy.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/devops/pinggy-tunnel` |
 | Path | `optional-skills/devops/pinggy-tunnel` |

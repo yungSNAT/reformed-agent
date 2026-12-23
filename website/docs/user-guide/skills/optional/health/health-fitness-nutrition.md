@@ -12,7 +12,7 @@ Gym workout planner and nutrition tracker. Search 690+ exercises by muscle, equi
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/health/fitness-nutrition` |
 | Path | `optional-skills/health/fitness-nutrition` |

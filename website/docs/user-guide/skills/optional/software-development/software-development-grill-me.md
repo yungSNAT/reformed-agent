@@ -12,7 +12,7 @@ Adversarial plan interview before implementation.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/software-development/grill-me` |
 | Path | `optional-skills/software-development/grill-me` |

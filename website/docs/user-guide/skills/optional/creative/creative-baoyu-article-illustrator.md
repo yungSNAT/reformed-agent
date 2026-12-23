@@ -12,7 +12,7 @@ Article illustrations: type × style × palette consistency.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/creative/baoyu-article-illustrator` |
 | Path | `optional-skills/creative/baoyu-article-illustrator` |

@@ -12,7 +12,7 @@ Rewrite text to ASD-STE100 Simplified Technical English.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/creative/simple-english` |
 | Path | `optional-skills/creative/simple-english` |

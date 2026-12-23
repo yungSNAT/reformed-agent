@@ -12,7 +12,7 @@ Provides guidance for LLM post-training with RL using slime, a Megatron+SGLang f
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/mlops/slime` |
 | Path | `optional-skills/mlops/slime` |

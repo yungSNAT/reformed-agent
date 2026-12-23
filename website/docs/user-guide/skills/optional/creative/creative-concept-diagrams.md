@@ -12,7 +12,7 @@ Generate flat, minimal light/dark-aware SVG diagrams as standalone HTML files, u
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/creative/concept-diagrams` |
 | Path | `optional-skills/creative/concept-diagrams` |

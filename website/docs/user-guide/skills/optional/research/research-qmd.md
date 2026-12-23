@@ -12,7 +12,7 @@ Search personal knowledge bases, notes, docs, and meeting transcripts locally us
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/research/qmd` |
 | Path | `optional-skills/research/qmd` |

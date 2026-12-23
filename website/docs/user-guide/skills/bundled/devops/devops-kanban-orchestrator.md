@@ -12,7 +12,7 @@ Decomposition playbook + specialist-roster conventions + anti-temptation rules f
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/devops/kanban-orchestrator` |

@@ -12,7 +12,7 @@ Build auditable Excel workbooks headless with openpyxl — blue/black/green cell
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/finance/excel-author` |
 | Path | `optional-skills/finance/excel-author` |

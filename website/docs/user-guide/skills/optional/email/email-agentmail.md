@@ -12,7 +12,7 @@ Give the agent its own dedicated email inbox via AgentMail. Send, receive, and m
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/email/agentmail` |
 | Path | `optional-skills/email/agentmail` |

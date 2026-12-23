@@ -12,7 +12,7 @@ Axolotl: YAML LLM fine-tuning (LoRA, DPO, GRPO).
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/mlops/training/axolotl` |
 | Path | `optional-skills/mlops/training/axolotl` |

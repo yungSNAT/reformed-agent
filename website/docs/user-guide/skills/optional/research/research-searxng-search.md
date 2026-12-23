@@ -12,7 +12,7 @@ Free meta-search via SearXNG — aggregates results from 70+ search engines. Sel
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/research/searxng-search` |
 | Path | `optional-skills/research/searxng-search` |

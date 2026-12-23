@@ -12,7 +12,7 @@ High-level PyTorch framework with Trainer class, automatic distributed training 
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/mlops/pytorch-lightning` |
 | Path | `optional-skills/mlops/pytorch-lightning` |

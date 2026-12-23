@@ -12,7 +12,7 @@ High-performance vector similarity search engine for RAG and semantic search. Us
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/mlops/qdrant` |
 | Path | `optional-skills/mlops/qdrant` |

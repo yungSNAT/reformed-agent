@@ -12,7 +12,7 @@ description: "54 real design systems (Stripe, Linear, Vercel) as HTML/CSS"
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/creative/popular-web-designs` |

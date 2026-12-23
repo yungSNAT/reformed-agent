@@ -12,7 +12,7 @@ Extract structured data from LLM responses with Pydantic validation, retry faile
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/mlops/instructor` |
 | Path | `optional-skills/mlops/instructor` |

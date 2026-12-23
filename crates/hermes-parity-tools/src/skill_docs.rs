@@ -404,7 +404,7 @@ fn render_page(skill: &Skill, index: &BTreeMap<String, &Meta>, p: &Patterns) -> 
     format!(
         "---\ntitle: \"{fm_title}\"\nsidebar_label: \"{label}\"\ndescription: \"{fm_desc}\"\n---\n\n\
          {GENERATED_NOTE}\n\n# {display}\n\n{description}\n\n## Skill metadata\n\n\
-         | | |\n|---|---|\n{info}\n\n## Reference: full SKILL.md\n\n:::info\n\
+         | Field | Value |\n|---|---|\n{info}\n\n## Reference: full SKILL.md\n\n:::info\n\
          The following is the complete skill definition that Reformed Agent loads when this skill is triggered. \
          This is what the agent sees as instructions when the skill is active.\n:::\n\n\
          The commands, `~/.hermes` paths and Python below are the skill's own instructions, \

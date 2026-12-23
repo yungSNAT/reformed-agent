@@ -12,7 +12,7 @@ Plan mode: write markdown plan to .hermes/plans/, no exec.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/software-development/plan` |

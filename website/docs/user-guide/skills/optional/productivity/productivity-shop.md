@@ -12,7 +12,7 @@ Shop catalog search, checkout, order tracking, returns.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/productivity/shop` |
 | Path | `optional-skills/productivity/shop` |

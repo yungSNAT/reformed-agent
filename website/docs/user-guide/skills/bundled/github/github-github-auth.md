@@ -12,7 +12,7 @@ GitHub auth setup: HTTPS tokens, SSH keys, gh CLI login.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/github/github-auth` |

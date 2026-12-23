@@ -12,7 +12,7 @@ Optional vendor skill for Parallel CLI — agent-native web search, extraction, 
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/research/parallel-cli` |
 | Path | `optional-skills/research/parallel-cli` |

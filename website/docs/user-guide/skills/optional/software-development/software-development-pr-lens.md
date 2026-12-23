@@ -12,7 +12,7 @@ Draw code changes as animated architecture/data-flow SVGs.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/software-development/pr-lens` |
 | Path | `optional-skills/software-development/pr-lens` |

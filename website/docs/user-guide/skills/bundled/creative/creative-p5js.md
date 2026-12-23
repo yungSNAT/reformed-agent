@@ -12,7 +12,7 @@ p5.js sketches: gen art, shaders, interactive, 3D.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/creative/p5js` |

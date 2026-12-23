@@ -12,7 +12,7 @@ Large Language and Vision Assistant. Enables visual instruction tuning and image
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/mlops/llava` |
 | Path | `optional-skills/mlops/llava` |

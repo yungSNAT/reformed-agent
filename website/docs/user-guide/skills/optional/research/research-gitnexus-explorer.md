@@ -12,7 +12,7 @@ Index a codebase with GitNexus and serve an interactive knowledge graph via web 
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/research/gitnexus-explorer` |
 | Path | `optional-skills/research/gitnexus-explorer` |

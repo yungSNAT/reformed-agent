@@ -12,7 +12,7 @@ Search arXiv papers by keyword, author, category, or ID.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/research/arxiv` |

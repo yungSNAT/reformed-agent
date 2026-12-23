@@ -12,7 +12,7 @@ Poll RSS, JSON APIs, and GitHub with watermark dedup.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/devops/watchers` |
 | Path | `optional-skills/devops/watchers` |

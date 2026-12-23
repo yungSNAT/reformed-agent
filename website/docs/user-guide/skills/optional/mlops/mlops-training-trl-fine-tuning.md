@@ -12,7 +12,7 @@ TRL: SFT, DPO, PPO, GRPO, reward modeling for LLM RLHF.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/mlops/training/trl-fine-tuning` |
 | Path | `optional-skills/mlops/training/trl-fine-tuning` |

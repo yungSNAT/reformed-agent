@@ -12,7 +12,7 @@ Deploy a Worker live, no account, via wrangler --temporary.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/web-development/cloudflare-temporary-deploy` |
 | Path | `optional-skills/web-development/cloudflare-temporary-deploy` |

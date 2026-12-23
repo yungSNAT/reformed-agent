@@ -15,7 +15,7 @@ Inspired by RAPTOR's 1800+ line OSS Forensics system.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/security/oss-forensics` |
 | Path | `optional-skills/security/oss-forensics` |

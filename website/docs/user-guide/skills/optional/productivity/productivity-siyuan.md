@@ -12,7 +12,7 @@ SiYuan Note API for searching, reading, creating, and managing blocks and docume
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/productivity/siyuan` |
 | Path | `optional-skills/productivity/siyuan` |

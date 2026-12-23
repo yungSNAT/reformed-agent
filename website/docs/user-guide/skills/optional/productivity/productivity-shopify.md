@@ -12,7 +12,7 @@ Shopify Admin & Storefront GraphQL APIs via curl. Products, orders, customers, i
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/productivity/shopify` |
 | Path | `optional-skills/productivity/shopify` |

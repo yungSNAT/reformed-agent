@@ -12,7 +12,7 @@ Generate real meme images by picking a template and overlaying text with Pillow.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/creative/meme-generation` |
 | Path | `optional-skills/creative/meme-generation` |

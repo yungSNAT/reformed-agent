@@ -12,7 +12,7 @@ Control and debug TouchDesigner projects through MCP-backed tooling for scene gr
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/creative/touchdesigner-mcp` |
 | Path | `optional-skills/creative/touchdesigner-mcp` |

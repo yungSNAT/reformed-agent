@@ -12,7 +12,7 @@ Turn a handwriting photo into an installable TTF font.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/creative/draw-your-font` |
 | Path | `optional-skills/creative/draw-your-font` |

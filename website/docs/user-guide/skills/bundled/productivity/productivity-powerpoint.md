@@ -12,7 +12,7 @@ Create, read, edit .pptx decks, slides, notes, templates.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/productivity/powerpoint` |

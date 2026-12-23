@@ -12,7 +12,7 @@ Build PowerPoint decks headless with python-pptx. Pairs with excel-author for mo
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/finance/pptx-author` |
 | Path | `optional-skills/finance/pptx-author` |

@@ -12,7 +12,7 @@ Generate ideas via named methods from creative practice.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/creative/creative-ideation` |

@@ -12,7 +12,7 @@ Facebook's library for efficient similarity search and clustering of dense vecto
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/mlops/faiss` |
 | Path | `optional-skills/mlops/faiss` |

@@ -12,7 +12,7 @@ Spaced-repetition flashcard system. Create cards from facts or text, chat with f
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/productivity/memento-flashcards` |
 | Path | `optional-skills/productivity/memento-flashcards` |

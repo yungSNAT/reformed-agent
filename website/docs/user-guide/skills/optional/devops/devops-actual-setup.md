@@ -12,7 +12,7 @@ Set up Actual Computer (actual.inc) inference in Hermes.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/devops/actual-setup` |
 | Path | `optional-skills/devops/actual-setup` |

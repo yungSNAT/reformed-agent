@@ -12,7 +12,7 @@ AudioCraft: MusicGen text-to-music, AudioGen text-to-sound.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/mlops/models/audiocraft` |

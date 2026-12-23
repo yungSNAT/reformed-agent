@@ -12,7 +12,7 @@ Box manages cloud files, sharing, search, and metadata.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/productivity/box` |
 | Path | `optional-skills/productivity/box` |

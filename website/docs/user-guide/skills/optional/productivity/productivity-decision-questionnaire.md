@@ -12,7 +12,7 @@ Turn an unanswerable decision into a questionnaire doc.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/productivity/decision-questionnaire` |
 | Path | `optional-skills/productivity/decision-questionnaire` |

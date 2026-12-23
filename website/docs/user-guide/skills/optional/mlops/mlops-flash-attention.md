@@ -12,7 +12,7 @@ Optimizes transformer attention with Flash Attention for 2-4x speedup and 10-20x
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/mlops/flash-attention` |
 | Path | `optional-skills/mlops/flash-attention` |

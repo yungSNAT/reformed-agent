@@ -12,7 +12,7 @@ Provision SaaS services + sync creds via Stripe Projects.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/payments/stripe-projects` |
 | Path | `optional-skills/payments/stripe-projects` |

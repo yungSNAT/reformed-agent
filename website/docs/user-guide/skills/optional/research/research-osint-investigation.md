@@ -12,7 +12,7 @@ Public-records OSINT investigation framework — SEC EDGAR filings, USAspending 
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/research/osint-investigation` |
 | Path | `optional-skills/research/osint-investigation` |

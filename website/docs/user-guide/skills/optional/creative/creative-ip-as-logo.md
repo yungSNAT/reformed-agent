@@ -12,7 +12,7 @@ Design minimal cute IP mascot marks readable at 32px.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/creative/ip-as-logo` |
 | Path | `optional-skills/creative/ip-as-logo` |

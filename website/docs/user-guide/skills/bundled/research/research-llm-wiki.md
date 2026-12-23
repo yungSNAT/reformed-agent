@@ -12,7 +12,7 @@ Karpathy's LLM Wiki: build/query interlinked markdown KB.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/research/llm-wiki` |

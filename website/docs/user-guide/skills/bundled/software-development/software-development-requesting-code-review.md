@@ -12,7 +12,7 @@ Pre-commit review: security scan, quality gates, auto-fix.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/software-development/requesting-code-review` |

@@ -12,7 +12,7 @@ Hyperliquid market data, account history, trade review.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/blockchain/hyperliquid` |
 | Path | `optional-skills/blockchain/hyperliquid` |

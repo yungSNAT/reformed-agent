@@ -12,7 +12,7 @@ Dark-themed SVG architecture/cloud/infra diagrams as HTML.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/creative/architecture-diagram` |

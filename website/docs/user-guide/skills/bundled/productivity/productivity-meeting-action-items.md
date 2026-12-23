@@ -12,7 +12,7 @@ Turn meeting notes into cited decisions, owners, tickets.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/productivity/meeting-action-items` |

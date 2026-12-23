@@ -12,7 +12,7 @@ Spotify: play, search, queue, manage playlists and devices.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/media/spotify` |

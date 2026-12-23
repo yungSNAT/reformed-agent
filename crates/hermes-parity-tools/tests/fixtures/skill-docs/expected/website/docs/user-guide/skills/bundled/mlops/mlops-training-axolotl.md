@@ -12,7 +12,7 @@ Long catalog text Long catalog text Long catalog text Long catalog text Long cat
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/mlops/training/axolotl` |

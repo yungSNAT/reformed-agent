@@ -12,7 +12,7 @@ Build accretion/dilution (merger) models in Excel — pro-forma P&L, synergies, 
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/finance/merger-model` |
 | Path | `optional-skills/finance/merger-model` |

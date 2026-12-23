@@ -12,7 +12,7 @@ Create, triage, label, assign GitHub issues via gh or REST.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/github/github-issues` |

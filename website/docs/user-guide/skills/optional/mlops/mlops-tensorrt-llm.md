@@ -12,7 +12,7 @@ Optimizes LLM inference with NVIDIA TensorRT for maximum throughput and lowest l
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/mlops/tensorrt-llm` |
 | Path | `optional-skills/mlops/tensorrt-llm` |

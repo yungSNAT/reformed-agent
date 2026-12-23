@@ -12,7 +12,7 @@ X/Twitter via xurl CLI: post, search, DM, media, v2 API.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/social-media/xurl` |

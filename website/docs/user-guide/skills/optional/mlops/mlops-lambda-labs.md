@@ -12,7 +12,7 @@ Reserved and on-demand GPU cloud instances for ML training and inference. Use wh
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/mlops/lambda-labs` |
 | Path | `optional-skills/mlops/lambda-labs` |

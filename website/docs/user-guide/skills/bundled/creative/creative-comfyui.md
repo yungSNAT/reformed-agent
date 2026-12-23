@@ -12,7 +12,7 @@ Generate images, video, and audio with ComfyUI — install, launch, manage nodes
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/creative/comfyui` |

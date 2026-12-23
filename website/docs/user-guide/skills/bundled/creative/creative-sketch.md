@@ -12,7 +12,7 @@ Throwaway HTML mockups: 2-3 design variants to compare.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/creative/sketch` |

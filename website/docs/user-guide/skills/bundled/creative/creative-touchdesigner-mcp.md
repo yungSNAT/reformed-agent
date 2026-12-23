@@ -12,7 +12,7 @@ Control a running TouchDesigner instance via twozero MCP — create operators, s
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/creative/touchdesigner-mcp` |

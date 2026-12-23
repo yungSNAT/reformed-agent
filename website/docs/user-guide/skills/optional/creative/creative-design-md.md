@@ -12,7 +12,7 @@ Author, lint, diff, and export DESIGN.md files (Google's open-source format for 
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/creative/design-md` |
 | Path | `optional-skills/creative/design-md` |

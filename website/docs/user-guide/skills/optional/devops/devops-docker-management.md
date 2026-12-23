@@ -12,7 +12,7 @@ Manage Docker containers, images, volumes, networks, and Compose stacks — life
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/devops/docker-management` |
 | Path | `optional-skills/devops/docker-management` |

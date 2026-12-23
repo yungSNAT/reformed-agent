@@ -12,7 +12,7 @@ Watch named companies for material news; cited digests.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/research/competitor-news-monitor` |

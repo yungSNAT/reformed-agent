@@ -12,7 +12,7 @@ Build, test, and debug Hermes Agent RL environments for Atropos training. Covers
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/mlops/hermes-atropos-environments` |
 | Path | `optional-skills/mlops/hermes-atropos-environments` |

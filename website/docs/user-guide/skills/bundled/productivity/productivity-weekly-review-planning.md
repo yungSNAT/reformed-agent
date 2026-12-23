@@ -12,7 +12,7 @@ Weekly reset: commitments, stalled work, next-week plan.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/productivity/weekly-review-planning` |

@@ -12,7 +12,7 @@ Agent payments via Stripe Link — cards, SPT, approvals.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/payments/stripe-link-cli` |
 | Path | `optional-skills/payments/stripe-link-cli` |

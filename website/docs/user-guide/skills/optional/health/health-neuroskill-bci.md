@@ -12,7 +12,7 @@ Connect to a running NeuroSkill instance and incorporate the user's real-time co
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/health/neuroskill-bci` |
 | Path | `optional-skills/health/neuroskill-bci` |

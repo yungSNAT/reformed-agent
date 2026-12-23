@@ -12,7 +12,7 @@ Yuanbao (元宝) groups: @mention users, query info/members.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/yuanbao` |

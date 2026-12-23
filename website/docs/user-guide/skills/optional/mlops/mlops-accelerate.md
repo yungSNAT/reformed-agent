@@ -12,7 +12,7 @@ Simplest distributed training API. 4 lines to add distributed support to any PyT
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/mlops/accelerate` |
 | Path | `optional-skills/mlops/accelerate` |

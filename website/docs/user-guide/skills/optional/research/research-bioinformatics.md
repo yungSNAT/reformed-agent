@@ -12,7 +12,7 @@ Gateway to 400+ bioinformatics skills from bioSkills and ClawBio. Covers genomic
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/research/bioinformatics` |
 | Path | `optional-skills/research/bioinformatics` |

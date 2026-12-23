@@ -12,7 +12,7 @@ Read-only EVM client: wallets, tokens, gas across 8 chains.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/blockchain/evm` |
 | Path | `optional-skills/blockchain/evm` |

@@ -12,7 +12,7 @@ Infographics: 21 layouts x 21 styles (信息图, 可视化).
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/creative/baoyu-infographic` |

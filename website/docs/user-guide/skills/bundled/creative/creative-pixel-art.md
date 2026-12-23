@@ -12,7 +12,7 @@ Pixel art w/ era palettes (NES, Game Boy, PICO-8).
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/creative/pixel-art` |

@@ -12,7 +12,7 @@ Build institutional-quality DCF valuation models in Excel — revenue projection
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/finance/dcf-model` |
 | Path | `optional-skills/finance/dcf-model` |

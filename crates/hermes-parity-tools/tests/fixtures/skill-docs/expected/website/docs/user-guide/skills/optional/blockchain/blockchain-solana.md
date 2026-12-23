@@ -12,7 +12,7 @@ description: ". Starts with a period"
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/blockchain/solana` |
 | Path | `optional-skills/blockchain/solana` |

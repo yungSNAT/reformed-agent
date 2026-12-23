@@ -12,7 +12,7 @@ Delegate coding to OpenAI Codex CLI (features, PRs).
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/autonomous-ai-agents/codex` |

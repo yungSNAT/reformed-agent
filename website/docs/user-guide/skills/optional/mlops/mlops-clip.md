@@ -12,7 +12,7 @@ OpenAI's model connecting vision and language. Enables zero-shot image classific
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/mlops/clip` |
 | Path | `optional-skills/mlops/clip` |

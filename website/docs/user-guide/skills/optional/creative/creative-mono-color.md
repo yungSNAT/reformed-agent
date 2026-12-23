@@ -12,7 +12,7 @@ Generate one- or two-ink editorial print poster images.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/creative/mono-color` |
 | Path | `optional-skills/creative/mono-color` |

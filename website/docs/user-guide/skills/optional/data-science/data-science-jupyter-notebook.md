@@ -12,7 +12,7 @@ Iterative Python via live Jupyter kernel (hamelnb).
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/data-science/jupyter-notebook` |
 | Path | `optional-skills/data-science/jupyter-notebook` |

@@ -12,7 +12,7 @@ W&B: log ML experiments, sweeps, model registry, dashboards.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/mlops/evaluation/weights-and-biases` |

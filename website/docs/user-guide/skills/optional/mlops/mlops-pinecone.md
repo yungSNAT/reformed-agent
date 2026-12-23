@@ -12,7 +12,7 @@ Managed vector database for production AI applications. Fully managed, auto-scal
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/mlops/pinecone` |
 | Path | `optional-skills/mlops/pinecone` |

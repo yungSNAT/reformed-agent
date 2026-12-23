@@ -12,7 +12,7 @@ Build stunning 3D scenes via a concept-art fidelity loop.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/creative/dream-loop` |
 | Path | `optional-skills/creative/dream-loop` |

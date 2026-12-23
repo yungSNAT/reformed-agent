@@ -12,7 +12,7 @@ Simple Preference Optimization for LLM alignment. Reference-free alternative to 
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/mlops/simpo` |
 | Path | `optional-skills/mlops/simpo` |

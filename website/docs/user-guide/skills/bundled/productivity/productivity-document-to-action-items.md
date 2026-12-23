@@ -12,7 +12,7 @@ Extract cited obligations, deadlines, tasks from documents.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/productivity/document-to-action-items` |

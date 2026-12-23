@@ -12,7 +12,7 @@ Configure, extend, or contribute to Hermes Agent.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/autonomous-ai-agents/hermes-agent` |

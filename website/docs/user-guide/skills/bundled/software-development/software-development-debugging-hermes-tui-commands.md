@@ -12,7 +12,7 @@ Debug Hermes TUI slash commands: Python, gateway, Ink UI.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/software-development/debugging-hermes-tui-commands` |

@@ -12,7 +12,7 @@ Airtable REST API via curl. Records CRUD, filters, upserts.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/productivity/airtable` |

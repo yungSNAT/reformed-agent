@@ -12,7 +12,7 @@ Pay HTTP 402 APIs via Machine Payments Protocol (MPP).
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/payments/mpp-agent` |
 | Path | `optional-skills/payments/mpp-agent` |

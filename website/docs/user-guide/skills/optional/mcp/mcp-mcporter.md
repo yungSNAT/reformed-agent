@@ -12,7 +12,7 @@ Use the mcporter CLI to list, configure, auth, and call MCP servers/tools direct
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/mcp/mcporter` |
 | Path | `optional-skills/mcp/mcporter` |

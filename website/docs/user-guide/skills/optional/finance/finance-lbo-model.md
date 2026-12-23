@@ -12,7 +12,7 @@ Build leveraged buyout models in Excel — sources & uses, debt schedule, cash s
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/finance/lbo-model` |
 | Path | `optional-skills/finance/lbo-model` |

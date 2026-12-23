@@ -12,7 +12,7 @@ Search/download GIFs from Tenor via curl + jq.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/media/gif-search` |

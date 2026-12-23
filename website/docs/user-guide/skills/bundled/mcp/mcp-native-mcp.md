@@ -12,7 +12,7 @@ MCP client: connect servers, register tools (stdio/HTTP).
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/mcp/native-mcp` |

@@ -12,7 +12,7 @@ Build self-updating dashboards from live sources.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/productivity/live-dashboard` |
 | Path | `optional-skills/productivity/live-dashboard` |

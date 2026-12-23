@@ -12,7 +12,7 @@ Query Solana blockchain data with USD pricing — wallet balances, token portfol
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/blockchain/solana` |
 | Path | `optional-skills/blockchain/solana` |

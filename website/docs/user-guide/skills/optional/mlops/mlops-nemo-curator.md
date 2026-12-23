@@ -12,7 +12,7 @@ GPU-accelerated data curation for LLM training. Supports text/image/video/audio.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/mlops/nemo-curator` |
 | Path | `optional-skills/mlops/nemo-curator` |

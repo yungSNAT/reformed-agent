@@ -12,7 +12,7 @@ Publish static sites to &#123;slug&#125;.here.now and store private files in clo
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/productivity/here-now` |
 | Path | `optional-skills/productivity/here-now` |

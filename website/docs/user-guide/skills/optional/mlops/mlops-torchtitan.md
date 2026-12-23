@@ -12,7 +12,7 @@ Provides PyTorch-native distributed LLM pretraining using torchtitan with 4D par
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/mlops/torchtitan` |
 | Path | `optional-skills/mlops/torchtitan` |

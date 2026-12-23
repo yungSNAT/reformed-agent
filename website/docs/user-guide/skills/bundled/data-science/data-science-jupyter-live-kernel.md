@@ -12,7 +12,7 @@ Iterative Python via live Jupyter kernel (hamelnb).
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/data-science/jupyter-live-kernel` |

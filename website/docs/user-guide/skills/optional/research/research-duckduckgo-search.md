@@ -12,7 +12,7 @@ Free web search via DuckDuckGo — text, news, images, videos. No API key needed
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/research/duckduckgo-search` |
 | Path | `optional-skills/research/duckduckgo-search` |

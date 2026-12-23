@@ -15,7 +15,7 @@ Space. Works with any tool-capable model. Load this skill whenever the
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/apple/macos-computer-use` |

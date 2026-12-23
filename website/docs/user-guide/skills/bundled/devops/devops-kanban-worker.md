@@ -12,7 +12,7 @@ Pitfalls, examples, and edge cases for Hermes Kanban workers. The lifecycle itse
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/devops/kanban-worker` |

@@ -12,7 +12,7 @@ Structured decision-making framework for technical proposals and trade-off analy
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/communication/one-three-one-rule` |
 | Path | `optional-skills/communication/one-three-one-rule` |

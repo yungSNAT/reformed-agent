@@ -12,7 +12,7 @@ Migrate a user's OpenClaw customization footprint into Hermes Agent. Imports Her
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/migration/openclaw-migration` |
 | Path | `optional-skills/migration/openclaw-migration` |

@@ -12,7 +12,7 @@ Design one-off HTML artifacts (landing, deck, prototype).
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/creative/claude-design` |

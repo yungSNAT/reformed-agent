@@ -12,7 +12,7 @@ Launch video from a project or URL, upstream-maintained.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/creative/brag-slim` |
 | Path | `optional-skills/creative/brag-slim` |

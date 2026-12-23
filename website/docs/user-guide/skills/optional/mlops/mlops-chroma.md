@@ -12,7 +12,7 @@ Open-source embedding database for AI applications. Store embeddings and metadat
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/mlops/chroma` |
 | Path | `optional-skills/mlops/chroma` |

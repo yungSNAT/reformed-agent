@@ -12,7 +12,7 @@ Edit PDF text/typos/titles via nano-pdf CLI (NL prompts).
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/productivity/nano-pdf` |

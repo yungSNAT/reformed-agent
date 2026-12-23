@@ -12,7 +12,7 @@ Play Pokemon via headless emulator + RAM reads.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/gaming/pokemon-player` |

@@ -12,7 +12,7 @@ Passive domain reconnaissance using Python stdlib. Subdomain discovery, SSL cert
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/research/domain-intel` |
 | Path | `optional-skills/research/domain-intel` |

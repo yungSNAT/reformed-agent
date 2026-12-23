@@ -12,7 +12,7 @@ Write ML papers for NeurIPS/ICML/ICLR: design→submit.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/research/research-paper-writing` |

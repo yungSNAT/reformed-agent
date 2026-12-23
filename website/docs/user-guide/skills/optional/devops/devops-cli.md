@@ -12,7 +12,7 @@ Run 150+ AI apps via inference.sh CLI (infsh) — image generation, video creati
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/devops/cli` |
 | Path | `optional-skills/devops/cli` |

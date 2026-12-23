@@ -12,7 +12,7 @@ Clone/create/fork repos; manage remotes, releases.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/github/github-repo-management` |

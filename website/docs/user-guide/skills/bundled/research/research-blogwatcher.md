@@ -12,7 +12,7 @@ Monitor blogs and RSS/Atom feeds via blogwatcher-cli tool.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/research/blogwatcher` |

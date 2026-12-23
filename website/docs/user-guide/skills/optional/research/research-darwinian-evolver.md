@@ -12,7 +12,7 @@ Evolve prompts/regex/SQL/code with Imbue's evolution loop.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/research/darwinian-evolver` |
 | Path | `optional-skills/research/darwinian-evolver` |

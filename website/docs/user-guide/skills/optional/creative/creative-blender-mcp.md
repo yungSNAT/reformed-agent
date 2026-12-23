@@ -12,7 +12,7 @@ Control Blender directly from Hermes via socket connection to the blender-mcp ad
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/creative/blender-mcp` |
 | Path | `optional-skills/creative/blender-mcp` |

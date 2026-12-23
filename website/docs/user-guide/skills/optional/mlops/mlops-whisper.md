@@ -12,7 +12,7 @@ OpenAI's general-purpose speech recognition model. Supports 99 languages, transc
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/mlops/whisper` |
 | Path | `optional-skills/mlops/whisper` |

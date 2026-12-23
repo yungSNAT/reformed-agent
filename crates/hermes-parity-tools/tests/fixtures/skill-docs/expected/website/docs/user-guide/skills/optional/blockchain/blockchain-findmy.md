@@ -12,7 +12,7 @@ Optional duplicate name
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/blockchain/findmy` |
 | Path | `optional-skills/blockchain/findmy` |

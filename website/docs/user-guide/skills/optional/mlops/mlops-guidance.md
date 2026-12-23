@@ -12,7 +12,7 @@ Control LLM output with regex and grammars, guarantee valid JSON/XML/code genera
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/mlops/guidance` |
 | Path | `optional-skills/mlops/guidance` |

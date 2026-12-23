@@ -12,7 +12,7 @@ Provides guidance for training and analyzing Sparse Autoencoders (SAEs) using SA
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/mlops/saelens` |
 | Path | `optional-skills/mlops/saelens` |

@@ -12,7 +12,7 @@ Find devices | with a pipe and a very long description that keeps going well pas
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/apple/findmy` |

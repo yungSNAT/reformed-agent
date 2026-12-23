@@ -12,7 +12,7 @@ Use when building creative browser demos with @chenglou/pretext — DOM-free tex
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/creative/pretext` |

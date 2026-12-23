@@ -12,7 +12,7 @@ Project launch video via Hyperframes, upstream-maintained.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/creative/brag` |
 | Path | `optional-skills/creative/brag` |

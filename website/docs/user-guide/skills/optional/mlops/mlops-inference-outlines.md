@@ -12,7 +12,7 @@ Outlines: structured JSON/regex/Pydantic LLM generation.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/mlops/inference/outlines` |
 | Path | `optional-skills/mlops/inference/outlines` |

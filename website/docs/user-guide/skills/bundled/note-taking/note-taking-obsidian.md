@@ -12,7 +12,7 @@ Read, search, create, and edit notes in the Obsidian vault.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/note-taking/obsidian` |

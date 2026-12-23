@@ -12,7 +12,7 @@ Exploratory QA of web apps: find bugs, evidence, reports.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/dogfood` |

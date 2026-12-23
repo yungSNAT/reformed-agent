@@ -12,7 +12,7 @@ Send and receive iMessages/SMS via the imsg CLI on macOS.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/apple/imessage` |

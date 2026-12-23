@@ -12,7 +12,7 @@ Versioned site deploys to GitHub/Cloudflare/Netlify Pages.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/web-development/publish-site` |
 | Path | `optional-skills/web-development/publish-site` |

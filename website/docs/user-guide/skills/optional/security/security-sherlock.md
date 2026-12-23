@@ -12,7 +12,7 @@ OSINT username search across 400+ social networks. Hunt down social media accoun
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/security/sherlock` |
 | Path | `optional-skills/security/sherlock` |

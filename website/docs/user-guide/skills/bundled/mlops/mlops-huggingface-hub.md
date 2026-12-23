@@ -12,7 +12,7 @@ HuggingFace hf CLI: search/download/upload models, datasets.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/mlops/huggingface-hub` |

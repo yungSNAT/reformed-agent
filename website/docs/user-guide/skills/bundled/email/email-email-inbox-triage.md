@@ -12,7 +12,7 @@ Triage an inbox: prioritize threads, draft replies safely.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/email/email-inbox-triage` |

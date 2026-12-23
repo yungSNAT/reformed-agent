@@ -12,7 +12,7 @@ Canvas LMS integration — fetch enrolled courses and assignments using API toke
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/productivity/canvas` |
 | Path | `optional-skills/productivity/canvas` |
