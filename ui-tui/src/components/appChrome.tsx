@@ -296,14 +296,17 @@ export function StatusRule({
           {busy ? (
             <FaceTicker color={statusColor} startedAt={turnStartedAt} />
           ) : (
-            <Text color={statusColor}>{status}</Text>
+            <Text bold={status.startsWith('error')} color={statusColor}>{status}</Text>
           )}
           <Text color={t.color.muted}> │ {modelLabel(model, modelReasoningEffort, modelFast)}</Text>
           {ctxLabel ? <Text color={t.color.muted}> │ {ctxLabel}</Text> : null}
           {bar ? (
             <Text color={t.color.muted}>
               {' │ '}
-              <Text color={barColor}>[{bar}]</Text> <Text color={barColor}>{pct != null ? `${pct}%` : ''}</Text>
+              <Text color={barColor}>[{bar}]</Text>{' '}
+              <Text bold={pct != null && pct > 80} color={barColor} underline={pct != null && pct >= 95}>
+                {pct != null ? `${pct}%` : ''}
+              </Text>
             </Text>
           ) : null}
           {sessionStartedAt ? (

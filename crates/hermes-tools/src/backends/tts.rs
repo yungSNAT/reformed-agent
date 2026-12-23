@@ -1351,8 +1351,13 @@ mod tests {
             }
 
             {
-                let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let closed = tokio::net::TcpSocket::new_v4().expect("socket");
+                closed
+                    .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+                    .expect("bind");
                 let addr = closed.local_addr().unwrap();
+                // macOS drops, not refuses, a connection to a port that is not listening.
+                #[cfg(target_os = "macos")]
                 drop(closed);
                 let _e1 = EnvVarGuard::new("HERMES_ENABLE_NOUS_MANAGED_TOOLS");
                 let _e2 = EnvVarGuard::new("TOOL_GATEWAY_USER_TOKEN");

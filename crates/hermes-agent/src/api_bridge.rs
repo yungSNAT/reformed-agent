@@ -146,12 +146,7 @@ impl CodexProvider {
     }
 
     fn uses_chatgpt_codex_backend(&self) -> bool {
-        self.chatgpt_codex_backend
-            || self
-                .base_url
-                .trim()
-                .to_ascii_lowercase()
-                .contains("chatgpt.com/backend-api/codex")
+        self.chatgpt_codex_backend || crate::provider::is_chatgpt_codex_base_url(&self.base_url)
     }
 
     fn effective_wire_model(&self, requested_model: &str) -> String {

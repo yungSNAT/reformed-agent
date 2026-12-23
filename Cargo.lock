@@ -334,12 +334,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0348a1c054491f4bfe6ab86a7b6ab1e44e45d899005de92f58b3df180b36ddaf"
 dependencies = [
  "clipboard-win",
- "image",
  "log",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
- "objc2-core-foundation",
- "objc2-core-graphics",
  "objc2-foundation 0.3.2",
  "parking_lot",
  "percent-encoding",
@@ -1115,7 +1112,7 @@ checksum = "af491d569909a7e4dee0ad7db7f5341fef5c614d5b8ec8cf765732aba3cff681"
 dependencies = [
  "serde",
  "termcolor",
- "unicode-width 0.2.2",
+ "unicode-width",
 ]
 
 [[package]]
@@ -1821,7 +1818,7 @@ dependencies = [
  "kittest",
  "log",
  "serde",
- "toml 1.2.3+spec-1.1.0",
+ "toml",
 ]
 
 [[package]]
@@ -2018,12 +2015,6 @@ name = "fastrand"
 version = "2.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f1f227452a390804cdb637b74a86990f2a7d7ba4b7d5693aac9b4dd6defd8d6"
-
-[[package]]
-name = "fax"
-version = "0.2.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "caf1079563223d5d59d83c85886a56e586cfd5c1a26292e971a0fa266531ac5a"
 
 [[package]]
 name = "fdeflate"
@@ -2584,7 +2575,7 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "hermes-acp"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2603,7 +2594,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-agent"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -2645,7 +2636,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-app-runtime"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "async-trait",
  "futures",
@@ -2663,7 +2654,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-auth"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "aes-gcm",
  "apple-native-keyring-store",
@@ -2690,7 +2681,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-cli"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "aes-gcm",
  "arboard",
@@ -2742,10 +2733,10 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
- "toml 0.8.23",
+ "toml",
  "tracing",
  "tracing-subscriber",
- "unicode-width 0.1.14",
+ "unicode-width",
  "urlencoding",
  "uuid",
  "windows-sys 0.61.2",
@@ -2757,16 +2748,17 @@ dependencies = [
 
 [[package]]
 name = "hermes-cli-ui"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "hermes-config"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "directories",
+ "flate2",
  "hermes-core",
  "indexmap",
  "jiff",
@@ -2784,7 +2776,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-core"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2806,7 +2798,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-cron"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "async-trait",
  "aws-lc-rs",
@@ -2824,6 +2816,7 @@ dependencies = [
  "regex",
  "reqwest",
  "rusqlite",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "tempfile",
@@ -2837,7 +2830,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-desktop-gateway"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "async-trait",
  "axum",
@@ -2876,11 +2869,11 @@ dependencies = [
 
 [[package]]
 name = "hermes-entrypoint"
-version = "0.25.2"
+version = "0.25.3"
 
 [[package]]
 name = "hermes-environments"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "async-trait",
  "hermes-config",
@@ -2898,7 +2891,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-eval"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "async-trait",
  "clap",
@@ -2918,7 +2911,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
- "toml 0.8.23",
+ "toml",
  "tracing",
  "uuid",
  "yaml_serde",
@@ -2926,7 +2919,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-gateway"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "aes 0.8.4",
  "async-trait",
@@ -2974,13 +2967,14 @@ dependencies = [
 
 [[package]]
 name = "hermes-http"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "async-trait",
  "aws-lc-rs",
  "axum",
  "base64 0.22.1",
  "futures",
+ "getrandom 0.4.3",
  "hermes-agent",
  "hermes-auth",
  "hermes-config",
@@ -2989,6 +2983,7 @@ dependencies = [
  "hermes-provider-runtime",
  "hermes-telemetry",
  "hermes-tools",
+ "hex",
  "hmac 0.12.1",
  "http-body-util",
  "jiff",
@@ -3007,11 +3002,13 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
+ "yaml_serde",
+ "zeroize",
 ]
 
 [[package]]
 name = "hermes-intelligence"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "async-trait",
  "futures",
@@ -3033,7 +3030,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-mcp"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3052,7 +3049,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-parity-tests"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "hermes-core",
  "hermes-intelligence",
@@ -3064,7 +3061,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-parity-tools"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "clap",
  "fancy-regex",
@@ -3082,7 +3079,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-protocol-parity-tests"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "async-trait",
  "hermes-acp",
@@ -3097,7 +3094,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-provider-runtime"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3115,7 +3112,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-py"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "finl_unicode",
  "jiff",
@@ -3124,7 +3121,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-skills"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3154,7 +3151,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-source-parity-tests"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "regex",
  "serde",
@@ -3165,7 +3162,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-telemetry"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "base64 0.22.1",
  "once_cell",
@@ -3181,7 +3178,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-tool-planning"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "async-trait",
  "hermes-agent",
@@ -3196,7 +3193,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-tools"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3241,7 +3238,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-upstream-sync"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "clap",
  "hermes-py",
@@ -3569,7 +3566,6 @@ dependencies = [
  "moxcms",
  "num-traits",
  "png",
- "tiff",
 ]
 
 [[package]]
@@ -3715,7 +3711,7 @@ checksum = "fa4804a5e6441082f7b8f2e840c639e489902aba5533c1e95c2fb7f0ab23d96c"
 dependencies = [
  "jiff",
  "phf 0.13.1",
- "winnow 1.0.3",
+ "winnow",
 ]
 
 [[package]]
@@ -4069,7 +4065,7 @@ dependencies = [
  "sha2 0.11.1",
  "stringprep",
  "thiserror 2.0.21",
- "weezl 0.2.1",
+ "weezl",
 ]
 
 [[package]]
@@ -5483,7 +5479,7 @@ version = "3.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e67ba7e9b2b56446f1d419b1d807906278ffa1a658a8a5d8a39dcb1f5a78614f"
 dependencies = [
- "toml_edit 0.25.12+spec-1.1.0",
+ "toml_edit",
 ]
 
 [[package]]
@@ -5548,12 +5544,6 @@ name = "qrcode"
 version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ace1a365f55004297f2cf24acfd96d02966246ca423385273b58a7dc873ee14d"
-
-[[package]]
-name = "quick-error"
-version = "2.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a993555f31e5a609f617c12db6250dedcac1b0a85076912c436e6fc9b2c8e6a3"
 
 [[package]]
 name = "quick-xml"
@@ -5754,7 +5744,6 @@ dependencies = [
  "instability",
  "ratatui-core",
  "ratatui-crossterm",
- "ratatui-macros",
  "ratatui-termwiz",
  "ratatui-widgets",
  "serde",
@@ -5779,7 +5768,7 @@ dependencies = [
  "thiserror 2.0.21",
  "unicode-segmentation",
  "unicode-truncate",
- "unicode-width 0.2.2",
+ "unicode-width",
 ]
 
 [[package]]
@@ -5792,16 +5781,6 @@ dependencies = [
  "crossterm",
  "instability",
  "ratatui-core",
-]
-
-[[package]]
-name = "ratatui-macros"
-version = "0.7.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "80fac59720679490d89d200df411faa249be728681adcabed3d047ae72c48f1d"
-dependencies = [
- "ratatui-core",
- "ratatui-widgets",
 ]
 
 [[package]]
@@ -5831,7 +5810,7 @@ dependencies = [
  "strum",
  "time",
  "unicode-segmentation",
- "unicode-width 0.2.2",
+ "unicode-width",
 ]
 
 [[package]]
@@ -5912,7 +5891,7 @@ dependencies = [
 
 [[package]]
 name = "reformed-desktop"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "axum",
  "clap",
@@ -6216,7 +6195,7 @@ dependencies = [
  "ruma-identifiers-validation",
  "serde",
  "syn 3.0.10",
- "toml 1.2.3+spec-1.1.0",
+ "toml",
 ]
 
 [[package]]
@@ -6549,15 +6528,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
-]
-
-[[package]]
-name = "serde_spanned"
-version = "0.6.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bf41e0cfaf7226dca15e8197172c295a782857fcb97fad1808a166870dee75a3"
-dependencies = [
- "serde",
 ]
 
 [[package]]
@@ -7127,20 +7097,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tiff"
-version = "0.11.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b63feaf3343d35b6ca4d50483f94843803b0f51634937cc2ec519fc32232bc52"
-dependencies = [
- "fax",
- "flate2",
- "half",
- "quick-error",
- "weezl 0.1.12",
- "zune-jpeg",
-]
-
-[[package]]
 name = "time"
 version = "0.3.55"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7277,36 +7233,17 @@ dependencies = [
 
 [[package]]
 name = "toml"
-version = "0.8.23"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dc1beb996b9d83529a9e75c17a1686767d148d70663143c7854d8b4a09ced362"
-dependencies = [
- "serde",
- "serde_spanned 0.6.9",
- "toml_datetime 0.6.11",
- "toml_edit 0.22.27",
-]
-
-[[package]]
-name = "toml"
 version = "1.2.3+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "26b1f26e9485c1fa43ee89fe76e9f3fb9e2e52bb227f8594b4d687496b83d073"
 dependencies = [
+ "indexmap",
  "serde_core",
- "serde_spanned 1.1.3",
- "toml_datetime 1.1.3+spec-1.1.0",
+ "serde_spanned",
+ "toml_datetime",
  "toml_parser",
- "winnow 1.0.3",
-]
-
-[[package]]
-name = "toml_datetime"
-version = "0.6.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "22cddaf88f4fbc13c51aebbf5f8eceb5c7c5a9da2ac40a13519eb5b0a0e8f11c"
-dependencies = [
- "serde",
+ "toml_writer",
+ "winnow",
 ]
 
 [[package]]
@@ -7320,28 +7257,14 @@ dependencies = [
 
 [[package]]
 name = "toml_edit"
-version = "0.22.27"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "41fe8c660ae4257887cf66394862d21dbca4a6ddd26f04a3560410406a2f819a"
-dependencies = [
- "indexmap",
- "serde",
- "serde_spanned 0.6.9",
- "toml_datetime 0.6.11",
- "toml_write",
- "winnow 0.7.15",
-]
-
-[[package]]
-name = "toml_edit"
 version = "0.25.12+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2153edc6955a6c354fad8f5efd38b6a8769bdccf9fe50f8e1329f81b0baa5d7"
 dependencies = [
  "indexmap",
- "toml_datetime 1.1.3+spec-1.1.0",
+ "toml_datetime",
  "toml_parser",
- "winnow 1.0.3",
+ "winnow",
 ]
 
 [[package]]
@@ -7350,14 +7273,14 @@ version = "1.1.7+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0bb28d6e049a9766c3bd91a8326e6179f5b132dec87906bb97018ef7a2f3431a"
 dependencies = [
- "winnow 1.0.3",
+ "winnow",
 ]
 
 [[package]]
-name = "toml_write"
-version = "0.1.2"
+name = "toml_writer"
+version = "1.2.0+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5d99f8c9a7727884afe522e9bd5edbfc91a3312b36a77b5fb8926e4c31a41801"
+checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "tower"
@@ -7625,14 +7548,8 @@ checksum = "16b380a1238663e5f8a691f9039c73e1cdae598a30e9855f541d29b08b53e9a5"
 dependencies = [
  "itertools 0.14.0",
  "unicode-segmentation",
- "unicode-width 0.2.2",
+ "unicode-width",
 ]
-
-[[package]]
-name = "unicode-width"
-version = "0.1.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7dd6e30e90baa6f72411720665d41d89b9a3d039dc45b8faea1ddd07f617f6af"
 
 [[package]]
 name = "unicode-width"
@@ -8071,12 +7988,6 @@ checksum = "293198dcebfb821155b5092ab94b5a82ff180eddd7241df3bd6e66a4ffd1a585"
 dependencies = [
  "rustls-pki-types",
 ]
-
-[[package]]
-name = "weezl"
-version = "0.1.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88"
 
 [[package]]
 name = "weezl"
@@ -8670,15 +8581,6 @@ dependencies = [
 
 [[package]]
 name = "winnow"
-version = "0.7.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "df79d97927682d2fd8adb29682d1140b343be4ac0f08fd68b7765d9c059d3945"
-dependencies = [
- "memchr",
-]
-
-[[package]]
-name = "winnow"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0592e1c9d151f854e6fd382574c3a0855250e1d9b2f99d9281c6e6391af352f1"
@@ -8877,7 +8779,7 @@ dependencies = [
  "uds_windows",
  "uuid",
  "windows-sys 0.61.2",
- "winnow 1.0.3",
+ "winnow",
  "zbus_macros",
  "zbus_names",
  "zvariant",
@@ -8929,7 +8831,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "812a12be4ead7a59e18ea8f047d08add0066b73bc62fc1467066a2472ae088dd"
 dependencies = [
  "serde",
- "winnow 1.0.3",
+ "winnow",
  "zvariant",
 ]
 
@@ -8940,7 +8842,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d1586c021a01ca0a9216dcd874e546382e156a5cbab5fab6cb5f10087e22682a"
 dependencies = [
  "serde",
- "winnow 1.0.3",
+ "winnow",
  "zbus_names",
  "zvariant",
 ]
@@ -9093,21 +8995,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "zune-core"
-version = "0.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb8a0807f7c01457d0379ba880ba6322660448ddebc890ce29bb64da71fb40f9"
-
-[[package]]
-name = "zune-jpeg"
-version = "0.5.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "27bc9d5b815bc103f142aa054f561d9187d191692ec7c2d1e2b4737f8dbd7296"
-dependencies = [
- "zune-core",
-]
-
-[[package]]
 name = "zvariant"
 version = "5.15.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9116,7 +9003,7 @@ dependencies = [
  "endi",
  "enumflags2",
  "serde",
- "winnow 1.0.3",
+ "winnow",
  "zcheapstr",
  "zvariant_derive",
  "zvariant_utils",
@@ -9145,5 +9032,5 @@ dependencies = [
  "quote",
  "serde",
  "syn 3.0.10",
- "winnow 1.0.3",
+ "winnow",
 ]

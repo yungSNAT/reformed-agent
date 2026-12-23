@@ -9,6 +9,15 @@ use std::sync::LazyLock;
 
 use hermes_core::Message;
 
+mod credential_fields;
+#[cfg(test)]
+mod credential_fields_tests;
+
+use credential_fields::{
+    mask_token, redact_config_assignments, redact_env_assignments, redact_json_fields,
+    redact_password_assignments,
+};
+
 // ---------------------------------------------------------------------------
 // RedactionPattern
 // ---------------------------------------------------------------------------
@@ -180,20 +189,6 @@ static PREFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
-static ENV_ASSIGN_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r#"(?m)\b([A-Z0-9_]{0,50}(?:API_?KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH)[A-Z0-9_]{0,50})(\s*=\s*)(['"]?)([^\s'"]+)(['"]?)"#,
-    )
-    .unwrap()
-});
-
-static JSON_FIELD_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r#"(?i)("(?:api_?key|apikey|token|secret|password|access_token|refresh_token|auth_token|bearer|secret_value|raw_secret|secret_input|key_material)")(\s*:\s*)"((?:\\.|[^"\\\n])+)""#,
-    )
-    .unwrap()
-});
-
 static AUTH_HEADER_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"(?i)(authorization:\s*bearer\s+)(\S+)"#).unwrap());
 
@@ -238,10 +233,6 @@ static FORM_BODY_RE: LazyLock<Regex> = LazyLock::new(|| {
         .unwrap()
 });
 
-static PASSWORD_ASSIGN_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)\b(password|passwd|pwd)(\s*[:=]\s*)(['"]?)([^\s'"]{4,})(['"]?)"#).unwrap()
-});
-
 static EMAIL_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}"#).unwrap());
 
@@ -254,24 +245,6 @@ static CREDIT_CARD_RE: LazyLock<Regex> =
 
 static IPV4_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b"#).unwrap());
-
-fn mask_token(value: &str) -> String {
-    let char_count = value.chars().count();
-    if value.is_empty() || char_count < 18 {
-        "***".to_string()
-    } else {
-        let head = value.chars().take(6).collect::<String>();
-        let tail = value
-            .chars()
-            .rev()
-            .take(4)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect::<String>();
-        format!("{head}...{tail}")
-    }
-}
 
 fn is_sensitive_key(key: &str, set: &[&str]) -> bool {
     set.iter()
@@ -326,116 +299,58 @@ fn has_builtin_patterns(patterns: &[RedactionPattern]) -> bool {
     })
 }
 
-/// Cheap ASCII keyword gate for `ENV_ASSIGN_RE` so progress logs containing
-/// `=` without any secret keyword skip the regex pass. Non-ASCII keeps the
-/// full regex path.
-fn may_have_assignment_key(text: &str) -> bool {
-    if !text.contains('=') {
-        return false;
-    }
-    if !text.is_ascii() {
-        return true;
-    }
-    // ENV_ASSIGN_RE matches uppercase names only.
-    ["KEY", "TOKEN", "SECRET", "PASS", "CREDENTIAL", "AUTH"]
-        .iter()
-        .any(|word| text.contains(word))
-}
-
-/// Cheap ASCII keyword gate for `PASSWORD_ASSIGN_RE`.
-fn may_have_password_key(text: &str) -> bool {
-    if !text.is_ascii() {
-        return true;
-    }
-    let lower = text.to_ascii_lowercase();
-    lower.contains("pass") || lower.contains("pwd")
-}
-
-fn redact_builtin_text(text: &str) -> String {
-    if text.is_empty() {
-        return String::new();
-    }
-
-    let mut result = hermes_core::secret_values::mask(text).into_owned();
-
-    result = PREFIX_RE
-        .replace_all(&result, |caps: &regex::Captures<'_>| {
+fn redact_credential_patterns(text: &str) -> String {
+    let mut result = PREFIX_RE
+        .replace_all(text, |caps: &regex::Captures<'_>| {
             format!("{}{}", &caps[1], mask_token(&caps[2]))
         })
-        .to_string();
-
-    if may_have_assignment_key(&result) {
-        result = ENV_ASSIGN_RE
-            .replace_all(&result, |caps: &regex::Captures<'_>| {
-                format!(
-                    "{}{}{}{}{}",
-                    &caps[1],
-                    &caps[2],
-                    &caps[3],
-                    mask_token(&caps[4]),
-                    &caps[5]
-                )
-            })
-            .to_string();
-    }
-
-    if result.contains(':') && result.contains('"') {
-        result = JSON_FIELD_RE
-            .replace_all(&result, |caps: &regex::Captures<'_>| {
-                format!("{}{}\"{}\"", &caps[1], &caps[2], mask_token(&caps[3]))
-            })
-            .to_string();
-    }
-
+        .into_owned();
+    result = redact_env_assignments(&result);
+    result = redact_json_fields(&result);
     result = AUTH_HEADER_RE
         .replace_all(&result, |caps: &regex::Captures<'_>| {
             format!("{}{}", &caps[1], mask_token(&caps[2]))
         })
-        .to_string();
-
+        .into_owned();
     result = TELEGRAM_RE
         .replace_all(&result, |caps: &regex::Captures<'_>| {
             let bot = caps.get(1).map_or("", |m| m.as_str());
-            format!("{}{}:***", bot, &caps[2])
+            format!("{bot}{}:***", &caps[2])
         })
-        .to_string();
-
+        .into_owned();
     result = PRIVATE_KEY_RE
         .replace_all(&result, "[REDACTED PRIVATE KEY]")
-        .to_string();
-
+        .into_owned();
     result = DB_CONNSTR_RE
         .replace_all(&result, |caps: &regex::Captures<'_>| {
             format!("{}***{}", &caps[1], &caps[3])
         })
-        .to_string();
-
-    result = JWT_RE
+        .into_owned();
+    JWT_RE
         .replace_all(&result, |caps: &regex::Captures<'_>| {
             mask_token(caps.get(0).map_or("", |m| m.as_str()))
         })
-        .to_string();
+        .into_owned()
+}
 
-    result = URL_WITH_QUERY_RE
-        .replace_all(&result, |caps: &regex::Captures<'_>| {
+fn redact_url_and_config_patterns(text: &str) -> String {
+    let mut result = URL_WITH_QUERY_RE
+        .replace_all(text, |caps: &regex::Captures<'_>| {
             let fragment = caps.get(5).map_or("", |m| m.as_str());
             format!(
-                "{}://{}{}?{}{}",
+                "{}://{}{}?{}{fragment}",
                 &caps[1],
                 &caps[2],
                 &caps[3],
                 redact_query_string(&caps[4], SENSITIVE_QUERY_PARAMS),
-                fragment
             )
         })
-        .to_string();
-
+        .into_owned();
     result = URL_USERINFO_RE
         .replace_all(&result, |caps: &regex::Captures<'_>| {
             format!("{}://{}:***@", &caps[1], &caps[2])
         })
-        .to_string();
-
+        .into_owned();
     result = HTTP_REQUEST_TARGET_QUERY_RE
         .replace_all(&result, |caps: &regex::Captures<'_>| {
             format!(
@@ -444,29 +359,22 @@ fn redact_builtin_text(text: &str) -> String {
                 redact_query_string(&caps[2], SENSITIVE_QUERY_PARAMS)
             )
         })
-        .to_string();
-
+        .into_owned();
     result = redact_form_body(&result);
+    result = redact_password_assignments(&result);
+    redact_config_assignments(&result)
+}
 
-    if !result.contains('&')
-        && (result.contains('=') || result.contains(':'))
-        && may_have_password_key(&result)
-    {
-        result = PASSWORD_ASSIGN_RE
-            .replace_all(&result, "[REDACTED_PASSWORD]")
-            .to_string();
-    }
-
-    result = DISCORD_MENTION_RE
-        .replace_all(&result, |caps: &regex::Captures<'_>| {
+fn redact_pii_patterns(text: &str) -> String {
+    let mut result = DISCORD_MENTION_RE
+        .replace_all(text, |caps: &regex::Captures<'_>| {
             if caps.get(0).map_or("", |m| m.as_str()).contains('!') {
                 "<@!***>".to_string()
             } else {
                 "<@***>".to_string()
             }
         })
-        .to_string();
-
+        .into_owned();
     result = SIGNAL_PHONE_RE
         .replace_all(&result, |caps: &regex::Captures<'_>| {
             // `\d` matches any Unicode digit, so count characters, not bytes.
@@ -476,20 +384,27 @@ fn redact_builtin_text(text: &str) -> String {
             let tail: String = phone[phone.len() - keep..].iter().collect();
             format!("{head}****{tail}")
         })
-        .to_string();
-
+        .into_owned();
     result = CREDIT_CARD_RE
         .replace_all(&result, "[REDACTED_CC]")
-        .to_string();
+        .into_owned();
     result = EMAIL_RE
         .replace_all(&result, "[REDACTED_EMAIL]")
-        .to_string();
+        .into_owned();
     result = PHONE_RE
         .replace_all(&result, "[REDACTED_PHONE]")
-        .to_string();
-    result = IPV4_RE.replace_all(&result, "[REDACTED_IP]").to_string();
+        .into_owned();
+    IPV4_RE.replace_all(&result, "[REDACTED_IP]").into_owned()
+}
 
-    result
+fn redact_builtin_text(text: &str) -> String {
+    if text.is_empty() {
+        return String::new();
+    }
+    let masked = hermes_core::secret_values::mask(text);
+    let step1 = redact_credential_patterns(&masked);
+    let step2 = redact_url_and_config_patterns(&step1);
+    redact_pii_patterns(&step2)
 }
 
 /// Apply the default Hermes secret redaction policy to text.
@@ -771,32 +686,6 @@ mod tests {
     }
 
     #[test]
-    fn test_env_assignments_preserve_non_secrets_and_code() {
-        assert_eq!(redact_sensitive_text("HOME=/home/user"), "HOME=/home/user");
-        assert_eq!(
-            redact_sensitive_text("PATH=/usr/local/bin:/usr/bin"),
-            "PATH=/usr/local/bin:/usr/bin"
-        );
-        assert_eq!(
-            redact_sensitive_text("before_tokens = response.usage.prompt_tokens"),
-            "before_tokens = response.usage.prompt_tokens"
-        );
-        assert_eq!(
-            redact_sensitive_text("api_key = config.get('api_key')"),
-            "api_key = config.get('api_key')"
-        );
-        assert_eq!(
-            redact_sensitive_text("const token = await getToken();"),
-            "const token = await getToken();"
-        );
-
-        let result = redact_sensitive_text("export SECRET_TOKEN=mypassword");
-        assert!(result.starts_with("export "));
-        assert!(result.contains("SECRET_TOKEN="));
-        assert!(!result.contains("mypassword"));
-    }
-
-    #[test]
     fn test_json_auth_jwt_and_discord_redaction() {
         // Split so secret scanners do not read the placeholder key as a real one.
         let fake_key_json = concat!(r#"{"apiKey": "sk-proj-"#, r#"abc123def456ghi789jkl012"}"#);
@@ -934,59 +823,9 @@ mod tests {
     }
 
     #[test]
-    fn test_redact_json_value_with_escaped_quote() {
-        let out = redact_sensitive_text(r#"{"api_key": "abc\"canaryEscQzx"}"#);
-        assert_eq!(out, r#"{"api_key": "***"}"#);
-    }
-
-    #[test]
     fn test_empty_redactor() {
         let redactor = Redactor::empty();
         let text = "Nothing to redact here";
         assert_eq!(redactor.redact(text), text);
-    }
-
-    #[test]
-    fn assignment_fast_path_skips_ordinary_progress_and_covers_all_keywords() {
-        let progress = "line42 val=128 ".repeat(200);
-        assert!(!may_have_assignment_key(&progress));
-        assert!(!may_have_assignment_key("APP_TOKEN without equals"));
-        assert!(!may_have_assignment_key("token_count=20"));
-        assert!(!may_have_password_key(&progress));
-        assert_eq!(redact_sensitive_text(&progress), progress);
-
-        for keyword in [
-            "API_KEY",
-            "APIKEY",
-            "TOKEN",
-            "SECRET",
-            "PASSWORD",
-            "PASSWD",
-            "CREDENTIAL",
-            "AUTH",
-        ] {
-            let value = "examplevaluetoredact";
-            let line = format!("APP_{keyword}={value}");
-            assert!(
-                may_have_assignment_key(&line),
-                "gate must pass keyword {keyword}"
-            );
-            let masked = redact_sensitive_text(&line);
-            assert!(!masked.contains(value));
-            assert!(masked.contains("..."));
-        }
-
-        for keyword in ["password", "passwd", "pwd", "PaSsWoRd", "PwD"] {
-            let line = format!("{keyword}: hunter2value");
-            assert!(
-                may_have_password_key(&line),
-                "password gate must pass {keyword}"
-            );
-            assert_eq!(redact_sensitive_text(&line), "[REDACTED_PASSWORD]");
-        }
-
-        // Non-ASCII text always takes the full regex path.
-        assert!(may_have_assignment_key("进度=10"));
-        assert!(may_have_password_key("进度=10"));
     }
 }
