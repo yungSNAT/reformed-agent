@@ -323,7 +323,7 @@ async fn default_config_transport_kinds_and_client_guards_are_covered() {
 
     assert!(classify_transport_kind("G", TransportErrorKind::Timeout)
         .to_string()
-        .contains("timed out"));
+        .contains("may have been delivered"));
     assert!(classify_transport_kind("G", TransportErrorKind::Connect)
         .to_string()
         .contains("connection failed"));
@@ -374,7 +374,7 @@ async fn transport_errors_and_dedup_eviction_are_covered() {
     drop(done_tx);
     assert!(classify_transport_error("G", to_err)
         .to_string()
-        .contains("timed out"));
+        .contains("may have been delivered"));
     let garbled = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind2");
