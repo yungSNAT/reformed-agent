@@ -65,16 +65,21 @@ pub fn read_store_text(path: &Path) -> std::io::Result<String> {
 }
 
 fn read_retrying(path: &Path) -> std::io::Result<String> {
+    retry_while_shared(|| std::fs::read_to_string(path))
+}
+
+/// Runs `open` on a sign-in store with the Windows retries of [`read_store_text`].
+pub fn retry_while_shared<T>(open: impl Fn() -> std::io::Result<T>) -> std::io::Result<T> {
     #[cfg(windows)]
     for delay_ms in [20, 40, 80, 100, 100, 100] {
-        match std::fs::read_to_string(path) {
+        match open() {
             Err(e) if matches!(e.raw_os_error(), Some(5 | 32)) => {
                 std::thread::sleep(jittered(delay_ms))
             }
             done => return done,
         }
     }
-    std::fs::read_to_string(path)
+    open()
 }
 
 /// `delay_ms` plus up to half again, so concurrent readers do not retry in step.

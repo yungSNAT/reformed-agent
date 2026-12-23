@@ -814,7 +814,10 @@ fn ensure_reference_path_allowed(path: &Path) -> Result<(), String> {
                 .to_string(),
         );
     }
-    Ok(())
+    match crate::file_safety::ReadSafetyGuard::new().credential_store_error(path) {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
 }
 
 fn canonicalize_or_normalize(path: &Path) -> PathBuf {
@@ -1059,6 +1062,53 @@ mod tests {
                     .warnings
                     .iter()
                     .any(|w| w.contains("sensitive credential")));
+            },
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn refuses_sign_in_stores_and_attaches_the_file_beside_them() {
+        in_isolated_env(
+            module_path!(),
+            "refuses_sign_in_stores_and_attaches_the_file_beside_them",
+            |home| async move {
+                let stores = [
+                    ".hermes/auth.json",
+                    ".hermes/auth.json.corrupt.1",
+                    ".hermes/auth/tokens.json",
+                    "custom.json",
+                ];
+                std::fs::create_dir_all(home.join(".hermes/auth")).unwrap();
+                for store in stores {
+                    std::fs::write(home.join(store), "STORED-TOKEN\n").unwrap();
+                }
+                std::fs::write(home.join(".hermes/notes.txt"), "plain notes\n").unwrap();
+                std::env::set_var("HERMES_AUTH_FILE", home.join("custom.json"));
+
+                for store in stores {
+                    let message = format!("read @file:{store}");
+                    let result =
+                        preprocess_context_references_async(&message, &home, 100_000, Some(&home))
+                            .await;
+                    assert!(!result.message.contains("STORED-TOKEN"), "{store}");
+                    assert!(
+                        result
+                            .warnings
+                            .iter()
+                            .any(|w| w.contains("credential store")),
+                        "{store}: {:?}",
+                        result.warnings
+                    );
+                }
+                let result = preprocess_context_references_async(
+                    "read @file:.hermes/notes.txt",
+                    &home,
+                    100_000,
+                    Some(&home),
+                )
+                .await;
+                assert!(result.message.contains("plain notes"));
             },
         )
         .await;

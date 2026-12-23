@@ -14,6 +14,7 @@ use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use hermes_config::managed_gateway::auth::retry_while_shared;
 use hermes_config::FileIdentity;
 use hermes_core::secret_values::{json_error_at, register_credential_json};
 use hermes_core::AgentError;
@@ -283,7 +284,7 @@ pub(super) fn load_auth_store_for_save(
 ) -> Result<(AuthStore, Option<CorruptRebuildGuard>), AgentError> {
     let target =
         hermes_config::resolve_credential_link_target(path).map_err(|e| io_read_err(path, e))?;
-    let mut file = match open_slot_no_follow(&target) {
+    let mut file = match retry_while_shared(|| open_slot_no_follow(&target)) {
         Ok(Some(file)) => file,
         Ok(None) => {
             return Err(io_read_err(
