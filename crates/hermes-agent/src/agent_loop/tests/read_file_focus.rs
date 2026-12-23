@@ -429,6 +429,13 @@ fn read_and_edit_requests_keep_each_files_role() {
     ));
     assert!(retry("Read src/a.rs", &[Patch("src/a.rs".into())]));
     assert!(retry("Update src/a.rs", &[Read("src/a.rs".into())]));
+    for prompt in [
+        "Fix the bug where read fails in src/a.rs",
+        "Fix the bug in src/a.rs, e.g. on empty input",
+    ] {
+        assert!(retry(prompt, &[Read("src/a.rs".into())]), "{prompt}");
+        assert!(!retry(prompt, &[Patch("src/a.rs".into())]), "{prompt}");
+    }
     assert!(retry(
         "Read src/a.rs then fix src/a.rs",
         &[Read("src/a.rs".into())]

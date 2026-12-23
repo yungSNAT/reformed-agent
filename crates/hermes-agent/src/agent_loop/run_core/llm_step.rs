@@ -203,7 +203,7 @@ impl AgentLoop {
     ) -> SemanticLoopOutcome {
         let mut inner_empty = 0u32;
         let mut inner_thinking = 0u32;
-        let mut inner_attempt = 0u32;
+        let mut stream_attempt = true;
         let mut turn_usage_acc: Option<UsageStats> = None;
         loop {
             if self.interrupt.take_interrupt_graceful().is_some() {
@@ -216,7 +216,7 @@ impl AgentLoop {
                 turn_runtime_route,
                 active_model,
                 max_tokens,
-                inner_attempt,
+                stream_attempt,
                 api_start,
             };
             let r = match mode.call_llm_attempt(self, state, &params, llm_span).await {
@@ -225,7 +225,6 @@ impl AgentLoop {
                     return SemanticLoopOutcome::EarlyReturn(Box::new(early));
                 }
             };
-            inner_attempt = inner_attempt.saturating_add(1);
             self.accumulate_attempt_usage(state, &r, llm_span, &mut turn_usage_acc);
             if !self.should_retry_semantic_response(
                 state,
@@ -236,6 +235,9 @@ impl AgentLoop {
             ) {
                 return SemanticLoopOutcome::Ready(Box::new(r), turn_usage_acc);
             }
+            // A hidden-only stream still owes the caller its first visible answer.
+            // Other semantic retries keep the existing blocking fallback.
+            stream_attempt = Self::only_thinking_blocks(&r.message);
         }
     }
 

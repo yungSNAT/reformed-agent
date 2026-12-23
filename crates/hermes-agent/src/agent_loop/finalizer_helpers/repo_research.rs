@@ -196,8 +196,19 @@ fn file_mentions<'a>(
 }
 
 fn requested_edit(prefix: &str) -> Option<bool> {
-    prefix.split_whitespace().rev().find_map(|word| {
-        match word
+    // Use the first action within the latest clause. In “fix the bug where
+    // read fails”, the word “read” describes the failure.
+    let mut action = None;
+    for word in prefix.split_whitespace().rev() {
+        if action.is_some()
+            && (word.ends_with([',', ';', '.'])
+                || ["and", "then", "but"]
+                    .iter()
+                    .any(|s| word.eq_ignore_ascii_case(s)))
+        {
+            break;
+        }
+        action = match word
             .trim_matches(['`', ',', ':'])
             .to_ascii_lowercase()
             .as_str()
@@ -205,9 +216,10 @@ fn requested_edit(prefix: &str) -> Option<bool> {
             "read" | "read_file" | "open" | "inspect" | "summarise" | "summarize" => Some(false),
             "edit" | "patch" | "update" | "fix" | "change" | "write" | "append" | "replace"
             | "create" | "delete" | "rename" | "move" => Some(true),
-            _ => None,
-        }
-    })
+            _ => action,
+        };
+    }
+    action
 }
 
 fn requests_verification(user: &str) -> bool {
@@ -219,9 +231,14 @@ fn requests_verification(user: &str) -> bool {
             "run"
                 | "test"
                 | "tests"
+                | "tested"
                 | "verify"
+                | "verified"
                 | "check"
+                | "checks"
+                | "checked"
                 | "validate"
+                | "validated"
                 | "lint"
                 | "build"
                 | "clippy"
@@ -235,6 +252,9 @@ fn has_unfinished_path(text: &str) -> bool {
         let word = raw
             .trim_start_matches(['`', '\'', '"', '(', '[', '*'])
             .trim_end_matches(['`', '\'', '"', ')', ']', ',', ';', ':', '.', '?', '!', '*']);
+        if matches!(word.to_ascii_lowercase().as_str(), "e.g" | "i.e" | "and/or") {
+            continue;
+        }
         if (!location && word.contains(['/', '\\']))
             || word.starts_with('.')
             || (std::path::Path::new(word).extension().is_some() && word.parse::<f64>().is_err())

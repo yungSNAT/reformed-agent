@@ -147,7 +147,7 @@ struct LlmAttemptParams<'a> {
     turn_runtime_route: Option<&'a TurnRuntimeRoute>,
     active_model: &'a str,
     max_tokens: Option<u32>,
-    inner_attempt: u32,
+    stream_attempt: bool,
     api_start: Instant,
 }
 
@@ -209,7 +209,7 @@ impl RunMode {
         llm_span: &mut otel_genai::LlmSpanRecorder,
     ) -> LlmAttemptOutcome {
         if let Self::Streaming(driver) = self {
-            if params.inner_attempt == 0 {
+            if params.stream_attempt {
                 return call_streaming_attempt(agent, state, driver, params, llm_span).await;
             }
         }

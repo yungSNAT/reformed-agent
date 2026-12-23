@@ -85,10 +85,11 @@ impl AgentLoop {
 
     fn maybe_retry_evidence_finalizer(&self, state: &mut RunLoopState, content: &str) -> bool {
         if self.config.isolated
-            || completed_requested_edit(
-                &finalizer_task(&state.steers, state.ctx.get_messages()),
-                &state.completed_files,
-            )
+            || (!requests_verification(content)
+                && completed_requested_edit(
+                    &finalizer_task(&state.steers, state.ctx.get_messages()),
+                    &state.completed_files,
+                ))
             || !finalizer_claim_requires_evidence_retry(
                 state.ctx.get_messages(),
                 content,

@@ -168,18 +168,27 @@ async fn plain_final_answer_is_accepted_once() {
     ) {
         return;
     }
-    for (name, path, prompt, answer) in [
+    for (name, path, prompt, answer, check_claim) in [
         (
             "read_file",
             "/tmp/note.txt",
             "Read the file /tmp/note.txt and add 2 to the number in it. Answer in one short sentence.",
             "The answer is 4.",
+            false,
         ),
         (
             "patch",
             "src/lib.rs",
             "Fix the off-by-one error in src/lib.rs.",
             "Fixed the off-by-one error in the loop bound.",
+            false,
+        ),
+        (
+            "patch",
+            "src/lib.rs",
+            "Fix the off-by-one error in src/lib.rs.",
+            "Fixed the loop bound. I have no further evidence.",
+            true,
         ),
     ] {
         for (isolated, streaming) in [(false, false), (false, true), (true, false), (true, true)] {
@@ -205,6 +214,10 @@ async fn plain_final_answer_is_accepted_once() {
             );
             let args = serde_json::json!({"path": path}).to_string();
             let mut script = vec![tool_call_response("fixture", name, &args)];
+            let verify = check_claim && !isolated;
+            if verify {
+                script.push(text_response("Fixed the loop bound. All tests passed.", 20, 10));
+            }
             script.extend((0..5).map(|_| text_response(answer, 20, 10)));
             let provider = Arc::new(ScriptedDualProvider::new(script));
             let agent = AgentLoop::new(
@@ -226,7 +239,8 @@ async fn plain_final_answer_is_accepted_once() {
             }
             .unwrap();
             assert!(result.finished_naturally);
-            assert_eq!(result.total_turns, 2, "{name}, isolated={isolated}, streaming={streaming}");
+            let turns = if verify { 3 } else { 2 };
+            assert_eq!(result.total_turns, turns, "{name}, isolated={isolated}, streaming={streaming}");
             assert_eq!(result.messages.last().unwrap().content.as_deref(), Some(answer));
             assert_eq!(provider.responses.lock().unwrap().len(), 4);
             if name == "patch" {
@@ -310,8 +324,20 @@ async fn hidden_only_final_answer_uses_the_reasoning_retry_limit() {
             let (mut agent, _dir) = make_agent(provider.clone(), false);
             agent.config.thinking_prefill_max_retries = limit;
             let input = vec![Message::user("Read src/a.rs.")];
+            let output = Arc::new(Mutex::new(String::new()));
+            let captured = output.clone();
             let result = if streaming {
-                agent.run_stream(input, None, Some(Box::new(|_| {}))).await
+                agent
+                    .run_stream(
+                        input,
+                        None,
+                        Some(Box::new(move |chunk: StreamChunk| {
+                            if let Some(text) = chunk.delta.and_then(|d| d.content) {
+                                captured.lock().unwrap().push_str(&text);
+                            }
+                        })),
+                    )
+                    .await
             } else {
                 agent.run(input, None).await
             };
@@ -325,6 +351,12 @@ async fn hidden_only_final_answer_uses_the_reasoning_retry_limit() {
                     Some("The answer is 4.")
                 );
                 assert_eq!(result.usage.unwrap().total_tokens, 25);
+                if streaming {
+                    assert_eq!(
+                        output.lock().unwrap().matches("The answer is 4.").count(),
+                        1
+                    );
+                }
                 assert!(provider.responses.lock().unwrap().is_empty());
             }
         }
