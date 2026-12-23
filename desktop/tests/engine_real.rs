@@ -26,6 +26,7 @@ use tauri::WebviewWindow;
 use tauri::WebviewWindowBuilder;
 use tauri::ipc::CallbackFn;
 use tauri::ipc::InvokeBody;
+use tauri::ipc::InvokeResponseBody;
 use tauri::test::INVOKE_KEY;
 use tauri::test::MockRuntime;
 use tauri::test::get_ipc_response;
@@ -242,6 +243,17 @@ fn open_owned_window(
 }
 
 fn invoke<T: DeserializeOwned>(webview: &WebviewWindow<MockRuntime>, cmd: &str, body: Value) -> T {
+    invoke_raw(webview, cmd, body)
+        .expect("IPC command must succeed")
+        .deserialize()
+        .expect("IPC reply must have the expected shape")
+}
+
+fn invoke_raw(
+    webview: &WebviewWindow<MockRuntime>,
+    cmd: &str,
+    body: Value,
+) -> Result<InvokeResponseBody, Value> {
     let req = InvokeRequest {
         cmd: cmd.to_owned(),
         callback: CallbackFn(0),
@@ -252,9 +264,6 @@ fn invoke<T: DeserializeOwned>(webview: &WebviewWindow<MockRuntime>, cmd: &str, 
         invoke_key: INVOKE_KEY.to_owned(),
     };
     get_ipc_response(webview, req)
-        .expect("IPC command must succeed")
-        .deserialize()
-        .expect("IPC reply must have the expected shape")
 }
 
 #[test]
@@ -307,6 +316,29 @@ fn real_engine_sets_and_clears_the_model_of_a_new_chat() {
     let settings: Value = invoke(&webview, "session_settings", json!({ "sessionId": sid }));
     assert_eq!(&settings["session"]["session_id"], sid);
     assert_eq!(settings["session"]["override"]["model"], Value::Null);
+
+    owned::shutdown(app.handle());
+}
+
+/// An accepted key needs a provider that answers, so this covers only the refusal of an empty one.
+#[test]
+fn real_engine_refuses_to_check_an_empty_provider_key() {
+    let Some(engine) = require_or_skip_engine() else {
+        return;
+    };
+    let home = TempDir::new().expect("tempdir");
+    let (app, webview, _) = open_owned_window(&engine, home.path());
+
+    let refused = invoke_raw(
+        &webview,
+        "save_provider_key",
+        json!({ "provider": "openai", "apiKey": "", "model": null }),
+    )
+    .expect_err("OpenAI needs a key");
+    assert_eq!(
+        refused,
+        "Could not finish the check: api_key is required for this provider"
+    );
 
     owned::shutdown(app.handle());
 }

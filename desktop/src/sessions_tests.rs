@@ -389,7 +389,16 @@ fn a_finished_tool_call_is_failed_only_when_it_reports_an_error() {
     for (field, text, state) in [
         ("summary", "3 lines", "done"),
         ("summary", r#"{"errors":0}"#, "done"),
+        ("summary", r#"{"error":"","output":"ok"}"#, "done"),
+        ("summary", r#"{"content":"{\"error\":\"quoted\"}"}"#, "done"),
+        ("summary", r#"a log with "error":"text" in it"#, "done"),
         ("summary", r#"{"error":"no such file"}"#, "failed"),
+        (
+            "summary",
+            r#"{"available_files":[],"error":"no such file","success":false}"#,
+            "failed",
+        ),
+        ("summary", "Error: the tool stopped", "failed"),
         ("error", "stopped before it finished", "failed"),
     ] {
         let payload = json!({ "tool_id": "t-1", "name": "read_file", field: text });

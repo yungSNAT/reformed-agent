@@ -10,6 +10,7 @@ use tauri::Runtime;
 
 use crate::onboarding::OnboardingStatus;
 use crate::rpc::RpcClient;
+use crate::rpc::RpcError;
 use crate::state::AppState;
 
 use super::connect::query_setup_status;
@@ -111,7 +112,7 @@ pub(super) async fn session_settings<R: Runtime>(
     let mut settings: SessionSettings = client
         .request("model.options", json!({}))
         .await
-        .map_err(|err| err.to_string())?;
+        .map_err(reason)?;
     settings.session = match args.session_id {
         Some(sid) => Some(session_defaults(&client, &sid).await?),
         None => None,
@@ -141,7 +142,7 @@ pub(super) async fn update_session_settings<R: Runtime>(
         .await;
     Ok(SettingsUpdate {
         session: session_defaults(&client, &sid).await?,
-        error: changed.err().map(|err| err.to_string()),
+        error: changed.err().map(reason),
     })
 }
 
@@ -161,7 +162,7 @@ pub(super) async fn save_provider_key<R: Runtime>(
             json!({ "provider": provider, "api_key": api_key, "model": args.model }),
         )
         .await
-        .map_err(|err| format!("Could not check the key: {err}"))?;
+        .map_err(|err| format!("Could not finish the check: {}", reason(err)))?;
     if check.valid && !api_key.is_empty() {
         let _: Value = client
             .request(
@@ -169,7 +170,12 @@ pub(super) async fn save_provider_key<R: Runtime>(
                 json!({ "slug": provider, "api_key": api_key }),
             )
             .await
-            .map_err(|err| format!("The key works, but saving it did not finish: {err}"))?;
+            .map_err(|err| {
+                format!(
+                    "The key works, but saving it did not finish: {}",
+                    reason(err)
+                )
+            })?;
     }
     if let Some((ready, reason, configured)) = query_setup_status(&client).await {
         state.apply_gateway_setup(ready, &reason, configured);
@@ -184,7 +190,15 @@ async fn session_defaults(client: &RpcClient, sid: &str) -> Result<SessionDefaul
     client
         .request("session.defaults.get", json!({ "session_id": sid }))
         .await
-        .map_err(|err| err.to_string())
+        .map_err(reason)
+}
+
+/// Returns the gateway's own words when it refuses a request, without the error code.
+pub(super) fn reason(err: RpcError) -> String {
+    match err {
+        RpcError::Rpc { message, .. } => message,
+        other => other.to_string(),
+    }
 }
 
 #[cfg(test)]

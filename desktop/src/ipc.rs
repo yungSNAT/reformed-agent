@@ -350,7 +350,7 @@ async fn resolve_or_create_session(
     let created: Value = client
         .request("session.create", params)
         .await
-        .map_err(|err| err.to_string())?;
+        .map_err(settings::reason)?;
     created["session_id"]
         .as_str()
         .filter(|s| !s.is_empty())

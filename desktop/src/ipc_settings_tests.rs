@@ -8,12 +8,15 @@ use tauri::test::MockRuntime;
 use crate::ipc::tests::build_mock_webview;
 use crate::ipc::tests::invoke_ok;
 use crate::ipc::tests::invoke_raw;
+use crate::rpc::RpcError;
 use crate::rpc::mock_server::BlockingMockGateway;
 use crate::rpc::mock_server::MockFaults;
 use crate::rpc::mock_server::SetupMode;
 use crate::sessions::ConnectOutcome;
 use crate::sessions::SessionListPage;
 use crate::state::AppState;
+
+use super::reason;
 
 const SAVED_CHAT: &str = "20261218_100000_cedar01";
 
@@ -133,9 +136,9 @@ fn a_refused_change_still_returns_the_chat_and_its_settings() {
     let reason = refused["error"]
         .as_str()
         .expect("the change should be refused");
-    assert!(
-        reason.contains("not in the capability registry"),
-        "{reason}"
+    assert_eq!(
+        reason,
+        "model 'llama3:8b' is not in the capability registry"
     );
     assert_eq!(refused["session"], created["session"]);
 }
@@ -171,7 +174,18 @@ fn gateway_failures_and_unknown_settings_fail_the_command() {
     for (cmd, body, expected) in failures {
         let err = invoke_raw(&webview, cmd, body).expect_err("the command should fail");
         assert!(err.to_string().contains(expected), "{cmd}: {err}");
+        assert!(!err.to_string().contains("RPC error"), "{cmd}: {err}");
     }
+}
+
+#[test]
+fn a_reason_leaves_out_only_the_error_code() {
+    let refused = RpcError::Rpc {
+        code: 4002,
+        message: "unknown provider".to_owned(),
+    };
+    assert_eq!(reason(refused), "unknown provider");
+    assert_eq!(reason(RpcError::Timeout), "Gateway request timed out");
 }
 
 #[test]
@@ -233,7 +247,7 @@ fn a_refused_failed_or_absent_key_is_only_checked() {
     let failed = check_key(&webview, "openai", " ").expect_err("OpenAI needs a key");
     assert_eq!(
         failed,
-        "Could not check the key: Gateway RPC error (4000): api_key is required for this provider"
+        "Could not finish the check: api_key is required for this provider"
     );
 
     let methods: Vec<String> = server
@@ -252,7 +266,6 @@ fn a_key_that_works_but_does_not_save_says_so() {
 
     assert_eq!(
         err,
-        "The key works, but saving it did not finish: Gateway RPC error (4002): unknown provider: \
-         mylab"
+        "The key works, but saving it did not finish: unknown provider: mylab"
     );
 }

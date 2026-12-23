@@ -396,8 +396,7 @@ impl StreamAccumulator {
             (ToolCallState::Failed, error)
         } else {
             let summary = field("summary", MAX_TOOL_RESULT_BYTES).unwrap_or_default();
-            // A tool that fails still completes, with the tool registry's error as its summary.
-            let state = if summary.starts_with(r#"{"error":""#) {
+            let state = if reports_failure(&summary) {
                 ToolCallState::Failed
             } else {
                 ToolCallState::Done
@@ -414,6 +413,17 @@ impl StreamAccumulator {
             result,
         })
     }
+}
+
+/// Whether the result of a finished tool call says that the tool failed.
+///
+/// The result can be cut short, so this looks for the text of an `error` key instead of parsing
+/// JSON. Quotation marks inside a JSON string are escaped, so quoted text cannot match.
+fn reports_failure(summary: &str) -> bool {
+    summary.starts_with("Error:")
+        || (summary.starts_with('{')
+            && summary.contains(r#""error":""#)
+            && !summary.contains(r#""error":"""#))
 }
 
 pub(crate) fn explicit_message_id(note: &GatewayNotification) -> Option<String> {
