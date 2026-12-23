@@ -181,3 +181,7 @@ test('a search without a match offers a next step', () => {
   const holds = (text) => pages.some((name) => readFileSync(`build/assets/js/${name}`, 'utf8').includes(text));
   assert.ok(holds('No pages match. Try fewer words.'));
 });
+
+test('long commands can wrap in a table of 2 columns', () => {
+  assert.match(css, /td:first-child:nth-last-child\(2\) code[^{]*\{[^}]*overflow-wrap:anywhere/);
+});

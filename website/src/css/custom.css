@@ -259,6 +259,17 @@ th code {
   color: var(--ink);
 }
 
+.markdown td {
+  vertical-align: top;
+}
+
+/* Long commands may break in tables of 2 columns. Names in wider tables would
+   be squeezed to a few letters. */
+.markdown td:first-child:nth-last-child(2) code,
+.markdown td:nth-child(2):last-child code {
+  overflow-wrap: anywhere;
+}
+
 .theme-code-block-highlighted-line {
   box-shadow: inset 3px 0 var(--connector);
 }
