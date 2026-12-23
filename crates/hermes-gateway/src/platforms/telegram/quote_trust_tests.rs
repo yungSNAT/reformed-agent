@@ -59,6 +59,9 @@ fn msg_with(id: i64, chat: Chat, from: Option<User>, text: Option<&str>) -> Tele
         rich_message: None,
         message_thread_id: None,
         is_topic_message: None,
+        forward_origin: None,
+        forward_date: None,
+        via_bot: None,
     }
 }
 
@@ -398,9 +401,21 @@ fn parse_update_with_quote_trust_preserves_callbacks_commands_and_empty_replies(
         Some("Prompt"),
     );
     let slash = adapter
-        .parse_update_with_quote_trust(&reply_update(Some("/status"), untrusted))
+        .parse_update_with_quote_trust(&reply_update(Some("/status"), untrusted.clone()))
         .expect("slash");
     assert_eq!(slash.text.as_deref(), Some("/status"));
+
+    // Sent through an inline bot, the same text is no command, so it keeps its quote.
+    let mut inline = reply_update(Some("/status"), untrusted);
+    inline.message.as_mut().expect("message").via_bot = Some(user(8, None, None, true));
+    let inline = adapter
+        .parse_update_with_quote_trust(&inline)
+        .expect("inline bot reply");
+    let text = inline.text.expect("text");
+    assert!(
+        text.starts_with("/status\n\n") && text.contains("Prompt"),
+        "{text}"
+    );
 
     let empty_reply = msg_with(31, group, None, None);
     let plain = adapter

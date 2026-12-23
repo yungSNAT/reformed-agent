@@ -258,9 +258,7 @@ DM pairing is ideal for teams because you don't need to restart the gateway when
 
 A **home channel** is where the bot delivers cron job results and proactive messages. Without one, scheduled tasks have nowhere to send output.
 
-**Option 1:** Use the `/sethome` command in any Telegram group or chat where the bot is a member.
-
-**Option 2:** Set it manually in `~/.hermes/.env`:
+Set it in `~/.hermes/.env`:
 
 ```bash
 TELEGRAM_HOME_CHANNEL=-1001234567890

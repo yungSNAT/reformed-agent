@@ -17,6 +17,8 @@ use hermes_core::traits::{ParseMode, PlatformAdapter};
 use crate::adapter::{AdapterProxyConfig, BasePlatformAdapter};
 use crate::gateway::IncomingMessage;
 
+mod data_reply;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EmailConfig {
     pub imap_host: String,
@@ -759,7 +761,7 @@ fn smtp_send_raw(req: SmtpSendRaw<'_>) -> Result<(), GatewayError> {
     let _to_resp = send_cmd(&mut stream, &format!("RCPT TO:<{}>", req.to))?;
 
     // DATA
-    let _data_resp = send_cmd(&mut stream, "DATA")?;
+    require_code("DATA", send_cmd(&mut stream, "DATA")?, "354")?;
 
     // Build and send message
     let ct = req
@@ -779,13 +781,7 @@ fn smtp_send_raw(req: SmtpSendRaw<'_>) -> Result<(), GatewayError> {
     socket
         .flush()
         .map_err(|e| GatewayError::SendFailed(format!("SMTP flush: {e}")))?;
-    let data_resp = read_reply(&mut stream)?;
-    if !data_resp.starts_with("250") {
-        return Err(GatewayError::SendFailed(format!(
-            "SMTP DATA rejected: {}",
-            data_resp.trim()
-        )));
-    }
+    data_reply::check(read_reply(&mut stream))?;
 
     // QUIT
     let _ = send_cmd(&mut stream, "QUIT");

@@ -29,6 +29,9 @@ use crate::adapter::{AdapterProxyConfig, BasePlatformAdapter, MAX_PLATFORM_REDIR
 use crate::gateway::IncomingMessage;
 use crate::platforms::helpers::{download_media_url, split_long_message};
 use crate::platforms::remote_image::*;
+use crate::platforms::unconfirmed::may_have_arrived;
+
+mod delivery;
 
 const ILINK_BASE_URL: &str = "https://ilinkai.weixin.qq.com";
 const WEIXIN_CDN_BASE: &str = "https://novac2c.cdn.weixin.qq.com/c2c";
@@ -341,7 +344,7 @@ impl WeChatAdapter {
         }
         let base = BasePlatformAdapter::new(&config.token).with_proxy(config.proxy.clone());
         base.validate_token()?;
-        let client = base.build_client()?;
+        let client = delivery::client(&base)?;
         let media =
             base.build_no_redirect_client_with_timeouts(MAX_MEDIA_TIMEOUT, MAX_MEDIA_TIMEOUT)?;
         let inner = Arc::new(WeixinInner {
@@ -872,14 +875,8 @@ impl WeChatAdapter {
             .timeout(Duration::from_millis(timeout_ms.max(1000)))
             .send()
             .await
-            .map_err(|e| GatewayError::ConnectionFailed(format!("weixin POST {endpoint}: {e}")))?;
-        let txt = resp
-            .text()
-            .await
-            .map_err(|e| GatewayError::ConnectionFailed(format!("weixin read: {e}")))?;
-        serde_json::from_str(&txt).map_err(|e| {
-            GatewayError::ConnectionFailed(format!("weixin JSON {endpoint}: {e} [{txt}]"))
-        })
+            .map_err(|e| delivery::request_error(endpoint, &e))?;
+        delivery::read_reply(endpoint, resp).await
     }
 
     fn guess_chat(message: &Value, account_id: &str) -> (&'static str, String) {
@@ -1234,7 +1231,9 @@ impl WeChatAdapter {
         };
 
         if let Some(cap) = caption.map(str::trim).filter(|s| !s.is_empty()) {
-            self.send_ilink_text(to_user_id, cap).await?;
+            self.send_ilink_text(to_user_id, cap)
+                .await
+                .map_err(delivery::caption_error)?;
         }
 
         let ctx_key = format!("{}:{}", self.inner.config.account_id, to_user_id);
@@ -1382,6 +1381,7 @@ impl PlatformAdapter for WeChatAdapter {
 
         match send_result {
             Ok(()) => Ok(()),
+            Err(err) if may_have_arrived(&err) => Err(err),
             Err(err) => {
                 warn!(
                     image_url = %image_url,

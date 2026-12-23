@@ -2,7 +2,11 @@
 //! only credential sent, a lost connection reattaches with a fresh ticket, and closing the app
 //! ends only the attach loop.
 
+use std::fs::File;
 use std::net::SocketAddr;
+use std::net::TcpStream;
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicUsize;
@@ -14,12 +18,18 @@ use std::time::Duration;
 use std::time::Instant;
 
 use tauri::Manager;
+use tauri::test::MockRuntime;
 use tempfile::TempDir;
 
+use crate::background::Choice;
+use crate::engine::Config;
 use crate::engine::EngineState;
 use crate::engine::Resolve;
 use crate::engine::Supervisor;
+use crate::engine::launch_tests::CHILD_WAIT;
 use crate::engine::launch_tests::FastClock;
+use crate::engine::launch_tests::fake_engine_config;
+use crate::gateway::GatewayMode;
 use crate::rpc::GatewayToken;
 use crate::rpc::mock_server::BlockingMockGateway;
 use crate::rpc::mock_server::MockBehavior;
@@ -27,9 +37,14 @@ use crate::rpc::mock_server::MockFaults;
 use crate::rpc::mock_server::SetupMode;
 use crate::state::AppState;
 
+use super::OwnedGateway;
 use super::attach_loop_takes_connect;
+use super::joinable;
+use super::record_join;
 use super::shutdown;
 use super::start_attached_with_clock;
+use super::start_owned_with_discovery;
+use super::start_private_or_join;
 use super::tests::StatusLog;
 use super::tests::build_app;
 use super::tests::collect_owned_events;
@@ -39,11 +54,37 @@ use crate::ipc::connect_gateway;
 const TICKET: &str = "fedcba9876543210fedcba9876543210";
 
 fn wait_for(what: &str, done: impl Fn() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + CHILD_WAIT;
     while !done() {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
         std::thread::sleep(Duration::from_millis(15));
     }
+}
+
+fn ticket_gateway() -> (BlockingMockGateway, SocketAddr) {
+    let server = BlockingMockGateway::start_with_behavior(
+        MockBehavior::Ticket,
+        Some(TICKET.to_owned()),
+        SetupMode::Ready,
+        MockFaults::default(),
+        true,
+    );
+    let addr = url::Url::parse(&server.url)
+        .expect("mock url")
+        .socket_addrs(|| None)
+        .expect("mock addr")[0];
+    (server, addr)
+}
+
+fn fake_engine(home: &Path, port: u16) -> Config {
+    fake_engine_config(
+        home,
+        "ready",
+        port,
+        env!("CARGO_PKG_VERSION"),
+        &[],
+        Arc::new(Mutex::new(Vec::new())),
+    )
 }
 
 /// A ticket-only mock gateway and an attach-mode app whose resolver permanently refuses the
@@ -52,6 +93,7 @@ fn wait_for(what: &str, done: impl Fn() -> bool) {
 fn attach_fixture(
     ticket: &str,
     refusals: usize,
+    background: bool,
 ) -> (
     BlockingMockGateway,
     TempDir,
@@ -59,17 +101,7 @@ fn attach_fixture(
     Arc<AtomicUsize>,
     StatusLog,
 ) {
-    let server = BlockingMockGateway::start_with_behavior(
-        MockBehavior::Ticket,
-        Some(TICKET.to_owned()),
-        SetupMode::Ready,
-        MockFaults::default(),
-        true,
-    );
-    let addr: SocketAddr = url::Url::parse(&server.url)
-        .expect("mock url")
-        .socket_addrs(|| None)
-        .expect("mock addr")[0];
+    let (server, addr) = ticket_gateway();
     let calls = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&calls);
     let ticket = ticket.to_owned();
@@ -83,13 +115,173 @@ fn attach_fixture(
     let home = Some(temp.path().to_path_buf());
     let app = build_app(AppState::with_home(true, false, None, home));
     let (statuses, _) = collect_owned_events(&app);
-    start_attached_with_clock(app.handle(), resolve, Some(Arc::new(FastClock::default())));
+    let config = background.then(|| fake_engine(temp.path(), addr.port()));
+    start_attached_with_clock(
+        app.handle(),
+        resolve,
+        Some(Arc::new(FastClock::default())),
+        config,
+    );
     (server, temp, app, calls, statuses)
+}
+
+/// Holds the lock that a gateway keeps for as long as it serves `home`.
+fn hold_lock(home: &Path) -> File {
+    let lock = File::create(home.join("desktop_admissions.lock")).expect("create the lock file");
+    lock.try_lock().expect("hold the lock");
+    lock
+}
+
+/// Starts the app as a person does, with no choice about a shared gateway made yet, on a home
+/// whose gateway answers at `addr`. Returns how often that gateway was looked for.
+fn start_as_a_person(home: &Path, addr: SocketAddr) -> (tauri::App<MockRuntime>, Arc<AtomicUsize>) {
+    let mut state = AppState::with_home(false, false, None, Some(home.to_path_buf()));
+    state.background = Some(Choice::Ask);
+    let app = build_app(state);
+    let looked = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&looked);
+    let resolve: Resolve = Arc::new(move || {
+        counted.fetch_add(1, Ordering::SeqCst);
+        Ok((
+            addr,
+            GatewayToken::ticket(TICKET.to_owned()).expect("ticket"),
+        ))
+    });
+    let config = fake_engine(home, addr.port());
+    start_private_or_join(
+        app.handle(),
+        config,
+        resolve,
+        Some(Arc::new(FastClock::default())),
+    );
+    (app, looked)
+}
+
+#[test]
+fn a_gateway_that_already_runs_is_joined_and_left_running() {
+    let (server, addr) = ticket_gateway();
+    let home = TempDir::new().expect("tempdir");
+    let _lock = hold_lock(home.path());
+    let (app, looked) = start_as_a_person(home.path(), addr);
+    let state = || app.state::<AppState>().gateway_status();
+    wait_for("the window to join", || state().state == "connected");
+    assert_eq!(state().mode, GatewayMode::Attached);
+    assert_eq!(state().endpoint.as_deref(), Some(server.url.as_str()));
+    assert!(with_owned_slot(&app, |slot| slot.attach.is_some()));
+
+    app.state::<AppState>().close_active_client_now();
+    wait_for("a fresh ticket", || looked.load(Ordering::SeqCst) == 2);
+    wait_for("the window to join again", || state().state == "connected");
+    shutdown(app.handle());
+    TcpStream::connect(addr).expect("closing the app leaves the gateway running");
+}
+
+#[test]
+fn a_chosen_gateway_that_answers_late_is_tried_again_and_not_replaced() {
+    let (_server, addr) = ticket_gateway();
+    let home = TempDir::new().expect("tempdir");
+    let _lock = hold_lock(home.path());
+    let state = AppState::with_home(true, false, None, Some(home.path().to_path_buf()));
+    let app = build_app(state);
+    let looked = AtomicUsize::new(0);
+    let resolve: Resolve = Arc::new(move || match looked.fetch_add(1, Ordering::SeqCst) {
+        0 => Err("the gateway is still starting".to_owned()),
+        _ => Ok((
+            addr,
+            GatewayToken::ticket(TICKET.to_owned()).expect("ticket"),
+        )),
+    });
+    start_attached_with_clock(
+        app.handle(),
+        resolve,
+        Some(Arc::new(FastClock::default())),
+        Some(fake_engine(home.path(), addr.port())),
+    );
+    let state = || app.state::<AppState>().gateway_status();
+    wait_for("the second look", || {
+        matches!(state().state.as_str(), "connected" | "stopped")
+    });
+    assert_eq!(state().state, "connected", "{:?}", state().detail);
+    assert_eq!(state().mode, GatewayMode::Attached);
+    assert_eq!(state().background_error, None);
+    shutdown(app.handle());
+}
+
+#[test]
+fn a_window_that_was_retired_during_the_look_up_does_not_join() {
+    let app = build_app(AppState::with_home(false, false, None, None));
+    let resolve: Resolve = Arc::new(|| Err("not looked for".to_owned()));
+    assert!(
+        app.state::<OwnedGateway>()
+            .retire_supervisor_slot()
+            .is_none()
+    );
+    record_join(app.handle(), (resolve, Arc::new(FastClock::default())));
+    assert!(with_owned_slot(&app, |slot| slot.attach.is_none()));
+    assert!(app.state::<AppState>().is_owned_mode());
+}
+
+#[test]
+fn only_a_private_engine_never_joins() {
+    let home = || PathBuf::from("home");
+    assert!(joinable(None, home()).is_none(), "--private-engine");
+    for choice in [Choice::Ask, Choice::Keep, Choice::Stop] {
+        assert!(joinable(Some(choice), home()).is_some(), "{choice:?}");
+    }
+}
+
+#[test]
+fn with_no_gateway_running_the_app_starts_its_own_and_looks_for_none() {
+    let (_server, addr) = ticket_gateway();
+    let home = TempDir::new().expect("tempdir");
+    let (app, looked) = start_as_a_person(home.path(), addr);
+    let state = || app.state::<AppState>().gateway_status();
+    wait_for("the private engine to start", || {
+        !matches!(state().state.as_str(), "standby" | "starting")
+    });
+    assert_eq!(state().mode, GatewayMode::Owned);
+    assert_eq!(looked.load(Ordering::SeqCst), 0);
+    shutdown(app.handle());
+}
+
+#[test]
+fn a_lock_with_no_gateway_behind_it_stops_with_advice_that_works() {
+    let home = TempDir::new().expect("tempdir");
+    let _lock = hold_lock(home.path());
+    let mut state = AppState::with_home(false, false, None, Some(home.path().to_path_buf()));
+    state.background = Some(Choice::Stop);
+    let app = build_app(state);
+    start_owned_with_discovery(app.handle(), &mut |home| Ok(fake_engine(home, 9)));
+    let state = || app.state::<AppState>().gateway_status();
+    wait_for("the refusal", || state().state == "stopped");
+    let reason = state().detail.expect("a reason");
+    assert!(reason.contains("reformed gateway stop"), "{reason}");
+    assert_eq!(state().mode, GatewayMode::Owned);
+    shutdown(app.handle());
+}
+
+#[test]
+fn opted_in_startup_ensures_once_and_reconnects_with_fresh_tickets_only() {
+    let (_server, temp, app, calls, _) = attach_fixture(TICKET, 0, true);
+    let state = app.state::<AppState>();
+    wait_for("attached", || state.gateway_status().state == "connected");
+    state.close_active_client_now();
+    wait_for("reattached", || {
+        calls.load(Ordering::SeqCst) == 2 && state.gateway_status().state == "connected"
+    });
+    shutdown(app.handle());
+    assert_eq!(
+        std::fs::read_to_string(temp.path().join("ensure.calls"))
+            .expect("ensure")
+            .lines()
+            .count(),
+        1
+    );
 }
 
 #[test]
 fn attach_mode_connects_with_the_ticket_and_reattaches_after_a_loss() {
-    let (server, _temp, app, calls, _) = attach_fixture(TICKET, 0);
+    let (server, _temp, app, calls, _) = attach_fixture(TICKET, 0, false);
     let state = || app.state::<AppState>().gateway_status();
     wait_for("the first attachment", || state().state == "connected");
     assert_eq!(state().endpoint.as_deref(), Some(server.url.as_str()));
@@ -125,7 +317,7 @@ fn a_state_without_a_gateway_cannot_claim_a_run_or_publish_connecting() {
 
 #[test]
 fn a_stopped_attach_loop_restarts_on_connect() {
-    let (server, _temp, app, calls, _) = attach_fixture(TICKET, 1);
+    let (server, _temp, app, calls, _) = attach_fixture(TICKET, 1, false);
     let state = || app.state::<AppState>().gateway_status();
     wait_for("the refusal to stop the loop", || {
         state().state == "stopped"
@@ -178,7 +370,7 @@ fn pause_restart(
 
 #[test]
 fn shutdown_during_a_restart_prevents_a_new_attach_loop() {
-    let (_server, _temp, app, calls, _) = attach_fixture(TICKET, 1);
+    let (_server, _temp, app, calls, _) = attach_fixture(TICKET, 1, false);
     let (release, first) = pause_restart(&app);
     shutdown(app.handle());
     release.send(()).expect("release");
@@ -191,7 +383,7 @@ fn shutdown_during_a_restart_prevents_a_new_attach_loop() {
 
 #[test]
 fn another_window_cannot_dial_while_a_stopped_loop_is_being_joined() {
-    let (_server, _temp, app, calls, _) = attach_fixture(TICKET, 1);
+    let (_server, _temp, app, calls, _) = attach_fixture(TICKET, 1, false);
     let (release, first) = pause_restart(&app);
     let second = attach_loop_takes_connect(app.handle());
     release.send(()).expect("release");
@@ -207,7 +399,7 @@ fn another_window_cannot_dial_while_a_stopped_loop_is_being_joined() {
 #[test]
 fn a_refused_ticket_is_reported_and_retried_not_connected() {
     let (_server, _temp, app, calls, statuses) =
-        attach_fixture("0123456789abcdef0123456789abcdef", 0);
+        attach_fixture("0123456789abcdef0123456789abcdef", 0, false);
     wait_for("a retry", || calls.load(Ordering::SeqCst) >= 2);
     shutdown(app.handle());
     let states: Vec<String> = statuses

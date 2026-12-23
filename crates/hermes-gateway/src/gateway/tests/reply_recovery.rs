@@ -11,6 +11,14 @@ async fn recovery_gateway(home: &Path, adapter: Arc<dyn PlatformAdapter>) -> Gat
     gw
 }
 
+/// Runs the retries to their end, and fails instead of hanging when they have none.
+async fn recover_with_retries(gw: &Gateway) -> usize {
+    let retries = gw.recover_pending_replies_with_retries(std::time::Duration::from_millis(2));
+    tokio::time::timeout(std::time::Duration::from_secs(10), retries)
+        .await
+        .expect("recovery finishes")
+}
+
 fn json_in(dir: &Path) -> Vec<PathBuf> {
     std::fs::read_dir(dir)
         .map(|entries| {
@@ -226,9 +234,7 @@ async fn a_retry_pass_takes_over_a_record_whose_writer_has_since_stopped() {
     )
     .await;
     gw.enable_reply_recovery(tmp.path(), alive);
-    let recovered = gw
-        .recover_pending_replies_with_retries(std::time::Duration::from_millis(2))
-        .await;
+    let recovered = recover_with_retries(&gw).await;
     assert_eq!(recovered, 1);
     assert!(record_files(tmp.path()).is_empty());
     assert_eq!(sent.lock().unwrap().len(), 1);
@@ -261,9 +267,7 @@ async fn a_reply_that_cannot_be_sent_is_retried_in_the_same_process_up_to_the_ca
         }),
     )
     .await;
-    let sent = gw
-        .recover_pending_replies_with_retries(std::time::Duration::from_millis(5))
-        .await;
+    let sent = recover_with_retries(&gw).await;
     assert_eq!(sent, 0);
     assert_eq!(
         attempts.lock().unwrap().len(),
@@ -544,9 +548,7 @@ async fn an_original_live_send_is_counted_toward_the_three_attempt_cap() {
     assert_eq!(simulate_restart(tmp.path()), 1, "live failed record kept on disk");
 
     let gw2 = recovery_gateway(tmp.path(), adapter).await;
-    let recovered = gw2
-        .recover_pending_replies_with_retries(std::time::Duration::from_millis(2))
-        .await;
+    let recovered = recover_with_retries(&gw2).await;
     assert_eq!(recovered, 0);
     let total_reply_calls = attempts
         .lock()
@@ -741,9 +743,7 @@ async fn a_writer_stopping_on_the_old_final_pass_is_still_retried_until_delivery
     gw.register_adapter("test", adapter).await;
     gw.enable_reply_recovery(tmp.path(), alive);
 
-    let recovered = gw
-        .recover_pending_replies_with_retries(std::time::Duration::from_millis(2))
-        .await;
+    let recovered = recover_with_retries(&gw).await;
     assert_eq!(recovered, 1, "must retry past the old pass cap until delivered");
     assert_eq!(
         attempts.lock().unwrap().len(),
@@ -940,12 +940,7 @@ async fn streaming_turns_record_recover_and_count_live_sends() {
     assert_eq!(simulate_restart(fail_home.path()), 1, "failed streaming send kept on disk");
 
     let gw_recover = recovery_gateway(fail_home.path(), fail_adapter).await;
-    assert_eq!(
-        gw_recover
-            .recover_pending_replies_with_retries(std::time::Duration::from_millis(2))
-            .await,
-        0
-    );
+    assert_eq!(recover_with_retries(&gw_recover).await, 0);
     let stream_reply_sends = fail_calls
         .lock()
         .unwrap()
@@ -1223,4 +1218,51 @@ async fn enabled_turns_refuse_to_send_and_keep_record_when_begin_send_fails() {
             )]
         );
     }
+}
+
+const LOST_REPLY: &str = "no reply; the message may have been delivered";
+
+#[tokio::test]
+async fn a_reply_that_may_have_arrived_is_not_kept_for_a_restart() {
+    for (error, kept) in [(LOST_REPLY, false), ("platform offline", true)] {
+        let home = tempfile::tempdir().unwrap();
+        let messages = Arc::new(Mutex::new(Vec::new()));
+        let adapter = Arc::new(FailingSendAdapter {
+            messages: messages.clone(),
+            error,
+        });
+        let gateway = recovery_gateway(home.path(), adapter).await;
+        gateway
+            .set_message_handler(Arc::new(|_| Box::pin(async { Ok("Answer".to_string()) })))
+            .await;
+        gateway.route_message(&incoming("Hello")).await.unwrap_err();
+        assert_eq!(
+            record_files(home.path()).len(),
+            usize::from(kept),
+            "{error}"
+        );
+
+        let messages = messages.lock().unwrap();
+        let [(_, reply), (_, notice)] = messages.as_slice() else {
+            panic!("expected the reply and a notice: {messages:?}");
+        };
+        assert_eq!(reply, "Answer");
+        assert_eq!(notice.contains("Try again or use /reset"), kept, "{notice}");
+        assert_eq!(notice.contains("Look for the reply above"), !kept);
+    }
+}
+
+#[tokio::test]
+async fn a_recovered_reply_that_may_have_arrived_is_sent_once() {
+    let home = tempfile::tempdir().unwrap();
+    left_by_an_earlier_process(home.path(), "test:lost", Some("Answer"));
+    let messages = Arc::new(Mutex::new(Vec::new()));
+    let adapter = Arc::new(FailingSendAdapter {
+        messages: messages.clone(),
+        error: LOST_REPLY,
+    });
+    let gateway = recovery_gateway(home.path(), adapter).await;
+    assert_eq!(recover_with_retries(&gateway).await, 0);
+    assert_eq!(messages.lock().unwrap().len(), 1);
+    assert!(record_files(home.path()).is_empty());
 }

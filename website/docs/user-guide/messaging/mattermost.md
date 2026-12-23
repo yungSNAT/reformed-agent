@@ -181,15 +181,7 @@ You can run `hermes gateway` in the background or as a systemd service for persi
 
 ## Home Channel
 
-You can designate a "home channel" where the bot sends proactive messages (such as cron job output, reminders, and notifications). There are two ways to set it:
-
-### Using the Slash Command
-
-Type `/sethome` in any Mattermost channel where the bot is present. That channel becomes the home channel.
-
-### Manual Configuration
-
-Add this to your `~/.hermes/.env`:
+You can designate a "home channel" where the bot sends proactive messages (such as cron job output, reminders, and notifications). Add this to your `~/.hermes/.env`:
 
 ```bash
 MATTERMOST_HOME_CHANNEL=abc123def456ghi789jkl012mn

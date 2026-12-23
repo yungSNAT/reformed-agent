@@ -59,7 +59,7 @@ impl CodeExecutionBackend for ConfigurableBackend {
 struct SwallowingBudgetBackend {
     max_tool_calls: Option<usize>,
     attempted_calls: usize,
-    raw_output: String,
+    result: Result<String, ToolError>,
 }
 
 #[async_trait]
@@ -70,7 +70,7 @@ impl CodeExecutionBackend for SwallowingBudgetBackend {
         _language: Option<&str>,
         _timeout: Option<u64>,
     ) -> Result<String, ToolError> {
-        Ok(self.raw_output.clone())
+        self.result.clone()
     }
 
     fn max_tool_calls(&self) -> Option<usize> {
@@ -322,7 +322,7 @@ async fn handler_surfaces_refusal_warning_even_when_script_swallows_error() {
     let backend = Arc::new(SwallowingBudgetBackend {
         max_tool_calls: Some(2),
         attempted_calls: 4,
-        raw_output: swallowed_json,
+        result: Ok(swallowed_json),
     });
     let handler = ExecuteCodeHandler::new(backend);
     let raw = handler
@@ -344,11 +344,37 @@ async fn handler_surfaces_refusal_warning_even_when_script_swallows_error() {
 }
 
 #[tokio::test]
+async fn handler_reports_refusals_without_losing_the_backend_error() {
+    let kinds: [fn(String) -> ToolError; 5] = [
+        ToolError::ExecutionFailed,
+        ToolError::InvalidParams,
+        ToolError::NotFound,
+        ToolError::Timeout,
+        ToolError::SchemaViolation,
+    ];
+    let warned = "stopped\nIncomplete batch: 2 tool calls were refused after reaching the limit of 1 (1 dispatched). The script may have swallowed the refusal error; verify skipped work.";
+    for kind in kinds {
+        for (attempted_calls, message) in [(1, "stopped"), (3, warned)] {
+            let backend = Arc::new(SwallowingBudgetBackend {
+                max_tool_calls: Some(1),
+                attempted_calls,
+                result: Err(kind("stopped".into())),
+            });
+            let error = ExecuteCodeHandler::new(backend)
+                .execute(json!({"code": "x", "language": "javascript"}))
+                .await
+                .unwrap_err();
+            assert_eq!(error.to_string(), kind(message.into()).to_string());
+        }
+    }
+}
+
+#[tokio::test]
 async fn handler_wraps_non_object_output_on_refusal_and_keeps_clean_runs_untouched() {
     let plain_backend = Arc::new(SwallowingBudgetBackend {
         max_tool_calls: Some(1),
         attempted_calls: 2,
-        raw_output: "plain text output".to_string(),
+        result: Ok("plain text output".to_string()),
     });
     let plain_raw = ExecuteCodeHandler::new(plain_backend)
         .execute(json!({"code": "x", "language": "javascript"}))
@@ -366,7 +392,7 @@ async fn handler_wraps_non_object_output_on_refusal_and_keeps_clean_runs_untouch
     let clean_backend = Arc::new(SwallowingBudgetBackend {
         max_tool_calls: Some(2),
         attempted_calls: 2,
-        raw_output: clean_json.clone(),
+        result: Ok(clean_json.clone()),
     });
     let clean_raw = ExecuteCodeHandler::new(clean_backend)
         .execute(json!({"code": "ok()", "language": "javascript"}))

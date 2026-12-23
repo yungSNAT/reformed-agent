@@ -91,7 +91,7 @@ docker run --rm ghcr.io/yungsnat/reformed-agent:<version> --version
 
 ### 桌面应用
 
-从 v0.23.0 起，可以在 [Releases](https://github.com/yungSNAT/reformed-agent/releases) 下载桌面安装包，并用 `SHA256SUMS` 校验：Windows x86_64 用 MSI，Apple 芯片 Mac 用 DMG，Linux x86_64 用 AppImage。如果 Windows 安装完成后 v0.23.0 无法打开，请安装 [v0.23.1](./docs/releases/v0.23.1.md) 或更高版本。在 Linux 上，AppImage 需要 `libxkbcommon-x11` 才能在 X11 下打开窗口；Debian 或 Ubuntu 可使用管理员权限运行 `apt install libxkbcommon-x11-0` 安装 `libxkbcommon-x11-0` 包。
+从 v0.23.0 起，可以在 [Releases](https://github.com/yungSNAT/reformed-agent/releases) 下载桌面安装包，并用 `SHA256SUMS` 校验：Windows x86_64 用 MSI，Apple 芯片 Mac 用 DMG，Linux x86_64 用 AppImage。如果 Windows 安装完成后 v0.23.0 无法打开，请安装 [v0.23.1](./docs/releases/v0.23.1.md) 或更高版本。从 [v0.26.0](./docs/releases/v0.26.0.md) 起，Linux 上的 AppImage 需要系统提供的 WebKitGTK 4.1；Debian 或 Ubuntu 可使用管理员权限运行 `apt install libwebkit2gtk-4.1-0` 安装。Windows 上的应用需要 WebView2 Runtime，Windows 11 已自带；如果在 Windows 10 上无法打开，请从 Microsoft 安装 WebView2 Runtime。
 
 ```bash
 chmod +x reformed-desktop-linux-x86_64.AppImage

@@ -134,6 +134,7 @@ fn telegram_gateway_message_preserves_group_topic_in_chat_id() {
         message_thread_id: Some(17585),
         chat_type: ChatKind::Supergroup,
         is_group: true,
+        is_forwarded: false,
         callback_query_id: None,
         callback_data: None,
     };
@@ -173,6 +174,7 @@ fn telegram_gateway_message_preserves_private_topic_in_chat_id() {
         message_thread_id: Some(17585),
         chat_type: ChatKind::Private,
         is_group: false,
+        is_forwarded: false,
         callback_query_id: None,
         callback_data: None,
     };
@@ -212,6 +214,7 @@ fn telegram_gateway_message_treats_general_topic_as_root_lobby() {
         message_thread_id: Some(1),
         chat_type: ChatKind::Private,
         is_group: false,
+        is_forwarded: false,
         callback_query_id: None,
         callback_data: None,
     };
