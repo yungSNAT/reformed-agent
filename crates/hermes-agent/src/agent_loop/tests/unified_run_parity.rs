@@ -366,10 +366,14 @@ async fn hidden_only_final_answer_uses_the_reasoning_retry_limit() {
                     );
                     assert_eq!(result.usage.unwrap().total_tokens, 25);
                     if streaming {
-                        assert_eq!(
-                            output.lock().unwrap().matches("The answer is 4.").count(),
-                            1
-                        );
+                        if reasoning_only {
+                            assert_eq!(provider.chat_calls.load(Ordering::Relaxed), 1);
+                        } else {
+                            assert_eq!(
+                                output.lock().unwrap().matches("The answer is 4.").count(),
+                                1
+                            );
+                        }
                     }
                     assert!(provider.responses.lock().unwrap().is_empty());
                 }
