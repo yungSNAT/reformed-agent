@@ -590,6 +590,21 @@
         "skills/software-development/plan/",
         "skills/yuanbao/"
       ]
+    },
+    {
+      "id": "rust-lossless-no-python-context-engine-plugins",
+      "status": "approved",
+      "workstream": "WS3",
+      "summary": "Built-in lossless context engine replaces Python context-engine plugin loading.",
+      "owner": "yungSNAT",
+      "ticket": 1174,
+      "last_reviewed": "2026-12-23",
+      "review_date": "2027-03-23",
+      "rationale": "Reformed Agent does not load Python context-engine plugins; `context.engine` selects built-in `lossless` (or aliases `lcm` and `lcm-x`), and any other value logs a warning and falls back to built-in `compressor`.",
+      "path_prefixes": [
+        "crates/hermes-agent/src/context/lossless.rs",
+        "crates/hermes-agent/src/context_engine.rs"
+      ]
     }
   ]
 }

@@ -708,13 +708,13 @@ prompt_caching:
                 .context
         };
         assert!(!GatewayConfig::default().context.lossless());
-        for name in ["lossless", "lcm", "lcm-x", " lossless "] {
+        for name in ["lossless", "lcm", "lcm-x", " lossless ", "Lossless", "LCM", "LCM-X"] {
             assert!(
                 engine(&format!("context:\n  engine: \"{name}\"\n")).lossless(),
                 "{name}"
             );
         }
-        for name in ["compressor", "lossy", "LCMX", ""] {
+        for name in ["compressor", "Compressor", "lossy", "LCMX", ""] {
             assert!(
                 !engine(&format!("context:\n  engine: \"{name}\"\n")).lossless(),
                 "{name}"

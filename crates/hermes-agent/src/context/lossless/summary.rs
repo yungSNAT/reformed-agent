@@ -161,7 +161,16 @@ pub(crate) fn rewrite(messages: &mut [Message], at: usize, body: &str) -> bool {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let text = format!("{header}\n{body}\n{rest}");
+    // Replace any prior model-summary blockquote so successive compactions
+    // never crowd out newly replaced messages past `TOTAL_CHARS`.
+    let mut remainder = rest;
+    while let Some((first, tail)) = remainder.split_once('\n') {
+        if !first.starts_with("> ") {
+            break;
+        }
+        remainder = tail;
+    }
+    let text = format!("{header}\n{body}\n{remainder}");
     summary.content = Some(text);
     true
 }

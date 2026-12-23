@@ -14,25 +14,16 @@ Context management is built on the `ContextEngine` ABC (`agent/context_engine.py
 ```yaml
 context:
   engine: "compressor"    # default — built-in lossy summarization
-  engine: "lcm"           # example — plugin providing lossless context
+  engine: "lossless"      # built-in lossless context (`lcm` and `lcm-x` alias it)
 ```
 
 The engine is responsible for:
 - Deciding when compaction should fire (`should_compress()`)
 - Performing compaction (`compress()`)
-- Optionally exposing tools the agent can call (e.g., `lcm_grep`)
+- Optionally exposing tools the agent can call (e.g., `context_recall`)
 - Tracking token usage from API responses
 
-Selection is config-driven via `context.engine` in `config.yaml`. The resolution order:
-1. Check `plugins/context_engine/<name>/` directory
-2. Check general plugin system (`register_context_engine()`)
-3. Fall back to built-in `ContextCompressor`
-
-Plugin engines are **never auto-activated** — the user must explicitly set `context.engine` to the plugin's name. The default `"compressor"` always uses the built-in.
-
-Configure via `hermes plugins` → Provider Plugins → Context Engine, or edit `config.yaml` directly.
-
-For building a context engine plugin, see Context Engine Plugins.
+Selection is config-driven via `context.engine` in `config.yaml`. The built-in `lossless` engine (aliased as `lcm` and `lcm-x`) archives replaced turns before compaction. Any other `context.engine` value logs a warning and falls back to the built-in `compressor`: Python context-engine plugins are not loaded.
 
 ## Dual Compression System
 

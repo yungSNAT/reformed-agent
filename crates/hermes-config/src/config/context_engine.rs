@@ -22,7 +22,12 @@ impl ContextConfig {
     /// once a process (this runs for every request).
     pub fn lossless(&self) -> bool {
         static WARNED: std::sync::Once = std::sync::Once::new();
-        match self.engine.as_deref().map(str::trim) {
+        match self
+            .engine
+            .as_deref()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .as_deref()
+        {
             Some("lossless" | "lcm" | "lcm-x") => true,
             None | Some("" | "compressor") => false,
             Some(other) => {

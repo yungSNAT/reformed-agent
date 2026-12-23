@@ -106,14 +106,18 @@ impl<W: Write> Write for HashWriter<W> {
     }
 }
 
-fn open_temp_archive(dir: &Path) -> io::Result<(PathBuf, fs::File)> {
-    open_temp_archive_with_limit(dir, 1_000)
+fn open_temp_archive(dir: &Path, prefix: &str) -> io::Result<(PathBuf, fs::File)> {
+    open_temp_archive_with_limit(dir, prefix, 1_000)
 }
 
-fn open_temp_archive_with_limit(dir: &Path, max_attempts: u32) -> io::Result<(PathBuf, fs::File)> {
+fn open_temp_archive_with_limit(
+    dir: &Path,
+    prefix: &str,
+    max_attempts: u32,
+) -> io::Result<(PathBuf, fs::File)> {
     let pid = std::process::id();
     for attempt in 0..max_attempts {
-        let path = dir.join(format!(".tmp_context_{pid}_{attempt}"));
+        let path = dir.join(format!("{prefix}.tmp_context_{pid}_{attempt}"));
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
@@ -193,7 +197,9 @@ fn archive_with_publish_limit(
     publish_limit: usize,
 ) -> Result<String, AgentError> {
     tool_result_prune::create_archive_dir(dir).map_err(|e| AgentError::Io(e.to_string()))?;
-    let (tmp_path, file) = open_temp_archive(dir).map_err(|e| AgentError::Io(e.to_string()))?;
+    let prefix = tool_result_prune::session_prefix(session_id);
+    let (tmp_path, file) =
+        open_temp_archive(dir, &prefix).map_err(|e| AgentError::Io(e.to_string()))?;
     let write_res = (|| -> io::Result<String> {
         let mut writer = HashWriter {
             inner: BufWriter::new(file),
@@ -210,7 +216,6 @@ fn archive_with_publish_limit(
         drop(file);
         let short = hash_prefix(&writer.hasher.finalize());
         let stamp = jiff::Timestamp::now().strftime("%Y%m%dT%H%M%SZ");
-        let prefix = tool_result_prune::session_prefix(session_id);
         let stem = format!("{prefix}{stamp}_{ARCHIVE_TOOL_NAME}_{short}");
         let final_path = publish_archive_with_limit(&tmp_path, dir, &stem, publish_limit)?;
         let name = final_path

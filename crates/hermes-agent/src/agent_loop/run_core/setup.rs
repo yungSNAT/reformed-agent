@@ -44,6 +44,9 @@ impl AgentLoop {
             max_turns_limit,
             spent_before_run_usd: self.session_spent_usd(),
         });
+        state.summary_spend_unconfirmed = self
+            .session_spend_unconfirmed
+            .load(Ordering::Relaxed);
         self.apply_memory_prefetch_and_preflight(&mut state).await;
         state
     }

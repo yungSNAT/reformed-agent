@@ -446,16 +446,35 @@ fn archive_temp_and_publish_handle_collisions_exhaustion_and_cleanup() {
     std::fs::create_dir_all(&dir).unwrap();
     let pid = std::process::id();
 
-    // open_temp_archive_with_limit: retries on AlreadyExists, errors on exhaustion and NotFound.
-    let first_tmp = dir.join(format!(".tmp_context_{pid}_0"));
+    // open_temp_archive_with_limit: prefixes temp files by session so cleanup removes orphans.
+    let prefix = tool_result_prune::session_prefix("tmp-session");
+    let first_tmp = dir.join(format!("{prefix}.tmp_context_{pid}_0"));
     std::fs::write(&first_tmp, b"taken").unwrap();
-    let (second_tmp, file) = open_temp_archive_with_limit(&dir, 2).unwrap();
+    let (second_tmp, file) = open_temp_archive_with_limit(&dir, &prefix, 2).unwrap();
     drop(file);
-    assert_eq!(second_tmp, dir.join(format!(".tmp_context_{pid}_1")));
-    let exhausted = open_temp_archive_with_limit(&dir, 1).unwrap_err();
+    assert_eq!(
+        second_tmp,
+        dir.join(format!("{prefix}.tmp_context_{pid}_1"))
+    );
+    let exhausted = open_temp_archive_with_limit(&dir, &prefix, 1).unwrap_err();
     assert_eq!(exhausted.kind(), io::ErrorKind::AlreadyExists);
-    let missing = open_temp_archive_with_limit(&home.path().join("no_such_dir"), 2).unwrap_err();
+    let missing =
+        open_temp_archive_with_limit(&home.path().join("no_such_dir"), &prefix, 2).unwrap_err();
     assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+
+    let orphan_tmp = dir.join(format!("{prefix}.tmp_context_{pid}_99"));
+    std::fs::write(&orphan_tmp, b"partial").unwrap();
+    let (refs, incomplete) = recall::newest_first("tmp-session", std::fs::read_dir(&dir).unwrap());
+    assert!(!incomplete);
+    assert!(
+        refs.is_empty(),
+        "recall must ignore temp archives: {refs:?}"
+    );
+    assert_eq!(
+        tool_result_prune::remove_session_archives(&dir, "tmp-session"),
+        1
+    );
+    assert!(!orphan_tmp.exists());
 
     // publish_archive_with_limit: retries on AlreadyExists with `_1`, errors on exhaustion and NotFound.
     std::fs::write(dir.join("stem.txt"), b"existing").unwrap();

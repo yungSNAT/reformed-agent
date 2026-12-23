@@ -1060,6 +1060,7 @@ fn build_agent_for_gateway_context(
     );
     let agent = hermes_agent::attach_discovered_memory(agent);
     agent.set_session_spent_usd(ctx.session_spent_usd());
+    agent.set_session_spend_unconfirmed(ctx.session_spend_unconfirmed());
     agent
 }
 
@@ -1073,7 +1074,12 @@ fn finish_gateway_run(
         hermes_telemetry::record_error();
         GatewayError::Platform(e.to_string())
     })?;
-    ctx.add_session_spent_usd(result.session_cost_usd);
+    ctx.record_session_spend(
+        result
+            .session_cost_usd
+            .or_else(|| Some(agent.last_run_known_cost_usd())),
+        agent.last_run_spend_unconfirmed(),
+    );
     persist_gateway_result(
         ctx.home.as_deref().or(config.home_dir.as_deref()),
         &ctx.session_key,

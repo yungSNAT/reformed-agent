@@ -1473,7 +1473,12 @@ fn build_gateway_message_handlers(
                     .run(messages, Some(tool_schemas))
                     .await
                     .map_err(gateway_turn_err)?;
-                ctx.add_session_spent_usd(result.session_cost_usd);
+                ctx.record_session_spend(
+                    result
+                        .session_cost_usd
+                        .or_else(|| Some(agent.last_run_known_cost_usd())),
+                    agent.last_run_spend_unconfirmed(),
+                );
                 persist_gateway_result(
                     ctx.home.as_deref().or(config.home_dir.as_deref()),
                     &ctx.session_key,
@@ -1516,7 +1521,12 @@ fn build_gateway_message_handlers(
                     .run_stream(messages, Some(tool_schemas), Some(stream_cb))
                     .await
                     .map_err(gateway_turn_err)?;
-                ctx.add_session_spent_usd(result.session_cost_usd);
+                ctx.record_session_spend(
+                    result
+                        .session_cost_usd
+                        .or_else(|| Some(agent.last_run_known_cost_usd())),
+                    agent.last_run_spend_unconfirmed(),
+                );
                 persist_gateway_result(
                     ctx.home.as_deref().or(config.home_dir.as_deref()),
                     &ctx.session_key,

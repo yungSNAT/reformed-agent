@@ -290,9 +290,25 @@ async fn a_missing_price_preserves_token_counts_but_never_reports_a_partial_tota
             .unwrap();
     assert!(result.finished_naturally);
     assert_eq!(result.session_cost_usd, None);
+    assert_eq!(agent.last_run_known_cost_usd(), 0.3);
+    assert!(agent.last_run_spend_unconfirmed());
     let usage = result.usage.unwrap();
     assert_eq!(usage.total_tokens, 11_000);
     assert_eq!(usage.estimated_cost, None);
+
+    let follow_up_provider =
+        SummaryScript::with_summary_usage(good_summary, None, Some(summary_usage(Some(0.1))));
+    let (follow_up_agent, _home2) = summary_agent(
+        summary_config(session, true),
+        ToolRegistry::new(),
+        follow_up_provider.clone(),
+    );
+    follow_up_agent.set_session_spent_usd(agent.last_run_known_cost_usd());
+    follow_up_agent.set_session_spend_unconfirmed(agent.last_run_spend_unconfirmed());
+    let stopped = run_in_loop(&follow_up_agent, vec![Message::user("continue")], false);
+    assert!(!stopped.finished_naturally);
+    assert_eq!(stopped.session_cost_usd, None);
+    assert!(follow_up_provider.requests(false).is_empty());
 }
 
 #[test]

@@ -719,7 +719,7 @@ context:
   engine: "lossless"      # `lcm` and `lcm-x` select the same engine
 ```
 
-With `lossless`, each automatic compaction first archives the turns it replaces. The summary names that archive. If the write fails, the original messages stay in place. The agent can use `context_recall` to read the exact turns behind a summary or search up to 20 MB of the session's archives, newest first. Recall checks the archive's hash before interpreting its contents.
+With `lossless`, each automatic compaction first archives the turns it replaces. The summary names that archive. If the write fails, the original messages stay in place. If archive writes fail repeatedly, lossless mode keeps the original messages in place rather than falling back to lossy compression, so the provider context limit still applies. The agent can use `context_recall` to read the exact turns behind a summary or search up to 20 MB of the session's archives, newest first. Recall checks the archive's hash before interpreting its contents.
 
 The model can add a summary above the built-in notes. The notes keep earlier goals available if a later summary fails. The request uses no tools and allows up to 2,048 output tokens. If the cost guard has selected a cheaper model, the summary uses it too. An unavailable route, a failed call or a 45-second timeout leaves the built-in notes in place.
 

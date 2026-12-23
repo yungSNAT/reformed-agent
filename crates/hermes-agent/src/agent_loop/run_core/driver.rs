@@ -34,6 +34,10 @@ impl AgentLoop {
                 break res?;
             }
         };
+        self.last_run_known_cost_usd
+            .store(state.session_cost_usd.to_bits(), Ordering::Relaxed);
+        self.last_run_spend_unconfirmed
+            .store(state.summary_spend_unconfirmed, Ordering::Relaxed);
         if state.summary_spend_unconfirmed {
             result.session_cost_usd = None;
             if let Some(usage) = &mut result.usage {

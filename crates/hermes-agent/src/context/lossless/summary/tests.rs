@@ -213,6 +213,11 @@ fn a_rewrite_keeps_the_header_line_and_the_archive_list() {
         messages[0].content.as_deref(),
         Some(format!("{HEADER}\n> Model text.\nHeuristic.").as_str())
     );
+    assert!(rewrite(&mut messages, 0, "Updated summary."));
+    assert_eq!(
+        messages[0].content.as_deref(),
+        Some(format!("{HEADER}\n> Updated summary.\nHeuristic.").as_str())
+    );
 }
 
 /// A model summary written as the sections and archive list the heuristic

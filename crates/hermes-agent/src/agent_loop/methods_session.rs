@@ -184,6 +184,24 @@ impl AgentLoop {
         f64::from_bits(self.session_spent_usd.load(Ordering::Relaxed))
     }
 
+    /// Tell the cost guard that an earlier run in this conversation left
+    /// spend unconfirmed, so capped runs stop until the session is reset.
+    pub fn set_session_spend_unconfirmed(&self, unconfirmed: bool) {
+        self.session_spend_unconfirmed
+            .store(unconfirmed, Ordering::Relaxed);
+    }
+
+    /// Known spend (USD) recorded during the latest run, even if a later
+    /// summary charge was unconfirmed and `AgentResult::session_cost_usd` is `None`.
+    pub fn last_run_known_cost_usd(&self) -> f64 {
+        f64::from_bits(self.last_run_known_cost_usd.load(Ordering::Relaxed))
+    }
+
+    /// Whether the latest run ended with unconfirmed summary spend.
+    pub fn last_run_spend_unconfirmed(&self) -> bool {
+        self.last_run_spend_unconfirmed.load(Ordering::Relaxed)
+    }
+
     /// Keep priced runs of this named session in its transcript database.
     pub fn with_session_budget_root(mut self, root: std::path::PathBuf) -> Self {
         self.session_budget_root = Some(root);
@@ -290,6 +308,9 @@ impl AgentLoop {
             lsp_context,
             route_learning,
             session_spent_usd: std::sync::atomic::AtomicU64::new(0),
+            session_spend_unconfirmed: std::sync::atomic::AtomicBool::new(false),
+            last_run_known_cost_usd: std::sync::atomic::AtomicU64::new(0),
+            last_run_spend_unconfirmed: std::sync::atomic::AtomicBool::new(false),
             session_budget_root: None,
             last_turn_meter: Arc::new(Mutex::new(None)),
             skill_index_cache: Arc::new(Mutex::new(hermes_skills::SkillIndexCache::default())),
@@ -345,6 +366,9 @@ impl AgentLoop {
             lsp_context,
             route_learning,
             session_spent_usd: std::sync::atomic::AtomicU64::new(0),
+            session_spend_unconfirmed: std::sync::atomic::AtomicBool::new(false),
+            last_run_known_cost_usd: std::sync::atomic::AtomicU64::new(0),
+            last_run_spend_unconfirmed: std::sync::atomic::AtomicBool::new(false),
             session_budget_root: None,
             last_turn_meter: Arc::new(Mutex::new(None)),
             skill_index_cache: Arc::new(Mutex::new(hermes_skills::SkillIndexCache::default())),
@@ -635,6 +659,11 @@ impl AgentLoop {
             session_spent_usd: std::sync::atomic::AtomicU64::new(
                 self.session_spent_usd.load(Ordering::Relaxed),
             ),
+            session_spend_unconfirmed: std::sync::atomic::AtomicBool::new(
+                self.session_spend_unconfirmed.load(Ordering::Relaxed),
+            ),
+            last_run_known_cost_usd: std::sync::atomic::AtomicU64::new(0),
+            last_run_spend_unconfirmed: std::sync::atomic::AtomicBool::new(false),
             session_budget_root: self.session_budget_root.clone(),
             last_turn_meter: Arc::new(Mutex::new(None)),
             skill_index_cache: Arc::new(Mutex::new(hermes_skills::SkillIndexCache::default())),
