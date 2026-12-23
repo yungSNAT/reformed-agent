@@ -15,14 +15,10 @@
             }
 
             let mut rows: Vec<SkillQualityRow> = Vec::new();
-            static WEAK_REGEX: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
-                Regex::new(r"(?i)\b(todo|fixme|placeholder|stub)\b")
-                    .expect("valid static quality regex")
-            });
-            static RISKY_REGEX: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
-                Regex::new(r"(?i)\b(rm\s+-rf|mkfs|dd\s+if=|eval\s*\(|exec\s*\()")
-                    .expect("valid static quality regex")
-            });
+            let weak_regex = Regex::new(r"(?i)\b(todo|fixme|placeholder|stub)\b")
+                .expect("valid static quality regex");
+            let risky_regex = Regex::new(r"(?i)\b(rm\s+-rf|mkfs|dd\s+if=|eval\s*\(|exec\s*\()")
+                .expect("valid static quality regex");
 
             if let Ok(entries) = std::fs::read_dir(&skills_dir) {
                 for entry in entries.filter_map(|e| e.ok()) {
@@ -76,11 +72,11 @@
                         score += 4;
                     }
 
-                    if WEAK_REGEX.is_match(&content) {
+                    if weak_regex.is_match(&content) {
                         score -= 8;
                         notes.push("contains_placeholder_markers".to_string());
                     }
-                    if RISKY_REGEX.is_match(&content) {
+                    if risky_regex.is_match(&content) {
                         score -= 20;
                         notes.push("contains_risky_exec_pattern".to_string());
                     }
