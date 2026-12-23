@@ -7,7 +7,7 @@ use hermes_core::ToolError;
 
 use crate::backends::memory_scope::read_regular_string_nofollow_bounded;
 
-pub(super) const MAX_MEMORY_FILE_BYTES: usize = 2 * 1024 * 1024;
+pub(super) const MAX_MEMORY_FILE_BYTES: usize = 2 << 20;
 
 pub(super) fn check_memory_link_target(abs: &Path, target: &Path) -> Result<(), ToolError> {
     if target != abs && crate::credential_guard::is_link_target_write_denied(target) {

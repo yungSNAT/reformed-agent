@@ -23,6 +23,13 @@ fn bounded_read_helpers_enforce_cap_utf8_and_error_propagation() {
         read_regular_string_nofollow_bounded(&file, 4).expect_err("oversized read must fail");
     assert!(over.to_string().contains("maximum allowed size"), "{over}");
 
+    let folder = read_regular_string_nofollow_bounded(tmp.path(), 16)
+        .expect_err("a folder must be refused before it is opened");
+    assert!(
+        folder.to_string().contains("Path is not a regular file"),
+        "{folder}"
+    );
+
     let bad_utf8 = tmp.path().join("bad.bin");
     std::fs::write(&bad_utf8, [0xffu8, 0xfeu8]).expect("write bad utf8");
     assert!(read_regular_string_nofollow_bounded(&bad_utf8, 16).is_err());

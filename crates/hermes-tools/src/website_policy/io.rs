@@ -8,10 +8,10 @@ use crate::backends::memory_scope::read_regular_string_nofollow_bounded;
 
 use super::{normalize_domain_rule, WebsiteBlockRule, WebsitePolicyError};
 
-pub(super) const MAX_POLICY_FILE_BYTES: usize = 2 * 1024 * 1024;
+pub(super) const MAX_POLICY_FILE_BYTES: usize = 2 << 20;
 /// Shared domain lists can be large (a hosts-style list runs to several
 /// MiB), and one over the cap fails the whole policy rather than loading it.
-pub(super) const MAX_SHARED_LIST_BYTES: usize = 64 * 1024 * 1024;
+pub(super) const MAX_SHARED_LIST_BYTES: usize = 64 << 20;
 
 /// Reads `path` through any symlinks (a dotfiles-style linked
 /// `config.yaml` is supported) and refuses a target that is not a regular

@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use crate::backends::memory_scope::open_regular_file_nofollow;
 
-const MAX_TRACE_LINE_BYTES: usize = 1024 * 1024;
+const MAX_TRACE_LINE_BYTES: usize = 1 << 20;
 const REDACTED: &str = "<redacted>";
 
 /// Lowercase key assignments and flags the shared redactor leaves alone

@@ -4,8 +4,8 @@ use crate::backends::memory_scope::{
     read_regular_bytes_nofollow_bounded, read_regular_string_nofollow_bounded,
 };
 
-const MAX_EDIT_FILE_BYTES: usize = 16 * 1024 * 1024;
-const MAX_TRANSACTION_BYTES: usize = 2 * 1024 * 1024;
+const MAX_EDIT_FILE_BYTES: usize = 16 << 20;
+const MAX_TRANSACTION_BYTES: usize = 2 << 20;
 
 fn read_edit_text(path: &Path, context: &'static str) -> Result<String, ToolError> {
     read_regular_string_nofollow_bounded(path, MAX_EDIT_FILE_BYTES)

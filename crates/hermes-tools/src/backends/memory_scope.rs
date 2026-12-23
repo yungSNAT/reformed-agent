@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 /// Version tag for keyed HMAC-SHA-256 excerpt digests in [`super::memory_store::MemoryProvenance`].
 pub const PROVENANCE_HMAC_VERSION: u8 = 1;
 
-pub(crate) const DEFAULT_REGULAR_FILE_MAX_BYTES: usize = 2 * 1024 * 1024;
+pub(crate) const DEFAULT_REGULAR_FILE_MAX_BYTES: usize = 2 << 20;
 const MAX_PROVENANCE_KEY_BYTES: usize = 64;
 
 const PROJECT_HERMES_DIR: &str = ".hermes";

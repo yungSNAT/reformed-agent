@@ -206,6 +206,10 @@ fn tail_and_verify_skip_an_over_long_line_and_strip_crlf() {
     assert_eq!(rows[0]["ts"], "t1");
     assert_eq!(rows[1]["ts"], "t2");
     assert_eq!(rows[2]["preview"], "not-json");
+    assert_eq!(
+        rows[2]["reverse_index"], 0,
+        "the last row is 0 from the end"
+    );
 
     let summary = verify_log(&log).expect("verify survives an over-long line");
     assert_eq!(summary.entries, 4);
