@@ -164,7 +164,7 @@ static PREFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
         r"|xapp-[0-9]+-[A-Za-z0-9-]{10,}",
         r"|ASIA[A-Z0-9]{16}\b",
         r"|glpat-[A-Za-z0-9_-]{10,}",
-        r"|whsec_[A-Za-z0-9]{16,}",
+        r"|whsec_[A-Za-z0-9+/=]{16,}",
         r"|AIza[A-Za-z0-9_-]{30,}",
         r"|pplx-[A-Za-z0-9]{10,}",
         r"|fal_[A-Za-z0-9_-]{10,}",
@@ -397,10 +397,10 @@ fn redact_pii_patterns(text: &str) -> String {
     result = CREDIT_CARD_RE
         .replace_all(&result, "[REDACTED_CC]")
         .into_owned();
-    result = au_tfn::redact_au_tfns(&result);
     result = EMAIL_RE
         .replace_all(&result, "[REDACTED_EMAIL]")
         .into_owned();
+    result = au_tfn::redact_au_tfns(&result);
     result = PHONE_RE
         .replace_all(&result, "[REDACTED_PHONE]")
         .into_owned();

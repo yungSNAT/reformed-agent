@@ -6,10 +6,12 @@ use std::sync::LazyLock;
 const WEIGHTS_9: [u32; 9] = [1, 4, 3, 7, 5, 8, 6, 9, 10];
 const WEIGHTS_8: [u32; 8] = [10, 7, 8, 4, 6, 3, 5, 1];
 
+/// Both gaps are bounded so that matching stays linear: up to 128 separators
+/// after the cue, which covers aligned columns, and up to 2 between digits.
 static AU_TFN_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
-        r#"(?i)(\b(?:tfn\b|tax[\s_-]*file[\s_-]*(?:number\b|no\b\.?))[\s:=#"'-]{0,8})"#,
-        r"([0-9](?:[ \t-]?[0-9]){7,8})\b",
+        r#"(?i)(\b(?:tfn\b|tax[\s_-]*file[\s_-]*(?:number\b|no\b\.?))[\s:=#"'\\-]{0,128})"#,
+        r"([0-9](?:[ \t-]{0,2}[0-9]){7,8})\b",
     ))
     .expect("valid AU TFN regex")
 });
@@ -38,14 +40,12 @@ pub(super) fn is_valid_au_tfn(candidate: &str) -> bool {
     sum.is_multiple_of(11)
 }
 
+/// Redacts an 8-digit TFN when the candidate also took in a separate digit after it.
 fn redact_split_tfn(cue: &str, candidate: &str) -> Option<String> {
-    let (head, tail) = candidate.split_at(candidate.len() - 2);
-    let sep = tail.as_bytes()[0];
-    if matches!(sep, b' ' | b'\t' | b'-') && is_valid_au_tfn(head) {
-        Some(format!("{cue}[REDACTED_TFN]{tail}"))
-    } else {
-        None
-    }
+    let last_digit = candidate.len() - 1;
+    let head = candidate[..last_digit].trim_end_matches([' ', '\t', '-']);
+    let tail = &candidate[head.len()..];
+    (head.len() < last_digit && is_valid_au_tfn(head)).then(|| format!("{cue}[REDACTED_TFN]{tail}"))
 }
 
 /// Redacts cue-prefixed Australian TFNs that pass the ATO modulo-11 checksum.

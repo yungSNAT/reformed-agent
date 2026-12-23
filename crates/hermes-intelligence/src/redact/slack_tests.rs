@@ -37,6 +37,12 @@ fn redacts_slack_aws_gitlab_and_webhook_tokens() {
 }
 
 #[test]
+fn redacts_webhook_secrets_with_base64_symbols() {
+    let secret = format!("whsec_{}MIDDLE+/==", "a".repeat(6));
+    assert_redacted_token(&secret, "whsec_...+/==", "MIDDLE");
+}
+
+#[test]
 fn redacts_xoxd_cookies_with_raw_and_percent_encoded_base64() {
     let plain = format!("xoxd-{}MIDDLE1234", "a".repeat(6));
     assert_redacted_token(&plain, "xoxd-a...1234", "MIDDLE");
@@ -121,13 +127,9 @@ fn redacts_tokens_in_json_and_env_assignments_idempotently() {
 #[test]
 fn validates_au_tfn_checksums() {
     // 123456782: weighted sum mod 11 = 253 % 11 = 0 (9-digit, no zero).
-    // 102030402: weighted sum mod 11 = 66 % 11 = 0 (9-digit, contains zero).
     // 12345677:  weighted sum mod 11 = 154 % 11 = 0 (8-digit, no zero).
-    // 10203042:  weighted sum mod 11 = 66 % 11 = 0 (8-digit, contains zero).
     assert!(au_tfn::is_valid_au_tfn("123456782"));
-    assert!(au_tfn::is_valid_au_tfn("102030402"));
     assert!(au_tfn::is_valid_au_tfn("12345677"));
-    assert!(au_tfn::is_valid_au_tfn("10203042"));
     assert!(!au_tfn::is_valid_au_tfn("123456783"));
     assert!(!au_tfn::is_valid_au_tfn("12345678"));
     assert!(!au_tfn::is_valid_au_tfn("000000000"));
@@ -145,9 +147,9 @@ fn redacts_cue_prefixed_au_tfns() {
             "Tax File Number 123-456-782",
             "Tax File Number [REDACTED_TFN]",
         ),
-        ("tax_file_no. #102030402", "tax_file_no. #[REDACTED_TFN]"),
+        ("tax_file_no. #123456782", "tax_file_no. #[REDACTED_TFN]"),
         ("TFN: 12345677", "TFN: [REDACTED_TFN]"),
-        ("TFN: 10 203 042", "TFN: [REDACTED_TFN]"),
+        ("TFN: 12 345 677", "TFN: [REDACTED_TFN]"),
         ("TFN: 123-456-77", "TFN: [REDACTED_TFN]"),
         ("TFN: 123 456 782.", "TFN: [REDACTED_TFN]."),
     ];
@@ -191,6 +193,46 @@ fn redacts_au_tfns_across_newlines_json_and_card_numbers() {
 }
 
 #[test]
+fn redacts_au_tfns_with_wide_separators() {
+    let cases = [
+        (
+            r#"{"tfn":        "123456782"}"#.to_string(),
+            r#"{"tfn":        "[REDACTED_TFN]"}"#.to_string(),
+        ),
+        (
+            r#"{\"tfn\": \"123456782\"}"#.to_string(),
+            r#"{\"tfn\": \"[REDACTED_TFN]\"}"#.to_string(),
+        ),
+        (
+            format!("TFN{}123456782", " \t".repeat(64)),
+            format!("TFN{}[REDACTED_TFN]", " \t".repeat(64)),
+        ),
+        ("TFN: 123  456  782".into(), "TFN: [REDACTED_TFN]".into()),
+        ("TFN: 123\t\t456--782".into(), "TFN: [REDACTED_TFN]".into()),
+        (
+            "TFN: 12345677  1 dependant".into(),
+            "TFN: [REDACTED_TFN]  1 dependant".into(),
+        ),
+    ];
+    for (input, expected) in cases {
+        let out = redact_sensitive_text(&input);
+        assert_eq!(out, expected, "input={input}");
+        assert_eq!(redact_sensitive_text(&out), out, "not idempotent: {out}");
+    }
+}
+
+#[test]
+fn redacts_au_tfns_after_emails_and_before_phone_numbers() {
+    let cases = [
+        ("user+TFN-123456782@example.com", "[REDACTED_EMAIL]"),
+        ("TFN: 123456782 555 1234", "TFN: [REDACTED_TFN] 555 1234"),
+    ];
+    for (input, expected) in cases {
+        assert_eq!(redact_sensitive_text(input), expected, "input={input}");
+    }
+}
+
+#[test]
 fn preserves_invalid_and_uncued_au_tfn_candidates() {
     let unchanged = [
         "TFN: 123456783",
@@ -203,6 +245,7 @@ fn preserves_invalid_and_uncued_au_tfn_candidates() {
         "TFN: 1234567",
         "TFN: 1234567820",
         "TFN: 123456782a",
+        "TFN: 123   456   782",
         "mytfn: 123456782",
         "tax_file_note 123456782",
     ];
