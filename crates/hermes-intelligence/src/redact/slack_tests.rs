@@ -4,7 +4,7 @@ use super::{au_tfn, redact_sensitive_text, IPV4_RE, PHONE_RE};
 
 fn assert_redacted_token(token: &str, expected: &str, secret_middle: &str) {
     let out = redact_sensitive_text(token);
-    assert_eq!(out, expected, "token={token}");
+    assert_eq!(out, expected);
     assert!(!out.contains(secret_middle), "leaked middle in {out}");
     assert_eq!(redact_sensitive_text(&out), out, "not idempotent: {out}");
 }
@@ -97,7 +97,7 @@ fn short_tokens_after_the_rotation_marker_show_no_characters() {
     ];
     for (token, expected) in cases {
         let out = redact_sensitive_text(&token);
-        assert_eq!(out, expected, "token={token}");
+        assert_eq!(out, expected);
         assert_eq!(redact_sensitive_text(&out), out, "not idempotent: {out}");
     }
 }
