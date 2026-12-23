@@ -24,6 +24,7 @@ const ALLOWED_GUARD_ENV_EXACT: &[&str] = &[
     "COLORTERM",
     "COMMONPROGRAMFILES",
     "COMSPEC",
+    "HERMES_AGENT_ULTRA_HOME",
     "HERMES_HOME",
     "HERMES_PROFILE",
     "HOME",
@@ -48,6 +49,7 @@ const ALLOWED_GUARD_ENV_EXACT: &[&str] = &[
     "PROGRAMDATA",
     "PROGRAMFILES",
     "PROGRAMFILES(X86)",
+    "REFORMED_AGENT_HOME",
     "SYSTEMDRIVE",
     "SYSTEMROOT",
     "TEMP",
@@ -203,18 +205,11 @@ async fn run_guard_command(
     timeout: Duration,
     event: &[u8],
 ) -> Result<(ExitStatus, Vec<u8>), GuardExecError> {
+    // Dropping the child kills it without waiting, so a stuck guard cannot outlast the timeout.
     let mut child = command.spawn()?;
-    match tokio::time::timeout(timeout, exchange_with_child(&mut child, event)).await {
-        Ok(Ok(output)) => Ok(output),
-        Ok(Err(err)) => {
-            let _ = child.kill().await;
-            Err(err)
-        }
-        Err(_) => {
-            let _ = child.kill().await;
-            Err(GuardExecError::TimedOut)
-        }
-    }
+    tokio::time::timeout(timeout, exchange_with_child(&mut child, event))
+        .await
+        .unwrap_or(Err(GuardExecError::TimedOut))
 }
 
 pub(super) async fn ask(guard: &ToolGuardConfig, codex: bool, event: &str) -> Result<(), String> {
