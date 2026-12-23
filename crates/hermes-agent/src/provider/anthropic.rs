@@ -843,10 +843,7 @@ impl LlmProvider for AnthropicProvider {
 
         if !resp.status().is_success() {
             let status = resp.status();
-            let body_text = resp
-                .text()
-                .await
-                .unwrap_or_else(|_| "<no body>".to_string());
+            let body_text = read_bounded_error_body(resp, MAX_ERROR_BODY_BYTES).await;
             return Err(AgentError::LlmApi(format!(
                 "API error {status}: {body_text}"
             )));

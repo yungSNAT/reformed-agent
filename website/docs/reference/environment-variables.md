@@ -313,6 +313,8 @@ DingTalk, Home Assistant and Weixin also need `enabled: true` under `platforms.<
 
 Credentials for the Microsoft Graph REST client used by `reformed teams-pipeline`. See [Register a Microsoft Graph application](/guides/microsoft-graph-app-registration) for the Azure portal walkthrough and the exact API permissions required.
 
+Commands that the agent runs do not inherit `MSGRAPH_ACCESS_TOKEN`, `MSGRAPH_CLIENT_SECRET` or `TEAMS_GRAPH_ACCESS_TOKEN`. `reformed teams-pipeline` reads them from the profile's `.env`. If you set them only in the agent's environment, for example with `docker run -e`, add their names to `terminal.env_passthrough` in `config.yaml`.
+
 | Variable | Description |
 |----------|-------------|
 | `MSGRAPH_TENANT_ID` | Azure AD tenant ID (directory GUID) for the Graph app registration. |
