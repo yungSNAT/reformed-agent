@@ -389,7 +389,10 @@ fn test_provider_profile_request_body_openrouter_nous_and_custom_contracts() {
         })),
         stream: false,
     });
-    assert!(anthropic_disabled.get("reasoning").is_none());
+    assert_eq!(
+        anthropic_disabled["reasoning"],
+        serde_json::json!({"enabled": false})
+    );
     assert!(anthropic_disabled.get("verbosity").is_none());
 
     let nous = GenericProvider::new(

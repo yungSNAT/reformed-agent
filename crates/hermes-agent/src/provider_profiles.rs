@@ -867,7 +867,12 @@ pub fn extra_headers_for_profile(
 pub fn can_turn_reasoning_off(provider: &str, model: &str, base_url: Option<&str>) -> bool {
     match provider {
         // DeepSeek's V3 models, which take no switch, have no thinking mode.
-        "deepseek" => true,
+        "deepseek" => {
+            let id = model.trim().to_ascii_lowercase();
+            is_deepseek_thinking_model(&id)
+                || id == "deepseek-chat"
+                || id.starts_with("deepseek-v3")
+        }
         "kimi" => kimi_can_stop_thinking(model),
         "minimax" => {
             base_url.is_some_and(is_minimax_global_openai_base_url) && is_minimax_m3(model)
@@ -908,12 +913,35 @@ fn open_model_always_reasons(model: &str) -> bool {
     model.contains("gpt-oss") || model.contains("minimax-m2")
 }
 
-/// Models OpenRouter is known to refuse a disable for. Its live catalogue marks
-/// others `reasoning.mandatory`, which this client does not read.
+/// Models this client never asks OpenRouter to stop reasoning for: its catalogue
+/// marks them `reasoning.mandatory`. It marks others too, which this client does
+/// not read. Gemini 3 Flash and the Gemini 3.1 Flash models are optional there.
 fn openrouter_always_reasons(model: &str) -> bool {
-    openrouter_anthropic_reasoning_is_mandatory(model)
+    let id = model.to_ascii_lowercase();
+    (openrouter_anthropic_reasoning_is_mandatory(model)
+        && !openrouter_claude_can_stop_reasoning(model))
         || open_model_always_reasons(model)
-        || model.to_ascii_lowercase().contains("gemini-3")
+        || (id.contains("gemini-3")
+            && !id.contains("gemini-3-flash")
+            && !id.contains("gemini-3.1-flash"))
+}
+
+/// Claude models that take their effort as `verbosity` and that OpenRouter's
+/// catalogue lists with `reasoning.mandatory` false. Whole names, because
+/// `claude-opus-5.5` always reasons and `claude-opus-5` does not.
+fn openrouter_claude_can_stop_reasoning(model: &str) -> bool {
+    let id = model.trim().to_ascii_lowercase();
+    let id = id.strip_prefix("anthropic/").unwrap_or(&id);
+    matches!(
+        id.split(':').next().unwrap_or(id),
+        "claude-opus-4.6"
+            | "claude-opus-4.7"
+            | "claude-opus-4.8"
+            | "claude-opus-5"
+            | "claude-sonnet-4.6"
+            | "claude-sonnet-5"
+            | "claude-haiku-5.5"
+    )
 }
 
 /// Drops a stored `reasoning.enabled = false` from a body bound for a provider
@@ -965,14 +993,14 @@ pub(crate) fn echoes_empty_reasoning(profile: Option<&str>, model: &str) -> bool
     kimi_profile || id.to_ascii_lowercase().starts_with("kimi") || is_deepseek_thinking_model(id)
 }
 
-/// DeepSeek V4 and later, and the legacy `deepseek-reasoner`, think unless a
-/// request turns it off; V3 (`deepseek-chat`) has no thinking mode. The
+/// DeepSeek V4 and later, `deepseek-flash` and the legacy `deepseek-reasoner`
+/// think unless a request turns it off; V3 (`deepseek-chat`) has no thinking mode. The
 /// model id is DeepSeek's own, as upstream matches it: a relay strips its
 /// vendor prefix first.
 pub(crate) fn is_deepseek_thinking_model(model: &str) -> bool {
     let model = model.trim().to_ascii_lowercase();
     (model.starts_with("deepseek-v") && !model.starts_with("deepseek-v3"))
-        || model == "deepseek-reasoner"
+        || matches!(model.as_str(), "deepseek-flash" | "deepseek-reasoner")
 }
 
 /// DeepSeek's effort scale is low, medium, high and max: the levels above
@@ -1081,6 +1109,8 @@ fn apply_openrouter_profile(body: &mut Value, effective_model: &str, extra_body:
             if let Some(effort) = effort {
                 body["verbosity"] = Value::String(effort.to_string());
             }
+        } else if openrouter_claude_can_stop_reasoning(effective_model) {
+            body["reasoning"] = serde_json::json!({"enabled": false});
         }
     } else if let Some(reasoning) = reasoning_config(extra_body) {
         let off = reasoning.get("enabled") == Some(&Value::Bool(false));

@@ -96,10 +96,13 @@ fn reasoning_off_reaches_only_the_models_that_take_it() {
     };
     let thinking_off = serde_json::json!({"thinking": {"type": "disabled"}});
     let effort_none = serde_json::json!({"reasoning_effort": "none"});
+    let reasoning_off = serde_json::json!({"reasoning": {"enabled": false}});
     let nothing = serde_json::json!({});
     for (provider, model, base_url, sent) in [
         ("deepseek", "deepseek-v4-flash", ANY, &thinking_off),
+        ("deepseek", "deepseek-flash", ANY, &thinking_off),
         ("deepseek", "deepseek-chat", ANY, &nothing),
+        ("deepseek", "deepseek-v3.2", ANY, &nothing),
         ("kimi", "kimi-k2.6", ANY, &thinking_off),
         ("minimax", "MiniMax-M3", MINIMAX, &thinking_off),
         ("opencode-go", "kimi-k2.6", GO, &thinking_off),
@@ -108,12 +111,12 @@ fn reasoning_off_reaches_only_the_models_that_take_it() {
         ("reka", "qwen3.8-27b", ANY, &effort_none),
         ("fireworks", "accounts/fireworks/models/glm-5p2", ANY, &effort_none),
         ("upstage", "solar-pro-4", ANY, &nothing),
-        (
-            "openrouter",
-            "deepseek/deepseek-v4-pro",
-            ANY,
-            &serde_json::json!({"reasoning": {"enabled": false}}),
-        ),
+        ("openrouter", "deepseek/deepseek-v4-pro", ANY, &reasoning_off),
+        ("openrouter", "google/gemini-3-flash-preview", ANY, &reasoning_off),
+        ("openrouter", "google/gemini-3.1-flash-lite", ANY, &reasoning_off),
+        ("openrouter", "anthropic/claude-opus-4.7", ANY, &reasoning_off),
+        ("openrouter", "anthropic/claude-sonnet-5", ANY, &reasoning_off),
+        ("openrouter", "anthropic/claude-opus-5:batch", ANY, &reasoning_off),
     ] {
         assert!(can_turn_reasoning_off(provider, model, Some(base_url)), "{provider}:{model}");
         assert_eq!(controls(&body(provider, model, base_url)), *sent, "{provider}:{model}");
@@ -133,8 +136,11 @@ fn reasoning_off_reaches_only_the_models_that_take_it() {
         ("fireworks", "accounts/fireworks/models/gpt-oss-120b", ANY),
         ("fireworks", "accounts/fireworks/models/minimax-m2p5", ANY),
         ("reka", "fixture-reka-off-no-levels", ANY),
-        ("openrouter", "anthropic/claude-opus-4.7", ANY),
+        ("deepseek", "deepseek-coder", ANY),
+        ("openrouter", "anthropic/claude-opus-5.5", ANY),
+        ("openrouter", "anthropic/claude-sonnet-5.6", ANY),
         ("openrouter", "google/gemini-3.5-flash", ANY),
+        ("openrouter", "google/gemini-3.1-pro-preview", ANY),
         ("nous", "nousresearch/hermes-4-70b", ANY),
     ] {
         assert!(!can_turn_reasoning_off(provider, model, Some(base_url)), "{provider}:{model}");
