@@ -52,20 +52,19 @@ impl AgentLoop {
         if let Some(capped) = self.check_cost_guard(state, &response.message) {
             return LlmTurnOutcome::EarlyReturn(Ok(capped));
         }
-        if state.last_content_with_tools.is_none()
-            && response
-                .message
-                .tool_calls
-                .as_ref()
-                .is_none_or(Vec::is_empty)
-            && Self::is_reasoning_only(&response.message)
-        {
+        if Self::has_nothing_to_show(state, &response.message) {
             return LlmTurnOutcome::EarlyReturn(Err(self.finish_reasoning_only_exhausted(state)));
         }
         LlmTurnOutcome::Response {
             response,
             turn_governor_runtime,
         }
+    }
+
+    fn has_nothing_to_show(state: &RunLoopState, message: &Message) -> bool {
+        state.last_content_with_tools.is_none()
+            && message.tool_calls.as_ref().is_none_or(Vec::is_empty)
+            && Self::is_reasoning_only(message)
     }
 
     fn finish_reasoning_only_exhausted(&self, state: &mut RunLoopState) -> AgentError {

@@ -68,7 +68,7 @@ fn finalizer_task<'a>(turn: &'a TurnSteers, history: &[Message]) -> Cow<'a, [Mes
                 && !requests_verification(&request)
                 && !detect_research_evidence_intent(opening)
                 && line.split_whitespace().any(|word| {
-                    word.trim_matches([',', '.', '!'])
+                    word.trim_matches([',', ';', ':', '.', '!', '?', '(', ')'])
                         .eq_ignore_ascii_case("instead")
                 })
             {
@@ -132,24 +132,40 @@ fn completed_files_with_status(
     }
     let args: Value = serde_json::from_str(&call.function.arguments).ok()?;
     let path = args["path"].as_str().filter(|s| !s.trim().is_empty());
-    let hashline = body["addressing"] == "hashline";
-    if name == "read_file"
-        && (body["result"].is_string() || (hashline && body["content"].is_string()))
-    {
-        return Some(file_aliases(path?, workspace_dir, CompletedFile::Read));
+    if name == "patch" {
+        return patched_files(&args, path, &body, workspace_dir);
     }
-    if name != "patch" || body["status"] != "ok" {
+    let hashline = body["addressing"] == "hashline" && body["content"].is_string();
+    if !(hashline || body["result"].is_string()) {
+        return None;
+    }
+    Some(file_aliases(path?, workspace_dir, CompletedFile::Read))
+}
+
+fn patched_files(
+    args: &Value,
+    path: Option<&str>,
+    body: &Value,
+    workspace_dir: Option<&Path>,
+) -> Option<Vec<CompletedFile>> {
+    if body["status"] != "ok" {
         return None;
     }
     if body.get("files_modified").is_none() {
         let edited = body["replacements"].as_u64().is_some_and(|n| n > 0)
-            || hashline
+            || body["addressing"] == "hashline"
             || body["message"] == "Content appended";
         let file = path?;
         return edited.then(|| file_aliases(file, workspace_dir, CompletedFile::Patch));
     }
     args["patch"].as_str().filter(|s| !s.trim().is_empty())?;
-    patched_paths(&body, workspace_dir)
+    patched_paths(body, workspace_dir)
+}
+
+fn states_a_blocker(lower: &str) -> bool {
+    ["blocked", "unproven", "cannot verify", "not authenticated"]
+        .iter()
+        .any(|marker| lower.contains(marker))
 }
 
 fn finalizer_task_focus_requires_retry(
@@ -194,11 +210,7 @@ fn finalizer_task_focus_requires_retry(
         return false;
     }
     let lower = assistant_text.to_ascii_lowercase();
-    if lower.contains("blocked")
-        || lower.contains("unproven")
-        || lower.contains("cannot verify")
-        || lower.contains("not authenticated")
-    {
+    if states_a_blocker(&lower) {
         return false;
     }
     anchors

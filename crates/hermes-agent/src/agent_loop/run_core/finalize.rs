@@ -1,126 +1,3 @@
-fn claims_verification(reply: &str) -> bool {
-    const NEGATIONS: &[&str] = &[
-        "no",
-        "not",
-        "none",
-        "nothing",
-        "zero",
-        "0",
-        "never",
-        "without",
-        "unable",
-        "skipped",
-        "untested",
-        "unverified",
-        "didn't",
-        "haven't",
-        "hasn't",
-        "isn't",
-        "aren't",
-        "doesn't",
-        "don't",
-        "wasn't",
-        "weren't",
-        "couldn't",
-        "wouldn't",
-        "can't",
-        "cannot",
-        "won't",
-    ];
-    const CONTEXT: &[&str] = &[
-        "test", "tests", "spec", "specs", "suite", "ci", "check", "checks", "build", "lint",
-        "clippy", "status",
-    ];
-    const TRIMS: &[char] = &[
-        '`', ',', ':', ';', '.', '!', '?', '(', ')', '*', '"', '\'', '[', ']',
-    ];
-    let tokenize = |text: &str| -> Vec<String> {
-        text.to_ascii_lowercase()
-            .replace('’', "'")
-            .split(|c: char| c.is_whitespace() || matches!(c, '/' | ':' | '='))
-            .map(|w| w.trim_matches(TRIMS).to_owned())
-            .filter(|w| !w.is_empty())
-            .collect()
-    };
-    reply.split(['.', ';', '!', '\n']).any(|sentence| {
-        let sent_lower = sentence.to_ascii_lowercase().replace('’', "'");
-        let unrun = sent_lower.contains("no tests run")
-            || sent_lower.contains("did not run")
-            || sent_lower.contains("didn't run");
-        let mut carry_negated = false;
-        sentence.split(',').any(|clause| {
-            let tokens = tokenize(clause);
-            let has_context = tokens.iter().any(|w| CONTEXT.contains(&w.as_str()));
-            let contrast_open = tokens.first().is_some_and(|w| {
-                matches!(
-                    w.as_str(),
-                    "but" | "yet" | "however" | "now" | "then" | "though"
-                )
-            });
-            let is_continuation = !contrast_open
-                && (tokens
-                    .first()
-                    .is_some_and(|w| matches!(w.as_str(), "or" | "nor"))
-                    || (tokens.len() <= 2 && !has_context));
-            if carry_negated && is_continuation {
-                return false;
-            }
-            let negated_at = |idx: usize| {
-                tokens[..idx]
-                    .iter()
-                    .any(|prev| NEGATIONS.contains(&prev.as_str()))
-            };
-            let mut saw_negated_claim = false;
-            if !unrun {
-                for (idx, pair) in tokens.windows(2).enumerate() {
-                    if pair == ["clippy", "clean"] || pair == ["0", "failures"] {
-                        if negated_at(idx) {
-                            saw_negated_claim = true;
-                        } else {
-                            carry_negated = false;
-                            return true;
-                        }
-                    }
-                }
-            }
-            let found = tokens.iter().enumerate().any(|(idx, word)| {
-                let negated = negated_at(idx);
-                if word == "built" && negated {
-                    saw_negated_claim = true;
-                    return false;
-                }
-                let strong_claim = matches!(
-                    word.as_str(),
-                    "passes"
-                        | "compiles"
-                        | "compiled"
-                        | "succeeds"
-                        | "succeeded"
-                        | "verified"
-                        | "validated"
-                        | "tested"
-                );
-                let context_claim = has_context
-                    && matches!(
-                        word.as_str(),
-                        "pass" | "passed" | "passing" | "green" | "checked"
-                    );
-                if !(strong_claim || context_claim) {
-                    return false;
-                }
-                if negated {
-                    saw_negated_claim = true;
-                    false
-                } else {
-                    true
-                }
-            });
-            carry_negated = saw_negated_claim;
-            found
-        })
-    })
-}
-
 impl AgentLoop {
     /// Handles a turn whose assistant response has no tool calls.
     /// Returns `Some(AgentResult)` when the loop finishes naturally, or `None`
@@ -207,12 +84,13 @@ impl AgentLoop {
     }
 
     fn maybe_retry_evidence_finalizer(&self, state: &mut RunLoopState, content: &str) -> bool {
+        // Go by the request and the recorded edits. The words of a reply cannot show
+        // whether a check ran, so they never cause another request here.
         if self.config.isolated
-            || (!claims_verification(content)
-                && completed_requested_edit(
-                    &finalizer_task(&state.steers, state.ctx.get_messages()),
-                    &state.completed_files,
-                ))
+            || completed_requested_edit(
+                &finalizer_task(&state.steers, state.ctx.get_messages()),
+                &state.completed_files,
+            )
             || !finalizer_claim_requires_evidence_retry(
                 state.ctx.get_messages(),
                 content,

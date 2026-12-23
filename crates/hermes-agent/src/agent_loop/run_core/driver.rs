@@ -169,10 +169,10 @@ impl AgentLoop {
             if self.config.checkpoint_interval_turns > 0
                 && (state.total_turns - 1).is_multiple_of(self.config.checkpoint_interval_turns)
             {
-                state.last_checkpoint = Some((
-                    state.ctx.get_messages().to_vec(),
-                    state.completed_files.len(),
-                ));
+                state.last_checkpoint = Some(RunCheckpoint {
+                    messages: state.ctx.get_messages().to_vec(),
+                    completed_files: state.completed_files.len(),
+                });
                 state.steers.checkpoint();
             }
         };

@@ -1,7 +1,8 @@
 //! V4A patches for the `patch` tool: which shape a call carries, the write
 //! guard every named path meets, and an all-or-nothing local apply.
 
-use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
@@ -246,7 +247,10 @@ fn apply_planned_with_commit(
         }
         written.push(path);
     }
+    Ok(change_report(operations, written))
+}
 
+fn change_report(operations: &[PatchOperation], written: &[String]) -> String {
     // A no-op update or an intermediate name in a move chain never reached disk.
     let changed: BTreeSet<_> = written.iter().collect();
     let names = |kinds: &[OperationType]| -> Vec<String> {
@@ -274,7 +278,7 @@ fn apply_planned_with_commit(
     if modified.iter().any(|name| name.contains(" -> ")) {
         reply["files_written"] = json!(written);
     }
-    Ok(reply.to_string())
+    reply.to_string()
 }
 
 fn plan_move(

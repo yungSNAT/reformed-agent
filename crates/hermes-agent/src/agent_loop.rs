@@ -127,6 +127,10 @@ mod guard_contract_tests;
 mod read_file_focus;
 
 #[cfg(test)]
+#[path = "agent_loop/tests/requested_edits.rs"]
+mod requested_edits;
+
+#[cfg(test)]
 #[path = "agent_loop/tests/unified_run_parity.rs"]
 mod unified_run_parity_tests;
 

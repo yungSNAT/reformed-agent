@@ -1,3 +1,16 @@
+// Windows file names ignore case, so a workspace can be spelt in 2 ways.
+fn strip_workspace<'a>(path: &'a Path, base: &Path) -> Option<&'a Path> {
+    let mut rest = path.components();
+    for part in base.components() {
+        let found = rest.next()?;
+        let same_name = found.as_os_str().eq_ignore_ascii_case(part.as_os_str());
+        if found != part && !(cfg!(windows) && same_name) {
+            return None;
+        }
+    }
+    Some(rest.as_path())
+}
+
 // Resolve only a workspace prefix. Never match a basename in another directory.
 fn file_aliases(
     file: &str,
@@ -16,7 +29,7 @@ fn file_aliases(
                     .map(PathBuf::from)
             })
             .or_else(|| std::env::current_dir().ok())
-            .and_then(|base| path.strip_prefix(base).ok())
+            .and_then(|base| strip_workspace(path, &base))
     } else {
         Some(path.strip_prefix(".").unwrap_or(path))
     };
@@ -28,6 +41,8 @@ fn file_aliases(
         if name != file {
             files.push(action(name.to_owned()));
         }
+        #[cfg(windows)]
+        files.push(action(name.replace('/', "\\")));
         if !file.starts_with("./")
             && !(name == ".." || name.starts_with("../") || name.starts_with("..\\"))
         {

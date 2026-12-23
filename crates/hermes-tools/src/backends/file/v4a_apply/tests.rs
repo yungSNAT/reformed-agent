@@ -91,15 +91,32 @@ fn a_v4a_patch_updates_adds_deletes_and_moves_files() {
     assert_eq!(reply["files_created"], json!([b.to_str().unwrap()]));
     assert_eq!(reply["files_deleted"], json!([c.to_str().unwrap()]));
     let moved = format!("{} -> {}", from.display(), to.display());
-    let paths = reply["files_written"].as_array().unwrap();
-    assert_eq!(paths.len(), 5);
-    for path in [&a, &b, &c, &from, &to] {
-        assert!(paths.contains(&json!(path)));
-    }
     assert_eq!(
         reply["files_modified"],
         json!([a.to_str().unwrap(), moved, to.to_str().unwrap()])
     );
+}
+
+#[test]
+fn a_v4a_move_lists_every_written_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    let [added, gone, from, to] =
+        ["added.txt", "gone.txt", "from.txt", "to.txt"].map(|name| tmp.path().join(name));
+    std::fs::write(&gone, "gone\n").unwrap();
+    std::fs::write(&from, "moved\n").unwrap();
+    let reply = v4a(&[
+        &header("Add", &added),
+        "+new",
+        &header("Delete", &gone),
+        &format!("*** Move File: {} -> {}", from.display(), to.display()),
+    ])
+    .unwrap();
+    let reply: Value = serde_json::from_str(&reply).unwrap();
+    let paths = reply["files_written"].as_array().unwrap();
+    assert_eq!(paths.len(), 4);
+    for path in [&added, &gone, &from, &to] {
+        assert!(paths.contains(&json!(path)), "{path:?}");
+    }
 }
 
 #[test]
