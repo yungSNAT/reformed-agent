@@ -1337,6 +1337,8 @@ fn missing_gateway_adapter_feature(platform: &str) -> Option<&'static str> {
         "discord" if !cfg!(feature = "gateway-discord") => Some("gateway-discord"),
         "slack" if !cfg!(feature = "gateway-slack") => Some("gateway-slack"),
         "whatsapp" if !cfg!(feature = "gateway-whatsapp") => Some("gateway-whatsapp"),
+        #[cfg(not(feature = "gateway-whatsapp-cloud"))]
+        "whatsapp_cloud" => Some("gateway-whatsapp-cloud"),
         "signal" if !cfg!(feature = "gateway-signal") => Some("gateway-signal"),
         "matrix" if !cfg!(feature = "gateway-matrix") => Some("gateway-matrix"),
         "mattermost" if !cfg!(feature = "gateway-mattermost") => Some("gateway-mattermost"),
