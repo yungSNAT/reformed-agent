@@ -136,6 +136,8 @@ group_sessions_per_user: true
 
 platforms:
   dingtalk:
+    enabled: true
+
     # Require @mention in groups before the bot replies (parity with Slack/Telegram/Discord).
     # DMs ignore this — the bot always replies in 1:1 chats.
     require_mention: true

@@ -405,7 +405,7 @@ required_environment_variables:
     help: Get a key from https://developers.google.com/tenor
 ```
 
-To use this skill's scripts in the terminal, add `TENOR_API_KEY` to `terminal.env_passthrough`.
+To use this skill's scripts in the terminal, add `TENOR_API_KEY` to `terminal.env_passthrough`. With the Docker backend, add it to `terminal.docker_forward_env` instead.
 
 ### Credential File Passthrough (OAuth tokens, etc.) {#credential-file-passthrough}
 
@@ -443,7 +443,7 @@ Paths are relative to `~/.hermes/`. Files are mounted to `/root/.hermes/` inside
 | **terminal** (local) | Blocks Hermes infrastructure vars (provider keys, gateway tokens, tool API keys) and any name that looks like a credential | ✅ Passthrough vars bypass the filter, except the secrets that never reach a child |
 | **Gateway hooks and quick commands** | Same as the local terminal | ✅ Same as the local terminal |
 | **Cron scripts** | None: they inherit the full environment | Not needed |
-| **terminal** (Docker) | No host env vars by default | ✅ Passthrough vars + `docker_forward_env` forwarded via `-e` |
+| **terminal** (Docker) | No host env vars by default | Only names in `terminal.docker_forward_env`, forwarded via `-e` |
 | **terminal** (Modal) | No host env/files by default | ✅ Credential files mounted; env passthrough via sync |
 | **MCP** | Blocks everything except safe system vars + explicitly configured `env` | ❌ Not affected by passthrough (use MCP `env` config instead) |
 

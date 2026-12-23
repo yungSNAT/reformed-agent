@@ -603,11 +603,8 @@ There's nothing to configure — the adapter picks the right fallback per messag
 **Link previews.** Telegram auto-generates link previews for URLs in bot messages. If you'd rather suppress those (long `/tools` output, agent reply that mentions ten links, etc.):
 
 ```yaml
-gateway:
-  platforms:
-    telegram:
-      extra:
-        disable_link_previews: true
+telegram:
+  disable_link_previews: true
 ```
 
 When enabled, Hermes attaches Telegram's `LinkPreviewOptions(is_disabled=True)` to every outgoing message and falls back to the legacy `disable_web_page_preview` parameter on older `python-telegram-bot` versions.
