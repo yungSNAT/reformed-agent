@@ -667,14 +667,17 @@ impl AgentLoop {
             let result = loop {
                 let sent = target.provider.active_credential();
                 let result = self
-                    .metered_completion(target.provider.chat_completion(
-                        &api_messages,
-                        tool_schemas,
-                        effective_max_tokens,
-                        self.config.temperature,
-                        Some(&target.wire_model),
-                        target.extra_body.as_ref(),
-                    ))
+                    .metered_completion(
+                        &target.wire_model,
+                        target.provider.chat_completion(
+                            &api_messages,
+                            tool_schemas,
+                            effective_max_tokens,
+                            self.config.temperature,
+                            Some(&target.wire_model),
+                            target.extra_body.as_ref(),
+                        ),
+                    )
                     .await;
                 if let Err(ref e) = result {
                     if unauthorized_retry.can_attempt() && is_unauthorized_error(&e.to_string()) {
@@ -780,14 +783,17 @@ impl AgentLoop {
                                         };
                                         let fallback_with_tools = match built {
                                             Ok((provider, extra_body_for_call)) => {
-                                                self.metered_completion(provider.chat_completion(
-                                                    &api_messages,
-                                                    tool_schemas,
-                                                    effective_max_tokens,
-                                                    self.config.temperature,
-                                                    Some(&fallback_model_name),
-                                                    extra_body_for_call.as_ref(),
-                                                ))
+                                                self.metered_completion(
+                                                    &fallback_model_name,
+                                                    provider.chat_completion(
+                                                        &api_messages,
+                                                        tool_schemas,
+                                                        effective_max_tokens,
+                                                        self.config.temperature,
+                                                        Some(&fallback_model_name),
+                                                        extra_body_for_call.as_ref(),
+                                                    ),
+                                                )
                                                 .await
                                             }
                                             Err(build_err) => Err(build_err),
@@ -817,14 +823,17 @@ impl AgentLoop {
                                     "LLM rejected tool payload; retrying once without tools"
                                 );
                                 let no_tools_result = self
-                                    .metered_completion(target.provider.chat_completion(
-                                        &api_messages,
-                                        &[],
-                                        effective_max_tokens,
-                                        self.config.temperature,
-                                        Some(&target.wire_model),
-                                        target.extra_body.as_ref(),
-                                    ))
+                                    .metered_completion(
+                                        &target.wire_model,
+                                        target.provider.chat_completion(
+                                            &api_messages,
+                                            &[],
+                                            effective_max_tokens,
+                                            self.config.temperature,
+                                            Some(&target.wire_model),
+                                            target.extra_body.as_ref(),
+                                        ),
+                                    )
                                     .await;
                                 match no_tools_result {
                                     Ok(resp) => {
@@ -899,14 +908,17 @@ impl AgentLoop {
                                                 fallback_model_name,
                                             );
                                         let fallback_result = self
-                                            .metered_completion(self.llm_provider.chat_completion(
-                                                &api_messages,
-                                                tool_schemas,
-                                                effective_max_tokens,
-                                                self.config.temperature,
-                                                Some(&fallback_wire_model_name),
-                                                default_extra_body.as_ref(),
-                                            ))
+                                            .metered_completion(
+                                                &fallback_wire_model_name,
+                                                self.llm_provider.chat_completion(
+                                                    &api_messages,
+                                                    tool_schemas,
+                                                    effective_max_tokens,
+                                                    self.config.temperature,
+                                                    Some(&fallback_wire_model_name),
+                                                    default_extra_body.as_ref(),
+                                                ),
+                                            )
                                             .await;
                                         match fallback_result {
                                             Ok(resp) => {
