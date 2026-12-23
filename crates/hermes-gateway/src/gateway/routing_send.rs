@@ -736,9 +736,14 @@ impl Gateway {
         } else {
             Self::python_async_task_id("bg")
         };
-        self.background_tasks
-            .submit_with_id(task_id.clone(), session_key, trimmed.to_string())
-            .map_err(GatewayError::Platform)?;
+        if let Err(reply) =
+            self.background_tasks
+                .submit_with_id(task_id.clone(), session_key, trimmed.to_string())
+        {
+            self.send_message(&incoming.platform, &incoming.chat_id, &reply, None)
+                .await?;
+            return Ok(true);
+        }
 
         let preview = Self::gateway_command_preview(trimmed);
         let ack = if isolated_context {

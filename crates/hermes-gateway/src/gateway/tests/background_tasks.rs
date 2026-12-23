@@ -1,3 +1,4 @@
+use super::compress_fencing::setup_fencing_gateway;
 use super::*;
 
 /// A second chat on the same gateway cannot see, read or stop the first chat's task.
@@ -79,4 +80,48 @@ async fn a_background_task_belongs_to_the_conversation_that_started_it() {
     assert!(say("chat1", "/background list")
         .await
         .contains("fixture plan"));
+}
+
+/// The gateway runs 8 tasks at once. A ninth is refused with a reply, whichever command starts it.
+#[tokio::test]
+async fn a_task_over_the_limit_is_refused_with_a_reply() {
+    let (gateway, sessions, sent) = setup_fencing_gateway("queue").await;
+    gateway
+        .set_message_handler(Arc::new(|_| {
+            Box::pin(std::future::pending::<Result<String, GatewayError>>())
+        }))
+        .await;
+    let say = async |text: &str| {
+        gateway.route_message(&test_incoming(text)).await.unwrap();
+        std::mem::take(&mut *sent.lock().unwrap())
+    };
+    let elsewhere: Vec<_> = (1..8)
+        .map(|n| {
+            let prompt = format!("fixture {n}");
+            gateway.background_tasks.submit("other", prompt).unwrap()
+        })
+        .collect();
+    let owner = sessions.compose_session_key("test", "chat1", "user1");
+
+    say("/background eighth").await;
+    assert_eq!(gateway.background_tasks.list_tasks(&owner).len(), 1);
+
+    let refusal = "\u{23f3} This background task did not start, because 8 are already running \
+                   across all chats, which is the limit. Wait for one to finish, or use \
+                   /background list to see this chat's tasks and /background cancel <task-id> \
+                   to free a place. Then send your command again.";
+    for command in ["/background ninth", "/bg ninth", "/btw ninth"] {
+        assert_eq!(
+            say(command).await,
+            [("chat1".to_owned(), refusal.to_owned())],
+            "{command}"
+        );
+    }
+    assert_eq!(gateway.background_tasks.list_tasks(&owner).len(), 1);
+
+    gateway
+        .background_tasks
+        .complete(&elsewhere[0], "done".into());
+    say("/btw ninth").await;
+    assert_eq!(gateway.background_tasks.list_tasks(&owner).len(), 2);
 }

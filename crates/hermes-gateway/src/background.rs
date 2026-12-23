@@ -48,6 +48,8 @@ impl BackgroundTaskManager {
     }
 
     /// Submit a background task with a caller-chosen id (e.g. Python-shaped `bg_…` / `btw_…`).
+    ///
+    /// The error is the reply for the person who asked, so it names no id or internal detail.
     pub fn submit_with_id(
         &self,
         id: String,
@@ -61,12 +63,15 @@ impl BackgroundTaskManager {
             .count();
         if running_count >= self.max_concurrent {
             return Err(format!(
-                "Maximum concurrent background tasks ({}) reached. Wait for a task to complete.",
+                "⏳ This background task did not start, because {} are already running across all \
+                 chats, which is the limit. Wait for one to finish, or use /background list to see \
+                 this chat's tasks and /background cancel <task-id> to free a place. Then send \
+                 your command again.",
                 self.max_concurrent
             ));
         }
         if tasks.contains_key(&id) {
-            return Err("Task id already exists".to_string());
+            return Err("This background task did not start. Send your command again.".to_string());
         }
         drop(tasks);
 
@@ -195,7 +200,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             mgr.submit_with_id("bg_1".to_string(), "chat", "dup".to_string()),
-            Err("Task id already exists".to_string())
+            Err("This background task did not start. Send your command again.".to_string())
         );
         let running = mgr
             .submit_with_id("bg_2".to_string(), "chat", "p2".to_string())

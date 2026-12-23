@@ -89,6 +89,18 @@ impl Gateway {
                 }
                 Ok(RouteStep::Done) => {}
                 Err(err) => {
+                    // The other kinds come from a failed send, so another send would not help.
+                    // The detail stays in the log, because it can name paths and commands.
+                    if matches!(err, GatewayError::Platform(_)) {
+                        self.send_error_notice(
+                            &current,
+                            "Sorry, something went wrong and I could not finish handling your \
+                             message. Send it again. If this keeps happening, check the gateway \
+                             log on the host.",
+                            &err,
+                        )
+                        .await;
+                    }
                     first_error.get_or_insert(err);
                 }
             }

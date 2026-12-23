@@ -538,7 +538,12 @@ async fn background_start_does_not_leave_a_running_task_on_error() {
         .session_manager
         .compose_session_key("test", "chat1", "user1");
     assert!(gateway.background_tasks.list_tasks(&session).is_empty());
-    assert!(messages.lock().unwrap().is_empty());
+    let notice = "Sorry, something went wrong and I could not finish handling your message. \
+                  Send it again. If this keeps happening, check the gateway log on the host.";
+    assert_eq!(
+        std::mem::take(&mut *messages.lock().unwrap()),
+        [("chat1".to_owned(), notice.to_owned())]
+    );
 
     gateway
         .set_message_handler(Arc::new(|_| {
@@ -560,7 +565,12 @@ async fn background_start_does_not_leave_a_running_task_on_error() {
     assert_eq!(tasks.len(), 1);
     assert_eq!(tasks[0].1, TaskStatus::Cancelled);
     assert_eq!(tasks[0].2, "prepare timetable");
-    assert!(!messages.lock().unwrap().is_empty());
+    let messages = messages.lock().unwrap();
+    assert!(!messages.is_empty());
+    assert!(
+        messages.iter().all(|(_, text)| text != notice),
+        "a failed send was followed by another"
+    );
 }
 
 #[tokio::test]
