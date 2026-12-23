@@ -94,7 +94,6 @@ need to install `gemini-cli` or register your own GCP OAuth client.
 |---|---|
 | Personal Google account, want free tier | Nothing — sign in, start chatting |
 | Workspace / Standard / Enterprise account | Set `HERMES_GEMINI_PROJECT_ID` or `GOOGLE_CLOUD_PROJECT` to your GCP project ID |
-| VPC-SC-protected org | Hermes detects `SECURITY_POLICY_VIOLATED` and forces `standard-tier` automatically |
 
 Free tier auto-provisions a Google-managed project on first use. No GCP setup required.
 

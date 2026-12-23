@@ -314,25 +314,7 @@ hermes pairing clear-pending
 
 ## Container Isolation
 
-When using the `docker` terminal backend, Hermes applies strict security hardening to every container.
-
-### Docker Security Flags
-
-Every container runs with these flags (defined in `tools/environments/docker.py`):
-
-```python
-_SECURITY_ARGS = [
-    "--cap-drop", "ALL",                          # Drop ALL Linux capabilities
-    "--cap-add", "DAC_OVERRIDE",                  # Root can write to bind-mounted dirs
-    "--cap-add", "CHOWN",                         # Package managers need file ownership
-    "--cap-add", "FOWNER",                        # Package managers need file ownership
-    "--security-opt", "no-new-privileges",         # Block privilege escalation
-    "--pids-limit", "256",                         # Limit process count
-    "--tmpfs", "/tmp:rw,nosuid,size=512m",         # Size-limited /tmp
-    "--tmpfs", "/var/tmp:rw,noexec,nosuid,size=256m",  # No-exec /var/tmp
-    "--tmpfs", "/run:rw,noexec,nosuid,size=64m",   # No-exec /run
-]
-```
+With the `docker` terminal backend, commands run in a container that uses Docker's default security settings. Reformed Agent adds only the options you set: the CPU, memory and disk limits below, your user ID with `docker_run_as_host_user`, and the folders and variables you pass in. It does not drop Linux capabilities, block privilege escalation or limit the number of processes.
 
 ### Resource Limits
 
@@ -351,8 +333,10 @@ terminal:
 
 ### Filesystem Persistence
 
-- **Persistent mode** (`container_persistent: true`): Bind-mounts `/workspace` and `/root` from `~/.hermes/sandboxes/docker/<task_id>/`
-- **Ephemeral mode** (`container_persistent: false`): Uses tmpfs for workspace — everything is lost on cleanup
+- **Persistent mode** (`container_persistent: true`): Docker keeps the container's files after it stops.
+- **Ephemeral mode** (`container_persistent: false`): Docker deletes the container and its files when it stops.
+
+To keep files on the host, list a folder in `docker_volumes`.
 
 :::tip
 For production gateway deployments, use `docker`, `modal`, `daytona`, or `vercel_sandbox` backend to isolate agent commands from your host system. This eliminates the need for dangerous command approval entirely.

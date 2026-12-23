@@ -44,6 +44,9 @@ pub mod voice_mixer;
     reason = "adapter suites that use it sit behind platform features"
 )]
 mod conformance;
+#[cfg(test)]
+#[path = "tests/support.rs"]
+mod test_support;
 
 // Re-export core types from hermes-core
 pub use hermes_core::errors::GatewayError;

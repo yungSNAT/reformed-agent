@@ -1,7 +1,7 @@
 //! Offline IRC transport and lifecycle edge cases.
 
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use hermes_config::PlatformConfig;
@@ -13,6 +13,7 @@ use super::protocol::{chunk_utf8_line, parse_irc_message};
 use super::reader::{ServerReader, SessionStatus};
 use super::transport::{build_tls_connection, OutboundLine};
 use super::{IrcAdapter, IrcConfig};
+use crate::test_support::capture_logs;
 
 fn minimal_config() -> IrcConfig {
     serde_json::from_str(r##"{"server":"127.0.0.1","channel":"#test"}"##)
@@ -361,40 +362,6 @@ fn a_configured_message_length_below_the_wire_limit_is_respected() {
     let lines = super::render_lines(&config, "hermes", "#c", &"x".repeat(50), None);
     let lengths: Vec<usize> = lines.iter().map(String::len).collect();
     assert_eq!(lengths, [20, 20, 10]);
-}
-
-/// Collects the message of every event logged on the current thread.
-struct LogMessages(Arc<Mutex<Vec<String>>>);
-
-impl tracing::Subscriber for LogMessages {
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        event.record(
-            &mut |field: &tracing::field::Field, value: &dyn std::fmt::Debug| {
-                if field.name() == "message" {
-                    let mut messages = self.0.lock().expect("log messages");
-                    messages.push(format!("{value:?}"));
-                }
-            },
-        );
-    }
-}
-
-fn capture_logs() -> (Arc<Mutex<Vec<String>>>, tracing::subscriber::DefaultGuard) {
-    let messages = Arc::new(Mutex::new(Vec::new()));
-    let guard = tracing::subscriber::set_default(LogMessages(Arc::clone(&messages)));
-    // Another test may already have logged from the same place with no subscriber.
-    tracing::callsite::rebuild_interest_cache();
-    (messages, guard)
 }
 
 #[test]

@@ -125,7 +125,7 @@ The gateway reads `token` before `auth_token`. Setting an environment variable a
 
 Without a token the API requires a loopback address. On Linux it also verifies that the client runs as the gateway's user. A network bind requires a token of 32 to 512 bytes. Keep the API local unless you need remote access.
 
-`reformed dashboard` writes its own host and port to the profile's API settings. Its default address is `127.0.0.1:9119`.
+`reformed dashboard` does not use or change these API settings. It serves the [web dashboard](../user-guide/features/web-dashboard.md) at its own address, by default `127.0.0.1:9119`.
 
 ## Gateway profiles
 

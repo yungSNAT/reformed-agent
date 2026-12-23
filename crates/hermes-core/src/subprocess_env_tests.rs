@@ -344,9 +344,39 @@ fn vertex_credential_paths_are_stripped_by_default() {
 }
 
 #[test]
-fn line_secrets_never_reach_a_child() {
-    for key in ["LINE_CHANNEL_ACCESS_TOKEN", "LINE_CHANNEL_SECRET"] {
+fn platform_secrets_never_reach_a_child() {
+    for key in [
+        "DINGTALK_CLIENT_SECRET",
+        "LINE_CHANNEL_ACCESS_TOKEN",
+        "LINE_CHANNEL_SECRET",
+        "MATRIX_ACCESS_TOKEN",
+        "MATTERMOST_TOKEN",
+        "NTFY_TOKEN",
+        "QQ_CLIENT_SECRET",
+        "TELEGRAM_WEBHOOK_SECRET",
+        "WEIXIN_TOKEN",
+    ] {
+        assert!(should_strip_subprocess_env_key(key, false), "{key}");
         assert!(should_strip_subprocess_env_key(key, true), "{key}");
+        assert_eq!(normalize_env_passthrough_name(key), None, "{key}");
+        assert!(!is_forceable_subprocess_env_key(key), "{key}");
+    }
+}
+
+#[test]
+fn graph_credentials_reach_a_child_only_through_the_passthrough_list() {
+    for key in [
+        "MSGRAPH_ACCESS_TOKEN",
+        "MSGRAPH_CLIENT_SECRET",
+        "TEAMS_GRAPH_ACCESS_TOKEN",
+    ] {
+        assert!(should_strip_subprocess_env_key(key, false), "{key}");
+        assert!(!should_strip_subprocess_env_key(key, true), "{key}");
+        assert_eq!(
+            normalize_env_passthrough_name(key).as_deref(),
+            Some(key),
+            "{key}"
+        );
     }
 }
 

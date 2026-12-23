@@ -312,3 +312,189 @@ async fn delegation_pause_controller_tracks_epoch_reason_and_bounded_wait() {
     assert!(waiter.await.unwrap());
     assert!(!ctrl.is_paused(sid));
 }
+
+#[test]
+fn an_empty_meta_dir_is_read_from_the_current_directory() {
+    let mut record = tempfile::Builder::new()
+        .prefix("sid")
+        .suffix(".workspace.json")
+        .tempfile_in(".")
+        .expect("create a record in the current directory");
+    std::io::Write::write_all(&mut record, b"{}").expect("write the record");
+    let name = record.path().file_name().expect("file name");
+    let session_id = name.to_string_lossy().replace(".workspace.json", "");
+    let error = SessionWorkspaceMover::load_record(Path::new(""), &session_id)
+        .expect_err("the incomplete record must be found and refused");
+    assert!(error.to_string().contains("missing field"), "{error}");
+}
+
+#[test]
+fn load_record_rejects_non_dir_meta_root_and_non_regular_entries() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let meta_dir = tmp.path().join("meta");
+    fs::create_dir_all(&meta_dir).expect("create meta_dir");
+
+    // Existing meta_dir with missing session record returns Ok(None).
+    assert_eq!(
+        SessionWorkspaceMover::load_record(&meta_dir, "missing_sid").expect("missing returns None"),
+        None
+    );
+
+    // A regular file standing in for meta_dir is rejected.
+    let file_root = tmp.path().join("not_a_dir");
+    fs::write(&file_root, b"plain").expect("write file_root");
+    assert!(matches!(
+        SessionWorkspaceMover::load_record(&file_root, "sid").expect_err("file root rejected"),
+        WorkspaceMoveError::Io(_)
+    ));
+
+    // A directory standing in for the record file is rejected.
+    fs::create_dir_all(meta_dir.join("dir_entry.workspace.json")).expect("create dir entry");
+    assert!(matches!(
+        SessionWorkspaceMover::load_record(&meta_dir, "dir_entry").expect_err("dir entry rejected"),
+        WorkspaceMoveError::Io(_)
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn load_record_refuses_symlinks_trailing_slashes_and_dangling_links() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let meta_dir = tmp.path().join("meta");
+    let outside = tmp.path().join("outside");
+    fs::create_dir_all(&meta_dir).expect("create meta_dir");
+    fs::create_dir_all(&outside).expect("create outside");
+
+    let real_record = outside.join("secret.workspace.json");
+    let rec = SessionWorkspaceRecord {
+        session_id: "secret".into(),
+        workspace: outside.clone(),
+        move_epoch: 1,
+        previous_workspace: None,
+    };
+    fs::write(&real_record, serde_json::to_vec(&rec).expect("encode rec")).expect("write rec");
+
+    // Leaf symlink and dangling leaf symlink are refused (never mapped to Ok(None)).
+    std::os::unix::fs::symlink(&real_record, meta_dir.join("linked.workspace.json"))
+        .expect("leaf symlink");
+    std::os::unix::fs::symlink(
+        outside.join("gone.json"),
+        meta_dir.join("dangling.workspace.json"),
+    )
+    .expect("dangling leaf symlink");
+    for sid in ["linked", "dangling"] {
+        assert!(matches!(
+            SessionWorkspaceMover::load_record(&meta_dir, sid).expect_err("symlink entry refused"),
+            WorkspaceMoveError::Io(_)
+        ));
+    }
+
+    // Symlinked meta_dir (bare, trailing `/` and trailing `/.`) and dangling meta_dir are refused.
+    let linked_meta = tmp.path().join("meta_link");
+    std::os::unix::fs::symlink(&outside, &linked_meta).expect("meta_dir symlink");
+    let trailing_slash = PathBuf::from(format!("{}/", linked_meta.display()));
+    let trailing_dot = linked_meta.join(".");
+    let dangling_meta = tmp.path().join("dangling_meta");
+    std::os::unix::fs::symlink(tmp.path().join("absent"), &dangling_meta).expect("dangling meta");
+    for root in [&linked_meta, &trailing_slash, &trailing_dot, &dangling_meta] {
+        assert!(matches!(
+            SessionWorkspaceMover::load_record(root, "secret").expect_err("symlink root refused"),
+            WorkspaceMoveError::Io(_)
+        ));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn load_record_refuses_fifo_and_allows_symlinked_ancestor_dir() {
+    use std::process::Command;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let real_parent = tmp.path().join("real_parent");
+    let meta_dir = real_parent.join("meta");
+    fs::create_dir_all(&meta_dir).expect("create meta_dir");
+
+    // FIFO metadata entry fails immediately via O_NONBLOCK without blocking.
+    let fifo_path = meta_dir.join("pipe_sid.workspace.json");
+    let mkfifo_ok = Command::new("mkfifo")
+        .arg(&fifo_path)
+        .status()
+        .expect("spawn mkfifo")
+        .success();
+    assert!(mkfifo_ok, "mkfifo failed for {}", fifo_path.display());
+    assert!(matches!(
+        SessionWorkspaceMover::load_record(&meta_dir, "pipe_sid").expect_err("fifo refused"),
+        WorkspaceMoveError::Io(_)
+    ));
+
+    // Symlinked ancestor directory (such as macOS /var -> /private/var) remains permitted.
+    let rec = SessionWorkspaceRecord {
+        session_id: "anc".into(),
+        workspace: real_parent.clone(),
+        move_epoch: 1,
+        previous_workspace: None,
+    };
+    fs::write(
+        meta_dir.join("anc.workspace.json"),
+        serde_json::to_vec(&rec).expect("encode rec"),
+    )
+    .expect("write anc record");
+    let ancestor_link = tmp.path().join("ancestor_link");
+    std::os::unix::fs::symlink(&real_parent, &ancestor_link).expect("ancestor symlink");
+    assert_eq!(
+        SessionWorkspaceMover::load_record(&ancestor_link.join("meta"), "anc")
+            .expect("symlinked ancestor loads"),
+        Some(rec)
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn load_record_refuses_windows_junctions_and_file_symlinks() {
+    use std::process::Command;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let meta_dir = tmp.path().join("meta");
+    let outside = tmp.path().join("outside");
+    fs::create_dir_all(&meta_dir).expect("create meta_dir");
+    fs::create_dir_all(&outside).expect("create outside");
+
+    let rec = SessionWorkspaceRecord {
+        session_id: "sid".into(),
+        workspace: outside.clone(),
+        move_epoch: 1,
+        previous_workspace: None,
+    };
+    let outside_rec = outside.join("sid.workspace.json");
+    fs::write(&outside_rec, serde_json::to_vec(&rec).expect("encode rec")).expect("write rec");
+
+    // Junction meta_dir (bare and with trailing `/.`) is refused even when target holds a record.
+    let junction_root = tmp.path().join("meta_junction");
+    let status = Command::new("cmd")
+        .args(["/D", "/C", "mklink", "/J"])
+        .arg(&junction_root)
+        .arg(&outside)
+        .status()
+        .expect("spawn mklink /J");
+    assert!(status.success(), "mklink /J failed");
+    for root in [&junction_root, &junction_root.join(".")] {
+        assert!(matches!(
+            SessionWorkspaceMover::load_record(root, "sid").expect_err("junction root refused"),
+            WorkspaceMoveError::Io(_)
+        ));
+    }
+
+    // Opportunistically verify file symlinks when Windows developer mode / privilege allows it.
+    let link_entry = meta_dir.join("linked.workspace.json");
+    match std::os::windows::fs::symlink_file(&outside_rec, &link_entry) {
+        Ok(()) => {
+            assert!(matches!(
+                SessionWorkspaceMover::load_record(&meta_dir, "linked")
+                    .expect_err("file symlink refused"),
+                WorkspaceMoveError::Io(_)
+            ));
+        }
+        Err(err) if err.raw_os_error() == Some(1314) => {}
+        Err(err) => panic!("unexpected symlink_file error: {err}"),
+    }
+}

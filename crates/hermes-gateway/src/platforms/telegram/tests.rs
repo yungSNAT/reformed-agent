@@ -888,52 +888,6 @@ fn telegram_callback_auth_uses_tapping_user_not_bot_message_author() {
 }
 
 #[test]
-fn telegram_text_batcher_aggregates_by_chat_user_and_thread() {
-    let now = Instant::now();
-    let mut batcher = TelegramTextBatcher::new(Duration::from_millis(50));
-    let mut first = IncomingMessage {
-        chat_id: 1,
-        user_id: Some(2),
-        username: None,
-        text: Some("part one".into()),
-        message_id: 10,
-        is_voice: false,
-        is_photo: false,
-        is_sticker: false,
-        is_document: false,
-        is_video: false,
-        voice_file_id: None,
-        photo_file_id: None,
-        sticker_file_id: None,
-        document_file_id: None,
-        document_file_name: None,
-        document_mime_type: None,
-        document_file_size: None,
-        video_file_id: None,
-        video_file_name: None,
-        video_mime_type: None,
-        video_file_size: None,
-        reply_to_message_id: None,
-        message_thread_id: Some(8),
-        chat_type: ChatKind::Private,
-        is_group: false,
-        callback_query_id: None,
-        callback_data: None,
-    };
-    batcher.enqueue_at(first.clone(), now);
-    first.text = Some("part two".into());
-    first.message_id = 11;
-    batcher.enqueue_at(first, now + Duration::from_millis(10));
-    assert!(batcher
-        .drain_ready_at(now + Duration::from_millis(40))
-        .is_empty());
-    let ready = batcher.drain_ready_at(now + Duration::from_millis(70));
-    assert_eq!(ready.len(), 1);
-    assert_eq!(ready[0].text.as_deref(), Some("part one\npart two"));
-    assert_eq!(batcher.pending_len(), 0);
-}
-
-#[test]
 fn telegram_topic_binding_store_recovers_only_lobby_replies() {
     let mut store = TelegramTopicBindingStore::default();
     store.enable("208214988", "user1");

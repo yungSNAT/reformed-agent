@@ -24,7 +24,7 @@ use hermes_intelligence::anthropic_adapter::{
 };
 use hermes_intelligence::supports_vision;
 
-use crate::sse_buffer::SseEvents;
+use crate::sse_buffer::{read_bounded_error_body, SseEvents, MAX_ERROR_BODY_BYTES};
 
 use hermes_core::{
     AgentError, FunctionCall, FunctionCallDelta, LlmProvider, LlmResponse, Message, MessageRole,
@@ -156,6 +156,22 @@ fn provider_http_client_builder(
         builder = builder.timeout(timeout);
     }
     builder
+}
+
+pub(crate) fn cached_provider_http_client(
+    slot: &Mutex<Option<Client>>,
+    request_timeout: Option<Duration>,
+    policy: HttpTransportPolicy,
+) -> Client {
+    let mut guard = slot
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard
+        .get_or_insert_with(|| {
+            build_provider_http_client_with_policy(request_timeout, policy)
+                .expect("provider HTTP client")
+        })
+        .clone()
 }
 
 #[cfg(test)]

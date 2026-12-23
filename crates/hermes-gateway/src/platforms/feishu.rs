@@ -9,7 +9,7 @@
 
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc,
+    Arc, LazyLock,
 };
 use std::time::{Duration, Instant};
 
@@ -212,12 +212,18 @@ fn bearer(token: &str) -> String {
     format!("Bearer {}", token)
 }
 
+static MENTION_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"@_user_\d+").expect("valid regex"));
+static MULTI_WHITESPACE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[ \t]{2,}").expect("valid regex"));
+
 /// Strip `@_user_xxx` mention patterns from text and collapse whitespace.
 fn strip_mentions(text: &str) -> String {
-    let re = Regex::new(r"@_user_\d+").expect("valid regex");
-    let cleaned = re.replace_all(text, " ");
-    let multi = Regex::new(r"[ \t]{2,}").expect("valid regex");
-    multi.replace_all(cleaned.as_ref(), " ").trim().to_string()
+    let cleaned = MENTION_RE.replace_all(text, " ");
+    MULTI_WHITESPACE_RE
+        .replace_all(cleaned.as_ref(), " ")
+        .trim()
+        .to_string()
 }
 
 // ---------------------------------------------------------------------------

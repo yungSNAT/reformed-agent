@@ -104,6 +104,11 @@ fn terminal_and_display_settings_round_trip() {
     assert_eq!(config.terminal, terminal);
     assert_eq!(config.display, display);
 
+    set_test_env("TERMINAL_TIMEOUT", "300");
+    apply_env_overrides(&mut config);
+    terminal.timeout = 300;
+    assert_eq!(config.terminal, terminal);
+
     for (backend, name) in [
         (TerminalBackendType::Singularity, "singularity"),
         (TerminalBackendType::Daytona, "daytona"),

@@ -1,6 +1,7 @@
 //! Destination-scoped session workspace moves and per-session delegation pause control.
 
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
@@ -8,6 +9,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
+use hermes_config::pinned_dir::PinnedDir;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 
@@ -135,8 +137,16 @@ impl SessionWorkspaceMover {
         session_id: &str,
     ) -> Result<Option<SessionWorkspaceRecord>, WorkspaceMoveError> {
         validate_session_id(session_id)?;
-        let path = record_path(meta_dir, session_id);
-        let file = match OpenOptions::new().read(true).open(&path) {
+        // Strip trailing separators and `.` so Unix `O_NOFOLLOW` applies to `meta_dir` itself.
+        // An empty `meta_dir` means the current directory, as it does when a record is written.
+        let normalized_meta: PathBuf = Path::new(".").join(meta_dir).components().collect();
+        let dir = match PinnedDir::open_existing(&normalized_meta) {
+            Ok(Some(d)) => d,
+            Ok(None) => return Ok(None),
+            Err(e) => return Err(WorkspaceMoveError::Io(e.to_string())),
+        };
+        let file_name = record_file_name(session_id);
+        let file = match dir.open_regular_file(OsStr::new(&file_name)) {
             Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(WorkspaceMoveError::Io(e.to_string())),
@@ -206,8 +216,12 @@ fn validate_session_id(session_id: &str) -> Result<(), WorkspaceMoveError> {
     Ok(())
 }
 
+fn record_file_name(session_id: &str) -> String {
+    format!("{session_id}.workspace.json")
+}
+
 fn record_path(meta_dir: &Path, session_id: &str) -> PathBuf {
-    meta_dir.join(format!("{session_id}.workspace.json"))
+    meta_dir.join(record_file_name(session_id))
 }
 
 fn write_record_atomic(
