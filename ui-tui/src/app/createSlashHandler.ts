@@ -7,13 +7,54 @@ import { findSlashCommand, localSlashHelp, localSlashNames } from './slash/regis
 import type { SlashRunCtx } from './slash/types.js'
 import { getUiState } from './uiStore.js'
 
+type CatalogResolution = { kind: 'ambiguous'; matches: string[] } | { kind: 'expand'; target: string }
+
+function resolveCatalogCommand(
+  canon: Record<string, string>,
+  needle: string,
+  viaAlias: boolean
+): CatalogResolution | null {
+  const exact = Object.entries(canon).find(([alias]) => gatewayCommandName(alias) === needle)?.[1]
+
+  if (exact) {
+    return { kind: 'expand', target: exact }
+  }
+
+  if (viaAlias) {
+    return null
+  }
+
+  // The gateway leaves this terminal's commands out of `canon`, so they join the test here.
+  const local = localSlashNames.filter(name => `/${name}`.startsWith(needle))
+
+  const matches = [
+    ...new Set([
+      ...Object.entries(canon)
+        .filter(([alias]) => gatewayCommandName(alias).startsWith(needle))
+        .map(([, target]) => target),
+      ...local.map(name => `/${findSlashCommand(name)!.name}`)
+    ])
+  ]
+
+  if (matches.length === 1) {
+    // A lone terminal alias runs under its own name, which `/new` reads.
+    return { kind: 'expand', target: local.length === 1 ? `/${local[0]}` : matches[0]! }
+  }
+
+  if (matches.length > 1) {
+    return { kind: 'ambiguous', matches }
+  }
+
+  return null
+}
+
 export function createSlashHandler(ctx: SlashHandlerContext): (cmd: string) => boolean {
   const { gw } = ctx.gateway
   const { catalog } = ctx.local
   const { page, send, sys } = ctx.transcript
 
   // `viaAlias`: an alias's target runs only as a full name, as it did before the catalogue.
-  const handler = (cmd: string, viaAlias = false): boolean => {
+  const handler = (cmd: string, viaAlias = false, seen?: ReadonlySet<string>): boolean => {
     const flight = ++ctx.slashFlightRef.current
     const ui = getUiState()
     const sid = ui.sid
@@ -46,36 +87,41 @@ export function createSlashHandler(ctx: SlashHandlerContext): (cmd: string) => b
       return true
     }
 
+    const needle = `/${parsed.name}`
+
+    const expandTo = (target: string, nextViaAlias: boolean): boolean | null => {
+      const trimmed = target.trim()
+
+      if (!trimmed.startsWith('/')) {
+        return null
+      }
+
+      const targetName = parseSlashCommand(trimmed).name
+
+      if (!targetName || `/${targetName}` === needle || seen?.has(`/${targetName}`)) {
+        return null
+      }
+
+      const nextSeen = new Set(seen)
+      nextSeen.add(needle)
+
+      return handler(`${trimmed}${argTail}`, nextViaAlias, nextSeen)
+    }
+
     if (catalog?.canon) {
-      const needle = `/${parsed.name}`
-      const exact = Object.entries(catalog.canon).find(([alias]) => gatewayCommandName(alias) === needle)?.[1]
+      const resolved = resolveCatalogCommand(catalog.canon, needle, viaAlias)
 
-      if (exact) {
-        if (gatewayCommandName(exact) !== needle) {
-          return handler(`${exact}${argTail}`)
-        }
-      } else if (!viaAlias) {
-        // The gateway leaves this terminal's commands out of `canon`, so they join the test here.
-        const local = localSlashNames.filter(name => `/${name}`.startsWith(needle))
+      if (resolved?.kind === 'ambiguous') {
+        sys(`ambiguous command: ${resolved.matches.slice(0, 6).join(', ')}${resolved.matches.length > 6 ? ', …' : ''}`)
 
-        const matches = [
-          ...new Set([
-            ...Object.entries(catalog.canon)
-              .filter(([alias]) => gatewayCommandName(alias).startsWith(needle))
-              .map(([, canon]) => canon),
-            ...local.map(name => `/${findSlashCommand(name)!.name}`)
-          ])
-        ]
+        return true
+      }
 
-        if (matches.length === 1 && gatewayCommandName(matches[0]!) !== needle) {
-          // A lone terminal alias runs under its own name, which `/new` reads.
-          return handler(`${local.length === 1 ? `/${local[0]}` : matches[0]}${argTail}`)
-        }
+      if (resolved?.kind === 'expand') {
+        const result = expandTo(resolved.target, viaAlias)
 
-        if (matches.length > 1) {
-          sys(`ambiguous command: ${matches.slice(0, 6).join(', ')}${matches.length > 6 ? ', …' : ''}`)
-
-          return true
+        if (result !== null) {
+          return result
         }
       }
     }
@@ -110,7 +156,15 @@ export function createSlashHandler(ctx: SlashHandlerContext): (cmd: string) => b
             }
 
             if (d.type === 'alias') {
-              return handler(`/${d.target}${argTail}`, true)
+              const target = d.target.trim().replace(/^\/+/, '')
+
+              if (!target) {
+                return sys('error: invalid response: command.dispatch')
+              }
+
+              const result = expandTo(`/${target}`, true)
+
+              return result === null ? sys(`/${parsed.name}: alias loop`) : result
             }
 
             if (d.type === 'skill') {
@@ -123,6 +177,7 @@ export function createSlashHandler(ctx: SlashHandlerContext): (cmd: string) => b
               if (d.notice?.trim()) {
                 sys(d.notice)
               }
+
               return d.message?.trim() ? send(d.message) : sys(`/${parsed.name}: empty message`)
             }
           })
@@ -132,5 +187,5 @@ export function createSlashHandler(ctx: SlashHandlerContext): (cmd: string) => b
     return true
   }
 
-  return handler
+  return (cmd: string) => handler(cmd)
 }

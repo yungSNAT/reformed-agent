@@ -24,6 +24,15 @@ enum TerminalEvent {
     Shutdown,
 }
 
+pub(crate) fn can_submit_input(app: &mut App, state: &mut TuiState) -> bool {
+    if state.processing {
+        state.status_message =
+            "Still processing previous request… wait for completion.".to_string();
+        return false;
+    }
+    state.backtrack_settle_submit(app)
+}
+
 pub(crate) fn draw_slash_command_frame(
     app: &mut App,
     state: &mut TuiState,
@@ -76,6 +85,7 @@ async fn shutdown_event() -> TerminalEvent {
 /// It sets up the terminal, renders frames, and handles events.
 pub async fn run(mut app: App) -> Result<(), AgentError> {
     let mut tui = Tui::new().map_err(|e| AgentError::Config(e.to_string()))?;
+    let mut tab = tab_status::TabStatus::new(std::io::stdout(), |key| std::env::var(key).ok());
     let mut state = TuiState::default();
     restore_tui_composer_draft(&app, &mut state);
     let mut last_jobs_refresh = Instant::now()
@@ -130,13 +140,7 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
         }
 
         if needs_redraw {
-            state.refresh_sticky_prompt(&app);
-            let active_theme = tui.theme().clone();
-            tui.terminal
-                .draw(|f| {
-                    render(f, &app, &mut state, &active_theme);
-                })
-                .map_err(|e| AgentError::Config(e.to_string()))?;
+            draw_frame_now(&mut tui, &mut tab, &app, &mut state)?;
             needs_redraw = false;
         }
 
@@ -178,10 +182,7 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
                         let is_submit = is_submit_shortcut(&key, &state.input);
 
                         if is_submit {
-                            if state.processing {
-                                state.status_message =
-                                    "Still processing previous request… wait for completion."
-                                        .to_string();
+                            if !can_submit_input(&mut app, &mut state) {
                                 needs_redraw = true;
                                 continue;
                             }
@@ -219,7 +220,9 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
                                         ));
                                         state.status_message =
                                             format!("Running {command_name}…");
-                                        let draw_fn = |a: &App, s: &mut TuiState| draw_frame_now(&mut tui, a, s);
+                                        let draw_fn = |a: &App, s: &mut TuiState| {
+                                            draw_frame_now(&mut tui, &mut tab, a, s)
+                                        };
                                         let prepared_charge_key = draw_slash_command_frame(&mut app, &mut state, &input, draw_fn)?;
                                         let session_before_command = app.session_id.clone();
                                         match app.handle_input_with_charge_key(&input, prepared_charge_key.as_deref()).await {
@@ -271,7 +274,7 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
                                             );
                                             state.status_message =
                                                 "Running managed agent turn…".to_string();
-                                            draw_frame_now(&mut tui, &app, &mut state)?;
+                                            draw_frame_now(&mut tui, &mut tab, &app, &mut state)?;
                                             let stream_tx = tui.stream_sender();
                                             let input_for_task = input.clone();
                                             let task = tokio::spawn(async move {
@@ -402,6 +405,7 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
     let _ = signal_task.await;
 
     // Restore terminal
+    drop(tab);
     tui.restore()
         .map_err(|e| AgentError::Config(e.to_string()))?;
 

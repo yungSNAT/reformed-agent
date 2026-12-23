@@ -32,11 +32,16 @@ impl Drop for EnvGuard {
 
 fn test_loopback_backend(uri: String) -> OpenAiVisionBackend {
     OpenAiVisionBackend {
-        client: Ok(Client::builder()
-            .no_proxy()
-            .timeout(std::time::Duration::from_secs(3))
-            .build()
-            .unwrap()),
+        client: VisionClientState::Ready {
+            client: OnceLock::from(
+                Client::builder()
+                    .no_proxy()
+                    .timeout(std::time::Duration::from_secs(3))
+                    .build()
+                    .unwrap(),
+            ),
+            is_loopback: true,
+        },
         api_key: "fixture".into(),
         base_url: uri,
         model: "fixture-model".into(),
@@ -424,8 +429,6 @@ async fn spawn_truncated_http_server(
 
 #[tokio::test]
 async fn vision_url_validation_provider_fallbacks_and_transport_errors() {
-    use tokio::net::TcpListener;
-
     assert_eq!(default_vision_model("unknown"), None);
     assert_eq!(provider_vision_api_key("unknown"), None);
     assert!(!validate_image_url_for_vision("not a url"));
@@ -439,8 +442,13 @@ async fn vision_url_validation_provider_fallbacks_and_transport_errors() {
         .to_string()
         .contains("blocked by vision URL safety policy"));
 
-    let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let closed = tokio::net::TcpSocket::new_v4().expect("socket");
+    closed
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("bind");
     let closed_addr = closed.local_addr().unwrap();
+    // macOS drops, not refuses, a connection to a port that is not listening.
+    #[cfg(target_os = "macos")]
     drop(closed);
     let img_dir = tempfile::tempdir().unwrap();
     let img = img_dir.path().join("x.png");

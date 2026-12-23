@@ -245,11 +245,11 @@ mod web_search_env_tests {
     fn xai_from_env_honors_model_and_base_url_overrides() {
         let _scope = EnvScope::new();
         std::env::set_var("XAI_API_KEY", "xai-key");
-        std::env::set_var("XAI_BASE_URL", "https://proxy.example.com/xai/");
+        std::env::set_var("XAI_BASE_URL", "https://eu.api.x.ai/v1/");
         std::env::set_var("HERMES_WEB_XAI_MODEL", "grok-custom");
         let backend = XaiWebSearchBackend::from_env().expect("xai backend from env");
         assert_eq!(backend.model(), "grok-custom");
-        assert_eq!(backend.base_url(), "https://proxy.example.com/xai");
+        assert_eq!(backend.base_url(), "https://eu.api.x.ai/v1");
     }
 
     #[test]
@@ -531,10 +531,21 @@ mod web_search_env_tests {
             "data": {
                 "web": [{"title": "Rust", "url": "https://rust-lang.org", "description": "lang"}]
             }
-        }));
+        }))
+        .unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["title"], "Rust");
         assert_eq!(rows[0]["text"], "lang");
+        assert!(normalize_firecrawl_search_results(&json!({"data": "bad"}))
+            .unwrap()
+            .is_empty());
+        assert!(normalize_firecrawl_search_results(&json!([])).is_err());
+        let rows = normalize_firecrawl_search_results(&json!({
+            "data": ["stray", {"title": "Kept", "url": "https://kept.example"}]
+        }))
+        .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["title"], "Kept");
     }
 
     #[test]
@@ -594,10 +605,22 @@ mod web_search_env_tests {
                 ]
             }),
             1,
-        );
+        )
+        .unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["description"], "one two");
         assert_eq!(rows[0]["position"], 1);
+        assert!(normalize_parallel_search_results(&json!({"results": "bad"}), 1)
+            .unwrap()
+            .is_empty());
+        assert!(normalize_parallel_search_results(&json!("bad"), 1).is_err());
+        let rows = normalize_parallel_search_results(
+            &json!({"results": [7, {"url": "https://kept.example", "title": "Kept"}]}),
+            5,
+        )
+        .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["title"], "Kept");
 
         let docs = normalize_parallel_extract_documents(
             &json!({

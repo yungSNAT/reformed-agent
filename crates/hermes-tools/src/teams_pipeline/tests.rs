@@ -751,6 +751,8 @@ async fn renewal_previews_changes_and_persists_only_the_due_remote_patch() {
             cache: Arc::default(),
         },
         base_url: server.uri(),
+        max_retries: DEFAULT_GRAPH_MAX_RETRIES,
+        retry_base_delay: Duration::ZERO,
     };
 
     let preview =

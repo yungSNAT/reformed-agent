@@ -99,6 +99,9 @@ mod hermes_history;
 pub use hermes_history::{import_hermes_sessions, HermesHistorySummary};
 mod hermes_migrate;
 mod init_command;
+mod query_output;
+mod skill_config_cmd;
+mod skills_cli_runner;
 pub use hermes_migrate::{default_hermes_home, migrate_hermes, MigrateReport, MigrateRequest};
 
 /// `std::fs::read_dir(dir)` with its unreadable entries skipped, listed on the
@@ -118,6 +121,8 @@ mod review_command;
 mod settings_commands;
 #[path = "command_cli_chat_skills/scan.rs"]
 mod skill_scan;
+#[path = "command_cli_chat_skills/publish_impl.rs"]
+mod skills_publish;
 
 // The command surface is intentionally split by subsystem. These files are
 // included in the original item order so this refactor changes layout only;

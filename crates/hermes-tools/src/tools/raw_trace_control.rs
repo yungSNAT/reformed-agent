@@ -7,12 +7,18 @@ use std::path::{Component, Path, PathBuf};
 
 use async_trait::async_trait;
 use indexmap::IndexMap;
-use regex::Regex;
 use serde_json::{json, Value};
 
 use hermes_core::{tool_schema, JsonSchema, ToolError, ToolHandler, ToolSchema};
 
 use crate::{ToolRegistry, WeakToolRegistry};
+
+mod io;
+
+use io::{
+    confine_export_rel, for_each_log_line_bounded, prepare_export_output_path, read_tail_lines,
+    redact_json_value, redact_secrets,
+};
 
 const TOOL_NAME: &str = "raw_trace_control";
 const DEFAULT_TAIL_LIMIT: usize = 20;
@@ -259,20 +265,13 @@ fn log_path(registry: &ToolRegistry, stream: StreamKind) -> PathBuf {
 }
 
 fn tail_log_rows(path: &Path, limit: usize) -> Result<Vec<Value>, ToolError> {
-    if !path.exists() {
-        return Ok(Vec::new());
-    }
-    let raw = std::fs::read_to_string(path)
-        .map_err(|e| ToolError::ExecutionFailed(format!("read {}: {e}", path.display())))?;
-    let mut rows: Vec<Value> = raw
-        .lines()
-        .rev()
-        .take(limit)
+    let lines = read_tail_lines(path, limit)?;
+    let len = lines.len();
+    Ok(lines
+        .iter()
         .enumerate()
-        .map(|(idx, line)| summarize_log_line(line, idx))
-        .collect();
-    rows.reverse();
-    Ok(rows)
+        .map(|(idx, line)| summarize_log_line(line, len - 1 - idx))
+        .collect())
 }
 
 fn summarize_log_line(line: &str, reverse_index: usize) -> Value {
@@ -304,47 +303,43 @@ fn summarize_log_line(line: &str, reverse_index: usize) -> Value {
 }
 
 fn verify_log(path: &Path) -> Result<VerifySummary, ToolError> {
-    if !path.exists() {
+    let mut entries = 0usize;
+    let mut parse_errors = 0usize;
+    let Some(bytes) = for_each_log_line_bounded(path, |line| {
+        // An over-long line (`None`) counts as an entry that does not parse.
+        if line.is_some_and(|line| line.trim().is_empty()) {
+            return;
+        }
+        entries = entries.saturating_add(1);
+        if line.is_none_or(|line| serde_json::from_str::<Value>(line).is_err()) {
+            parse_errors = parse_errors.saturating_add(1);
+        }
+    })?
+    else {
         return Ok(VerifySummary {
             exists: false,
             entries: 0,
             parse_errors: 0,
             bytes: 0,
         });
-    }
-    let metadata = std::fs::metadata(path)
-        .map_err(|e| ToolError::ExecutionFailed(format!("stat {}: {e}", path.display())))?;
-    let raw = std::fs::read_to_string(path)
-        .map_err(|e| ToolError::ExecutionFailed(format!("read {}: {e}", path.display())))?;
-    let mut entries = 0usize;
-    let mut parse_errors = 0usize;
-    for line in raw.lines() {
-        if line.trim().is_empty() {
-            continue;
-        }
-        entries = entries.saturating_add(1);
-        if serde_json::from_str::<Value>(line).is_err() {
-            parse_errors = parse_errors.saturating_add(1);
-        }
-    }
+    };
     Ok(VerifySummary {
         exists: true,
         entries,
         parse_errors,
-        bytes: metadata.len(),
+        bytes,
     })
 }
 
 fn export_path(log_dir: &Path, params: &Value, stream: StreamKind) -> Result<PathBuf, ToolError> {
-    let exports_dir = log_dir.join("exports");
-    let default = exports_dir.join(format!("{}-tail.json", stream.as_str()));
+    let default_rel = format!("exports/{}-tail.json", stream.as_str());
     let Some(raw) = params
         .get("output_path")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
     else {
-        return Ok(default);
+        return confine_export_rel(log_dir, &default_rel);
     };
 
     let candidate = PathBuf::from(raw);
@@ -354,13 +349,13 @@ fn export_path(log_dir: &Path, params: &Value, stream: StreamKind) -> Result<Pat
         ));
     }
     if candidate.is_absolute() {
-        if candidate.starts_with(log_dir) {
-            return Ok(candidate);
-        }
-        return Err(ToolError::InvalidParams(format!(
-            "absolute output_path must stay under RTK log dir {}",
-            log_dir.display()
-        )));
+        let rel = candidate.strip_prefix(log_dir).map_err(|_| {
+            ToolError::InvalidParams(format!(
+                "absolute output_path must stay under RTK log dir {}",
+                log_dir.display()
+            ))
+        })?;
+        return confine_export_rel(log_dir, &rel.to_string_lossy());
     }
     #[cfg(windows)]
     if candidate
@@ -371,7 +366,12 @@ fn export_path(log_dir: &Path, params: &Value, stream: StreamKind) -> Result<Pat
             "relative output_path must not escape RTK exports dir".into(),
         ));
     }
-    Ok(exports_dir.join(candidate))
+    if candidate.file_name().is_none() {
+        return Err(ToolError::InvalidParams(
+            "output_path must name a file under RTK exports dir".into(),
+        ));
+    }
+    confine_export_rel(log_dir, &format!("exports/{raw}"))
 }
 
 fn path_has_escape_components(path: &Path) -> bool {
@@ -385,62 +385,30 @@ fn export_rows(
     stream: StreamKind,
     limit: usize,
 ) -> Result<usize, ToolError> {
-    let raw = if source.exists() {
-        std::fs::read_to_string(source)
-            .map_err(|e| ToolError::ExecutionFailed(format!("read {}: {e}", source.display())))?
-    } else {
-        String::new()
-    };
-    let rows: Vec<Value> = raw
-        .lines()
-        .rev()
-        .take(limit)
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect();
-
-    output_path
-        .parent()
-        .map(|parent| {
-            std::fs::create_dir_all(parent).map_err(|e| {
-                ToolError::ExecutionFailed(format!("create export dir {}: {e}", parent.display()))
-            })
-        })
-        .transpose()?;
+    let lines = read_tail_lines(source, limit)?;
+    let mut rows = Vec::with_capacity(lines.len());
+    for line in lines {
+        if let Ok(mut value) = serde_json::from_str::<Value>(&line) {
+            redact_json_value(&mut value);
+            rows.push(value);
+        }
+    }
+    prepare_export_output_path(output_path)?;
+    let count = rows.len();
     let payload = json!({
         "generated_at": hermes_core::time::now_rfc3339(),
         "stream": stream.as_str(),
         "source": source.display().to_string(),
         "rows": rows,
     });
-    std::fs::write(
-        output_path,
-        serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".into()),
-    )
-    .map_err(|e| ToolError::ExecutionFailed(format!("write {}: {e}", output_path.display())))?;
-    Ok(payload["rows"].as_array().map(Vec::len).unwrap_or(0))
+    let encoded = serde_json::to_vec_pretty(&payload).unwrap_or_else(|_| b"{}".to_vec());
+    hermes_config::atomic_write_owner_only(output_path, &encoded)
+        .map_err(|e| ToolError::ExecutionFailed(format!("write {}: {e}", output_path.display())))?;
+    Ok(count)
 }
 
 fn redact_and_truncate(input: &str) -> String {
-    let redacted = secret_regex()
-        .replace_all(input, |caps: &regex::Captures| {
-            let key = caps.get(1).map(|m| m.as_str()).unwrap_or("token");
-            format!("{key}=<redacted>")
-        })
-        .to_string();
-    truncate_chars(&redacted, PREVIEW_CHARS)
-}
-
-fn secret_regex() -> &'static Regex {
-    static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(
-            r#"(?i)\b(api[_-]?key|token|secret|password)\b\s*[:=]\s*["']?([A-Za-z0-9_\-./]{8,})"#,
-        )
-        .expect("secret redaction regex")
-    })
+    truncate_chars(&redact_secrets(input), PREVIEW_CHARS)
 }
 
 fn truncate_chars(value: &str, max_chars: usize) -> String {
@@ -456,252 +424,7 @@ fn truncate_chars(value: &str, max_chars: usize) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+mod tests;
 
-    use crate::test_env::lock_env;
-
-    struct EnvGuard {
-        key: &'static str,
-        original: Option<String>,
-    }
-
-    impl EnvGuard {
-        fn set(key: &'static str, value: &str) -> Self {
-            let original = std::env::var(key).ok();
-            unsafe { std::env::set_var(key, value) };
-            Self { key, original }
-        }
-    }
-
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            unsafe {
-                if let Some(value) = &self.original {
-                    std::env::set_var(self.key, value);
-                } else {
-                    std::env::remove_var(self.key);
-                }
-            }
-        }
-    }
-
-    /// The handler holds its registry weakly, so callers keep the registry.
-    fn handler_with_temp_home() -> (tempfile::TempDir, ToolRegistry, RawTraceControlHandler) {
-        let dir = tempfile::tempdir().expect("temp rtk dir");
-        let _guard = lock_env();
-        let _env = EnvGuard::set("HERMES_RTK_LOG_DIR", dir.path().to_string_lossy().as_ref());
-        let registry = ToolRegistry::new();
-        drop(_env);
-        drop(_guard);
-        let handler = RawTraceControlHandler::new(&registry);
-        (dir, registry, handler)
-    }
-
-    #[tokio::test]
-    async fn status_and_mode_actions_mutate_registry_state() {
-        let (_dir, _registry, handler) = handler_with_temp_home();
-
-        let on: Value =
-            serde_json::from_str(&handler.execute(json!({"action":"on"})).await.unwrap())
-                .expect("json");
-        assert_eq!(on["raw_mode"], true);
-        assert_eq!(on["raw_once_pending"], false);
-
-        let once: Value =
-            serde_json::from_str(&handler.execute(json!({"action":"once"})).await.unwrap())
-                .expect("json");
-        assert_eq!(once["raw_once_pending"], true);
-
-        let off: Value =
-            serde_json::from_str(&handler.execute(json!({"action":"off"})).await.unwrap())
-                .expect("json");
-        assert_eq!(off["raw_mode"], false);
-        assert_eq!(off["raw_once_pending"], false);
-    }
-
-    #[tokio::test]
-    async fn tail_verify_and_export_are_bounded_and_redacted() {
-        let (dir, _registry, handler) = handler_with_temp_home();
-        std::fs::create_dir_all(dir.path()).expect("mkdir");
-        let filtered = dir.path().join("filtered.jsonl");
-        std::fs::write(
-            &filtered,
-            [
-                json!({"ts":"t1","tool":"terminal","command":"echo ok","raw_len":2,"filtered_len":2,"output":"ok"}).to_string(),
-                json!({"ts":"t2","tool":"terminal","command":"echo token=supersecret123","raw_len":32,"filtered_len":9,"output":"token=supersecret123"}).to_string(),
-                "{not-json".to_string(),
-            ]
-            .join("\n"),
-        )
-        .expect("write filtered log");
-
-        let tail: Value = serde_json::from_str(
-            &handler
-                .execute(json!({"action":"tail","stream":"filtered","limit": 2}))
-                .await
-                .unwrap(),
-        )
-        .expect("tail json");
-        assert_eq!(tail["rows"].as_array().expect("rows").len(), 2);
-        assert!(!tail.to_string().contains("supersecret123"));
-        assert!(tail.to_string().contains("<redacted>"));
-
-        let verify: Value =
-            serde_json::from_str(&handler.execute(json!({"action":"verify"})).await.unwrap())
-                .expect("verify json");
-        assert_eq!(verify["status"], "fail");
-        assert_eq!(verify["filtered"]["entries"], 3);
-        assert_eq!(verify["filtered"]["parse_errors"], 1);
-
-        let export: Value = serde_json::from_str(
-            &handler
-                .execute(json!({"action":"export","stream":"filtered","limit":2,"output_path":"sample.json"}))
-                .await
-                .unwrap(),
-        )
-        .expect("export json");
-        let output = PathBuf::from(export["output"].as_str().expect("output path"));
-        assert!(output.exists());
-        assert!(output.starts_with(dir.path()));
-        assert_eq!(export["rows"], 1);
-    }
-
-    #[tokio::test]
-    async fn export_rejects_absolute_paths_outside_rtk_dir() {
-        let (_dir, _registry, handler) = handler_with_temp_home();
-        // `/tmp/...` is not absolute on Windows, so use the platform's own
-        // absolute temp path; the Windows-only forms are tested below.
-        let outside = std::env::temp_dir().join("hermes-raw-trace-export.json");
-        let err = handler
-            .execute(json!({
-                "action": "export",
-                "output_path": outside.display().to_string()
-            }))
-            .await
-            .expect_err("absolute escape should fail");
-        match err {
-            ToolError::InvalidParams(message) => {
-                assert!(message.contains("RTK log dir"), "{message}");
-            }
-            other => panic!("unexpected error: {other:?}"),
-        }
-    }
-
-    #[tokio::test]
-    async fn export_rejects_parent_components() {
-        let (dir, _registry, handler) = handler_with_temp_home();
-        let inside_escape = dir.path().join("../escape.json");
-        for output_path in [
-            "../escape.json".to_string(),
-            inside_escape.display().to_string(),
-        ] {
-            let err = handler
-                .execute(json!({
-                    "action": "export",
-                    "output_path": output_path
-                }))
-                .await
-                .expect_err("parent path should fail");
-            match err {
-                ToolError::InvalidParams(message) => {
-                    assert!(message.contains("parent directory"), "{message}");
-                }
-                other => panic!("unexpected error: {other:?}"),
-            }
-        }
-    }
-
-    #[cfg(windows)]
-    #[tokio::test]
-    async fn export_rejects_windows_rooted_drive_unc_and_verbatim_paths() {
-        let (_dir, _registry, handler) = handler_with_temp_home();
-        for output_path in [
-            r"\hermes-escape\out.json",
-            "/hermes-escape/out.json",
-            r"Q:hermes-escape\out.json",
-            r"Q:\hermes-escape\out.json",
-            r"\\hermes-escape.invalid\share\out.json",
-            r"\\?\Q:\hermes-escape\out.json",
-            r"\\.\Q:\hermes-escape\out.json",
-            r"\\?\UNC\hermes-escape.invalid\share\out.json",
-        ] {
-            let err = handler
-                .execute(json!({
-                    "action": "export",
-                    "output_path": output_path
-                }))
-                .await
-                .expect_err(output_path);
-            assert!(
-                matches!(&err, ToolError::InvalidParams(message) if message.contains("output_path")),
-                "{output_path}: {err:?}"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn edge_cases_for_stream_tail_verify_export_truncate_and_env_guard() {
-        let (dir, _registry, handler) = handler_with_temp_home();
-
-        assert_eq!(StreamKind::Raw.as_str(), "raw");
-        assert!(matches!(
-            stream_kind(&json!({"stream": "bogus"})),
-            Err(ToolError::InvalidParams(_))
-        ));
-
-        // Tail missing log returns empty rows; export missing log succeeds with default path.
-        let missing_log = dir.path().join("nope.jsonl");
-        assert!(tail_log_rows(&missing_log, 5).unwrap().is_empty());
-        let default_export = export_path(dir.path(), &json!({}), StreamKind::Raw).unwrap();
-        assert!(default_export.ends_with("raw-tail.json"));
-        let abs_under_dir = dir.path().join("exports").join("custom.json");
-        assert_eq!(
-            export_path(
-                dir.path(),
-                &json!({"output_path": abs_under_dir.display().to_string()}),
-                StreamKind::Filtered,
-            )
-            .unwrap(),
-            abs_under_dir
-        );
-        assert_eq!(
-            export_rows(&missing_log, &default_export, StreamKind::Raw, 5).unwrap(),
-            0
-        );
-
-        // export_rows create_dir_all failure when parent is a regular file.
-        let blocker = dir.path().join("blocker");
-        std::fs::write(&blocker, "file").unwrap();
-        assert!(export_rows(&missing_log, &blocker.join("out.json"), StreamKind::Raw, 5).is_err());
-
-        // verify_log skips blank lines.
-        let log_with_blanks = dir.path().join("filtered.jsonl");
-        std::fs::write(&log_with_blanks, "\n{\"a\":1}\n   \n").unwrap();
-        let summary = verify_log(&log_with_blanks).unwrap();
-        assert_eq!(summary.entries, 1);
-        assert_eq!(summary.parse_errors, 0);
-
-        // truncate_chars truncates long strings.
-        assert_eq!(truncate_chars("abcdef", 3), "abc...");
-
-        // handler execute with stream=raw default export.
-        let out = handler
-            .execute(json!({"action": "export", "stream": "raw"}))
-            .await
-            .unwrap();
-        assert!(out.contains("raw-tail.json"));
-
-        // EnvGuard restores an existing value on drop.
-        let _lock = lock_env();
-        let _outer = EnvGuard::set("HERMES_RTK_TEST_VAR", "first");
-        {
-            let _inner = EnvGuard::set("HERMES_RTK_TEST_VAR", "second");
-            assert_eq!(
-                std::env::var("HERMES_RTK_TEST_VAR").as_deref(),
-                Ok("second")
-            );
-        }
-        assert_eq!(std::env::var("HERMES_RTK_TEST_VAR").as_deref(), Ok("first"));
-    }
-}
+#[cfg(test)]
+mod security_tests;

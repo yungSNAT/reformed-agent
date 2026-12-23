@@ -416,7 +416,43 @@ impl SessionPersistence {
         }
     }
 
+    const FTS_TABLE_SQL: &'static str =
+        "CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+                content,
+                session_id UNINDEXED,
+                role UNINDEXED,
+                content='messages',
+                content_rowid='id'
+            );";
+
+    fn fts_schema_current(conn: &rusqlite::Connection) -> rusqlite::Result<bool> {
+        let current: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master
+             WHERE (type = 'table' AND name = 'messages_fts')
+                OR (type = 'trigger' AND name = 'messages_ai')
+                OR (type = 'trigger' AND name IN ('messages_ad', 'messages_au')
+                    AND sql NOT LIKE '%DELETE FROM messages_fts%')",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(current == 4)
+    }
+
+    fn has_fts_table_entry(conn: &rusqlite::Connection) -> rusqlite::Result<bool> {
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'messages_fts')",
+            [],
+            |row| row.get(0),
+        )
+    }
+
     fn ensure_fts_schema(conn: &rusqlite::Connection, db_path: &Path) -> Result<bool, AgentError> {
+        // Inspect sqlite_master only so healthy warm opens avoid opening the FTS5 virtual table.
+        if Self::fts_schema_current(conn).map_err(|e| {
+            AgentError::Io(format!("Failed to inspect the sessions FTS triggers: {e}"))
+        })? {
+            return Ok(true);
+        }
         // Preparing a query on messages_fts opens its virtual table. Avoid that read
         // during a concurrent save unless the insert trigger needs repair.
         let insert_trigger_missing = conn
@@ -487,15 +523,8 @@ impl SessionPersistence {
         db_path: &Path,
     ) -> Result<bool, AgentError> {
         match conn.execute_batch(&format!(
-            "CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
-                content,
-                session_id UNINDEXED,
-                role UNINDEXED,
-                content='messages',
-                content_rowid='id'
-            );
-
-            {}",
+            "{}\n\n{}",
+            Self::FTS_TABLE_SQL,
             Self::FTS_INSERT_TRIGGER_SQL
         )) {
             Ok(()) => match Self::install_fts_delete_triggers(conn, db_path) {
@@ -910,6 +939,166 @@ impl SessionPersistence {
         }
     }
 
+    const CORE_SCHEMA_SQL: &'static str = "CREATE TABLE IF NOT EXISTS sessions (
+            id TEXT PRIMARY KEY,
+            model TEXT,
+            platform TEXT DEFAULT 'cli',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            title TEXT,
+            message_count INTEGER DEFAULT 0,
+            system_prompt TEXT,
+            parent_session_id TEXT,
+            model_config TEXT,
+            end_reason TEXT,
+            ended_at TEXT,
+            rewind_count INTEGER NOT NULL DEFAULT 0,
+            spent_usd REAL NOT NULL DEFAULT 0,
+            budget_pending INTEGER NOT NULL DEFAULT 0
+        );
+
+        CREATE TABLE IF NOT EXISTS messages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id TEXT NOT NULL,
+            role TEXT NOT NULL,
+            content TEXT,
+            tool_call_id TEXT,
+            name TEXT,
+            tool_calls TEXT,
+            reasoning_content TEXT,
+            created_at TEXT NOT NULL,
+            active INTEGER NOT NULL DEFAULT 1,
+            FOREIGN KEY (session_id) REFERENCES sessions(id)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_messages_session
+            ON messages(session_id);
+
+        CREATE TABLE IF NOT EXISTS state_meta (
+            key TEXT PRIMARY KEY,
+            value TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS request_usage (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id TEXT NOT NULL,
+            provider TEXT NOT NULL DEFAULT '',
+            model TEXT NOT NULL DEFAULT '',
+            prompt_tokens INTEGER NOT NULL DEFAULT 0,
+            completion_tokens INTEGER NOT NULL DEFAULT 0,
+            cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+            cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_request_usage_session
+            ON request_usage(session_id, id);";
+
+    fn schema_io_err(err: rusqlite::Error) -> AgentError {
+        AgentError::Io(format!("Failed to initialize sessions db schema: {err}"))
+    }
+
+    fn has_columns(
+        conn: &rusqlite::Connection,
+        table: &str,
+        required: &[&str],
+    ) -> rusqlite::Result<bool> {
+        let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+        let cols: Vec<String> = stmt
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(required.iter().all(|req| cols.iter().any(|c| c == req)))
+    }
+
+    fn base_schema_ready(conn: &rusqlite::Connection) -> rusqlite::Result<bool> {
+        let objects: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE \
+             (type = 'table' AND name IN ('sessions', 'messages', 'state_meta', 'request_usage')) \
+             OR (type = 'index' AND name IN ('idx_messages_session', 'idx_request_usage_session', 'idx_messages_session_active'))",
+            [],
+            |row| row.get(0),
+        )?;
+        if objects != 7 {
+            return Ok(false);
+        }
+        Ok(Self::has_columns(
+            conn,
+            "sessions",
+            &[
+                "system_prompt",
+                "parent_session_id",
+                "model_config",
+                "end_reason",
+                "ended_at",
+                "rewind_count",
+                "spent_usd",
+                "budget_pending",
+            ],
+        )? && Self::has_columns(conn, "messages", &["reasoning_content", "name", "active"])?)
+    }
+
+    fn create_fresh_fts_in_tx(
+        conn: &rusqlite::Connection,
+        db_path: &Path,
+    ) -> Result<bool, AgentError> {
+        match conn.execute_batch(&format!(
+            "{}\n\n{}\n\n{}",
+            Self::FTS_TABLE_SQL,
+            Self::FTS_INSERT_TRIGGER_SQL,
+            Self::FTS_DELETE_TRIGGERS_SQL
+        )) {
+            Ok(()) => Ok(true),
+            Err(err) => Self::handle_fts_create_error(err, db_path),
+        }
+    }
+
+    fn init_schema_in_tx(conn: &rusqlite::Connection, db_path: &Path) -> Result<bool, AgentError> {
+        let tx =
+            rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+                .map_err(Self::schema_io_err)?;
+        tx.execute_batch(Self::CORE_SCHEMA_SQL)
+            .map_err(Self::schema_io_err)?;
+        for column in [
+            "system_prompt",
+            "parent_session_id",
+            "model_config",
+            "end_reason",
+            "ended_at",
+        ] {
+            Self::ensure_text_column(&tx, "sessions", column)?;
+        }
+        Self::ensure_text_column(&tx, "messages", "reasoning_content")?;
+        Self::ensure_text_column(&tx, "messages", "name")?;
+        for (table, column, def) in [
+            ("sessions", "rewind_count", "INTEGER NOT NULL DEFAULT 0"),
+            ("messages", "active", "INTEGER NOT NULL DEFAULT 1"),
+            ("sessions", "spent_usd", "REAL NOT NULL DEFAULT 0"),
+            ("sessions", "budget_pending", "INTEGER NOT NULL DEFAULT 0"),
+        ] {
+            Self::ensure_numeric_column(&tx, table, column, def)?;
+        }
+        tx.execute(
+            "CREATE INDEX IF NOT EXISTS idx_messages_session_active
+                ON messages(session_id, active, id)",
+            [],
+        )
+        .map_err(Self::schema_io_err)?;
+        let has_messages: bool = tx
+            .query_row("SELECT EXISTS(SELECT 1 FROM messages)", [], |row| {
+                row.get(0)
+            })
+            .map_err(Self::schema_io_err)?;
+        let fts_handled =
+            if !has_messages && !Self::has_fts_table_entry(&tx).map_err(Self::schema_io_err)? {
+                let _ = Self::create_fresh_fts_in_tx(&tx, db_path)?;
+                true
+            } else {
+                false
+            };
+        tx.commit().map_err(Self::schema_io_err)?;
+        Ok(fts_handled)
+    }
+
     /// Ensure the SQLite database and tables exist.
     fn ensure_db_inner(&self) -> Result<(), AgentError> {
         let parent = self.db_path.parent().expect("sessions db path has parent");
@@ -930,88 +1119,14 @@ impl SessionPersistence {
             }
         }
 
-        conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS sessions (
-                id TEXT PRIMARY KEY,
-                model TEXT,
-                platform TEXT DEFAULT 'cli',
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                title TEXT,
-                message_count INTEGER DEFAULT 0,
-                system_prompt TEXT,
-                parent_session_id TEXT,
-                model_config TEXT,
-                end_reason TEXT,
-                ended_at TEXT,
-                rewind_count INTEGER NOT NULL DEFAULT 0
-            );
-
-            CREATE TABLE IF NOT EXISTS messages (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                session_id TEXT NOT NULL,
-                role TEXT NOT NULL,
-                content TEXT,
-                tool_call_id TEXT,
-                name TEXT,
-                tool_calls TEXT,
-                reasoning_content TEXT,
-                created_at TEXT NOT NULL,
-                active INTEGER NOT NULL DEFAULT 1,
-                FOREIGN KEY (session_id) REFERENCES sessions(id)
-            );
-
-            CREATE INDEX IF NOT EXISTS idx_messages_session
-                ON messages(session_id);
-
-            CREATE TABLE IF NOT EXISTS state_meta (
-                key TEXT PRIMARY KEY,
-                value TEXT
-            );
-
-            CREATE TABLE IF NOT EXISTS request_usage (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                session_id TEXT NOT NULL,
-                provider TEXT NOT NULL DEFAULT '',
-                model TEXT NOT NULL DEFAULT '',
-                prompt_tokens INTEGER NOT NULL DEFAULT 0,
-                completion_tokens INTEGER NOT NULL DEFAULT 0,
-                cache_read_tokens INTEGER NOT NULL DEFAULT 0,
-                cache_write_tokens INTEGER NOT NULL DEFAULT 0,
-                created_at TEXT NOT NULL
-            );
-
-            CREATE INDEX IF NOT EXISTS idx_request_usage_session
-                ON request_usage(session_id, id);",
-        )
-        .map_err(|e| AgentError::Io(format!("Failed to create tables: {e}")))?;
-
-        for column in [
-            "system_prompt",
-            "parent_session_id",
-            "model_config",
-            "end_reason",
-            "ended_at",
-        ] {
-            Self::ensure_text_column(&conn, "sessions", column)?;
+        let fts_handled = if Self::base_schema_ready(&conn).map_err(Self::schema_io_err)? {
+            false
+        } else {
+            Self::init_schema_in_tx(&conn, &self.db_path)?
+        };
+        if !fts_handled {
+            Self::ensure_fts_schema(&conn, &self.db_path)?;
         }
-        Self::ensure_text_column(&conn, "messages", "reasoning_content")?;
-        Self::ensure_text_column(&conn, "messages", "name")?;
-        for (table, column, def) in [
-            ("sessions", "rewind_count", "INTEGER NOT NULL DEFAULT 0"),
-            ("messages", "active", "INTEGER NOT NULL DEFAULT 1"),
-            ("sessions", "spent_usd", "REAL NOT NULL DEFAULT 0"),
-            ("sessions", "budget_pending", "INTEGER NOT NULL DEFAULT 0"),
-        ] {
-            Self::ensure_numeric_column(&conn, table, column, def)?;
-        }
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_messages_session_active
-                ON messages(session_id, active, id)",
-            [],
-        )
-        .map_err(|e| AgentError::Io(format!("Failed to create active message index: {e}")))?;
-        Self::ensure_fts_schema(&conn, &self.db_path)?;
 
         Ok(())
     }
@@ -1188,6 +1303,10 @@ impl SessionPersistence {
         self.ensure_db()?;
         let conn = Self::connect(&self.db_path)
             .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
+        Self::truncate_wal_on(&conn)
+    }
+
+    fn truncate_wal_on(conn: &rusqlite::Connection) -> Result<(), AgentError> {
         let (busy, log_frames, checkpointed_frames): (i64, i64, i64) = conn
             .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?))
@@ -1592,6 +1711,10 @@ mod budget_lock_tests;
 mod fts_open_tests;
 
 #[cfg(test)]
+#[path = "session_persistence/incremental_flush_tests.rs"]
+mod incremental_flush_tests;
+
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
@@ -1649,9 +1772,18 @@ mod coverage_extra {
             [],
         )
         .unwrap();
-        sp.truncate_wal_checkpoint().unwrap();
+        // The reader cannot commit until this call returns. Exercise the busy
+        // checkpoint on a real connection without waiting out the production timeout.
+        let checkpoint = SessionPersistence::connect(&sp.db_path).unwrap();
+        checkpoint.busy_timeout(Duration::ZERO).unwrap();
+        SessionPersistence::truncate_wal_on(&checkpoint).unwrap();
+        let wal = sp.db_path.with_extension("db-wal");
+        assert!(wal.metadata().unwrap().len() > 0);
         reader.execute_batch("COMMIT;").unwrap();
         drop(reader);
+        drop(checkpoint);
+        sp.truncate_wal_checkpoint().unwrap();
+        assert_eq!(wal.metadata().unwrap().len(), 0);
 
         // Concurrent install_fts_delete_triggers race: triggers installed before second tx acquires lock
         conn.execute_batch(

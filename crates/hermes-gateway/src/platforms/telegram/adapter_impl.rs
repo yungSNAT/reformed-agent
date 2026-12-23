@@ -8,6 +8,7 @@ mod image_approval;
 include!("adapter_impl/media_delivery.rs");
 mod message_parsing;
 include!("adapter_impl/message_routing.rs");
+pub(super) mod draft_stream;
 mod polling;
 mod rich_text;
 mod text_delivery;
@@ -37,6 +38,27 @@ impl PlatformAdapter for TelegramAdapter {
         self.base.mark_stopped();
         self.stop_signal.notify_one();
         Ok(())
+    }
+
+    fn direct_reply_draft(
+        &self,
+        chat_id: &str,
+        thread_id: Option<&str>,
+    ) -> Option<hermes_core::traits::ReplyDraft<'_>> {
+        // Polling encodes the private topic in both the chat key and the routing hint.
+        let (chat, topic) = Self::split_gateway_chat_thread(chat_id);
+        if chat.parse::<i64>().ok()? <= 0 || topic.is_some_and(|id| id <= 0) {
+            return None;
+        }
+        if let Some(thread) = thread_id {
+            if Some(thread.parse::<i64>().ok()?) != topic {
+                return None;
+            }
+        }
+        Some(
+            self.start_draft_stream(chat_id, TelegramDraftStreamConfig::default())
+                .into_preview(),
+        )
     }
 
     async fn send_message(
