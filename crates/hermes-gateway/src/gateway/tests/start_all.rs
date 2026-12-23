@@ -247,16 +247,20 @@ async fn a_saved_reply_waits_for_its_platform_to_start() {
 }
 
 #[tokio::test]
-async fn a_saved_reply_for_an_unregistered_platform_still_stops_at_the_cap() {
+async fn a_saved_reply_waits_for_its_platform_to_be_registered() {
     let home = tempfile::tempdir().expect("tempdir");
-    left_by_an_earlier_process(home.path(), "test:gone", Some("the lost answer"));
+    left_by_an_earlier_process(home.path(), "test:later", Some("the lost answer"));
     let (gw, _) = gateway_with(&[0]).await;
     gw.enable_reply_recovery(home.path(), |_| false);
 
-    for attempt in 1..=crate::reply_recovery::MAX_SEND_ATTEMPTS {
+    // One pass more than it takes to use every attempt and drop the record.
+    for _ in 0..=crate::reply_recovery::MAX_SEND_ATTEMPTS {
         assert_eq!(gw.recover_pending_replies().await, 0);
-        assert_eq!(attempts(home.path()), [attempt]);
+        assert_eq!(attempts(home.path()), [0]);
     }
-    assert_eq!(gw.recover_pending_replies().await, 0);
-    assert!(attempts(home.path()).is_empty(), "dropped at the cap");
+    gw.register_adapter("test", Arc::new(StartAdapter::default()))
+        .await;
+    gw.start_all().await.expect("both platforms run");
+    assert_eq!(gw.recover_pending_replies().await, 1);
+    assert!(attempts(home.path()).is_empty());
 }

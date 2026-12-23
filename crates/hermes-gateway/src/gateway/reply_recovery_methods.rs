@@ -164,7 +164,7 @@ impl Gateway {
         for (path, record) in records {
             // A send would fail and use up an attempt. The reconnect watcher starts the adapter.
             let adapter = self.get_adapter(&record.platform).await;
-            if adapter.is_some_and(|adapter| !adapter.is_running()) {
+            if !adapter.is_some_and(|adapter| adapter.is_running()) {
                 continue;
             }
             let dir_count = dir.clone();
@@ -224,7 +224,7 @@ impl Gateway {
     /// [`Self::recover_pending_replies`], then again every `retry_after`
     /// whilst taken-over records or records held by another running process
     /// remain; each record stops at its own attempt cap. A record waits, with
-    /// no attempt counted, whilst its platform's adapter is not running. Stops
+    /// no attempt counted, whilst its platform has no running adapter. Stops
     /// cleanly on unrecoverable storage errors.
     pub async fn recover_pending_replies_with_retries(
         &self,
