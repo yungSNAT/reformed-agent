@@ -322,6 +322,31 @@ mod tests {
     }
 
     #[test]
+    fn a_managed_address_wins_over_the_saved_one() {
+        // The child has its own managed folder, so no other test sees this file.
+        if !crate::isolated_test_profile::enter(
+            "setup_key_check::tests::a_managed_address_wins_over_the_saved_one",
+        ) {
+            return;
+        }
+        let address =
+            |host: &str| format!("llm_providers:\n  openai:\n    base_url: https://{host}/v1\n");
+        let managed = std::env::var("HERMES_MANAGED_DIR").unwrap();
+        std::fs::write(
+            Path::new(&managed).join("config.yaml"),
+            address("managed.example"),
+        )
+        .unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let config_path = home.path().join("config.yaml");
+        std::fs::write(&config_path, address("saved.example")).unwrap();
+
+        let (base_url, _) = saved_settings(&config_path, "openai");
+
+        assert_eq!(base_url.as_deref(), Some("https://managed.example/v1"));
+    }
+
+    #[test]
     fn a_related_providers_address_is_not_used() {
         let home = tempfile::tempdir().unwrap();
         let config_path = home.path().join("config.yaml");
