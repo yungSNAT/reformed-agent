@@ -51,10 +51,17 @@ fn claims_verification(reply: &str) -> bool {
         sentence.split(',').any(|clause| {
             let tokens = tokenize(clause);
             let has_context = tokens.iter().any(|w| CONTEXT.contains(&w.as_str()));
-            let is_continuation = tokens
-                .first()
-                .is_some_and(|w| matches!(w.as_str(), "or" | "nor"))
-                || (tokens.len() <= 2 && !has_context);
+            let contrast_open = tokens.first().is_some_and(|w| {
+                matches!(
+                    w.as_str(),
+                    "but" | "yet" | "however" | "now" | "then" | "though"
+                )
+            });
+            let is_continuation = !contrast_open
+                && (tokens
+                    .first()
+                    .is_some_and(|w| matches!(w.as_str(), "or" | "nor"))
+                    || (tokens.len() <= 2 && !has_context));
             if carry_negated && is_continuation {
                 return false;
             }
@@ -63,15 +70,19 @@ fn claims_verification(reply: &str) -> bool {
                     .iter()
                     .any(|prev| NEGATIONS.contains(&prev.as_str()))
             };
-            let positive_pair = !unrun
-                && tokens.windows(2).enumerate().any(|(idx, pair)| {
-                    (pair == ["clippy", "clean"] || pair == ["0", "failures"]) && !negated_at(idx)
-                });
-            if positive_pair {
-                carry_negated = false;
-                return true;
-            }
             let mut saw_negated_claim = false;
+            if !unrun {
+                for (idx, pair) in tokens.windows(2).enumerate() {
+                    if pair == ["clippy", "clean"] || pair == ["0", "failures"] {
+                        if negated_at(idx) {
+                            saw_negated_claim = true;
+                        } else {
+                            carry_negated = false;
+                            return true;
+                        }
+                    }
+                }
+            }
             let found = tokens.iter().enumerate().any(|(idx, word)| {
                 let negated = negated_at(idx);
                 if word == "built" && negated {

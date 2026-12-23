@@ -114,7 +114,9 @@ fn requested_edit(prefix: &str) -> Option<RequestedAction> {
             saw_comma = false;
             continue;
         }
-        let prev_action = action;
+        if action.is_some() && word.ends_with([',', ';', '.']) {
+            break;
+        }
         action = match trimmed {
             "read" | "reading" | "read_file" | "open" | "opening" | "inspect" | "inspecting"
             | "summarise" | "summarize" => Some(RequestedAction::Read),
@@ -122,14 +124,11 @@ fn requested_edit(prefix: &str) -> Option<RequestedAction> {
             | "create" | "delete" | "rename" | "move" => Some(RequestedAction::Edit),
             _ => action,
         };
-        let set_this_word = action != prev_action;
         if word.ends_with(',') {
             saw_comma = true;
         }
         if action.is_some()
-            && !set_this_word
-            && (word.ends_with([',', ';', '.'])
-                || word.starts_with('(')
+            && (word.starts_with('(')
                 || matches!(
                     trimmed,
                     "and" | "then" | "but" | "after" | "before" | "using" | "while" | "whilst"

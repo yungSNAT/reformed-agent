@@ -506,6 +506,9 @@ fn trusted_read_results_and_prose_tokens_match_real_requests() {
         "Not tested in prod! Build succeeded!",
         "Previously it never passed, now CI is green.",
         "Fixed src/a.rs, status:passed",
+        "Not verified, but passes.",
+        "Never built, yet compiled.",
+        "Not verified, now passes.",
     ] {
         assert!(claims_verification(reply), "{reply}");
     }
@@ -531,6 +534,7 @@ fn trusted_read_results_and_prose_tokens_match_real_requests() {
         "Tests can't pass.",
         "Cannot confirm tests passed.",
         "Build wouldn't pass.",
+        "Not clippy clean, or verified.",
     ] {
         assert!(!claims_verification(reply), "{reply}");
     }
@@ -557,6 +561,14 @@ fn trusted_read_results_and_prose_tokens_match_real_requests() {
     );
     assert_eq!(
         super::requested_edit("Fix src/a.rs, e.g. read, in "),
+        Some(super::RequestedAction::Edit)
+    );
+    assert_eq!(
+        super::requested_edit("Fix, read, "),
+        Some(super::RequestedAction::Read)
+    );
+    assert_eq!(
+        super::requested_edit("Read, fix, "),
         Some(super::RequestedAction::Edit)
     );
     assert!(super::has_unfinished_path(
