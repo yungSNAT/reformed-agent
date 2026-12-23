@@ -140,7 +140,7 @@ fn optional_trimmed_string(
     }
 }
 
-fn load_config_value(home: &Path) -> Result<Option<Value>, RpcError> {
+pub(super) fn load_config_value(home: &Path) -> Result<Option<Value>, RpcError> {
     let path = home.join("config.yaml");
     hermes_config::try_load_effective_config_yaml_value(&path).map_err(|_| {
         (

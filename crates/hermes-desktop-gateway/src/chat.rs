@@ -45,6 +45,7 @@ mod admissions_restart_tests;
 #[cfg(test)]
 mod admissions_tests;
 mod canonical;
+mod cloud_policy;
 #[cfg(test)]
 mod code_index_tests;
 mod defaults;
@@ -831,7 +832,9 @@ impl Chat {
             Err(Unready::NoModel) => {
                 json!({"ok": false, "error": "No model is configured: run `hermes model`."})
             }
-            Err(Unready::KeyRemoved(error)) => json!({"ok": false, "error": error}),
+            Err(Unready::KeyRemoved(error) | Unready::Refused((_, error))) => {
+                json!({"ok": false, "error": error})
+            }
             Err(Unready::NoKey(provider)) => json!({
                 "ok": false,
                 "error": format!("No API key for provider '{provider}'."),
@@ -844,6 +847,8 @@ impl Chat {
     fn readiness(&self) -> Result<(String, String), Unready> {
         let model = self.model().ok_or(Unready::NoModel)?;
         let config = self.turn_config(model).map_err(Unready::KeyRemoved)?;
+        self.cloud_policy(&config, model)
+            .map_err(Unready::Refused)?;
         let route = hermes_provider_runtime::provider_runtime_diagnostic(&config, model);
         if route.api_key_present || route.local_no_key_allowed {
             Ok((route.requested_provider, route.model))
@@ -1428,6 +1433,8 @@ enum Unready {
     KeyRemoved(String),
     /// The provider named has no key and needs one.
     NoKey(String),
+    /// The profile's cloud rule refuses the model's provider, or cannot be read.
+    Refused(cloud_policy::Refusal),
 }
 
 /// Session ids are this gateway's UUIDs or the CLI's; anything else names no session.
@@ -1743,6 +1750,9 @@ impl Turn {
         let chat = &self.chat;
         // The gateway's configuration, with a key changed since start-up.
         let config = chat.turn_config(model)?;
+        let cloud = chat
+            .cloud_policy(&config, model)
+            .map_err(|(_, error)| error)?;
         let mut agent_config = hermes_app_runtime::build_agent_config_with_reasoning(
             &config,
             model,
@@ -1750,6 +1760,12 @@ impl Turn {
         );
         agent_config.session_id = Some(self.id.clone());
         agent_config.background_review_enabled = false;
+        if cloud.is_never() {
+            // The agent loop builds the provider of each of these routes without the rule.
+            agent_config.retry.fallback_model = None;
+            agent_config.retry.fallback_models.clear();
+            agent_config.smart_model_routing.cheap_model = None;
+        }
         let allow_ctx =
             self.allow_workspace_instructions && session.allows_workspace_instructions();
         let agent_config = if allow_ctx {
@@ -1767,7 +1783,8 @@ impl Turn {
             agent_config.workspace_dir = None;
             agent_config
         };
-        let provider = hermes_provider_runtime::build_provider(&config, model);
+        let provider =
+            hermes_provider_runtime::build_provider_with_policy(&config, model, None, cloud);
         let stop = InterruptController::new();
         let turn_tools = tools::for_turn(chat.gateway_tools(), &config, self, session, &stop);
         let tools = Arc::new(turn_tools.agent);
