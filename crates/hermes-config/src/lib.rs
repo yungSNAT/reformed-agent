@@ -30,6 +30,7 @@ pub mod platform;
 mod python_platform_env;
 mod python_yaml_compat;
 pub mod roundtrip_tests;
+pub mod safety;
 pub mod session;
 pub mod streaming;
 pub mod tool_guard;

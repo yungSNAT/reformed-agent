@@ -186,6 +186,7 @@ fn gateway_config(
         quick_commands: Default::default(),
         kanban: Default::default(),
         tts: serde_json::Value::Null,
+        safety: Default::default(),
         proxy: None,
         approval: ApprovalConfig::default(),
         security: SecurityConfig::default(),
