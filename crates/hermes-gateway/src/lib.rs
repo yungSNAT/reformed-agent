@@ -45,6 +45,7 @@ pub mod voice_mixer;
 )]
 mod conformance;
 #[cfg(test)]
+#[path = "tests/support.rs"]
 mod test_support;
 
 // Re-export core types from hermes-core
