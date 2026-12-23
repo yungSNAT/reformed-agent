@@ -11,7 +11,7 @@ use tokio::sync::Notify;
 use tracing::{debug, info, warn};
 
 use hermes_core::errors::GatewayError;
-use hermes_core::traits::{ParseMode, PlatformAdapter};
+use hermes_core::traits::{image_fallback_text, ParseMode, PlatformAdapter};
 
 use crate::adapter::{AdapterProxyConfig, BasePlatformAdapter};
 use crate::platforms::helpers::download_media_url;
@@ -467,13 +467,6 @@ pub fn markdown_to_signal(text: &str) -> (String, Vec<String>) {
     (out, styles)
 }
 
-fn image_fallback_text(image_url: &str, caption: Option<&str>) -> String {
-    match caption.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(c) => format!("{c}\n{image_url}"),
-        None => image_url.to_string(),
-    }
-}
-
 #[async_trait]
 impl PlatformAdapter for SignalAdapter {
     async fn start(&self) -> Result<(), GatewayError> {
@@ -872,9 +865,14 @@ mod tests {
 
     #[tokio::test]
     async fn signal_receive_edit_send_file_and_scheduler_error_paths() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
+        let reserved = tokio::net::TcpSocket::new_v4().expect("socket");
+        reserved
+            .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+            .expect("bind");
+        let port = reserved.local_addr().unwrap().port();
+        // macOS drops, not refuses, a connection to a port that is not listening.
+        #[cfg(target_os = "macos")]
+        drop(reserved);
         let closed = SignalAdapter::new(SignalConfig {
             phone_number: "+15551234567".into(),
             api_url: format!("http://127.0.0.1:{port}"),
@@ -999,9 +997,14 @@ mod tests {
         span.follows_from(tracing::span::Id::from_u64(1));
         let _enter = span.enter();
 
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
+        let reserved = tokio::net::TcpSocket::new_v4().expect("socket");
+        reserved
+            .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+            .expect("bind");
+        let port = reserved.local_addr().unwrap().port();
+        // macOS drops, not refuses, a connection to a port that is not listening.
+        #[cfg(target_os = "macos")]
+        drop(reserved);
         let closed = SignalAdapter::new(SignalConfig {
             phone_number: "+15551234567".into(),
             api_url: format!("http://127.0.0.1:{port}"),

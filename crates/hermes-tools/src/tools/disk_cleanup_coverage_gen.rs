@@ -631,10 +631,14 @@ fn default_handler_and_path_fallbacks_use_isolated_process_state() {
         let home = PathBuf::from(home);
         let handler = DiskCleanupHandler::default();
         assert_eq!(handler.cleaner.hermes_home(), home);
-        assert_eq!(
-            expand_user("~/scratch/test.log".to_owned()),
-            home.join("scratch/test.log")
-        );
+        // The second pass has an empty `HOME`, so `~` is the `USERPROFILE` folder.
+        for selected in [home.as_path(), Path::new("")] {
+            std::env::set_var("HOME", selected);
+            assert_eq!(
+                expand_user("~/scratch/test.log".to_owned()),
+                home.join("scratch/test.log")
+            );
+        }
 
         #[cfg(unix)]
         {

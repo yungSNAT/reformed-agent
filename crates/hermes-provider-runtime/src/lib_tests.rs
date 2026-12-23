@@ -1823,9 +1823,14 @@ mod tests {
         }
 
         // Network error (closed loopback port)
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("ephemeral port");
-        let port = listener.local_addr().expect("addr").port();
-        drop(listener);
+        let reserved = tokio::net::TcpSocket::new_v4().expect("socket");
+        reserved
+            .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+            .expect("bind");
+        let port = reserved.local_addr().expect("addr").port();
+        // macOS drops, not refuses, a connection to a port that is not listening.
+        #[cfg(target_os = "macos")]
+        drop(reserved);
         let net_res = verify_api_key(&ApiKeyVerificationRequest {
             provider: "openai".to_string(),
             api_key: secret.to_string(),

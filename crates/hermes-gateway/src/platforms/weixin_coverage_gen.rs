@@ -20,6 +20,17 @@ fn make_adapter(base: &str) -> WeChatAdapter {
     WeChatAdapter::new(test_config(base)).expect("adapter")
 }
 
+// Route every request to the test server. Use the same literal as the
+// shared media tests so the normal URL checks run without a DNS lookup.
+const MOCK_CDN: &str = "http://93.184.216.34";
+
+fn media_config(server: &MockServer) -> WeixinConfig {
+    let mut config = test_config(&server.uri());
+    config.cdn_base_url = MOCK_CDN.into();
+    config.proxy.http_proxy = Some(server.uri());
+    config
+}
+
 fn text_items(t: &str) -> Value {
     serde_json::json!([{ "type": 1, "text_item": { "text": t } }])
 }
@@ -185,6 +196,178 @@ async fn download_and_decrypt_media_requires_source() {
     assert!(matches!(err, GatewayError::Platform(ref m) if m.contains("neither")));
 }
 
+#[test]
+fn media_validation_yields_and_uses_the_download_deadline() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .start_paused(true)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let adapter = make_adapter(MOCK_CDN);
+        let checks = &adapter.inner.media_checks;
+        let capacity = checks.available_permits();
+        // Occupy the only blocking worker. Validation must queue without
+        // blocking the runtime and time out before it gets this worker.
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let busy = tokio::task::spawn_blocking(move || wait.recv());
+        let budget = Duration::from_secs(3);
+        let request =
+            WeChatAdapter::download_bytes_http(&adapter.inner, "invalid media URL", budget);
+        tokio::pin!(request);
+        assert!(futures::poll!(request.as_mut()).is_pending());
+        assert_eq!(checks.available_permits(), capacity - 1);
+        tokio::time::advance(budget).await;
+        let result = futures::poll!(request.as_mut());
+        assert_eq!(checks.available_permits(), capacity - 1);
+        drop(release);
+        busy.await.unwrap().unwrap_err();
+        assert!(matches!(
+            result,
+            std::task::Poll::Ready(Err(GatewayError::ConnectionFailed(reason)))
+                if reason.contains("timed out")
+        ));
+        let all = checks.acquire_many(capacity as u32).await.unwrap();
+        let named = "https://waiting.invalid/file";
+        let blocked = WeChatAdapter::download_bytes_http(&adapter.inner, named, budget);
+        assert!(blocked.await.unwrap_err().to_string().contains("timed out"));
+        drop(all);
+        checks.close();
+        let rejected = WeChatAdapter::download_bytes_http(&adapter.inner, named, budget);
+        assert!(rejected
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("failed validation"));
+    });
+}
+
+#[tokio::test]
+async fn numeric_media_still_gets_checked_when_dns_is_full() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/ready"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(b"ready"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let adapter = WeChatAdapter::new(media_config(&server)).unwrap();
+    let checks = &adapter.inner.media_checks;
+    assert_eq!(checks.available_permits(), 3);
+    assert_eq!(adapter.inner.literal_checks.available_permits(), 1);
+    let _busy = checks
+        .acquire_many(checks.available_permits() as u32)
+        .await
+        .unwrap();
+    let budget = Duration::from_secs(3);
+    let url = format!("{MOCK_CDN}/ready");
+    let bytes = WeChatAdapter::download_bytes_http(&adapter.inner, &url, budget)
+        .await
+        .unwrap();
+    assert_eq!(bytes, b"ready");
+    let blocked =
+        WeChatAdapter::download_bytes_http(&adapter.inner, "http://127.0.0.1/ready", budget)
+            .await
+            .unwrap_err();
+    assert!(blocked.to_string().contains("failed validation"));
+}
+
+#[tokio::test]
+async fn media_transport_errors_omit_the_download_url() {
+    let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut config = test_config(MOCK_CDN);
+    config.proxy.http_proxy = Some(format!("http://{}", proxy.local_addr().unwrap()));
+    let a = WeChatAdapter::new(config).unwrap();
+    let close = tokio::spawn(async move {
+        drop(proxy.accept().await);
+    });
+    let url = format!("{MOCK_CDN}/example?synthetic=private");
+    let error = WeChatAdapter::download_bytes_http(&a.inner, &url, Duration::from_secs(5))
+        .await
+        .unwrap_err();
+    close.abort();
+    let reason = error.to_string();
+    assert!(reason.contains("weixin GET"), "{reason}");
+    assert!(!reason.contains("example") && !reason.contains("private"));
+}
+
+#[tokio::test]
+async fn media_errors_omit_the_url_and_remote_body() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    for (response, expected) in [
+        ("200 OK\r\nContent-Length: 20", "weixin read body"),
+        ("403 Forbidden\r\nContent-Length: 7", "weixin CDN HTTP 403"),
+    ] {
+        let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut config = test_config(MOCK_CDN);
+        config.proxy.http_proxy = Some(format!("http://{}", proxy.local_addr().unwrap()));
+        let adapter = WeChatAdapter::new(config).unwrap();
+        let send = tokio::spawn(async move {
+            let (mut stream, _) = proxy.accept().await.unwrap();
+            stream.read_exact(&mut [0; 4]).await.unwrap();
+            let bytes = format!("HTTP/1.1 {response}\r\nConnection: close\r\n\r\nprivate");
+            stream.write_all(bytes.as_bytes()).await.unwrap();
+            stream.shutdown().await.unwrap();
+        });
+        let url = format!("{MOCK_CDN}/example?synthetic=private");
+        let error =
+            WeChatAdapter::download_bytes_http(&adapter.inner, &url, Duration::from_secs(5))
+                .await
+                .unwrap_err();
+        send.await.unwrap();
+        let reason = error.to_string();
+        assert!(reason.contains(expected), "{reason}");
+        assert!(!reason.contains("example") && !reason.contains("private"));
+    }
+}
+
+#[tokio::test]
+async fn media_redirects_follow_relative_locations_and_recheck_each_target() {
+    let server = MockServer::start().await;
+    for (status, from, to) in [
+        (301, "/first", "second"),
+        (302, "/second", "/third"),
+        (303, "/third", "fourth"),
+        (307, "/fourth", "/fifth"),
+        (308, "/fifth", "/final"),
+        (307, "/bad", "file:///invalid"),
+        (302, "/broken", "http://["),
+        (307, "/loop", "/loop"),
+    ] {
+        Mock::given(path(from))
+            .respond_with(ResponseTemplate::new(status).insert_header("location", to))
+            .mount(&server)
+            .await;
+    }
+    Mock::given(path("/absent"))
+        .respond_with(ResponseTemplate::new(302))
+        .mount(&server)
+        .await;
+    Mock::given(path("/final"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(b"done"))
+        .mount(&server)
+        .await;
+    let a = WeChatAdapter::new(media_config(&server)).unwrap();
+    let get = async |path: &str| {
+        let url = format!("{MOCK_CDN}/{path}");
+        WeChatAdapter::download_bytes_http(&a.inner, &url, Duration::from_secs(5)).await
+    };
+    assert_eq!(get("first").await.unwrap(), b"done");
+    for path in ["bad", "broken", "absent"] {
+        let rejected = get(path).await.unwrap_err();
+        assert!(
+            rejected.to_string().contains("failed validation"),
+            "{rejected}"
+        );
+    }
+    let limit = get("loop").await.unwrap_err();
+    assert!(limit.to_string().contains("too many redirects"), "{limit}");
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 6 + 3 + 11);
+}
+
 #[tokio::test]
 async fn download_and_decrypt_media_via_mock_cdn() {
     let server = MockServer::start().await;
@@ -206,7 +389,11 @@ async fn download_and_decrypt_media_via_mock_cdn() {
         .respond_with(ResponseTemplate::new(404).set_body_string("nope"))
         .mount(&server)
         .await;
-    let a = make_adapter(&server.uri());
+    let mut a = WeChatAdapter::new(media_config(&server)).unwrap();
+    Arc::get_mut(&mut a.inner).unwrap().client = Client::builder()
+        .user_agent("platform-api-only")
+        .build()
+        .unwrap();
     let key_b64 = base64::engine::general_purpose::STANDARD.encode(key);
     let out = WeChatAdapter::download_and_decrypt_media(
         &a.inner,
@@ -219,7 +406,7 @@ async fn download_and_decrypt_media_via_mock_cdn() {
     .unwrap();
     assert_eq!(out, plaintext.to_vec());
 
-    let raw_url = format!("{}/raw", server.uri());
+    let raw_url = format!("{MOCK_CDN}/raw");
     let out = WeChatAdapter::download_and_decrypt_media(
         &a.inner,
         None,
@@ -231,7 +418,7 @@ async fn download_and_decrypt_media_via_mock_cdn() {
     .unwrap();
     assert_eq!(out, b"raw".to_vec());
 
-    let missing = format!("{}/missing", server.uri());
+    let missing = format!("{MOCK_CDN}/missing");
     let err = WeChatAdapter::download_and_decrypt_media(
         &a.inner,
         None,
@@ -242,6 +429,24 @@ async fn download_and_decrypt_media_via_mock_cdn() {
     .await
     .unwrap_err();
     assert!(matches!(err, GatewayError::ConnectionFailed(ref m) if m.contains("404")));
+    let rejected = WeChatAdapter::download_and_decrypt_media(
+        &a.inner,
+        None,
+        None,
+        Some("invalid media URL"),
+        Duration::from_secs(1),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(rejected, GatewayError::ConnectionFailed(ref m) if m == "Weixin media URL failed validation")
+    );
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 3);
+    assert!(requests.iter().all(|request| request
+        .headers
+        .get("user-agent")
+        .is_none_or(|value| value != "platform-api-only")));
 }
 
 #[test]
@@ -334,7 +539,7 @@ async fn inbound_files_deliver_text_and_cached_attachments() {
     let dir = tempfile::tempdir().expect("temporary cache");
     let cache_dir = dir.path().join("media");
     let message = deliver_with_cache(
-        test_config(&server.uri()),
+        media_config(&server),
         json!({
             "from_user_id": "u1",
             "item_list": [
@@ -353,7 +558,7 @@ async fn inbound_files_deliver_text_and_cached_attachments() {
                             "type": 4,
                             "file_item": {
                                 "file_name": "appendix",
-                                "media": { "full_url": format!("{}/appendix", server.uri()) }
+                                "media": { "full_url": format!("{MOCK_CDN}/appendix") }
                             }
                         }
                     }
@@ -400,8 +605,8 @@ async fn inbound_media_preserves_downloaded_bytes_and_skips_an_unavailable_cache
         .expect(4)
         .mount(&server)
         .await;
-    let adapter = make_adapter(&server.uri());
-    let full_url = format!("{}/media", server.uri());
+    let adapter = WeChatAdapter::new(media_config(&server)).unwrap();
+    let full_url = format!("{MOCK_CDN}/media");
     let dir = tempfile::tempdir().expect("temporary cache");
 
     for (item_type, item_field, extension, label) in [
@@ -431,7 +636,7 @@ async fn inbound_media_preserves_downloaded_bytes_and_skips_an_unavailable_cache
     let unavailable = dir.path().join("occupied");
     std::fs::write(&unavailable, b"original").unwrap();
     let message = deliver_with_cache(
-        test_config(&server.uri()),
+        media_config(&server),
         json!({
              "from_user_id": "u1",
              "item_list": [
@@ -524,36 +729,43 @@ async fn get_updates_ok_and_invalid_json() {
     assert!(matches!(err, GatewayError::ConnectionFailed(ref m) if m.contains("weixin JSON")));
 }
 
+const POLL_FIXTURE: &str = "REFORMED_WEIXIN_POLL_FIXTURE";
+
+async fn run_in_temporary_home(name: &str) -> std::process::Output {
+    let home = tempfile::tempdir().unwrap();
+    let module = module_path!().split_once("::").unwrap().1;
+    let test = format!("{module}::{name}");
+    let mut child = tokio::process::Command::new(std::env::current_exe().unwrap());
+    child
+        .env_clear()
+        .env(POLL_FIXTURE, name)
+        .env("HERMES_HOME", home.path())
+        .env("TMPDIR", home.path())
+        .env("TMP", home.path())
+        .env("TEMP", home.path())
+        .envs(Some("SystemRoot").zip(std::env::var_os("SystemRoot")))
+        .envs(Some("LLVM_PROFILE_FILE").zip(std::env::var_os("LLVM_PROFILE_FILE")))
+        .current_dir(home.path())
+        .kill_on_drop(true)
+        .args(["--exact", &test, "--format", "pretty"]);
+    let child = tokio::time::timeout(Duration::from_secs(20), child.output())
+        .await
+        .expect("isolated polling fixture timed out")
+        .expect("run polling fixture in an isolated home");
+    let stdout = String::from_utf8_lossy(&child.stdout);
+    assert!(stdout.contains(&format!("test {test} ... ok")), "{child:?}");
+    child
+}
+
 #[tokio::test]
 async fn polling_reuses_the_cursor_after_failed_updates() {
-    const FIXTURE: &str = "REFORMED_WEIXIN_POLL_FIXTURE";
-    if std::env::var_os(FIXTURE).is_none() {
-        let home = tempfile::tempdir().unwrap();
-        let test = concat!(
-            module_path!(),
-            "::polling_reuses_the_cursor_after_failed_updates"
-        )
-        .split_once("::")
-        .unwrap()
-        .1;
-        let mut child = tokio::process::Command::new(std::env::current_exe().unwrap());
-        child
-            .env_clear()
-            .env(FIXTURE, "1")
-            .env("HERMES_HOME", home.path())
-            .envs(Some("SystemRoot").zip(std::env::var_os("SystemRoot")))
-            .envs(Some("LLVM_PROFILE_FILE").zip(std::env::var_os("LLVM_PROFILE_FILE")))
-            .current_dir(home.path())
-            .kill_on_drop(true)
-            .args(["--exact", test]);
-        let child = tokio::time::timeout(Duration::from_secs(20), child.output())
-            .await
-            .expect("isolated polling fixture timed out")
-            .expect("run polling fixture in an isolated home");
+    const NAME: &str = "polling_reuses_the_cursor_after_failed_updates";
+    let Some(fixture) = std::env::var_os(POLL_FIXTURE) else {
+        let child = run_in_temporary_home(NAME).await;
         assert!(child.status.success(), "{child:?}");
-        assert!(String::from_utf8_lossy(&child.stdout).contains("1 passed"));
         return;
-    }
+    };
+    assert_eq!(fixture, NAME);
 
     let server = MockServer::start().await;
     let adapter = make_adapter(&server.uri());
@@ -646,6 +858,13 @@ async fn polling_reuses_the_cursor_after_failed_updates() {
 
 #[tokio::test]
 async fn weixin_persisted_token_invalid_files_poll_exit_and_cdn_put_error() {
+    const NAME: &str = "weixin_persisted_token_invalid_files_poll_exit_and_cdn_put_error";
+    let Some(fixture) = std::env::var_os(POLL_FIXTURE) else {
+        let child = run_in_temporary_home(NAME).await;
+        assert!(child.status.success(), "{child:?}");
+        return;
+    };
+    assert_eq!(fixture, NAME);
     let unique = format!("cov-wx-{}", Uuid::new_v4().simple());
 
     // new() with empty token and no saved file -> error (lines 338-340, 385-387)
@@ -746,8 +965,13 @@ async fn weixin_persisted_token_invalid_files_poll_exit_and_cdn_put_error() {
     exp_adapter.stop().await.expect("stop exp");
 
     // send_ilink_file CDN PUT upload_full_url transport error (1186-1187)
-    let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let closed = tokio::net::TcpSocket::new_v4().expect("socket");
+    closed
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("bind");
     let closed_addr = closed.local_addr().unwrap();
+    // macOS drops, not refuses, a connection to a port that is not listening.
+    #[cfg(target_os = "macos")]
     drop(closed);
     Mock::given(method("POST"))
         .and(path("/ilink/bot/getuploadurl"))

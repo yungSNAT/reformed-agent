@@ -389,11 +389,11 @@ pub fn is_link_target_write_denied(path: &Path) -> bool {
 }
 
 /// `path` as an absolute path where the local backend writes it
-/// (`resolve_path` in hermes-environments): `~` is the `HOME` or
-/// `USERPROFILE` value as set, another relative path sits under a non-empty
-/// `TERMINAL_CWD`, else under the process folder. A tool that writes a file
-/// itself takes its path from here, so it judges and writes one file. None
-/// for a `~user` path, which `is_write_denied` refuses.
+/// (`resolve_path` in hermes-environments): `~` is `HOME`, else
+/// `USERPROFILE`, skipping an empty value, and another relative path sits
+/// under a non-empty `TERMINAL_CWD`, else under the process folder. A tool
+/// that writes a file itself takes its path from here, so it judges and
+/// writes one file. None for a `~user` path, which `is_write_denied` refuses.
 pub fn local_write_path(path: &Path) -> Option<PathBuf> {
     let terminal_cwd = std::env::var_os("TERMINAL_CWD").filter(|cwd| !cwd.is_empty());
     let path = match terminal_cwd {
@@ -402,10 +402,7 @@ pub fn local_write_path(path: &Path) -> Option<PathBuf> {
         }
         _ => path.to_path_buf(),
     };
-    let backend_home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from);
-    let path = expand_home(&path, backend_home.as_deref())?;
+    let path = expand_home(&path, hermes_config::paths::env_home_dir().as_deref())?;
     Some(std::path::absolute(&path).unwrap_or(path))
 }
 
@@ -503,7 +500,7 @@ fn judge_write(path: &Path, safe_root: Option<&Path>) -> bool {
 fn account_homes() -> (Option<PathBuf>, Option<PathBuf>) {
     let account = dirs::home_dir();
     let selected =
-        hermes_config::paths::account_home_dir().filter(|home| Some(home) != account.as_ref());
+        hermes_config::paths::env_home_dir().filter(|home| Some(home) != account.as_ref());
     (account, selected)
 }
 

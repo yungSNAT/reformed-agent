@@ -1,3 +1,29 @@
+// Windows known folders ignore HOME. Keep test discovery inside the fixture.
+#[cfg(all(test, windows))]
+fn setup_homes() -> Vec<PathBuf> {
+    hermes_config::paths::env_home_dir().into_iter().collect()
+}
+
+#[cfg(not(all(test, windows)))]
+fn setup_homes() -> Vec<PathBuf> {
+    hermes_config::paths::account_home_dirs()
+}
+
+/// Where earlier installs keep their `.env` file, in each of `homes`.
+fn older_env_files(homes: &[PathBuf]) -> Vec<PathBuf> {
+    homes
+        .iter()
+        .flat_map(|home| {
+            [
+                "Documents/Projects/hermes-agent/.env",
+                "Projects/hermes-agent/.env",
+                "Documents/Projects/hermes-agent-python/.env",
+            ]
+            .map(|file| home.join(file))
+        })
+        .collect()
+}
+
 fn discover_setup_env_sources() -> Vec<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
 
@@ -11,11 +37,7 @@ fn discover_setup_env_sources() -> Vec<PathBuf> {
             candidates.push(PathBuf::from(py_home).join(".env"));
         }
     }
-    if let Some(home) = hermes_config::paths::account_home_dir() {
-        candidates.push(home.join("Documents/Projects/hermes-agent/.env"));
-        candidates.push(home.join("Projects/hermes-agent/.env"));
-        candidates.push(home.join("Documents/Projects/hermes-agent-python/.env"));
-    }
+    candidates.extend(older_env_files(&setup_homes()));
     if let Ok(Some(claw_dir)) = hermes_cli::claw_migrate::find_openclaw_dir(None) {
         candidates.push(claw_dir.join(".env"));
     }

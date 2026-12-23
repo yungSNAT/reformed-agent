@@ -6,6 +6,7 @@
 //! Policy HTTP routes are intentionally omitted (Hermes Python does not expose them).
 
 use hermes_core::sync::MutexExt;
+pub mod dashboard_basic;
 pub mod dashboard_oidc;
 mod security;
 
@@ -365,8 +366,19 @@ pub fn router(state: HttpServerState) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/metrics", get(metrics_prometheus))
-        .route("/auth/status", get(dashboard_oidc::auth_status))
-        .route("/auth/logout", get(dashboard_oidc::auth_logout))
+        .route("/auth/status", get(dashboard_basic::router_auth_status))
+        .route(
+            "/auth/logout",
+            get(dashboard_basic::router_auth_logout).post(dashboard_basic::router_auth_logout),
+        )
+        .route(
+            "/auth/password-login",
+            post(dashboard_basic::password_login),
+        )
+        .route(
+            "/auth/refresh",
+            post(dashboard_basic::refresh_session_handler),
+        )
         .route("/auth/oidc/login", get(dashboard_oidc::oidc_login))
         .route("/auth/oidc/callback", get(dashboard_oidc::oidc_callback))
         .route("/v1/sessions/{session_id}/messages", post(send_message))
@@ -374,6 +386,7 @@ pub fn router(state: HttpServerState) -> Router {
         .route("/v1/rpc", post(exec_rpc))
         .route("/v1/ws/{session_id}", get(ws_upgrade))
         .with_state(state)
+        .layer(axum::Extension(security))
         .layer(middleware::from_fn(move |req, next| {
             let sec = sec_guard.clone();
             let rl = rate_guard.clone();
@@ -881,6 +894,7 @@ pub fn build_agent_config(config: &GatewayConfig, model: &str) -> AgentConfig {
             .agent
             .max_session_cost_usd
             .filter(|cap| cap.is_finite() && *cap > 0.0),
+        delegation_max_iterations: config.delegation.max_iterations,
         delegation_model: config
             .delegation
             .model
@@ -1306,9 +1320,11 @@ mod tests {
         config.delegation.provider = Some(" openrouter ".to_string());
         config.delegation.base_url = Some(" https://openrouter.ai/api/v1 ".to_string());
         config.delegation.api_key = Some(" sk-or-test ".to_string());
+        config.delegation.max_iterations = Some(40);
         config.skills.index_desc_limit = Some(120);
 
         let agent_config = build_agent_config(&config, "nous:hermes-3");
+        assert_eq!(agent_config.delegation_max_iterations, Some(40));
         assert_eq!(agent_config.skills_index_desc_limit, Some(120));
 
         assert_eq!(

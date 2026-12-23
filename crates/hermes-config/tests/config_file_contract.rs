@@ -5,6 +5,77 @@ use hermes_config::loader::{
 };
 use hermes_core::MessageRole;
 
+#[cfg(windows)]
+#[test]
+fn powershell_preserves_unreadable_profile_entries_and_reports_other_errors() {
+    let tree = tempfile::tempdir().unwrap();
+    let checks = r#"
+. ./scripts/install.ps1 -HermesHome $env:INSTALL_FIXTURE
+$current = Join-Path $env:INSTALL_FIXTURE current
+$earlier = Join-Path $env:INSTALL_FIXTURE earlier
+$marker = Join-Path $current config.yaml
+function Confirm-Home($Expected) {
+    $selected = Resolve-ProfileHome -Current $current -Earlier $earlier
+    if ($selected -cne $Expected) { throw "Unexpected profile $selected" }
+}
+Confirm-Home $current
+New-Item -ItemType Directory -Path $current, $earlier | Out-Null
+Set-Content -LiteralPath (Join-Path $earlier config.yaml) -Value 'earlier'
+Confirm-Home $earlier
+Set-Content -LiteralPath $marker -Value 'current'
+Confirm-Home $current
+if ((Resolve-ProfileHome -Selected $earlier -Current $current -Earlier $earlier) -cne $earlier) {
+    throw 'Ignored explicit choice'
+}
+
+# Block both attribute lookup and the directory enumeration fallback inside the fixture.
+function Deny-Probe($Path, $Right) {
+    $acl = Get-Acl -LiteralPath $Path
+    $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($user, $Right, 'Deny'))
+    Set-Acl -LiteralPath $Path -AclObject $acl
+}
+$folderAcl = Get-Acl -LiteralPath $current
+$fileAcl = Get-Acl -LiteralPath $marker
+try {
+    Deny-Probe $marker ReadAttributes
+    Deny-Probe $current ListDirectory
+    try {
+        Test-Path -LiteralPath $marker -ErrorAction Stop
+        throw 'Expected a genuine permission error'
+    } catch [UnauthorizedAccessException] {}
+    Confirm-Home $current
+    $leaf = Test-ProfileEntry -Path $marker -PathType Leaf
+    if ($leaf -isnot [bool] -or -not $leaf) { throw 'Lost the unreadable settings file' }
+} finally {
+    Set-Acl -LiteralPath $current -AclObject $folderAcl
+    Set-Acl -LiteralPath $marker -AclObject $fileAcl
+}
+if ((Get-Content -LiteralPath $marker) -cne 'current') { throw 'Changed the settings file' }
+
+function Test-Path {
+    [CmdletBinding()]
+    param([string]$LiteralPath, [string]$PathType)
+    throw [IO.IOException]::new('read failure')
+}
+try {
+    Test-ProfileEntry -Path broken
+    throw 'swallowed I/O error'
+} catch [IO.IOException] {
+    if ($_.Exception.Message -ne 'read failure') { throw }
+    Write-Output 'I/O failure propagated'
+}
+"#;
+    let output = std::process::Command::new("pwsh")
+        .env("INSTALL_FIXTURE", tree.path())
+        .current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+        .args(["-NoProfile", "-NonInteractive", "-Command", checks])
+        .output()
+        .expect("run the profile discovery checks in PowerShell");
+    assert!(output.status.success(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("I/O failure propagated"));
+}
+
 #[test]
 fn prefill_requires_an_array_of_valid_messages() {
     let home = tempfile::tempdir().unwrap();

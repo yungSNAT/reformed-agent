@@ -169,6 +169,11 @@ fn archive_paths_are_normalized_and_routed_to_the_correct_root() {
     let sandbox = tempfile::tempdir().unwrap();
     let home = sandbox.path().join("home");
     let hermes = home.join(".hermes");
+    std::fs::create_dir_all(&hermes).unwrap();
+    let home_resolved = home.canonicalize().unwrap();
+    let hermes_resolved = hermes.canonicalize().unwrap();
+    let roots =
+        ExternalRestoreRoots::from_declared_paths(&home, &hermes, [home.join("provider")]);
 
     assert_eq!(
         safe_relative_archive_path(Path::new("./hermes/settings.toml")),
@@ -183,27 +188,28 @@ fn archive_paths_are_normalized_and_routed_to_the_correct_root() {
     ] {
         assert_eq!(safe_relative_archive_path(Path::new(rejected)), None);
         assert_eq!(
-            restore_archive_entry_target(Path::new(rejected), &hermes, &home),
+            restore_archive_entry_target(Path::new(rejected), &hermes, &roots, false),
             None
         );
     }
     for prefix_only in ["hermes", "external", "legacy"] {
         assert_eq!(
-            restore_archive_entry_target(Path::new(prefix_only), &hermes, &home),
+            restore_archive_entry_target(Path::new(prefix_only), &hermes, &roots, false),
             None
         );
     }
-    for (member, target) in [
-        ("./hermes/config.toml", hermes.join("config.toml")),
+    for (member, target, is_external) in [
+        ("./hermes/config.toml", hermes_resolved.join("config.toml"), false),
         (
             "external/provider/data.json",
-            home.join("provider/data.json"),
+            home_resolved.join("provider/data.json"),
+            true,
         ),
-        ("legacy/notes.txt", hermes.join("legacy/notes.txt")),
+        ("legacy/notes.txt", hermes_resolved.join("legacy/notes.txt"), false),
     ] {
         assert_eq!(
-            restore_archive_entry_target(Path::new(member), &hermes, &home),
-            Some(target)
+            restore_archive_entry_target(Path::new(member), &hermes, &roots, false),
+            Some((target, is_external))
         );
     }
 }
@@ -215,6 +221,9 @@ fn an_import_leaves_the_desktop_prompt_store_out() {
     let sandbox = tempfile::tempdir().unwrap();
     let home = sandbox.path().join("home");
     let hermes = home.join(".hermes");
+    std::fs::create_dir_all(&hermes).unwrap();
+    let hermes_resolved = hermes.canonicalize().unwrap();
+    let roots = ExternalRestoreRoots::from_declared_paths(&home, &hermes, []);
 
     for member in [
         "hermes/desktop_admissions.db",
@@ -223,7 +232,7 @@ fn an_import_leaves_the_desktop_prompt_store_out() {
         "desktop_admissions.db",
     ] {
         assert_eq!(
-            restore_archive_entry_target(Path::new(member), &hermes, &home),
+            restore_archive_entry_target(Path::new(member), &hermes, &roots, false),
             None,
             "{member}"
         );
@@ -231,16 +240,16 @@ fn an_import_leaves_the_desktop_prompt_store_out() {
     for (member, target) in [
         (
             "hermes/notes/desktop_admissions.db",
-            hermes.join("notes/desktop_admissions.db"),
+            hermes_resolved.join("notes/desktop_admissions.db"),
         ),
         (
             "hermes/desktop_admissions.db.bak",
-            hermes.join("desktop_admissions.db.bak"),
+            hermes_resolved.join("desktop_admissions.db.bak"),
         ),
     ] {
         assert_eq!(
-            restore_archive_entry_target(Path::new(member), &hermes, &home),
-            Some(target)
+            restore_archive_entry_target(Path::new(member), &hermes, &roots, false),
+            Some((target, false))
         );
     }
 }
@@ -306,7 +315,7 @@ fn missing_home_prevents_external_backup_discovery() {
     let sandbox = tempfile::tempdir().unwrap();
     assert!(collect_memory_provider_external_backup_files(
         &sandbox.path().join("hermes"),
-        &sandbox.path().join("missing-home"),
+        &[sandbox.path().join("missing-home")],
     )
     .is_empty());
 
@@ -421,24 +430,17 @@ fn backup_collect_regular_files_handles_unreadable_directory() {
 #[tokio::test]
 async fn cli_acp_prompt_executor_handles_steer_cancel_and_local_sse_execution() {
     use hermes_acp::AcpPromptExecutor;
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = std::thread::spawn(move || {
-        if let Ok((mut stream, _)) = listener.accept() {
-            let mut buf = [0u8; 4096];
-            let _ = stream.read(&mut buf);
-            let sse = "data: {\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hello from mock\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
-            let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                sse.len(),
-                sse
-            );
-            let _ = stream.write_all(resp.as_bytes());
-        }
-    });
+    let server = MockServer::start().await;
+    let sse = "data: {\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hello from mock\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(sse, "text/event-stream"))
+        .expect(1)
+        .mount(&server)
+        .await;
 
     let mut config = hermes_config::GatewayConfig {
         model: Some("openai:gpt-4o-mini".into()),
@@ -448,7 +450,7 @@ async fn cli_acp_prompt_executor_handles_steer_cancel_and_local_sse_execution() 
         "openai".into(),
         hermes_config::LlmProviderConfig {
             api_key: Some("test-key".into()),
-            base_url: Some(format!("http://{addr}/v1")),
+            base_url: Some(format!("{}/v1", server.uri())),
             ..Default::default()
         },
     );
@@ -487,7 +489,6 @@ async fn cli_acp_prompt_executor_handles_steer_cancel_and_local_sse_execution() 
         .execute_prompt(&session, "hi", &[])
         .await
         .expect("local mock SSE execution should succeed");
-    server.join().unwrap();
     assert_eq!(output.response_text, "hello from mock");
 
     // Fallback to "dynamic" when both session.model and config.model are None -> error path.

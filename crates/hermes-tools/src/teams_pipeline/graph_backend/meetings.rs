@@ -19,6 +19,20 @@ impl MicrosoftGraphTeamsBackend {
     pub fn client(&self) -> &MicrosoftGraphClient {
         &self.client
     }
+
+    pub async fn download_recording_artifact_to_file(
+        &self,
+        meeting_ref: &TeamsMeetingRef,
+        recording: &MeetingArtifact,
+        destination: &Path,
+    ) -> TeamsPipelineResult<GraphDownloadResult> {
+        self.client
+            .download_to_file(
+                &recording_download_path(meeting_ref, recording),
+                destination,
+            )
+            .await
+    }
 }
 
 #[async_trait]

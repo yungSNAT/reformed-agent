@@ -10,6 +10,7 @@ use base64::Engine;
 use reqwest::Client;
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -179,21 +180,21 @@ impl FalVideoTransport {
 /// Nous-managed fal-queue gateway.
 #[derive(Debug)]
 pub struct FalVideoGenBackend {
-    client: Client,
+    client: OnceLock<Client>,
     transport: FalVideoTransport,
 }
 
 impl FalVideoGenBackend {
     pub fn new(api_key: String) -> Self {
         Self {
-            client: Client::new(),
+            client: OnceLock::new(),
             transport: FalVideoTransport::Direct { api_key },
         }
     }
 
     pub fn from_managed(cfg: &ManagedToolGatewayConfig) -> Self {
         Self {
-            client: Client::new(),
+            client: OnceLock::new(),
             transport: FalVideoTransport::Managed {
                 gateway_origin: cfg.gateway_origin.clone(),
                 nous_token: cfg.nous_user_token.clone(),
@@ -203,9 +204,13 @@ impl FalVideoGenBackend {
 
     pub fn unconfigured() -> Self {
         Self {
-            client: Client::new(),
+            client: OnceLock::new(),
             transport: FalVideoTransport::Unconfigured,
         }
+    }
+
+    fn http_client(&self) -> &Client {
+        self.client.get_or_init(Client::new)
     }
 
     /// Priority: direct `FAL_KEY` -> Nous-managed `fal-queue` -> error.
@@ -232,7 +237,7 @@ impl FalVideoGenBackend {
         let url = self.transport.submit_url(endpoint)?;
         let (auth_name, auth_value) = self.transport.auth_header()?;
         let resp = self
-            .client
+            .http_client()
             .post(url)
             .header(auth_name, auth_value)
             .header("Content-Type", "application/json")
@@ -251,7 +256,7 @@ impl FalVideoGenBackend {
         let url = self.transport.submit_url(endpoint)?;
         let (auth_name, auth_value) = self.transport.auth_header()?;
         let submit = self
-            .client
+            .http_client()
             .post(url)
             .header(auth_name, auth_value.clone())
             .header("Content-Type", "application/json")
@@ -290,7 +295,7 @@ impl FalVideoGenBackend {
                     )));
                 }
                 let resp = self
-                    .client
+                    .http_client()
                     .get(status_url)
                     .header("Authorization", auth_value.clone())
                     .send()
@@ -323,7 +328,7 @@ impl FalVideoGenBackend {
                 ToolError::ExecutionFailed("FAL queue response omitted request URL".into())
             })?;
         let resp = self
-            .client
+            .http_client()
             .get(response_url)
             .header("Authorization", auth_value)
             .send()
@@ -344,7 +349,7 @@ pub struct XaiVideoCredentials {
 /// xAI video generation backend using `/videos/generations`.
 #[derive(Debug)]
 pub struct XaiVideoGenBackend {
-    client: Client,
+    client: OnceLock<Client>,
     /// The credentials, or why there are none (kept to report on each call).
     credentials: Result<XaiVideoCredentials, String>,
 }
@@ -360,9 +365,13 @@ impl XaiVideoGenBackend {
 
     fn resolved(credentials: Result<XaiVideoCredentials, String>) -> Self {
         Self {
-            client: Client::new(),
+            client: OnceLock::new(),
             credentials,
         }
+    }
+
+    fn http_client(&self) -> &Client {
+        self.client.get_or_init(Client::new)
     }
 
     pub fn from_env_or_auth_store() -> Result<Self, ToolError> {
@@ -390,7 +399,7 @@ impl XaiVideoGenBackend {
     ) -> Result<String, ToolError> {
         let url = format!("{}/videos/generations", credentials.base_url);
         let resp = self
-            .client
+            .http_client()
             .post(url)
             .bearer_auth(&credentials.api_key)
             .header("Content-Type", "application/json")
@@ -432,7 +441,7 @@ impl XaiVideoGenBackend {
             }
 
             let resp = self
-                .client
+                .http_client()
                 .get(&url)
                 .bearer_auth(&credentials.api_key)
                 .header("User-Agent", xai_user_agent())

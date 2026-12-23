@@ -118,8 +118,16 @@ fn string<'a>(row: &'a Py, property: &str) -> Option<&'a str> {
     }
 }
 
-fn deferred_by_workstream(parity: &Path) -> Result<BTreeMap<&'static str, usize>, String> {
+fn deferred_by_workstream(
+    parity: &Path,
+    pinned: Option<&BTreeMap<String, String>>,
+) -> Result<BTreeMap<&'static str, usize>, String> {
     let mut deferred = BTreeMap::new();
+    let mut stale = Vec::new();
+    let pending = &[
+        "deferred_not_covered",
+        "not_rechecked_since_upstream_changed",
+    ][..];
     for (name, items, status, values) in [
         (
             "shared-different-classification.json",
@@ -131,29 +139,15 @@ fn deferred_by_workstream(parity: &Path) -> Result<BTreeMap<&'static str, usize>
             "python-test-suite-coverage.json",
             "entries",
             "status",
-            &[
-                "deferred_not_covered",
-                "not_rechecked_since_upstream_changed",
-            ][..],
+            pending,
         ),
         (
             "hermes-cli-test-coverage.json",
             "entries",
             "status",
-            &[
-                "deferred_not_covered",
-                "not_rechecked_since_upstream_changed",
-            ][..],
+            pending,
         ),
-        (
-            "ui-tui-source-coverage.json",
-            "entries",
-            "status",
-            &[
-                "deferred_not_covered",
-                "not_rechecked_since_upstream_changed",
-            ][..],
-        ),
+        ("ui-tui-source-coverage.json", "entries", "status", pending),
     ] {
         let report = read_json(&parity.join(name))?;
         for row in list(&report, items)? {
@@ -161,8 +155,20 @@ fn deferred_by_workstream(parity: &Path) -> Result<BTreeMap<&'static str, usize>
                 let path = string(row, "path")
                     .ok_or_else(|| format!("{name}: expected a deferred path"))?;
                 *deferred.entry(workstream_for(path)).or_default() += 1;
+            } else if let ("entries", Some(tree)) = (items, pinned) {
+                let path = string(row, "path").ok_or_else(|| format!("{name}: missing path"))?;
+                let blob = tree.get(path).map(String::as_str);
+                if blob.is_none() || blob != string(row, "cited_upstream_blob") {
+                    stale.push(format!("{name}: {path}"));
+                }
             }
         }
+    }
+    if !stale.is_empty() {
+        return Err(format!(
+            "Missing or stale cited_upstream_blob at the pin. Recheck or defer:\n{}",
+            stale.join("\n")
+        ));
     }
     Ok(deferred)
 }
@@ -217,7 +223,54 @@ impl Workstream {
     }
 }
 
-fn build_workstreams(root: &Path, upstream: &str) -> Result<Vec<Workstream>, String> {
+fn ci_workstream(workflow: &str) -> Result<Workstream, String> {
+    let workflow: serde_json::Value =
+        serde_yaml::from_str(workflow).map_err(|error| format!("ci.yml: {error}"))?;
+    let jobs = workflow["jobs"]
+        .as_object()
+        .ok_or("ci.yml: expected a jobs mapping")?;
+    // Count declared jobs, including reusable workflows. Only step scripts provide
+    // evidence of commands. A job name or a comment cannot establish a check.
+    let commands: BTreeSet<_> = jobs
+        .values()
+        .filter_map(|job| job["steps"].as_array())
+        .flatten()
+        .filter_map(|step| step["run"].as_str())
+        .flat_map(str::lines)
+        .map(str::trim)
+        .collect();
+    let fixtures = commands.contains("cargo test -p hermes-parity-tests");
+    let complete = fixtures
+        && [
+            "cargo fmt --all --check",
+            "bash scripts/clippy-warning-gate.sh --check",
+            "bash scripts/check-runtime-placeholders.sh",
+            "cargo test --workspace",
+        ]
+        .iter()
+        .all(|command| commands.contains(command));
+    let evidence = if fixtures {
+        "The workflow lists a separate command for the parity fixtures."
+    } else {
+        "No separate parity fixture command was detected. Workspace tests can include the fixtures."
+    };
+    Ok(Workstream::new(
+        "WS6",
+        "Tests and CI parity",
+        complete,
+        &[evidence],
+        Py::dict([
+            ("ci_jobs", jobs.len().into()),
+            ("parity_gate_present", fixtures.into()),
+        ]),
+    ))
+}
+
+fn build_workstreams(
+    root: &Path,
+    upstream: &str,
+    pinned: Option<&BTreeMap<String, String>>,
+) -> Result<Vec<Workstream>, String> {
     let cli = root.join("crates/hermes-cli");
     let parity = root.join("docs/parity");
     let workflow = read_text(&root.join(".github/workflows/ci.yml"))?;
@@ -246,7 +299,6 @@ fn build_workstreams(root: &Path, upstream: &str) -> Result<Vec<Workstream>, Str
     let wiring = read_text(&cli.join("src/runtime_tool_wiring.rs"))?;
     let runtime_wiring = Regex::new(r"pub fn wire_[a-z_]+_backend").expect("wiring pattern");
     let e2e = Regex::new(r"(?m)^fn e2e_").expect("CLI test pattern");
-    let jobs = Regex::new(r"(?m)^[a-zA-Z0-9_-]+:\n[\s\x1c-\x1f]+runs-on:").expect("CI job pattern");
     let has_backend = [
         "wire_gateway_messaging_backend",
         "wire_gateway_clarify_backend",
@@ -254,14 +306,6 @@ fn build_workstreams(root: &Path, upstream: &str) -> Result<Vec<Workstream>, Str
     ]
     .iter()
     .all(|name| wiring.contains(name));
-    let has_ci = [
-        "cargo test --workspace",
-        "cargo test -p hermes-parity-tests",
-        "check-runtime-placeholders.sh",
-        "clippy-warning-gate.sh",
-    ]
-    .iter()
-    .all(|token| workflow.contains(token));
     let scripts = root.join("scripts");
     let has_security_files = [
         "upstream_webhook_sync.py",
@@ -294,9 +338,7 @@ fn build_workstreams(root: &Path, upstream: &str) -> Result<Vec<Workstream>, Str
             "Rust CLI/TUI runtime validated through e2e_cli and gateway e2e smoke tests.",
             "Web/UI upstream trees classified as intentional divergence in Rust-first mode.",
         ], Py::dict([("e2e_cli_tests", e2e.find_iter(&read_text(&cli.join("tests/e2e_cli.rs"))?).count().into()), ("divergence_documented", ux_documented.into())])),
-        Workstream::new("WS6", "Tests and CI parity", has_ci, &[
-            "CI workflow enforces format, clippy gate, placeholder gate, workspace tests, parity fixture tests.",
-        ], Py::dict([("ci_jobs", jobs.find_iter(&workflow).count().into()), ("parity_gate_present", workflow.contains("hermes-parity-tests").into())])),
+        ci_workstream(&workflow)?,
         Workstream::new("WS7", "Security/secrets/store/webhook parity", has_security_files && has_secret_hook, &[
             "Webhook listener/worker uses a durable local SQLite queue.",
             "Launchd setup includes runtime-role/host guards and webhook secret automation.",
@@ -307,7 +349,7 @@ fn build_workstreams(root: &Path, upstream: &str) -> Result<Vec<Workstream>, Str
             "Intentional divergences are codified in docs/parity/intentional-divergence.json.",
         ], Py::dict([("divergence_items", items.len().into()), ("policy_exists", policy_exists.into())])),
     ];
-    let deferred = deferred_by_workstream(&parity)?;
+    let deferred = deferred_by_workstream(&parity, pinned)?;
     for status in &mut statuses {
         if let Some(&count) = deferred.get(status.id) {
             status.defer(count);
@@ -372,7 +414,11 @@ pub fn run(args: WorkstreamStatusArgs) -> Result<i32, String> {
         .filter(|sha| !sha.is_empty())
         .unwrap_or("unknown");
     let head = git_text(&root, &["rev-parse", "HEAD"], true)?;
-    let statuses = build_workstreams(&root, upstream)?;
+    // The scheduled audit measures live drift. Only the pinned run checks citations.
+    let pinned = (upstream.rsplit('/').next() == Some(crate::repo_ci::BRANCH))
+        .then(|| crate::git::ls_tree_blobs(&root, upstream_sha, false))
+        .transpose()?;
+    let statuses = build_workstreams(&root, upstream, pinned.as_ref())?;
     let mut states = BTreeMap::<_, usize>::new();
     for status in &statuses {
         *states.entry(status.state()).or_default() += 1;
@@ -407,6 +453,34 @@ pub fn run(args: WorkstreamStatusArgs) -> Result<i32, String> {
 #[cfg(test)]
 mod extra_tests {
     use super::*;
+
+    #[test]
+    fn ci_evidence_ignores_labels_comments_and_doc_tests() {
+        let workflow = r"jobs:
+  test:
+    steps:
+      - name: cargo test -p hermes-parity-tests
+        run: |
+          # cargo test -p hermes-parity-tests
+          cargo test --workspace --locked --doc
+";
+        let status = ci_workstream(workflow).unwrap();
+        assert!(!status.complete);
+        assert!(status.evidence[0].starts_with("No separate parity fixture command"));
+        assert_eq!(
+            status.metrics.get("parity_gate_present"),
+            Some(&Py::Bool(false))
+        );
+        let explicit = workflow.replace("# cargo", "cargo");
+        assert!(!ci_workstream(&explicit).unwrap().complete);
+    }
+
+    #[test]
+    fn ci_evidence_rejects_invalid_yaml_and_missing_jobs() {
+        for workflow in ["jobs: [", "name: tests"] {
+            assert!(ci_workstream(workflow).err().unwrap().contains("ci.yml"));
+        }
+    }
 
     #[test]
     fn skill_counts_handles_missing_local_directories() {

@@ -35,7 +35,12 @@ fn main() {
         "hang" => forever(),
         "ticker" => beat_into(&value(1)),
         "nap" => {
-            std::thread::sleep(Duration::from_secs(15));
+            // A restart can spawn another helper as the test is tearing down.
+            match std::fs::File::open(value(1)) {
+                Ok(file) => file.lock_shared().unwrap(),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => panic!("opening the output holder lock: {err}"),
+            }
             return;
         }
         "parent" => return parent(&args[1..]),
@@ -142,6 +147,7 @@ fn main() {
             let exe = std::env::current_exe().unwrap();
             let mut nap = Command::new(exe);
             nap.arg("nap")
+                .arg(value(1))
                 .stdin(Stdio::null())
                 .stdout(Stdio::inherit())
                 .stderr(Stdio::null());

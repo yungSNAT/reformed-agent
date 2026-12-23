@@ -8,7 +8,18 @@ use std::collections::HashMap;
 use hermes_core::{BudgetConfig, ToolCall, ToolResult};
 use hermes_skills::MAX_SKILL_CONTENT_CHARS;
 
-pub(crate) const TRUNCATION_MARKER: &str = "\n\n[... truncated ";
+const TRUNCATION_MARKER: &str = "\n\n[... truncated ";
+const SHORT_MARKER: &str = "[cut]";
+const NOTICE_END: &str = " characters ...]\n\n";
+
+pub(crate) fn is_shortened(body: &str) -> bool {
+    // Only a share too small for a full notice can contain a compact cut.
+    const LONGEST_NOTICE: usize =
+        TRUNCATION_MARKER.len() + usize::MAX.ilog10() as usize + 1 + NOTICE_END.len();
+    body.contains(TRUNCATION_MARKER)
+        || (body.len() < LONGEST_NOTICE && body.starts_with(SHORT_MARKER))
+        || matches!(body, "" | "." | ".." | "..." | "....")
+}
 
 /// Truncate a single result string to a UTF-8 boundary within `max_chars` bytes.
 ///
@@ -26,11 +37,48 @@ pub fn truncate_result(content: &str, max_chars: usize) -> String {
     format!("{truncated}{TRUNCATION_MARKER}{removed} characters ...]")
 }
 
+/// Elide the middle of `content` so the returned UTF-8 string never exceeds `max_bytes`.
+///
+/// Preserves both the start (context/headers) and end (failure summaries, exit codes,
+/// final stack frames) of tool output. For tight limits keep a short marker and
+/// as much of the final line as fits, down to dots for a sub-5-byte share.
+#[must_use]
+pub fn elide_middle(content: &str, max_bytes: usize) -> String {
+    if content.len() <= max_bytes {
+        return content.to_string();
+    }
+    if max_bytes < SHORT_MARKER.len() {
+        return ".".repeat(max_bytes);
+    }
+    let total_chars = content.chars().count();
+    let max_marker = format!("{TRUNCATION_MARKER}{total_chars}{NOTICE_END}");
+    if max_bytes <= max_marker.len() {
+        let tail = content.len() - (max_bytes - SHORT_MARKER.len());
+        return format!(
+            "{SHORT_MARKER}{}",
+            &content[content.ceil_char_boundary(tail)..]
+        );
+    }
+    let avail = max_bytes - max_marker.len();
+    // Divide before multiplying so even a large 32-bit buffer keeps the same 60/40 split.
+    let head_budget = avail / 5 * 3 + avail % 5 * 3 / 5;
+    let tail_budget = avail - head_budget;
+    let head_end = content.floor_char_boundary(head_budget);
+    let tail_raw = content.len().saturating_sub(tail_budget).max(head_end);
+    let tail_start = content.ceil_char_boundary(tail_raw);
+    let removed = content[head_end..tail_start].chars().count();
+    let head = &content[..head_end];
+    let tail = &content[tail_start..];
+    format!("{head}{TRUNCATION_MARKER}{removed}{NOTICE_END}{tail}")
+}
+
 /// Enforce budget on a batch of tool results.
 ///
 /// - Each result is individually truncated to `budget.max_result_size_chars`.
-/// - If the aggregate size exceeds `budget.max_aggregate_chars`, results are
-///   further truncated proportionally until the total fits.
+/// - If the aggregate size exceeds `budget.max_aggregate_chars`, non-exempt
+///   results are fitted by water-filling share allocation with UTF-8-safe
+///   middle elision so short siblings stay intact and oversized siblings keep
+///   both start and tail summaries within budget.
 ///
 /// Each result is then handed to the file tools as the model of session
 /// `session_id` will see it, so a file read counts only if it survived these
@@ -95,27 +143,36 @@ pub fn enforce_budget_for_calls(
 }
 
 fn cut_to_budget(results: &mut [ToolResult], budget: &BudgetConfig, exempt: &[bool]) {
-    // Step 1: Per-result truncation (exempt results load whole)
-    for (result, _) in results.iter_mut().zip(exempt).filter(|(_, e)| !**e) {
-        result.content = truncate_result(&result.content, budget.max_result_size_chars);
-    }
-
-    // Step 2: Aggregate truncation across non-exempt results only
-    let total_chars: usize = results
-        .iter()
+    let per_result = budget.max_result_size_chars;
+    let mut active: Vec<_> = results
+        .iter_mut()
         .zip(exempt)
-        .filter(|(_, e)| !**e)
-        .map(|(r, _)| r.content.len())
-        .sum();
-    if total_chars <= budget.max_aggregate_chars {
+        .filter(|(_, skip)| !**skip)
+        .map(|(result, _)| {
+            let shown = &mut result.content;
+            // Keep the original until we know whether the round needs a tighter cut.
+            let original = (shown.len() > per_result).then(|| {
+                let capped = truncate_result(shown, per_result);
+                std::mem::replace(shown, capped)
+            });
+            (shown, original)
+        })
+        .collect();
+    let mut remaining = budget.max_aggregate_chars;
+    if active.iter().map(|(shown, _)| shown.len()).sum::<usize>() <= remaining {
         return;
     }
 
-    let ratio = budget.max_aggregate_chars as f64 / total_chars as f64;
-
-    for (result, _) in results.iter_mut().zip(exempt).filter(|(_, e)| !**e) {
-        let target_len = ((result.content.len() as f64) * ratio) as usize;
-        result.content = truncate_result(&result.content, target_len.max(200));
+    // Short results donate unused bytes. Break ties in the original call order.
+    active.sort_by_key(|(shown, _)| shown.len());
+    let count = active.len();
+    for (pos, (shown, original)) in active.into_iter().enumerate() {
+        let limit = remaining.div_ceil(count - pos).min(per_result);
+        let source = original.as_deref().unwrap_or(shown);
+        if source.len() > limit {
+            *shown = elide_middle(source, limit);
+        }
+        remaining -= shown.len();
     }
 }
 
@@ -379,5 +436,243 @@ mod tests {
                 "{args}"
             );
         }
+    }
+
+    #[test]
+    fn a_literal_ellipsis_does_not_mark_a_complete_skill_as_shortened() {
+        use crate::agent_loop::is_complete_skill_view;
+
+        let complete =
+            |body: &str| is_complete_skill_view("s", "skill_view", r#"{"name":"s"}"#, body);
+        assert!(complete("[...] keep the whole section"));
+        let longest = format!("{TRUNCATION_MARKER}{}{NOTICE_END}", usize::MAX).len();
+        for bytes in [longest, 9_000] {
+            for marker in ["[...]", "[cut]"] {
+                let original = format!("{marker}{}", "x".repeat(bytes - marker.len()));
+                assert!(complete(&original));
+            }
+        }
+        let compact = format!("[cut]{}", "x".repeat(longest - 6));
+        assert!(!complete(&compact));
+    }
+
+    #[test]
+    fn short_shares_do_not_make_an_oversized_skill_look_complete() {
+        use crate::agent_loop::is_complete_skill_view;
+
+        let args = r#"{"name":"big"}"#;
+        let calls = [make_call("big", "skill_view", args)];
+        let source = format!("{}END", "日".repeat(MAX_SKILL_CONTENT_CHARS / 3 + 1));
+        for cap in [0, 1, 2, 3, 4, 5, 6, 8, 10, 11, 35, 50, 100] {
+            let mut result = [ToolResult::ok("big", &source)];
+            let limits = BudgetConfig {
+                max_result_size_chars: 100,
+                max_aggregate_chars: cap,
+            };
+            enforce_budget_for_calls(&mut result, &calls, &limits, None);
+            let shown = &result[0].content;
+            assert!(shown.len() <= cap, "{cap}: {shown}");
+            assert!(
+                !is_complete_skill_view("big", "skill_view", args, shown),
+                "{cap}: {shown}"
+            );
+            if cap >= 8 {
+                assert!(shown.ends_with("END"), "{cap}: {shown}");
+            }
+        }
+        assert!(is_complete_skill_view(
+            "big",
+            "skill_view",
+            args,
+            "Run the tests."
+        ));
+    }
+
+    #[test]
+    fn elide_middle_preserves_head_tail_utf8_and_strict_byte_cap() {
+        assert_eq!(elide_middle("short", 100), "short");
+
+        let content = format!("HEAD_MARKER {} TAIL_ERROR_EXIT_1", "é日本".repeat(200));
+        let cut = elide_middle(&content, 160);
+        assert!(cut.len() <= 160, "cut len {} exceeded 160", cut.len());
+        assert!(cut.starts_with("HEAD_MARKER"), "{cut}");
+        assert!(cut.contains("[... truncated "), "{cut}");
+        assert!(cut.ends_with("TAIL_ERROR_EXIT_1"), "{cut}");
+
+        // Tiny budgets smaller than the marker itself stay within max_bytes and UTF-8 safe.
+        assert_eq!(elide_middle("ééééé", 0), "");
+        assert_eq!(elide_middle("ééééé", 4), "....");
+        assert_eq!(elide_middle("ééééé", 5), "[cut]");
+        assert_eq!(elide_middle("ééééé", 6), "[cut]");
+        assert_eq!(elide_middle("ééééé", 7), "[cut]é");
+        assert_eq!(elide_middle("ééééé", 10), "ééééé");
+
+        // Even an exact notice-sized share must leave room for the failure tail.
+        let exact_src = format!("{}{}{}", "H".repeat(40), "M".repeat(120), "T".repeat(40));
+        let marker_len = format!(
+            "{TRUNCATION_MARKER}{} characters ...]\n\n",
+            exact_src.chars().count()
+        )
+        .len();
+        for cap in [marker_len - 1, marker_len] {
+            let cut = elide_middle(&exact_src, cap);
+            assert_eq!(
+                cut,
+                format!("{SHORT_MARKER}{}", "T".repeat(cap - SHORT_MARKER.len()))
+            );
+            assert!(is_shortened(&cut));
+        }
+        let wide = format!("{} exit 42", "日".repeat(192));
+        let cut = elide_middle(&wide, marker_len);
+        assert!(cut.starts_with(SHORT_MARKER) && cut.ends_with(" exit 42"));
+        assert!(cut.len() <= marker_len);
+
+        for (available, prefix) in [(1, 0), (2, 1), (3, 1), (4, 2), (5, 3), (53, 31)] {
+            let split = elide_middle(&exact_src, marker_len + available);
+            let (head, tail) = split.split_once(TRUNCATION_MARKER).expect("marker present");
+            let (_, tail_body) = tail.split_once("...]\n\n").expect("marker suffix");
+            assert_eq!(head, "H".repeat(prefix));
+            assert_eq!(tail_body, "T".repeat(available - prefix));
+        }
+    }
+
+    #[test]
+    fn combined_caps_keep_the_real_tail_and_count_only_one_omission() {
+        let log = format!("BEGIN {} END failure 42", "日".repeat(300));
+        let mut results = vec![
+            ToolResult::ok("short", "ok"),
+            ToolResult::ok("long", log.clone()),
+        ];
+        let budget = BudgetConfig {
+            max_result_size_chars: 240,
+            max_aggregate_chars: 120,
+        };
+        enforce_budget(&mut results, &budget, None);
+        assert_eq!(results[0].content, "ok");
+        let shown = &results[1].content;
+        assert!(shown.len() <= 118);
+        assert!(shown.starts_with("BEGIN "), "{shown}");
+        assert!(shown.ends_with(" END failure 42"), "{shown}");
+        let (head, rest) = shown.split_once(TRUNCATION_MARKER).unwrap();
+        let (count, tail) = rest.split_once(" characters ...]\n\n").unwrap();
+        let missing = log.chars().count() - head.chars().count() - tail.chars().count();
+        assert_eq!(count, missing.to_string());
+        assert_eq!(shown.matches(TRUNCATION_MARKER).count(), 1);
+    }
+
+    #[test]
+    fn an_exact_fit_keeps_its_buffer_when_a_sibling_needs_both_cuts() {
+        let mut results = [ToolResult::ok("a", "日月"), ToolResult::ok("b", "failed!")];
+        let before = results[0].content.as_ptr();
+        let budget = BudgetConfig {
+            max_result_size_chars: 6,
+            max_aggregate_chars: 12,
+        };
+        enforce_budget(&mut results, &budget, None);
+        assert_eq!(results[0].content, "日月");
+        assert_eq!(results[0].content.as_ptr(), before);
+        assert_eq!(results[1].content, "[cut]!");
+    }
+
+    #[test]
+    fn spare_bytes_from_the_first_cut_do_not_cost_a_sibling_its_tail() {
+        let log = format!("{} exit 42", "x".repeat(4_992));
+        let mut results = [ToolResult::ok("a", &log), ToolResult::ok("b", &log)];
+        let budget = BudgetConfig {
+            max_result_size_chars: 1_000,
+            max_aggregate_chars: 2_060,
+        };
+        enforce_budget(&mut results, &budget, None);
+        for result in results {
+            assert_eq!(result.content, elide_middle(&log, 1_000));
+            assert!(result.content.ends_with(" exit 42"));
+        }
+    }
+
+    #[test]
+    fn a_roomy_aggregate_share_cannot_restore_bytes_past_the_individual_limit() {
+        let source = format!("{}ERROR", "x".repeat(96));
+        let budget = BudgetConfig {
+            max_result_size_chars: 100,
+            max_aggregate_chars: 119,
+        };
+        let mut result = [ToolResult::ok("call", &source)];
+        enforce_budget(&mut result, &budget, None);
+        assert_eq!(result[0].content, elide_middle(&source, 100));
+        assert!(result[0].content.ends_with("ERROR"));
+    }
+
+    #[test]
+    fn parallel_round_fits_strict_aggregate_budget_and_keeps_tails_and_short_siblings() {
+        let mut results: Vec<ToolResult> = (0..20)
+            .map(|i| {
+                let text = if i < 2 {
+                    format!("short-{i}")
+                } else {
+                    format!(
+                        "START_{i:02} {} FAILED_SUMMARY_{i:02}",
+                        "log line payload ".repeat(80)
+                    )
+                };
+                ToolResult::ok(format!("call_{i}"), text)
+            })
+            .collect();
+        let budget = BudgetConfig {
+            max_result_size_chars: 10_000,
+            max_aggregate_chars: 2_400,
+        };
+        enforce_budget(&mut results, &budget, None);
+
+        let total_bytes: usize = results.iter().map(|r| r.content.len()).sum();
+        assert!(
+            check_aggregate_budget(&results, budget.max_aggregate_chars),
+            "aggregate {total_bytes} exceeded {}",
+            budget.max_aggregate_chars
+        );
+        // Short siblings stay completely intact.
+        assert_eq!(results[0].content, "short-0");
+        assert_eq!(results[1].content, "short-1");
+        // Oversized siblings keep both head and tail summaries.
+        for (i, res) in results.iter().enumerate().skip(2) {
+            assert!(
+                res.content.starts_with(&format!("START_{i:02}")),
+                "{}",
+                res.content
+            );
+            assert!(res.content.contains("[... truncated "), "{}", res.content);
+            assert!(
+                res.content.ends_with(&format!("FAILED_SUMMARY_{i:02}")),
+                "{}",
+                res.content
+            );
+        }
+    }
+
+    #[test]
+    fn wide_parallel_round_with_ultra_tight_budget_never_overflows() {
+        let mut results: Vec<ToolResult> = (0..50)
+            .map(|i| ToolResult::ok(format!("c{i}"), "x".repeat(500)))
+            .collect();
+        let budget = BudgetConfig {
+            max_result_size_chars: 500,
+            max_aggregate_chars: 500,
+        };
+        enforce_budget(&mut results, &budget, None);
+        let total: usize = results.iter().map(|r| r.content.len()).sum();
+        assert!(total <= budget.max_aggregate_chars, "total={total}");
+        assert!(results.iter().all(|r| r.content == "[cut]xxxxx"));
+
+        // Remainder byte (+1 bonus) goes to earlier oversized sibling rather than subtracting.
+        let mut pair = vec![
+            ToolResult::ok("p0", "a".repeat(20)),
+            ToolResult::ok("p1", "b".repeat(20)),
+        ];
+        let odd_budget = BudgetConfig {
+            max_result_size_chars: 20,
+            max_aggregate_chars: 11,
+        };
+        enforce_budget(&mut pair, &odd_budget, None);
+        assert_eq!(pair[0].content, "[cut]a");
+        assert_eq!(pair[1].content, "[cut]");
     }
 }

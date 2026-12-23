@@ -15,6 +15,9 @@ pub mod slack;
 #[cfg(feature = "whatsapp")]
 pub mod whatsapp;
 
+#[cfg(feature = "whatsapp-cloud")]
+pub mod whatsapp_cloud;
+
 #[cfg(feature = "signal")]
 pub mod signal;
 #[cfg(feature = "signal")]
@@ -22,6 +25,9 @@ pub mod signal_rate_limit;
 
 #[cfg(feature = "matrix")]
 pub mod matrix;
+
+#[cfg(feature = "irc")]
+pub mod irc;
 
 #[cfg(feature = "mattermost")]
 pub mod mattermost;
@@ -31,6 +37,9 @@ pub mod dingtalk;
 
 #[cfg(feature = "feishu")]
 pub mod feishu;
+
+#[cfg(feature = "line")]
+pub mod line;
 
 #[cfg(feature = "wecom")]
 pub mod wecom;
@@ -59,17 +68,31 @@ pub mod homeassistant;
 #[cfg(feature = "ntfy")]
 pub mod ntfy;
 
+#[cfg(feature = "google-chat")]
+pub mod google_chat;
+
 #[cfg(feature = "api-server")]
 pub mod api_server;
 
 #[cfg(feature = "webhook")]
 pub mod webhook;
-#[cfg(feature = "webhook")]
+#[cfg(any(feature = "webhook", feature = "api-server"))]
 pub mod webhook_auth;
 #[cfg(feature = "webhook")]
 pub mod webhook_replay;
 
 pub mod helpers;
+
+#[cfg(any(
+    feature = "bluebubbles",
+    feature = "feishu",
+    feature = "matrix",
+    feature = "mattermost",
+    feature = "wecom",
+    feature = "wecom-callback",
+    feature = "weixin",
+))]
+mod remote_image;
 
 #[cfg(any(feature = "webhook", feature = "wecom-callback"))]
 mod listener;

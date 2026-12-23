@@ -664,9 +664,10 @@ terminal:
     }
 
     #[test]
-    fn prompt_caching_reads_the_documented_keys_and_defaults_to_spending_nothing() {
+    fn prompt_caching_reads_documented_keys_and_defaults_to_auto() {
         let cfg = GatewayConfig::default();
-        assert_eq!(cfg.prompt_caching.cache_ttl, PromptCacheTtl::FiveMinutes);
+        assert_eq!(cfg.prompt_caching.cache_ttl, PromptCacheTtl::Auto);
+        assert_eq!(cfg.prompt_caching.cache_ttl.seconds(), 300);
         assert_eq!(cfg.prompt_caching.keep_alive.pings(), 0);
         assert!(!cfg.prompt_caching.compact_when_cold);
 
@@ -687,11 +688,6 @@ prompt_caching:
         assert_eq!(cfg.prompt_caching.keep_alive.max_idle_seconds(), 240 * 60);
         assert!(cfg.prompt_caching.compact_when_cold);
 
-        let cfg: GatewayConfig =
-            serde_yaml::from_str("prompt_caching:\n  cache_ttl: \"5m\"\n").expect("5m");
-        assert_eq!(cfg.prompt_caching.cache_ttl.seconds(), 300);
-        assert_eq!(cfg.prompt_caching.keep_alive.max_idle_seconds(), 60 * 60);
-        assert!(serde_yaml::from_str::<GatewayConfig>("prompt_caching:\n  cache_ttl: 2h\n").is_err());
         let saved = |cfg: &GatewayConfig| serde_yaml::to_string(cfg).expect("serialize");
         assert!(!saved(&GatewayConfig::default()).contains("prompt_caching"));
         let hour = GatewayConfig {
@@ -702,6 +698,71 @@ prompt_caching:
             ..Default::default()
         };
         assert!(saved(&hour).contains("prompt_caching:") && saved(&hour).contains("1h"));
+    }
+
+    #[test]
+    fn prompt_caching_parses_migrated_values_and_preserves_explicit_pins() {
+        for (raw, expected) in [
+            ("auto", PromptCacheTtl::Auto),
+            ("\"Auto\"", PromptCacheTtl::Auto),
+            ("\" AUTO \"", PromptCacheTtl::Auto),
+            ("\"5m\"", PromptCacheTtl::FiveMinutes),
+            ("\" 5M \"", PromptCacheTtl::FiveMinutes),
+            ("\"1h\"", PromptCacheTtl::OneHour),
+            ("\" 1H \"", PromptCacheTtl::OneHour),
+        ] {
+            let yaml = format!("prompt_caching:\n  cache_ttl: {raw}\n  route_ttl_ceilings: {{}}\n");
+            let cfg: GatewayConfig = serde_yaml::from_str(&yaml).expect(raw);
+            assert_eq!(cfg.prompt_caching.cache_ttl, expected, "{raw}");
+        }
+        // Omitted cache_ttl inside an existing prompt_caching block inherits auto.
+        let omitted: GatewayConfig =
+            serde_yaml::from_str("prompt_caching:\n  compact_when_cold: true\n").expect("omitted");
+        assert_eq!(omitted.prompt_caching.cache_ttl, PromptCacheTtl::Auto);
+        assert!(serde_yaml::to_string(&omitted).expect("serialize").contains("cache_ttl: auto"));
+        // Explicit 5m pin differs from the auto default and is preserved when saved.
+        let five_min: GatewayConfig =
+            serde_yaml::from_str("prompt_caching:\n  cache_ttl: \"5m\"\n").expect("5m");
+        assert_eq!(five_min.prompt_caching.cache_ttl.seconds(), 300);
+        assert_eq!(five_min.prompt_caching.keep_alive.max_idle_seconds(), 60 * 60);
+        assert!(serde_yaml::to_string(&five_min).expect("serialize").contains("cache_ttl: 5m"));
+        // Invalid values still fail closed.
+        for bad in ["2h", "\"\"", "\"  \"", "123", "null", "[1]"] {
+            let yaml = format!("prompt_caching:\n  cache_ttl: {bad}\n");
+            assert!(serde_yaml::from_str::<GatewayConfig>(&yaml).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn delegation_max_iterations_reads_like_upstream_turn_limit() {
+        let read = |raw: &str| {
+            serde_yaml::from_str::<GatewayConfig>(&format!("delegation:\n  max_iterations: {raw}\n"))
+                .expect("delegation section")
+                .delegation
+                .max_iterations
+        };
+        assert_eq!(GatewayConfig::default().delegation.max_iterations, None);
+        assert_eq!(read("7"), Some(7));
+        assert_eq!(read("7.9"), Some(7));
+        assert_eq!(read("\" 9 \""), Some(9));
+        assert_eq!(read("\"4.5\""), Some(4));
+        assert_eq!(read("99999999999"), Some(u32::MAX));
+        for sub_turn in ["0.5", "0.999", "1e-6", "\"0.01\"", "\" 0.5 \""] {
+            assert_eq!(read(sub_turn), None, "{sub_turn} must keep the default cap");
+        }
+        // An explicit opt-out is `Some(0)`: no turn cap.
+        for unlimited in ["null", "0", "\"0\"", "-1", "-1.5", "unlimited", "\" Unlimited \""] {
+            assert_eq!(read(unlimited), Some(0), "{unlimited}");
+        }
+        // A typo is unset, so the default cap still holds.
+        for unreadable in [
+            "1e-999", "\"1e-999\"", "0.0", "\"0.0\"", "-1e999", "\"-1e999\"", "-.inf", "\"-inf\"",
+            "30x", "\"\"", "true", "[1]", ".nan", "\"NaN\"", ".inf", "\"inf\"",
+        ] {
+            assert_eq!(read(unreadable), None, "{unreadable}");
+        }
+        let cfg: GatewayConfig = serde_yaml::from_str("delegation:\n  max_iterations: 5\n").unwrap();
+        assert!(serde_yaml::to_string(&cfg).unwrap().contains("max_iterations: 5"));
     }
 
     #[test]

@@ -669,11 +669,13 @@ fn render_sessions_html(sessions: &[SessionExportSnapshot]) -> String {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{}</title>
 <style>
-:root {{ color-scheme: light dark; --bg:#f8f4ec; --fg:#1d1912; --panel:#fffaf0; --muted:#756957; --border:#d9c6a3; --accent:#9a5a18; --tool:#ebf5ff; }}
-@media (prefers-color-scheme: dark) {{ :root {{ --bg:#11100d; --fg:#f7ecd7; --panel:#1e1a14; --muted:#c7bca7; --border:#5b4a31; --accent:#ffb84d; --tool:#132232; }} }}
-body {{ margin:0; background:radial-gradient(circle at top left, rgba(154,90,24,.18), transparent 36rem), var(--bg); color:var(--fg); font:16px/1.5 ui-serif, Georgia, serif; }}
+:root {{ color-scheme: light dark; --bg:#e5e4e2; --fg:#000000; --muted:#2a2727; --border:#9b7735; --accent:#66023c; }}
+@media (prefers-color-scheme: dark) {{ :root {{ --bg:#000000; --fg:#e5e4e2; --muted:#a8a8b4; --accent:#e5e4e2; }} }}
+body {{ margin:0; background:var(--bg); color:var(--fg); font:16px/1.5 ui-serif, Georgia, serif; }}
+::selection {{ color:var(--bg); background:var(--fg); }}
+:focus-visible {{ outline:2px solid currentColor; outline-offset:2px; }}
 .layout {{ display:flex; min-height:100vh; }}
-.sidebar {{ width:18rem; padding:1.25rem; border-right:1px solid var(--border); background:color-mix(in srgb, var(--panel) 86%, transparent); position:sticky; top:0; height:100vh; overflow:auto; }}
+.sidebar {{ width:18rem; padding:1.25rem; border-right:1px solid var(--border); background:var(--bg); position:sticky; top:0; height:100vh; overflow:auto; }}
 .sidebar ul {{ list-style:none; margin:0; padding:0; }}
 .sidebar a {{ color:var(--fg); display:block; padding:.7rem 0; text-decoration:none; border-bottom:1px solid var(--border); }}
 .sidebar span {{ color:var(--muted); display:block; font:12px ui-monospace, SFMono-Regular, Menlo, monospace; }}
@@ -682,9 +684,9 @@ main {{ width:min(72rem, 100%); margin:0 auto; padding:3rem 1.25rem; }}
 .eyebrow {{ color:var(--accent); font:700 12px ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing:.1em; text-transform:uppercase; }}
 h1 {{ font-size:clamp(2rem, 5vw, 4rem); line-height:1; margin:.25rem 0; }}
 .session-id {{ color:var(--muted); font:13px ui-monospace, SFMono-Regular, Menlo, monospace; }}
-.message {{ background:var(--panel); border:1px solid var(--border); border-radius:18px; box-shadow:0 18px 50px rgba(0,0,0,.08); margin:1rem 0; padding:1rem; }}
-.message-user {{ border-left:5px solid var(--accent); }}
-.message-tool {{ background:var(--tool); }}
+.message {{ border:1px solid var(--border); border-radius:18px; margin:1rem 0; padding:1rem; }}
+.message-user, .message-tool {{ background:#66023c; color:#e5e4e2; --muted:#e5e4e2; border-color:var(--fg); }}
+.message-tool {{ background:#005eb8; }}
 .message-meta {{ display:flex; justify-content:space-between; gap:1rem; color:var(--muted); font:12px ui-monospace, SFMono-Regular, Menlo, monospace; text-transform:uppercase; }}
 pre {{ white-space:pre-wrap; word-break:break-word; font:13px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; }}
 details {{ margin-top:.75rem; }}
@@ -2120,16 +2122,16 @@ fn claw_status_cmd() {
     println!("OpenClaw Legacy Status");
     println!("======================\n");
 
-    let home = crate::account_home();
+    let homes = crate::account_homes();
 
-    report_openclaw_dir_status(find_openclaw_dir(None), home.as_deref());
+    report_openclaw_dir_status(find_openclaw_dir(None), &homes);
 
     // Also check for PATH entries in shell configs
-    let found_refs = find_openclaw_shell_refs(home.as_deref());
+    let found_refs = find_openclaw_shell_refs(&homes);
     if !found_refs.is_empty() {
         println!("\n  Shell config references found:");
         for f in &found_refs {
-            println!("    ~/{}", f);
+            println!("    {}", f.display());
         }
     }
 }
@@ -2181,10 +2183,12 @@ fn claw_cleanup_cmd() -> Result<(), hermes_core::AgentError> {
     println!("  Contains:  ~{} file(s)\n", file_count);
 
     // Check shell configs
-    let home = crate::account_home();
-    let affected_shells = find_openclaw_shell_refs(home.as_deref());
+    let affected_shells = find_openclaw_shell_refs(&crate::account_homes());
     for f in &affected_shells {
-        println!("  Shell config: ~/{} (contains openclaw references)", f);
+        println!(
+            "  Shell config: {} (contains openclaw references)",
+            f.display()
+        );
     }
 
     print!("\nProceed with cleanup? [y/N]: ");
@@ -2205,7 +2209,7 @@ fn claw_cleanup_cmd() -> Result<(), hermes_core::AgentError> {
     remove_openclaw_dir(&source_dir);
 
     // Clean shell configs
-    clean_openclaw_shell_refs(home.as_deref(), &affected_shells);
+    clean_openclaw_shell_refs(&affected_shells);
 
     println!("\nCleanup complete.");
     Ok(())
@@ -2303,7 +2307,7 @@ fn print_approved_device_secret(shared_secret: Option<&str>, allow_plaintext: bo
     }
 }
 
-fn report_openclaw_dir_status(found: Result<Option<PathBuf>, String>, home: Option<&Path>) {
+fn report_openclaw_dir_status(found: Result<Option<PathBuf>, String>, homes: &[PathBuf]) {
     match found {
         Err(err) => println!("  OpenClaw directory: {err}"),
         Ok(Some(dir)) => {
@@ -2353,7 +2357,7 @@ fn report_openclaw_dir_status(found: Result<Option<PathBuf>, String>, home: Opti
         }
         Ok(None) => {
             println!("  No OpenClaw directory found.");
-            if let Some(h) = home {
+            for h in homes {
                 println!(
                     "  Checked: ~/.openclaw, ~/.clawdbot, ~/.moldbot under {}",
                     h.display()
@@ -2364,17 +2368,17 @@ fn report_openclaw_dir_status(found: Result<Option<PathBuf>, String>, home: Opti
     }
 }
 
-fn find_openclaw_shell_refs(home: Option<&Path>) -> Vec<String> {
-    let Some(h) = home else {
-        return Vec::new();
-    };
+/// The shell configs in `homes` that name OpenClaw.
+fn find_openclaw_shell_refs(homes: &[PathBuf]) -> Vec<PathBuf> {
     let shell_files = [".bashrc", ".zshrc", ".profile", ".bash_profile"];
     let mut found_refs = Vec::new();
-    for f in &shell_files {
-        let path = h.join(f);
+    for path in homes
+        .iter()
+        .flat_map(|home| shell_files.map(|f| home.join(f)))
+    {
         if let Ok(content) = std::fs::read_to_string(&path) {
             if content.contains("openclaw") || content.contains("clawdbot") {
-                found_refs.push(f.to_string());
+                found_refs.push(path);
             }
         }
     }
@@ -2431,13 +2435,9 @@ fn remove_openclaw_dir(source_dir: &Path) {
     }
 }
 
-fn clean_openclaw_shell_refs(home: Option<&Path>, affected_shells: &[String]) {
-    let Some(h) = home else {
-        return;
-    };
-    for f in affected_shells {
-        let path = h.join(f);
-        if let Ok(content) = std::fs::read_to_string(&path) {
+fn clean_openclaw_shell_refs(affected_shells: &[PathBuf]) {
+    for path in affected_shells {
+        if let Ok(content) = std::fs::read_to_string(path) {
             let cleaned: Vec<&str> = content
                 .lines()
                 .filter(|line| {
@@ -2446,9 +2446,9 @@ fn clean_openclaw_shell_refs(home: Option<&Path>, affected_shells: &[String]) {
                 })
                 .collect();
             let new_content = cleaned.join("\n") + "\n";
-            match std::fs::write(&path, new_content) {
-                Ok(_) => println!("  ✓ Cleaned ~/{}", f),
-                Err(e) => println!("  ✗ Failed to clean ~/{}: {}", f, e),
+            match std::fs::write(path, new_content) {
+                Ok(_) => println!("  ✓ Cleaned {}", path.display()),
+                Err(e) => println!("  ✗ Failed to clean {}: {}", path.display(), e),
             }
         }
     }

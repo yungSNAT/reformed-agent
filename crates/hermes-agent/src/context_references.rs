@@ -17,7 +17,6 @@ use serde::{Deserialize, Serialize};
 
 use hermes_core::git::{output_within_timeout, read_only_git, GitRead};
 
-mod html_strip;
 mod url_fetch;
 mod url_policy;
 
@@ -62,7 +61,6 @@ const MAX_TOTAL_URL_TIMEOUT: Duration = Duration::from_secs(30);
 
 static CONTEXT_REF_RE: OnceLock<Regex> = OnceLock::new();
 static FILE_LINE_RE: OnceLock<Regex> = OnceLock::new();
-static WHITESPACE_RE: OnceLock<Regex> = OnceLock::new();
 static COLLAPSE_WS_RE: OnceLock<Regex> = OnceLock::new();
 static PUNCT_WS_RE: OnceLock<Regex> = OnceLock::new();
 
@@ -645,14 +643,19 @@ async fn expand_url_reference(reference: &ContextReference) -> (Option<String>, 
 }
 
 #[cfg(test)]
+#[path = "context_references/html_strip_tests.rs"]
+mod html_strip_tests;
+
+#[cfg(test)]
 fn sanitize_html_to_text(body: &str) -> String {
     sanitize_html_to_text_limited(body, MAX_URL_CHARS)
 }
 
 fn sanitize_html_to_text_limited(body: &str, max_chars: usize) -> String {
-    let stripped = html_strip::strip_html_to_text(body);
-    let normalized = cached_regex(&WHITESPACE_RE, r"\s+").replace_all(stripped.trim(), " ");
-    normalized.chars().take(max_chars).collect::<String>()
+    hermes_core::html_strip::strip_html_to_normalized_text(body)
+        .chars()
+        .take(max_chars)
+        .collect()
 }
 
 fn remove_reference_tokens(message: &str, refs: &[ContextReference]) -> String {

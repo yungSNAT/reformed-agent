@@ -14,6 +14,7 @@ use std::time::Duration;
 use reqwest::Method;
 use serde_json::{json, Value};
 
+use super::mem0::http_guard;
 use crate::memory_manager::MemoryProviderPlugin;
 use crate::memory_plugins::config_io;
 
@@ -281,19 +282,32 @@ impl SupermemoryMemoryPlugin {
             .ok_or_else(|| "Supermemory is not configured".to_string())
     }
 
-    fn client(config: &SupermemoryConfig) -> Result<reqwest::blocking::Client, String> {
-        reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs_f64(config.api_timeout))
-            .build()
-            .map_err(|e| format!("Supermemory HTTP client build failed: {e}"))
+    #[cfg(test)]
+    fn build_url(config: &SupermemoryConfig, path: &str) -> String {
+        http_guard::join_base_and_path(&config.base_url, path)
     }
 
-    fn build_url(config: &SupermemoryConfig, path: &str) -> String {
-        format!(
-            "{}/{}",
-            config.base_url.trim_end_matches('/'),
-            path.trim_start_matches('/')
-        )
+    fn send_json_with_query(
+        config: &SupermemoryConfig,
+        method: Method,
+        path: &str,
+        payload: Option<&Value>,
+        query: Option<&[(&str, String)]>,
+    ) -> Result<Value, String> {
+        let timeout: Duration = http_guard::sanitize_timeout_secs(config.api_timeout);
+        let api_key = config.api_key.trim();
+        let spec = http_guard::JsonRequestSpec {
+            label: "Supermemory",
+            base_url: &config.base_url,
+            method,
+            path,
+            timeout,
+            api_key: (!api_key.is_empty()).then_some(api_key),
+            extra_headers: &[("x-sm-source", SUPERMEMORY_SOURCE)],
+            query,
+            body: payload,
+        };
+        http_guard::send_json_request(&spec)
     }
 
     fn send_json(
@@ -302,33 +316,7 @@ impl SupermemoryMemoryPlugin {
         path: &str,
         payload: Option<&Value>,
     ) -> Result<Value, String> {
-        let client = Self::client(config)?;
-        let url = Self::build_url(config, path);
-        let mut req = client
-            .request(method.clone(), &url)
-            .header("Authorization", format!("Bearer {}", config.api_key))
-            .header("X-API-Key", &config.api_key)
-            .header("x-sm-source", SUPERMEMORY_SOURCE)
-            .header("Content-Type", "application/json");
-        if let Some(body) = payload {
-            req = req.json(body);
-        }
-        let resp = req
-            .send()
-            .map_err(|e| format!("Supermemory request {} {} failed: {e}", method, url))?;
-        let status = resp.status();
-        let body = resp.text().unwrap_or_default();
-        if !status.is_success() {
-            return Err(format!(
-                "Supermemory request {} {} returned {}: {}",
-                method, url, status, body
-            ));
-        }
-        if body.trim().is_empty() {
-            return Ok(json!({}));
-        }
-        serde_json::from_str(&body)
-            .map_err(|e| format!("Supermemory response parse error: {e}; body={body}"))
+        Self::send_json_with_query(config, method, path, payload, None)
     }
 
     fn add_memory(
@@ -348,7 +336,7 @@ impl SupermemoryMemoryPlugin {
         for path in ["/v3/memories", "/v3/documents", "/v1/memories"] {
             match Self::send_json(config, Method::POST, path, Some(&payload)) {
                 Ok(v) => return Ok(v),
-                Err(e) => last_error = e,
+                Err(e) => last_error = format!("{e} ({path})"),
             }
         }
         Err(last_error)
@@ -385,7 +373,7 @@ impl SupermemoryMemoryPlugin {
                     }
                     return Ok(Vec::new());
                 }
-                Err(e) => last_error = e,
+                Err(e) => last_error = format!("{e} ({path})"),
             }
         }
         Err(last_error)
@@ -401,15 +389,18 @@ impl SupermemoryMemoryPlugin {
             "container_tag": tag,
             "q": query.unwrap_or("")
         });
+        let query_pairs = [
+            ("container_tag", tag.to_string()),
+            ("q", query.unwrap_or("").to_string()),
+        ];
         let mut last_error = String::new();
         for path in ["/v3/profile", "/v1/profile"] {
             if let Ok(v) = Self::send_json(config, Method::POST, path, Some(&payload)) {
                 return Ok(v);
             }
-            let get_path = format!("{}?container_tag={}&q={}", path, tag, query.unwrap_or(""));
-            match Self::send_json(config, Method::GET, &get_path, None) {
+            match Self::send_json_with_query(config, Method::GET, path, None, Some(&query_pairs)) {
                 Ok(v) => return Ok(v),
-                Err(e) => last_error = e,
+                Err(e) => last_error = format!("{e} ({path})"),
             }
         }
         Err(last_error)
@@ -850,6 +841,18 @@ mod tests {
     fn test_supermemory_plugin_name() {
         let plugin = SupermemoryMemoryPlugin::new();
         assert_eq!(plugin.name(), "supermemory");
+        let mut config = SupermemoryConfig {
+            api_key: "k".into(),
+            base_url: DEFAULT_BASE_URL.into(),
+            container_tag: "t".into(),
+            auto_recall: false,
+            auto_capture: true,
+            max_recall_results: 3,
+            search_mode: "hybrid".into(),
+            api_timeout: 1.0,
+        };
+        let built = SupermemoryMemoryPlugin::build_url(&config, "/v3/x");
+        assert_eq!(built, "https://api.supermemory.ai/v3/x");
         // Cover blank api_key, invalid JSON config, unconfigured initialize, and EnvGuard restore.
         let empty_dir = tempfile::tempdir().unwrap();
         let _ = SupermemoryConfig::load(empty_dir.path().to_str().unwrap());
@@ -865,22 +868,18 @@ mod tests {
             let _g2 = EnvGuard::set("HERMES_SM_UNIT_PREV", "b");
         }
         // Cover background thread failure logs (sync_turn, ingest, memory write).
-        let dead_addr = {
-            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            l.local_addr().unwrap()
-        };
+        let reserved = tokio::net::TcpSocket::new_v4().expect("socket");
+        reserved
+            .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+            .expect("bind");
+        let dead_addr = reserved.local_addr().unwrap();
+        // macOS drops, not refuses, a connection to a port that is not listening.
+        #[cfg(target_os = "macos")]
+        drop(reserved);
         let p = SupermemoryMemoryPlugin::new();
         *p.active.lock().unwrap() = true;
-        *p.config.lock().unwrap() = Some(SupermemoryConfig {
-            api_key: "k".into(),
-            base_url: format!("http://{dead_addr}"),
-            container_tag: "t".into(),
-            auto_recall: false,
-            auto_capture: true,
-            max_recall_results: 3,
-            search_mode: "hybrid".into(),
-            api_timeout: 1.0,
-        });
+        config.base_url = format!("http://{dead_addr}");
+        *p.config.lock().unwrap() = Some(config);
         p.sync_turn("hello user message here", "assistant reply here", "s1");
         p.on_memory_write("add", "user", "remember this fact");
         p.on_session_end(&[
