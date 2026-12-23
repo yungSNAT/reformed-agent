@@ -285,8 +285,11 @@ fn prompt_bootstrap_yes_no_from(
     print!("{}", prompt);
     let _ = std::io::stdout().flush();
     let mut buf = String::new();
-    if reader.read_line(&mut buf).is_err() {
-        return default_yes;
+    match reader.read_line(&mut buf) {
+        // The input has ended, so nobody answered: do not take that as consent.
+        Ok(0) => return false,
+        Err(_) => return default_yes,
+        Ok(_) => {}
     }
     let answer = buf.trim().to_ascii_lowercase();
     if answer.is_empty() {

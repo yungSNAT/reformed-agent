@@ -886,6 +886,9 @@ fn install_bootstrap_remaining_branches_and_prompt_io_error() {
         "p",
         false,
     ));
+    // Input that has ended is not consent. An empty line still takes the default.
+    assert!(!prompt_bootstrap_yes_no_from(&mut &b""[..], "p", true));
+    assert!(prompt_bootstrap_yes_no_from(&mut &b"\n"[..], "p", true));
 
     // Blank script value in object + non-.sh/.py relative script executable
     let mut cmds = Vec::new();
