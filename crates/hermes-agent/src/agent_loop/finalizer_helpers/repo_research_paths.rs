@@ -19,17 +19,17 @@ fn file_aliases(
 ) -> Vec<CompletedFile> {
     let mut files = vec![action(file.into())];
     let path = Path::new(file);
+    let base = workspace_dir
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .or_else(|| {
+            std::env::var_os("TERMINAL_CWD")
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+        })
+        .or_else(|| std::env::current_dir().ok());
     let relative = if path.is_absolute() {
-        workspace_dir
-            .filter(|dir| !dir.as_os_str().is_empty())
-            .map(Path::to_path_buf)
-            .or_else(|| {
-                std::env::var_os("TERMINAL_CWD")
-                    .filter(|s| !s.is_empty())
-                    .map(PathBuf::from)
-            })
-            .or_else(|| std::env::current_dir().ok())
-            .and_then(|base| strip_workspace(path, &base))
+        base.as_deref().and_then(|base| strip_workspace(path, base))
     } else {
         Some(path.strip_prefix(".").unwrap_or(path))
     };
@@ -47,6 +47,14 @@ fn file_aliases(
             && !(name == ".." || name.starts_with("../") || name.starts_with("..\\"))
         {
             files.push(action(format!("./{name}")));
+        }
+        // The request can name the absolute path when the tool used the relative one.
+        let full = base.map(|base| base.join(name));
+        if let Some(full) = full.as_deref().and_then(Path::to_str) {
+            #[cfg(windows)]
+            files.extend([full.replace('/', "\\"), full.replace('\\', "/")].map(action));
+            #[cfg(not(windows))]
+            files.push(action(full.to_owned()));
         }
     }
     files
@@ -69,11 +77,24 @@ fn patched_paths(body: &Value, workspace_dir: Option<&Path>) -> Option<Vec<Compl
     Some(files)
 }
 
+// Length of a position such as `:42`, `:42:7` or `:42-50` at the start of `after`.
+fn position_len(after: &str) -> usize {
+    let part = |text: &str, marks: &[char]| {
+        let digits = text.strip_prefix(marks)?;
+        let rest = digits.trim_start_matches(|c: char| c.is_ascii_digit());
+        (rest.len() < digits.len()).then(|| text.len() - rest.len())
+    };
+    part(after, &[':']).map_or(0, |line| {
+        line + part(&after[line..], &[':', '-']).unwrap_or(0)
+    })
+}
+
 fn file_mentions<'a>(text: &'a str, path: &'a str) -> impl Iterator<Item = Range<usize>> + 'a {
     text.match_indices(path).filter_map(move |(at, file)| {
         // Keep leading dots and internal spaces. An underscore can be part of a file name.
         let before = text[..at].trim_end_matches(['`', '\'', '"', '(', '[', '*']);
         let end = at + file.len();
+        let end = end + position_len(&text[end..]);
         let after = text[end..]
             .trim_start_matches(['`', '\'', '"', ')', ']', ',', ';', ':', '.', '?', '!', '*']);
         (before.chars().next_back().is_none_or(char::is_whitespace)
@@ -208,8 +229,20 @@ fn is_non_path_token(lower: &str) -> bool {
 }
 
 fn has_unfinished_path(text: &str) -> bool {
+    first_path(text).is_some()
+}
+
+// Byte offset of the first word that looks like a file path.
+fn first_path(text: &str) -> Option<usize> {
     let mut location = false;
-    for raw in text.split_whitespace() {
+    let mut next = 0;
+    for raw in text.split_inclusive(char::is_whitespace) {
+        let at = next;
+        next += raw.len();
+        let raw = raw.trim_end();
+        if raw.is_empty() {
+            continue;
+        }
         let word = raw
             .trim_start_matches(['`', '\'', '"', '(', '[', '*'])
             .trim_end_matches(['`', '\'', '"', ')', ']', ',', ';', ':', '.', '?', '!', '*']);
@@ -229,25 +262,36 @@ fn has_unfinished_path(text: &str) -> bool {
             || (Path::new(word).extension().is_some() && word.parse::<f64>().is_err())
             || special_file
         {
-            return true;
+            return Some(at);
         }
         location = matches!(lower.as_str(), "in" | "under" | "inside" | "within");
     }
-    false
+    None
 }
 
-fn requests_edit_of_same_file(after: &str) -> bool {
-    let mut words = after
+fn bare_word(word: &str) -> String {
+    word.trim_matches(|c: char| !c.is_alphanumeric())
+        .to_ascii_lowercase()
+}
+
+// `after` follows a path. `next_path` is the offset in it of the next named path.
+fn requests_edit_of_same_file(after: &str, next_path: Option<usize>) -> bool {
+    let mut words = after[..next_path.unwrap_or(after.len())]
         .split_whitespace()
-        .map(|s| {
-            s.trim_matches(['`', '\'', '"', ',', ';', ':', '.', '?', '!'])
-                .to_ascii_lowercase()
-        })
-        .skip_while(|s| matches!(s.as_str(), "" | "and" | "then"));
-    words
-        .next()
-        .is_some_and(|word| requested_edit(&word) == Some(RequestedAction::Edit))
-        && matches!(words.next().as_deref(), Some("it" | "this" | "that"))
+        .skip_while(|word| matches!(bare_word(word).as_str(), "" | "and" | "then"));
+    let verb = words.next().map(bare_word).unwrap_or_default();
+    if requested_edit(&verb) != Some(RequestedAction::Edit) {
+        return false;
+    }
+    let rest: Vec<&str> = words.collect();
+    match rest.first().copied().map(bare_word).as_deref() {
+        Some("it" | "this" | "that") => true,
+        // "Update me", "change nothing" and "write a summary" leave this file alone.
+        Some("me" | "us" | "no" | "nothing") => false,
+        _ if matches!(verb.as_str(), "write" | "create") => false,
+        // The verb applies to the next path unless another action comes between them.
+        _ => next_path.is_none() || requested_edit(&rest.join(" ")).is_some(),
+    }
 }
 
 fn all_named_files_completed<'a>(
@@ -274,16 +318,29 @@ fn all_named_files_completed<'a>(
             if requested_edit(&user[..span.start]).is_some_and(|action| action != expected) {
                 continue;
             }
-            if !patch && requests_edit_of_same_file(&user[span.end..]) {
-                if !files
+            if !patch {
+                let after = &user[span.end..];
+                let next_path = files
                     .clone()
-                    .any(|f| matches!(f, CompletedFile::Patch(p) if p == path))
-                {
-                    return false;
+                    .filter_map(|f| {
+                        let (CompletedFile::Read(p) | CompletedFile::Patch(p)) = f;
+                        file_mentions(after, p).next()
+                    })
+                    .map(|next| next.start)
+                    .chain(first_path(after))
+                    .min();
+                if requests_edit_of_same_file(after, next_path) {
+                    if !files
+                        .clone()
+                        .any(|f| matches!(f, CompletedFile::Patch(p) if p == path))
+                    {
+                        return false;
+                    }
+                    edited = true;
                 }
-                edited = true;
             }
-            remaining.replace_range(span, &" ".repeat(path.len()));
+            let blank = " ".repeat(span.len());
+            remaining.replace_range(span, &blank);
             matched = true;
             edited |= patch;
         }

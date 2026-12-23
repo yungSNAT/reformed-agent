@@ -199,8 +199,10 @@ fn finalizer_task_focus_requires_retry(
                 && file_mentions(assistant_text, path).next().is_some();
             let explicit_read = file_mentions(&user, path)
                 .any(|span| requested_edit(&user[..span.start]) == Some(RequestedAction::Read));
-            let direct = anchors.contains(&path.trim_start_matches('.').to_ascii_lowercase())
-                && (!needs_action || explicit_read);
+            // An anchor keeps a position such as `:42`, and so does the mention.
+            let direct = file_mentions(&user, path).any(|span| {
+                anchors.contains(&user[span].trim_start_matches('.').to_ascii_lowercase())
+            }) && (!needs_action || explicit_read);
             (named || direct) && !(needs_action && objective.is_some())
         }
         CompletedFile::Patch(_) => true,

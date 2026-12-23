@@ -86,6 +86,108 @@ fn reading_a_path_only_satisfies_the_read_part_of_a_request() {
 }
 
 #[test]
+fn an_edit_after_a_read_needs_a_recorded_edit_of_the_same_file() {
+    use super::{completed_requested_edit, CompletedFile};
+    let files = [
+        CompletedFile::Read("src/lib.rs".into()),
+        CompletedFile::Read("src/b.rs".into()),
+        CompletedFile::Patch("src/lib.rs".into()),
+    ];
+    for prompt in [
+        "Read src/lib.rs and fix the off-by-one error.",
+        "Read `src/lib.rs`. Then update the loop bound.",
+        "Read src/lib.rs, fix the loop bound, then read src/b.rs.",
+    ] {
+        let task = [Message::user(prompt)];
+        let retry = |evidence| {
+            finalizer_task_focus_requires_retry(&task, evidence, "Updated the loop bound.", 0)
+        };
+        assert!(retry(&files[..2]), "{prompt}");
+        assert!(!completed_requested_edit(&task, &files[..2]), "{prompt}");
+        assert!(!retry(&files), "{prompt}");
+        assert!(completed_requested_edit(&task, &files), "{prompt}");
+    }
+}
+
+#[test]
+fn an_edit_of_the_next_file_is_not_an_edit_of_the_file_read_first() {
+    use super::{completed_requested_edit, CompletedFile};
+    for (tail, edited) in [
+        ("and update src/b.rs", "src/b.rs"),
+        ("and update the heading in src/b.rs", "src/b.rs"),
+        ("and update CHANGELOG", "CHANGELOG"),
+    ] {
+        let task = [Message::user(format!("Read src/a.rs {tail}."))];
+        let files = [
+            CompletedFile::Read("src/a.rs".into()),
+            CompletedFile::Patch(edited.into()),
+        ];
+        assert!(completed_requested_edit(&task, &files), "{tail}");
+    }
+    for tail in [
+        "and write a summary",
+        "and change nothing",
+        "and update me on the design",
+    ] {
+        let task = [Message::user(format!("Read src/a.rs {tail}."))];
+        let read = [CompletedFile::Read("src/a.rs".into())];
+        assert!(
+            !finalizer_task_focus_requires_retry(&task, &read, "Done.", 0),
+            "{tail}"
+        );
+    }
+}
+
+#[test]
+fn a_line_position_after_a_path_names_the_same_file() {
+    use super::{completed_requested_edit, CompletedFile};
+    let files = [
+        CompletedFile::Read("src/lib.rs".into()),
+        CompletedFile::Patch("src/lib.rs".into()),
+    ];
+    for position in [":42", ":42:7", ":42-50"] {
+        let fix = [Message::user(format!(
+            "Fix the panic at src/lib.rs{position}."
+        ))];
+        assert!(completed_requested_edit(&fix, &files[1..]), "{position}");
+        assert!(!completed_requested_edit(&fix, &files[..1]), "{position}");
+        let read = [Message::user(format!(
+            "Read src/lib.rs{position} and fix the panic."
+        ))];
+        let retry = |evidence| finalizer_task_focus_requires_retry(&read, evidence, "Done.", 0);
+        assert!(retry(&files[..1]), "{position}");
+        assert!(!retry(&files), "{position}");
+    }
+    for other in ["src/lib.rs:42x", "src/lib.rs-42", "src/lib.rs:4 and b.rs:2"] {
+        let task = [Message::user(format!("Fix the panic at {other}."))];
+        assert!(!completed_requested_edit(&task, &files), "{other}");
+    }
+}
+
+#[test]
+fn an_absolute_path_in_the_request_matches_a_relative_tool_path() {
+    use super::{completed_requested_edit, file_aliases, CompletedFile};
+    let (base, named, other): (_, &[&str], _) = if cfg!(windows) {
+        (
+            r"C:\ws",
+            &[r"C:\ws\src\a.rs", "C:/ws/src/a.rs"],
+            "C:/other/src/a.rs",
+        )
+    } else {
+        ("/ws", &["/ws/src/a.rs"], "/other/src/a.rs")
+    };
+    for tool in ["src/a.rs", "./src/a.rs"] {
+        let files = file_aliases(tool, Some(std::path::Path::new(base)), CompletedFile::Patch);
+        let complete =
+            |path: &str| completed_requested_edit(&[Message::user(format!("Fix {path}."))], &files);
+        for &path in named {
+            assert!(complete(path), "{tool}, {path}");
+        }
+        assert!(!complete(other), "{tool}");
+    }
+}
+
+#[test]
 fn a_directory_can_locate_a_file_without_being_another_requested_edit() {
     use super::{completed_requested_edit, CompletedFile};
     let files = [CompletedFile::Patch("src/lib.rs".into())];
