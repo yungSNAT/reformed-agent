@@ -246,13 +246,12 @@ async fn run_gateway(
                 skill_provider,
                 hermes_tools::unbound_browser(),
             );
-            let clarify_dispatcher = ClarifyDispatcher::new();
             let (msg_handler, stream_handler) = build_gateway_message_handlers(
                 Arc::new(config.clone()),
                 tool_registry.clone(),
                 terminal_backend,
                 gateway.clone(),
-                clarify_dispatcher.clone(),
+                ClarifyDispatcher::new(),
             );
             gateway.set_message_handler_with_context(msg_handler).await;
             gateway
@@ -283,7 +282,9 @@ async fn run_gateway(
             let cron_scheduler = Arc::new(cron_scheduler);
             wire_cron_scheduler_backend(&tool_registry, cron_scheduler.clone());
             wire_gateway_messaging_backend(&tool_registry, gateway.clone());
-            wire_gateway_clarify_backend(&tool_registry, clarify_dispatcher);
+            // No chat platform can show a question and wait for that person to answer,
+            // so the agent asks in its reply instead.
+            tool_registry.deregister("clarify");
             let webhooks_path = hermes_state_root(&cli).join("webhooks.json");
             let cron_dir_display = cron_dir.display();
             let webhooks_display = webhooks_path.display();

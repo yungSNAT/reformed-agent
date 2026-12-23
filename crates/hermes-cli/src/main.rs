@@ -60,7 +60,7 @@ use hermes_cli::model_switch::{
 };
 use hermes_cli::providers::provider_capability_for;
 use hermes_cli::runtime_tool_wiring::{
-    wire_cron_scheduler_backend, wire_gateway_clarify_backend, wire_gateway_messaging_backend,
+    wire_cron_scheduler_backend, wire_gateway_messaging_backend,
 };
 use hermes_cli::terminal_backend::build_terminal_backend;
 use hermes_cli::{try_open_url, App};
