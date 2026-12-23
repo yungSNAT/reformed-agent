@@ -265,6 +265,17 @@ fn save_chat(
         .unwrap();
 }
 
+/// Saves session `id` as a desktop turn that compressed it twice and left it holding `text`.
+fn continue_on_the_desktop(store: &SessionPersistence, id: &str, text: &str) {
+    let turn = hermes_core::AgentResult {
+        compressed_transcripts: vec![run("old").messages; 2],
+        ..run(text)
+    };
+    store
+        .persist_agent_result(id, &turn, None, Some("desktop"))
+        .unwrap();
+}
+
 /// The one session whose messages hold `word`, as a search finds it.
 fn found(store: &SessionPersistence, word: &str) -> String {
     rusqlite::Connection::open(store.db_path())
@@ -308,22 +319,15 @@ fn a_chat_platforms_conversations_are_neither_listed_nor_opened() {
         }
     };
     assert_hidden();
-    // A client of an earlier version continued both moved ones, and a compression cleared the
-    // name of the second.
-    let more = [hermes_core::Message::user("more")];
-    store
-        .persist_session(&unnamed, &more, None, Some("desktop"), None, None)
-        .unwrap();
-    store
-        .persist_session_after_compression(
-            &named,
-            &[run("otter").messages],
-            &more,
-            None,
-            Some("desktop"),
-            None,
-        )
-        .unwrap();
+    // A client of an earlier version continued all but the live one, and 2 compressions moved the
+    // name away from the row that had one.
+    for (id, text) in [
+        (&unnamed, "heron"),
+        (&named, "otter"),
+        (&"bg_1".into(), "falcon"),
+    ] {
+        continue_on_the_desktop(&store, id, text);
+    }
     assert_hidden();
 
     assert_eq!(
@@ -337,20 +341,84 @@ fn a_chat_platforms_conversations_are_neither_listed_nor_opened() {
     }
 }
 
+/// The rows that hold the turns a chat's compressions replaced do not open; the person's own do.
+#[test]
+fn a_chats_compressed_turns_do_not_open() {
+    let home = tempfile::tempdir().unwrap();
+    let store = SessionPersistence::new(home.path());
+    let turn = hermes_core::AgentResult {
+        compressed_transcripts: vec![run("old").messages; 2],
+        ..run("new")
+    };
+    let compressed = || -> Vec<String> {
+        rusqlite::Connection::open(store.db_path())
+            .unwrap()
+            .prepare("SELECT id FROM sessions WHERE end_reason = 'compression'")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    for count in [2, 4] {
+        save_chat(&store, "telegram:1", Some("live"), None, &turn);
+        let rows = compressed();
+        assert_eq!(rows.len(), count);
+        for id in rows {
+            assert_eq!(store.load_local_session(&id).unwrap(), None, "{id}");
+        }
+    }
+    let chats = compressed();
+    for platform in ["cli", "desktop"] {
+        store
+            .persist_agent_result(platform, &turn, None, Some(platform))
+            .unwrap();
+    }
+    let own: Vec<_> = compressed();
+    assert_eq!(own.len(), chats.len() + 4);
+    for id in own.iter().filter(|id| !chats.contains(id)) {
+        let messages = store.load_local_session(id).unwrap();
+        assert_eq!(messages, Some(run("old").messages), "{id}");
+    }
+}
+
 /// An imported session can have ended by a reset, and any settings text, and is the person's own.
+/// It stays so once continued on the desktop, also after compressions.
 #[test]
 fn a_persons_own_session_is_listed_whatever_it_ended_with() {
     let home = tempfile::tempdir().unwrap();
     let store = SessionPersistence::new(home.path());
-    let uuid = uuid::Uuid::new_v4();
+    let uuid = || uuid::Uuid::new_v4().to_string();
+    let editor = uuid();
     let own = [
-        (uuid.to_string(), "user_exit", "{\"_conversation\": null}"),
-        (uuid.simple().to_string(), "session_reset", "{}"),
-        ("20261127_080000_a1b2c3".into(), "session_reset", "not JSON"),
+        (uuid(), "telegram", "user_exit", None),
+        (
+            uuid(),
+            "cli",
+            "user_exit",
+            Some("{\"_conversation\": null}"),
+        ),
+        (uuid().replace('-', ""), "desktop", "session_reset", None),
+        (
+            "20261127_080000_a1b2c3".into(),
+            "desktop",
+            "session_reset",
+            None,
+        ),
+        (uuid(), "acp", "session_reset", None),
+        (uuid(), "cli", "session_reset", None),
+        (uuid(), "tui", "session_reset", None),
+        (uuid(), "desktop", "session_reset", Some("not JSON")),
+        (
+            editor.clone(),
+            "acp",
+            "session_reset",
+            Some("{\"cwd\": \".\"}"),
+        ),
     ];
-    for (id, reason, settings) in &own {
+    for (id, platform, reason, settings) in &own {
         store
-            .persist_session(id, &run("mine").messages, None, Some("cli"), None, None)
+            .persist_session(id, &run("mine").messages, None, Some(platform), None, None)
             .unwrap();
         rusqlite::Connection::open(store.db_path())
             .unwrap()
@@ -360,7 +428,9 @@ fn a_persons_own_session_is_listed_whatever_it_ended_with() {
             )
             .unwrap();
     }
-    assert_eq!(store.list_session_page(5, 0).unwrap().sessions.len(), 3);
+    continue_on_the_desktop(&store, &editor, "mine");
+    let page = store.list_session_page(own.len(), 0).unwrap();
+    assert_eq!(page.sessions.len(), own.len());
     for (id, ..) in &own {
         assert_eq!(
             store.load_local_session(id).unwrap(),

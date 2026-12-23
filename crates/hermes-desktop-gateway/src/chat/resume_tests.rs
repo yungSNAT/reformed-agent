@@ -1,5 +1,6 @@
 //! Exercise the canonical snapshot even when no provider request can run.
-use super::admissions_tests::{canonical, create, gateway, rows, CLOSED};
+use super::admissions_restart_tests::{crash_with_a_prompt_waiting, runtime};
+use super::admissions_tests::{canonical, create, gateway, next_event, rows, submit, CLOSED};
 use super::*;
 
 #[tokio::test]
@@ -116,29 +117,35 @@ async fn a_retained_reply_obeys_the_snapshot_input_and_omit_flag() {
     assert_eq!(rows(home.path()).len(), 1);
 }
 
-/// A chat's conversation, moved to a UUID by a reset, opens on neither wire and has no history.
-#[tokio::test]
-async fn a_chat_platforms_conversation_does_not_open() {
-    let home = tempfile::tempdir().unwrap();
-    let id = uuid::Uuid::new_v4().to_string();
-    let store = SessionPersistence::new(home.path());
+/// Saves a chat's conversation in `home` as session `id`, as v0.25.4 and later 0.25 releases
+/// store one that a reset moved there.
+fn save_a_moved_chat(home: &std::path::Path, id: &str) {
+    let store = SessionPersistence::new(home);
     let result = hermes_core::AgentResult {
         messages: vec![Message::user("earlier")],
         ..Default::default()
     };
     store
-        .persist_agent_result(&id, &result, None, Some("telegram"))
+        .persist_agent_result(id, &result, None, Some("telegram"))
         .unwrap();
-    // As v0.25.4 and later 0.25 releases store it.
     rusqlite::Connection::open(store.db_path())
         .unwrap()
         .execute(
             "UPDATE sessions SET end_reason = 'session_reset',
                  model_config = json_object('_conversation', id) WHERE id = ?1",
-            [&id],
+            [id],
         )
         .unwrap();
-    assert_eq!(store.load_session(&id).unwrap(), [Message::user("earlier")]);
+    let saved = store.load_session(id).unwrap();
+    assert_eq!(saved, [Message::user("earlier")]);
+}
+
+/// A chat's conversation, moved to a UUID by a reset, opens on neither wire and has no history.
+#[tokio::test]
+async fn a_chat_platforms_conversation_does_not_open() {
+    let home = tempfile::tempdir().unwrap();
+    let id = uuid::Uuid::new_v4().to_string();
+    save_a_moved_chat(home.path(), &id);
     let chat = gateway(home.path(), CLOSED);
     let (desktop, _events) = canonical(1);
     let (outbox, _more) = tokio::sync::mpsc::unbounded_channel();
@@ -153,4 +160,58 @@ async fn a_chat_platforms_conversation_does_not_open() {
     }
     assert!(chat.history(&id).is_none());
     assert!(!chat.lock_sessions().contains_key(&id));
+}
+
+/// A prompt that waited for a chat's conversation when the gateway stopped is settled and not
+/// run. The conversation is not live, so it can be neither resumed nor sent another prompt, and a
+/// refused client hears nothing of it.
+#[test]
+fn a_restart_does_not_open_a_chat_platforms_conversation() {
+    let home = tempfile::tempdir().unwrap();
+    let id = crash_with_a_prompt_waiting(home.path());
+    save_a_moved_chat(home.path(), &id);
+    runtime().block_on(async {
+        let chat = gateway(home.path(), CLOSED);
+        let settled = [
+            ("s-1".into(), "unknown".into(), Some(1)),
+            ("s-2".into(), "failed".into(), None),
+        ];
+        assert_eq!(rows(home.path()), settled);
+        let (desktop, mut events) = canonical(1);
+        let (outbox, mut more) = tokio::sync::mpsc::unbounded_channel();
+        let terminal = Conn::new(2, outbox, false);
+        let prompt = json!({"session_id": id, "text": "U3"});
+        for (conn, codes) in [(&desktop, [4001, 4001]), (&terminal, [4007, 4001])] {
+            let resumed = chat.call(conn, "session.resume", json!({"session_id": id}));
+            let refused = resumed.await.unwrap_err();
+            assert_eq!(refused.0, codes[0], "{refused:?}");
+            let sent = chat.call(conn, "prompt.submit", prompt.clone());
+            let refused = sent.await.unwrap_err();
+            assert_eq!(refused.0, codes[1], "{refused:?}");
+        }
+        assert!(events.try_recv().is_err() && more.try_recv().is_err());
+        // The client that sent the waiting prompt is told why it did not run.
+        let receipt = submit(&chat, &desktop, &id, "U2", "s-2").await.unwrap();
+        assert_eq!(receipt["outcome"], "failed", "{receipt}");
+        assert_eq!(receipt["error"], "its conversation is from a chat platform");
+        assert_eq!(rows(home.path()), settled);
+    });
+}
+
+/// A turn reads whose conversation it continues, so one from a chat platform never reaches the
+/// model, even when its session is live.
+#[tokio::test]
+async fn a_turn_does_not_continue_a_chat_platforms_conversation() {
+    let home = tempfile::tempdir().unwrap();
+    let id = uuid::Uuid::new_v4().to_string();
+    save_a_moved_chat(home.path(), &id);
+    let chat = gateway(home.path(), CLOSED);
+    let live = chat.restore_session(&id);
+    chat.lock_sessions().insert(id.clone(), live);
+    let (conn, mut events) = canonical(1);
+    submit(&chat, &conn, &id, "U1", "s-1").await.unwrap();
+    let complete = next_event(&mut events, "message.complete").await;
+    assert_eq!(complete["payload"]["error"], "session not found");
+    let store = SessionPersistence::new(home.path());
+    assert_eq!(store.load_session(&id).unwrap(), [Message::user("earlier")]);
 }
