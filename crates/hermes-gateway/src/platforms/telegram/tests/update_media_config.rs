@@ -37,6 +37,7 @@ fn make_text_message(msg_id: i64, chat: Chat, user: User, text: &str) -> Telegra
         is_topic_message: None,
         forward_origin: None,
         forward_date: None,
+        via_bot: None,
     }
 }
 
@@ -94,6 +95,7 @@ fn parse_update_voice_message() {
             is_topic_message: None,
             forward_origin: None,
             forward_date: None,
+            via_bot: None,
         }),
         callback_query: None,
     };
@@ -140,6 +142,7 @@ fn parse_update_photo_message() {
             is_topic_message: None,
             forward_origin: None,
             forward_date: None,
+            via_bot: None,
         }),
         callback_query: None,
     };
@@ -199,6 +202,7 @@ fn parse_update_sticker_message() {
             is_topic_message: None,
             forward_origin: None,
             forward_date: None,
+            via_bot: None,
         }),
         callback_query: None,
     };
@@ -241,6 +245,7 @@ fn parse_update_document_message() {
             is_topic_message: None,
             forward_origin: None,
             forward_date: None,
+            via_bot: None,
         }),
         callback_query: None,
     };
@@ -287,6 +292,7 @@ fn parse_update_video_message_exposes_bounded_video_metadata() {
             is_topic_message: None,
             forward_origin: None,
             forward_date: None,
+            via_bot: None,
         }),
         callback_query: None,
     };
@@ -332,6 +338,7 @@ fn parse_update_callback_query() {
                 is_topic_message: None,
                 forward_origin: None,
                 forward_date: None,
+                via_bot: None,
             }),
             data: Some("btn_action_1".into()),
             chat_instance: Some("inst".into()),
@@ -393,6 +400,7 @@ fn parse_update_with_reply_and_thread() {
         is_topic_message: None,
         forward_origin: None,
         forward_date: None,
+        via_bot: None,
     };
 
     let update = Update {
@@ -417,6 +425,7 @@ fn parse_update_with_reply_and_thread() {
             is_topic_message: None,
             forward_origin: None,
             forward_date: None,
+            via_bot: None,
         }),
         callback_query: None,
     };
@@ -455,6 +464,7 @@ fn parse_update_text_reply_to_photo_exposes_replied_media() {
         is_topic_message: None,
         forward_origin: None,
         forward_date: None,
+        via_bot: None,
     };
 
     let update = Update {
@@ -479,6 +489,7 @@ fn parse_update_text_reply_to_photo_exposes_replied_media() {
             is_topic_message: None,
             forward_origin: None,
             forward_date: None,
+            via_bot: None,
         }),
         callback_query: None,
     };
@@ -516,6 +527,7 @@ fn parse_update_current_media_does_not_merge_replied_media() {
         is_topic_message: None,
         forward_origin: None,
         forward_date: None,
+        via_bot: None,
     };
 
     let update = Update {
@@ -545,6 +557,7 @@ fn parse_update_current_media_does_not_merge_replied_media() {
             is_topic_message: None,
             forward_origin: None,
             forward_date: None,
+            via_bot: None,
         }),
         callback_query: None,
     };
@@ -584,6 +597,7 @@ fn parse_update_text_reply_ignores_oversized_replied_document() {
         is_topic_message: None,
         forward_origin: None,
         forward_date: None,
+        via_bot: None,
     };
 
     let update = Update {
@@ -608,6 +622,7 @@ fn parse_update_text_reply_ignores_oversized_replied_document() {
             is_topic_message: None,
             forward_origin: None,
             forward_date: None,
+            via_bot: None,
         }),
         callback_query: None,
     };
@@ -651,6 +666,7 @@ fn parse_update_ignores_oversized_current_video() {
             is_topic_message: None,
             forward_origin: None,
             forward_date: None,
+            via_bot: None,
         }),
         callback_query: None,
     };
@@ -692,6 +708,7 @@ fn parse_update_text_reply_ignores_oversized_replied_video() {
         is_topic_message: None,
         forward_origin: None,
         forward_date: None,
+        via_bot: None,
     };
 
     let update = Update {
@@ -716,6 +733,7 @@ fn parse_update_text_reply_ignores_oversized_replied_video() {
             is_topic_message: None,
             forward_origin: None,
             forward_date: None,
+            via_bot: None,
         }),
         callback_query: None,
     };
