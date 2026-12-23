@@ -731,7 +731,7 @@ fn should_trip_tool_loop_guard_with_config(
 pub(crate) fn is_complete_skill_view(id: &str, name: &str, args: &str, body: &str) -> bool {
     !id.is_empty()
         && budget::keeps_skill_view_whole(name, args, body)
-        && !body.contains(budget::TRUNCATION_MARKER)
+        && !budget::is_shortened(body)
         && !looks_like_tool_error_output(body)
 }
 

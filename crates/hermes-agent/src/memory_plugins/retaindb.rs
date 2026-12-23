@@ -1556,10 +1556,14 @@ mod tests {
 
         assert!(enqueue_retaindb_turn(&bad_db, &json!({"a": 1})).is_none());
 
-        let dead_addr = {
-            let l = TcpListener::bind("127.0.0.1:0").unwrap();
-            l.local_addr().unwrap()
-        };
+        let reserved = tokio::net::TcpSocket::new_v4().expect("socket");
+        reserved
+            .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+            .expect("bind");
+        let dead_addr = reserved.local_addr().unwrap();
+        // macOS drops, not refuses, a connection to a port that is not listening.
+        #[cfg(target_os = "macos")]
+        drop(reserved);
         let (upload_base, _rx_upload) = retain_server(vec![
             (200, "application/json", r#"{"id":"f1"}"#),
             (200, "application/json", r#"{"status":"ingested"}"#),

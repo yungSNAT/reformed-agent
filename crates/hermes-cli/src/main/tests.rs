@@ -1608,5 +1608,7 @@ mod tests {
 
     include!("tests/storage_cli_contract.rs");
 
+    include!("tests/runtime_startup.rs");
+
     mod env_profile_diagnostics;
 }
