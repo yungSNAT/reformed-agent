@@ -112,6 +112,7 @@ gateway-adapters-all = [
     "gateway-mattermost",
     "gateway-dingtalk",
     "gateway-feishu",
+    "gateway-line",
     "gateway-wecom",
     "gateway-wecom-callback",
     "gateway-weixin",
@@ -134,6 +135,7 @@ gateway-matrix = ["hermes-gateway/matrix"]
 gateway-mattermost = ["hermes-gateway/mattermost"]
 gateway-dingtalk = ["hermes-gateway/dingtalk"]
 gateway-feishu = ["hermes-gateway/feishu"]
+gateway-line = ["hermes-gateway/line"]
 gateway-wecom = ["hermes-gateway/wecom"]
 gateway-wecom-callback = ["hermes-gateway/wecom-callback"]
 gateway-weixin = ["hermes-gateway/weixin"]

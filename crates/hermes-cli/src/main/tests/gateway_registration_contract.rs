@@ -67,6 +67,7 @@ async fn gateway_registration_skips_incomplete_configs_and_keeps_configured_adap
             "email",
             "sms",
             "homeassistant",
+            "line",
             "ntfy",
             "google_chat",
             "webhook",
@@ -211,6 +212,18 @@ async fn gateway_registration_skips_incomplete_configs_and_keeps_configured_adap
             serde_json::json!({
                 "token": value,
                 "extra": {"base_url": loopback},
+            }),
+        ),
+        (
+            "line",
+            "line",
+            cfg!(feature = "gateway-line"),
+            serde_json::json!({
+                "token": value,
+                "extra": {
+                    "channel_secret": "fixture-line-secret",
+                    "api_base_url": loopback,
+                },
             }),
         ),
         (
