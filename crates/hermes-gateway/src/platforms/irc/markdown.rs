@@ -17,9 +17,10 @@ struct MarkdownRegexes {
 fn markdown_regexes() -> &'static MarkdownRegexes {
     static RE: OnceLock<MarkdownRegexes> = OnceLock::new();
     RE.get_or_init(|| MarkdownRegexes {
-        // Code or a URL. A fence left open protects the rest of the text.
+        // Code or a URL. A fence left open protects the rest of the text. Asterisks belong to
+        // a URL only when more of it follows, as closing emphasis can touch its end.
         verbatim: Regex::new(
-            r"(?s)```(?:[A-Za-z0-9_+-]*\n)?(.*?)(?:```|\z)|`([^`\n]+)`|(https?://[^\s)\]*`]+)",
+            r"(?s)```(?:[A-Za-z0-9_+-]*\n)?(.*?)(?:```|\z)|`([^`\n]+)`|(https?://(?:[^\s)\]*`]|\*+[A-Za-z0-9/])+)",
         )
         .expect("valid verbatim regex"),
         placeholder: Regex::new("\0([0-9]+)\0").expect("valid placeholder regex"),

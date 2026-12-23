@@ -323,6 +323,11 @@ fn markdown_is_stripped_around_code_but_never_inside_it() {
             "see https://docs.example/library/__main__.html",
         ),
         ("**see https://a.test/x**", "see https://a.test/x"),
+        ("https://example.test/a*b*c", "https://example.test/a*b*c"),
+        ("https://a.test/**/x*1*/y", "https://a.test/**/x*1*/y"),
+        ("*https://a.test/a*b*, **c**", "https://a.test/a*b, c"),
+        ("https://a.test/x*-y*", "https://a.test/x-y"),
+        ("**https://a.test/x**です", "https://a.test/xです"),
         (
             "[https://a.test](https://a.test)",
             "https://a.test (https://a.test)",

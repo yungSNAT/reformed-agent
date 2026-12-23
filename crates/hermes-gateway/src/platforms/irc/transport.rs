@@ -45,6 +45,7 @@ pub(super) fn address_timeout(count: usize) -> Duration {
 }
 
 /// Connect a TCP socket trying all resolved addresses with bounded connect and write timeouts.
+/// `handshake_and_set_poll` sets the read timeout.
 pub(super) fn connect_tcp(server: &str, port: u16) -> Result<TcpStream, GatewayError> {
     let addrs = (server, port)
         .to_socket_addrs()
@@ -53,7 +54,6 @@ pub(super) fn connect_tcp(server: &str, port: u16) -> Result<TcpStream, GatewayE
     let mut last_err = GatewayError::ConnectionFailed("IRC address resolution empty".into());
     for addr in addrs {
         let result = TcpStream::connect_timeout(&addr, attempt).and_then(|stream| {
-            stream.set_read_timeout(Some(CONNECT_TIMEOUT))?;
             stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
             Ok(stream)
         });
@@ -67,6 +67,49 @@ pub(super) fn connect_tcp(server: &str, port: u16) -> Result<TcpStream, GatewayE
     Err(last_err)
 }
 
+/// A socket whose reads all end by `deadline`, however slowly the server sends.
+struct DeadlineSocket<'a> {
+    tcp: &'a mut TcpStream,
+    deadline: Instant,
+}
+
+impl Read for DeadlineSocket<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(ErrorKind::TimedOut.into());
+        }
+        self.tcp.set_read_timeout(Some(left))?;
+        self.tcp.read(buf)
+    }
+}
+
+impl Write for DeadlineSocket<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.tcp.write(buf)
+    }
+
+    /// `TcpStream` does not buffer.
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Complete the TLS handshake, or fail once `limit` has passed.
+pub(super) fn complete_handshake(
+    conn: &mut rustls::ClientConnection,
+    tcp: &mut TcpStream,
+    limit: Duration,
+) -> std::io::Result<()> {
+    let deadline = Instant::now() + limit;
+    conn.complete_io(&mut DeadlineSocket { tcp, deadline })?;
+    // Unix reports a read timeout as `WouldBlock`, which rustls hides after a partial read.
+    if conn.is_handshaking() {
+        return Err(ErrorKind::TimedOut.into());
+    }
+    Ok(())
+}
+
 /// Complete any TLS handshake under `CONNECT_TIMEOUT`, then lower `read_timeout` for polling.
 pub(super) fn handshake_and_set_poll(
     mut tcp: TcpStream,
@@ -75,15 +118,23 @@ pub(super) fn handshake_and_set_poll(
 ) -> Result<(TcpStream, Option<rustls::ClientConnection>), GatewayError> {
     let mut tls_conn = use_tls.then(|| build_tls_connection(server)).transpose()?;
     if let Some(conn) = &mut tls_conn {
-        while conn.is_handshaking() {
-            conn.complete_io(&mut tcp).map_err(|e| {
-                GatewayError::ConnectionFailed(format!("IRC TLS handshake failed: {e}"))
-            })?;
-        }
+        complete_handshake(conn, &mut tcp, CONNECT_TIMEOUT).map_err(|e| {
+            GatewayError::ConnectionFailed(format!("IRC TLS handshake failed: {e}"))
+        })?;
     }
     tcp.set_read_timeout(Some(IO_POLL_TIMEOUT))
         .map_err(|e| GatewayError::ConnectionFailed(format!("IRC timeout config failed: {e}")))?;
     Ok((tcp, tls_conn))
+}
+
+/// Read decrypted data after at most one socket read. `StreamOwned::read` keeps reading until
+/// a record is complete, so a server that dribbles one could hold up the pump.
+pub(super) fn poll_tls(
+    tls: &mut rustls::StreamOwned<rustls::ClientConnection, TcpStream>,
+    buf: &mut [u8],
+) -> std::io::Result<usize> {
+    tls.conn.complete_io(&mut tls.sock)?;
+    tls.conn.reader().read(buf)
 }
 
 pub(super) fn write_irc_line(stream: &mut impl Write, line: &str) -> std::io::Result<()> {
@@ -137,9 +188,12 @@ impl From<std::io::Result<()>> for Link {
     }
 }
 
+type ReadFn<S> = fn(&mut S, &mut [u8]) -> std::io::Result<usize>;
+
 /// Owns the socket and moves lines between it and the adapter until either side ends.
 pub(super) struct IrcPump<S> {
     stream: S,
+    read: ReadFn<S>,
     outbound: mpsc::Receiver<OutboundLine>,
     inbound: mpsc::Sender<IrcMessage>,
     stop: Arc<AtomicBool>,
@@ -159,6 +213,7 @@ impl<S: Read + Write> IrcPump<S> {
         let now = Instant::now();
         Self {
             stream,
+            read: S::read,
             outbound,
             inbound,
             stop,
@@ -166,6 +221,11 @@ impl<S: Read + Write> IrcPump<S> {
             liveness: Liveness::new(timing, now),
             buffer: Vec::new(),
         }
+    }
+
+    /// Replace `S::read`, for a stream whose own read can outlast one poll.
+    pub(super) fn reading_with(self, read: ReadFn<S>) -> Self {
+        Self { read, ..self }
     }
 
     /// Poll for server commands between writes, so a busy queue cannot hold up a PONG.
@@ -234,7 +294,7 @@ impl<S: Read + Write> IrcPump<S> {
 
     fn read_available(&mut self) -> Link {
         let mut chunk = [0u8; 4096];
-        match self.stream.read(&mut chunk) {
+        match (self.read)(&mut self.stream, &mut chunk) {
             Ok(0) => Link::Closed,
             Ok(n) if self.buffer.len().saturating_add(n) > MAX_LINE_BUFFER_BYTES => Link::Closed,
             Ok(n) => {

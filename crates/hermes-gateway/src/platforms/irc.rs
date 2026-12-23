@@ -36,7 +36,7 @@ use protocol::{
     IrcMessage,
 };
 use reader::{ServerReader, SessionStatus};
-use transport::{connect_tcp, handshake_and_set_poll, IrcPump, OutboundLine};
+use transport::{connect_tcp, handshake_and_set_poll, poll_tls, IrcPump, OutboundLine};
 
 const REGISTRATION_TIMEOUT: Duration = Duration::from_secs(10);
 /// Longest wait for a NickServ answer before joining without one.
@@ -258,7 +258,9 @@ impl IrcAdapter {
             let _io_guard = io_guard;
             if let Some(conn) = tls_conn {
                 let stream = rustls::StreamOwned::new(conn, tcp);
-                IrcPump::new(stream, outbound_rx, line_tx, stop_flag, timing).run();
+                IrcPump::new(stream, outbound_rx, line_tx, stop_flag, timing)
+                    .reading_with(poll_tls)
+                    .run();
             } else {
                 IrcPump::new(tcp, outbound_rx, line_tx, stop_flag, timing).run();
             }
