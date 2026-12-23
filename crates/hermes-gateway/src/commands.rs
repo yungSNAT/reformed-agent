@@ -513,7 +513,7 @@ pub fn canonical_command_name(raw: &str) -> Option<String> {
 }
 
 /// Retired name (hyphen spelling) -> the invocation that replaced it. A retired
-/// name runs nothing on any surface; it answers [`retired_command_notice`].
+/// name runs nothing in the CLI or a chat; it answers [`retired_command_notice`].
 const RETIRED_COMMANDS: &[(&str, &str)] = &[
     ("reload-mcp", "reload mcp"),
     ("mcp-reload", "reload mcp"),
@@ -525,7 +525,7 @@ pub const RELOAD_USAGE: &str = "Usage: /reload <mcp|skills>\n\
 /reload mcp: Record a reload request without reconnecting servers\n\
 /reload skills: Rescan the skills directory for newly installed or removed skills";
 
-/// The one line every surface answers a retired command name with, else None.
+/// The one line that answers a retired command name, else None.
 pub fn retired_command_notice(raw: &str) -> Option<String> {
     let name = canonical_command_name(raw)?.replace('_', "-");
     RETIRED_COMMANDS
