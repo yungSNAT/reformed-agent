@@ -315,7 +315,12 @@ pub fn all_commands() -> Vec<CommandInfo> {
             description: "Revoke a user id from DM access (admin only)",
             usage: "/deny <user_id>",
         },
-        RELOAD_COMMAND,
+        CommandInfo {
+            name: "/reload",
+            aliases: &[],
+            description: "Request an MCP reload (mcp) or rescan installed skills (skills)",
+            usage: "/reload <mcp|skills>",
+        },
         CommandInfo {
             name: "/provider",
             aliases: &[],
@@ -514,14 +519,6 @@ const RETIRED_COMMANDS: &[(&str, &str)] = &[
     ("mcp-reload", "reload mcp"),
     ("reload-skills", "reload skills"),
 ];
-
-/// The `/reload` registry entry; its subcommands are listed in [`RELOAD_USAGE`].
-const RELOAD_COMMAND: CommandInfo = CommandInfo {
-    name: "/reload",
-    aliases: &[],
-    description: "Request an MCP reload (mcp) or rescan installed skills (skills)",
-    usage: "/reload <mcp|skills>",
-};
 
 /// Usage line for `/reload` without a known subcommand.
 pub const RELOAD_USAGE: &str = "Usage: /reload <mcp|skills>\n\

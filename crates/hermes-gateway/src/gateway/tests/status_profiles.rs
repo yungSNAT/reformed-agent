@@ -678,7 +678,11 @@ async fn gateway_discord_slash_requires_allowlist() {
     assert_eq!(sent_msgs.len(), 4);
     assert_eq!(sent_msgs[1].0, "guild:1");
     assert!(!sent_msgs[1].1.trim().is_empty());
-    assert_eq!(sent_msgs[2].1, "MCP reload requested (generation 1).");
+    assert_eq!(
+        sent_msgs[2].1,
+        "MCP reload requested (generation 1). Nothing was reconnected: \
+         chats do not connect to MCP servers. Use the CLI for MCP tools."
+    );
     assert!(sent_msgs[3].1.contains("Reloaded installed skill commands"));
 }
 
@@ -1455,7 +1459,8 @@ async fn gateway_reload_mcp_and_status_reflect_runtime_state() {
     assert!(gw.route_message(&reload).await.is_ok());
     assert_eq!(
         sent.lock().unwrap().last().unwrap().1,
-        "MCP reload requested (generation 1)."
+        "MCP reload requested (generation 1). Nothing was reconnected: \
+         chats do not connect to MCP servers. Use the CLI for MCP tools."
     );
 
     let status = IncomingMessage {

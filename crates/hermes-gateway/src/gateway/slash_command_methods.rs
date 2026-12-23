@@ -1149,7 +1149,11 @@ impl Gateway {
                 self.send_message(
                     &incoming.platform,
                     &incoming.chat_id,
-                    &format!("MCP reload requested (generation {current})."),
+                    &format!(
+                        "MCP reload requested (generation {current}). \
+                         Nothing was reconnected: chats do not connect to MCP servers. \
+                         Use the CLI for MCP tools."
+                    ),
                     None,
                 )
                 .await?;
