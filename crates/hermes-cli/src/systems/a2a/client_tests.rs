@@ -1,11 +1,14 @@
 use std::io::{ErrorKind, Read, Write};
 use std::net::TcpListener;
 use std::thread;
+use std::time::Duration;
 
 use serde_json::json;
 
 use super::super::MAX_A2A_RESPONSE_BYTES;
-use super::{send_a2a_jsonrpc, validate_a2a_endpoint_url, A2aClientOptions};
+use super::{
+    has_valid_raw_authority, send_a2a_jsonrpc, validate_a2a_endpoint_url, A2aClientOptions,
+};
 
 fn loopback_opts() -> A2aClientOptions {
     A2aClientOptions {
@@ -106,6 +109,35 @@ fn validate_endpoint_blocks_all_non_public_ip_and_authority_cases() {
     assert!(super::build_a2a_client(false).is_ok());
 }
 
+#[test]
+fn raw_authority_check_refuses_each_malformed_form_by_itself() {
+    for authority in [
+        "",
+        "user@example.com",
+        "example%2ecom",
+        "exa\\mple.com",
+        ":443",
+        "exa mple.com",
+        "exa\u{1}mple.com",
+        "example.com:",
+        "example.com:0443",
+        "example.com:65536",
+        "[::1",
+        "[::1]junk",
+    ] {
+        assert!(
+            !has_valid_raw_authority(&format!("https://{authority}/a2a")),
+            "must refuse {authority:?}"
+        );
+    }
+    for authority in ["example.com", "example.com:443", "[::1]", "[::1]:9127"] {
+        assert!(
+            has_valid_raw_authority(&format!("https://{authority}/a2a")),
+            "must accept {authority:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn outbound_loopback_opt_in_rejects_malformed_and_strips_transport_url() {
     let blocked_loopback = [
@@ -147,8 +179,11 @@ async fn outbound_refuses_302_redirect_without_contacting_target() {
          Content-Length: 0\r\nConnection: close\r\n\r\n"
     );
     let (url, handle) = spawn_raw_responder(raw_302.into_bytes());
-    let err = send_a2a_jsonrpc(&url, "tasks/get", json!({"id": "1"}), &loopback_opts())
+    let opts = loopback_opts();
+    let send = send_a2a_jsonrpc(&url, "tasks/get", json!({"id": "1"}), &opts);
+    let err = tokio::time::timeout(Duration::from_secs(10), send)
         .await
+        .expect("a followed redirect would wait on the silent target")
         .expect_err("302 redirect must fail");
     assert!(
         err.to_string().contains("redirect"),

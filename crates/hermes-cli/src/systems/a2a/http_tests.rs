@@ -1,15 +1,16 @@
-use std::io::{self, Read, Write};
+use std::io::{self, ErrorKind, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hermes_core::AgentError;
 use serde_json::{json, Value};
 
 use super::super::{A2aServerState, A2A_PATH, MAX_A2A_REQUEST_BYTES};
 use super::{
-    handle_stream, handle_stream_with_timeout, parse_http_head, serve_incoming, serve_listener,
-    serve_listener_with_policy,
+    handle_stream, handle_stream_with_timeout, io_before, parse_http_head, read_http_request,
+    serve_incoming, serve_listener, serve_listener_with_policy, ACCEPT_RETRY_PAUSE,
+    MAX_CONNECTIONS, REQUEST_IO_TIMEOUT,
 };
 
 fn spawn_server(
@@ -34,6 +35,11 @@ fn split_http_json(raw: &str) -> (&str, Value) {
     let (head, body) = raw.split_once("\r\n\r\n").expect("HTTP separator");
     let parsed: Value = serde_json::from_str(body).expect("JSON body");
     (head, parsed)
+}
+
+fn padded_head(len: usize) -> String {
+    let start = "GET /healthz HTTP/1.1\r\nX-Pad: ";
+    format!("{start}{}", "a".repeat(len - start.len()))
 }
 
 fn assert_head_rejected(raw: &[u8], expected_status: u16, expected_error: &str) {
@@ -70,6 +76,11 @@ fn parse_http_head_rejects_malformed_lines_and_headers() {
         b"GET\t/healthz HTTP/1.1\r\nHost: 127.0.0.1",
         b"GET  /healthz HTTP/1.1\r\nHost: 127.0.0.1",
         b"GET /healthz HTTP/1.9\r\nHost: 127.0.0.1",
+        b"GET /health\x01z HTTP/1.1\r\nHost: 127.0.0.1",
+        b"GET /health\x7fz HTTP/1.1\r\nHost: 127.0.0.1",
+        b" /healthz HTTP/1.1\r\nHost: 127.0.0.1",
+        b"G(T /healthz HTTP/1.1\r\nHost: 127.0.0.1",
+        b"GET  HTTP/1.1\r\nHost: 127.0.0.1",
         b"GET /healthz HTTP/1.1\r\nBadHeaderNoColon",
         b"GET /healthz HTTP/1.1\r\nX-Bad: \xff",
     ];
@@ -97,11 +108,8 @@ fn read_http_request_handles_431_eof_incomplete_and_truncated_body() {
 
     drop(TcpStream::connect(addr).expect("connect empty eof"));
 
-    let huge = format!(
-        "GET /healthz HTTP/1.1\r\nX-Pad: {}\r\n\r\n",
-        "a".repeat(17_000)
-    );
-    let raw_431 = raw_bytes_http(addr, huge.as_bytes());
+    // The server reads every byte of this head, so its close cannot reset the reply.
+    let raw_431 = raw_bytes_http(addr, padded_head(16_388).as_bytes());
     let (head_431, body_431) = split_http_json(&raw_431);
     assert!(head_431.starts_with("HTTP/1.1 431"), "{head_431}");
     assert_eq!(body_431["error"], "headers_too_large");
@@ -133,6 +141,32 @@ fn read_http_request_handles_431_eof_incomplete_and_truncated_body() {
     assert_eq!(body_trunc["error"], "truncated_body");
 
     server.join().expect("join server").expect("server ok");
+}
+
+#[test]
+fn a_head_of_exactly_16_kib_is_accepted() {
+    let (addr, server) = spawn_server(A2aServerState::default(), 1);
+    let raw = raw_bytes_http(addr, format!("{}\r\n\r\n", padded_head(16_384)).as_bytes());
+    assert!(raw.starts_with("HTTP/1.1 200 OK"), "{raw}");
+    server.join().expect("join server").expect("server ok");
+}
+
+#[test]
+fn read_http_request_stops_at_the_declared_body_length() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind body listener");
+    let addr = listener.local_addr().expect("body addr");
+    let mut client = TcpStream::connect(addr).expect("connect body client");
+    let body = "b".repeat(6_000);
+    let raw = format!(
+        "POST {A2A_PATH} HTTP/1.1\r\nContent-Length: {}\r\n\r\n{body}extra",
+        body.len()
+    );
+    client.write_all(raw.as_bytes()).expect("write body");
+    let (mut server, _) = listener.accept().expect("accept body client");
+    let Ok(Some(request)) = read_http_request(&mut server, REQUEST_IO_TIMEOUT) else {
+        panic!("a complete request must be read");
+    };
+    assert_eq!(request.body, body.as_bytes());
 }
 
 #[test]
@@ -168,7 +202,7 @@ fn read_http_request_handles_413_and_multichunk_body() {
     multi.read_to_string(&mut multi_resp).expect("read multi");
     let (head_multi, body_multi) = split_http_json(&multi_resp);
     assert!(head_multi.starts_with("HTTP/1.1 200 OK"), "{head_multi}");
-    assert_eq!(body_multi["result"]["state"], "completed");
+    assert_eq!(body_multi["result"]["state"], "submitted");
 
     server.join().expect("join server").expect("server ok");
 }
@@ -249,6 +283,7 @@ fn daemon_mode_recovers_after_broken_client_and_handle_stream_serves() {
     });
     let (mut srv, _) = direct.accept().expect("accept direct");
     handle_stream(&mut srv, &A2aServerState::default()).expect("handle direct");
+    drop(srv);
     assert!(client
         .join()
         .expect("join direct")
@@ -269,22 +304,77 @@ fn make_reset_stream() -> TcpStream {
 }
 
 #[test]
-fn slowloris_zero_timeout_returns_408() {
+fn a_reply_is_not_written_after_its_deadline() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind zero-timeout listener");
     let addr = listener.local_addr().expect("zero-timeout addr");
-    let server = thread::spawn(move || {
-        let (mut stream, _) = listener.accept().expect("accept zero-timeout");
-        handle_stream_with_timeout(&mut stream, &A2aServerState::default(), Duration::ZERO)
-    });
     let mut client = TcpStream::connect(addr).expect("connect zero-timeout");
+    let (mut stream, _) = listener.accept().expect("accept zero-timeout");
+    let err = handle_stream_with_timeout(&mut stream, &A2aServerState::default(), Duration::ZERO)
+        .expect_err("an expired deadline must stop the reply");
+    assert!(
+        err.to_string().contains("write agent-card response"),
+        "{err}"
+    );
+    drop(stream);
     let mut response = String::new();
     client
         .read_to_string(&mut response)
         .expect("read zero-timeout response");
-    let (head, body) = split_http_json(&response);
-    assert!(head.starts_with("HTTP/1.1 408 Request Timeout"), "{head}");
-    assert_eq!(body["error"], "request_timeout");
-    server.join().expect("join zero-timeout").expect("ok");
+    assert_eq!(response, "");
+}
+
+#[test]
+fn io_before_retries_an_interrupted_call_and_stops_at_the_deadline() {
+    let mut outcomes: Vec<io::Result<usize>> = vec![Ok(3), Err(ErrorKind::Interrupted.into())];
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let count = io_before(deadline, |_| outcomes.pop().expect("one retry only"));
+    assert_eq!(count.expect("call after the interruption"), 3);
+
+    let expired = io_before(Instant::now(), |_| Ok(1)).expect_err("deadline has passed");
+    assert_eq!(expired.kind(), ErrorKind::TimedOut);
+}
+
+#[test]
+fn serve_listener_refuses_a_public_listener_without_a_token() {
+    let listener = TcpListener::bind("0.0.0.0:0").expect("bind wildcard listener");
+    // Accepting fails at once instead of waiting for a client.
+    listener.set_nonblocking(true).expect("nonblocking");
+    let open = serve_listener(&listener, Some(1), &A2aServerState::default())
+        .expect_err("a public listener needs a token");
+    assert!(
+        open.to_string().contains("refusing non-loopback A2A bind"),
+        "{open}"
+    );
+
+    let authed = A2aServerState::new(Some("s3cr3t".to_string()));
+    let accepting = serve_listener(&listener, Some(1), &authed).expect_err("no client connects");
+    assert!(
+        accepting.to_string().contains("accept agent-card"),
+        "{accepting}"
+    );
+}
+
+#[test]
+fn stalled_clients_do_not_block_another_client() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind shared listener");
+    let addr = listener.local_addr().expect("shared addr");
+    thread::spawn(move || serve_listener(&listener, None, &A2aServerState::default()));
+    let _stalled: Vec<TcpStream> = (1..MAX_CONNECTIONS)
+        .map(|_| TcpStream::connect(addr).expect("connect stalled client"))
+        .collect();
+
+    let mut healthy = TcpStream::connect(addr).expect("connect healthy client");
+    healthy
+        .set_read_timeout(Some(REQUEST_IO_TIMEOUT / 2))
+        .expect("set read timeout");
+    healthy
+        .write_all(b"GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+        .expect("write healthy request");
+    let mut response = String::new();
+    healthy
+        .read_to_string(&mut response)
+        .expect("reply while the other clients stall");
+    assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
 }
 
 #[test]
@@ -343,4 +433,20 @@ fn serve_incoming_recovers_errors_in_daemon_mode() {
     .expect("daemon recovery must survive accept and stream errors");
     let resp = client.join().expect("join recovery client");
     assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+}
+
+#[test]
+fn daemon_mode_pauses_after_a_failed_accept() {
+    let failures = (0..2).map(|_| Err(io::Error::other("no free file handles")));
+    let started = Instant::now();
+    serve_incoming(
+        failures,
+        None,
+        true,
+        &A2aServerState::default(),
+        REQUEST_IO_TIMEOUT,
+    )
+    .expect("daemon mode survives failed accepts");
+    // Only the lower limit matters, so a slow machine cannot fail this.
+    assert!(started.elapsed() >= ACCEPT_RETRY_PAUSE);
 }

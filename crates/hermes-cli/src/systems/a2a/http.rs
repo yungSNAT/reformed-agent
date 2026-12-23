@@ -1,17 +1,22 @@
 //! Strict HTTP/1.x framing, monotonic request deadlines and listener serving.
 
-use std::io::{ErrorKind, Read, Write};
+use std::io::{self, ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use hermes_core::AgentError;
 use serde_json::json;
 
-use super::auth::authorize_a2a_request;
+use super::auth::{authorize_a2a_request, validate_a2a_bind};
 use super::{dispatch_a2a_jsonrpc, A2aServerState, A2A_PATH, MAX_A2A_REQUEST_BYTES};
 
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const REQUEST_IO_TIMEOUT: Duration = Duration::from_secs(10);
+/// Connections served at once, so one stalled client cannot block the others.
+const MAX_CONNECTIONS: usize = 16;
+/// Wait after a failed accept, so a lasting fault cannot keep every thread busy.
+const ACCEPT_RETRY_PAUSE: Duration = Duration::from_millis(100);
 
 struct ParsedRequest {
     method: String,
@@ -54,18 +59,36 @@ pub(super) fn unauthorized_reply() -> HttpReply {
 }
 
 /// Serves agent-card, health and `POST /a2a` JSON-RPC traffic on `listener`.
+///
+/// Refuses a listener bound beyond loopback when `state` holds no Bearer token.
+/// Without `max_requests` it runs until the process ends.
 pub fn serve_listener(
     listener: &TcpListener,
     max_requests: Option<usize>,
     state: &A2aServerState,
 ) -> Result<(), AgentError> {
-    serve_listener_with_policy(
-        listener,
-        max_requests,
-        max_requests.is_none(),
-        state,
-        REQUEST_IO_TIMEOUT,
-    )
+    let addr = listener
+        .local_addr()
+        .map_err(|err| AgentError::Io(format!("read A2A listener addr: {err}")))?;
+    validate_a2a_bind(&addr.ip().to_string(), state.auth_token())?;
+    let serve = || {
+        serve_listener_with_policy(
+            listener,
+            max_requests,
+            max_requests.is_none(),
+            state,
+            REQUEST_IO_TIMEOUT,
+        )
+    };
+    if max_requests.is_some() {
+        return serve();
+    }
+    thread::scope(|scope| {
+        for _ in 1..MAX_CONNECTIONS {
+            scope.spawn(serve);
+        }
+        serve()
+    })
 }
 
 pub(super) fn serve_listener_with_policy(
@@ -99,6 +122,7 @@ where
             Ok(stream) => stream,
             Err(err) if daemon_recovery => {
                 tracing::warn!("A2A listener accept failed: {err}");
+                thread::sleep(ACCEPT_RETRY_PAUSE);
                 continue;
             }
             Err(err) => {
@@ -147,10 +171,7 @@ pub(super) fn handle_stream_with_timeout(
         reply.body.len(),
         reply.body
     );
-    let _ = stream.set_write_timeout(Some(timeout));
-    stream
-        .write_all(raw.as_bytes())
-        .and_then(|()| stream.flush())
+    write_with_deadline(stream, raw.as_bytes(), Instant::now() + timeout)
         .map_err(|err| AgentError::Io(format!("write agent-card response: {err}")))?;
     let _ = stream.shutdown(Shutdown::Write);
     Ok(())
@@ -182,31 +203,53 @@ fn route_request(request: &ParsedRequest, state: &A2aServerState) -> HttpReply {
     }
 }
 
+/// Calls `op` with the time left, again if a signal interrupts it, until `deadline`.
+fn io_before(
+    deadline: Instant,
+    mut op: impl FnMut(Duration) -> io::Result<usize>,
+) -> io::Result<usize> {
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(ErrorKind::TimedOut.into());
+        }
+        match op(remaining) {
+            Err(err) if err.kind() == ErrorKind::Interrupted => {}
+            outcome => return outcome,
+        }
+    }
+}
+
 fn read_with_deadline(
     stream: &mut TcpStream,
     buf: &mut [u8],
     deadline: Instant,
 ) -> Result<usize, ReadErr> {
-    let timeout_reply = || ReadErr::Reply(err_reply(408, "Request Timeout", "request_timeout"));
-    loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(timeout_reply());
+    io_before(deadline, |remaining| {
+        stream.set_read_timeout(Some(remaining))?;
+        stream.read(buf)
+    })
+    .map_err(|err| match err.kind() {
+        ErrorKind::TimedOut | ErrorKind::WouldBlock => {
+            ReadErr::Reply(err_reply(408, "Request Timeout", "request_timeout"))
         }
-        let _ = stream.set_read_timeout(Some(remaining));
-        match stream.read(buf) {
-            Ok(count) => return Ok(count),
-            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
-            Err(err) if matches!(err.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
-                return Err(timeout_reply());
-            }
-            Err(err) => {
-                return Err(ReadErr::Io(AgentError::Io(format!(
-                    "read agent-card request: {err}"
-                ))));
-            }
-        }
+        _ => ReadErr::Io(AgentError::Io(format!("read agent-card request: {err}"))),
+    })
+}
+
+fn write_with_deadline(
+    stream: &mut TcpStream,
+    mut pending: &[u8],
+    deadline: Instant,
+) -> io::Result<()> {
+    while !pending.is_empty() {
+        let written = io_before(deadline, |remaining| {
+            stream.set_write_timeout(Some(remaining))?;
+            stream.write(pending)
+        })?;
+        pending = &pending[written..];
     }
+    Ok(())
 }
 
 fn read_http_request(

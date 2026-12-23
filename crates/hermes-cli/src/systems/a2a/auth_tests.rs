@@ -39,6 +39,7 @@ fn bind_validation_and_ipv6_formatting() {
     assert_eq!(format_bind_addr("::1", 9127), "[::1]:9127");
     assert_eq!(format_bind_addr("[::1]", 9127), "[::1]:9127");
     assert_eq!(format_bind_addr("127.0.0.1", 9127), "127.0.0.1:9127");
+    assert_eq!(format_bind_addr("[localhost]", 9127), "localhost:9127");
     for host in ["0.0.0.0", "::", "192.168.1.5", "example.com"] {
         assert!(validate_a2a_bind(host, None).is_err(), "refuse {host}");
         assert!(
@@ -83,7 +84,7 @@ async fn bearer_auth_checks_edge_cases_and_www_authenticate_header() {
     let lower = format!("{host}Authorization: bearer s3cr3t\r\n");
     let (head_lower, body_lower) = post_a2a_json(addr, &lower, body);
     assert!(head_lower.starts_with("HTTP/1.1 200 OK"), "{head_lower}");
-    assert_eq!(body_lower["result"]["state"], "completed");
+    assert_eq!(body_lower["result"]["state"], "submitted");
 
     let opts = A2aClientOptions {
         bearer_token: Some("s3cr3t".to_string()),
@@ -97,7 +98,7 @@ async fn bearer_auth_checks_edge_cases_and_www_authenticate_header() {
     )
     .await
     .expect("valid bearer roundtrip");
-    assert_eq!(ok["result"]["state"], "completed");
+    assert_eq!(ok["result"]["state"], "submitted");
 
     server.join().expect("join server").expect("server ok");
 }
@@ -129,7 +130,7 @@ fn loopback_tokenless_enforces_host_header_guards() {
     for extra in good_hosts {
         let (head, resp) = post_a2a_json(addr, extra, body);
         assert!(head.starts_with("HTTP/1.1 200 OK"), "{head}");
-        assert_eq!(resp["result"]["state"], "completed");
+        assert_eq!(resp["result"]["state"], "submitted");
     }
     server.join().expect("join server").expect("server ok");
 }
@@ -154,6 +155,6 @@ fn loopback_tokenless_enforces_origin_header_guards() {
     let valid = "Host: 127.0.0.1\r\nOrigin: http://localhost:3000\r\n";
     let (head, resp) = post_a2a_json(addr, valid, body);
     assert!(head.starts_with("HTTP/1.1 200 OK"), "{head}");
-    assert_eq!(resp["result"]["state"], "completed");
+    assert_eq!(resp["result"]["state"], "submitted");
     server.join().expect("join server").expect("server ok");
 }

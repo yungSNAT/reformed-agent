@@ -13,13 +13,11 @@ const BEARER_MAC_KEY: &[u8] = b"hermes-a2a-bearer-v1";
 /// Formats `host` and `port` as a socket bind string, bracketing bare IPv6 literals.
 #[must_use]
 pub fn format_bind_addr(host: &str, port: u16) -> String {
-    let trimmed = host.trim();
-    if trimmed.starts_with('[') && trimmed.ends_with(']') {
-        format!("{trimmed}:{port}")
-    } else if trimmed.contains(':') {
-        format!("[{trimmed}]:{port}")
+    let bare = host.trim().trim_matches(['[', ']']);
+    if bare.contains(':') {
+        format!("[{bare}]:{port}")
     } else {
-        format!("{trimmed}:{port}")
+        format!("{bare}:{port}")
     }
 }
 

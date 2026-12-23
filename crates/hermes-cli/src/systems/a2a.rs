@@ -24,6 +24,10 @@ pub const MAX_A2A_REQUEST_BYTES: usize = 1024 * 1024;
 pub const MAX_A2A_RESPONSE_BYTES: usize = 1024 * 1024;
 /// Maximum retained in-memory A2A task records.
 pub const MAX_A2A_TASKS: usize = 256;
+/// Maximum JSON size of all retained task inputs together (8 MiB).
+const MAX_A2A_STORED_INPUT_BYTES: usize = 8_388_608;
+/// Status text of a new task, which this server stores but never works on.
+const STORED_ONLY_MESSAGE: &str = "message stored; no agent is attached to this server";
 
 /// Lifecycle state of an A2A task record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,6 +72,7 @@ pub struct A2aTaskStore {
     max_tasks: usize,
     tasks: HashMap<String, A2aTaskRecord>,
     order: VecDeque<String>,
+    input_bytes: usize,
 }
 
 impl Default for A2aTaskStore {
@@ -84,6 +89,7 @@ impl A2aTaskStore {
             max_tasks: max_tasks.max(1),
             tasks: HashMap::new(),
             order: VecDeque::new(),
+            input_bytes: 0,
         }
     }
 
@@ -105,12 +111,17 @@ impl A2aTaskStore {
         self.tasks.get(id).cloned()
     }
 
-    /// Inserts a task record, evicting the oldest terminal task first when full.
+    /// Inserts a task record, evicting the oldest terminal task first when the
+    /// record count or the stored input size reaches its limit.
     pub fn insert(&mut self, record: A2aTaskRecord) -> Result<(), &'static str> {
         if self.tasks.contains_key(&record.id) {
             return Err("task id already exists");
         }
-        while self.tasks.len() >= self.max_tasks && !self.order.is_empty() {
+        let size = input_size(&record);
+        while !self.order.is_empty()
+            && (self.tasks.len() >= self.max_tasks
+                || self.input_bytes + size > MAX_A2A_STORED_INPUT_BYTES)
+        {
             let terminal_index = self.order.iter().position(|id| {
                 self.tasks
                     .get(id)
@@ -119,10 +130,11 @@ impl A2aTaskStore {
             let victim = terminal_index
                 .and_then(|index| self.order.remove(index))
                 .or_else(|| self.order.pop_front());
-            if let Some(evicted_id) = victim {
-                self.tasks.remove(&evicted_id);
+            if let Some(evicted) = victim.and_then(|id| self.tasks.remove(&id)) {
+                self.input_bytes -= input_size(&evicted);
             }
         }
+        self.input_bytes += size;
         self.order.push_back(record.id.clone());
         self.tasks.insert(record.id.clone(), record);
         Ok(())
@@ -143,6 +155,10 @@ impl A2aTaskStore {
         task.history.push(canceled);
         Ok(task.clone())
     }
+}
+
+fn input_size(record: &A2aTaskRecord) -> usize {
+    record.input.to_string().len()
 }
 
 /// Runtime state for the agent-card and A2A JSON-RPC HTTP server.
@@ -281,31 +297,17 @@ fn build_task_record(params: &Map<String, Value>) -> Result<A2aTaskRecord, &'sta
         return Err("'message' must be a non-empty string or object");
     }
     let task_id = parse_optional_task_id(params)?;
-    let blocking = params
-        .get("configuration")
-        .and_then(|config| config.get("blocking"))
-        .or_else(|| params.get("blocking"))
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
-    let timestamp = super::now_rfc3339();
-    let step = |state, text: &str| A2aTaskStatus {
-        state,
-        timestamp: timestamp.clone(),
-        message: text.to_string(),
+    // Nothing works on the task, so a blocking call has no result to wait for.
+    let status = A2aTaskStatus {
+        state: A2aTaskState::Submitted,
+        timestamp: super::now_rfc3339(),
+        message: STORED_ONLY_MESSAGE.to_string(),
     };
-    let mut history = vec![
-        step(A2aTaskState::Submitted, "task accepted"),
-        step(A2aTaskState::Working, "processing message"),
-    ];
-    if blocking {
-        history.push(step(A2aTaskState::Completed, "task completed"));
-    }
-    let status = history.last().cloned().ok_or("empty task history")?;
     Ok(A2aTaskRecord {
         id: task_id,
         state: status.state,
-        status,
-        history,
+        status: status.clone(),
+        history: vec![status],
         input: message.clone(),
     })
 }

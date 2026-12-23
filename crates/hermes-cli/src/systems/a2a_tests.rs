@@ -50,6 +50,16 @@ fn sample_task(id: &str, state: A2aTaskState) -> A2aTaskRecord {
     }
 }
 
+fn assert_stored_only(task: &Value) {
+    assert_eq!(task["state"], "submitted");
+    assert_eq!(task["status"]["state"], "submitted");
+    assert_eq!(
+        task["status"]["message"],
+        "message stored; no agent is attached to this server"
+    );
+    assert_eq!(task["history"], json!([task["status"]]));
+}
+
 #[test]
 fn agent_card_and_healthz_routes_remain_intact() {
     let (addr, server) = spawn_server(A2aServerState::default(), 2);
@@ -91,31 +101,28 @@ async fn a2a_lifecycle_send_get_cancel_and_localhost_roundtrip() {
     .await
     .expect("non-blocking send");
     let task_id = sent["result"]["id"].as_str().expect("task id").to_string();
-    assert_eq!(sent["result"]["state"], "working");
-    assert_eq!(sent["result"]["history"].as_array().map(Vec::len), Some(2));
+    assert_stored_only(&sent["result"]);
 
     let fetched = send_a2a_jsonrpc(&url, "tasks/get", json!({"id": task_id}), &opts)
         .await
         .expect("tasks/get");
-    assert_eq!(fetched["result"]["id"], task_id);
-    assert_eq!(fetched["result"]["state"], "working");
+    assert_eq!(fetched["result"], sent["result"]);
 
     let canceled = send_a2a_jsonrpc(&url, "tasks/cancel", json!({"id": task_id}), &opts)
         .await
         .expect("tasks/cancel");
     assert_eq!(canceled["result"]["state"], "canceled");
-    assert_eq!(canceled["result"]["history"][2]["state"], "canceled");
+    assert_eq!(canceled["result"]["history"][1]["state"], "canceled");
 
     let repeat = send_a2a_jsonrpc(&url, "tasks/cancel", json!({"id": task_id}), &opts)
         .await
         .expect("repeat cancel returns JSON-RPC error");
     assert_eq!(repeat["error"]["code"], -32002);
 
-    let done = send_a2a_jsonrpc(&url, "message/send", json!({"message": "finish"}), &opts)
+    let blocking = send_a2a_jsonrpc(&url, "message/send", json!({"message": "finish"}), &opts)
         .await
         .expect("blocking send");
-    assert_eq!(done["result"]["state"], "completed");
-    assert_eq!(done["result"]["history"].as_array().map(Vec::len), Some(3));
+    assert_stored_only(&blocking["result"]);
 
     server.join().expect("join server").expect("server ok");
 }
@@ -183,6 +190,26 @@ fn task_store_evicts_oldest_terminal_then_oldest_at_256() {
 }
 
 #[test]
+fn task_store_limits_the_total_size_of_stored_inputs() {
+    let mut store = A2aTaskStore::default();
+    // With its 2 quotation marks each input is 1 MiB of JSON.
+    let input = json!("x".repeat(1_048_574));
+    let insert = |index: usize| {
+        store
+            .insert(A2aTaskRecord {
+                input: input.clone(),
+                ..sample_task(&format!("big-{index}"), A2aTaskState::Completed)
+            })
+            .expect("insert large task");
+        store.len()
+    };
+    let lengths: Vec<usize> = (1..=10).map(insert).collect();
+    assert_eq!(lengths, [1, 2, 3, 4, 5, 6, 7, 8, 8, 8]);
+    assert!(store.get("big-2").is_none(), "oldest inputs evicted");
+    assert!(store.get("big-3").is_some(), "newer inputs kept");
+}
+
+#[test]
 fn dispatch_jsonrpc_validates_envelope_and_method_errors() {
     let state = A2aServerState::default();
     let cases: &[(&[u8], i64)] = &[
@@ -235,7 +262,7 @@ fn dispatch_jsonrpc_returns_32603_when_task_store_is_poisoned() {
 }
 
 #[test]
-fn dispatch_message_send_validates_params_and_top_level_blocking() {
+fn dispatch_message_send_validates_params_and_refuses_a_duplicate_id() {
     let state = A2aServerState::default();
     let long_id = "x".repeat(129);
     let invalid_params = [
@@ -256,15 +283,15 @@ fn dispatch_message_send_validates_params_and_top_level_blocking() {
         assert_eq!(resp["error"]["code"], -32602, "params={params}");
     }
 
-    let non_blocking = json!({
+    let request = json!({
         "jsonrpc": "2.0",
         "id": 2,
         "method": "message/send",
-        "params": {"id": "work-1", "message": "queued", "blocking": false}
+        "params": {"id": "work-1", "message": "queued"}
     });
-    let raw = serde_json::to_vec(&non_blocking).expect("encode non-blocking");
+    let raw = serde_json::to_vec(&request).expect("encode request");
     let first = dispatch_a2a_jsonrpc(&raw, &state);
-    assert_eq!(first["result"]["state"], "working");
+    assert_stored_only(&first["result"]);
 
     let duplicate = dispatch_a2a_jsonrpc(&raw, &state);
     assert_eq!(duplicate["error"]["code"], -32602);

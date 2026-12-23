@@ -1,12 +1,13 @@
 //! SSRF-guarded outbound A2A JSON-RPC 2.0 HTTP client.
 
 use std::fmt;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 use std::time::Duration;
 
 use hermes_core::AgentError;
-use hermes_tools::tools::url_safety::SafePublicDnsResolver;
+use hermes_tools::tools::url_safety::{
+    validate_checked_url, CheckedGetOptions, SafeFetchClient, SafePublicDnsResolver,
+};
 use reqwest::redirect::Policy;
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -50,7 +51,6 @@ fn has_valid_raw_authority(raw: &str) -> bool {
         || authority.contains('%')
         || authority.contains('\\')
         || authority.starts_with(':')
-        || authority.ends_with(':')
         || authority
             .chars()
             .any(|ch| ch.is_whitespace() || ch.is_control())
@@ -73,61 +73,20 @@ fn has_valid_raw_authority(raw: &str) -> bool {
         && port.parse::<u16>().is_ok()
 }
 
-fn is_non_public_ipv4(ip: Ipv4Addr) -> bool {
-    let octets = ip.octets();
-    let [a, b, c, _] = octets;
-    ip.is_private()
-        || ip.is_loopback()
-        || ip.is_link_local()
-        || ip.is_unspecified()
-        || ip.is_multicast()
-        || ip.is_broadcast()
-        || ip.is_documentation()
-        || octets == [168, 63, 129, 16]
-        || a == 0
-        || a >= 240
-        || (a == 100 && (64..=127).contains(&b))
-        || (a == 198 && (18..=19).contains(&b))
-        || (a == 192 && ((b == 0 && c == 0) || (b == 88 && c == 99)))
-}
-
-fn is_non_public_ipv6(ip: Ipv6Addr) -> bool {
-    let segments = ip.segments();
-    let embedded = match segments {
-        [0x2002, high, low, ..] => Some(Ipv4Addr::from((u32::from(high) << 16) | u32::from(low))),
-        [0x64, 0xff9b, 0, 0, 0, 0, ..] => Some(Ipv4Addr::from(u128::from(ip) as u32)),
-        _ => ip.to_ipv4(),
+/// Applies the strict public-only rules shared with the other fetch tools, plus
+/// the names that always mean this machine.
+fn is_blocked_remote_url(raw: &str, url: &reqwest::Url) -> bool {
+    let connect_timeout = Duration::from_secs(CLIENT_TIMEOUTS.0);
+    let options = CheckedGetOptions {
+        total_timeout: connect_timeout,
+        max_redirects: 0,
+        max_bytes: MAX_A2A_RESPONSE_BYTES as u64,
+        enforce_website_policy: false,
     };
-    if let Some(ipv4) = embedded {
-        return is_non_public_ipv4(ipv4);
-    }
-    (segments[0] & 0xe000) != 0x2000
-        || (segments[0] == 0x2001 && (segments[1] < 0x0200 || segments[1] == 0x0db8))
-        || (segments[0] == 0x3fff && (segments[1] & 0xf000) == 0)
-}
-
-fn is_blocked_remote_host(host: &str) -> bool {
-    let normalized = host
-        .trim_matches(['[', ']'])
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
-    if normalized.is_empty()
-        || normalized == "localhost"
-        || normalized.ends_with(".localhost")
-        || matches!(
-            normalized.as_str(),
-            "localhost.localdomain"
-                | "metadata.google.internal"
-                | "metadata.goog"
-                | "metadata.internal"
-        )
-    {
-        return true;
-    }
-    normalized.parse::<IpAddr>().is_ok_and(|ip| match ip {
-        IpAddr::V4(ipv4) => is_non_public_ipv4(ipv4),
-        IpAddr::V6(ipv6) => is_non_public_ipv6(ipv6),
-    })
+    let checked = SafeFetchClient::strict(connect_timeout)
+        .and_then(|client| validate_checked_url(&client, raw, options));
+    let host = url.host_str().unwrap_or_default().trim_end_matches('.');
+    checked.is_err() || host.ends_with(".localhost") || host == "localhost.localdomain"
 }
 
 /// Validates an outbound A2A endpoint URL with fail-closed SSRF protection.
@@ -142,7 +101,6 @@ pub fn validate_a2a_endpoint_url(
     }
     let (url, loopback) = crate::http_client::parse_endpoint_url(raw)
         .map_err(|reason| AgentError::Config(format!("invalid A2A endpoint URL: {reason}")))?;
-    let host = url.host_str().unwrap_or_default();
     if loopback {
         return allow_loopback_http.then_some((url, true)).ok_or_else(|| {
             AgentError::Config(
@@ -155,7 +113,7 @@ pub fn validate_a2a_endpoint_url(
             "A2A endpoint blocked: non-loopback target requires https://".to_string(),
         ));
     }
-    if is_blocked_remote_host(host) {
+    if is_blocked_remote_url(raw, &url) {
         return Err(AgentError::Config(
             "A2A endpoint blocked: private, internal or reserved destination".to_string(),
         ));
