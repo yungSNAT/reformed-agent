@@ -23,8 +23,6 @@ use serde_json::Value;
 
 use super::AuthStore;
 
-const MAX_CORRUPT_COPIES: usize = 8;
-const CORRUPT_SUFFIX: &str = ".corrupt";
 const CORRUPT_TEMP_MARKER: &str = ".corrupt.tmp-";
 
 pub(super) static PRESERVE_ATTEMPT: AtomicU64 = AtomicU64::new(0);
@@ -40,12 +38,8 @@ pub(super) fn slot_paths(target: &Path) -> (PathBuf, String, Vec<PathBuf>) {
         .and_then(|n| n.to_str())
         .unwrap_or("auth.json")
         .to_string();
-    let mut slots = Vec::with_capacity(MAX_CORRUPT_COPIES);
-    slots.push(parent.join(format!("{base}{CORRUPT_SUFFIX}")));
-    for idx in 1..MAX_CORRUPT_COPIES {
-        slots.push(parent.join(format!("{base}{CORRUPT_SUFFIX}.{idx}")));
-    }
-    (parent, base, slots)
+    let slots = hermes_config::file_safety::corrupt_copies(&parent.join(&base));
+    (parent, base, slots.into())
 }
 
 #[cfg(unix)]
@@ -193,7 +187,7 @@ pub(super) fn preserve_corrupt_bytes(target: &Path, bytes: &[u8]) -> io::Result<
     let slot = vacant.ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::AlreadyExists,
-            format!("all {MAX_CORRUPT_COPIES} corrupt auth backup slots are occupied"),
+            format!("all {} corrupt auth backup slots are occupied", slots.len()),
         )
     })?;
     write_and_publish_slot(&parent, &base, &slot, bytes)

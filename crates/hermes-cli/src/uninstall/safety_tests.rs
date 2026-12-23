@@ -207,6 +207,19 @@ fn inode_alias_check_catches_protected_prefix_and_allows_normal_sibling() {
 }
 
 #[test]
+fn damaged_sign_in_copies_are_kept_as_the_store_is() {
+    for kept in [
+        "auth.json",
+        "auth.json.corrupt",
+        "auth.json.corrupt.1",
+        "Auth.json.corrupt.7",
+    ] {
+        assert!(is_preserved_entry(OsStr::new(kept)), "{kept}");
+    }
+    assert!(!is_preserved_entry(OsStr::new("auth.json.bak")));
+}
+
+#[test]
 fn state_db_family_matches_suffixes_including_raw_non_utf8() {
     assert!(is_state_db_family(OsStr::new("state.db")));
     assert!(is_state_db_family(OsStr::new("state.db-wal")));

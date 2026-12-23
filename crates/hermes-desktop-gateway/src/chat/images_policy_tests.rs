@@ -117,6 +117,8 @@ const REFUSED_SENSITIVE_PATHS: &[&str] = &[
     "id_dsa",
     "authorized_keys",
     "auth.json",
+    "auth.json.corrupt",
+    "Auth.json.corrupt.7",
     "mcp_auth.json",
     "hub_token",
     "vault.json.enc",

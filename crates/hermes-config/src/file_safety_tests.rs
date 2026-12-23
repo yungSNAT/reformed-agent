@@ -106,6 +106,65 @@ fn refuses_each_credential_file_in_the_home_only() {
 }
 
 #[test]
+fn refuses_every_copy_of_a_damaged_sign_in_store() {
+    let fx = fixture();
+    let odd_case = fx.home.join("Auth.JSON.Corrupt.7");
+    let error = check(&fx, &odd_case, true).expect("folded names match");
+    assert!(error.contains("credential store"), "{error}");
+    assert_eq!(check(&fx, &odd_case, false), None);
+
+    let canonical_home = std::fs::canonicalize(&fx.home).expect("canonical home");
+    let guard = ReadSafetyGuard::for_home(&fx.home, cfg!(windows), FOLD_CASE);
+    for name in [
+        "auth.json.corrupt",
+        "auth.json.corrupt.1",
+        "auth.json.corrupt.7",
+        "auth.json.corrupt.tmp-4321-0",
+    ] {
+        let path = touch(&fx.home.join(name)).to_path_buf();
+        let dotted = fx.home.join("missing").join("..").join(name);
+        for spelling in [&path, &dotted] {
+            assert!(blocked(&fx, spelling).contains("credential store"));
+        }
+        let listed = canonical_home.join(name);
+        assert!(guard.is_resolved_entry_blocked(&listed, false), "{name}");
+        allowed(&fx, touch(&fx.outside.join(name)));
+    }
+    for name in ["auth.json.corrupted", "auth.json.corrupt-notes.md"] {
+        allowed(&fx, touch(&fx.home.join(name)));
+    }
+
+    let bases = [r"c:\users\me\auth.json.corrupt".to_string()];
+    for raw in [
+        r"\\?\C:\Users\Me\Auth.json.corrupt.7",
+        "C:/Users/Me/auth.json.CORRUPT.7",
+    ] {
+        let key = deny_key(Path::new(raw), true, true);
+        assert!(matches_any_base(&key, &bases, true), "{raw}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn refuses_damaged_copies_kept_beside_a_linked_sign_in_store() {
+    let fx = fixture();
+    let store = touch(&fx.outside.join("store.json")).to_path_buf();
+    std::os::unix::fs::symlink(&store, fx.home.join("auth.json")).expect("store link");
+    let copies = [
+        fx.outside.join("store.json.corrupt"),
+        fx.outside.join("store.json.corrupt.7"),
+        fx.home.join("auth.json.corrupt.1"),
+    ];
+    for copy in &copies {
+        assert!(blocked(&fx, touch(copy)).contains("credential store"));
+    }
+    let alias = fx.outside.join("alias.txt");
+    std::os::unix::fs::symlink(&copies[2], &alias).expect("copy link");
+    assert!(blocked(&fx, &alias).contains("credential store"));
+    allowed(&fx, touch(&fx.outside.join("store.json.corrupted")));
+}
+
+#[test]
 fn refuses_each_credential_tree_and_its_files() {
     let fx = fixture();
     for name in CREDENTIAL_DIRS {

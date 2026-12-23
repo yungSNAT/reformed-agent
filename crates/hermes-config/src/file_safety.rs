@@ -44,12 +44,32 @@ const PROJECT_ENV_NAMES: &[&str] = &[
     ".envrc",
 ];
 
+/// Added to a sign-in store's name to name the copies that a credential save keeps of a damaged
+/// store: `<name>.corrupt`, `<name>.corrupt.1` and so on, and `<name>.corrupt.tmp-...` whilst a
+/// copy is written.
+const CORRUPT_SUFFIX: &str = ".corrupt";
+
+/// How the name of every copy of a damaged `auth.json` starts.
+pub const CORRUPT_AUTH_COPY: &str = "auth.json.corrupt";
+
+/// Where a credential save keeps up to 8 copies of a damaged store at `store`, in order of use.
+pub fn corrupt_copies(store: &Path) -> [PathBuf; 8] {
+    std::array::from_fn(|slot| {
+        let mut name = store.as_os_str().to_owned();
+        name.push(CORRUPT_SUFFIX);
+        if slot > 0 {
+            name.push(format!(".{slot}"));
+        }
+        PathBuf::from(name)
+    })
+}
+
 /// Credential files under each Hermes home (the root's and every profile's). From `mcp_auth.json` on they are
 /// this fork's: MCP server tokens, the skills hub token, paired devices' shared
 /// secrets and the memory providers' API keys.
 const CREDENTIAL_FILES: &[&str] = &[
     "auth.json",
-    "auth.json.corrupt",
+    CORRUPT_AUTH_COPY,
     "auth.lock",
     ".anthropic_oauth.json",
     ".env",
@@ -260,7 +280,12 @@ impl ReadSafetyGuard {
             Vec::with_capacity(homes.len() * (CREDENTIAL_DIRS.len() + CREDENTIAL_FILES.len()));
         for home in homes {
             for name in CREDENTIAL_DIRS.iter().chain(CREDENTIAL_FILES.iter()) {
-                credential_bases.push(resolve_key(&home_path(home, name))?);
+                let base = resolve_key(&home_path(home, name))?;
+                if *name == "auth.json" {
+                    // A linked store's damaged copies are kept beside the file it leads to.
+                    credential_bases.push(format!("{base}{CORRUPT_SUFFIX}"));
+                }
+                credential_bases.push(base);
             }
         }
         Ok((hub_bases, credential_bases))
@@ -456,13 +481,15 @@ fn read_block_error_in(
     ReadSafetyGuard::for_home(hermes_home, windows, fold_case).read_block_error(path)
 }
 
+/// Whether `target` is one of `bases` or below it. The base for a damaged store's first copy also
+/// stands for the later ones, which add `.` and more to its name.
 fn matches_any_base(target: &str, bases: &[String], windows: bool) -> bool {
     let sep = if windows { '\\' } else { '/' };
     bases.iter().any(|base| {
         target == base
-            || target
-                .strip_prefix(base.as_str())
-                .is_some_and(|rest| rest.starts_with(sep))
+            || target.strip_prefix(base.as_str()).is_some_and(|rest| {
+                rest.starts_with(sep) || (rest.starts_with('.') && base.ends_with(CORRUPT_SUFFIX))
+            })
     })
 }
 

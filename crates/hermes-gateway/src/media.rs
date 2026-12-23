@@ -300,7 +300,10 @@ fn path_under_denied_prefix(resolved: &Path, policy: &MediaDeliveryPolicy) -> bo
     // Copies the CLI keeps of a damaged `auth.json` hold its tokens: `auth.json.corrupt`,
     // `auth.json.corrupt.1` and so on.
     let name = resolved.file_name().unwrap_or_default().to_string_lossy();
-    if name.to_ascii_lowercase().starts_with("auth.json.corrupt") {
+    if name
+        .to_ascii_lowercase()
+        .starts_with(hermes_config::file_safety::CORRUPT_AUTH_COPY)
+    {
         return true;
     }
     let home = policy

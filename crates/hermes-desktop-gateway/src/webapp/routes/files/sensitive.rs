@@ -39,7 +39,7 @@ pub(crate) const SENSITIVE_FILES: [&str; 32] = [
 
 /// Start of the name of each copy the CLI keeps of a damaged `auth.json`: this name alone, or with
 /// a number or a staging mark after it. Matched like [`SENSITIVE_FILES`].
-pub(crate) const CORRUPT_AUTH_COPY: &str = "auth.json.corrupt";
+pub(crate) use hermes_config::file_safety::CORRUPT_AUTH_COPY;
 
 /// Private key, certificate bundle, and password store file extensions, matched
 /// case-insensitively on any path component (after stripping Windows trailing dots and spaces).

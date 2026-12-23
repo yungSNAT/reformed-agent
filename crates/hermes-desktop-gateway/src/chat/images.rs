@@ -388,6 +388,7 @@ fn has_sensitive_dir(normals: &[String]) -> bool {
 
 fn is_sensitive_leaf(name: &str) -> bool {
     SENSITIVE_FILES.contains(&name)
+        || name.starts_with(hermes_config::file_safety::CORRUPT_AUTH_COPY)
         || name
             .rsplit_once('.')
             .is_some_and(|(_, ext)| SENSITIVE_EXTENSIONS.contains(&ext))
