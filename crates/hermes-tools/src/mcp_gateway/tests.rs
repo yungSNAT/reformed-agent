@@ -563,6 +563,25 @@ fn full_search_accepts_an_exact_batch_and_rejects_one_byte_less() {
 }
 
 #[test]
+fn index_keeps_the_whole_word_match_when_only_one_card_fits() {
+    let partial = tool_schema("mcp_a_reading", "Read", JsonSchema::new("object"));
+    let exact = tool_schema("mcp_z_read", "账", JsonSchema::new("object"));
+    let find = |max| search(vec![&partial, &exact], "read", 2, SearchDetail::Index, max).unwrap();
+    let full = find(usize::MAX);
+    let both: Value = serde_json::from_str(&full).unwrap();
+    assert_eq!(both["tools"][0]["name"], exact.name);
+    assert_eq!(both["tools"][1]["name"], partial.name);
+    assert_eq!(find(full.len()), full);
+
+    // The second card needs a comma. Both responses need closing brackets.
+    let one = json!({"detail": "index", "total": 2, "tools": [both["tools"][0]]});
+    for budget in [one.to_string().len(), full.len() - 1] {
+        let result: Value = serde_json::from_str(&find(budget)).unwrap();
+        assert_eq!(result, one, "{budget} bytes");
+    }
+}
+
+#[test]
 fn index_marks_a_missing_nested_schema_even_when_every_label_fits() {
     let parameters = json!({
         "type": "object",
