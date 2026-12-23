@@ -6,6 +6,10 @@ description: "Connect Hermes Agent to the Yuanbao enterprise messaging platform 
 
 # Yuanbao
 
+:::warning Not included
+Reformed Agent does not include a Yuanbao adapter yet. This page describes upstream Hermes Agent.
+:::
+
 Connect Hermes to [Yuanbao](https://yuanbao.tencent.com/), Tencent's enterprise messaging platform. The adapter uses a WebSocket gateway for real-time message delivery and supports both direct (C2C) and group conversations.
 
 :::info

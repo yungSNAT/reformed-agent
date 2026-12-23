@@ -29,7 +29,7 @@ This drops you into the setup wizard, which will prompt you for your provider cr
 
 ## Running in gateway mode
 
-Once configured, run the container in the background as a persistent gateway (Telegram, Discord, Slack, WhatsApp, etc.):
+Once configured, run the container in the background as a persistent gateway (Telegram, DingTalk, Weixin, etc.):
 
 ```sh
 docker run -d \

@@ -15,7 +15,7 @@ Use this guide to run Reformed Agent inside WSL2. To install the native Windows 
 - You already have a WSL2 environment and don't want to maintain a second install.
 
 **When native is fine (or better):**
-- Interactive chat, gateway (Telegram/Discord/etc.), cron scheduler, browser tool, MCP servers, and most Hermes features all run natively on Windows.
+- Interactive chat, gateway (Telegram, DingTalk, etc.), cron scheduler, browser tool, MCP servers, and most Hermes features all run natively on Windows.
 - You don't want to think about crossing the WSL↔Windows boundary every time you reference a file or open a URL.
 
 In WSL2 there are effectively two computers in play: your Windows host, and a Linux VM managed by WSL.  Most confusion comes from not being sure which one you're on at any moment.

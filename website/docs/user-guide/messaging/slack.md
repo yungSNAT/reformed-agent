@@ -1,10 +1,14 @@
 ---
 sidebar_position: 4
 title: "Slack"
-description: "Set up Hermes Agent as a Slack bot using Socket Mode"
+description: "Send messages from Reformed Agent to Slack (send only for now)"
 ---
 
 # Slack Setup
+
+:::warning Send only for now
+Reformed Agent can send messages to Slack, such as cron results, but does not receive them: the bot never sees or answers a message. What this page says about Socket Mode, chatting, mentions, commands, sessions and incoming voice messages or files describes upstream Hermes Agent.
+:::
 
 Connect Hermes Agent to Slack as a bot using Socket Mode. Socket Mode uses WebSockets instead of
 public HTTP endpoints, so your Hermes instance doesn't need to be publicly accessible — it works

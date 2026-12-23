@@ -421,6 +421,13 @@ async fn gateway_registration_skips_incomplete_configs_and_keeps_configured_adap
             + usize::from(cfg!(feature = "gateway-weixin"))
             + usize::from(cfg!(feature = "gateway-wecom-callback"))
     );
+    // Only a receiving adapter has an inbound task, so the send-only list must
+    // name every other one.
+    let receiving = registered
+        .iter()
+        .filter(|name| !hermes_gateway::platforms::is_send_only(name))
+        .count();
+    assert_eq!(receiving, sidecars.len());
     for sidecar in sidecars {
         sidecar.abort();
         assert!(sidecar.await.unwrap_err().is_cancelled());

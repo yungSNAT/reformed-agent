@@ -110,7 +110,7 @@ Hermes Agent itself is **free and open-source** (MIT license). You pay only for 
 
 ### Can multiple people use one instance?
 
-Yes. The [messaging gateway](../user-guide/messaging/index.md) lets multiple users interact with the same Hermes Agent instance via Telegram, Discord, Slack, WhatsApp, or Home Assistant. Access is controlled through allowlists (specific user IDs) and DM pairing (first user to message claims access).
+Yes. The [messaging gateway](../user-guide/messaging/index.md) lets multiple users interact with the same Hermes Agent instance via Telegram, DingTalk, Weixin or WeCom Callback. Access is controlled through allowlists (specific user IDs) and DM pairing (first user to message claims access).
 
 ### What's the difference between memory and skills?
 
@@ -412,7 +412,8 @@ reformed logs
 **Solution:**
 - Verify your bot token is valid with `reformed gateway setup`
 - Check gateway logs: `reformed logs`
-- For webhook-based platforms (Slack, WhatsApp), ensure your server is publicly accessible
+- Discord, Slack, WhatsApp and the other send-only platforms do not receive messages yet, so the bot never answers there; `reformed status` marks them '(send only)'
+- For webhook-based platforms (WeCom Callback), ensure your server is publicly accessible
 
 #### Allowlist confusion — who can talk to the bot?
 
@@ -681,7 +682,7 @@ See [Subagent Delegation](../user-guide/features/delegation.md) for more on how 
 
 3. **Use separate numbers.** If you need truly independent agents, pair each profile with its own WhatsApp number. Virtual numbers from services like Google Voice work for this.
 
-4. **Use Telegram or Discord instead.** These platforms support per-chat binding more naturally — each Telegram group or Discord channel gets its own session, and you can run multiple bot tokens (one per profile) on the same account.
+4. **Use Telegram instead.** It supports per-chat binding more naturally — each Telegram group gets its own session, and you can run multiple bot tokens (one per profile) on the same account.
 
 See [Profiles](../user-guide/profiles.md) and [WhatsApp setup](../user-guide/messaging/whatsapp.md) for more details.
 
@@ -731,17 +732,17 @@ Skills with very long descriptions are truncated to 40 characters in the Telegra
 
 ### Shared thread sessions (multiple users, one conversation)
 
-**Scenario:** You have a Telegram or Discord thread where multiple people mention the bot. You want all mentions in that thread to be part of one shared conversation, not separate per-user sessions.
+**Scenario:** You have a Telegram thread where multiple people mention the bot. You want all mentions in that thread to be part of one shared conversation, not separate per-user sessions.
 
 **Current behavior:** Hermes creates sessions keyed by user ID on most platforms, so each person gets their own conversation context. This is by design for privacy and context isolation.
 
 **Workarounds:**
 
-1. **Use Slack.** Slack sessions are keyed by thread, not by user. Multiple users in the same thread share one conversation — exactly the behavior you're describing. This is the most natural fit.
+1. **Use Slack, once Reformed Agent can receive messages there (it only sends for now).** Slack sessions are keyed by thread, not by user. Multiple users in the same thread share one conversation — exactly the behavior you're describing. This is the most natural fit.
 
 2. **Use a group chat with a single user.** If one person is the designated "operator" who relays questions, the session stays unified. Others can read along.
 
-3. **Use a Discord channel.** Discord sessions are keyed by channel, so all users in the same channel share context. Use a dedicated channel for the shared conversation.
+3. **Use a Discord channel, once Reformed Agent can receive messages there (it only sends for now).** Discord sessions are keyed by channel, so all users in the same channel share context. Use a dedicated channel for the shared conversation.
 
 ### Exporting Hermes to another machine
 

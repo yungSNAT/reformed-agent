@@ -6,6 +6,10 @@ description: "Set up Hermes Agent as a LINE Messaging API bot"
 
 # LINE Setup
 
+:::warning Not included
+Reformed Agent does not include a LINE adapter yet. This page describes upstream Hermes Agent.
+:::
+
 Run Hermes Agent as a [LINE](https://line.me/) bot via the official LINE Messaging API. The adapter lives as a bundled platform plugin under `plugins/platforms/line/` — no core edits, just enable it like any other platform.
 
 LINE is the dominant messaging app in Japan, Taiwan, and Thailand. If your users live there, this is how they reach you.

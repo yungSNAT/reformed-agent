@@ -1,10 +1,14 @@
 ---
 sidebar_position: 7
 title: "Email"
-description: "Set up Hermes Agent as an email assistant via IMAP/SMTP"
+description: "Send email from Reformed Agent over SMTP (send only for now)"
 ---
 
 # Email Setup
+
+:::warning Send only for now
+Reformed Agent can send email, such as cron results, but does not check the inbox: the agent never sees or answers an email. What this page says about receiving and replying describes upstream Hermes Agent.
+:::
 
 Hermes can receive and reply to emails using standard IMAP and SMTP protocols. Send an email to the agent's address and it replies in-thread — no special client or bot API needed. Works with Gmail, Outlook, Yahoo, Fastmail, or any provider that supports IMAP/SMTP.
 

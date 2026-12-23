@@ -148,7 +148,7 @@ reformed chat --query "summarize this repository"
 
 `chat --query-file <path>` 从不超过 4 MiB 的 UTF-8 文件读取提示词，`--query-file -` 则从标准输入读取。单次运行可以用 `--max-turns <N>` 和 `--max-cost <USD>` 设定仅对该次运行有效的上限，例如 `reformed -z "fix the failing test" --max-turns 20 --max-cost 0.50`。被这两个参数中止时，退出码为 3。费用上限是根据每次回复报告的用量和模型标价得出的估算值，并在每次回复后检查，因此实际花费最多可能超出一次回复。完整规则和退出码表见英文 README 的 [Use](README.md#use) 一节。
 
-在前台运行网关。没有配置聊天平台时，网关只处理定时任务（cron）和 HTTP webhook；用 `reformed gateway setup` 启用平台：
+在前台运行网关。用 `reformed gateway setup` 启用聊天平台；没有配置时，网关只处理定时任务（cron）和 HTTP webhook。代理可以接收来自钉钉、ntfy、Telegram、微信和企业微信（通过回调应用）的消息，以及您在 Home Assistant 中选定的设备状态变化。其余 11 个平台目前只能发送，例如发送定时任务的结果。启动网关：
 
 ```bash
 reformed gateway run
@@ -170,6 +170,8 @@ reformed migrate --apply --into-existing    # add to a home that already exists
 
 它会迁移 `config.yaml`、`.env`、`state.db` 中的会话、`memories/`、`skills/`、`SOUL.md`、`plugins/`、`cron/jobs.json` 和 `scripts/`，但不迁移 `auth.json`，需要重新登录各提供商。它不会覆盖 Reformed 主目录中已有的任何内容。定时任务写入后处于暂停状态，因为 Reformed 按 UTC 解读时间表；请检查每个任务的时间，再用 `reformed cron resume <id>` 启动。详见 [Migrating from Hermes](README.md#migrating-from-hermes)。
 
+在 Hermes 中能够回复的机器人，在这里可能只能发送消息。Reformed 目前还不能接收来自 BlueBubbles、Discord、电子邮件、飞书、Matrix、Mattermost、QQ 机器人、Signal、Slack、短信和 WhatsApp 的消息；企业微信未使用回调应用时也不能接收。
+
 ### 从 Claude Code 或 Codex 导入
 
 ```bash
@@ -185,7 +187,7 @@ reformed import-agent codex --apply          # the same for Codex
 - Rust 原生的核心运行时：代理循环、工具、网关、技能和基于 Ratatui 的 CLI/TUI。
 - 多提供商推理路由，支持 OAuth 登录流程。
 - 一流的本地和自托管后端：Ollama、llama.cpp/llamafile、vLLM、MLX、Apple ANE 端点、SGLang、TGI、LM Studio、LMDeploy、LocalAI、KoboldCpp、text-generation-webui、TabbyAPI。
-- 17 个内置聊天平台，以及 API 服务器和 webhook。
+- 17 个内置聊天平台：6 个可以收发（钉钉、ntfy、Telegram、微信、通过回调应用接入的企业微信，以及传递您选定的设备状态变化的 Home Assistant），11 个目前只能发送（BlueBubbles、Discord、电子邮件、飞书、Matrix、Mattermost、QQ 机器人、Signal、Slack、短信和 WhatsApp）。另有 API 服务器和 webhook。
 - 终端后端：所有构建都包含本地、Docker、SSH 和 Singularity。构建中不包含 Modal 和 Daytona；如果配置了它们，命令和文件操作会报错停止，而不会改为在本地运行。
 - 定时任务、MCP、ACP、技能和子代理。
 - 记忆：内置记忆，以及 ContextLattice 与外部记忆提供商的融合。

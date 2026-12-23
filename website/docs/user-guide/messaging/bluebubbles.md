@@ -1,5 +1,9 @@
 # BlueBubbles (iMessage)
 
+:::warning Send only for now
+Reformed Agent can send messages through BlueBubbles, such as cron results, but does not receive them: the agent never sees or answers a message. What this page says about chatting, pairing and incoming voice messages or files describes upstream Hermes Agent.
+:::
+
 Connect Hermes to Apple iMessage via [BlueBubbles](https://bluebubbles.app/) — a free, open-source macOS server that bridges iMessage to any device.
 
 ## Prerequisites
