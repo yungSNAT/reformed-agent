@@ -790,12 +790,9 @@ fn lookup_home_for_username(username: &str) -> Option<PathBuf> {
 }
 
 fn ensure_reference_path_allowed(path: &Path) -> Result<(), String> {
-    // The profile folder and the home `HOME`, else `USERPROFILE`, selects: on
-    // Windows the profile folder ignores both, so the two can differ.
-    let mut homes: Vec<PathBuf> = [dirs::home_dir(), hermes_config::paths::account_home_dir()]
-        .into_iter()
-        .flatten()
-        .map(|home| canonicalize_or_normalize(&home))
+    let mut homes: Vec<PathBuf> = hermes_config::paths::account_home_dirs()
+        .iter()
+        .map(|home| canonicalize_or_normalize(home))
         .collect();
     homes.dedup();
     check_reference_homes(path, &homes)
@@ -1181,6 +1178,35 @@ mod tests {
             check_reference_homes(Path::new("notes.txt"), &[]).unwrap_err(),
             "home directory is unavailable"
         );
+    }
+
+    #[tokio::test]
+    async fn blocks_the_credential_stores_in_both_homes() {
+        in_isolated_env(
+            module_path!(),
+            "blocks_the_credential_stores_in_both_homes",
+            |root| async move {
+                let homes = ["selected", "profile"].map(|name| root.join(name));
+                for home in &homes {
+                    for store in [
+                        ".aws/credentials",
+                        ".netrc",
+                        ".reformed-agent/.env",
+                        ".reformed-agent/auth.json",
+                        ".reformed-agent/auth/tokens.json",
+                        ".reformed-agent/mcp_auth.json",
+                        ".reformed-agent/mcp-tokens/server.json",
+                        ".reformed-agent/hub_token",
+                    ] {
+                        let path = home.join(store);
+                        assert!(check_reference_homes(&path, &homes).is_err(), "{path:?}");
+                    }
+                    let notes = home.join("notes.txt");
+                    assert_eq!(check_reference_homes(&notes, &homes), Ok(()));
+                }
+            },
+        )
+        .await;
     }
 
     #[tokio::test]
