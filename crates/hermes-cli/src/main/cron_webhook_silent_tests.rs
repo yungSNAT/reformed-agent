@@ -248,10 +248,13 @@ async fn run_webhook_redacts_display_urls_and_preserves_exact_remove_match() {
     let name = thread.name().expect("libtest test thread must be named");
     // nosemgrep: rust.lang.security.current-exe.current-exe
     let exe = std::env::current_exe().expect("test binary");
+    let managed = tempfile::tempdir().expect("tempdir");
     let output = tokio::process::Command::new(exe)
         .args(["--exact", name, "--nocapture"])
         .env(WEBHOOK_REDACT_CHILD_ENV, dir.path())
         .env("HERMES_HOME", dir.path())
+        .env("HERMES_MANAGED_DIR", managed.path())
+        .env_remove("HERMES_IGNORE_USER_CONFIG")
         .env("NO_PROXY", "127.0.0.1,localhost,::1")
         .env("no_proxy", "127.0.0.1,localhost,::1")
         .output()
