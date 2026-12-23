@@ -477,20 +477,24 @@ fn reject_blocked_input(arguments: &Value) -> Result<(), ToolError> {
             value => value.as_str().into_iter().collect(),
         })
         .collect();
-    reject_blocked_key_combo(&keys.join("+"))
+    reject_blocked_key_combo(&keys.join("+"), cfg!(target_os = "macos"))
 }
 
-/// Splits on `-` as well, as the driver also accepts `ctrl-alt-delete`.
+/// Splits a key combination and folds every name the driver takes for a key into 1.
 fn canonical_key_parts(keys: &str) -> Vec<String> {
     let mut parts: Vec<String> = keys
-        .split(['+', '-'])
+        .split('+')
         .map(|part| part.trim().to_ascii_lowercase())
         .filter(|part| !part.is_empty())
         .map(|part| match part.as_str() {
-            "command" | "cmd" | "⌘" => "cmd".to_string(),
+            "command" | "cmd" | "⌘" | "windows" | "win" | "super" | "meta" | "mod4" => {
+                "cmd".to_string()
+            }
             "control" | "ctrl" => "ctrl".to_string(),
-            "alt" | "option" | "⌥" => "option".to_string(),
-            "windows" | "super" | "meta" | "win" => "win".to_string(),
+            "alt" | "option" | "opt" | "⌥" | "menu" | "mod1" => "option".to_string(),
+            "backspace" | "bksp" | "del" | "forwarddelete" | "fwddelete" | "deleteforward" => {
+                "delete".to_string()
+            }
             other => other.to_string(),
         })
         .collect();
@@ -499,21 +503,26 @@ fn canonical_key_parts(keys: &str) -> Vec<String> {
     parts
 }
 
-fn reject_blocked_key_combo(keys: &str) -> Result<(), ToolError> {
-    let parts = canonical_key_parts(keys);
-    let contains = |wanted: &[&str]| wanted.iter().all(|part| parts.iter().any(|p| p == part));
+/// The names are those of `canonical_key_parts`. On macOS `cmd+l` only focuses an
+/// address bar; elsewhere it locks the screen.
+fn reject_blocked_key_combo(keys: &str, macos: bool) -> Result<(), ToolError> {
     let blocked = [
-        &["cmd", "shift", "backspace"][..],
-        &["cmd", "option", "backspace"][..],
+        &["cmd", "shift", "delete"][..],
+        &["cmd", "option", "delete"][..],
         &["cmd", "ctrl", "q"][..],
         &["cmd", "shift", "q"][..],
         &["cmd", "option", "shift", "q"][..],
-        &["win", "l"][..],
         &["ctrl", "option", "delete"][..],
-        &["ctrl", "option", "del"][..],
         &["option", "f4"][..],
     ];
-    if blocked.iter().any(|combo| contains(combo)) {
+    let compact = keys.replace([' ', '_'], "");
+    // `-` may stand between keys (`ctrl-alt-delete`) or inside a name (`back-space`).
+    let spellings = [compact.replace('-', "+"), compact.replace('-', "")];
+    if spellings.iter().any(|spelling| {
+        let parts = canonical_key_parts(spelling);
+        let contains = |wanted: &[&str]| wanted.iter().all(|part| parts.iter().any(|p| p == part));
+        blocked.iter().any(|combo| contains(combo)) || (!macos && contains(&["cmd", "l"]))
+    }) {
         return Err(ToolError::InvalidParams(format!(
             "Blocked destructive system key combo: {keys}"
         )));
@@ -744,6 +753,64 @@ mod tests {
         assert!(build_computer_use_call("key", &json!({"keys": "ctrl-alt-delete"})).is_err());
     }
 
+    #[test]
+    fn a_blocked_key_combination_is_refused_under_every_name_for_its_keys() {
+        // The same keys as `key`, as a raw `hotkey` and as a raw `press_key`.
+        let refused = |combo: &str| {
+            let keys: Vec<&str> = combo.split('+').collect();
+            let (key, modifiers) = keys.split_last().unwrap();
+            [
+                ("key", json!({"keys": combo})),
+                (
+                    "call_tool",
+                    json!({"tool": "hotkey", "arguments": {"keys": keys}}),
+                ),
+                (
+                    "call_tool",
+                    json!({"tool": "press_key", "arguments": {"key": key, "modifiers": modifiers}}),
+                ),
+            ]
+            .map(|(action, params)| build_computer_use_call(action, &params).is_err())
+        };
+        for combo in [
+            "cmd+shift+delete",
+            "command+shift+backspace",
+            "⌘+shift+bksp",
+            "cmd+option+delete",
+            "windows+opt+del",
+            "win+⌥+Forward_Delete",
+            "cmd+menu+back-space",
+            "cmd+shift+fwddelete",
+            "cmd+shift+delete forward",
+            "meta+shift+q",
+            "mod4+shift+Q",
+            "super+ctrl+q",
+            "cmd+control+q",
+            "ctrl+alt+del",
+            "control+mod1+delete",
+            "alt+f4",
+            "menu+f4",
+        ] {
+            assert_eq!(refused(combo), [true; 3], "{combo}");
+        }
+        for combo in [
+            "cmd+c",
+            "cmd+-",
+            "cmd+delete",
+            "shift+delete",
+            "alt+backspace",
+            "ctrl+q",
+            "super+f4",
+        ] {
+            assert_eq!(refused(combo), [false; 3], "{combo}");
+        }
+        for combo in ["win+l", "cmd+l", "super+l"] {
+            assert_eq!(refused(combo), [!cfg!(target_os = "macos"); 3], "{combo}");
+            assert!(reject_blocked_key_combo(combo, false).is_err(), "{combo}");
+            assert!(reject_blocked_key_combo(combo, true).is_ok(), "{combo}");
+        }
+    }
+
     #[tokio::test]
     async fn the_blocks_hold_for_field_values_and_raw_driver_calls() {
         let backend = Arc::new(RecordingBackend::default());
@@ -772,7 +839,10 @@ mod tests {
                 "Blocked destructive system key combo",
             ),
             (
-                raw("press_key", json!({"key": "l", "modifiers": ["win"]})),
+                raw(
+                    "press_key",
+                    json!({"key": "delete", "modifiers": ["cmd", "shift"]}),
+                ),
                 "Blocked destructive system key combo",
             ),
             (
