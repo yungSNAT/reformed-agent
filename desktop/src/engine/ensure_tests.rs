@@ -46,7 +46,7 @@ fn holder(home: &std::path::Path, mode: &str) -> Config {
         .map(Into::into)
         .into();
     config.extra_env.push(("FAKE_HOLDER".into(), mode.into()));
-    config.probe_deadline = Duration::from_secs(3);
+    config.probe_deadline = CHILD_WAIT;
     config
 }
 
@@ -56,7 +56,7 @@ fn inherited_stdout_is_closed_when_ensure_returns() {
     let home = tempfile::tempdir().expect("profile");
     let config = holder(home.path(), "parent");
     assert!(matches!(
-        run(&config, &inbox, Duration::from_secs(3)),
+        run(&config, &inbox, CHILD_WAIT),
         Err(Failure::Fallback(TIMEOUT))
     ));
     check_closed(home.path());
@@ -137,7 +137,10 @@ fn only_complete_ready_verdict_and_zero_exit_succeed() {
     }
     assert!(!ready(br#"{"state":"starting"}"#));
     assert!(!ready(br#"{"state":"ready"} garbage"#));
-    assert!(!ready(&vec![b' '; 16385]));
+    for (length, accepted) in [(16384, true), (16385, false)] {
+        let padded = format!("{:<length$}", r#"{"state":"ready"}"#);
+        assert_eq!(ready(padded.as_bytes()), accepted, "{length} bytes");
+    }
 }
 
 #[test]

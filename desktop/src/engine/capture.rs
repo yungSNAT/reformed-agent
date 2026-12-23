@@ -15,6 +15,11 @@ use tokio::io::AsyncReadExt;
 
 use super::Event;
 
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows::pipe;
+
 pub(super) enum Reply {
     Output(Vec<u8>),
     Refused,
@@ -26,27 +31,6 @@ pub(super) enum Reply {
 async fn pipe() -> io::Result<(impl AsyncRead + Unpin, Stdio)> {
     let (writer, reader) = tokio::net::unix::pipe::pipe()?;
     Ok((reader, writer.into_blocking_fd()?.into()))
-}
-
-#[cfg(windows)]
-async fn pipe() -> io::Result<(impl AsyncRead + Unpin, Stdio)> {
-    // Ordinary Windows child stdout uses blocking reads. Only the supervisor's
-    // end needs overlapped I/O. Connect both ends before spawning the child.
-    let mut nonce = [0; 16];
-    getrandom::fill(&mut nonce).map_err(io::Error::other)?;
-    let name = format!(
-        r"\\.\pipe\reformed-probe-{:032x}",
-        u128::from_ne_bytes(nonce)
-    );
-    let reader = tokio::net::windows::named_pipe::ServerOptions::new()
-        .first_pipe_instance(true)
-        .max_instances(1)
-        .reject_remote_clients(true)
-        .access_outbound(false)
-        .create(&name)?;
-    let writer = std::fs::File::options().write(true).open(name)?;
-    reader.connect().await?;
-    Ok((reader, writer.into()))
 }
 
 fn stopping(inbox: &Receiver<Event>) -> bool {
@@ -120,3 +104,7 @@ async fn collect(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "capture_tests.rs"]
+mod tests;
