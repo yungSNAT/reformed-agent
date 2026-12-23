@@ -10,7 +10,7 @@ use crate::config::GatewayConfig;
 use crate::merge::{merge_configs, FileSettings};
 
 /// The settings files of a home, lowest priority first.
-const CONFIG_FILES: [&str; 3] = ["gateway.json", "config.yaml", "cli-config.yaml"];
+pub(super) const CONFIG_FILES: [&str; 3] = ["gateway.json", "config.yaml", "cli-config.yaml"];
 
 /// What the settings files in `home` say together, with each `${VAR}` left as written and no
 /// environment override. `skip` gets each file that does not load or is not valid: it returns

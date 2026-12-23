@@ -53,6 +53,11 @@ fn the_strictest_settings_file_holds() {
         assert_eq!(load(home.path()).ok(), expected, "{user:?} {overlay:?}");
     }
     let home = tempfile::tempdir().unwrap();
+    let json = "{\n\t\"safety\": {\"cloud_escalation\": \"never\"}\n}";
+    std::fs::write(home.path().join("gateway.json"), json).unwrap();
+    std::fs::write(home.path().join("config.yaml"), ALLOW).unwrap();
+    assert_eq!(load(home.path()), Ok(false), "gateway.json forbids it");
+    let home = tempfile::tempdir().unwrap();
     assert_eq!(load(home.path()), Ok(true), "no settings file");
     std::fs::create_dir(home.path().join("config.yaml")).unwrap();
     assert!(load(home.path()).is_err(), "a file that cannot be opened");

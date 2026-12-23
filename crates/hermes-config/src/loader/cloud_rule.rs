@@ -2,6 +2,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use super::config_files::CONFIG_FILES;
 use super::{read_config_document, try_load_managed_config_overlay, user_config_ignored};
 use crate::safety::section_allows_cloud;
 
@@ -16,7 +17,7 @@ pub(super) fn files_allow_cloud(home: &Path) -> Result<bool, String> {
     let mut allowed =
         section_allows_cloud(managed.as_ref().and_then(|(root, _)| root.get("safety")))?;
     if !user_config_ignored() {
-        for name in ["config.yaml", "cli-config.yaml"] {
+        for name in CONFIG_FILES {
             allowed &= section_allows_cloud(safety_section(&home.join(name))?.as_ref())?;
         }
     }
