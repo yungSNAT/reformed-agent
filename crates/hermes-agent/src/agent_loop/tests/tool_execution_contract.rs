@@ -665,7 +665,85 @@ fn inline_reasoning_without_an_answer_is_asked_again() {
             "streaming={streaming}: {:?}",
             sent[2]
         );
+
+        // Each retry differs from the first request by one reminder, which is not stored.
+        let mut reminded = sent[0].clone();
+        let tail = reminded
+            .iter_mut()
+            .rfind(|message| message["role"] == "user")
+            .unwrap();
+        let text = tail["content"].as_str().unwrap();
+        tail["content"] = format!("{text}\n\n{COMPLETION_REMINDER}").into();
+        assert_eq!(sent[1], reminded, "streaming={streaming}");
+        assert_eq!(sent[2], reminded, "streaming={streaming}");
+        let stored = serde_json::to_string(&result.messages).unwrap();
+        assert!(!stored.contains(COMPLETION_REMINDER), "{stored}");
     });
+}
+
+#[test]
+fn the_completion_reminder_ends_once_a_reply_arrives() {
+    const CALL: &str =
+        r#"<tool_call name="fixture_echo"><argument name="text">note</argument></tool_call>"#;
+    run_inline_reasoning_test(async |streaming| {
+        let replies = &["<think>plan</think>", CALL, "Answer"];
+        let fixture = InlineReasoningFixture::start(replies, None).await;
+        fixture
+            .turn(streaming, vec![Message::user("Greetings.")])
+            .await;
+        let reminded: Vec<_> = fixture
+            .sent_messages()
+            .await
+            .iter()
+            .map(|sent| {
+                serde_json::to_string(sent)
+                    .unwrap()
+                    .contains(COMPLETION_REMINDER)
+            })
+            .collect();
+        assert_eq!(reminded, [false, true, false], "streaming={streaming}");
+    });
+}
+
+#[test]
+fn the_completion_reminder_goes_on_the_last_user_or_tool_message() {
+    let reminder = format!("\n\n{COMPLETION_REMINDER}");
+    let mut thinking = Message::assistant("");
+    thinking.reasoning_content = Some("plan".into());
+
+    let result = Message::tool_result("call-1", "42");
+    let mut messages = vec![
+        Message::user("Question"),
+        result.clone(),
+        thinking.clone(),
+        Message::system("Note"),
+    ];
+    let mut expected = messages.clone();
+    expected[1].content = Some(format!("42{reminder}"));
+    AgentLoop::add_completion_reminder(&mut messages);
+    assert_eq!(messages, expected);
+
+    // Content in parts gets a part of its own, after any part that holds a cache marker.
+    let prefix = crate::provider::ACP_MULTIMODAL_PREFIX;
+    let mut parts = vec![
+        json!({ "type": "text", "text": "Look", "cache_control": { "type": "ephemeral" } }),
+        json!({ "type": "image_url", "image_url": { "url": "data:," } }),
+    ];
+    let content = format!("{prefix}{}", Value::Array(parts.clone()));
+    let mut messages = [Message::user(content), thinking];
+    AgentLoop::add_completion_reminder(&mut messages);
+    parts.push(json!({ "type": "text", "text": reminder }));
+    let content = messages[0].content.as_deref().unwrap();
+    assert_eq!(
+        crate::provider::parse_acp_multimodal_parts(content),
+        Some(parts)
+    );
+
+    // Guard: a message that already has an answer is left alone.
+    let mut answered = [Message::user("Question"), Message::assistant("Answer")];
+    let expected = answered.clone();
+    AgentLoop::add_completion_reminder(&mut answered);
+    assert_eq!(answered, expected);
 }
 
 /// Guard: a reply that reaches the cost cap is not asked again.

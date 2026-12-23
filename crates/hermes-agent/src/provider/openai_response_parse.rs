@@ -209,6 +209,7 @@ fn parse_openai_message(message_obj: &Value) -> Message {
         .unwrap_or("");
     // Every field a server may use, so that an answer is told apart from inline reasoning.
     let server_reasoning = crate::reasoning::extract_reasoning_from_obj(message_obj)
+        .or_else(|| message_obj.get("thinking")?.as_str().map(str::to_string))
         .filter(|text| !text.trim().is_empty());
     let (content, hidden) =
         think_scrubber::split_reasoning(content, server_reasoning.as_deref().unwrap_or_default());

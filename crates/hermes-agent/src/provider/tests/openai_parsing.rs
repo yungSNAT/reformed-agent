@@ -421,6 +421,12 @@ fn inline_reasoning_moves_out_of_whole_replies() {
             Some("server plan"),
         ),
         ("<think>plan", Some("plan one"), "", Some("plan one")),
+        (
+            "<think>plan A</think><think>plan B",
+            Some("plan A plan B"),
+            "",
+            Some("plan A plan B"),
+        ),
         ("<think>plan", Some(" "), "", Some("plan")),
         // Guards: a reply without inline reasoning is unchanged.
         ("a < b", Some(""), "a < b", Some("")),
@@ -440,10 +446,21 @@ fn inline_reasoning_moves_out_of_whole_replies() {
         );
     }
 
-    let json = serde_json::json!({ "choices": [{ "message": {
-        "role": "assistant", "content": "<thinking> opens it", "reasoning": "server plan"
-    } }] });
-    let parsed = parse_openai_response(&json).unwrap().message;
-    assert_eq!(parsed.content.as_deref(), Some("<thinking> opens it"));
-    assert_eq!(parsed.reasoning_content.as_deref(), Some("server plan"));
+    for field in ["reasoning", "thinking"] {
+        let mut message =
+            serde_json::json!({ "role": "assistant", "content": "<thinking> opens it" });
+        message[field] = "server plan".into();
+        let json = serde_json::json!({ "choices": [{ "message": message }] });
+        let parsed = parse_openai_response(&json).unwrap().message;
+        assert_eq!(
+            parsed.content.as_deref(),
+            Some("<thinking> opens it"),
+            "{field}"
+        );
+        assert_eq!(
+            parsed.reasoning_content.as_deref(),
+            Some("server plan"),
+            "{field}"
+        );
+    }
 }

@@ -58,6 +58,15 @@ fn find_tags<'a>(
     })
 }
 
+/// Whether `text` starts with `prefix` once all whitespace is removed from both.
+fn starts_with_ignoring_whitespace(text: &str, prefix: &str) -> bool {
+    let mut text = text.chars().filter(|c| !c.is_whitespace());
+    prefix
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .all(|c| text.next() == Some(c))
+}
+
 /// Splits one reply, whole or streamed, into visible and hidden text.
 ///
 /// Only blocks before the first visible text are hidden. A later tag may belong to the answer,
@@ -77,8 +86,8 @@ pub(super) struct ThinkScrubber {
     lead: String,
     /// Non-blank visible text has been returned.
     shown: bool,
-    /// Non-blank hidden text has been returned.
-    thought: bool,
+    /// All the hidden text that has been returned.
+    hidden_text: String,
     /// The server sends its own reasoning field, so hidden text is not repeated.
     native: bool,
     /// All the text of the server's own reasoning field.
@@ -87,6 +96,9 @@ pub(super) struct ThinkScrubber {
 
 impl ThinkScrubber {
     /// Returns the visible and the hidden text that `delta` completes.
+    ///
+    /// Only the closing tag of the same name ends a block. Upstream's stream accepts any
+    /// closing tag, but reasoning can quote other tags.
     fn feed(&mut self, delta: &str) -> (String, String) {
         let work = std::mem::take(&mut self.held) + delta;
         // ASCII lowering keeps every byte offset, so offsets also fit `work`.
@@ -136,9 +148,12 @@ impl ThinkScrubber {
         if let Some(tag) = self.open {
             let block = std::mem::take(&mut self.block);
             let body = block.get(OPENING_TAGS[tag].len()..).unwrap_or_default();
-            let native = self.native_text.trim();
-            // A reply cut short repeats only the start of the server's reasoning.
-            if native.is_empty() || native.starts_with(body.trim()) {
+            // A reply cut short repeats only the start of the server's reasoning, which may be
+            // spread over this block and earlier ones.
+            if body.trim().is_empty()
+                || self.native_text.trim().is_empty()
+                || starts_with_ignoring_whitespace(&self.native_text, &self.hidden_text)
+            {
                 return String::new();
             }
             return block + &held;
@@ -169,12 +184,12 @@ impl ThinkScrubber {
     }
 
     fn hide<'a>(&mut self, text: &'a str) -> &'a str {
-        let text = if self.thought {
-            text
-        } else {
+        let text = if self.hidden_text.is_empty() {
             text.trim_start()
+        } else {
+            text
         };
-        self.thought |= !text.is_empty();
+        self.hidden_text.push_str(text);
         text
     }
 
@@ -187,7 +202,7 @@ impl ThinkScrubber {
                 .and_then(|extra| extra.get("thinking")?.as_str());
             if let Some(text) = native {
                 // The first source to send reasoning wins, as the other repeats it.
-                self.native |= !self.thought;
+                self.native |= self.hidden_text.is_empty();
                 self.native_text.push_str(text);
             }
             let (visible, hidden) = self.feed(delta.content.as_deref().unwrap_or_default());
@@ -407,9 +422,19 @@ mod tests {
             "<thought> is a tag",
             "plan is a tag",
         );
+        // Reasoning often drafts the answer, so a match after its start is not a repeat.
+        let drafted = "<think> opens a block";
+        assert_split_beside("It opens a block", drafted, drafted, "opens a block");
+        assert_split_beside(
+            "plan A plan B",
+            "<think>plan A</think><think>plan B",
+            "",
+            "plan Aplan B",
+        );
         // Guards: text that repeats the server's reasoning stays hidden, as does a closed block.
         assert_split_beside(" plan first\n", "<think>\nplan</thi", "", "plan");
         assert_split_beside("plan", "<think>other</think>Done", "Done", "other");
+        assert_split_beside("plan", "<think>other</think><think>\n", "", "other");
     }
 
     #[test]

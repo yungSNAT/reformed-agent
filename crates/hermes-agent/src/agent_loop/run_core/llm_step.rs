@@ -192,6 +192,7 @@ impl AgentLoop {
         let mut inner_empty = 0u32;
         let mut inner_thinking = 0u32;
         let mut inner_attempt = 0u32;
+        let mut remind_to_answer = false;
         let mut turn_usage_acc: Option<UsageStats> = None;
         loop {
             if self.interrupt.take_interrupt_graceful().is_some() {
@@ -205,6 +206,7 @@ impl AgentLoop {
                 active_model,
                 max_tokens,
                 inner_attempt,
+                remind_to_answer,
                 api_start,
             };
             let r = match mode.call_llm_attempt(self, state, &params, llm_span).await {
@@ -215,6 +217,7 @@ impl AgentLoop {
             };
             inner_attempt = inner_attempt.saturating_add(1);
             self.accumulate_attempt_usage(state, &r, llm_span, &mut turn_usage_acc);
+            let earlier_thinking = inner_thinking;
             if !self.should_retry_semantic_response(
                 state,
                 &r,
@@ -224,6 +227,7 @@ impl AgentLoop {
             ) {
                 return SemanticLoopOutcome::Ready(Box::new(r), turn_usage_acc);
             }
+            remind_to_answer = inner_thinking > earlier_thinking;
         }
     }
 
