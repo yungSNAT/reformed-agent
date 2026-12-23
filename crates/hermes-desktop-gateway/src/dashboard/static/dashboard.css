@@ -37,6 +37,10 @@ nav a:active {
   text-decoration-thickness: 2px;
 }
 
+main a {
+  color: inherit;
+}
+
 nav form {
   margin: 0;
 }

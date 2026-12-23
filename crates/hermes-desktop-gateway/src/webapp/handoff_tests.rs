@@ -235,6 +235,10 @@ fn handoff_pages_carry_no_credential_and_a_nonce_policy() {
         .unwrap();
     assert!(html.contains(&format!("<script nonce=\"{nonce}\">")));
     assert!(html.contains(&format!("<style nonce=\"{nonce}\">")));
+    // Without scripts, only the explanation shows.
+    assert!(html.contains(&format!(
+        "<noscript><style nonce=\"{nonce}\">#status{{display:none}}</style></noscript></head>"
+    )));
     assert!(policy.contains(&format!("style-src 'nonce-{nonce}'")));
     assert!(!policy.contains("unsafe-inline"));
     assert!(html.contains(include_str!("../page.css")));

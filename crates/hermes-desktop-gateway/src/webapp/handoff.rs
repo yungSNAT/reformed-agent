@@ -285,7 +285,9 @@ pub fn handoff_page(title: &str, status: &str, script: &str) -> (String, String)
         "<!doctype html><html lang=\"en-AU\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
          <meta name=\"referrer\" content=\"no-referrer\"><title>{title}</title>\
-         <style nonce=\"{nonce}\">{style}</style></head><body><main>\
+         <style nonce=\"{nonce}\">{style}</style>\
+         <noscript><style nonce=\"{nonce}\">#status{{display:none}}</style></noscript>\
+         </head><body><main>\
          <p id=\"status\" role=\"status\">{status}</p>\
          <noscript>This page needs JavaScript. Turn it on, then reload before the link \
          expires.</noscript></main>\

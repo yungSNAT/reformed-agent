@@ -51,7 +51,7 @@ The page shows these values as they were when it loaded. Reload it to update the
 
 Environment variables can change what the gateway uses. For example, `HERMES_MODEL` replaces the model and `TELEGRAM_BOT_TOKEN` turns Telegram on. The page does not show these changes because the gateway can run with a different environment from the dashboard.
 
-If there is no `config.yaml` yet, the page asks you to run `reformed setup`. If the file cannot be read or is larger than 1 MiB, the page shows a warning and hides the model and platforms. Run `reformed doctor` to check a file that cannot be read. If the page cannot tell whether the gateway is running, it says so. Run `reformed doctor` to check the gateway's PID file.
+If there is no `config.yaml` yet, the page asks you to run `reformed setup`. If the file cannot be read or is larger than 1 MiB, the page shows a warning and hides the model and platforms. Run `reformed doctor` to check a file that cannot be read. If the page cannot tell whether the gateway is running, it says so. Run `reformed doctor --deep` to check the gateway's PID file.
 
 The page follows your browser's light or dark theme. There are no plugin tabs, model controls or dashboard REST API. Use the desktop app for chat.
 

@@ -75,7 +75,11 @@ async fn assert_status_page_escapes_config() {
     // A meta referrer policy would override the header for the sign-out POST.
     assert!(!page.body.contains("name=\"referrer\""));
     assert_eq!(page.header("content-type").as_deref(), Some(HTML));
-    assert!(page.body.contains("running (PID 4242)"), "{}", page.body);
+    assert!(
+        page.body.contains("<dd>Running (PID 4242)</dd>"),
+        "{}",
+        page.body
+    );
     assert!(page.body.contains(env!("CARGO_PKG_VERSION")));
     assert!(
         page.body.contains("&lt;script&gt;alert(1)"),
@@ -100,7 +104,7 @@ async fn assert_status_page_sorts_platforms() {
     let page = status_page(sorted, stopped).await;
     assert!(
         page.body
-            .contains("not running. Start it with <code>reformed gateway run</code>."),
+            .contains("<dd>Not running. Start it with <code>reformed gateway run</code>."),
         "{}",
         page.body
     );
@@ -109,6 +113,15 @@ async fn assert_status_page_sorts_platforms() {
         page.body.contains("alpha, bravo, charlie, delta, echo"),
         "{}",
         page.body
+    );
+    // Known platforms go by their product names, in the order of those names.
+    let named = "platforms:\n  teams: {enabled: true}\n  sms: {enabled: true}\n  \
+                 slack: {enabled: true}\n";
+    let named = status_page(named, stopped).await;
+    assert!(
+        named.body.contains("<dd>Microsoft Teams, Slack, SMS</dd>"),
+        "{}",
+        named.body
     );
     assert!(!page.body.contains("could not be read"));
     assert!(page.body.contains("come from <code>config.yaml</code>"));
@@ -131,10 +144,10 @@ async fn the_status_page_shows_the_gateway_and_escapes_what_config_sets() {
     let page = status_page("platforms: {}\n", stopped).await;
     assert!(page
         .body
-        .contains("<dd>not set in <code>config.yaml</code></dd>"));
+        .contains("<dd>Not set in <code>config.yaml</code></dd>"));
     assert!(page
         .body
-        .contains("<dd>none in <code>config.yaml</code></dd>"));
+        .contains("<dd>None in <code>config.yaml</code></dd>"));
 }
 
 #[tokio::test]
@@ -170,7 +183,7 @@ async fn status_probe_leaves_the_async_worker_free() {
     let page = status_page(PLAIN_CONFIG, |_| Ok((!ON_RUNTIME.get()).then_some(4242))).await;
     assert_eq!(page.status, 200);
     assert!(
-        page.body.contains("running (PID 4242)"),
+        page.body.contains("Running (PID 4242)"),
         "status probe ran on the async worker"
     );
 }
@@ -202,11 +215,12 @@ async fn a_failed_probe_never_reports_the_gateway_as_stopped() {
     for (probe, status) in probes {
         let page = status_page(PLAIN_CONFIG, probe).await;
         assert_eq!(page.status, status);
-        assert!(!page.body.contains("not running"));
+        assert!(!page.body.contains("Not running"));
         assert!(!page.body.contains("fixture probe failed"));
         // The rest of the page survives a probe that reports an error.
         let rendered = status == 200;
-        assert_eq!(page.body.contains("could not be checked"), rendered);
+        let advice = "<dd>Could not be checked. Run <code>reformed doctor --deep</code>.</dd>";
+        assert_eq!(page.body.contains(advice), rendered);
         assert_eq!(page.body.contains("status-model"), rendered);
         assert_eq!(page.body.contains("Sign out"), rendered);
     }
@@ -227,7 +241,7 @@ async fn status_skips_a_directory_and_head_has_no_body() {
     assert!(head.body.is_empty());
     assert_eq!(page.status, 200);
     assert!(page.body.contains("could not be read"));
-    assert!(page.body.contains("running (PID 4242)"));
+    assert!(page.body.contains("Running (PID 4242)"));
 }
 
 /// Every path the secrets test fetches with a valid session.
@@ -285,7 +299,7 @@ async fn no_page_shows_a_secret_from_config_or_env() {
         signed_in.body.contains("canary-free-model"),
         "config was read"
     );
-    assert!(signed_in.body.contains("api_server"));
+    assert!(signed_in.body.contains("<dd>API Server</dd>"));
     let mut bodies = vec![signed_in.body];
     bodies.extend(fetch_secret_paths(&served, &cookie).await);
     for body in &bodies {
@@ -313,5 +327,45 @@ async fn the_stylesheet_is_compiled_in() {
         Some("text/css; charset=utf-8")
     );
     assert_eq!(reply.body, STYLESHEET);
+    // Text follows the browser's own size, and links take the text colour.
+    assert!(STYLESHEET.contains("font: 1rem/1.5 "));
+    assert!(STYLESHEET.contains("main a {\n  color: inherit;"));
     served.stop().await;
+}
+
+#[tokio::test]
+async fn an_icon_request_is_answered_without_a_body() {
+    let served = Served::start(PLAIN_CONFIG, stopped).await;
+    let reply = served.call("GET", "/favicon.ico", &[]).await;
+    served.stop().await;
+    assert_eq!(reply.status, 204);
+    assert!(reply.body.is_empty());
+    reply.assert_strict();
+}
+
+#[tokio::test]
+async fn an_unknown_address_shows_the_same_page_to_everyone() {
+    let served = Served::start(PLAIN_CONFIG, running).await;
+    let cookie = served.sign_in().await;
+    let stranger = served.call("GET", "/absent", &[]).await;
+    let signed_in = served
+        .call("GET", "/absent", &[("Cookie", cookie.as_str())])
+        .await;
+    served.stop().await;
+    assert_eq!(stranger.status, 404);
+    assert_eq!(signed_in.status, 404);
+    stranger.assert_strict();
+    assert_eq!(stranger.header("content-type").as_deref(), Some(HTML));
+    assert_eq!(stranger.body, signed_in.body);
+    for shown in [
+        "<title>Page not found · Reformed Agent</title>",
+        "<span class=\"brand\">Reformed Agent</span>",
+        "<h1>Page not found</h1>",
+        "at this address, but you can open <a href=\"/\">Status</a>.</p>",
+    ] {
+        assert!(stranger.body.contains(shown), "{}", stranger.body);
+    }
+    for hidden in ["absent", env!("CARGO_PKG_VERSION"), "status-model", "4242"] {
+        assert!(!stranger.body.contains(hidden), "{}", stranger.body);
+    }
 }

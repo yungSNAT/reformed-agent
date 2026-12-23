@@ -45,7 +45,7 @@ mod admissions_restart_tests;
 #[cfg(test)]
 mod admissions_tests;
 mod canonical;
-mod catalog_mcp_rpc;
+pub(crate) mod catalog_mcp_rpc;
 #[cfg(test)]
 mod catalog_mcp_rpc_tests;
 #[cfg(test)]

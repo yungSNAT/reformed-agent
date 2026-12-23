@@ -41,6 +41,7 @@ use axum::routing::{get, post};
 use axum::Router;
 use minijinja::{context, Environment, Value};
 
+use crate::chat::catalog_mcp_rpc::platform_name;
 use crate::webapp::handoff::{self, own_origin, single_header, Kind, Tickets};
 use auth::{Moment, Sessions};
 
@@ -61,9 +62,10 @@ const STYLESHEET: &str = concat!(
     include_str!("static/dashboard.css")
 );
 /// Every template, each named `*.html` so minijinja escapes what it renders.
-const TEMPLATES: [(&str, &str); 3] = [
+const TEMPLATES: [(&str, &str); 4] = [
     ("base.html", include_str!("templates/base.html")),
     ("expired.html", include_str!("templates/expired.html")),
+    ("not_found.html", include_str!("templates/not_found.html")),
     ("status.html", include_str!("templates/status.html")),
 ];
 
@@ -202,6 +204,8 @@ fn router(dashboard: Arc<Dashboard>) -> Router {
         .route("/launch/redeem", post(redeem))
         .route("/logout", post(logout))
         .route("/static/dashboard.css", get(stylesheet))
+        // Browsers ask for an icon unprompted. There is none.
+        .route("/favicon.ico", get(|| async { StatusCode::NO_CONTENT }))
         .fallback(not_found)
         .layer(middleware::from_fn_with_state(
             Arc::clone(&dashboard),
@@ -397,8 +401,13 @@ async fn stylesheet() -> Response {
         .into_response()
 }
 
-async fn not_found() -> Response {
-    plain(StatusCode::NOT_FOUND)
+/// The same page whether or not the browser is signed in, so it tells a stranger nothing.
+async fn not_found(State(dashboard): State<Arc<Dashboard>>) -> Response {
+    dashboard.page(
+        StatusCode::NOT_FOUND,
+        "not_found.html",
+        context! { title => "Page not found" },
+    )
 }
 
 /// Maximum `config.yaml` size the dashboard `/status` page will read (1 MiB).
@@ -439,9 +448,9 @@ fn render_status(dashboard: &Dashboard) -> Response {
                 .platforms
                 .iter()
                 .filter(|(_, platform)| platform.enabled)
-                .map(|(name, _)| name.as_str())
+                .map(|(name, _)| platform_name(name))
                 .collect();
-            enabled.sort_unstable();
+            enabled.sort_unstable_by_key(|name| name.to_lowercase());
             (config.model.as_deref(), enabled)
         }
         Err(_) => (None, Vec::new()),
