@@ -273,7 +273,8 @@ jobs:
           name: coverage-rust
           path: coverage-rust.lcov
           retention-days: 1
-      - uses: $/tests/desktop-ui
+      # This repository's own action at the running commit, so there is nothing to pin.
+      - uses: $/tests/desktop-ui # nosemgrep: yaml.github-actions.security.third-party-action-not-pinned-to-commit-sha.third-party-action-not-pinned-to-commit-sha
         if: needs.changes.outputs.webview != 'false' && hashFiles('desktop/ui/app.js') != ''
 
   # Process trees, command lines, program lookup and file access lists differ

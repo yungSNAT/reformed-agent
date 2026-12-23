@@ -65,7 +65,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: $/tests/desktop-ui
+      # This repository's own action at the running commit, so there is nothing to pin.
+      - uses: $/tests/desktop-ui # nosemgrep: yaml.github-actions.security.third-party-action-not-pinned-to-commit-sha.third-party-action-not-pinned-to-commit-sha
         with:
           upload: 'false'
       - name: Install WebKitGTK and Xvfb dependencies

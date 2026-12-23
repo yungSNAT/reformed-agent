@@ -128,5 +128,6 @@ jobs:
           path: coverage-rust.lcov
           if-no-files-found: error
           retention-days: 1
-      - uses: $/tests/desktop-ui
+      # This repository's own action at the running commit, so there is nothing to pin.
+      - uses: $/tests/desktop-ui # nosemgrep: yaml.github-actions.security.third-party-action-not-pinned-to-commit-sha.third-party-action-not-pinned-to-commit-sha
         if: steps.changes.outputs.webview == 'true'
