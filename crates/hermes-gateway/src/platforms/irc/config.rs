@@ -53,12 +53,23 @@ pub struct IrcConfig {
     /// Optional `NickServ IDENTIFY` credential.
     #[serde(default)]
     pub nickserv_password: Option<String>,
-    /// Local nickname filter. Empty denies all unless `allow_all_users` is true.
-    /// Nicknames do not authenticate users. The gateway also checks its own access
-    /// policy, which `IRC_ALLOWED_USERS` and `IRC_ALLOW_ALL_USERS` cannot override.
+    /// Local sender filter: `nick!user@host` masks such as `alice!*@staff.example.org`,
+    /// where `*` matches any run of characters and `?` matches one. Letter case is
+    /// ignored. Empty denies all unless `allow_all_users` is true. Anyone can take an
+    /// unused nickname, so a bare nickname matches nothing unless
+    /// `allow_unverified_nicks` is true.
+    ///
+    /// The gateway also checks its own access policy, which `IRC_ALLOWED_USERS` and
+    /// `IRC_ALLOW_ALL_USERS` cannot override. That policy sees only the nickname, so the
+    /// sender's nickname must be allowed or paired there as well as matching a mask here.
     #[serde(default)]
     pub allowed_users: Vec<String>,
-    /// Skip the local nickname filter without bypassing gateway access checks.
+    /// Let bare nicknames in `allowed_users` admit whoever holds the nickname (default
+    /// `false`; `IRC_ALLOW_UNVERIFIED_NICKS`). Use this only where the server stops
+    /// strangers from taking a registered nickname.
+    #[serde(default)]
+    pub allow_unverified_nicks: bool,
+    /// Skip the local sender filter without bypassing gateway access checks.
     #[serde(default)]
     pub allow_all_users: bool,
     /// Maximum payload bytes per `PRIVMSG` line (clamped to RFC 1459 wire budget).
@@ -83,6 +94,7 @@ impl fmt::Debug for IrcConfig {
                 &self.nickserv_password.as_deref().map(describe_secret),
             )
             .field("allowed_users", &self.allowed_users)
+            .field("allow_unverified_nicks", &self.allow_unverified_nicks)
             .field("allow_all_users", &self.allow_all_users)
             .field("max_message_length", &self.max_message_length)
             .finish()
@@ -149,6 +161,12 @@ impl IrcConfig {
                 .filter(|s| !s.is_empty())
         };
         let setting = |key: &str, name: &str| env(name).or_else(|| extra_str(extra, key));
+        let opt_in = |key: &str, name: &str| {
+            env(name)
+                .map(|s| matches!(s.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+                .or_else(|| extra.get(key).and_then(Value::as_bool))
+                .unwrap_or(false)
+        };
         let use_tls = env("IRC_USE_TLS")
             .map(|s| parse_use_tls(&s))
             .or_else(|| extra.get("use_tls").and_then(Value::as_bool))
@@ -175,10 +193,8 @@ impl IrcConfig {
             server_password,
             nickserv_password: setting("nickserv_password", "IRC_NICKSERV_PASSWORD"),
             allowed_users: allowed_users(platform, env("IRC_ALLOWED_USERS")),
-            allow_all_users: env("IRC_ALLOW_ALL_USERS")
-                .map(|s| matches!(s.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
-                .or_else(|| extra.get("allow_all_users").and_then(Value::as_bool))
-                .unwrap_or(false),
+            allow_unverified_nicks: opt_in("allow_unverified_nicks", "IRC_ALLOW_UNVERIFIED_NICKS"),
+            allow_all_users: opt_in("allow_all_users", "IRC_ALLOW_ALL_USERS"),
             max_message_length,
         }
     }

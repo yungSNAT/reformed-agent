@@ -9,9 +9,8 @@ use hermes_config::PlatformConfig;
 use hermes_core::traits::PlatformAdapter;
 use tokio::sync::mpsc;
 
-use super::protocol::{
-    chunk_utf8_line, parse_inbound_privmsg, parse_irc_message, prepare_privmsg_lines,
-};
+use super::access::SenderFilter;
+use super::protocol::{chunk_utf8_line, parse_irc_message, prepare_privmsg_lines};
 use super::transport::{build_tls_connection, drive_irc_io};
 use super::{IrcAdapter, IrcConfig};
 
@@ -34,7 +33,6 @@ fn irc_defaults_and_plain_text() {
         prepare_privmsg_lines("**raw**", "#c", 80, false),
         ["**raw**"]
     );
-    assert!(parse_inbound_privmsg("alice", "#c", "bot: ", "bot", &[], true).is_none());
 }
 
 #[test]
@@ -198,7 +196,7 @@ async fn channel_traffic_is_limited_to_configured_joins_even_with_open_senders()
         IrcAdapter::handle_server_message(
             &parse_irc_message(&raw),
             &cfg,
-            &[],
+            &SenderFilter::from_config(&cfg),
             &nick,
             &out,
             &inbound,
@@ -214,12 +212,15 @@ async fn channel_traffic_is_limited_to_configured_joins_even_with_open_senders()
 
 #[tokio::test]
 async fn server_commands_ignore_unknown_blocked_and_disconnected_senders() {
-    let cfg = minimal_config();
+    let cfg = IrcConfig {
+        allowed_users: vec!["alice!*@h".into()],
+        ..minimal_config()
+    };
     let nick = tokio::sync::RwLock::new(cfg.nickname.clone());
     let inbound = tokio::sync::RwLock::new(None);
     let (out, _replies) = mpsc::channel(4);
     let mut reg = None;
-    let allowed = ["alice".to_owned()];
+    let allowed = SenderFilter::from_config(&cfg);
     for raw in [
         "NOTICE hello",
         "001",

@@ -90,32 +90,27 @@ fn outbound_frames_respect_the_wire_limit_before_writing() {
 }
 
 #[test]
-fn inbound_privmsg_filters_channels_ctcp_self_and_allowlist() {
-    let allow = vec!["alice".to_owned()];
-    assert!(parse_inbound_privmsg("bot", "#c", "bot: hi", "bot", &allow, false).is_none());
-    assert!(parse_inbound_privmsg("alice", "bot", "hi", "bot", &[], false).is_none());
-    assert!(
-        parse_inbound_privmsg("alice", "#c", "\x01VERSION\x01", "bot", &allow, false).is_none()
-    );
-    assert!(parse_inbound_privmsg("alice", "#c", "unaddressed", "bot", &allow, false).is_none());
-    assert!(parse_inbound_privmsg("mallory", "bot", "hi", "bot", &allow, false).is_none());
+fn inbound_privmsg_filters_channels_ctcp_and_self() {
+    assert!(parse_inbound_privmsg("bot", "#c", "bot: hi", "bot").is_none());
+    assert!(parse_inbound_privmsg("alice", "#c", "\x01VERSION\x01", "bot").is_none());
+    assert!(parse_inbound_privmsg("alice", "#c", "unaddressed", "bot").is_none());
+    assert!(parse_inbound_privmsg("alice", "#c", "bot: ", "bot").is_none());
 
-    let chan = parse_inbound_privmsg("Alice", "#hermes", "BOT: status", "bot", &allow, false)
-        .expect("addressed channel");
+    let chan =
+        parse_inbound_privmsg("Alice", "#hermes", "BOT: status", "bot").expect("addressed channel");
     assert_eq!(
         (chan.chat_id.as_str(), chan.text.as_str(), chan.is_dm),
         ("#hermes", "status", false)
     );
-    let dm = parse_inbound_privmsg("alice", "bot", "\x01ACTION waves\x01", "bot", &allow, false)
-        .expect("dm action");
+    let dm =
+        parse_inbound_privmsg("alice", "bot", "\x01ACTION waves\x01", "bot").expect("dm action");
     assert_eq!(
         (dm.chat_id.as_str(), dm.text.as_str(), dm.is_dm),
         ("alice", "* alice waves", true)
     );
-    assert!(parse_inbound_privmsg("alice", "$*", "hi", "bot", &allow, false).is_none());
-    assert!(parse_inbound_privmsg("anyone", "bot", "hi", "bot", &allow, true).is_some());
-    assert!(parse_inbound_privmsg("", "bot", "hi", "bot", &allow, true).is_none());
-    assert!(parse_inbound_privmsg("BOT", "bot", "hi", "bot", &allow, true).is_none());
+    assert!(parse_inbound_privmsg("alice", "$*", "hi", "bot").is_none());
+    assert!(parse_inbound_privmsg("", "bot", "hi", "bot").is_none());
+    assert!(parse_inbound_privmsg("BOT", "bot", "hi", "bot").is_none());
 }
 
 #[test]
@@ -138,13 +133,13 @@ fn irc_prompt_overrides_are_explicit_and_fail_closed() {
     let defaults = IrcConfig::with_env(&platform, |_| None);
     assert_eq!(defaults.allowed_users, ["carol"]);
     assert_eq!((defaults.port, defaults.use_tls), (6697, true));
-    assert!(!defaults.allow_all_users);
+    assert!(!defaults.allow_all_users && !defaults.allow_unverified_nicks);
     let cfg = IrcConfig::with_env(&platform, |key| match key {
         "IRC_PORT" => Some("1234".into()),
-        "IRC_ALLOW_ALL_USERS" => Some("yes".into()),
+        "IRC_ALLOW_ALL_USERS" | "IRC_ALLOW_UNVERIFIED_NICKS" => Some("yes".into()),
         _ => None,
     });
-    assert!(cfg.allow_all_users);
+    assert!(cfg.allow_all_users && cfg.allow_unverified_nicks);
     assert_eq!(cfg.port, 1234);
 }
 
@@ -161,6 +156,7 @@ fn config_parsing_and_validation_reject_unsafe_values() {
     extra.insert("server_password".into(), json!("srv-pw"));
     extra.insert("nickserv_password".into(), json!("ns-pw"));
     extra.insert("allow_all_users".into(), json!(true));
+    extra.insert("allow_unverified_nicks".into(), json!(true));
     extra.insert("max_message_length".into(), json!(300));
     let platform = PlatformConfig {
         enabled: true,
@@ -169,6 +165,7 @@ fn config_parsing_and_validation_reject_unsafe_values() {
         ..Default::default()
     };
     let cfg = IrcConfig::with_env(&platform, |_| None);
+    assert!(cfg.allow_unverified_nicks);
     let dbg = format!("{cfg:?}");
     assert!(dbg.contains("server_password") && dbg.contains("fp="));
     assert!(!dbg.contains("srv-pw") && !dbg.contains("ns-pw"));
@@ -196,6 +193,7 @@ fn config_validation_rejects_unsafe_values() {
         server_password: None,
         nickserv_password: None,
         allowed_users: Vec::new(),
+        allow_unverified_nicks: false,
         allow_all_users: false,
         max_message_length: 300,
     };
@@ -275,7 +273,8 @@ fn fixture_irc_adapter(port: u16, use_tls: bool) -> IrcAdapter {
         use_tls,
         server_password: Some("srv-secret".into()),
         nickserv_password: Some("ns-secret".into()),
-        allowed_users: vec!["alice".into()],
+        allowed_users: vec!["alice!u@h".into()],
+        allow_unverified_nicks: false,
         allow_all_users: false,
         max_message_length: 400,
     })
@@ -415,6 +414,7 @@ async fn tls_mode_against_plain_socket_fails_closed() {
         server_password: None,
         nickserv_password: None,
         allowed_users: Vec::new(),
+        allow_unverified_nicks: false,
         allow_all_users: true,
         max_message_length: 400,
     })

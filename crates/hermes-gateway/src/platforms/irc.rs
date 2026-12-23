@@ -4,6 +4,7 @@
 //! (no new external crate dependencies). Verified on recorded loopback TCP
 //! fixtures (not live-tested against a hosted IRC network).
 
+mod access;
 mod config;
 mod markdown;
 pub mod protocol;
@@ -24,6 +25,7 @@ use hermes_core::traits::{ParseMode, PlatformAdapter};
 use crate::adapter::BasePlatformAdapter;
 use crate::gateway::IncomingMessage;
 
+use access::SenderFilter;
 use config::validate_config;
 pub use config::IrcConfig;
 use protocol::{
@@ -55,7 +57,7 @@ pub struct IrcAdapter {
     base: BasePlatformAdapter,
     reader_done: Arc<AtomicBool>,
     config: IrcConfig,
-    allowed_users_lower: Vec<String>,
+    filter: Arc<SenderFilter>,
     current_nick: Arc<RwLock<String>>,
     inbound_tx: Arc<RwLock<Option<mpsc::Sender<IncomingMessage>>>>,
     session: RwLock<Option<IrcSession>>,
@@ -65,17 +67,12 @@ impl IrcAdapter {
     /// Construct a validated IRC adapter (does not open a socket until `start()`).
     pub fn new(config: IrcConfig) -> Result<Self, GatewayError> {
         validate_config(&config)?;
-        let allowed_users_lower = config
-            .allowed_users
-            .iter()
-            .map(|u| u.to_ascii_lowercase())
-            .collect();
         let nick = config.nickname.clone();
         Ok(Self {
             base: BasePlatformAdapter::new("irc"),
             reader_done: Arc::new(AtomicBool::new(false)),
+            filter: Arc::new(SenderFilter::from_config(&config)),
             config,
-            allowed_users_lower,
             current_nick: Arc::new(RwLock::new(nick)),
             inbound_tx: Arc::new(RwLock::new(None)),
             session: RwLock::new(None),
@@ -93,10 +90,20 @@ impl IrcAdapter {
         *self.inbound_tx.write().await = Some(tx);
     }
 
+    fn warn_about_ignored_entries(&self) {
+        let ignored = self.filter.ignored();
+        if ignored > 0 {
+            warn!(
+                ignored,
+                "IRC allowed_users entries without a nick!user@host mask match nobody"
+            );
+        }
+    }
+
     async fn handle_server_message(
         msg: &IrcMessage,
         cfg: &IrcConfig,
-        allowed_lower: &[String],
+        filter: &SenderFilter,
         current_nick: &RwLock<String>,
         outbound_tx: &mpsc::Sender<String>,
         inbound_tx: &RwLock<Option<mpsc::Sender<IncomingMessage>>>,
@@ -120,7 +127,7 @@ impl IrcAdapter {
             }
             "NICK" => Self::maybe_update_nick(msg, current_nick).await,
             "PRIVMSG" if msg.params.len() >= 2 => {
-                Self::dispatch_privmsg(msg, cfg, allowed_lower, current_nick, inbound_tx).await;
+                Self::dispatch_privmsg(msg, cfg, filter, current_nick, inbound_tx).await;
             }
             _ => {}
         }
@@ -139,20 +146,17 @@ impl IrcAdapter {
     async fn dispatch_privmsg(
         msg: &IrcMessage,
         cfg: &IrcConfig,
-        allowed_lower: &[String],
+        filter: &SenderFilter,
         current_nick: &RwLock<String>,
         inbound_tx: &RwLock<Option<mpsc::Sender<IncomingMessage>>>,
     ) {
+        if !filter.admits(&msg.prefix) {
+            return;
+        }
         let nick = current_nick.read().await.clone();
         let sender = extract_nick(&msg.prefix);
-        let Some(incoming) = parse_inbound_privmsg(
-            sender,
-            &msg.params[0],
-            &msg.params[1],
-            &nick,
-            allowed_lower,
-            cfg.allow_all_users,
-        ) else {
+        let Some(incoming) = parse_inbound_privmsg(sender, &msg.params[0], &msg.params[1], &nick)
+        else {
             return;
         };
         if !incoming.is_dm
@@ -241,7 +245,7 @@ impl IrcAdapter {
         let io_task =
             Self::spawn_io_task(tcp, tls_conn, outbound_rx, line_tx, Arc::clone(&stop_flag));
         let (reg_tx, reg_rx) = oneshot::channel::<()>();
-        let (cfg, allowed) = (self.config.clone(), self.allowed_users_lower.clone());
+        let (cfg, filter) = (self.config.clone(), Arc::clone(&self.filter));
         let (nick, out_clone, in_clone, done_flag) = (
             Arc::clone(&self.current_nick),
             outbound_tx.clone(),
@@ -255,7 +259,7 @@ impl IrcAdapter {
                 Self::handle_server_message(
                     &msg,
                     &cfg,
-                    &allowed,
+                    &filter,
                     &nick,
                     &out_clone,
                     &in_clone,
@@ -296,6 +300,7 @@ impl PlatformAdapter for IrcAdapter {
     async fn start(&self) -> Result<(), GatewayError> {
         let mut current = self.session.write().await;
         self.shutdown_session(&mut current).await;
+        self.warn_about_ignored_entries();
         *self.current_nick.write().await = self.config.nickname.clone();
         let (server, port, use_tls) = (
             self.config.server.clone(),

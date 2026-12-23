@@ -190,15 +190,13 @@ fn unwrap_ctcp_text(sender_nick: &str, raw_text: &str) -> Option<String> {
     }
 }
 
-/// Normalise an inbound IRC `PRIVMSG` into [`IncomingMessage`] when addressed and authorised.
+/// Normalise an admitted sender's `PRIVMSG` into [`IncomingMessage`] when addressed to the bot.
 #[must_use]
 pub fn parse_inbound_privmsg(
     sender_nick: &str,
     target: &str,
     raw_text: &str,
     current_nick: &str,
-    allowed_users_lower: &[String],
-    allow_all_users: bool,
 ) -> Option<IncomingMessage> {
     if sender_nick.is_empty() || sender_nick.eq_ignore_ascii_case(current_nick) {
         return None;
@@ -212,13 +210,6 @@ pub fn parse_inbound_privmsg(
     }
     let text = text.trim().to_owned();
     if text.is_empty() {
-        return None;
-    }
-    let authorised = allow_all_users
-        || allowed_users_lower
-            .iter()
-            .any(|u| u.eq_ignore_ascii_case(sender_nick));
-    if !authorised {
         return None;
     }
     Some(IncomingMessage {
