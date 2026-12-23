@@ -63,6 +63,7 @@ pub(crate) async fn platform_wait<W: Future>(wait: W) -> W::Output {
 
 #[cfg(test)]
 mod tests {
+    use futures::FutureExt;
     use hermes_core::errors::SendErrorKind;
     use tokio::time::sleep;
 
@@ -115,10 +116,7 @@ mod tests {
         };
         run(paced).await.0.unwrap();
 
-        let stuck_after_waiting = async {
-            platform_wait(sleep(wait)).await;
-            std::future::pending().await
-        };
+        let stuck_after_waiting = platform_wait(sleep(wait)).then(|()| std::future::pending());
         let (sent, seconds) = run(stuck_after_waiting).await;
         assert!(may_have_arrived(&sent.unwrap_err()));
         assert_eq!(seconds, (wait + SEND_LIMIT).as_secs());

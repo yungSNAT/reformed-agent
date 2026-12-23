@@ -163,7 +163,9 @@ async fn one_silent_platform_does_not_hold_up_another() {
         }
         start.elapsed()
     };
-    let (stuck, waited) = tokio::join!(stuck, others);
+    let both = async { tokio::join!(stuck, others) };
+    let ended = timeout(SEND_LIMIT * 2, both).await;
+    let (stuck, waited) = ended.expect("the send has a limit");
     stuck.unwrap_err();
     assert_eq!(waited.as_secs(), 0);
     assert_eq!(*healthy.calls.lock().unwrap(), ["text", "text"]);
