@@ -319,6 +319,13 @@ fn vertex_credential_paths_are_stripped_by_default() {
 }
 
 #[test]
+fn line_secrets_never_reach_a_child() {
+    for key in ["LINE_CHANNEL_ACCESS_TOKEN", "LINE_CHANNEL_SECRET"] {
+        assert!(should_strip_subprocess_env_key(key, true), "{key}");
+    }
+}
+
+#[test]
 fn provider_keys_can_be_inherited_but_tier1_stays_stripped() {
     let env = build(
         &[

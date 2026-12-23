@@ -155,7 +155,7 @@ fn restore_checked_backup(
             resolve_parsed_member_plan(&parsed, &hermes_resolved, external_roots, is_dir)
                 .map_err(create_dir_err)?
         else {
-            record_skipped_external(&parsed, is_dir, &mut skipped_seen, &mut report);
+            record_skipped(&parsed, is_dir, &mut skipped_seen, &mut report);
             return Ok(());
         };
         if is_dir {

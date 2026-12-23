@@ -1,6 +1,6 @@
 {
   "summary": {
-    "covered_paths": 22,
+    "covered_paths": 23,
     "required_backlog_classification_paths": [
       "ui-tui",
       "ui-tui/packages",
@@ -9,7 +9,7 @@
     "guard_test": "crates/hermes-source-parity-tests/tests/ui_tui_source_coverage_contract.rs",
     "rust_primary_tui": "crates/hermes-cli/src/tui.rs",
     "rust_only_runtime": true,
-    "deferred_paths": 162,
+    "deferred_paths": 161,
     "not_rechecked_paths": 0
   },
   "entries": [
@@ -2375,17 +2375,29 @@
     {
       "path": "ui-tui/src/lib/editor.test.ts",
       "classification_path": "ui-tui/src",
-      "status": "deferred_not_covered",
-      "coverage_kind": "none",
+      "status": "covered_by_rust_primary_tui_contracts",
+      "coverage_kind": "rust_primary_tui_or_documented_divergence",
       "coverage_tags": [
         "rust_primary_tui",
-        "repin_v0_23_2"
+        "library_surface",
+        "editor"
       ],
-      "rationale": "Upstream tests cover $VISUAL > $EDITOR precedence, shell tokenizing, whitespace-only env vars, POSIX fallback order (editor > nano > vi), empty PATH -> vi, multi-entry PATH walk and Windows notepad.exe. Existing Rust tests (resolve_editor_command_trims_and_falls_back_to_vi and quick_dispatch_isolated_worker) do not test the POSIX PATH fallback search.",
-      "rust_tests": [],
-      "ticket": 3524,
-      "ledger": "R2338",
-      "review_date": "2027-02-18"
+      "rationale": "The prompt editor honours VISUAL before EDITOR, preserves arguments and skips blank settings. Unix tests launch real executables across 2 PATH entries in preference order, ignore non-executable files and directories and check the vi fallback for an absent or empty PATH. The Windows test checks notepad.exe without overrides.",
+      "rust_tests": [
+        {
+          "file": "crates/hermes-cli/src/commands/command_tests.rs",
+          "name": "prompt_editor_walks_path_by_preference_and_preserves_arguments"
+        },
+        {
+          "file": "crates/hermes-cli/src/commands/command_tests.rs",
+          "name": "prompt_command_reads_editor_and_queues_agent_seed"
+        },
+        {
+          "file": "crates/hermes-cli/src/commands/command_tests.rs",
+          "name": "windows_prompt_uses_notepad_without_editor_overrides"
+        }
+      ],
+      "cited_upstream_blob": "bd870def86abad26a93a6b0537e26b56aad98a4b"
     },
     {
       "path": "ui-tui/src/lib/editor.ts",
@@ -2397,7 +2409,7 @@
         "library_surface",
         "editor"
       ],
-      "rationale": "crates/hermes-cli/src/commands/command_dispatch_model/quick_dispatch.rs (prompt_editor_command/compose_prompt_in_editor) checks $VISUAL > $EDITOR and tokenizes with shlex, falling back straight to nano/notepad; config_cmd.rs checks only $EDITOR and falls back to vi. Neither walks POSIX PATH through ['editor', 'nano', 'pico', 'vi', 'emacs'] with 'vi' as final floor.",
+      "rationale": "The prompt editor now walks PATH and handles drafts, cancellation and editor errors. The separate openInEditor contract still needs proof of terminal suspension and restoration around a real interactive edit.",
       "rust_tests": [],
       "ticket": 924,
       "ledger": "docs/upstream-sync.md#terminal-evidence-at-v0236",

@@ -2395,14 +2395,20 @@ fn comma_separated_values(raw: &str) -> Vec<String> {
 /// Load `config.yaml` from disk if it exists; otherwise return defaults (no env merge).
 pub fn load_user_config_file(path: &Path) -> Result<GatewayConfig, ConfigError> {
     if path.try_exists().map_err(io_to_config_error)? {
-        let mut cfg = load_from_yaml_preserving_env_refs(path)?;
-        normalize_platform_aliases(&mut cfg);
-        normalize_provider_secrets(&mut cfg);
-        validate_config(&cfg)?;
-        Ok(cfg)
+        load_existing_user_config_file(path)
     } else {
         Ok(GatewayConfig::default())
     }
+}
+
+/// Load and validate a user config without expanding environment references.
+/// A missing file is an error, even if it disappeared after a metadata check.
+pub fn load_existing_user_config_file(path: &Path) -> Result<GatewayConfig, ConfigError> {
+    let mut cfg = load_from_yaml_preserving_env_refs(path)?;
+    normalize_platform_aliases(&mut cfg);
+    normalize_provider_secrets(&mut cfg);
+    validate_config(&cfg)?;
+    Ok(cfg)
 }
 
 fn normalize_provider_secrets(config: &mut GatewayConfig) {

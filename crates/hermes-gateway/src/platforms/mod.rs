@@ -32,6 +32,9 @@ pub mod dingtalk;
 #[cfg(feature = "feishu")]
 pub mod feishu;
 
+#[cfg(feature = "line")]
+pub mod line;
+
 #[cfg(feature = "wecom")]
 pub mod wecom;
 

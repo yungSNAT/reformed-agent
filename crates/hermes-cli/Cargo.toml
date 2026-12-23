@@ -112,6 +112,7 @@ gateway-adapters-all = [
     "gateway-mattermost",
     "gateway-dingtalk",
     "gateway-feishu",
+    "gateway-line",
     "gateway-wecom",
     "gateway-wecom-callback",
     "gateway-weixin",
@@ -133,6 +134,7 @@ gateway-matrix = ["hermes-gateway/matrix"]
 gateway-mattermost = ["hermes-gateway/mattermost"]
 gateway-dingtalk = ["hermes-gateway/dingtalk"]
 gateway-feishu = ["hermes-gateway/feishu"]
+gateway-line = ["hermes-gateway/line"]
 gateway-wecom = ["hermes-gateway/wecom"]
 gateway-wecom-callback = ["hermes-gateway/wecom-callback"]
 gateway-weixin = ["hermes-gateway/weixin"]
@@ -214,7 +216,7 @@ rusqlite = { workspace = true, features = ["backup"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-rustix = { version = "1", features = ["fs"] }
+rustix = { version = "1", features = ["fs", "process"] }
 
 [target.'cfg(windows)'.dependencies]
 winsafe = { version = "0.0.19", features = ["kernel"] }
