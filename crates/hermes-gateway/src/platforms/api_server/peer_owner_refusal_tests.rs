@@ -35,7 +35,8 @@ async fn refusal_names_remedy_without_leaking_uid_path_or_address() {
     );
     let message = refusal_message(&response);
     assert!(
-        message.contains("API_SERVER_KEY") && message.contains("user"),
+        message.contains("platforms.api_server.auth_token in config.yaml")
+            && message.contains("user"),
         "refusal must name the same-user rule and the remedy: {message}"
     );
     assert!(

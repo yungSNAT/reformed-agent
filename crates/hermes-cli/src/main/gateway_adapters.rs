@@ -116,6 +116,7 @@ async fn run_webhook_inbound_loop(gateway: Arc<Gateway>, mut rx: mpsc::Receiver<
 #[cfg(any(
     feature = "gateway-dingtalk",
     feature = "gateway-homeassistant",
+    feature = "gateway-irc",
     feature = "gateway-ntfy",
     feature = "gateway-wecom-callback",
     feature = "gateway-weixin"
@@ -129,6 +130,24 @@ async fn run_gateway_incoming_loop(
         if let Err(err) = gateway.route_message(&incoming).await {
             tracing::warn!("Failed to route {} message: {}", platform, err);
         }
+    }
+}
+
+#[cfg(feature = "gateway-irc")]
+async fn register_irc_adapter(
+    gateway: &Arc<Gateway>,
+    sidecar_tasks: &mut Vec<tokio::task::JoinHandle<()>>,
+    adapter_res: Result<IrcAdapter, hermes_core::errors::GatewayError>,
+) {
+    if let Some(adapter) = log_adapter_init_result("IRC", adapter_res) {
+        let adapter = Arc::new(adapter);
+        let (tx, rx) = mpsc::channel::<GatewayIncomingMessage>(512);
+        adapter.set_inbound_sender(tx).await;
+        gateway.register_adapter("irc", adapter).await;
+        spawn_sidecar(
+            sidecar_tasks,
+            run_gateway_incoming_loop(gateway.clone(), rx, "irc"),
+        );
     }
 }
 
@@ -312,6 +331,12 @@ async fn register_gateway_adapters(
         }
     }
 
+    #[cfg(feature = "gateway-irc")]
+    if let Some(platform_cfg) = config.platforms.get("irc").filter(|c| c.enabled) {
+        let irc_cfg = IrcConfig::from_platform_config(platform_cfg);
+        register_irc_adapter(&gateway, sidecar_tasks, IrcAdapter::new(irc_cfg)).await;
+    }
+
     #[cfg(feature = "gateway-mattermost")]
     if let Some(platform_cfg) = config.platforms.get("mattermost").filter(|c| c.enabled) {
         let token = platform_token_or_extra(platform_cfg).unwrap_or_default();
@@ -397,6 +422,21 @@ async fn register_gateway_adapters(
         }
     }
 
+    #[cfg(feature = "gateway-whatsapp-cloud")]
+    if let Some(platform_cfg) = config.platforms.get("whatsapp_cloud").filter(|c| c.enabled) {
+        let wa_cfg = WhatsAppCloudConfig::from_platform_config(platform_cfg);
+        let result = WhatsAppCloudAdapter::new(wa_cfg);
+        if let Some(adapter) = log_adapter_init_result("WhatsApp Cloud", result) {
+            tracing::warn!(
+                "WhatsApp Cloud sends only and is not live-tested. The CLI has no inbound \
+                 webhook route."
+            );
+            gateway
+                .register_adapter("whatsapp_cloud", Arc::new(adapter))
+                .await;
+        }
+    }
+
     #[cfg(feature = "gateway-dingtalk")]
     if let Some(platform_cfg) = config.platforms.get("dingtalk").filter(|c| c.enabled) {
         let ding_cfg = DingTalkConfig::from_platform_config(platform_cfg);
@@ -433,6 +473,17 @@ async fn register_gateway_adapters(
             };
             register_or_log_adapter(&gateway, "feishu", "Feishu", FeishuAdapter::new(feishu_cfg))
                 .await;
+        }
+    }
+
+    #[cfg(feature = "gateway-line")]
+    if let Some(platform_cfg) = config.platforms.get("line").filter(|c| c.enabled) {
+        use hermes_gateway::platforms::line::{LineAdapter, LineConfig};
+
+        let line_cfg = LineConfig::from_platform_config(platform_cfg);
+        if let Some(adapter) = log_adapter_init_result("LINE", LineAdapter::new(line_cfg)) {
+            tracing::warn!("LINE uses push messages only. The CLI has no inbound webhook route.");
+            gateway.register_adapter("line", Arc::new(adapter)).await;
         }
     }
 
@@ -668,6 +719,21 @@ async fn register_gateway_adapters(
                 );
             }
             Err(e) => println!("ntfy enabled but failed to initialize: {}", e),
+        }
+    }
+
+    #[cfg(feature = "gateway-google-chat")]
+    if let Some(platform_cfg) = config.platforms.get("google_chat").filter(|c| c.enabled) {
+        let gchat_cfg = GoogleChatConfig::from_platform_config(platform_cfg);
+        let result = GoogleChatAdapter::new(gchat_cfg);
+        if let Some(adapter) = log_adapter_init_result("Google Chat", result) {
+            tracing::warn!(
+                "Google Chat sends only and is not live-tested. The CLI has no inbound callback \
+                 route. The access token is not renewed, so sends fail once it expires."
+            );
+            gateway
+                .register_adapter("google_chat", Arc::new(adapter))
+                .await;
         }
     }
 

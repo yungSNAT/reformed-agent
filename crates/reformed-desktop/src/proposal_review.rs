@@ -133,9 +133,7 @@ pub fn show_proposal_review_panel(
     ui.horizontal_wrapped(|ui| {
         for item in &state.items {
             let label = format!("{} ({})", item.target_skill_id, item.proposal_id);
-            let btn = egui::Button::new(RichText::new(label).color(palette::PLATINUM))
-                .fill(palette::TYRIAN_PURPLE);
-            if ui.add_enabled(!state.busy, btn).clicked() {
+            if palette::button(ui, !state.busy, label).clicked() {
                 action = Some(ProposalReviewAction::Select {
                     proposal_id: item.proposal_id.clone(),
                     revision_sha256: item.revision_sha256.clone(),
@@ -143,10 +141,7 @@ pub fn show_proposal_review_panel(
             }
         }
         if let Some(cursor) = &state.next_cursor {
-            if ui
-                .add_enabled(!state.busy, egui::Button::new("Load more"))
-                .clicked()
-            {
+            if palette::secondary(ui, !state.busy, "Load more").clicked() {
                 action = Some(ProposalReviewAction::LoadMore {
                     cursor: cursor.clone(),
                 });
@@ -166,10 +161,7 @@ pub fn show_proposal_review_panel(
         if detail.truncated {
             ui.label("Diff truncated — load full diff before approving.");
             if let Some(offset) = detail.next_offset {
-                if ui
-                    .add_enabled(!state.busy, egui::Button::new("Load more diff"))
-                    .clicked()
-                {
+                if palette::secondary(ui, !state.busy, "Load more diff").clicked() {
                     action = Some(ProposalReviewAction::LoadMoreDiff {
                         proposal_id: detail.summary.proposal_id.clone(),
                         revision_sha256: detail.summary.revision_sha256.clone(),
@@ -187,21 +179,13 @@ pub fn show_proposal_review_panel(
                 ui.add(egui::Label::new(RichText::new(safe_diff).monospace()).selectable(true));
             });
         ui.horizontal(|ui| {
-            let approve_btn = egui::Button::new(RichText::new("Approve").color(palette::PLATINUM))
-                .fill(palette::TYRIAN_PURPLE);
-            if ui
-                .add_enabled(!state.busy && !detail.truncated, approve_btn)
-                .clicked()
-            {
+            if palette::button(ui, !state.busy && !detail.truncated, "Approve").clicked() {
                 action = Some(ProposalReviewAction::Approve {
                     proposal_id: detail.summary.proposal_id.clone(),
                     revision_sha256: detail.summary.revision_sha256.clone(),
                 });
             }
-            if ui
-                .add_enabled(!state.busy, egui::Button::new("Reject"))
-                .clicked()
-            {
+            if palette::secondary(ui, !state.busy, "Reject").clicked() {
                 action = Some(ProposalReviewAction::Reject {
                     proposal_id: detail.summary.proposal_id.clone(),
                     revision_sha256: detail.summary.revision_sha256.clone(),

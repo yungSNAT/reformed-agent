@@ -12,6 +12,9 @@
     )
 )]
 
+mod mcp_selection;
+pub use mcp_selection::resolve_query_tool_schemas;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -428,6 +431,9 @@ pub fn tool_definition_summary(defs: &[ToolSchema]) -> Vec<serde_json::Value> {
         })
         .collect()
 }
+
+#[cfg(test)]
+mod mcp_selection_tests;
 
 #[cfg(test)]
 mod mcp_gateway_tests;

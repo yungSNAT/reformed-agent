@@ -48,7 +48,7 @@ The classic CLI remains available as the default. Anything documented in [CLI In
 - **Alternate-screen rendering** — differential updates mean no flicker when streaming, no scrollback clutter after you quit.
 - **Composer affordances** — inline paste-collapse for long snippets, `Cmd+V` / `Ctrl+V` text paste with clipboard-image fallback, bracketed-paste safety, and image/file-path attachment normalization.
 
-Same [skins](features/skins.md) and [personalities](features/personality.md) apply. Switch mid-session with `/skin ares`, `/personality pirate`, and the UI repaints live. See [Skins & Themes](features/skins.md) for the full list of customizable keys and which ones apply to classic vs TUI — the TUI honors the banner palette, UI colors, prompt glyph/color, session display, completion menu, selection bg, `tool_prefix`, and `help_header`.
+The same [personalities](features/personality.md) apply. Switch mid-session with `/personality pirate`. The CLI's [skins](features/skins.md) do not apply: this TUI has its own dark and light colours (see [Light-terminal detection](#light-terminal-detection)).
 
 ## Requirements
 
@@ -88,7 +88,7 @@ All slash commands work unchanged. A few are TUI-owned — they produce richer o
 | `/help` | Overlay with categorized commands, arrow-key navigable |
 | `/sessions` | Modal session picker — preview, title, token totals, resume inline |
 | `/model` | Modal model picker grouped by provider, with cost hints |
-| `/skin` | Live preview — theme change applies as you browse |
+| `/skin` | Shows the `display.skin` value. It does not change the colours |
 | `/details` | Toggle verbose tool-call details (global or per-section) |
 | `/usage` | Rich token / cost / context panel |
 | `/agents` (alias `/tasks`) | Observability overlay — live subagent tree with kill/pause controls, per-branch cost / token / file rollups, turn-by-turn history |
@@ -105,17 +105,27 @@ This is always-on — nothing to configure. Classic CLI keeps the raw TeX.
 
 ## Light-terminal detection
 
-The TUI auto-detects light terminals and swaps to the light theme accordingly. Detection works in three layers:
+The TypeScript TUI uses the first recognised setting in this list.
 
-1. `HERMES_TUI_THEME` env var — highest priority. Values: `light`, `dark`, or a raw 6-char background hex (e.g. `ffffff`, `1a1a2e`).
-2. `COLORFGBG` env var — the classic "what's my background color?" hint used by xterm-derived terminals.
-3. Terminal background probe via OSC 11 — works on modern terminals (Ghostty, Warp, iTerm2, WezTerm, Kitty) that don't set `COLORFGBG`.
+1. `HERMES_TUI_LIGHT` accepts `1`, `true`, `yes` or `on` for light and `0`, `false`, `no` or `off` for dark.
+2. `HERMES_TUI_THEME` accepts `light` or `dark`.
+3. `HERMES_TUI_BACKGROUND` estimates brightness from a 3 or 6 digit hexadecimal background hint. The leading `#` is optional.
+4. The last field of `COLORFGBG` selects light for ANSI slots 7 and 15 and dark for the other slots from 0 to 15.
+5. The default is light for `TERM_PROGRAM=Apple_Terminal` and dark otherwise.
 
-If you want the light theme permanently regardless of terminal:
+To force a light theme in the current shell, run
 
 ```bash
-export HERMES_TUI_THEME=light
+export HERMES_TUI_LIGHT=1
 ```
+
+## Native tab status
+
+Set `HERMES_TUI_TAB_STATUS=1` before launching the native Rust TUI to show an activity dot and a short label in terminals that support OSC 21337. The label changes between `Idle`, `Working…` and `Waiting`. It never includes prompt text. Closing the TUI clears the indicator.
+
+The tab shows `Waiting` when a question needs an answer. Opening a menu leaves the current activity label in place.
+
+Set `HERMES_TUI_TAB_STATUS=0` to opt out. If the variable is unset, only sessions with `USER_TYPE=ant` opt in. A non-empty `NO_COLOR` value suppresses the indicator even when enabled.
 
 ## Busy indicator styles
 
@@ -152,8 +162,6 @@ The TUI's status line tracks agent state in real time:
 | `interrupted` | Current turn was cancelled; press Enter to send again. |
 | `forging session…` / `resuming…` | Initial connect or `--resume` handshake. |
 
-The per-skin status-bar colors and thresholds are shared with the classic CLI — see [Skins](features/skins.md) for customization.
-
 The status line also shows:
 
 - **Working directory with git branch** — `~/projects/hermes-agent (docs/two-week-gap-sweep)`. The branch suffix updates when you `git checkout` in a side terminal (mtime-cached) so the TUI reflects your actual active branch, not whatever it was at launch.
@@ -161,13 +169,12 @@ The status line also shows:
 
 ## Configuration
 
-The TUI respects all standard Hermes config: `~/.hermes/config.yaml`, profiles, personalities, skins, quick commands, credential pools, memory providers, tool/skill enablement. No TUI-specific config file exists.
+The TUI respects all standard Hermes config: `~/.hermes/config.yaml`, profiles, personalities, quick commands, credential pools, memory providers, tool/skill enablement. No TUI-specific config file exists.
 
 A handful of keys tune the TUI surface specifically:
 
 ```yaml
 display:
-  skin: default              # any built-in or custom skin
   personality: helpful
   details_mode: collapsed    # hidden | collapsed | expanded — global accordion default
   sections:                  # optional: per-section overrides (any subset)
@@ -225,6 +232,6 @@ If the TUI fails to launch (no Node, missing bundle, TTY issue), Hermes prints a
 
 - [CLI Interface](cli.md) — full slash command and keybinding reference (shared)
 - [Sessions](sessions.md) — resume, branch, and history
-- [Skins & Themes](features/skins.md) — theme the banner, status bar, and overlays
+- [Skins & Themes](features/skins.md) — terminal colours for the CLI
 - [Voice Mode](features/voice-mode.md) — works in both interfaces
 - [Configuration](configuration.md) — all config keys
