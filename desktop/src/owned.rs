@@ -1,6 +1,7 @@
 //! Tauri v2 managed lifecycle glue for an owned child `reformed desktop-gateway --private`.
 
 use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
 
@@ -9,6 +10,7 @@ use tauri::Emitter;
 use tauri::Manager;
 use tauri::Runtime;
 
+use crate::background::Choice;
 use crate::engine::Clock;
 use crate::engine::Config;
 use crate::engine::EngineState;
@@ -123,7 +125,7 @@ pub(crate) fn start_owned_with_discovery<R: Runtime>(
         return;
     };
     if !state.is_owned_mode() {
-        let config = if state.background == Some(crate::background::Choice::Keep) {
+        let config = if state.background == Some(Choice::Keep) {
             match discover(&home) {
                 Ok(config) => Some(config),
                 Err(reason) => {
@@ -139,14 +141,18 @@ pub(crate) fn start_owned_with_discovery<R: Runtime>(
         return;
     }
     match discover(&home) {
-        // `--private-engine` leaves no choice in `background`, and it never joins.
-        Ok(config) if state.background.is_some() => {
-            let resolve: Resolve = Arc::new(move || crate::attach::resolve(&home));
-            start_private_or_join(app, config, resolve, None);
-        }
-        Ok(config) => start_owned_with_config(app, config),
+        Ok(config) => match joinable(state.background, home) {
+            Some(resolve) => start_private_or_join(app, config, resolve, None),
+            None => start_owned_with_config(app, config),
+        },
         Err(reason) => publish_if_active(app, "stopped", None, Some(reason)),
     }
+}
+
+/// How to find a running gateway that this window may join. `--private-engine` leaves no choice
+/// in `background`, and it never joins.
+fn joinable(background: Option<Choice>, home: PathBuf) -> Option<Resolve> {
+    background.map(|_| -> Resolve { Arc::new(move || crate::attach::resolve(&home)) })
 }
 
 /// Starts supervising an explicit engine `Config` and wires auto-connect on `Running`.

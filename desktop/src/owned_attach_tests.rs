@@ -6,6 +6,7 @@ use std::fs::File;
 use std::net::SocketAddr;
 use std::net::TcpStream;
 use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicUsize;
@@ -36,6 +37,7 @@ use crate::rpc::mock_server::SetupMode;
 use crate::state::AppState;
 
 use super::attach_loop_takes_connect;
+use super::joinable;
 use super::shutdown;
 use super::start_attached_with_clock;
 use super::start_owned_with_discovery;
@@ -200,6 +202,15 @@ fn a_chosen_gateway_that_answers_late_is_tried_again_and_not_replaced() {
     assert_eq!(state().mode, GatewayMode::Attached);
     assert_eq!(state().background_error, None);
     shutdown(app.handle());
+}
+
+#[test]
+fn only_a_private_engine_never_joins() {
+    let home = || PathBuf::from("home");
+    assert!(joinable(None, home()).is_none(), "--private-engine");
+    for choice in [Choice::Ask, Choice::Keep, Choice::Stop] {
+        assert!(joinable(Some(choice), home()).is_some(), "{choice:?}");
+    }
 }
 
 #[test]
