@@ -192,6 +192,21 @@ async fn lines_leave_room_for_the_relayed_sender_prefix() {
 }
 
 #[tokio::test]
+async fn messages_with_nothing_to_act_on_are_dropped() {
+    let mut session = Session::joined(json!({})).await;
+    let chatter = ":alice!a@trusted.example PRIVMSG #test :not for the bot";
+    session.server.say(chatter).await;
+    session.sync().await;
+    let blank = session.adapter.send_message("#test", " \n", None);
+    timeout(DEADLINE, blank)
+        .await
+        .expect("send deadline")
+        .expect("blank send");
+    // `close` expects QUIT next, so the blank message put nothing on the wire.
+    session.close().await;
+}
+
+#[tokio::test]
 async fn a_connection_lost_mid_message_is_a_send_error() {
     let mut session = Session::joined(json!({})).await;
     let adapter = Arc::clone(&session.adapter);
