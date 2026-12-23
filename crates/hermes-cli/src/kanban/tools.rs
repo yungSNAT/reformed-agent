@@ -322,8 +322,8 @@ fn background_jobs_path() -> PathBuf {
     hermes_config::hermes_home().join("background_jobs")
 }
 
-/// The checks `hermes kanban done`, `block` and `move` make before changing
-/// `task`. No caller may change a doing task whose run is live unless it
+/// The checks `hermes kanban done`, `block`, `move` and `dispatch` make before
+/// changing `task`. No caller may change a doing task whose run is live unless it
 /// passes `force`, as upstream's CLI refuses a live claim (`LiveClaimError`,
 /// `--force`). A process holding a worker binding or marker is also held to
 /// the worker's own task and may not pass `force`, so a binding or marker

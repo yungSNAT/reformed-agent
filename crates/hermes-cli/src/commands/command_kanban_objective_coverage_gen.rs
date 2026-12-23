@@ -373,7 +373,7 @@ fn kanban_command_validation_leaves_the_board_unchanged() {
         (&["done", "missing", "resolved"], "Task not found: missing"),
         (
             &["dispatch"],
-            "Usage: kanban dispatch <task-id|title> [background-task-override]",
+            "Usage: kanban dispatch <task-id|title> [background-task-override] [--force]",
         ),
         (&["dispatch", "missing"], "Task not found: missing"),
         (
@@ -439,6 +439,29 @@ async fn kanban_dispatch_persists_the_bound_job_and_sync_respects_opt_out() {
         } else {
             assert_eq!(message, override_text);
         }
+    }
+    // A second worker, or work before its parent is done, needs --force.
+    run_kanban_command(&["add", "Index notes", "--depends", "K-0001"]).unwrap();
+    for (task, reason) in [
+        ("K-0001", "a live worker is running it"),
+        ("K-0003", "unfinished parent(s) K-0001 (doing)"),
+    ] {
+        let before = run_kanban_command(&["status"]).unwrap();
+        let jobs = || {
+            std::fs::read_dir(home.join("background_jobs"))
+                .unwrap()
+                .count()
+        };
+        let queued = jobs();
+        let error = run_kanban_command(&["dispatch", task])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(reason), "{error}");
+        assert_eq!(run_kanban_command(&["status"]).unwrap(), before);
+        assert_eq!(jobs(), queued);
+        let output = run_kanban_command(&["dispatch", task, "--force"]).unwrap();
+        assert!(output.starts_with(&format!("Dispatched {task} as background job ")));
+        assert_eq!(jobs(), queued + 1);
     }
     let before = run_kanban_command(&["status"]).unwrap();
     assert_eq!(
