@@ -71,3 +71,12 @@ fn background_choice_is_saved_for_the_next_default_launch_only() {
     save(true);
     assert_eq!(launch(&[]).app_info().background, Some(Choice::Keep));
 }
+
+#[test]
+fn a_debug_line_shows_the_launch_choice_but_not_the_profile_path() {
+    let dir = TempDir::new().expect("profile");
+    crate::background::save(dir.path(), true).expect("opt in");
+    let line = format!("{:?}", launch_in(&dir, &[]));
+    assert!(line.contains("background: Some(Keep)"), "{line}");
+    assert!(!line.contains("home_dir"), "{line}");
+}

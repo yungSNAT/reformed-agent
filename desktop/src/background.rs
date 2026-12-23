@@ -1,6 +1,5 @@
 //! The legacy desktop's per-profile choice. Only an explicit yes authorises startup.
 
-use std::fs::File;
 use std::io;
 use std::io::Read;
 use std::io::Write;
@@ -8,6 +7,11 @@ use std::path::Path;
 
 use serde::Deserialize;
 use serde::Serialize;
+
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows::open_flag;
 
 const FILE: &str = "desktop-shared-gateway";
 
@@ -35,7 +39,7 @@ fn check_home(home: &Path) -> io::Result<()> {
 }
 
 #[cfg(unix)]
-fn open_flag(home: &Path) -> io::Result<File> {
+fn open_flag(home: &Path) -> io::Result<std::fs::File> {
     use rustix::fs::Mode;
     use rustix::fs::OFlags;
     check_home(home)?;
@@ -43,24 +47,10 @@ fn open_flag(home: &Path) -> io::Result<File> {
     Ok(rustix::fs::open(home.join(FILE), flags, Mode::empty())?.into())
 }
 
-#[cfg(windows)]
-fn open_flag(home: &Path) -> io::Result<File> {
-    use std::os::windows::fs::OpenOptionsExt;
-    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-    File::options()
-        .read(true)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(home.join(FILE))
-}
-
 fn read_checked(home: &Path) -> io::Result<Choice> {
     let file = open_flag(home)?;
     let meta = file.metadata()?;
     if !meta.is_file() || meta.len() > 16 {
-        return Ok(Choice::Ask);
-    }
-    #[cfg(windows)]
-    if hermes_config::file_identity_from_file(&file).is_none_or(|id| id.links != 1) {
         return Ok(Choice::Ask);
     }
     #[cfg(unix)]
@@ -116,6 +106,11 @@ mod tests {
         for invalid in ["", "true", "yes please", "yes\nno", &"yes\n".repeat(10)] {
             std::fs::write(&path, invalid).expect("fixture");
             assert_eq!(read(a.path()), Choice::Ask);
+        }
+        // 16 bytes is the longest file read; one more is refused, whatever it says.
+        for (newlines, choice) in [(13, Choice::Keep), (14, Choice::Ask)] {
+            std::fs::write(&path, format!("yes{}", "\n".repeat(newlines))).expect("fixture");
+            assert_eq!(read(a.path()), choice, "{newlines} newlines");
         }
         save(a.path(), true).expect("opt in");
         assert_eq!(read(a.path()), Choice::Keep);

@@ -137,7 +137,10 @@ fn only_complete_ready_verdict_and_zero_exit_succeed() {
     }
     assert!(!ready(br#"{"state":"starting"}"#));
     assert!(!ready(br#"{"state":"ready"} garbage"#));
-    assert!(!ready(&vec![b' '; 16385]));
+    for (length, accepted) in [(16384, true), (16385, false)] {
+        let padded = format!("{:<length$}", r#"{"state":"ready"}"#);
+        assert_eq!(ready(padded.as_bytes()), accepted, "{length} bytes");
+    }
 }
 
 #[test]

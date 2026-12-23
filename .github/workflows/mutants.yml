@@ -374,15 +374,15 @@ jobs:
           tool: cargo-mutants@27.1.0
           fallback: none
       # A diff whose changed lines hold no mutants exits 0. The real-engine
-      # tests skip here, as no engine is built. The Windows-only attach module
-      # is not compiled on Linux, so it is excluded as in .cargo/mutants.toml.
+      # tests skip here, as no engine is built. The exclusions are in
+      # desktop/.cargo/mutants.toml.
       - name: Mutate the changed desktop lines
         run: |
           set +e
           export CARGO_INCREMENTAL=1
           timeout --signal=INT --kill-after=2m "${SOFT_LIMIT_MINUTES}m" \
             cargo mutants --dir desktop --in-place --in-diff "${RUNNER_TEMP}/desktop.diff" --cargo-arg=--locked --no-times \
-              --timeout-multiplier 2 --exclude src/attach/platform/windows.rs
+              --timeout-multiplier 2
           code=$?
           {
             echo "## Mutation testing, desktop app"
