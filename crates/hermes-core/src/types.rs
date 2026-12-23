@@ -559,6 +559,17 @@ mod tests {
     }
 
     #[test]
+    fn only_a_reply_left_cut_off_has_a_notice() {
+        let mut result = AgentResult::default();
+        assert_eq!(result.cut_reply_notice(), None);
+        result.reply_cut_off = true;
+        assert_eq!(
+            result.cut_reply_notice(),
+            Some(AgentResult::CUT_REPLY_NOTICE)
+        );
+    }
+
+    #[test]
     fn test_serde_message_role() {
         let json = serde_json::to_string(&MessageRole::Assistant).unwrap();
         assert_eq!(json, "\"assistant\"");
