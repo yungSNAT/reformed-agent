@@ -19,11 +19,8 @@ fn secret_origin_url() -> String {
 }
 
 fn assert_no_secret_fragments(haystack: &str, secrets: &[&str]) {
-    for secret in secrets {
-        assert!(
-            !haystack.contains(secret),
-            "unexpectedly leaked {secret:?} in {haystack}"
-        );
+    for (index, secret) in secrets.iter().enumerate() {
+        assert!(!haystack.contains(secret), "secret fragment {index} leaked");
     }
 }
 
