@@ -382,7 +382,7 @@ async fn hidden_only_final_answer_uses_the_reasoning_retry_limit() {
     }
 
     // With prior tool text present, reasoning_content-only falls back without retrying.
-    let mut tool_reply = text_response("Prior tool summary.", 4, 2);
+    let mut tool_reply = text_response("Prior echo_tool summary.", 4, 2);
     tool_reply.message.tool_calls = Some(vec![ToolCall {
         id: "call_r".into(),
         function: hermes_core::FunctionCall {
@@ -397,14 +397,14 @@ async fn hidden_only_final_answer_uses_the_reasoning_retry_limit() {
     let (mut agent, _dir) = make_agent(provider.clone(), true);
     agent.config.thinking_prefill_max_retries = 2;
     let res = agent
-        .run(vec![Message::user("Use echo_ok.")], None)
+        .run(vec![Message::user("Use echo_tool.")], None)
         .await
         .unwrap();
     assert!(provider.responses.lock().unwrap().is_empty());
     assert_eq!(res.total_turns, 2);
     assert_eq!(
         res.messages.last().unwrap().content.as_deref(),
-        Some("Prior tool summary.")
+        Some("Prior echo_tool summary.")
     );
 }
 
