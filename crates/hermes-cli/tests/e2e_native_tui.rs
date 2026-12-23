@@ -804,6 +804,93 @@ streaming:
 }
 
 #[tokio::test]
+async fn native_tui_ctrl_c_ends_a_running_command_and_keeps_the_chat_open() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let home = sandbox.path().join("hermes");
+    std::fs::create_dir(&home).unwrap();
+    let pid_file = sandbox.path().join("pid");
+    let command = format!("echo $$ > '{}'; sleep 60", pid_file.display());
+    let call = json!({
+        "id": "call-1", "type": "function",
+        "function": {"name": "terminal", "arguments": json!({"command": command}).to_string()}
+    });
+    let reply = |message, finish_reason| {
+        ResponseTemplate::new(200).set_body_json(json!({
+            "id": "fixture", "object": "chat.completion", "created": 0, "model": "deterministic",
+            "choices": [{"index": 0, "message": message, "finish_reason": finish_reason}]
+        }))
+    };
+    let provider = MockServer::start().await;
+    let chat = || Mock::given(method("POST")).and(path("/chat/completions"));
+    chat()
+        .respond_with(reply(
+            json!({"role": "assistant", "content": null, "tool_calls": [call]}),
+            "tool_calls",
+        ))
+        .up_to_n_times(1)
+        .mount(&provider)
+        .await;
+    chat()
+        .respond_with(reply(
+            json!({"role": "assistant", "content": "QuartzEcho"}),
+            "stop",
+        ))
+        .mount(&provider)
+        .await;
+    std::fs::write(
+        home.join("config.yaml"),
+        format!(
+            r#"model: local-test:deterministic
+llm_providers:
+  local-test:
+    base_url: {}
+    api_key: local-provider-fixture
+    discover_models: false
+    models:
+      deterministic: {{}}
+streaming:
+  enabled: false
+"#,
+            provider.uri()
+        ),
+    )
+    .unwrap();
+
+    let (child, mut terminal, initial_flags) =
+        start_in_pty(sandbox.path(), &["--ignore-rules"], true);
+    read_until(&mut terminal, b"\x1b[?1049h").await;
+    terminal
+        .write_all(b"\x1b[200~Run the slow command\x1b[201~\r")
+        .unwrap();
+    let pid: i32 = timeout(Duration::from_secs(12), async {
+        loop {
+            let pid = std::fs::read_to_string(&pid_file).unwrap_or_default();
+            if let Ok(pid) = pid.trim().parse() {
+                break pid;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the command starts");
+
+    terminal.write_all(b"\x03").unwrap();
+    read_until(&mut terminal, b"interrupted]").await;
+    timeout(Duration::from_secs(12), async {
+        // Signal 0 only checks that the process exists.
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the command has ended");
+    terminal.write_all(b"\x1b[200~Carry on\x1b[201~\r").unwrap();
+    read_until(&mut terminal, b"QuartzEcho").await;
+
+    interrupt_and_check_terminal(child, terminal, initial_flags).await;
+}
+
+#[tokio::test]
 async fn native_tui_restores_the_selected_sessions_unsent_draft() {
     let sandbox = tempfile::tempdir().unwrap();
     let home = sandbox.path().join("hermes");

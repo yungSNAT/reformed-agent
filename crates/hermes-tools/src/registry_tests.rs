@@ -226,6 +226,57 @@ fn read_apis_and_hot_path_dispatch_succeed_while_read_guard_is_held() {
     drop(reader_guard);
 }
 
+/// A tool that never returns and counts the calls dropped before they end.
+struct NeverHandler(Arc<std::sync::atomic::AtomicUsize>);
+
+#[async_trait]
+impl ToolHandler for NeverHandler {
+    async fn execute(&self, _params: Value) -> Result<String, ToolError> {
+        struct Dropped<'a>(&'a std::sync::atomic::AtomicUsize);
+        impl Drop for Dropped<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        let _dropped = Dropped(&self.0);
+        std::future::pending().await
+    }
+
+    fn schema(&self) -> ToolSchema {
+        tool_schema("never", "Never returns", JsonSchema::new("object"))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dispatch_until_drops_a_stopped_call_without_counting_a_failure() {
+    let registry = ToolRegistry::new();
+    let dropped = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let never = Arc::new(NeverHandler(Arc::clone(&dropped)));
+    registry.register(
+        "never",
+        "core",
+        never.schema(),
+        never,
+        Arc::new(|| true),
+        vec![],
+        true,
+        "Never returns",
+        "",
+        None,
+    );
+    // More stops than the circuit breaker allows a tool failures.
+    for stops in 1..=20 {
+        let stop = tokio::time::sleep(std::time::Duration::from_millis(1));
+        let result = registry.dispatch_until("never", json!({"call": stops}), stop);
+        assert_eq!(result, "[stopped by the user before it finished]");
+        assert_eq!(dropped.load(std::sync::atomic::Ordering::SeqCst), stops);
+    }
+
+    register_text(&registry, "steady", "core", "done", true, None);
+    let result = registry.dispatch_until("steady", json!({}), std::future::pending());
+    assert_eq!(extract_result_str(&result), "done");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_dispatch_and_mutations_preserve_consistency() {
     let registry = Arc::new(ToolRegistry::new());

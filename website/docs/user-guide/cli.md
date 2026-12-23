@@ -98,7 +98,7 @@ When resuming a previous session (`hermes -c` or `hermes --resume <id>`), a "Pre
 | `Ctrl+B` | Start/stop voice recording when voice mode is enabled (`voice.record_key`, default: `ctrl+b`) |
 | `Ctrl+G` | Open the current input buffer in `$EDITOR` (vim/nvim/nano/VS Code/etc.). Save and quit to send the edited text as the next prompt — ideal for long, multi-paragraph prompts. |
 | `Ctrl+X Ctrl+E` | Emacs-style alternate binding for the external editor (same behavior as `Ctrl+G`). |
-| `Ctrl+C` | Interrupt agent (double-press within 2s to force exit) |
+| `Ctrl+C` | Stop the running reply or tool and keep the chat open. When nothing is running, exit |
 | `Ctrl+D` | Exit |
 | `Ctrl+Z` | Suspend Hermes to background (Unix only). Run `fg` in the shell to resume. |
 | `Tab` | Accept auto-suggestion (ghost text) or autocomplete slash commands |
@@ -236,8 +236,8 @@ Where the terminal cannot distinguish them, `Alt+Enter` and `Ctrl+J` continue to
 You can interrupt the agent at any point:
 
 - **Type a new message + Enter** while the agent is working — it interrupts and processes your new instructions
-- **`Ctrl+C`** — interrupt the current operation (press twice within 2s to force exit)
-- In-progress terminal commands are killed immediately (SIGTERM, then SIGKILL after 1s)
+- **`Ctrl+C`** stops the running reply or tool and keeps the conversation so far. Press it again once the work has stopped to exit
+- A terminal command that is still running is ended at once, along with the processes it started
 - Multiple messages typed during interrupt are combined into one prompt
 
 ### Busy Input Mode

@@ -948,6 +948,8 @@ mod tests {
     #[cfg(unix)]
     include!("tests/backtrack_rewind_contract.rs");
 
+    include!("tests/interrupt_contract.rs");
+
     #[test]
     fn test_animated_processing_bar_width_and_motion() {
         let bar_a = animated_processing_bar(0, 12);

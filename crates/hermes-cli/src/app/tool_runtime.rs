@@ -22,6 +22,21 @@ pub fn bridge_offered_tools(tools: &ToolRegistry, offered: &[ToolSchema]) -> Age
     bridge_offered_tools_with(tools, offered, hermes_tools::ToolOverrides::new())
 }
 
+/// [`bridge_offered_tools`] for a session its user can stop: an interrupt of `stop` ends the
+/// running calls and what they started, such as a terminal command.
+fn bridge_stoppable_tools(
+    tools: &ToolRegistry,
+    offered: &[ToolSchema],
+    stop: &InterruptController,
+) -> AgentToolRegistry {
+    let (registry, stop) = (tools.clone(), stop.clone());
+    let mut bridged = bridge_tool_schemas(tools, &[], move |name, params| {
+        Ok(registry.dispatch_until(name, params, stop.interrupted()))
+    });
+    bridged.retain_offered(offered);
+    bridged
+}
+
 /// The MCP tools a cron run's gateway may reach under `config`.
 fn cron_mcp_gateway_scope(config: &GatewayConfig) -> hermes_tools::mcp_gateway::McpGatewayScope {
     let config = config.clone();

@@ -44,7 +44,7 @@ The CLI auto-detects multi-line pastes. Just paste a code block or error traceba
 
 ### Interrupt and Redirect
 
-Press **Ctrl+C** once to interrupt the agent mid-response. You can then type a new message to redirect it. Double-press Ctrl+C within 2 seconds to force exit. This is invaluable when the agent starts going down the wrong path.
+Press **Ctrl+C** once to stop the agent mid-response. The chat stays open, so you can type a new message to redirect it. Press Ctrl+C again when nothing is running to exit. This is invaluable when the agent starts going down the wrong path.
 
 ### Resume Sessions with `-c`
 

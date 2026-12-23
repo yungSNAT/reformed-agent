@@ -99,6 +99,7 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
     // + await hang during TUI shutdown if the task is inside a terminal read.
     let (event_sender, mut terminal_events) = mpsc::unbounded_channel();
     let signal_sender = event_sender.clone();
+    let held_input_sender = event_sender.clone();
     let event_shutdown = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let event_shutdown_for_thread = std::sync::Arc::clone(&event_shutdown);
     let event_thread = std::thread::spawn(move || {
@@ -162,6 +163,18 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
                     }
                     TerminalEvent::Key(key) => {
                         let ctrl_c = is_ctrl_c(&key);
+                        if ctrl_c
+                            && stop_running_turn(
+                                &mut app,
+                                &mut state,
+                                &mut active_agent_task,
+                                &mut tui.stream_events,
+                            )
+                            .await
+                        {
+                            needs_redraw = true;
+                            continue;
+                        }
                         if !ctrl_c && state.modal_active() {
                             let action = state.handle_modal_key(key);
                             dispatch_modal_action(action, &mut app, &mut state).await?;
@@ -225,7 +238,9 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
                                         };
                                         let prepared_charge_key = draw_slash_command_frame(&mut app, &mut state, &input, draw_fn)?;
                                         let session_before_command = app.session_id.clone();
-                                        match app.handle_input_with_charge_key(&input, prepared_charge_key.as_deref()).await {
+                                        let stop = app.interrupt_controller.clone();
+                                        let command = app.handle_input_with_charge_key(&input, prepared_charge_key.as_deref());
+                                        match run_command_until_stopped(command, &stop, &mut terminal_events, &held_input_sender).await {
                                             Ok(_) => {
                                                 state.finish_processing_cycle("✔ completed in");
                                                 if let Some(prefill) =
@@ -272,6 +287,7 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
                                             state.mark_blocking_action(
                                                 "running managed quorum/system turn",
                                             );
+                                            state.managed_prompt = Some(trimmed.clone());
                                             state.status_message =
                                                 "Running managed agent turn…".to_string();
                                             draw_frame_now(&mut tui, &mut tab, &app, &mut state)?;
@@ -337,7 +353,7 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
                         app.interrupt_controller.interrupt(None);
                         abort_and_join_task(&mut active_agent_task).await;
                         finalize_interrupted_tui_session(&mut app, &mut state, "shutdown_signal");
-                        state.finish_processing_cycle("⏹ interrupted after");
+                        state.finish_processing_cycle(INTERRUPTED_ACTIVITY);
                         state.stream_buffer.clear();
                         state.stream_muted = false;
                         state.stream_needs_break = false;
@@ -425,6 +441,76 @@ fn log_disk_cleanup_session_end(
             "Rust disk-cleanup session-end quick pass completed"
         );
     }
+}
+
+/// How long a stopped turn has to end by itself, which keeps its tool calls and results.
+const STOP_GRACE: Duration = Duration::from_secs(1);
+
+/// Ctrl+C whilst a turn runs: ends its work and keeps the interface and the conversation.
+/// Returns `false` when no turn runs.
+async fn stop_running_turn(
+    app: &mut App,
+    state: &mut TuiState,
+    active_agent_task: &mut Option<JoinHandle<()>>,
+    stream_events: &mut mpsc::UnboundedReceiver<Event>,
+) -> bool {
+    let Some(mut turn) = active_agent_task.take() else {
+        return false;
+    };
+    app.interrupt_controller.interrupt(None);
+    if tokio::time::timeout(STOP_GRACE, &mut turn).await.is_err() {
+        // A quorum voter may have used up the first interrupt.
+        app.interrupt_controller.interrupt(None);
+        abort_and_join_task(&mut Some(turn)).await;
+    }
+    while let Ok(event) = stream_events.try_recv() {
+        process_stream_lane_event(app, state, event);
+    }
+    if state.processing {
+        // The turn was dropped before it could report what it did.
+        if let Some(prompt) = state.managed_prompt.take() {
+            app.ui_messages.pop();
+            app.messages.push(Message::user(prompt));
+        }
+        finalize_interrupted_tui_session(app, state, "ctrl_c");
+        app.push_ui_assistant(INTERRUPTED_NOTICE);
+        state.finish_processing_cycle(INTERRUPTED_ACTIVITY);
+        state.status_message.clear();
+        state.stream_buffer.clear();
+        state.stream_muted = false;
+        state.stream_needs_break = false;
+        state.active_tools.clear();
+    }
+    true
+}
+
+/// Runs a slash command, which holds the event loop, and lets Ctrl+C stop a reply it started.
+/// Other input waits in `held` until the command ends.
+async fn run_command_until_stopped<T>(
+    command: impl std::future::Future<Output = T>,
+    stop: &InterruptController,
+    input: &mut mpsc::UnboundedReceiver<TerminalEvent>,
+    held: &mpsc::UnboundedSender<TerminalEvent>,
+) -> T {
+    tokio::pin!(command);
+    let mut waiting = Vec::new();
+    let done = loop {
+        tokio::select! {
+            biased;
+            done = &mut command => break done,
+            Some(event) = input.recv() => match event {
+                TerminalEvent::Key(key) if is_ctrl_c(&key) => stop.interrupt(None),
+                other => waiting.push(other),
+            },
+        }
+    };
+    while let Ok(event) = input.try_recv() {
+        waiting.push(event);
+    }
+    for event in waiting {
+        let _ = held.send(event);
+    }
+    done
 }
 
 async fn finish_tui_quit(
@@ -632,6 +718,8 @@ fn spawn_tui_direct_agent_turn(
     let user_message = app.prepare_user_message(trimmed);
     app.messages.push(Message::user(user_message));
 
+    // An earlier stop must not end this turn.
+    app.interrupt_controller.clear_interrupt();
     state.begin_processing_cycle(&app.current_model);
     state.status_message = "Processing...".to_string();
 

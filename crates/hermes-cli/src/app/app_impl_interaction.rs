@@ -500,13 +500,17 @@ impl App {
             let provider = build_provider(&self.config, provider_model);
             let mut agent_config = build_agent_config(&self.config, provider_model);
             agent_config.session_id = Some(self.session_id.clone());
-            let agent_tool_registry =
-                Arc::new(bridge_offered_tools(&self.tool_registry, tool_schemas));
+            let agent_tool_registry = Arc::new(bridge_stoppable_tools(
+                &self.tool_registry,
+                tool_schemas,
+                &self.interrupt_controller,
+            ));
 
-            let agent_inner = hermes_agent::attach_discovered_memory(AgentLoop::new(
+            let agent_inner = hermes_agent::attach_discovered_memory(AgentLoop::with_interrupt(
                 agent_config,
                 agent_tool_registry,
                 provider,
+                self.interrupt_controller.clone(),
             ))
             .with_session_budget_root(self.state_root.clone())
             .with_callbacks(Self::stream_callbacks(self.stream_handle_shared.clone()));
@@ -725,8 +729,9 @@ impl App {
     /// Run the agent on the current message history.
     ///
     /// Sends all messages to the agent loop and appends the result.
-    /// Checks the interrupt controller before running and clears it after.
+    /// An interrupt sent before the run is dropped; one sent at any point during it stops it.
     async fn run_agent(&mut self) -> Result<(), AgentError> {
+        self.interrupt_controller.clear_interrupt();
         let run_started_at = Instant::now();
         self.maybe_autopin_contextlattice_topic_from_objective();
         Self::emit_phase_event(
@@ -749,7 +754,6 @@ impl App {
         if let Some(policy) = self.quorum_mode_armed_for_turn() {
             self.quorum_armed_once = false;
             self.clear_quorum_system_hints_inplace();
-            self.interrupt_controller.clear_interrupt();
             match self.run_quorum_fanout_turn(run_started_at, policy).await {
                 Ok(true) => return Ok(()),
                 Ok(false) => {}
@@ -762,7 +766,6 @@ impl App {
             "dispatching model request",
             15,
         );
-        self.interrupt_controller.clear_interrupt();
         let mut remediation_attempted = false;
         let mut auth_refresh_attempts = 0usize;
         let auth_refresh_retry_limit = Self::auth_refresh_retry_limit();
@@ -800,7 +803,9 @@ impl App {
                     let total_turns = result.total_turns;
                     let interrupted = result.interrupted;
                     let finished_naturally = result.finished_naturally;
-                    if objective_continuation_attempts < objective_continuation_limit {
+                    if !interrupted
+                        && objective_continuation_attempts < objective_continuation_limit
+                    {
                         if let Some(reason) = self
                             .should_force_objective_continuation(&result, baseline_len)
                             .await
