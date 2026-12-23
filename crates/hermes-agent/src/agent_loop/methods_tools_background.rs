@@ -52,9 +52,7 @@ impl AgentLoop {
                 "Blocked Google Workspace credential/setup mutation after auth blocker.",
             );
             ctx.add_message(Message::system(note));
-            ctx.add_message(Message::user(
-                "Stop setup/remediation. Final-answer the exact Google Workspace auth blocker now.",
-            ));
+            ctx.add_message(Message::user(crate::steer::AUTH_BLOCKER_USER_MESSAGE));
             Self::sync_stored_tool_calls(ctx, assistant_idx, &[]);
             return None;
         }

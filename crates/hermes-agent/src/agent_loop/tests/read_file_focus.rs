@@ -1,6 +1,7 @@
 use super::{
     finalizer_task_focus_requires_retry, Message, ToolCall, TurnSteers, CODEX_CONTINUE_USER_MESSAGE,
 };
+use crate::steer::AUTH_BLOCKER_USER_MESSAGE;
 use hermes_core::FunctionCall;
 use serde_json::json;
 
@@ -145,6 +146,16 @@ fn a_rewrite_is_judged_by_the_request_that_opened_the_turn() {
         assert!(retry(&judged, REWRITE), "{request}");
         assert!(retry(&judged, "Here is a generic analysis."), "{request}");
     }
+}
+
+#[test]
+fn an_answer_about_a_sign_in_blocker_need_not_name_the_request() {
+    let answer = "GOOGLE_WORKSPACE_USED: no\nNOT_AUTHENTICATED: No token at google_token.json";
+    let mut messages = vec![Message::user("Summarise mail from billing@acme.com.")];
+    let steers = TurnSteers::new(&messages);
+    assert!(retry(&steers.messages_to_judge(&messages), answer));
+    messages.push(Message::user(AUTH_BLOCKER_USER_MESSAGE));
+    assert!(!retry(&steers.messages_to_judge(&messages), answer));
 }
 
 #[test]

@@ -37,6 +37,11 @@ pub fn format_steer_marker(steer_text: &str) -> String {
     format!("\n\n{STEER_MARKER_OPEN}\n{steer_text}\n{STEER_MARKER_CLOSE}")
 }
 
+/// The loop's one user message that asks for an answer rather than a rewrite. It
+/// says which answer is due, so [`TurnSteers::messages_to_judge`] keeps it.
+pub(crate) const AUTH_BLOCKER_USER_MESSAGE: &str =
+    "Stop setup/remediation. Final-answer the exact Google Workspace auth blocker now.";
+
 /// One run's steer state: the user message that opened the turn, which bounds
 /// where a steer may land, and the steer text delivered since the last
 /// checkpoint, which a rollback to that checkpoint must deliver again.
@@ -76,7 +81,9 @@ impl TurnSteers {
             return messages.to_vec();
         };
         let (opening, later) = messages[opened_at..].split_at(1);
-        let later = later.iter().filter(|m| m.role != MessageRole::User);
+        let later = later.iter().filter(|m| {
+            m.role != MessageRole::User || m.content.as_deref() == Some(AUTH_BLOCKER_USER_MESSAGE)
+        });
         opening.iter().chain(later).cloned().collect()
     }
 
