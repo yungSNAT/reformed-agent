@@ -56,8 +56,8 @@ impl Gateway {
     /// Route an incoming message with platform-provided sender metadata.
     ///
     /// Runs the per-session drain in the caller's task because `Gateway` has no
-    /// owned handle behind `&self`; caller cancellation drops [`ActiveTurnGuard`]
-    /// and [`PendingHeadGuard`] to clear `active`, preserve queued/steered work,
+    /// owned handle behind `&self`; caller cancellation drops `ActiveTurnGuard`
+    /// and `PendingHeadGuard` to clear `active`, preserve queued/steered work,
     /// revoke unused approval grants, and release the session permit cleanly.
     pub async fn route_message_from_sender(
         &self,
