@@ -296,6 +296,19 @@ pub trait PlatformAdapter: Send + Sync {
             .await
     }
 
+    /// Send an image by URL into a thread when the platform supports it.
+    ///
+    /// Adapters that do not override this ignore the thread.
+    async fn send_image_url_threaded(
+        &self,
+        chat_id: &str,
+        image_url: &str,
+        caption: Option<&str>,
+        _thread_id: Option<&str>,
+    ) -> Result<(), GatewayError> {
+        self.send_image_url(chat_id, image_url, caption).await
+    }
+
     /// Delete a previously sent message when the platform supports it.
     async fn delete_message(
         &self,
@@ -616,7 +629,13 @@ mod tests {
             .send_image_url("chat-7", url, Some(" Daily chart "))
             .await
             .unwrap();
-        let sent = adapter.sent.lock().unwrap();
+        adapter
+            .send_image_url_threaded("chat-7", url, Some(" Daily chart "), Some("topic-1"))
+            .await
+            .unwrap();
+        let mut sent = adapter.sent.lock().unwrap();
+        let threaded = sent.pop();
+        assert_eq!(sent.last(), threaded.as_ref());
         assert_eq!(sent.len(), 1, "the fallback must send exactly one message");
         assert_eq!(sent[0].0, "chat-7");
         assert_eq!(sent[0].1, format!("Daily chart\n{url}"));

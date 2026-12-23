@@ -537,7 +537,7 @@ fn escape_html_text(value: &str) -> String {
         .replace('>', "&gt;")
 }
 
-fn success_page(username: &str) -> String {
+pub(crate) fn success_page(username: &str) -> String {
     let mut body = String::from("<p>Done! You can close this page and return to the terminal.</p>");
     if !username.is_empty() {
         let username = escape_html_text(username);
@@ -546,7 +546,7 @@ fn success_page(username: &str) -> String {
     authorization_page("Authorization Successful", "#0f4b32", &body)
 }
 
-fn error_page(message: &str) -> String {
+pub(crate) fn error_page(message: &str) -> String {
     let message = escape_html_text(message);
     authorization_page(
         "Authorization Failed",
