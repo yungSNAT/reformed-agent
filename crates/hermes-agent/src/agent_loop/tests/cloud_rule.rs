@@ -48,3 +48,20 @@
         std::env::set_var(crate::local_policy::CLOUD_ESCALATION_ENV, "never");
         assert!(build(CloudEscalationPolicy::Allow, "mock").is_err(), "the environment's limit");
     }
+
+    #[tokio::test]
+    async fn a_route_of_the_loop_asks_for_no_ollama_cloud_model_when_the_rule_says_so() {
+        let agent = cloud_rule_agent(CloudEscalationPolicy::Never);
+        for (provider, model) in [("ollama", "gpt-oss:20b-cloud"), ("anthropic", "gemma4:cloud")] {
+            let route = agent.build_runtime_provider(provider, model, None, None, None, None, None);
+            let delegate = agent.build_delegation_runtime_provider(provider, model, None, None);
+            for built in [route.unwrap(), delegate.unwrap()] {
+                let err = built
+                    .chat_completion(&[Message::user("private")], &[], None, None, None, None)
+                    .await
+                    .unwrap_err()
+                    .to_string();
+                assert!(err.contains("Ollama runs this model in its cloud"), "{model}: {err}");
+            }
+        }
+    }
