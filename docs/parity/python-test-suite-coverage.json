@@ -2,7 +2,7 @@
   "generated_at_utc": "2026-07-02T18:14:12Z",
   "source_backlog": "docs/parity/shared-diff-backlog.json",
   "summary": {
-    "covered_paths": 15,
+    "covered_paths": 12,
     "required_backlog_classification_paths": [
       "tests",
       "tests/agent",
@@ -20,7 +20,7 @@
     "guard_test": "crates/hermes-source-parity-tests/tests/python_test_suite_coverage_contract.rs",
     "coverage_kind": "rust_test_suite_contract_or_documented_divergence",
     "rust_only_runtime": true,
-    "deferred_paths": 149,
+    "deferred_paths": 152,
     "not_rechecked_paths": 0
   },
   "entries": [
@@ -306,32 +306,17 @@
     {
       "path": "tests/agent/test_direct_provider_url_detection.py",
       "classification_path": "tests/agent",
-      "status": "covered_by_rust_test_suite_contracts",
-      "coverage_kind": "rust_contract_or_documented_divergence",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
       "coverage_tags": [
         "test_direct_provider_url_detection",
-        "provider_url_host_guard"
+        "repin_v0_23_2"
       ],
-      "rationale": "is_native_openai_base_url and is_chatgpt_codex_base_url parse URLs and match exact hosts and paths, accepting api.openai.com and chatgpt.com/backend-api/codex whilst rejecting lookalike hosts such as api.openai.com.example. Dynamic wire model rewriting honours the same exact-host check.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-agent/src/provider/native_url_tests.rs",
-          "name": "native_openai_base_url_accepts_exact_openai_and_codex_hosts"
-        },
-        {
-          "file": "crates/hermes-agent/src/provider/native_url_tests.rs",
-          "name": "native_openai_base_url_rejects_lookalike_hosts_and_invalid_urls"
-        },
-        {
-          "file": "crates/hermes-agent/src/provider/native_url_tests.rs",
-          "name": "chatgpt_codex_base_url_rejects_lookalike_hosts_and_invalid_urls"
-        },
-        {
-          "file": "crates/hermes-agent/src/provider/native_url_tests.rs",
-          "name": "dynamic_wire_model_does_not_rewrite_for_lookalike_openai_host"
-        }
-      ],
-      "cited_upstream_blob": "8b82378d3c41f70e088010c4a9da01200b3e1d18"
+      "rationale": "The exact host check is ported and tested: crates/hermes-agent/src/provider.rs::is_native_openai_base_url accepts api.openai.com and rejects lookalikes such as api.openai.com.example (crates/hermes-agent/src/provider/native_url_tests.rs). However, its only production caller rewrites the dynamic model alias, and it also accepts chatgpt.com/backend-api/codex. AIAgent._is_direct_openai_url() max_completion_tokens selection is unported: crates/hermes-agent/src/provider/generic.rs writes max_tokens for every base URL, including api.openai.com.",
+      "rust_tests": [],
+      "ticket": 3524,
+      "ledger": "R2338",
+      "review_date": "2027-02-18"
     },
     {
       "path": "tests/agent/test_display_emoji.py",
@@ -474,26 +459,19 @@
     {
       "path": "tests/agent/test_local_stream_timeout.py",
       "classification_path": "tests/agent",
-      "status": "covered_by_rust_test_suite_contracts",
-      "coverage_kind": "rust_contract_or_documented_divergence",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
       "coverage_tags": [
         "test_local_stream_timeout",
         "python_test_suite",
         "rust_contracts",
         "tests_agent"
       ],
-      "rationale": "is_local_endpoint matches all 10 upstream local addresses (including 0.0.0.0, [::1], .docker.internal, .containers.internal and .lima.internal) and rejects all 4 upstream remote addresses plus .lima.internal lookalikes and public bracketed IPv6.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-intelligence/tests/local_endpoint_parity.rs",
-          "name": "classic_local_addresses_and_container_hosts_are_local"
-        },
-        {
-          "file": "crates/hermes-intelligence/tests/local_endpoint_parity.rs",
-          "name": "remote_domains_and_public_ipv6_addresses_are_not_local"
-        }
-      ],
-      "cited_upstream_blob": "d40471239c6fe10506edb6e694ca4422abffa592"
+      "rationale": "The classifier is ported and tested but not wired. crates/hermes-intelligence/src/model_metadata.rs::is_local_endpoint accepts all 10 upstream local addresses, including .lima.internal, and rejects all 4 upstream remote addresses (crates/hermes-intelligence/tests/local_endpoint_parity.rs). However, no provider or timeout code calls it, so the stream read timeout is not adjusted for local providers: crates/hermes-agent/src/provider.rs applies one 900 s STREAM_IDLE_TIMEOUT to every endpoint.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#subsystem-refresh-for-v0236",
+      "review_date": "2027-03-22"
     },
     {
       "path": "tests/agent/test_memory_provider.py",
@@ -1175,8 +1153,8 @@
     {
       "path": "tests/skills/test_google_workspace_credential_files.py",
       "classification_path": "tests/skills",
-      "status": "covered_by_rust_test_suite_contracts",
-      "coverage_kind": "rust_contract_or_documented_divergence",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
       "coverage_tags": [
         "file_tools",
         "google_workspace_credential_files",
@@ -1185,14 +1163,11 @@
         "skills",
         "tests_skills"
       ],
-      "rationale": "Parses skills/productivity/google-workspace/SKILL.md YAML frontmatter, verifies required_credential_files is declared and non-empty, passes the entries to credential_file_mounts with temporary google_token.json and google_client_secret.json files and asserts both mount at /root/.hermes/... with no missing or rejected entries.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-tools/tests/terminal_and_credential_parity.rs",
-          "name": "google_workspace_skill_frontmatter_registers_required_credential_files"
-        }
-      ],
-      "cited_upstream_blob": "5c2e848b2a07b32002df3e9833be6c34fcd7ddd9"
+      "rationale": "The declaration and the mount helper are tested but not wired. skills/productivity/google-workspace/SKILL.md declares required_credential_files, and crates/hermes-tools/src/tools/credential_files.rs::credential_file_mounts resolves those entries to /root/.hermes mounts (crates/hermes-tools/tests/terminal_and_credential_parity.rs). However, no skill loader registers the declared files and no Docker or Modal backend calls credential_file_mounts, so google_token.json and google_client_secret.json are not mounted automatically into remote containers.",
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#subsystem-refresh-for-v0236",
+      "review_date": "2027-03-22"
     },
     {
       "path": "tests/skills/test_memento_cards.py",

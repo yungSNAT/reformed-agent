@@ -1,12 +1,12 @@
 {
   "advisory_gaps": [
     {
-      "count": 149,
+      "count": 152,
       "kind": "coverage_manifest_deferred",
       "message": "docs/parity/python-test-suite-coverage.json has rows deferred without Rust test coverage"
     },
     {
-      "count": 138,
+      "count": 139,
       "kind": "coverage_manifest_deferred",
       "message": "docs/parity/hermes-cli-test-coverage.json has rows deferred without Rust test coverage"
     },
@@ -86,12 +86,14 @@
         "tests/agent/test_curator_backup.py",
         "tests/agent/test_curator_classification.py",
         "tests/agent/test_curator_reports.py",
+        "tests/agent/test_direct_provider_url_detection.py",
         "tests/agent/test_display_emoji.py",
         "tests/agent/test_external_skills.py",
         "tests/agent/test_external_skills_dirs_cache.py",
         "tests/agent/test_image_gen_registry.py",
         "tests/agent/test_insights.py",
         "tests/agent/test_kimi_coding_anthropic_thinking.py",
+        "tests/agent/test_local_stream_timeout.py",
         "tests/agent/test_memory_provider.py",
         "tests/agent/test_memory_session_switch.py",
         "tests/agent/test_memory_user_id.py",
@@ -126,6 +128,7 @@
         "tests/plugins/test_kanban_dashboard_plugin.py",
         "tests/skills/test_fetch_transcript.py",
         "tests/skills/test_google_workspace_api.py",
+        "tests/skills/test_google_workspace_credential_files.py",
         "tests/skills/test_memento_cards.py",
         "tests/skills/test_telephony_skill.py",
         "tests/skills/test_youtube_quiz.py",
@@ -227,12 +230,12 @@
       "missing_rust_tests_entries": [],
       "not_rechecked_entries": [],
       "path": "docs/parity/python-test-suite-coverage.json",
-      "referenced_rust_tests": 56,
+      "referenced_rust_tests": 49,
       "status_counts": {
-        "covered_by_rust_test_suite_contracts": 15,
-        "deferred_not_covered": 149
+        "covered_by_rust_test_suite_contracts": 12,
+        "deferred_not_covered": 152
       },
-      "valid_entries_with_rust_tests": 15
+      "valid_entries_with_rust_tests": 12
     },
     {
       "deferred_entries": [
@@ -279,6 +282,7 @@
         "tests/hermes_cli/test_debug.py",
         "tests/hermes_cli/test_deprecated_cwd_warning.py",
         "tests/hermes_cli/test_destructive_slash_confirm_gate.py",
+        "tests/hermes_cli/test_detect_api_mode_for_url.py",
         "tests/hermes_cli/test_discord_skill_clamp_warning.py",
         "tests/hermes_cli/test_doctor.py",
         "tests/hermes_cli/test_doctor_command_install.py",
@@ -380,12 +384,12 @@
       "missing_rust_tests_entries": [],
       "not_rechecked_entries": [],
       "path": "docs/parity/hermes-cli-test-coverage.json",
-      "referenced_rust_tests": 13,
+      "referenced_rust_tests": 11,
       "status_counts": {
-        "covered_by_rust_contracts": 6,
-        "deferred_not_covered": 138
+        "covered_by_rust_contracts": 5,
+        "deferred_not_covered": 139
       },
-      "valid_entries_with_rust_tests": 6
+      "valid_entries_with_rust_tests": 5
     },
     {
       "deferred_entries": [
@@ -670,11 +674,11 @@
     "upstream_missing_queue": "docs/parity/upstream-missing-queue.json"
   },
   "summary": {
-    "coverage_manifest_deferred_entries": 448,
+    "coverage_manifest_deferred_entries": 452,
     "coverage_manifest_entries": 492,
-    "coverage_manifest_entries_with_valid_rust_tests": 44,
+    "coverage_manifest_entries_with_valid_rust_tests": 40,
     "coverage_manifest_not_rechecked_entries": 0,
-    "covered_behavior_rows": 54,
+    "covered_behavior_rows": 50,
     "divergence_errors": 0,
     "divergence_review_overdue": 0,
     "divergence_unowned": 0,
@@ -684,7 +688,7 @@
     "test_intent_mapping_ratio": 1.0,
     "test_intents_mapped": 10,
     "test_intents_total": 10,
-    "tracked_behavior_coverage_ratio": 0.1076,
+    "tracked_behavior_coverage_ratio": 0.0996,
     "tracked_behavior_rows": 502
   }
 }

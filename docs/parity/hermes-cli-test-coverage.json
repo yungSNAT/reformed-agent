@@ -619,24 +619,17 @@
       "review_date": "2027-02-18"
     },
     {
-      "coverage_kind": "rust_contract_or_documented_divergence",
+      "coverage_kind": "none",
       "coverage_tags": [
         "model/provider/api_mode"
       ],
-      "rationale": "detect_api_mode_for_url maps direct api.anthropic.com (case-insensitive) and */anthropic gateways to AnthropicMessages, maps api.openai.com and api.x.ai to CodexResponses, and returns None for lookalike subdomains (api.anthropic.com.attacker.test, proxy.example.test/api.anthropic.com) and localhost.",
-      "status": "covered_by_rust_contracts",
+      "rationale": "The helper is ported and tested but its AnthropicMessages result is not wired to provider selection. crates/hermes-agent/src/smart_model_routing.rs::detect_api_mode_for_url maps api.anthropic.com and */anthropic gateways to AnthropicMessages and api.openai.com and api.x.ai to CodexResponses. It returns None for a lookalike host (api.anthropic.com.attacker.test), for a URL with the name only in its path (proxy.example.test/api.anthropic.com) and for localhost (crates/hermes-agent/tests/detect_api_mode_parity.rs). However, the main provider builder in crates/hermes-provider-runtime/src/lib.rs never calls it, and the cheap-model and delegation callers pass the mode to dispatch_runtime_provider, which acts only on CodexResponses. A custom provider with one of these Anthropic base URLs therefore still posts to /chat/completions instead of /v1/messages.",
+      "status": "deferred_not_covered",
       "path": "tests/hermes_cli/test_detect_api_mode_for_url.py",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-agent/tests/detect_api_mode_parity.rs",
-          "name": "detects_direct_anthropic_host_and_rejects_lookalike_subdomains"
-        },
-        {
-          "file": "crates/hermes-agent/tests/detect_api_mode_parity.rs",
-          "name": "detects_direct_openai_xai_and_gateway_anthropic_paths"
-        }
-      ],
-      "cited_upstream_blob": "94a57c9fb7ac3dcaa67d9d2832efd0e8f4bfcd0e"
+      "rust_tests": [],
+      "ticket": 924,
+      "ledger": "docs/upstream-sync.md#subsystem-refresh-for-v0236",
+      "review_date": "2027-03-22"
     },
     {
       "path": "tests/hermes_cli/test_determine_api_mode_hostname.py",
@@ -2011,11 +2004,11 @@
   "schema_version": 1,
   "source_backlog": "docs/parity/shared-diff-backlog.json",
   "summary": {
-    "covered_paths": 6,
+    "covered_paths": 5,
     "guard_test": "crates/hermes-source-parity-tests/tests/hermes_cli_test_coverage_contract.rs",
     "provider_api_mode_bridge_added": true,
     "required_backlog_classification_path": "tests/hermes_cli",
-    "deferred_paths": 138,
+    "deferred_paths": 139,
     "not_rechecked_paths": 0
   }
 }
