@@ -129,9 +129,9 @@ const MEDIA_DELIVERY_DENIED_HERMES_FILES: &[&str] =
 
 #[derive(Debug, Clone)]
 struct MediaDeliveryPolicy {
-    home: Option<PathBuf>,
+    /// The selected home, then the profile folder when it is another one.
+    homes: Vec<PathBuf>,
     hermes_home: PathBuf,
-    hermes_root: Option<PathBuf>,
     allowed_roots: Vec<PathBuf>,
     denied_prefixes: Vec<PathBuf>,
     strict_mode: bool,
@@ -140,18 +140,15 @@ struct MediaDeliveryPolicy {
 
 impl MediaDeliveryPolicy {
     fn from_env() -> Self {
-        let home = current_user_home();
         let hermes_home = hermes_config::hermes_home();
-        let hermes_root = home.as_ref().map(|home| home.join(".hermes"));
 
         let mut allowed_roots = vec![PathBuf::from(default_cache_dir())];
         allowed_roots.extend(hermes_media_cache_roots(&hermes_home));
         allowed_roots.extend(extra_media_allow_roots_from_env());
 
         Self {
-            home,
+            homes: hermes_config::paths::account_home_dirs(),
             hermes_home,
-            hermes_root,
             allowed_roots,
             denied_prefixes: MEDIA_DELIVERY_DENIED_PREFIXES
                 .iter()
@@ -161,13 +158,6 @@ impl MediaDeliveryPolicy {
             recent_window: media_delivery_recency_window_from_env(),
         }
     }
-}
-
-fn current_user_home() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
 }
 
 fn hermes_media_cache_roots(hermes_home: &Path) -> Vec<PathBuf> {
@@ -193,12 +183,13 @@ fn extra_media_allow_roots_from_env() -> Vec<PathBuf> {
         return Vec::new();
     };
     let raw = raw.to_string_lossy();
+    let home = hermes_config::paths::account_home_dir();
     let path_separator = if cfg!(windows) { ';' } else { ':' };
     raw.split(path_separator)
         .flat_map(|chunk| chunk.split(','))
         .map(str::trim)
         .filter(|chunk| !chunk.is_empty())
-        .filter_map(|chunk| expand_home_path(chunk, current_user_home().as_deref()))
+        .filter_map(|chunk| expand_home_path(chunk, home.as_deref()))
         .filter(|path| path.is_absolute())
         .collect()
 }
@@ -279,14 +270,15 @@ fn canonicalize_or_absolute(path: &Path) -> Option<PathBuf> {
 
 fn media_delivery_denied_paths(policy: &MediaDeliveryPolicy) -> Vec<PathBuf> {
     let mut denied = policy.denied_prefixes.clone();
-    if let Some(home) = policy.home.as_ref() {
+    for home in &policy.homes {
         denied.extend(
             MEDIA_DELIVERY_DENIED_HOME_SUBPATHS
                 .iter()
                 .map(|subpath| home.join(subpath)),
         );
     }
-    for hermes_root in std::iter::once(&policy.hermes_home).chain(policy.hermes_root.iter()) {
+    let upstream_homes = policy.homes.iter().map(|home| home.join(".hermes"));
+    for hermes_root in std::iter::once(policy.hermes_home.clone()).chain(upstream_homes) {
         denied.extend(
             MEDIA_DELIVERY_DENIED_HERMES_FILES
                 .iter()
@@ -297,10 +289,11 @@ fn media_delivery_denied_paths(policy: &MediaDeliveryPolicy) -> Vec<PathBuf> {
 }
 
 fn path_under_denied_prefix(resolved: &Path, policy: &MediaDeliveryPolicy) -> bool {
-    let home = policy
-        .home
-        .as_ref()
-        .and_then(|home| canonicalize_or_absolute(home));
+    let homes: Vec<PathBuf> = policy
+        .homes
+        .iter()
+        .filter_map(|home| canonicalize_or_absolute(home))
+        .collect();
 
     for denied in media_delivery_denied_paths(policy) {
         let Some(resolved_denied) = canonicalize_or_absolute(&denied) else {
@@ -312,7 +305,7 @@ fn path_under_denied_prefix(resolved: &Path, policy: &MediaDeliveryPolicy) -> bo
         // Root-run gateways have $HOME=/root; the home tree itself can contain
         // legitimate deliverables, while credential subpaths remain separate
         // more-specific denylist entries.
-        if home.as_deref() == Some(resolved_denied.as_path()) {
+        if homes.contains(&resolved_denied) {
             continue;
         }
         return true;
@@ -337,7 +330,7 @@ fn validate_media_delivery_path_with_policy(
     policy: &MediaDeliveryPolicy,
 ) -> Option<PathBuf> {
     let candidate = strip_model_path_wrapping(path)?;
-    let expanded = expand_home_path(&candidate, policy.home.as_deref())?;
+    let expanded = expand_home_path(&candidate, policy.homes.first().map(PathBuf::as_path))?;
     if !expanded.is_absolute() {
         return None;
     }
@@ -1134,9 +1127,8 @@ mod tests {
         denied_prefixes: Vec<PathBuf>,
     ) -> MediaDeliveryPolicy {
         MediaDeliveryPolicy {
-            home: Some(home.to_path_buf()),
+            homes: vec![home.to_path_buf()],
             hermes_home: hermes_home.to_path_buf(),
-            hermes_root: Some(home.join(".hermes")),
             allowed_roots: Vec::new(),
             denied_prefixes,
             strict_mode: false,
@@ -1237,6 +1229,39 @@ mod tests {
 
         assert!(
             validate_media_delivery_path_with_policy(&link.to_string_lossy(), &policy).is_none()
+        );
+    }
+
+    #[test]
+    fn media_delivery_blocks_credentials_in_both_homes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (selected, profile) = (tmp.path().join("selected"), tmp.path().join("profile"));
+        let mut policy = test_media_policy(
+            &selected,
+            &tmp.path().join("active"),
+            vec![selected.clone(), profile.clone()],
+        );
+        policy.homes.push(profile.clone());
+        for home in [&selected, &profile] {
+            for (file, delivered) in [
+                (".ssh/id_fixture", false),
+                (".hermes/.env", false),
+                ("report.pdf", true),
+            ] {
+                let path = home.join(file);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, b"fixture").unwrap();
+                assert_eq!(
+                    validate_media_delivery_path_with_policy(&path.to_string_lossy(), &policy),
+                    delivered.then(|| std::fs::canonicalize(&path).unwrap()),
+                    "{}",
+                    path.display()
+                );
+            }
+        }
+        assert_eq!(
+            validate_media_delivery_path_with_policy("~/report.pdf", &policy),
+            Some(std::fs::canonicalize(selected.join("report.pdf")).unwrap())
         );
     }
 

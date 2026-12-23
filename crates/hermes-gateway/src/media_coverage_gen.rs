@@ -37,9 +37,8 @@ fn cache_config(path: &Path) -> MediaCacheConfig {
 
 fn delivery_policy(fixture: &Path) -> MediaDeliveryPolicy {
     MediaDeliveryPolicy {
-        home: None,
+        homes: Vec::new(),
         hermes_home: fixture.join("hermes"),
-        hermes_root: None,
         allowed_roots: Vec::new(),
         denied_prefixes: Vec::new(),
         strict_mode: true,
@@ -85,6 +84,14 @@ fn environment_overrides_are_parsed_in_an_isolated_process() {
         assert_eq!(cache.cache_dir(), cache_dir);
         assert!(cache_dir.is_dir());
         assert_eq!(cache.max_file_size, DEFAULT_INBOUND_MEDIA_MAX_BYTES);
+
+        // An empty `HOME` is skipped, so `~` is the `USERPROFILE` folder.
+        std::env::set_var("HOME", "");
+        assert_eq!(
+            extra_media_allow_roots_from_env(),
+            vec![home.join("shared"), home.clone(), home.join("inbox")]
+        );
+        assert_eq!(MediaDeliveryPolicy::from_env().homes.first(), Some(&home));
         println!("{CHILD_OK}");
         return;
     }
