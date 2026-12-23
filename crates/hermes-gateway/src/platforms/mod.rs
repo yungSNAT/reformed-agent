@@ -23,6 +23,9 @@ pub mod signal_rate_limit;
 #[cfg(feature = "matrix")]
 pub mod matrix;
 
+#[cfg(feature = "irc")]
+pub mod irc;
+
 #[cfg(feature = "mattermost")]
 pub mod mattermost;
 

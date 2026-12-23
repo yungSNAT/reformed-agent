@@ -26,6 +26,7 @@ fn spawn_sidecar(
     feature = "gateway-discord",
     feature = "gateway-slack",
     feature = "gateway-matrix",
+    feature = "gateway-irc",
     feature = "gateway-mattermost",
     feature = "gateway-signal",
     feature = "gateway-whatsapp",

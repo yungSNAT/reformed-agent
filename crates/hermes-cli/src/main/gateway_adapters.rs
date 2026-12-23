@@ -116,6 +116,7 @@ async fn run_webhook_inbound_loop(gateway: Arc<Gateway>, mut rx: mpsc::Receiver<
 #[cfg(any(
     feature = "gateway-dingtalk",
     feature = "gateway-homeassistant",
+    feature = "gateway-irc",
     feature = "gateway-ntfy",
     feature = "gateway-wecom-callback",
     feature = "gateway-weixin"
@@ -129,6 +130,24 @@ async fn run_gateway_incoming_loop(
         if let Err(err) = gateway.route_message(&incoming).await {
             tracing::warn!("Failed to route {} message: {}", platform, err);
         }
+    }
+}
+
+#[cfg(feature = "gateway-irc")]
+async fn register_irc_adapter(
+    gateway: &Arc<Gateway>,
+    sidecar_tasks: &mut Vec<tokio::task::JoinHandle<()>>,
+    adapter_res: Result<IrcAdapter, hermes_core::errors::GatewayError>,
+) {
+    if let Some(adapter) = log_adapter_init_result("IRC", adapter_res) {
+        let adapter = Arc::new(adapter);
+        let (tx, rx) = mpsc::channel::<GatewayIncomingMessage>(512);
+        adapter.set_inbound_sender(tx).await;
+        gateway.register_adapter("irc", adapter).await;
+        spawn_sidecar(
+            sidecar_tasks,
+            run_gateway_incoming_loop(gateway.clone(), rx, "irc"),
+        );
     }
 }
 
@@ -310,6 +329,12 @@ async fn register_gateway_adapters(
             register_or_log_adapter(&gateway, "matrix", "Matrix", MatrixAdapter::new(matrix_cfg))
                 .await;
         }
+    }
+
+    #[cfg(feature = "gateway-irc")]
+    if let Some(platform_cfg) = config.platforms.get("irc").filter(|c| c.enabled) {
+        let irc_cfg = IrcConfig::from_platform_config(platform_cfg);
+        register_irc_adapter(&gateway, sidecar_tasks, IrcAdapter::new(irc_cfg)).await;
     }
 
     #[cfg(feature = "gateway-mattermost")]

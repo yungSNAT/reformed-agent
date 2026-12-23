@@ -124,6 +124,9 @@ pub use platforms::signal::SignalAdapter;
 #[cfg(feature = "matrix")]
 pub use platforms::matrix::MatrixAdapter;
 
+#[cfg(feature = "irc")]
+pub use platforms::irc::IrcAdapter;
+
 #[cfg(feature = "mattermost")]
 pub use platforms::mattermost::MattermostAdapter;
 

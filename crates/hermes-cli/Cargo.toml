@@ -109,6 +109,7 @@ gateway-adapters-all = [
     "gateway-whatsapp",
     "gateway-signal",
     "gateway-matrix",
+    "gateway-irc",
     "gateway-mattermost",
     "gateway-dingtalk",
     "gateway-feishu",
@@ -130,6 +131,7 @@ gateway-slack = ["hermes-gateway/slack"]
 gateway-whatsapp = ["hermes-gateway/whatsapp"]
 gateway-signal = ["hermes-gateway/signal"]
 gateway-matrix = ["hermes-gateway/matrix"]
+gateway-irc = ["hermes-gateway/irc"]
 gateway-mattermost = ["hermes-gateway/mattermost"]
 gateway-dingtalk = ["hermes-gateway/dingtalk"]
 gateway-feishu = ["hermes-gateway/feishu"]
