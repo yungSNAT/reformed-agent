@@ -16,7 +16,7 @@ The gateway does not receive WhatsApp messages. You cannot chat with the agent, 
 
 - Messages that the agent sends with its `send_message` tool.
 - The results of scheduled jobs that deliver to `whatsapp`.
-- Images, videos, audio and documents, which are uploaded to the Cloud API first.
+- Images, videos, audio and documents. Files on your computer are uploaded to the Cloud API first. An image with a web address is sent as a link, which Meta downloads.
 
 Meta's own rules decide which people a business number can message and when.
 
@@ -84,8 +84,8 @@ platforms:
 
 | Command | What it does |
 |---------|--------------|
-| `reformed whatsapp setup` | Asks for the Cloud API values, checks the token and saves them. |
-| `reformed whatsapp status` | Shows the saved settings and checks the token. This is the default. |
+| `reformed whatsapp setup` | Asks for the Cloud API values, tries them and saves them. It saves them even if the check fails. |
+| `reformed whatsapp status` | Shows the saved settings and the HTTP code that Meta returns. 401 or 403 usually means that Meta did not accept the token. This is the default. |
 | `reformed whatsapp qr` | Shows a QR code from a WhatsApp Web bridge that you run yourself. |
 
 `reformed whatsapp setup` and `reformed whatsapp status` use the setting `access_token`. The gateway reads `token` instead, so use `reformed gateway setup` for the gateway.
