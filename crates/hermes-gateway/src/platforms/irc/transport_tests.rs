@@ -1,7 +1,7 @@
 //! Offline IRC transport and lifecycle edge cases.
 
 use std::sync::atomic::AtomicBool;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use hermes_config::PlatformConfig;
@@ -222,6 +222,7 @@ async fn server_commands_ignore_unknown_blocked_and_disconnected_senders() {
         ":alice!u@h KICK #test",
         ":hermes-bot!u@h JOIN",
         ":hermes-bot!u@h NICK bad,nick",
+        ":bob!b@h NICK robert",
     ] {
         reader.handle(&parse_irc_message(raw)).await;
     }
@@ -317,6 +318,19 @@ fn markdown_is_stripped_around_code_but_never_inside_it() {
         ("```rm *.log *.tmp```", "rm *.log *.tmp"),
         ("```py\n__init__ = 2*3*4", "__init__ = 2*3*4"),
         ("\0**a** `b*c*d` 0\0", "a b*c*d 0"),
+        (
+            "**see** https://docs.example/library/__main__.html",
+            "see https://docs.example/library/__main__.html",
+        ),
+        ("**see https://a.test/x**", "see https://a.test/x"),
+        (
+            "[https://a.test](https://a.test)",
+            "https://a.test (https://a.test)",
+        ),
+        ("2 * 3 * 4 and 2 ** 3 ** 4", "2 * 3 * 4 and 2 ** 3 ** 4"),
+        ("a __ b __ c", "a __ b __ c"),
+        ("*a* and *b*, **c** and **d**", "a and b, c and d"),
+        ("__a__ and __b c__", "a and b c"),
     ] {
         assert_eq!(strip_markdown(markdown), plain, "{markdown:?}");
     }
@@ -331,4 +345,122 @@ fn only_markdown_messages_are_stripped() {
     }
     let lines = super::render_lines(&config, "hermes", "#c", "**a**", Some(&ParseMode::Markdown));
     assert_eq!(lines, ["a"]);
+}
+
+#[test]
+fn a_configured_message_length_below_the_wire_limit_is_respected() {
+    let config = IrcConfig {
+        max_message_length: 20,
+        ..minimal_config()
+    };
+    let lines = super::render_lines(&config, "hermes", "#c", &"x".repeat(50), None);
+    let lengths: Vec<usize> = lines.iter().map(String::len).collect();
+    assert_eq!(lengths, [20, 20, 10]);
+}
+
+/// Collects the message of every event logged on the current thread.
+struct LogMessages(Arc<Mutex<Vec<String>>>);
+
+impl tracing::Subscriber for LogMessages {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        event.record(
+            &mut |field: &tracing::field::Field, value: &dyn std::fmt::Debug| {
+                if field.name() == "message" {
+                    let mut messages = self.0.lock().expect("log messages");
+                    messages.push(format!("{value:?}"));
+                }
+            },
+        );
+    }
+}
+
+fn capture_logs() -> (Arc<Mutex<Vec<String>>>, tracing::subscriber::DefaultGuard) {
+    let messages = Arc::new(Mutex::new(Vec::new()));
+    let guard = tracing::subscriber::set_default(LogMessages(Arc::clone(&messages)));
+    // Another test may already have logged from the same place with no subscriber.
+    tracing::callsite::rebuild_interest_cache();
+    (messages, guard)
+}
+
+#[test]
+fn only_entries_that_match_nobody_are_warned_about() {
+    for (entry, warnings) in [("alice!*@trusted.example", 0), ("bob", 1)] {
+        let adapter = IrcAdapter::new(IrcConfig {
+            allowed_users: vec![entry.into()],
+            ..minimal_config()
+        })
+        .expect("adapter");
+        let (messages, _guard) = capture_logs();
+        adapter.warn_about_ignored_entries();
+        let messages = messages.lock().expect("log messages");
+        assert_eq!(messages.len(), warnings, "{entry}: {messages:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_server_that_never_welcomes_the_client_fails_registration() {
+    let adapter = IrcAdapter::new(minimal_config()).expect("adapter");
+    let (tx, _queued) = mpsc::channel(4);
+    let status = watch::Sender::new(SessionStatus::default());
+    let mut session = idle_session(tx, SessionStatus::default());
+    session.status = status.subscribe();
+    let error = adapter
+        .register(&session)
+        .await
+        .expect_err("no welcome arrived");
+    assert!(error.to_string().contains("before 001"), "{error}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn unanswered_identify_and_join_warn_but_do_not_fail_startup() {
+    let adapter = IrcAdapter::new(IrcConfig {
+        nickserv_password: Some("ns-secret".into()),
+        ..minimal_config()
+    })
+    .expect("adapter");
+    let (tx, mut queued) = mpsc::channel(4);
+    let status = watch::Sender::new(SessionStatus::default());
+    let mut session = idle_session(tx, SessionStatus::default());
+    session.status = status.subscribe();
+    let (messages, _guard) = capture_logs();
+    adapter.identify(&session).await.expect("identify");
+    adapter.join_channels(&session).await.expect("join");
+    assert_eq!(
+        *messages.lock().expect("log messages"),
+        [
+            "NickServ did not answer; joining IRC channels anyway",
+            "IRC server has not confirmed every channel yet",
+        ]
+    );
+    for line in ["PRIVMSG NickServ :IDENTIFY ns-secret", "JOIN #test"] {
+        assert_eq!(queued.try_recv().expect("queued line").text, line);
+    }
+    *adapter.session.write().await = Some(session);
+    let error = adapter
+        .send_message("#test", "hi", None)
+        .await
+        .expect_err("unconfirmed channel");
+    assert!(error.to_string().contains("not joined"), "{error}");
+}
+
+#[tokio::test]
+async fn a_send_during_a_reconnect_fails_at_once() {
+    let adapter = IrcAdapter::new(minimal_config()).expect("adapter");
+    let _reconnecting = adapter.session.write().await;
+    let sending = adapter.send_message("#test", "hi", None);
+    let error = tokio::time::timeout(Duration::from_secs(5), sending)
+        .await
+        .expect("send must not wait for the reconnect")
+        .expect_err("no session yet");
+    assert!(error.to_string().contains("not connected"), "{error}");
 }

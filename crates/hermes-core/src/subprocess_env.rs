@@ -167,6 +167,8 @@ pub const SUBPROCESS_ALWAYS_STRIP_KEYS: &[&str] = &[
     "GITHUB_APP_PRIVATE_KEY_PATH",
     "GITHUB_TOKEN",
     "HASS_TOKEN",
+    "IRC_NICKSERV_PASSWORD",
+    "IRC_SERVER_PASSWORD",
     "HERMES_DASHBOARD_SESSION_TOKEN",
     // A kanban worker's binding is its own process's alone: a terminal or
     // code child that inherited it could act as the worker.

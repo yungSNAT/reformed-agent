@@ -17,8 +17,9 @@ use crate::gateway::IncomingMessage;
 
 use super::config::parse_use_tls;
 use super::protocol::{
-    chunk_utf8_line, extract_nick, is_valid_irc_token, next_collision_nick, parse_inbound_privmsg,
-    parse_irc_message, prepare_privmsg_lines, strip_irc_control_chars, strip_markdown,
+    chunk_utf8_line, extract_nick, is_valid_irc_token, join_lines, next_collision_nick,
+    parse_inbound_privmsg, parse_irc_message, prepare_privmsg_lines, strip_irc_control_chars,
+    strip_markdown,
 };
 use super::transport::{build_tls_connection, write_irc_line};
 use super::{IrcAdapter, IrcConfig};
@@ -92,6 +93,18 @@ fn outbound_frames_respect_the_wire_limit_before_writing() {
 }
 
 #[test]
+fn joins_share_a_line_up_to_the_wire_limit() {
+    let long = format!("#{}", "a".repeat(251));
+    let full = join_lines([long.as_str(), long.as_str()].into_iter());
+    assert_eq!(full, [format!("JOIN {long},{long}")]);
+    assert_eq!(full[0].len(), 510);
+
+    let longer = format!("{long}a");
+    let split = join_lines([long.as_str(), longer.as_str(), "#b"].into_iter());
+    assert_eq!(split, [format!("JOIN {long}"), format!("JOIN {longer},#b")]);
+}
+
+#[test]
 fn inbound_privmsg_filters_channels_ctcp_and_self() {
     assert!(parse_inbound_privmsg("bot", "#c", "bot: hi", "bot").is_none());
     assert!(parse_inbound_privmsg("alice", "#c", "\x01VERSION\x01", "bot").is_none());
@@ -104,6 +117,10 @@ fn inbound_privmsg_filters_channels_ctcp_and_self() {
         (chan.chat_id.as_str(), chan.text.as_str(), chan.is_dm),
         ("#hermes", "status", false)
     );
+    for text in ["bot, hi", "bot hi"] {
+        let addressed = parse_inbound_privmsg("alice", "#c", text, "bot").expect(text);
+        assert_eq!(addressed.text, "hi", "{text}");
+    }
     let dm =
         parse_inbound_privmsg("alice", "bot", "\x01ACTION waves\x01", "bot").expect("dm action");
     assert_eq!(

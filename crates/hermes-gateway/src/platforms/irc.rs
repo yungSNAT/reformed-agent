@@ -32,7 +32,8 @@ use config::validate_config;
 pub use config::IrcConfig;
 use pacing::LinkTiming;
 use protocol::{
-    is_channel, is_valid_irc_token, prepare_privmsg_lines, privmsg_wire_room, IrcMessage,
+    is_channel, is_valid_irc_token, join_lines, prepare_privmsg_lines, privmsg_wire_room,
+    IrcMessage,
 };
 use reader::{ServerReader, SessionStatus};
 use transport::{connect_tcp, handshake_and_set_poll, IrcPump, OutboundLine};
@@ -187,10 +188,17 @@ impl IrcAdapter {
         session
             .queue(format!("USER {nick} 0 * :Hermes Agent"))
             .await?;
-        if session
-            .wait_until(REGISTRATION_TIMEOUT, |s| s.registered)
-            .await?
-        {
+        let answered = session
+            .wait_until(REGISTRATION_TIMEOUT, |s| {
+                s.registered || s.registration_refusal.is_some()
+            })
+            .await?;
+        if let Some(code) = &session.status.borrow().registration_refusal {
+            return Err(GatewayError::ConnectionFailed(format!(
+                "IRC server refused registration ({code})"
+            )));
+        }
+        if answered {
             return Ok(());
         }
         Err(GatewayError::ConnectionFailed(
@@ -221,8 +229,8 @@ impl IrcAdapter {
     }
 
     async fn join_channels(&self, session: &IrcSession) -> Result<(), GatewayError> {
-        for channel in self.config.parsed_channels() {
-            session.queue(format!("JOIN {channel}")).await?;
+        for line in join_lines(self.config.parsed_channels()) {
+            session.queue(line).await?;
         }
         let settled = |s: &SessionStatus| self.config.parsed_channels().all(|c| s.is_settled(c));
         if !session.wait_until(JOIN_TIMEOUT, settled).await? {
@@ -357,9 +365,11 @@ impl PlatformAdapter for IrcAdapter {
             return Err(GatewayError::SendFailed("Invalid IRC target".into()));
         }
         let (outbound, io_alive) = {
-            let guard = self.session.read().await;
+            // `start` and `stop` hold the lock whilst no session is usable, so fail at once.
+            let guard = self.session.try_read().ok();
             let session = guard
-                .as_ref()
+                .as_deref()
+                .and_then(Option::as_ref)
                 .ok_or_else(|| GatewayError::SendFailed("IRC adapter is not connected".into()))?;
             if is_channel(chat_id) && !session.status.borrow().is_joined(chat_id) {
                 return Err(GatewayError::SendFailed("IRC channel is not joined".into()));

@@ -210,7 +210,7 @@ impl IrcConfig {
 
 fn is_valid_irc_host(host: &str) -> bool {
     !host.is_empty()
-        && !host.bytes().any(|b| b <= 0x20 || b == 0x7f || b == b',')
+        && !host.contains(',')
         && !host.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 

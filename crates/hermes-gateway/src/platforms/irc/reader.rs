@@ -20,6 +20,8 @@ use super::transport::OutboundLine;
 pub(super) struct SessionStatus {
     pub(super) registered: bool,
     pub(super) identify_answered: bool,
+    /// Numeric or `ERROR` that refused registration. Only registration reads it.
+    pub(super) registration_refusal: Option<String>,
     joined: HashSet<String>,
     refused: HashSet<String>,
 }
@@ -71,6 +73,11 @@ impl ServerReader {
         match (msg.command.as_str(), msg.params.as_slice()) {
             ("001", _) => self.handle_welcome(msg).await,
             ("433", _) if !self.status.borrow().registered => self.try_next_nick().await,
+            ("432" | "436" | "464" | "465" | "ERROR", _) => {
+                let code = msg.command.clone();
+                self.status
+                    .send_modify(|s| s.registration_refusal = Some(code));
+            }
             ("900", _) => self.record_identify_answer(),
             ("NICK", [new_nick, ..]) if is_valid_irc_token(new_nick) => {
                 if self.is_own_nick(extract_nick(&msg.prefix)).await {

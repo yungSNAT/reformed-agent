@@ -41,6 +41,15 @@ fn passes_in_child(test: &str, envs: &[(std::ffi::OsString, std::ffi::OsString)]
 }
 
 #[test]
+fn irc_passwords_are_stripped_even_when_credentials_are_inherited() {
+    assert!(should_strip_subprocess_env_key("IRC_SERVER_PASSWORD", true));
+    assert!(should_strip_subprocess_env_key(
+        "IRC_NICKSERV_PASSWORD",
+        true
+    ));
+}
+
+#[test]
 fn a_variable_that_is_not_utf8_is_skipped_not_fatal() {
     if std::env::var_os("REFORMED_TEST_CHILD").is_some() {
         let env = hermes_subprocess_env(false);

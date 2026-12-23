@@ -1576,7 +1576,7 @@
         "setup/install/reconfigure"
       ],
       "path": "tests/hermes_cli/test_setup_irc.py",
-      "rationale": "No IRC gateway adapter, IRC_SERVER/IRC_CHANNEL discovery, or IRC interactive setup menu exists in crates/ (only locale YAML strings mention irc).",
+      "rationale": "The IRC gateway adapter and its IRC_* settings exist in crates/, but there is no interactive IRC setup menu.",
       "rust_tests": [],
       "status": "deferred_not_covered",
       "ticket": 924,

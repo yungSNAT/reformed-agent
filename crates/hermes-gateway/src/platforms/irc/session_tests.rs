@@ -291,6 +291,64 @@ async fn a_refused_join_fails_later_sends() {
 }
 
 #[tokio::test]
+async fn many_channels_are_joined_before_startup_ends() {
+    let channels = ["#c1", "#c2", "#c3", "#c4", "#c5", "#c6", "#c7", "#c8"];
+    let mut session = Session::connect(json!({"channel": channels.join(", ")})).await;
+    session.server.say(":srv 001 hermes :Welcome").await;
+    let join = session.server.next().await;
+    assert_eq!(join, format!("JOIN {}", channels.join(",")));
+    for channel in channels {
+        let joined = format!(":hermes!b@h JOIN {channel}");
+        session.server.say(&joined).await;
+    }
+    session.started().await;
+    {
+        let current = session.adapter.session.read().await;
+        let status = current.as_ref().expect("session").status.borrow();
+        assert!(channels.iter().all(|channel| status.is_joined(channel)));
+    }
+    session.close().await;
+}
+
+#[tokio::test]
+async fn a_server_that_disconnects_during_registration_fails_startup() {
+    let session = Session::connect(json!({})).await;
+    drop(session.server);
+    let result = timeout(DEADLINE, session.start)
+        .await
+        .expect("start deadline")
+        .expect("start task");
+    assert!(
+        matches!(result, Err(GatewayError::ConnectionFailed(_))),
+        "{result:?}"
+    );
+    assert!(!session.adapter.is_running());
+}
+
+#[tokio::test]
+async fn a_refused_registration_names_the_code_but_not_the_server_text() {
+    for (line, code) in [
+        (":srv 432 * hermes :server text", "432"),
+        (":srv 436 * hermes :server text", "436"),
+        (":srv 464 hermes :server text", "464"),
+        (":srv 465 hermes :server text", "465"),
+        ("ERROR :server text", "ERROR"),
+    ] {
+        let mut session = Session::connect(json!({})).await;
+        session.server.say(line).await;
+        let error = timeout(DEADLINE, session.start)
+            .await
+            .expect("start deadline")
+            .expect("start task")
+            .expect_err("registration was refused")
+            .to_string();
+        let expected = format!("IRC server refused registration ({code})");
+        assert!(error.ends_with(&expected), "{error}");
+        assert!(!session.adapter.is_running());
+    }
+}
+
+#[tokio::test]
 async fn joining_waits_for_the_nickserv_result() {
     for answer in [
         ":NickServ!s@services NOTICE hermes :You are now identified for hermes.",
@@ -310,9 +368,19 @@ async fn joining_waits_for_the_nickserv_result() {
             .server
             .say(":NickServ!s@services NOTICE hermes :This nickname is registered.")
             .await;
+        for unrelated in [
+            ":srv 401 hermes alice :No such nick",
+            ":alice!a@h NOTICE hermes :identified",
+        ] {
+            session.server.say(unrelated).await;
+        }
         assert!(session.server.stays_quiet().await, "joined before {answer}");
+        let answered = Instant::now();
         session.server.say(answer).await;
         session.server.expect("JOIN #test").await;
+        // Without an answer the adapter joins by itself after 5 seconds.
+        let waited = answered.elapsed();
+        assert!(waited < Duration::from_secs(2), "{answer}: {waited:?}");
         session.server.say(":hermes!b@h JOIN #test").await;
         session.started().await;
         session.close().await;

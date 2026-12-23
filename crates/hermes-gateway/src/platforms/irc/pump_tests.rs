@@ -17,7 +17,13 @@ fn drive_irc_io<S: Read + Write>(
     inbound: mpsc::Sender<IrcMessage>,
     stop: Arc<AtomicBool>,
 ) {
-    IrcPump::new(stream, outbound, inbound, stop, LinkTiming::default()).run();
+    // A pump that wrongly keeps running soon ends as a dead link.
+    let timing = LinkTiming {
+        idle_before_ping: Duration::from_secs(1),
+        ping_reply_limit: Duration::from_secs(1),
+        ..LinkTiming::default()
+    };
+    IrcPump::new(stream, outbound, inbound, stop, timing).run();
 }
 
 #[test]
@@ -84,6 +90,16 @@ fn shutdown_flushes_queued_messages_before_quit() {
         stream.into_inner(),
         b"first\r\nsecond\r\nQUIT :Hermes Agent disconnecting\r\n"
     );
+}
+
+#[test]
+fn a_failed_write_during_shutdown_skips_quit() {
+    let (tx, rx) = mpsc::channel(1);
+    tx.try_send("bad\nline".to_owned().into()).expect("queue");
+    let (lines, _input) = mpsc::channel(1);
+    let mut stream = Cursor::new(Vec::new());
+    drive_irc_io(&mut stream, rx, lines, Arc::new(AtomicBool::new(true)));
+    assert_eq!(stream.into_inner(), b"");
 }
 
 #[test]

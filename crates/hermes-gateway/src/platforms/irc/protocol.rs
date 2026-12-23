@@ -71,7 +71,7 @@ pub fn extract_nick(prefix: &str) -> &str {
 pub fn is_valid_irc_token(token: &str) -> bool {
     !token.is_empty()
         && !token.starts_with(':')
-        && !token.bytes().any(|b| b <= 0x20 || b == 0x7f || b == b',')
+        && !token.contains(',')
         && !token.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
@@ -97,6 +97,24 @@ pub fn privmsg_wire_room(nick: &str, target: &str) -> usize {
     let relay = ":!@ ".len() + nick.len() + RELAY_USER_BYTES + RELAY_HOST_BYTES;
     let command = "PRIVMSG  :".len() + target.len();
     MAX_IRC_LINE_BYTES.saturating_sub(relay + command)
+}
+
+/// Build `JOIN #a,#b` lines, starting a new one when the next channel would not fit.
+///
+/// Fewer lines keep a long channel list within the flood control burst.
+pub(super) fn join_lines<'a>(channels: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for channel in channels {
+        match lines.last_mut() {
+            // The comma takes the last free byte.
+            Some(line) if line.len() + channel.len() < MAX_IRC_LINE_BYTES => {
+                line.push(',');
+                line.push_str(channel);
+            }
+            _ => lines.push(format!("JOIN {channel}")),
+        }
+    }
+    lines
 }
 
 /// Split a single line into UTF-8 chunks of at most `byte_limit` bytes.
