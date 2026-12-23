@@ -463,7 +463,7 @@ async fn transport_errors_are_classified() {
     drop(done_tx);
     assert!(super::delivery::classify_transport_error("WA", to_err)
         .to_string()
-        .contains("timed out"));
+        .contains("may have been delivered"));
     let garbled = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind2");

@@ -97,10 +97,8 @@ pub(super) fn after_partial_delivery(
     let progress = format!("{delivered} of {total} messages already delivered");
     match error {
         GatewayError::Auth(reason) => GatewayError::Auth(format!("{reason}; {progress}")),
-        GatewayError::ConnectionFailed(reason) => {
-            GatewayError::ConnectionFailed(format!("{reason}; {progress}"))
-        }
-        GatewayError::SendFailed(reason) => {
+        // `ConnectionFailed` means safe to retry, which stops being true once a part is delivered.
+        GatewayError::ConnectionFailed(reason) | GatewayError::SendFailed(reason) => {
             GatewayError::SendFailed(format!("{reason}; {progress}"))
         }
         other => GatewayError::SendFailed(format!("WhatsApp Cloud send: {other}; {progress}")),
@@ -116,7 +114,9 @@ enum TransportErrorKind {
 
 fn classify_transport_kind(label: &str, kind: TransportErrorKind) -> GatewayError {
     let reason = match kind {
-        TransportErrorKind::Timeout => "request timed out",
+        TransportErrorKind::Timeout => {
+            "no reply before the deadline; the message may have been delivered"
+        }
         TransportErrorKind::Connect => "connection failed",
         TransportErrorKind::Other => "request failed before replying",
     };
@@ -129,10 +129,11 @@ fn classify_transport_kind(label: &str, kind: TransportErrorKind) -> GatewayErro
 }
 
 pub(super) fn classify_transport_error(label: &str, err: reqwest::Error) -> GatewayError {
-    let kind = if err.is_timeout() {
-        TransportErrorKind::Timeout
-    } else if err.is_connect() {
+    // A connect timeout matches both checks, and nothing was sent, so test for it first.
+    let kind = if err.is_connect() {
         TransportErrorKind::Connect
+    } else if err.is_timeout() {
+        TransportErrorKind::Timeout
     } else {
         TransportErrorKind::Other
     };

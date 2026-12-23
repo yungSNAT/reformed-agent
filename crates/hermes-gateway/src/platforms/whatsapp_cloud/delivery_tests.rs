@@ -3,6 +3,7 @@
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+use hermes_core::errors::SendErrorKind;
 use hermes_core::traits::PlatformAdapter;
 
 use super::super::tests::fixture_adapter;
@@ -126,10 +127,36 @@ async fn failure_after_the_first_part_reports_what_was_delivered() {
         assert_eq!(matches!(error, GatewayError::Auth(_)), status == 401);
     }
     let refused = GatewayError::ConnectionFailed("connection failed".into());
-    assert!(matches!(
-        after_partial_delivery(refused, 1, 2),
-        GatewayError::ConnectionFailed(reason) if reason.ends_with("1 of 2 messages already delivered")
-    ));
+    let error = after_partial_delivery(refused, 1, 2);
+    assert_ne!(error.send_error_kind(), SendErrorKind::Transient);
+    assert_eq!(
+        error.to_string(),
+        "Send failed: connection failed; 1 of 2 messages already delivered"
+    );
+}
+
+#[tokio::test]
+async fn only_a_failure_to_connect_is_safe_to_retry() {
+    // Nothing answers here, so HTTP waits for a reply and HTTPS waits to finish connecting.
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let address = silent.local_addr().expect("address");
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .connect_timeout(std::time::Duration::from_millis(250))
+        .timeout(std::time::Duration::from_secs(1))
+        .build()
+        .expect("client");
+    for (scheme, kind) in [
+        ("http", SendErrorKind::Unknown),
+        ("https", SendErrorKind::Transient),
+    ] {
+        let request = client.get(format!("{scheme}://{address}")).send();
+        let error =
+            classify_transport_error("WhatsApp Cloud send", request.await.expect_err("no answer"));
+        assert_eq!(error.send_error_kind(), kind, "{scheme}: {error}");
+    }
 }
 
 #[tokio::test]
