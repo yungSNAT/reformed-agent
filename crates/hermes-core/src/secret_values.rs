@@ -31,6 +31,9 @@ use serde_json::Value;
 /// common string would break ordinary text more often than it caught a leak.
 const MIN_SECRET_CHARS: usize = 8;
 
+/// A shorter start of a key may be its public prefix, such as `sk-proj-`, or an ordinary word.
+const MIN_KEY_START_LEN: usize = 16;
+
 /// A value of only letters must be at least this long: a word such as
 /// `required` or `disabled` under a credential-named key is a setting.
 const MIN_LETTERS_ONLY_CHARS: usize = 16;
@@ -325,10 +328,87 @@ pub fn mask(text: &str) -> Cow<'_, str> {
     masked
 }
 
+/// As [`mask`], and with `key` masked too, also where JSON escapes its slashes or an address
+/// percent-encodes it: whole, or its start where `text` was cut off inside it. A start shorter than
+/// [`MIN_KEY_START_LEN`] is left, as is a `key` too short or plain to be a secret.
+pub fn mask_with(text: &str, key: &str) -> String {
+    let mut masked = mask(text).into_owned();
+    let key = key.trim();
+    if is_secret_value(key, true) {
+        let forms = [
+            key.to_string(),
+            key.replace('/', "\\/"),
+            url::form_urlencoded::byte_serialize(key.as_bytes()).collect(),
+        ];
+        let mut starts: Vec<&str> = forms
+            .iter()
+            .flat_map(|form| {
+                (MIN_KEY_START_LEN.min(form.len())..=form.len()).filter_map(|end| form.get(..end))
+            })
+            .collect();
+        // Longest first, so that the rest of a longer match is not left behind.
+        starts.sort_by(|left, right| right.len().cmp(&left.len()).then(left.cmp(right)));
+        starts.dedup();
+        for start in starts {
+            masked = masked.replace(start, MASK);
+        }
+    }
+    masked
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_sent_key_is_masked_whole_or_cut_and_a_plain_one_is_not() {
+        let key = " made-up-grebe-é-51 ";
+        for (text, masked) in [
+            ("key made-up-grebe-é-51 refused", "key *** refused"),
+            ("key made-up-grebe-é", "key ***"),
+            ("key made-up-grebe-é... refused", "key ***... refused"),
+            ("key made-up-grebe-", "key made-up-grebe-"),
+        ] {
+            assert_eq!(mask_with(text, key), masked);
+        }
+        assert_eq!(
+            mask_with("a made-up-16-chars b", "made-up-16-chars-51"),
+            "a *** b"
+        );
+        assert_eq!(mask_with("a made-up-9 b", "made-up-9"), "a *** b");
+        assert_eq!(
+            mask_with("keys start with sk-proj-", "sk-proj-madeup5150"),
+            "keys start with sk-proj-"
+        );
+        assert_eq!(mask_with("a dummy-key b", "dummy-key"), "a dummy-key b");
+        assert_eq!(mask_with("a k b", "k"), "a k b");
+
+        register("tern.api_key", "made-up-registered-tern-12");
+        assert_eq!(mask_with("a made-up-registered-tern-12 b", ""), "a *** b");
+    }
+
+    #[test]
+    fn a_sent_key_is_masked_where_a_reply_escapes_it() {
+        let key = "made-up-plovers-long/51+50/tail-4242=";
+        for (text, masked) in [
+            (
+                r"key made-up-plovers-long\/51+50\/tail-4242= here",
+                "key *** here",
+            ),
+            (
+                "key=made-up-plovers-long%2F51%2B50%2Ftail-4242%3D&a=b",
+                "key=***&a=b",
+            ),
+            (
+                "key made-up-plovers-long/51+50/tail-4242= here",
+                "key *** here",
+            ),
+            (r"key made-up-plovers-long\/51", "key ***"),
+        ] {
+            assert_eq!(mask_with(text, key), masked);
+        }
+    }
 
     #[test]
     fn credential_names_are_recognised_and_locations_are_not() {

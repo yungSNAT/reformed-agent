@@ -27,6 +27,7 @@ pub fn classify_bedrock_error(message: &str) -> BedrockErrorClass {
 }
 
 fn map_bedrock_error(status: u16, body: &str) -> AgentError {
+    let body = &mask(body);
     let lower = body.to_ascii_lowercase();
     if status == 401
         || status == 403
@@ -380,7 +381,7 @@ fn percent_encode_bytes(input: &[u8], encode_tilde: bool) -> String {
 }
 
 fn truncate_json(value: &Value, max_chars: usize) -> String {
-    let raw = value.to_string();
+    let raw = mask(&value.to_string()).into_owned();
     if raw.chars().count() <= max_chars {
         raw
     } else {

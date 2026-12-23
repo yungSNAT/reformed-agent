@@ -371,6 +371,7 @@ impl OpenRouterProvider {
         if !resp.status().is_success() {
             let status = resp.status();
             let body_text = read_bounded_error_body(resp, MAX_ERROR_BODY_BYTES).await;
+            let body_text = mask_with(&body_text, api_key);
             return Err(AgentError::LlmApi(format!(
                 "API error {status}: {body_text}"
             )));
@@ -381,6 +382,7 @@ impl OpenRouterProvider {
             .await
             .map_err(|e| AgentError::LlmApi(format!("Failed to parse response: {e}")))?;
         Self::parse_openrouter_response(&resp_json)
+            .map_err(|error| mask_key_in_error(error, api_key))
     }
 }
 
