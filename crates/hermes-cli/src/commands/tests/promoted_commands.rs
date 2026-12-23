@@ -344,7 +344,7 @@
             .iter()
             .any(|schema| schema.name == "mcp_srv_ping"));
         let out = latest_ui_assistant_text(&app);
-        assert!(out.contains("MCP reload complete"));
+        assert!(out.starts_with("Refreshed the list of registered tools ("));
         assert!(out.contains("Added: mcp_srv_ping"));
         assert!(out.contains("Restart the CLI to reconnect MCP servers."));
     }

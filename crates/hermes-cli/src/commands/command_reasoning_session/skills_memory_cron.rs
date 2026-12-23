@@ -1005,7 +1005,7 @@ fn handle_agents_command(app: &mut App, args: &[&str]) -> Result<CommandResult, 
 
 fn format_mcp_reload_summary(refresh: &crate::app::AgentToolSnapshotRefresh) -> String {
     let mut out = format!(
-        "MCP reload complete: refreshed agent tool snapshot ({} -> {} tools).",
+        "Refreshed the list of registered tools ({} -> {}).",
         refresh.before_count, refresh.after_count
     );
     if refresh.changed() {

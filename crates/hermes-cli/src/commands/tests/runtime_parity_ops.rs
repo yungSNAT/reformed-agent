@@ -191,6 +191,20 @@ fn test_upstream_compat_aliases_are_mapped() {
 }
 
 #[test]
+fn terminal_menus_offer_reload_with_its_subcommands_and_no_retired_name() {
+    let offered: Vec<_> = SLASH_COMMANDS
+        .iter()
+        .filter(|(name, _)| name.contains("reload"))
+        .map(|(name, _)| *name)
+        .collect();
+    assert_eq!(offered, ["/reload"]);
+    assert_eq!(
+        autocomplete_contextual("/reload "),
+        ["/reload mcp ", "/reload skills "]
+    );
+}
+
+#[test]
 fn p3_swarm_commands_registered_and_completable() {
     assert!(SLASH_COMMANDS.iter().any(|(name, _)| *name == "/swarm"));
     assert!(SLASH_COMMANDS.iter().any(|(name, _)| *name == "/swarms"));
