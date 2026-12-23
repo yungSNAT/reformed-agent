@@ -314,6 +314,21 @@ async fn delegation_pause_controller_tracks_epoch_reason_and_bounded_wait() {
 }
 
 #[test]
+fn an_empty_meta_dir_is_read_from_the_current_directory() {
+    let mut record = tempfile::Builder::new()
+        .prefix("sid")
+        .suffix(".workspace.json")
+        .tempfile_in(".")
+        .expect("create a record in the current directory");
+    std::io::Write::write_all(&mut record, b"{}").expect("write the record");
+    let name = record.path().file_name().expect("file name");
+    let session_id = name.to_string_lossy().replace(".workspace.json", "");
+    let error = SessionWorkspaceMover::load_record(Path::new(""), &session_id)
+        .expect_err("the incomplete record must be found and refused");
+    assert!(error.to_string().contains("missing field"), "{error}");
+}
+
+#[test]
 fn load_record_rejects_non_dir_meta_root_and_non_regular_entries() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let meta_dir = tmp.path().join("meta");

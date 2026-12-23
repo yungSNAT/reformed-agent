@@ -138,7 +138,8 @@ impl SessionWorkspaceMover {
     ) -> Result<Option<SessionWorkspaceRecord>, WorkspaceMoveError> {
         validate_session_id(session_id)?;
         // Strip trailing separators and `.` so Unix `O_NOFOLLOW` applies to `meta_dir` itself.
-        let normalized_meta: PathBuf = meta_dir.components().collect();
+        // An empty `meta_dir` means the current directory, as it does when a record is written.
+        let normalized_meta: PathBuf = Path::new(".").join(meta_dir).components().collect();
         let dir = match PinnedDir::open_existing(&normalized_meta) {
             Ok(Some(d)) => d,
             Ok(None) => return Ok(None),
