@@ -537,6 +537,7 @@ fn is_known_platform(name: &str) -> bool {
             | "sms"
             | "homeassistant"
             | "ntfy"
+            | "line"
             | "api_server"
             | "webhook"
     )
@@ -1194,6 +1195,11 @@ mod tests {
         assert_eq!(discord.platform, "discord");
         assert_eq!(discord.chat_id, None);
         assert!(!discord.is_explicit);
+
+        assert_eq!(
+            parse_target("line:U1"),
+            DeliveryTarget::platform_chat("line", "U1")
+        );
     }
 
     #[test]

@@ -75,6 +75,18 @@ fn picker_command(sandbox: &std::path::Path, mode: &str) -> Command {
     command
 }
 
+/// The frame shows each note and the current row in the default skin's colours.
+fn assert_palette(frame: &[u8], notes: &[&str], row: &str) {
+    let frame = String::from_utf8_lossy(frame);
+    let styled = notes
+        .iter()
+        .map(|note| format!("\x1b[38;2;168;168;180m{note}"))
+        .chain([format!("\x1b[38;2;0;0;0m\x1b[1m{row}")]);
+    for text in styled {
+        assert!(frame.contains(&text), "missing {text:?} in {frame:?}");
+    }
+}
+
 #[tokio::test]
 async fn native_tui_drop_restores_terminal_modes_and_cursor() {
     let home = tempfile::tempdir().unwrap();
@@ -101,7 +113,12 @@ async fn standalone_picker_wraps_scrolls_and_confirms_the_highlighted_row() {
     let home = tempfile::tempdir().unwrap();
     let command = picker_command(home.path(), "standalone");
     let (mut child, mut terminal, initial_flags) = start_command_in_pty(command);
-    read_until(&mut terminal, b"showing 1-27 of 35").await;
+    let frame = read_until(&mut terminal, b"showing 1-27 of 35").await;
+    assert_palette(
+        &frame,
+        &["  ↑↓ navigate  ENTER", "showing 1-27 of 35"],
+        " ❯ Choice 00",
+    );
 
     terminal.write_all(b"k").unwrap();
     read_until(&mut terminal, b"showing 9-35 of 35").await;
@@ -153,7 +170,16 @@ async fn checklist_confirms_toggles_and_cancels_without_mutating_defaults() {
         let command = picker_command(home.path(), mode);
         let (mut child, mut terminal, initial_flags) = start_command_in_pty(command);
         if mode == "checklist-confirm" {
-            read_until(&mut terminal, b"Fixture chosen 2").await;
+            let frame = read_until(&mut terminal, b"Fixture chosen 2").await;
+            assert_palette(
+                &frame,
+                &[
+                    "  ↑↓ navigate  SPACE",
+                    "items 1-26 of 35",
+                    "Fixture chosen 2",
+                ],
+                " ❯ [✓] Choice 00",
+            );
             terminal.write_all(b" ").unwrap();
             read_until(&mut terminal, b"Fixture chosen 1").await;
             terminal.write_all(b"k").unwrap();

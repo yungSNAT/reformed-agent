@@ -1,6 +1,50 @@
 {
   "items": [
     {
+      "id": "gateway-adapter-same-origin-redirects",
+      "status": "pending_review",
+      "workstream": "WS3",
+      "summary": "Keep platform API redirects on the original scheme, host and effective port.",
+      "owner": "yungSNAT",
+      "ticket": 1576,
+      "last_reviewed": "2026-12-22",
+      "review_date": "2027-03-22",
+      "rationale": "The pinned upstream client checks redirect destinations against its URL safety policy. The Rust platform API client also rejects changes of origin and targets with embedded user information. Configure the final HTTPS endpoint directly because an HTTP upgrade changes the scheme. Media downloads, including Weixin CDN requests, follow the shared media URL checks. Clients with redirects disabled still stop at the first response.",
+      "path_prefixes": [
+        "gateway/platforms/base.py",
+        "crates/hermes-gateway/src/adapter.rs",
+        "crates/hermes-gateway/src/platforms/weixin.rs"
+      ]
+    },
+    {
+      "id": "cli-concatenated-environment-assignments",
+      "status": "pending_review",
+      "workstream": "WS2",
+      "summary": "Reconcile how the CLI loads several assignments on one line.",
+      "owner": "yungSNAT",
+      "ticket": 924,
+      "last_reviewed": "2026-12-22",
+      "review_date": "2027-03-22",
+      "rationale": "Rust splits concatenated assignments. The upstream loader preserves the line. The CLI coverage entry stays deferred until the loading rules agree or a different contract is approved.",
+      "path_prefixes": [
+        "tests/hermes_cli/test_env_sanitize_on_load.py"
+      ]
+    },
+    {
+      "id": "cli-deepseek-curated-models",
+      "status": "pending_review",
+      "workstream": "WS5",
+      "summary": "Reconcile the DeepSeek models shown in the CLI picker.",
+      "owner": "yungSNAT",
+      "ticket": 924,
+      "last_reviewed": "2026-12-22",
+      "review_date": "2027-03-22",
+      "rationale": "Rust includes deepseek-v4-flash where the upstream picker limits the list to curated models. The coverage entry stays deferred for this difference and the remaining model discovery and ordering cases.",
+      "path_prefixes": [
+        "tests/hermes_cli/test_models_dev_preferred_merge.py"
+      ]
+    },
+    {
       "id": "ultra-contextlattice-memory-plugin",
       "status": "approved",
       "workstream": "WS3",
@@ -207,6 +251,20 @@
         "plugins/memory/mem0/",
         "plugins/memory/byterover/",
         "plugins/memory/hindsight/"
+      ]
+    },
+    {
+      "id": "rust-dashboard-basic-plugin-loading",
+      "status": "approved",
+      "workstream": "WS3",
+      "summary": "Do not import the Python basic sign-in plugin into the dashboard server.",
+      "owner": "yungSNAT",
+      "ticket": 3524,
+      "last_reviewed": "2026-12-22",
+      "review_date": "2027-03-22",
+      "rationale": "ADR 0002 and compatibility decision 3 require a Rust runtime. The server uses crates/hermes-http/src/dashboard_basic.rs directly. The Python module stays reference-only. This decision covers plugin loading alone. Sign-in, refresh, expiry and revocation remain subject to behavioural parity checks.",
+      "path_prefixes": [
+        "plugins/dashboard_auth/basic/__init__.py"
       ]
     },
     {

@@ -237,7 +237,7 @@ delegation:
 
 - **Separate terminals** — each subagent gets its own terminal session with separate working directory and state
 - **No conversation history** — subagents see only the `goal` and `context` the parent agent passes when calling `delegate_task`
-- **50 counted turns per child by default**. Set a lower `delegation.max_iterations` in `config.yaml` for simple tasks. Turns spent only on `execute_code` are exempt by default.
+- **No turn cap by default** (matching upstream v1.0). Set `delegation.max_iterations` in `config.yaml` to restore a turn cap for simple tasks. Turns spent only on `execute_code` are exempt by default.
 - **Foreground delegation** runs inside the parent turn. Interrupting the parent asks active children to stop. Cancelled children return `status="cancelled"`. For work that must outlive the current turn, use `cronjob` or `terminal(background=True, notify_on_complete=True)`.
 
 ---

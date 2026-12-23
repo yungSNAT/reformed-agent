@@ -170,6 +170,33 @@ async fn interrupt_and_check_terminal(
 }
 
 #[tokio::test]
+async fn native_tui_sets_and_clears_an_opted_in_tab_without_transcript_text() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let mut command = isolated_pty_command(
+        sandbox.path(),
+        &["--ignore-user-config", "--ignore-rules"],
+        false,
+    );
+    command.env("HERMES_TUI_TAB_STATUS", "1");
+    let (mut child, mut terminal, flags) = start_command_in_pty(command);
+    read_until(
+        &mut terminal,
+        b"\x1b]21337;indicator=#5b5b63;status=Idle;status-color=\x07",
+    )
+    .await;
+    terminal.write_all(b"\x03").unwrap();
+    let exit = read_until(&mut terminal, b"\x1b[?1049l").await;
+    let clear = b"\x1b]21337;indicator=;status=;status-color=\x07";
+    assert!(exit.windows(clear.len()).any(|bytes| bytes == clear));
+    assert!(timeout(Duration::from_secs(10), child.wait())
+        .await
+        .unwrap()
+        .unwrap()
+        .success());
+    assert_eq!(terminal_flags(&terminal), flags);
+}
+
+#[tokio::test]
 async fn native_tui_handles_pasted_commands_and_restores_the_terminal_on_interrupt() {
     let sandbox = tempfile::tempdir().unwrap();
     let (mut child, mut terminal, initial_flags) = start_in_pty(

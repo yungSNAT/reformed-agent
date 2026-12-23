@@ -42,6 +42,47 @@ fn anthropic_model_snapshot_ids_select_the_whole_version() {
 }
 
 #[test]
+fn anthropic_opus_and_sonnet_5_6_pricing_matches_official_rates() {
+    for (model, expected) in [
+        ("claude-opus-5-6", [4.0, 20.0, 0.20, 5.0]),
+        ("us.anthropic.claude-opus-5-6", [4.0, 20.0, 0.20, 5.0]),
+        (
+            "us.anthropic.claude-opus-5-6-20261201-v1:0",
+            [4.0, 20.0, 0.20, 5.0],
+        ),
+        ("global.anthropic.claude-opus-5-6", [4.0, 20.0, 0.20, 5.0]),
+        ("claude-opus-5-6@20261201", [4.0, 20.0, 0.20, 5.0]),
+        ("anthropic/claude-opus-5.6", [4.0, 20.0, 0.20, 5.0]),
+        ("claude-opus-5.6", [4.0, 20.0, 0.20, 5.0]),
+        ("claude-sonnet-5-6", [2.0, 10.0, 0.10, 2.50]),
+        ("us.anthropic.claude-sonnet-5-6", [2.0, 10.0, 0.10, 2.50]),
+        (
+            "global.anthropic.claude-sonnet-5-6",
+            [2.0, 10.0, 0.10, 2.50],
+        ),
+        ("claude-sonnet-5-6@20261201", [2.0, 10.0, 0.10, 2.50]),
+        ("anthropic/claude-sonnet-5.6", [2.0, 10.0, 0.10, 2.50]),
+        ("claude-sonnet-5.6", [2.0, 10.0, 0.10, 2.50]),
+    ] {
+        let entry = get_pricing_entry(model, Some("anthropic"), None)
+            .unwrap_or_else(|| panic!("missing pricing for {model}"));
+        let actual = [
+            entry.input_cost_per_million,
+            entry.output_cost_per_million,
+            entry.cache_read_cost_per_million,
+            entry.cache_write_cost_per_million,
+        ];
+        assert_eq!(actual, expected.map(Some), "{model}");
+    }
+    for model in ["claude-opus-5-60", "claude-sonnet-5-60"] {
+        assert!(
+            get_pricing_entry(model, Some("anthropic"), None).is_none(),
+            "{model}"
+        );
+    }
+}
+
+#[test]
 fn haiku_prompt_size_includes_all_cached_tokens_in_the_rate_tier() {
     let mut usage = CanonicalUsage {
         input_tokens: 10_000,

@@ -14,6 +14,7 @@ pub const SUPPORTED_MESSAGING_PLATFORMS: &[&str] = &[
     "discord",
     "slack",
     "whatsapp",
+    "whatsapp_cloud",
     "signal",
     "email",
     "sms",
