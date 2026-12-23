@@ -7,25 +7,47 @@
 - Verification: file assets (`.tar.gz`, `.zip`, `.deb`, `.rpm`, `.msi`, `.dmg`, `.AppImage` and `.mcpb`) carry `SHA256SUMS`, cosign 3 `.sigstore.json` bundles and `gh attestation verify` SLSA provenance, with CycloneDX SBOM attestations on CLI archives, `.deb`/`.rpm` packages and desktop installers. Container images (from `v0.24.0`) are signed by OCI digest with cosign and attested with SLSA build provenance and CycloneDX SBOM attestations (no `SHA256SUMS` or `.sigstore.json` blob bundles).
 - Supported versions for security fixes: latest release and `main` (`SECURITY.md`).
 
-> **Critical upgrade action:** Upgrade to the [latest release](https://github.com/yungSNAT/reformed-agent/releases/latest). `v0.25.3` and `v0.25.4` contain only security and data loss fixes, and both change some defaults, so read the upgrade actions of each release after yours first. On `v0.25.1`, upgrade before running `reformed sessions prune` to prevent unintended snapshot deletion.
+> **Critical upgrade action:** Upgrade to the [latest release](https://github.com/yungSNAT/reformed-agent/releases/latest). `v0.25.3`, `v0.25.4` and `v0.25.5` contain security fixes, and `v0.25.3` and `v0.25.4` change some defaults, so read the upgrade actions of each release after yours first. On `v0.25.1`, upgrade before running `reformed sessions prune` to prevent unintended snapshot deletion.
 
 ## Release Index
 
+Dates are the UTC dates on which the releases were published on GitHub.
+
 | Tag | Date | Commit | Key change | Upgrade action | Release notes |
 | --- | --- | --- | --- | --- | --- |
+| `v0.25.5` | 2026-12-23 | `9482f334` | Security fixes for the messaging gateway; current DeepSeek model name | Upgrade if you run the gateway or use a DeepSeek API key; check DeepSeek reasoning and cost settings | [Release page](https://github.com/yungSNAT/reformed-agent/releases/tag/v0.25.5) |
 | `v0.25.4` | 2026-12-23 | `7284d384` | Security and data loss fixes: project `.env` files, group chats, credentials in commands, stored chats | Move project `.env` keys, set group allowlists and list the credentials that commands need | [Release page](https://github.com/yungSNAT/reformed-agent/releases/tag/v0.25.4) |
-| `v0.25.3` | 2026-12-23 | `42d2474f` | Security and data loss fixes: local API, imports, profile exports, snapshot restore | Set an API token for other users and containers; take a new snapshot | [`v0.25.3.md`](./v0.25.3.md) |
+| `v0.25.3` | 2026-12-22 | `42d2474f` | Security and data loss fixes: local API, imports, profile exports, snapshot restore | Set an API token for other users and containers; take a new snapshot | [`v0.25.3.md`](./v0.25.3.md) |
 | `v0.25.2` | 2026-12-17 | `1ebbb27a` | Safe `sessions prune`, backup size limits, media context budgets | Upgrade before pruning sessions | [`v0.25.2.md`](./v0.25.2.md) |
-| `v0.25.1` | 2026-12-17 | `cc84674b` | Linux AppImage built on Ubuntu 24.04 (`glibc` 2.39 baseline) | Replace `v0.25.0` AppImage if `GLIBC_2.43` missing | [`v0.25.1.md`](./v0.25.1.md) |
+| `v0.25.1` | 2026-12-16 | `cc84674b` | Linux AppImage built on Ubuntu 24.04 (`glibc` 2.39 baseline) | Replace `v0.25.0` AppImage if `GLIBC_2.43` missing | [`v0.25.1.md`](./v0.25.1.md) |
 | `v0.25.0` | 2026-12-16 | `a2d7351c` | In-process PDF/Office/ODF extraction, extra architectures, MCP resources & `.mcpb` | Check API server token, TLS key permissions, cron commands and skill/tool policy | [`v0.25.0.md`](./v0.25.0.md) |
-| `v0.24.0` | 2026-12-15 | `6d95853e` | First container image (`ghcr.io`), Windows `--attach-gateway`, bounded subagent results | Review provider key/endpoint bindings, TTS gateway mode and Photon Node.js version | [`v0.24.0.md`](./v0.24.0.md) |
+| `v0.24.0` | 2026-12-14 | `6d95853e` | First container image (`ghcr.io`), Windows `--attach-gateway`, bounded subagent results | Review provider key/endpoint bindings, TTS gateway mode and Photon Node.js version | [`v0.24.0.md`](./v0.24.0.md) |
 | `v0.23.1` | 2026-12-13 | `0b4dceff` | Static Visual C++ runtime on Windows desktop MSI | Upgrade `v0.23.0` Windows desktop in place | [`v0.23.1.md`](./v0.23.1.md) |
-| `v0.23.0` | 2026-12-13 | `eadd9f10` | First desktop installers (MSI, DMG, AppImage); prevents duplicate scheduled runs | Use matching desktop/CLI builds; read `v0.22.0` migration guide if upgrading from `v0.22.0` | Tag only (no file in `docs/releases/`) |
-| `v0.22.0` | 2026-11-24 | `3e3e09d4` | Earlier baseline release with checksummed, cosign-signed archives (`hermes-ultra` naming) | Stop legacy gateway and set `HERMES_HOME` before moving to `v0.23.0+` | Tag only (no file in `docs/releases/`) |
+| `v0.23.0` | 2026-12-13 | `eadd9f10` | First desktop installers (MSI, DMG, AppImage); prevents duplicate scheduled runs | Use matching desktop/CLI builds; read `v0.22.0` migration guide if upgrading from `v0.22.0` | [Release page](https://github.com/yungSNAT/reformed-agent/releases/tag/v0.23.0) |
+| `v0.22.0` | 2026-11-24 | `3e3e09d4` | Earlier baseline release with checksummed, cosign-signed archives (`hermes-ultra` naming) | Stop legacy gateway and set `HERMES_HOME` before moving to `v0.23.0+` | [Release page](https://github.com/yungSNAT/reformed-agent/releases/tag/v0.22.0) |
+
+## v0.25.5 (2026-12-23)
+
+- status: `stable`
+- commit: `9482f334` (tag object `58a70e9b`)
+- compare: `https://github.com/yungSNAT/reformed-agent/compare/v0.25.4...v0.25.5`
+- notes: `https://github.com/yungSNAT/reformed-agent/releases/tag/v0.25.5`
+- upgrade_action:
+  - Upgrade if you run the messaging gateway or use a DeepSeek API key. From a version before `v0.25.4`, read the `v0.25.4` upgrade actions first.
+  - `/sethome` is no longer a chat command. The command-line `/sethome` does not change.
+  - You do not need to edit a configuration that names `deepseek-chat` or `deepseek-reasoner`; requests to DeepSeek now use `deepseek-flash`. If your own server under the `deepseek` provider serves a model with either retired name, give that model another name.
+  - `deepseek-flash` thinks before it answers, so replies may be slower and cost more than with `deepseek-chat`. In the terminal, `/reasoning low` reduces thinking, but `/reasoning none` does not turn it off. To turn it off in chats, set `llm_providers.deepseek.extra_body.reasoning.enabled: false` in `config.yaml`; helper requests, such as summaries of long chats, do not read this setting.
+- fixed:
+  - Each conversation sees and cancels only its own background tasks with `/background list`, `/background status`, `/background cancel` and `/stop`. People who share one group conversation still share its tasks.
+  - A chat can no longer point itself at any folder on the gateway's computer with `/sethome`.
+  - Setup saves `deepseek-flash` instead of the retired `deepseek-chat`, and that name is no longer changed back.
+  - A chat that started with another model can move to a DeepSeek thinking model, including one from another provider.
+- changed:
+  - Costs and spend limits use DeepSeek's peak prices of 23 December 2026. Off-peak use costs half as much, so the cost shown can be higher than the bill.
 
 ## v0.25.4 (2026-12-23)
 
-- status: `stable`
+- status: `superseded`
 - commit: `7284d384` (tag object `737656c9`)
 - compare: `https://github.com/yungSNAT/reformed-agent/compare/v0.25.3...v0.25.4`
 - notes: `https://github.com/yungSNAT/reformed-agent/releases/tag/v0.25.4`
@@ -47,7 +69,7 @@
   - Cron scripts and quick commands run from the CLI still inherit the full environment. An inline cron script created from a local CLI session still runs without the terminal's approval checks.
   - The tool calls and results of earlier turns are still dropped from the stored copy when the next turn is saved. `/compress` and `/undo` also shorten the stored copy.
 
-## v0.25.3 (2026-12-23)
+## v0.25.3 (2026-12-22)
 
 - status: `superseded`
 - commit: `42d2474f` (tag object `c88712dc`)
@@ -84,7 +106,7 @@
   - Context budgets account for media and keep tool calls paired with their results (`#1308`).
   - Prevents a late save from overwriting a cancelled continuation (`#1301`).
 
-## v0.25.1 (2026-12-17)
+## v0.25.1 (2026-12-16)
 
 - status: `superseded` (`sessions prune` fixed in `v0.25.2`)
 - commit: `cc84674b` (tag object `bbecca74`)
@@ -119,7 +141,7 @@
   - Session store records per-request token counts and prompt cache usage (`#1213`).
   - Managed skill promotion archives and restores verified revisions under policy checks (`#1211`).
 
-## v0.24.0 (2026-12-15)
+## v0.24.0 (2026-12-14)
 
 - status: `superseded`
 - commit: `6d95853e` (tag object `3b068ec9`)
@@ -155,7 +177,7 @@
 - status: `superseded`
 - commit: `eadd9f10` (tag object `d7ff3b5b`)
 - compare: `https://github.com/yungSNAT/reformed-agent/compare/v0.22.0...v0.23.0`
-- notes: No standalone file in `docs/releases/`; facts verified from git history and `README.md`.
+- notes: `https://github.com/yungSNAT/reformed-agent/releases/tag/v0.23.0`
 - upgrade_action: If upgrading from `v0.22.0`, stop any legacy `hermes-ultra` gateway, set `HERMES_HOME` to keep the existing profile and review `README.md#upgrading-an-existing-install`. Rust callers: `CronJob`, `TaskResult` and `AggregateMetrics` gained new fields (`README.md#upgrading-an-existing-install`).
 - added:
   - First desktop installers (Windows `x86_64` MSI, Apple silicon DMG, Linux `x86_64` AppImage).
@@ -165,6 +187,6 @@
 
 - status: `legacy`
 - commit: `3e3e09d4` (tag object `dfea4f58`)
-- notes: No standalone file in `docs/releases/`; facts verified from git history and `README.md`.
+- notes: `https://github.com/yungSNAT/reformed-agent/releases/tag/v0.22.0` (no release text; facts verified from git history and `README.md`)
 - details:
   - Checksummed, cosign-signed release archives for Linux `x86_64`/`aarch64`/musl, macOS `x86_64`/`aarch64` and Windows `x86_64` (published under earlier `hermes-agent-ultra` / `hermes-ultra` naming with default home `~/.hermes-agent-ultra`, prior to `.deb`/`.rpm` packages and cosign 3 signing).
