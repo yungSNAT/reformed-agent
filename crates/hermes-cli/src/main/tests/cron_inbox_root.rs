@@ -106,6 +106,30 @@ fn cron_inbox_removes_control_sequences_and_keeps_to_its_profile() {
     let error = cron_inbox_output(&cron_dir, Some(&foreign)).expect_err("another profile's id");
     assert!(error.to_string().contains("unknown inbox id"), "{error}");
 
+    // Room for the list's heading only, so its first row and the result both fail.
+    let heading = b"Cron inbox, newest first:\n";
+    let mut full = [0_u8; 26];
+    for id in [Some(own.as_str()), None] {
+        let error = cron_inbox::show(&cron_dir, id, &mut &mut full[..]).expect_err("full output");
+        assert!(
+            error.to_string().starts_with("I/O error: cron inbox: "),
+            "{error}"
+        );
+    }
+    assert_eq!(&full, heading);
+    let listed = cron_inbox_output(&cron_dir, None).expect("list after a failed open");
+    assert!(listed.contains("[unread]"), "{listed}");
+
     let opened = cron_inbox_output(&cron_dir, Some(&own)).expect("open");
     assert!(opened.ends_with("\n\none\n[31mtwo\tthree\n"), "{opened:?}");
+}
+
+#[test]
+fn cron_inbox_reports_a_file_that_is_not_a_database() {
+    let home = tempfile::tempdir().expect("home tempdir");
+    let cfg = hermes_cron::InboxDeliveryConfig::for_cron_dir(home.path());
+    std::fs::write(&cfg.db_path, "plain text, not SQLite").expect("write the file");
+
+    let error = cron_inbox_output(home.path(), None).expect_err("not a database");
+    assert!(error.to_string().contains("not a database"), "{error}");
 }

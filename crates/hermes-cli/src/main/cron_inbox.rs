@@ -38,7 +38,7 @@ fn job_label(item: &InboxItem) -> String {
 
 fn write_list(items: &[InboxItem], out: &mut impl Write) -> std::io::Result<()> {
     if items.is_empty() {
-        return writeln!(out, "No results in the cron inbox yet.");
+        return writeln!(out, "No results in the cron inbox.");
     }
     writeln!(out, "Cron inbox, newest first:")?;
     for item in items {

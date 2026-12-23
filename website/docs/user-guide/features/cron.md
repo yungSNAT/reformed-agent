@@ -187,7 +187,7 @@ What they do:
 - `resume` — re-enable the job and compute the next future run
 - `run` — trigger the job on the next scheduler tick
 - `remove` — delete it entirely
-- `inbox`: list the results of jobs created with `--deliver inbox`, newest first, each marked read or unread. Add a result's id to print it in full and mark it read. Each profile has its own Inbox.
+- `inbox`: list the results of jobs created with `--deliver inbox`, newest first, each marked read or unread. Add a result's ID to print its saved text and mark it read. The Inbox saves at most the first 65,536 bytes of each result and does not mark where it cut a longer one. It keeps the newest 200 results, or fewer if they take up more than 4 MiB in total, and deletes older ones. Each profile has its own Inbox.
 
 ## How it works
 
