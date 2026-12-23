@@ -66,7 +66,12 @@ fn oneshot(req: Request) -> Reply {
         // The key a turn on this model would send: one saved, reloaded or disconnected since
         // start-up included.
         let config = req.chat.turn_config(&model).map_err(failed)?;
-        let provider = hermes_provider_runtime::build_provider(&config, &model);
+        let cloud = req
+            .chat
+            .cloud_policy(&config, &model)
+            .map_err(|(_, error)| failed(error))?;
+        let provider =
+            hermes_provider_runtime::build_provider_with_policy(&config, &model, None, cloud);
         let call = provider.chat_completion(
             &messages,
             &[],
