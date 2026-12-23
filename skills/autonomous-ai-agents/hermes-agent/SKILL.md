@@ -518,12 +518,7 @@ reformed config set security.redact_secrets false
 
 ### PII redaction in gateway messages
 
-Separate from secret redaction. When enabled, the gateway hashes user IDs and strips phone numbers from the session context before it reaches the model:
-
-```bash
-reformed config set privacy.redact_pii true    # enable
-reformed config set privacy.redact_pii false   # disable (default)
-```
+The gateway ignores `privacy.redact_pii`. User IDs, phone numbers and chat IDs may reach the model in the system prompt. If these details must stay private, verify what the gateway sends before using it.
 
 ### Command approval prompts
 

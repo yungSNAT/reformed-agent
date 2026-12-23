@@ -119,8 +119,7 @@ struct HindsightConfig {
 
 impl HindsightConfig {
     fn load(hermes_home: &str) -> Self {
-        let legacy_path = hermes_config::paths::account_home_dir()
-            .map(|h| h.join(".hindsight").join("config.json"));
+        let legacy_path = crate::account_files::find(".hindsight/config.json");
         Self::load_with_legacy(hermes_home, legacy_path)
     }
 
@@ -366,9 +365,7 @@ impl MemoryProviderPlugin for HindsightPlugin {
     }
 
     fn backup_paths(&self) -> Vec<std::path::PathBuf> {
-        hermes_config::paths::account_home_dir()
-            .map(|home| vec![home.join(".hindsight")])
-            .unwrap_or_default()
+        crate::account_files::in_each_home(".hindsight")
     }
 
     fn is_available(&self) -> bool {

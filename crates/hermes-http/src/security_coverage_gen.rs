@@ -178,6 +178,7 @@ fn oidc_required_security() -> HttpSecurity {
         dashboard_auth: DashboardAuthConfig {
             mode: crate::dashboard_oidc::DashboardAuthMode::Oidc,
             oidc: None,
+            basic: None,
             config_error: Some("OIDC fixture is not configured".to_owned()),
         },
     }

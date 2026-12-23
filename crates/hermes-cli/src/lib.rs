@@ -24,6 +24,9 @@ pub mod cloudflare;
 pub mod commands;
 pub mod config_env;
 pub mod copilot_auth;
+pub mod fs_bounded;
+pub mod gateway_launchd;
+pub(crate) mod http_client;
 pub mod kanban;
 pub mod lumio;
 pub mod mcp_config;
@@ -59,30 +62,22 @@ fn account_home() -> Option<std::path::PathBuf> {
         .map(std::path::PathBuf::from)
 }
 
-#[cfg(all(test, windows))]
-use account_home as login_home;
-
-// Backup and import use the same home as the memory providers.
+// Sign-in, backup and import use the home the memory providers read, which the file-write guard
+// also protects.
 #[cfg(not(all(test, windows)))]
 fn account_home() -> Option<std::path::PathBuf> {
     hermes_config::paths::account_home_dir()
 }
 
-// The home `hermes_config::paths::env_home_dir` names, which the file-write guard also protects, so
-// sign-in files such as `~/.codex` resolve under the `~/.reformed-agent` home; the Windows profile
-// folder alone ignores HOME and USERPROFILE. Unix keeps the `dirs::home_dir` rule: HOME, then the
-// account's passwd home.
-#[cfg(not(all(test, windows)))]
-fn login_home() -> Option<std::path::PathBuf> {
-    login_home_for(cfg!(windows))
+// The homes to look in for another tool's files, the selected one first.
+#[cfg(all(test, windows))]
+fn account_homes() -> Vec<std::path::PathBuf> {
+    account_home().into_iter().collect()
 }
 
 #[cfg(not(all(test, windows)))]
-fn login_home_for(windows: bool) -> Option<std::path::PathBuf> {
-    windows
-        .then(hermes_config::paths::env_home_dir)
-        .flatten()
-        .or_else(dirs::home_dir)
+fn account_homes() -> Vec<std::path::PathBuf> {
+    hermes_config::paths::account_home_dirs()
 }
 
 #[cfg(test)]
@@ -110,7 +105,9 @@ pub fn browser_open_disabled() -> bool {
     })
 }
 
-fn browser_open_command(url: &str) -> std::process::Command {
+/// Build the platform launcher after the caller has checked the browser preference.
+#[must_use]
+pub fn browser_open_command(url: &str) -> std::process::Command {
     #[cfg(target_os = "macos")]
     let mut cmd = std::process::Command::new("open");
     #[cfg(target_os = "linux")]
@@ -223,52 +220,5 @@ mod browser_guard_tests {
                 assert!(browser_open_disabled());
             });
         }
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn account_home_skips_empty_env_vars() {
-        let _lock = crate::test_env_lock::lock();
-        let _restore = crate::test_env_lock::EnvGuard::capture(&["HOME", "USERPROFILE"]);
-        let fallback = std::path::PathBuf::from("/tmp/hermes-account-home-fallback");
-        std::env::set_var("HOME", "");
-        std::env::set_var("USERPROFILE", &fallback);
-        assert_eq!(super::account_home(), None);
-        std::env::set_var("HOME", &fallback);
-        assert_eq!(super::account_home(), Some(fallback));
-    }
-
-    // Unix keeps `dirs::home_dir`, whose fallback is the account's passwd home, not USERPROFILE.
-    // Windows test builds use the HOME-only `account_home` above.
-    #[cfg(not(windows))]
-    #[test]
-    fn unix_login_uses_the_os_home_but_accounts_follow_the_selected_profile() {
-        let _lock = crate::test_env_lock::lock();
-        let _restore = crate::test_env_lock::EnvGuard::capture(&["HOME", "USERPROFILE"]);
-        let home = std::path::PathBuf::from("/tmp/hermes-login-home");
-        std::env::set_var("HOME", &home);
-        assert_eq!(super::login_home(), Some(home));
-        std::env::set_var("HOME", "");
-        std::env::set_var("USERPROFILE", "/tmp/hermes-account-home-fallback");
-        assert_eq!(
-            super::account_home(),
-            Some(std::path::PathBuf::from(
-                "/tmp/hermes-account-home-fallback"
-            ))
-        );
-        assert_eq!(super::login_home(), dirs::home_dir());
-    }
-
-    // Runs the Windows rule on Unix: Windows test builds swap `login_home` for `account_home`.
-    #[cfg(not(windows))]
-    #[test]
-    fn login_home_for_windows_falls_back_to_userprofile() {
-        let _lock = crate::test_env_lock::lock();
-        let _restore = crate::test_env_lock::EnvGuard::capture(&["HOME", "USERPROFILE"]);
-        let userprofile = std::path::PathBuf::from("/tmp/hermes-login-home-userprofile");
-        std::env::set_var("HOME", "");
-        std::env::set_var("USERPROFILE", &userprofile);
-        assert_eq!(super::login_home_for(true), Some(userprofile));
-        assert_eq!(super::login_home_for(false), dirs::home_dir());
     }
 }

@@ -36,21 +36,27 @@ impl Gateway {
         let reply_thread_id = Self::reply_thread_id(incoming);
         let mut notes = Vec::new();
         let response_result = if streaming {
-            // The anchor and stream updates preview the reply. Only the final send commits it.
-            if let Err(e) = self
-                .send_message_with_options(
-                    &incoming.platform,
-                    &incoming.chat_id,
-                    "...",
-                    None,
-                    SendMessageOptions::non_conversational_threaded(reply_thread_id),
-                )
-                .await
-            {
-                self.reply_finish(pending_reply, fence).await;
-                return Err(e);
+            let adapter = self.get_adapter(&incoming.platform).await;
+            let draft = adapter
+                .as_ref()
+                .filter(|_| incoming.is_dm)
+                .and_then(|a| a.direct_reply_draft(&incoming.chat_id, reply_thread_id));
+            if draft.is_none() {
+                if let Err(e) = self
+                    .send_message_with_options(
+                        &incoming.platform,
+                        &incoming.chat_id,
+                        "...",
+                        None,
+                        SendMessageOptions::non_conversational_threaded(reply_thread_id),
+                    )
+                    .await
+                {
+                    self.reply_finish(pending_reply, fence).await;
+                    return Err(e);
+                }
             }
-            self.stream_agent_reply(incoming, messages, runtime_context, &mut notes)
+            self.stream_agent_reply(incoming, messages, runtime_context, &mut notes, draft)
                 .await
         } else {
             let Some(result) = self
@@ -143,7 +149,17 @@ impl Gateway {
         messages: Vec<Message>,
         context: GatewayRuntimeContext,
         notes: &mut Vec<String>,
+        draft: Option<hermes_core::traits::ReplyDraft<'_>>,
     ) -> Result<String, GatewayError> {
+        if let Some(draft) = draft {
+            let reply = self.run_streaming_handler(messages, context, notes, draft.on_chunk);
+            tokio::pin!(reply);
+            return tokio::select! {
+                biased;
+                response = &mut reply => response,
+                () = draft.run => reply.await,
+            };
+        }
         let stream_handle = self
             .stream_manager
             .start_stream(&incoming.platform, &incoming.chat_id)
@@ -178,8 +194,22 @@ impl Gateway {
             });
         });
 
+        let result = self
+            .run_streaming_handler(messages, context, notes, on_chunk)
+            .await;
+        self.stream_manager.finish_stream(&stream_id).await;
+        result
+    }
+
+    async fn run_streaming_handler(
+        &self,
+        messages: Vec<Message>,
+        context: GatewayRuntimeContext,
+        notes: &mut Vec<String>,
+        on_chunk: Arc<dyn Fn(String) + Send + Sync>,
+    ) -> Result<String, GatewayError> {
         let contextual = self.streaming_handler_with_context.read().await.clone();
-        let result = if let Some(handler) = contextual {
+        if let Some(handler) = contextual {
             let input = self
                 .handler_messages(messages, &context, false, notes)
                 .await;
@@ -198,9 +228,7 @@ impl Gateway {
                     "No streaming handler configured".into(),
                 )),
             }
-        };
-        self.stream_manager.finish_stream(&stream_id).await;
-        result
+        }
     }
 
     async fn handler_messages(
@@ -382,13 +410,55 @@ impl Gateway {
         stat.last_updated_at = Some(Timestamp::now());
     }
 
+    #[cfg(test)]
     async fn build_usage_text(&self, session_key: &str) -> String {
-        let usage = self.usage_stats.read().await;
-        let stat = usage.get(session_key).cloned().unwrap_or_default();
+        self.build_usage_text_with_credits(
+            session_key,
+            false,
+            true,
+            hermes_core::credits::render_last_nous_credits_lines,
+        )
+        .await
+    }
+
+    async fn build_usage_text_for_incoming(
+        &self,
+        incoming: &IncomingMessage,
+        session_key: &str,
+    ) -> String {
+        let private_mode = self.private_account_usage_enabled().await;
+        let allow_account = !private_mode || self.is_private_owner_chat(incoming).await;
+        self.build_usage_text_with_credits(
+            session_key,
+            private_mode,
+            allow_account,
+            hermes_core::credits::render_last_nous_credits_lines,
+        )
+        .await
+    }
+
+    async fn build_usage_text_with_credits<F>(
+        &self,
+        session_key: &str,
+        private_mode: bool,
+        allow_account: bool,
+        load_credits: F,
+    ) -> String
+    where
+        F: FnOnce() -> Vec<String>,
+    {
+        let stat = self
+            .usage_stats
+            .read()
+            .await
+            .get(session_key)
+            .cloned()
+            .unwrap_or_default();
         let approx_input_tokens = stat.input_chars / 4;
         let approx_output_tokens = stat.output_chars / 4;
         let mut text = format!(
-            "📊 Usage\n- user messages: {}\n- assistant messages: {}\n- input chars: {} (~{} tokens)\n- output chars: {} (~{} tokens)",
+            "📊 Usage\n- user messages: {}\n- assistant messages: {}\n- input chars: {} \
+             (~{} tokens)\n- output chars: {} (~{} tokens)",
             stat.user_messages,
             stat.assistant_messages,
             stat.input_chars,
@@ -396,10 +466,27 @@ impl Gateway {
             stat.output_chars,
             approx_output_tokens
         );
-        let nous_credits = hermes_core::credits::render_last_nous_credits_lines();
+        if !allow_account {
+            text.push_str("\n\n");
+            text.push_str(&Self::private_account_usage_pointer("/usage"));
+            return text;
+        }
+        let nous_credits = load_credits();
         if !nous_credits.is_empty() {
             text.push_str("\n\n");
             text.push_str(&nous_credits.join("\n"));
+        } else if private_mode {
+            let provider = self
+                .runtime_state
+                .read()
+                .await
+                .get(session_key)
+                .and_then(|s| s.provider.clone())
+                .unwrap_or_else(|| "?".to_string());
+            text.push_str(&format!(
+                "\n\n📈 Account usage: unknown ({provider} did not report plan, spend or \
+                 reset times)."
+            ));
         }
         text
     }
@@ -996,7 +1083,12 @@ impl Gateway {
 
         for image in images {
             if let Err(err) = adapter
-                .send_image_url(chat_id, &image.url, image.alt_text.as_deref())
+                .send_image_url_threaded(
+                    chat_id,
+                    &image.url,
+                    image.alt_text.as_deref(),
+                    options.thread_id.as_deref(),
+                )
                 .await
             {
                 warn!(
@@ -1197,9 +1289,7 @@ impl Gateway {
         expired
     }
 
-    fn collect_idle_expiry_join_result(
-        result: Result<usize, tokio::task::JoinError>,
-    ) -> usize {
+    fn collect_idle_expiry_join_result(result: Result<usize, tokio::task::JoinError>) -> usize {
         match result {
             Ok(count) => count,
             Err(error) => {

@@ -274,8 +274,13 @@ async fn app_construction_raw_mode_run_loop_pending_notes_and_process_poll() {
     let _home = HermesHomeGuard::set(dir.path());
     std::env::set_var("HERMES_RTK_RAW", "1");
 
-    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let closed = tokio::net::TcpSocket::new_v4().expect("socket");
+    closed
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("bind");
     let closed_port = closed.local_addr().unwrap().port();
+    // macOS drops, not refuses, a connection to a port that is not listening.
+    #[cfg(target_os = "macos")]
     drop(closed);
     std::fs::write(
         dir.path().join("config.yaml"),
@@ -634,9 +639,10 @@ async fn rebuild_panic_recovery_and_autosave_skip_paths() {
     app.autosave_compressed_continuation_snapshot(&compressed);
 
     // Also block sessions.db with a directory so run_agent skips DB autosave and continues.
-    let db_path = tmp.path().join("sessions.db");
-    let _ = std::fs::remove_file(&db_path);
-    std::fs::create_dir_all(&db_path).unwrap();
+    // A live SQLite connection keeps the existing file open on Windows.
+    app.state_root = tmp.path().join("blocked-autosave");
+    let db_dir = app.state_root.join("sessions.db");
+    tokio::fs::create_dir_all(db_dir).await.unwrap();
 
     let server = MockServer::start().await;
     Mock::given(method("POST"))

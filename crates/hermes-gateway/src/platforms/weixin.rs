@@ -13,7 +13,7 @@ use base64::Engine;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tokio::sync::{mpsc, Mutex, Notify, RwLock};
+use tokio::sync::{mpsc, Mutex, Notify, RwLock, Semaphore};
 use tracing::{debug, info, warn};
 use url::Url;
 use uuid::Uuid;
@@ -23,11 +23,12 @@ use aes::cipher::{BlockDecrypt, BlockEncrypt, KeyInit};
 use aes::Aes128;
 
 use hermes_core::errors::GatewayError;
-use hermes_core::traits::{ParseMode, PlatformAdapter};
+use hermes_core::traits::{image_fallback_text, ParseMode, PlatformAdapter};
 
-use crate::adapter::{AdapterProxyConfig, BasePlatformAdapter};
+use crate::adapter::{AdapterProxyConfig, BasePlatformAdapter, MAX_PLATFORM_REDIRECTS};
 use crate::gateway::IncomingMessage;
 use crate::platforms::helpers::{download_media_url, split_long_message};
+use crate::platforms::remote_image::*;
 
 const ILINK_BASE_URL: &str = "https://ilinkai.weixin.qq.com";
 const WEIXIN_CDN_BASE: &str = "https://novac2c.cdn.weixin.qq.com/c2c";
@@ -40,6 +41,7 @@ const EP_SEND_MESSAGE: &str = "ilink/bot/sendmessage";
 
 const LONG_POLL_TIMEOUT_MS: u64 = 35_000;
 const API_TIMEOUT_MS: u64 = 15_000;
+const MAX_MEDIA_TIMEOUT: Duration = Duration::from_secs(120);
 const SESSION_EXPIRED: i64 = -14;
 const MSG_TYPE_BOT: i32 = 2;
 const MSG_STATE_FINISH: i32 = 2;
@@ -304,6 +306,9 @@ impl WeixinConfig {
 struct WeixinInner {
     config: WeixinConfig,
     client: Client,
+    media: Client,
+    media_checks: Arc<Semaphore>,
+    literal_checks: Arc<Semaphore>,
     base: BasePlatformAdapter,
     context_tokens: Mutex<HashMap<String, String>>,
     seen: Mutex<HashMap<String, Instant>>,
@@ -337,9 +342,15 @@ impl WeChatAdapter {
         let base = BasePlatformAdapter::new(&config.token).with_proxy(config.proxy.clone());
         base.validate_token()?;
         let client = base.build_client()?;
+        let media =
+            base.build_no_redirect_client_with_timeouts(MAX_MEDIA_TIMEOUT, MAX_MEDIA_TIMEOUT)?;
         let inner = Arc::new(WeixinInner {
             config,
             client,
+            media,
+            // Reserve one of the four workers for URLs that never need DNS.
+            media_checks: Arc::new(Semaphore::new(3)),
+            literal_checks: Arc::new(Semaphore::new(1)),
             base,
             context_tokens: Mutex::new(HashMap::new()),
             seen: Mutex::new(HashMap::new()),
@@ -413,24 +424,69 @@ impl WeChatAdapter {
         url: &str,
         timeout: Duration,
     ) -> Result<Vec<u8>, GatewayError> {
-        let resp = inner
-            .client
-            .get(url)
-            .timeout(timeout)
-            .send()
+        tokio::time::timeout(timeout, Self::fetch_media(inner, url))
             .await
-            .map_err(|e| GatewayError::ConnectionFailed(format!("weixin GET: {e}")))?;
+            .map_err(|_| GatewayError::ConnectionFailed("Weixin media download timed out".into()))?
+    }
+
+    async fn fetch_media(inner: &WeixinInner, url: &str) -> Result<Vec<u8>, GatewayError> {
+        let invalid =
+            || GatewayError::ConnectionFailed("Weixin media URL failed validation".into());
+        let mut target = url.to_owned();
+        let mut redirects = 0;
+        let mut checks = tokio::task::JoinSet::new();
+        let resp = loop {
+            // The redirect callback cannot await DNS. Dropping the set cancels
+            // queued checks. A running lookup keeps its permit until it ends.
+            // Classification only chooses the queue. Every target still goes
+            // through the same policy, including IP literals after redirects.
+            let literal = url::Url::parse(&target).is_ok_and(|parsed| {
+                matches!(parsed.host(), Some(url::Host::Ipv4(_) | url::Host::Ipv6(_)))
+            });
+            let queue = if literal {
+                &inner.literal_checks
+            } else {
+                &inner.media_checks
+            };
+            let permit = queue.clone().acquire_owned().await;
+            let Ok(permit) = permit else {
+                return Err(invalid());
+            };
+            checks.spawn_blocking(move || {
+                let _permit = permit;
+                crate::media::check_media_url(&target).map(|()| target)
+            });
+            let Some(Ok(Ok(url))) = checks.join_next().await else {
+                return Err(invalid());
+            };
+            let resp = inner.media.get(url).send().await.map_err(|e| {
+                GatewayError::ConnectionFailed(format!("weixin GET: {}", e.without_url()))
+            })?;
+            if !matches!(resp.status().as_u16(), 301..=303 | 307 | 308) {
+                break resp;
+            }
+            if redirects == MAX_PLATFORM_REDIRECTS {
+                return Err(GatewayError::ConnectionFailed(
+                    "Weixin media: too many redirects".into(),
+                ));
+            }
+            let location = resp
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|value| value.to_str().ok())
+                .ok_or_else(invalid)?;
+            target = resp.url().join(location).map_err(|_| invalid())?.into();
+            redirects += 1;
+        };
         let status = resp.status();
-        let bytes = resp
-            .bytes()
-            .await
-            .map_err(|e| GatewayError::ConnectionFailed(format!("weixin read body: {e}")))?;
         if !status.is_success() {
-            let head = String::from_utf8_lossy(&bytes[..bytes.len().min(200)]);
             return Err(GatewayError::ConnectionFailed(format!(
-                "weixin CDN HTTP {status}: {head}"
+                "weixin CDN HTTP {status}"
             )));
         }
+        let bytes = resp.bytes().await.map_err(|e| {
+            GatewayError::ConnectionFailed(format!("weixin read body: {}", e.without_url()))
+        })?;
         Ok(bytes.to_vec())
     }
 
@@ -525,14 +581,7 @@ impl WeChatAdapter {
                 let enc = media.get("encrypt_query_param").and_then(|v| v.as_str());
                 let full = media.get("full_url").and_then(|v| v.as_str());
                 let key_b64 = media.get("aes_key").and_then(|v| v.as_str());
-                Self::download_and_decrypt_media(
-                    inner,
-                    enc,
-                    key_b64,
-                    full,
-                    Duration::from_secs(120),
-                )
-                .await
+                Self::download_and_decrypt_media(inner, enc, key_b64, full, MAX_MEDIA_TIMEOUT).await
             }
             ITEM_FILE => {
                 let file_item = item.get("file_item")?;
@@ -1227,72 +1276,6 @@ impl WeChatAdapter {
         )
         .await?;
         Ok(())
-    }
-}
-
-fn normalized_image_content_type(content_type: Option<&str>) -> Option<String> {
-    let normalized = content_type?
-        .split(';')
-        .next()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())?
-        .to_ascii_lowercase();
-    if normalized.starts_with("image/") {
-        Some(normalized)
-    } else {
-        None
-    }
-}
-
-fn image_extension_from_content_type(content_type: Option<&str>) -> Option<&'static str> {
-    let normalized = normalized_image_content_type(content_type)?;
-    match normalized.as_str() {
-        "image/jpeg" => Some("jpg"),
-        "image/png" => Some("png"),
-        "image/gif" => Some("gif"),
-        "image/webp" => Some("webp"),
-        "image/bmp" => Some("bmp"),
-        "image/tiff" => Some("tiff"),
-        "image/svg+xml" => Some("svg"),
-        "image/heic" => Some("heic"),
-        "image/heif" => Some("heif"),
-        "image/avif" => Some("avif"),
-        _ => None,
-    }
-}
-
-fn remote_image_file_name(image_url: &str, content_type: Option<&str>) -> String {
-    let stripped = image_url
-        .split('#')
-        .next()
-        .unwrap_or(image_url)
-        .split('?')
-        .next()
-        .unwrap_or(image_url)
-        .trim_end_matches('/');
-    let base = stripped.rsplit('/').next().unwrap_or("").trim();
-    let mut file_name = if base.is_empty() {
-        "image".to_string()
-    } else {
-        base.to_string()
-    };
-
-    let has_extension = std::path::Path::new(&file_name)
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some();
-    if !has_extension {
-        let ext = image_extension_from_content_type(content_type).unwrap_or("png");
-        file_name.push('.');
-        file_name.push_str(ext);
-    }
-    file_name
-}
-
-fn image_fallback_text(image_url: &str, caption: Option<&str>) -> String {
-    match caption.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(c) => format!("{c}\n{image_url}"),
-        None => image_url.to_string(),
     }
 }
 

@@ -235,6 +235,73 @@ async fn manager_operations_report_the_unknown_server_by_name() {
     assert!(manager.get_status().is_empty());
 }
 
+/// Enables every level and keeps each event's message.
+struct CaptureMessages(Arc<Mutex<Vec<String>>>);
+
+impl tracing::Subscriber for CaptureMessages {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        let mut message = String::new();
+        event.record(
+            &mut |_: &tracing::field::Field, value: &dyn std::fmt::Debug| {
+                message = format!("{value:?}");
+            },
+        );
+        self.0.lock().unwrap().push(message);
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+#[tokio::test]
+async fn tools_changed_logs_how_many_tools_it_rediscovered() {
+    let messages = Arc::new(Mutex::new(Vec::new()));
+    let _log = tracing::subscriber::set_default(CaptureMessages(Arc::clone(&messages)));
+    let span = tracing::debug_span!("list_changed", server = tracing::field::Empty);
+    span.record("server", "fixture");
+    span.follows_from(tracing::span::Id::from_u64(1));
+    span.in_scope(|| {});
+    let transport = FakeTransport::new(
+        vec![
+            response(
+                1,
+                json!({"protocolVersion":"2024-11-05","capabilities":{},
+                    "serverInfo":{"name":"fixture","version":"1"}}),
+            ),
+            response(2, tool_list("initial")),
+            response(3, tool_list("current")),
+        ],
+        Arc::new(AtomicBool::new(false)),
+    );
+    let mut manager = McpManager::new(Arc::new(hermes_tools::ToolRegistry::new()));
+    manager
+        .connect_with_transport_for_test(
+            "fixture",
+            serde_json::from_value(json!({})).unwrap(),
+            Box::new(transport),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        manager.handle_tools_changed("fixture").await.unwrap()[0].name,
+        "current"
+    );
+    let messages = messages.lock().unwrap();
+    assert!(
+        messages
+            .iter()
+            .any(|m| m == "Re-discovered 1 tools from server 'fixture'"),
+        "{messages:?}"
+    );
+}
+
 /// A legacy stdio server that records each `tools/call` in the file named by
 /// its argument. While that file is missing it exits on a call without
 /// replying, after the request has reached it.

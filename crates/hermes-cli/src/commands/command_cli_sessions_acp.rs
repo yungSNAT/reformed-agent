@@ -669,11 +669,13 @@ fn render_sessions_html(sessions: &[SessionExportSnapshot]) -> String {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{}</title>
 <style>
-:root {{ color-scheme: light dark; --bg:#f8f4ec; --fg:#1d1912; --panel:#fffaf0; --muted:#756957; --border:#d9c6a3; --accent:#9a5a18; --tool:#ebf5ff; }}
-@media (prefers-color-scheme: dark) {{ :root {{ --bg:#11100d; --fg:#f7ecd7; --panel:#1e1a14; --muted:#c7bca7; --border:#5b4a31; --accent:#ffb84d; --tool:#132232; }} }}
-body {{ margin:0; background:radial-gradient(circle at top left, rgba(154,90,24,.18), transparent 36rem), var(--bg); color:var(--fg); font:16px/1.5 ui-serif, Georgia, serif; }}
+:root {{ color-scheme: light dark; --bg:#e5e4e2; --fg:#000000; --muted:#2a2727; --border:#9b7735; --accent:#66023c; }}
+@media (prefers-color-scheme: dark) {{ :root {{ --bg:#000000; --fg:#e5e4e2; --muted:#a8a8b4; --accent:#e5e4e2; }} }}
+body {{ margin:0; background:var(--bg); color:var(--fg); font:16px/1.5 ui-serif, Georgia, serif; }}
+::selection {{ color:var(--bg); background:var(--fg); }}
+:focus-visible {{ outline:2px solid currentColor; outline-offset:2px; }}
 .layout {{ display:flex; min-height:100vh; }}
-.sidebar {{ width:18rem; padding:1.25rem; border-right:1px solid var(--border); background:color-mix(in srgb, var(--panel) 86%, transparent); position:sticky; top:0; height:100vh; overflow:auto; }}
+.sidebar {{ width:18rem; padding:1.25rem; border-right:1px solid var(--border); background:var(--bg); position:sticky; top:0; height:100vh; overflow:auto; }}
 .sidebar ul {{ list-style:none; margin:0; padding:0; }}
 .sidebar a {{ color:var(--fg); display:block; padding:.7rem 0; text-decoration:none; border-bottom:1px solid var(--border); }}
 .sidebar span {{ color:var(--muted); display:block; font:12px ui-monospace, SFMono-Regular, Menlo, monospace; }}
@@ -682,9 +684,9 @@ main {{ width:min(72rem, 100%); margin:0 auto; padding:3rem 1.25rem; }}
 .eyebrow {{ color:var(--accent); font:700 12px ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing:.1em; text-transform:uppercase; }}
 h1 {{ font-size:clamp(2rem, 5vw, 4rem); line-height:1; margin:.25rem 0; }}
 .session-id {{ color:var(--muted); font:13px ui-monospace, SFMono-Regular, Menlo, monospace; }}
-.message {{ background:var(--panel); border:1px solid var(--border); border-radius:18px; box-shadow:0 18px 50px rgba(0,0,0,.08); margin:1rem 0; padding:1rem; }}
-.message-user {{ border-left:5px solid var(--accent); }}
-.message-tool {{ background:var(--tool); }}
+.message {{ border:1px solid var(--border); border-radius:18px; margin:1rem 0; padding:1rem; }}
+.message-user, .message-tool {{ background:#66023c; color:#e5e4e2; --muted:#e5e4e2; border-color:var(--fg); }}
+.message-tool {{ background:#005eb8; }}
 .message-meta {{ display:flex; justify-content:space-between; gap:1rem; color:var(--muted); font:12px ui-monospace, SFMono-Regular, Menlo, monospace; text-transform:uppercase; }}
 pre {{ white-space:pre-wrap; word-break:break-word; font:13px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; }}
 details {{ margin-top:.75rem; }}

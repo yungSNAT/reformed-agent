@@ -191,20 +191,44 @@ mod tests {
 
     #[test]
     fn backup_restore_target_rejects_absolute_and_parent_paths() {
-        let hermes = Path::new("/tmp/hermes");
-        let home = Path::new("/tmp/home");
+        let tmp = tempdir().expect("tempdir");
+        let home = tmp.path().join("home");
+        let hermes = home.join(".hermes");
+        std::fs::create_dir_all(&hermes).expect("hermes");
+        let home_resolved = home.canonicalize().expect("home canonical");
+        let hermes_resolved = hermes.canonicalize().expect("hermes canonical");
+        let roots =
+            ExternalRestoreRoots::from_declared_paths(&home, &hermes, [home.join(".openviking")]);
 
-        assert!(restore_archive_entry_target(Path::new("../escape"), hermes, home).is_none());
         assert!(
-            restore_archive_entry_target(Path::new("external/../escape"), hermes, home).is_none()
+            restore_archive_entry_target(Path::new("../escape"), &hermes, &roots, false).is_none()
+        );
+        assert!(restore_archive_entry_target(
+            Path::new("external/../escape"),
+            &hermes,
+            &roots,
+            false
+        )
+        .is_none());
+        assert!(restore_archive_entry_target(
+            Path::new("external/.ssh/authorized_keys"),
+            &hermes,
+            &roots,
+            false
+        )
+        .is_none());
+        assert_eq!(
+            restore_archive_entry_target(Path::new("hermes/config.yaml"), &hermes, &roots, false),
+            Some((hermes_resolved.join("config.yaml"), false))
         );
         assert_eq!(
-            restore_archive_entry_target(Path::new("hermes/config.yaml"), hermes, home),
-            Some(hermes.join("config.yaml"))
-        );
-        assert_eq!(
-            restore_archive_entry_target(Path::new("external/.openviking/auth.json"), hermes, home),
-            Some(home.join(".openviking/auth.json"))
+            restore_archive_entry_target(
+                Path::new("external/.openviking/auth.json"),
+                &hermes,
+                &roots,
+                false
+            ),
+            Some((home_resolved.join(".openviking/auth.json"), true))
         );
     }
 
@@ -288,7 +312,10 @@ mod tests {
         let _lock = test_env_lock::lock();
         let _visual = EnvVarGuard::remove("VISUAL");
         let _editor = EnvVarGuard::remove("EDITOR");
-        assert_eq!(prompt_editor_command(), "notepad");
+        assert_eq!(
+            prompt_editor_command().unwrap().get_program(),
+            "notepad.exe"
+        );
     }
 
     #[tokio::test]
@@ -353,6 +380,50 @@ mod tests {
                 0o600
             );
         }
+    }
+
+    #[tokio::test]
+    async fn cli_import_skips_undeclared_external_files_and_restores_hermes() {
+        let _guard = test_env_lock::lock_async().await;
+        let tmp = tempdir().expect("tempdir");
+        let hermes_home = tmp.path().join("hermes-home");
+        std::fs::create_dir_all(&hermes_home).expect("hermes home");
+        let _home_guard = TempHomeGuard::new(&hermes_home);
+        let fake_home = tmp.path().join("home");
+        std::fs::create_dir(&fake_home).expect("fake home");
+        let _account = EnvVarGuard::set("HOME", &fake_home);
+        let archive = tmp.path().join("undeclared-external.tar.gz");
+        {
+            let file = std::fs::File::create(&archive).expect("create");
+            let enc = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+            let mut tar = tar::Builder::new(enc);
+            for (name, body) in [
+                ("hermes/config.yaml", b"model: safe\n".as_slice()),
+                (
+                    "external/.reformed-undeclared-test-9a2f/payload.txt",
+                    b"blocked".as_slice(),
+                ),
+            ] {
+                let mut header = tar::Header::new_gnu();
+                header.set_entry_type(tar::EntryType::Regular);
+                header.set_mode(0o600);
+                header.set_size(body.len() as u64);
+                header.set_cksum();
+                tar.append_data(&mut header, name, body).expect("append");
+            }
+            tar.into_inner()
+                .and_then(flate2::write::GzEncoder::finish)
+                .expect("finish");
+        }
+
+        handle_cli_import(archive.to_string_lossy().to_string())
+            .await
+            .expect("import");
+        assert_eq!(
+            std::fs::read_to_string(hermes_home.join("config.yaml")).expect("config"),
+            "model: safe\n"
+        );
+        assert!(!fake_home.join(".reformed-undeclared-test-9a2f").exists());
     }
 
     #[test]
@@ -852,6 +923,123 @@ note the fixtures"));
         assert_eq!(result, CommandResult::Handled);
         assert!(app.take_pending_agent_seed().is_none());
         assert!(latest_ui_assistant_text(&app).contains("Empty prompt"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn prompt_editor_walks_path_by_preference_and_preserves_arguments() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        if !crate::isolated_test_profile::enter(
+            "commands::tests::prompt_editor_walks_path_by_preference_and_preserves_arguments",
+        ) {
+            return;
+        }
+        let tmp = tempdir().expect("editor sandbox");
+        let tools = tmp.path().join("tools");
+        let first = tools.join("first");
+        let second = tools.join("other tools");
+        let path = std::env::join_paths([&first, &second]).expect("PATH");
+        let _path = EnvVarGuard::set("PATH", path);
+        let _visual = EnvVarGuard::set("VISUAL", "  ");
+        let _editor = EnvVarGuard::set("EDITOR", " ");
+        let vi = tmp.path().join("vi");
+        std::fs::write(&vi, b"").unwrap();
+        assert_eq!(system_vi(&vi).get_program(), "/bin/vi");
+        write_test_executable(&vi);
+        assert_eq!(system_vi(&vi).get_program(), vi.as_os_str());
+        for path in [None, Some("")] {
+            let _empty = match path {
+                Some(value) => EnvVarGuard::set("PATH", value),
+                None => EnvVarGuard::remove("PATH"),
+            };
+            let fallback = prompt_editor_command().unwrap();
+            assert!(matches!(
+                fallback.get_program().to_str(),
+                Some("/usr/bin/vi" | "/bin/vi")
+            ));
+            assert!(fallback.get_envs().all(|(key, _)| key != "PATH"));
+        }
+        std::fs::create_dir_all(first.join("editor")).expect("not a program");
+        std::fs::create_dir(&second).unwrap();
+        let mode = |path: &Path, mode| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        for dir in [tmp.path(), &tools, &first, &second] {
+            mode(dir, 0o700);
+        }
+        std::fs::write(first.join("pico"), b"").expect("not executable");
+        let draft = || {
+            compose_prompt_in_editor("")
+                .expect("editor")
+                .expect("draft")
+        };
+        for (dir, name) in [
+            (&first, "emacs"),
+            (&first, "vi"),
+            (&second, "pico"),
+            (&first, "nano"),
+            (&second, "editor"),
+        ] {
+            let file = dir.join(name);
+            write_test_executable(&file);
+            std::fs::write(&file, "#!/bin/sh\nprintf '%s' \"${0##*/}\" > \"$1\"\n").unwrap();
+            assert_eq!(draft(), name);
+        }
+        let named = second.join("editor");
+        mode(&tools, 0o1777);
+        assert_eq!(draft(), "editor");
+        mode(&second, 0o1777);
+        assert_eq!(draft(), "nano");
+        mode(&second, 0o777);
+        assert_eq!(draft(), "nano");
+        mode(&second, 0o755);
+        mode(&named, 0o775);
+        assert_eq!(draft(), "nano");
+        mode(&named, 0o755);
+        let actual = tmp.path().canonicalize().unwrap().join("private/editor-driver");
+        write_test_executable(&actual);
+        std::fs::remove_file(&named).unwrap();
+        symlink(&actual, &named).unwrap();
+        mode(actual.parent().unwrap(), 0o1777);
+        assert_eq!(draft(), "nano");
+        mode(actual.parent().unwrap(), 0o777);
+        assert_eq!(draft(), "nano");
+        mode(actual.parent().unwrap(), 0o755);
+        std::fs::write(&actual, "#!/bin/sh\nprintf trusted > \"$1\"\n").unwrap();
+        assert_eq!(draft(), "trusted");
+        std::fs::write(&actual, "#!/bin/sh\nprintf '%s' \"${0##*/}\" > \"$1\"\n").unwrap();
+        assert_eq!(draft(), "editor");
+        std::fs::remove_file(&named).unwrap();
+        symlink("../../private/editor-driver", &named).unwrap();
+        assert_eq!(draft(), "editor");
+        // An indirect alias must use the verified canonical script path.
+        let indirect = second.join("driver");
+        symlink(&actual, &indirect).unwrap();
+        std::fs::remove_file(&named).unwrap();
+        symlink("driver", &named).unwrap();
+        assert_eq!(draft(), "editor-driver");
+        symlink(actual.parent().unwrap(), second.join("via")).unwrap();
+        std::fs::remove_file(&named).unwrap();
+        symlink("via/editor-driver", &named).unwrap();
+        assert_eq!(draft(), "editor-driver");
+        {
+            let _relative = EnvVarGuard::set("PATH", "bin:.");
+            let command = prompt_editor_command().unwrap();
+            assert!(matches!(
+                command.get_program().to_str(),
+                Some("/usr/bin/vi" | "/bin/vi")
+            ));
+            assert!(command.get_envs().all(|(key, _)| key != "PATH"));
+        }
+        std::fs::write(&named, "#!/bin/sh\nprintf '%s' \"$1\" > \"$2\"\n").unwrap();
+        let _editor = EnvVarGuard::set("EDITOR", "editor --wait");
+        assert_eq!(draft(), "--wait");
+        let _visual = EnvVarGuard::set("VISUAL", "editor 'visual argument'");
+        assert_eq!(draft(), "visual argument");
+        let _visual = EnvVarGuard::set("VISUAL", "# no command");
+        let err = prompt_editor_command().expect_err("missing command");
+        assert!(err.to_string().contains("No editor command configured"));
     }
 
     #[cfg(unix)]

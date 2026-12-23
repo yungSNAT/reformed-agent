@@ -254,20 +254,17 @@ impl HonchoConfig {
     }
 
     fn from_config_file(hermes_home: &str) -> Self {
-        Self::from_config_file_in(
-            hermes_home,
-            hermes_config::paths::account_home_dir().as_deref(),
-        )
+        Self::from_config_file_in(hermes_home, &crate::account_files::homes())
     }
 
-    fn from_config_file_in(hermes_home: &str, home: Option<&std::path::Path>) -> Self {
+    fn from_config_file_in(hermes_home: &str, homes: &[std::path::PathBuf]) -> Self {
         let mut config = Self::from_env();
         let host = active_host();
         config.host = host.clone();
         config.config_path = Self::config_path(hermes_home);
         config.workspace_id = host.clone();
         config.ai_peer = host.clone();
-        for config_path in honcho_config_load_paths(hermes_home, home) {
+        for config_path in honcho_config_load_paths(hermes_home, homes) {
             let Ok(content) = std::fs::read_to_string(&config_path) else {
                 continue;
             };
@@ -528,13 +525,12 @@ fn honcho_host_block<'a>(raw: &'a Value, host: &str) -> Option<&'a Value> {
 
 fn honcho_config_load_paths(
     hermes_home: &str,
-    home: Option<&std::path::Path>,
+    homes: &[std::path::PathBuf],
 ) -> Vec<std::path::PathBuf> {
-    let mut paths = Vec::new();
-    if let Some(home) = home {
-        paths.push(home.join(".honcho").join("config.json"));
-        paths.push(home.join(".hermes").join("honcho.json"));
-    }
+    let mut paths: Vec<_> = [".honcho/config.json", ".hermes/honcho.json"]
+        .into_iter()
+        .filter_map(|file| hermes_config::paths::account_file(homes, file))
+        .collect();
     paths.push(HonchoConfig::config_path(hermes_home));
 
     let mut deduped = Vec::new();
@@ -1089,9 +1085,7 @@ impl MemoryProviderPlugin for HonchoMemoryPlugin {
     }
 
     fn backup_paths(&self) -> Vec<std::path::PathBuf> {
-        hermes_config::paths::account_home_dir()
-            .map(|home| vec![home.join(".honcho")])
-            .unwrap_or_default()
+        crate::account_files::in_each_home(".honcho")
     }
 
     fn is_available(&self) -> bool {

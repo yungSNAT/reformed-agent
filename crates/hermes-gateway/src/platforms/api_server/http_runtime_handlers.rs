@@ -89,12 +89,19 @@ async fn handle_post_runs(
             messages.append(&mut input_messages);
             let prompt = build_prompt_from_messages(&messages).unwrap_or_default();
 
-            let session_id = req.session_id.clone().unwrap_or_else(|| run_id.clone());
-            let user_id = req
-                .user
-                .clone()
-                .filter(|u| !u.trim().is_empty())
-                .unwrap_or_else(|| "api-client".to_string());
+            let Some(ids) = validate_or_bad_request(
+                writer,
+                req.session_id.as_deref(),
+                req.user.as_deref(),
+                None,
+                None,
+            )
+            .await?
+            else {
+                return Ok(());
+            };
+            let session_id = ids.session_id.unwrap_or_else(|| run_id.clone());
+            let user_id = ids.user_id;
             let record = RunRecord::new(
                 run_id.clone(),
                 session_id.clone(),
@@ -224,12 +231,20 @@ async fn handle_post_chat_completions(
                 return Ok(());
             }
 
-            let session_id = req.session_id.unwrap_or_else(|| request_id.clone());
+            let Some(ids) = validate_or_bad_request(
+                writer,
+                req.session_id.as_deref(),
+                req.user.as_deref(),
+                None,
+                None,
+            )
+            .await?
+            else {
+                return Ok(());
+            };
+            let session_id = ids.session_id.unwrap_or_else(|| request_id.clone());
             let mailbox_key = session_id.clone();
-            let user_id = req
-                .user
-                .filter(|u| !u.trim().is_empty())
-                .unwrap_or_else(|| "api-client".to_string());
+            let user_id = ids.user_id;
             let inbound = ApiInboundRequest {
                 request_id: request_id.clone(),
                 session_id,
@@ -331,7 +346,23 @@ async fn handle_post_responses(
             );
             let model = req.model.as_deref().unwrap_or("hermes").to_string();
             let mut messages = response_input_messages(req.input);
-            let previous_response_id = if let Some(id) = req.previous_response_id.clone() {
+            let Some(ids) = validate_or_bad_request(
+                writer,
+                req.session_id.as_deref(),
+                req.user.as_deref(),
+                req.conversation.as_deref(),
+                req.previous_response_id.as_deref(),
+            )
+            .await?
+            else {
+                return Ok(());
+            };
+            let valid_prev_id = ids.previous_response_id;
+            let valid_conversation = ids.conversation;
+            let valid_session_id = ids.session_id;
+            let user_id = ids.user_id;
+
+            let previous_response_id = if let Some(id) = valid_prev_id {
                 let exists = runtime.response_store.write().await.get(&id).is_some();
                 if !exists {
                     write_json(
@@ -343,7 +374,7 @@ async fn handle_post_responses(
                     return Ok(());
                 }
                 Some(id)
-            } else if let Some(conversation) = req.conversation.as_deref() {
+            } else if let Some(conversation) = valid_conversation.as_deref() {
                 runtime
                     .response_store
                     .write()
@@ -376,16 +407,9 @@ async fn handle_post_responses(
                 return Ok(());
             }
 
-            let session_id = req
-                .session_id
-                .clone()
-                .or_else(|| req.conversation.clone())
+            let session_id = valid_session_id
+                .or_else(|| valid_conversation.clone())
                 .unwrap_or_else(|| request_id.clone());
-            let user_id = req
-                .user
-                .clone()
-                .filter(|u| !u.trim().is_empty())
-                .unwrap_or_else(|| "api-client".to_string());
             let inbound = ApiInboundRequest {
                 request_id: request_id.clone(),
                 session_id: session_id.clone(),
@@ -434,7 +458,7 @@ async fn handle_post_responses(
                         conversation_history,
                     },
                 );
-                if let Some(conversation) = req.conversation {
+                if let Some(conversation) = valid_conversation {
                     guard.set_conversation(conversation, request_id.clone());
                 }
             }

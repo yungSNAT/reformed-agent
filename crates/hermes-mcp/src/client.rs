@@ -246,6 +246,17 @@ pub struct McpServerConfig {
     /// Optional liveness probe cadence for HTTP/SSE sessions, in seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keepalive_interval: Option<u64>,
+    /// Registry namespace supplied by the manager, never by a settings file.
+    #[serde(skip)]
+    pub server_name: Option<String>,
+    /// Optional allowlist of MCP tool names exposed from this server.
+    /// Omit to allow all non-denied tools. An explicit empty list allows none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_tools: Option<Vec<String>>,
+    /// Optional denylist of MCP tool names blocked from this server.
+    /// Deny always takes precedence over `allowed_tools`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub denied_tools: Vec<String>,
     /// Optional sampling policy for server-initiated LLM requests.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sampling: Option<SamplingConfig>,
@@ -281,6 +292,8 @@ impl std::fmt::Debug for McpServerConfig {
                 &self.supports_parallel_tool_calls,
             )
             .field("keepalive_interval", &self.keepalive_interval)
+            .field("allowed_tools", &self.allowed_tools)
+            .field("denied_tools", &self.denied_tools)
             .field("sampling", &self.sampling)
             .field(
                 "suppress_interactive_oauth",
@@ -310,6 +323,9 @@ impl PartialEq for McpServerConfig {
             && self.headers == other.headers
             && self.supports_parallel_tool_calls == other.supports_parallel_tool_calls
             && self.keepalive_interval == other.keepalive_interval
+            && self.server_name == other.server_name
+            && self.allowed_tools == other.allowed_tools
+            && self.denied_tools == other.denied_tools
             && self.sampling == other.sampling
             && self.suppress_interactive_oauth == other.suppress_interactive_oauth
             && self.untrusted == other.untrusted
@@ -334,6 +350,9 @@ impl McpServerConfig {
             headers: HashMap::new(),
             supports_parallel_tool_calls: false,
             keepalive_interval: None,
+            server_name: None,
+            allowed_tools: None,
+            denied_tools: Vec::new(),
             sampling: None,
             auth_provider: None,
             suppress_interactive_oauth: false,
@@ -354,12 +373,62 @@ impl McpServerConfig {
             headers: HashMap::new(),
             supports_parallel_tool_calls: false,
             keepalive_interval: None,
+            server_name: None,
+            allowed_tools: None,
+            denied_tools: Vec::new(),
             sampling: None,
             auth_provider: None,
             suppress_interactive_oauth: false,
             untrusted: false,
             approval_gate: None,
         }
+    }
+
+    /// Bind registered tool names to the same server as the tool registry.
+    pub fn with_server_name(mut self, name: &str) -> Self {
+        self.server_name = Some(name.to_owned());
+        self
+    }
+
+    /// Restrict exposed tools to an explicit allowlist.
+    pub fn with_allowed_tools(mut self, tools: Vec<String>) -> Self {
+        self.allowed_tools = Some(tools);
+        self
+    }
+
+    /// Block specific tool names from this server (deny wins over allow).
+    pub fn with_denied_tools(mut self, tools: Vec<String>) -> Self {
+        self.denied_tools = tools;
+        self
+    }
+
+    /// Returns `true` if `tool_name` is permitted by this server's allow/deny policy.
+    pub fn allows_tool(&self, tool_name: &str) -> bool {
+        self.allows_tool_on(self.server_name.as_deref(), tool_name)
+    }
+
+    fn allows_tool_on(&self, server: Option<&str>, tool_name: &str) -> bool {
+        if self.allowed_tools.is_none() && self.denied_tools.is_empty() {
+            return true;
+        }
+        let component = sanitize_mcp_name_component(tool_name);
+        let prefix = server.map(|name| mcp_registered_tool_name(name, ""));
+        let matches = |entry: &str, deny: bool| {
+            let entry = entry.trim();
+            let normalised = sanitize_mcp_name_component(entry);
+            let raw_match = !entry.is_empty() && normalised == component;
+            match prefix.as_ref().and_then(|p| entry.strip_prefix(p)) {
+                // Only canonical registered names are aliases. Deny both interpretations,
+                // but never allow a second tool named after an alias.
+                Some(suffix) if entry == normalised => suffix == component || (deny && raw_match),
+                _ => raw_match,
+            }
+        };
+        !self.denied_tools.iter().any(|d| matches(d, true))
+            && self
+                .allowed_tools
+                .as_ref()
+                .is_none_or(|tools| tools.iter().any(|a| matches(a, false)))
     }
 
     /// Mark this server as untrusted so every tool call requires explicit approval.
@@ -759,6 +828,8 @@ pub struct McpClient {
     transport: Option<Box<dyn McpTransport>>,
     /// Cached list of tools discovered from this server.
     tools: Vec<ToolSchema>,
+    /// Keepalive can fall back to tools/list even if policy hides every tool.
+    server_has_tools: bool,
     /// Cached list of resources discovered from this server.
     resources: Vec<ResourceInfo>,
     /// JSON-RPC request ID counter.

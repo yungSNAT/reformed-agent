@@ -1,7 +1,7 @@
 import { useContext, useEffect, useRef } from 'react'
 
 import { CLEAR_TAB_STATUS, supportsTabStatus, tabStatus, wrapForMultiplexer } from '../termio/osc.js'
-import type { Color } from '../termio/types.js'
+import type { Color, TabStatusAction } from '../termio/types.js'
 import { TerminalWriteContext } from '../useTerminalNotification.js'
 
 export type TabStatusKind = 'idle' | 'busy' | 'waiting'
@@ -13,22 +13,22 @@ const rgb = (r: number, g: number, b: number): Color => ({
   b
 })
 
-// Per the OSC 21337 usage guide's suggested mapping.
-const TAB_STATUS_PRESETS: Record<TabStatusKind, { indicator: Color; status: string; statusColor: Color }> = {
+// The sidebar has its own background. Clear stale text overrides and colour only the dot.
+const TAB_STATUS_PRESETS: Record<TabStatusKind, TabStatusAction> = {
   idle: {
-    indicator: rgb(0, 215, 95),
+    indicator: rgb(91, 91, 99),
     status: 'Idle',
-    statusColor: rgb(136, 136, 136)
+    statusColor: null
   },
   busy: {
-    indicator: rgb(255, 149, 0),
+    indicator: rgb(155, 119, 53),
     status: 'Working…',
-    statusColor: rgb(255, 149, 0)
+    statusColor: null
   },
   waiting: {
-    indicator: rgb(95, 135, 255),
+    indicator: rgb(0, 94, 184),
     status: 'Waiting',
-    statusColor: rgb(95, 135, 255)
+    statusColor: null
   }
 }
 

@@ -349,7 +349,8 @@ mod tests {
         )
         .expect("write global config");
 
-        let cfg = HonchoConfig::from_config_file_in(&hermes_home.to_string_lossy(), Some(tmp.path()));
+        let homes = [tmp.path().to_path_buf()];
+        let cfg = HonchoConfig::from_config_file_in(&hermes_home.to_string_lossy(), &homes);
 
         assert_eq!(cfg.base_url, "https://honcho.example.com");
         assert_eq!(cfg.timeout_secs, 45.0);
@@ -414,6 +415,31 @@ mod tests {
         assert_eq!(oauth.refresh_token, "hch-rt-old");
         assert_eq!(oauth.client_id, "hermes-agent");
         assert_eq!(cfg.config_path, tmp.path().join("honcho.json"));
+    }
+
+    #[test]
+    fn honcho_oauth_updates_the_file_the_profile_folder_already_has() {
+        let _guard = config_io::TEST_ENV_LOCK.lock().expect("env lock");
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let _profile = EnvGuard::remove("HERMES_PROFILE");
+        let _api = EnvGuard::remove("HONCHO_API_KEY");
+        let _url = EnvGuard::remove("HONCHO_BASE_URL");
+        let homes = ["selected", "profile"].map(|name| tmp.path().join(name));
+        let state = tmp.path().join("state");
+        // The selected home's own file takes over once it exists.
+        for home in homes.iter().rev() {
+            let file = home.join(".honcho/config.json");
+            let endpoint = "http://127.0.0.1:1/oauth/token";
+            let block = oauth_host_block("hch-at-old", "hch-rt-old", 9_999_999_999, endpoint);
+            let config = json!({"enabled": true, "hosts": {"hermes": block}});
+            std::fs::create_dir_all(home.join(".honcho")).expect("account folder");
+            std::fs::write(&file, config.to_string()).expect("account file");
+
+            let cfg = HonchoConfig::from_config_file_in(&state.to_string_lossy(), &homes);
+
+            assert_eq!(cfg.api_key, "hch-at-old");
+            assert_eq!(cfg.config_path, file);
+        }
     }
 
     #[test]

@@ -80,6 +80,20 @@ pub(super) fn early(home: &Path, base_url: &str) {
     fs::rename(&part, &pid_file).unwrap();
 }
 
+/// Like `early`, except `s0` leaves an escaped helper behind that was already sampled into
+/// `carried`, so its session still owns a live process whilst `s1` runs and `s0`'s mock request
+/// stays in flight.
+pub(super) fn early_helper(home: &Path, base_url: &str) {
+    if home.ends_with("s0/.hermes") {
+        spawn_role("linger", true);
+        wait_for(&home.join("linger.pid"));
+        // Stay alive across several 10 ms ticks so the runner samples `linger` under `s0`
+        // before `s0` sends its request and exits.
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    early(home, base_url);
+}
+
 /// Waits up to 10 s for process `pid` to be reaped.
 fn wait_reaped(pid: u32) {
     let reaped = (0..1000).any(|_| {
@@ -217,6 +231,26 @@ fn marks_a_run_invalid_when_a_session_exits_before_a_sample_counts_it() {
     assert_eq!(report["peak_concurrent_requests"], 2, "{report}");
     assert_eq!(report["peak_concurrent_sessions"], 1, "{report}");
     assert_eq!(report["valid"], false, "{report}");
+}
+
+#[test]
+fn marks_a_run_invalid_when_an_early_exiting_session_leaves_a_helper_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let report =
+        run_mode(dir.path(), "early_helper", &[]).unwrap_or_else(|error| panic!("{error:?}"));
+    assert_eq!(
+        report["chat_requests"],
+        json!([1, 1]),
+        "{}",
+        explain(dir.path(), &report)
+    );
+    // s0's helper stays alive during s1's request whilst s0's mock delay is still running,
+    // but s0's leader has already exited so only s1 counts as busy.
+    assert_eq!(report["peak_concurrent_requests"], 2, "{report}");
+    assert_eq!(report["peak_concurrent_sessions"], 1, "{report}");
+    assert_eq!(report["left_running"], 1, "{report}");
+    assert_eq!(report["valid"], false, "{report}");
+    assert_ends(&dir.path().join("work/s0/.hermes/linger.pid"));
 }
 
 /// A `run_mode_at` run of `mode` with its fixture `/proc` beside the session homes.

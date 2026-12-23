@@ -107,13 +107,19 @@ fn write_deny_protects_the_selected_home_and_the_profile_folder() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let selected = tmp.path().join("selected");
     let hermes_home = tmp.path().join("hermes");
-    let (key, notes) = (selected.join(".aws/credentials"), selected.join("notes.txt"));
+    let (key, notes) = (
+        selected.join(".aws/credentials"),
+        selected.join("notes.txt"),
+    );
     std::fs::create_dir_all(key.parent().unwrap()).expect("home");
     std::fs::write(&key, "fixture").expect("key");
     std::fs::write(&notes, "fixture").expect("notes");
     // `USERPROFILE` selects the home when `HOME` is unset. The Windows
     // profile folder ignores both variables, so it stays protected as well.
-    for (home, profile) in [(Some(selected.as_path()), None), (None, Some(selected.as_path()))] {
+    for (home, profile) in [
+        (Some(selected.as_path()), None),
+        (None, Some(selected.as_path())),
+    ] {
         let (key_kept, notes_kept, account_kept) = with_env(
             &[
                 ("HOME", home),
