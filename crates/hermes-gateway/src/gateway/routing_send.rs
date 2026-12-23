@@ -1328,22 +1328,6 @@ impl Gateway {
         Self::collect_idle_expiry_join_result(join_result)
     }
 
-    /// Monitors adapter health and attempts reconnect through stop/start.
-    pub async fn platform_reconnect_watcher(&self, interval_secs: u64) {
-        let mut ticker =
-            tokio::time::interval(std::time::Duration::from_secs(interval_secs.max(20)));
-        loop {
-            ticker.tick().await;
-            let snapshot = self.adapters.read().await.clone();
-            for (name, adapter) in snapshot {
-                if !adapter.is_running() {
-                    tracing::warn!(platform = %name, "Adapter appears offline, reconnecting");
-                    let _ = adapter.start().await;
-                }
-            }
-        }
-    }
-
     /// Attach vision hint for image-bearing messages.
     pub fn enrich_message_with_vision(&self, text: &str) -> String {
         if text.contains("http://") || text.contains("https://") {
