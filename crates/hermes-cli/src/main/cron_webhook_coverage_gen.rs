@@ -181,7 +181,7 @@ mod cron_webhook {
                     "wrong target for {raw}"
                 );
                 assert_eq!(cfg.platform.as_deref(), Some("destination:42"));
-                assert_eq!(cron_deliver_target_platform_name(&cfg.target), platform);
+                assert_eq!(cfg.target.platform_name(), platform);
             }
 
             let cfg = parse_deliver_config("email:inline", Some(" explicit ")).unwrap();

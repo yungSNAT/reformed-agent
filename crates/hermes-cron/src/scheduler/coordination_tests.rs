@@ -466,3 +466,34 @@ async fn catalogue_never_hides_jobs_or_gets_pruned() {
         assert!(store.load_jobs().await.is_err());
     }
 }
+
+/// The 2 ways back that the dashboard's Scheduled jobs page gives for a stopped job.
+#[tokio::test]
+async fn a_stopped_job_returns_to_schedule_without_a_run_or_runs_once_now() {
+    for interrupted in [false, true] {
+        let executor = Arc::new(BlockingTestExecutor::default());
+        let (scheduler, _dir) = make_executor_scheduler(executor.clone());
+        let mut job = due_test_job("stopped");
+        job.schedule = "0 0 1 1 *".into();
+        job.status = JobStatus::Failed;
+        job.scheduled_claim = job.next_run.filter(|_| interrupted);
+        scheduler.persistence.save_job(&job).await.unwrap();
+        assert!(scheduler.resume_job(&job.id).await.is_err());
+
+        scheduler.pause_job(&job.id).await.unwrap();
+        scheduler.resume_job(&job.id).await.unwrap();
+        let resumed = scheduler.get_job(&job.id).await.unwrap();
+        assert_eq!(resumed.status, JobStatus::Active);
+        assert!(resumed.next_run.unwrap() > Timestamp::now());
+        assert_ne!(resumed.scheduled_claim, resumed.next_run);
+        assert_eq!(scheduler.tick_due_jobs().await, 0);
+        assert_eq!(executor.started.load(Ordering::SeqCst), 0);
+
+        scheduler.persistence.save_job(&job).await.unwrap();
+        executor.release.add_permits(1);
+        scheduler.run_job(&job.id).await.unwrap();
+        let ran = scheduler.get_job(&job.id).await.unwrap();
+        assert_eq!(ran.status, JobStatus::Active);
+        assert_eq!(executor.started.load(Ordering::SeqCst), 1);
+    }
+}

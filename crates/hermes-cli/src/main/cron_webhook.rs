@@ -779,28 +779,6 @@ struct CronPlatformDeliveryTarget {
     thread_id: Option<String>,
 }
 
-fn cron_deliver_target_platform_name(target: &DeliverTarget) -> Option<&'static str> {
-    match target {
-        DeliverTarget::Origin | DeliverTarget::Local | DeliverTarget::Inbox => None,
-        DeliverTarget::Telegram => Some("telegram"),
-        DeliverTarget::Discord => Some("discord"),
-        DeliverTarget::Slack => Some("slack"),
-        DeliverTarget::Email => Some("email"),
-        DeliverTarget::WhatsApp => Some("whatsapp"),
-        DeliverTarget::Signal => Some("signal"),
-        DeliverTarget::Matrix => Some("matrix"),
-        DeliverTarget::Mattermost => Some("mattermost"),
-        DeliverTarget::DingTalk => Some("dingtalk"),
-        DeliverTarget::Feishu => Some("feishu"),
-        DeliverTarget::WeCom => Some("wecom"),
-        DeliverTarget::Weixin => Some("weixin"),
-        DeliverTarget::BlueBubbles => Some("bluebubbles"),
-        DeliverTarget::Sms => Some("sms"),
-        DeliverTarget::HomeAssistant => Some("homeassistant"),
-        DeliverTarget::Ntfy => Some("ntfy"),
-    }
-}
-
 fn cron_home_channel_env_vars(platform: &str) -> &'static [&'static str] {
     match platform {
         "telegram" => &["TELEGRAM_HOME_CHANNEL"],
@@ -846,7 +824,7 @@ fn cron_platform_delivery_target(
     event: &CronCompletionEvent,
 ) -> Option<CronPlatformDeliveryTarget> {
     let deliver = event.deliver.as_ref()?;
-    let platform = cron_deliver_target_platform_name(&deliver.target)?;
+    let platform = deliver.target.platform_name()?;
     let raw_chat_id = deliver
         .platform
         .as_deref()

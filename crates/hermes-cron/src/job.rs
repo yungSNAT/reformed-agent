@@ -98,6 +98,32 @@ pub enum DeliverTarget {
     Ntfy,
 }
 
+impl DeliverTarget {
+    /// The platform the gateway sends the result to, by its name in `config.yaml`; `None` for a
+    /// target no platform serves.
+    pub fn platform_name(&self) -> Option<&'static str> {
+        match self {
+            DeliverTarget::Origin | DeliverTarget::Local | DeliverTarget::Inbox => None,
+            DeliverTarget::Telegram => Some("telegram"),
+            DeliverTarget::Discord => Some("discord"),
+            DeliverTarget::Slack => Some("slack"),
+            DeliverTarget::Email => Some("email"),
+            DeliverTarget::WhatsApp => Some("whatsapp"),
+            DeliverTarget::Signal => Some("signal"),
+            DeliverTarget::Matrix => Some("matrix"),
+            DeliverTarget::Mattermost => Some("mattermost"),
+            DeliverTarget::DingTalk => Some("dingtalk"),
+            DeliverTarget::Feishu => Some("feishu"),
+            DeliverTarget::WeCom => Some("wecom"),
+            DeliverTarget::Weixin => Some("weixin"),
+            DeliverTarget::BlueBubbles => Some("bluebubbles"),
+            DeliverTarget::Sms => Some("sms"),
+            DeliverTarget::HomeAssistant => Some("homeassistant"),
+            DeliverTarget::Ntfy => Some("ntfy"),
+        }
+    }
+}
+
 /// Delivery configuration for a cron job's results.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DeliverConfig {
@@ -705,6 +731,37 @@ mod tests {
         assert_eq!(JobStatus::Paused.to_string(), "paused");
         assert_eq!(JobStatus::Completed.to_string(), "completed");
         assert_eq!(JobStatus::Failed.to_string(), "failed");
+    }
+
+    #[test]
+    fn each_target_a_platform_serves_has_its_config_name() {
+        let target = |saved: &str| -> DeliverTarget {
+            serde_json::from_value(serde_json::json!(saved)).unwrap()
+        };
+        for saved in [
+            "telegram",
+            "discord",
+            "slack",
+            "email",
+            "whats_app",
+            "signal",
+            "matrix",
+            "mattermost",
+            "ding_talk",
+            "feishu",
+            "we_com",
+            "weixin",
+            "blue_bubbles",
+            "sms",
+            "home_assistant",
+            "ntfy",
+        ] {
+            let name = saved.replace('_', "");
+            assert_eq!(target(saved).platform_name(), Some(name.as_str()));
+        }
+        for saved in ["origin", "local", "inbox"] {
+            assert_eq!(target(saved).platform_name(), None);
+        }
     }
 
     #[test]

@@ -77,8 +77,7 @@ use hermes_core::AgentError;
 use hermes_core::ParseMode;
 use hermes_core::{MessageRole, StreamChunk};
 use hermes_cron::{
-    cron_scheduler_for_data_dir, CronCompletionEvent, CronError, CronScheduler, DeliverTarget,
-    FileJobPersistence,
+    cron_scheduler_for_data_dir, CronCompletionEvent, CronError, CronScheduler, FileJobPersistence,
 };
 use hermes_gateway::gateway::GatewayConfig as RuntimeGatewayConfig;
 #[cfg(any(
