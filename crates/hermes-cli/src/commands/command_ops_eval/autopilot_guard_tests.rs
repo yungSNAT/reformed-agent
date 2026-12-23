@@ -156,6 +156,17 @@ async fn contextlattice_preflight_enforces_one_mib_json_cap() {
     )
     .await;
     task.await.expect("cap task");
+
+    let health = raw_http_body("200 OK", br#"{"ok":true}"#);
+    let mut degraded = br#"{"degraded":true}"#.to_vec();
+    degraded.resize(CONTEXTLATTICE_PREFLIGHT_MAX_JSON_BYTES + 1, b' ');
+    let search = raw_http_body("200 OK", &degraded);
+    let (base, task) = spawn_raw_http_responses(vec![health, search]).await;
+    let section = run_contextlattice_preflight_for_url(&base).await;
+    assert_eq!(section["ok"], false);
+    let payload = parse_contextlattice_payload(&section).expect("preflight payload");
+    assert_eq!(payload["context_pack"]["degraded"], true);
+    task.await.expect("degraded task");
 }
 
 #[tokio::test]
@@ -301,7 +312,7 @@ async fn autopilot_probe_reports_spawn_error_and_timeout() {
 
 #[test]
 fn subprocess_env_scrubber_strips_secrets_and_preserves_toolchain() {
-    let secrets = [
+    for key in [
         "OPENAI_API_KEY",
         "openai_api_key",
         "AWS_SECRET_ACCESS_KEY",
@@ -309,14 +320,44 @@ fn subprocess_env_scrubber_strips_secrets_and_preserves_toolchain() {
         "GITHUB_TOKEN",
         "HERMES_GATEWAY_TOKEN",
         "HERMES_AUTH_COOKIE",
-        "CUSTOM_WEBHOOK_SECRET",
+        "PGPASSWORD",
+        "VAULT_TOKEN",
+        "DISCORD_TOKEN",
+        "STRIPE_SECRET",
+        // Covered by the `_TOKEN` and `_SECRET` suffixes.
+        "AWS_SECURITY_TOKEN",
+        "AWS_SESSION_TOKEN",
+        "AZURE_CLIENT_SECRET",
+        "AZURE_STORAGE_SAS_TOKEN",
+        "CARGO_REGISTRY_TOKEN",
+        "CLOUDFLARE_API_TOKEN",
+        "GH_ENTERPRISE_TOKEN",
+        "GITLAB_TOKEN",
+        "GOOGLE_OAUTH_ACCESS_TOKEN",
+        "HERMES_API_TOKEN",
+        "HERMES_AUTH_TOKEN",
+        "HERMES_GATEWAY_SECRET",
+        "HF_TOKEN",
+        "HUGGINGFACE_HUB_TOKEN",
+        "HUGGING_FACE_HUB_TOKEN",
+        "NODE_AUTH_TOKEN",
         "NPM_TOKEN",
-    ];
-    let mut vars: Vec<(&str, &str)> = vec![("PATH", "/usr/bin"), ("CARGO_HOME", "/tmp/cargo")];
-    vars.extend(secrets.iter().map(|&k| (k, "demo-val")));
-    let scrubbed = scrubbed_subprocess_env_from(vars);
-    assert!(scrubbed.contains_key("CARGO_HOME"));
-    assert!(secrets.iter().all(|k| !scrubbed.contains_key(*k)));
+        "CUSTOM_ACCESS_TOKEN",
+        "CUSTOM_API_TOKEN",
+        "CUSTOM_AUTH_TOKEN",
+        "CUSTOM_BEARER_TOKEN",
+        "CUSTOM_BOT_TOKEN",
+        "CUSTOM_CLIENT_SECRET",
+        "CUSTOM_REFRESH_TOKEN",
+        "CUSTOM_SESSION_TOKEN",
+        "CUSTOM_SIGNING_SECRET",
+        "CUSTOM_WEBHOOK_SECRET",
+    ] {
+        assert!(is_scrubbed_subprocess_env_key(key), "{key}");
+    }
+    for key in ["PATH", "HOME", "LANG", "CARGO_HOME"] {
+        assert!(!is_scrubbed_subprocess_env_key(key), "{key}");
+    }
 }
 
 #[tokio::test]

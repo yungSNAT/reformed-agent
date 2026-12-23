@@ -10,27 +10,11 @@ static FORBIDDEN_BOOTSTRAP_SHELL_RE: std::sync::LazyLock<Option<Regex>> =
 const EXTRA_SCRUB_EXACT_KEYS: &[&str] = &[
     "AWS_ACCESS_KEY_ID",
     "AWS_SECRET_ACCESS_KEY",
-    "AWS_SECURITY_TOKEN",
-    "AWS_SESSION_TOKEN",
-    "AZURE_CLIENT_SECRET",
     "AZURE_STORAGE_KEY",
-    "AZURE_STORAGE_SAS_TOKEN",
-    "CARGO_REGISTRY_TOKEN",
     "CLOUDFLARE_API_KEY",
-    "CLOUDFLARE_API_TOKEN",
     "DOCKER_AUTH_CONFIG",
-    "GH_ENTERPRISE_TOKEN",
-    "GITLAB_TOKEN",
-    "GOOGLE_OAUTH_ACCESS_TOKEN",
-    "HERMES_API_TOKEN",
-    "HERMES_AUTH_TOKEN",
-    "HERMES_GATEWAY_SECRET",
-    "HF_TOKEN",
-    "HUGGINGFACE_HUB_TOKEN",
-    "HUGGING_FACE_HUB_TOKEN",
     "KUBECONFIG_DATA",
-    "NODE_AUTH_TOKEN",
-    "NPM_TOKEN",
+    "PGPASSWORD",
 ];
 
 const EXTRA_SCRUB_PREFIXES: &[&str] = &[
@@ -44,21 +28,13 @@ const EXTRA_SCRUB_PREFIXES: &[&str] = &[
 const EXTRA_SCRUB_SUFFIXES: &[&str] = &[
     "_ACCESS_KEY",
     "_ACCESS_KEY_ID",
-    "_ACCESS_TOKEN",
     "_API_KEY",
-    "_API_TOKEN",
-    "_AUTH_TOKEN",
-    "_BEARER_TOKEN",
-    "_BOT_TOKEN",
-    "_CLIENT_SECRET",
     "_PASSWD",
     "_PASSWORD",
     "_PRIVATE_KEY",
-    "_REFRESH_TOKEN",
+    "_SECRET",
     "_SECRET_KEY",
-    "_SESSION_TOKEN",
-    "_SIGNING_SECRET",
-    "_WEBHOOK_SECRET",
+    "_TOKEN",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -173,7 +149,7 @@ pub(super) fn parse_guarded_bootstrap_command(
     resolve_bootstrap_executable(trimmed, executable, tokens)
 }
 
-fn is_scrubbed_subprocess_env_key(key: &str) -> bool {
+pub(super) fn is_scrubbed_subprocess_env_key(key: &str) -> bool {
     let upper = key.to_ascii_uppercase();
     hermes_core::subprocess_env::should_strip_subprocess_env_key(&upper, false)
         || EXTRA_SCRUB_EXACT_KEYS.contains(&upper.as_str())
@@ -183,27 +159,6 @@ fn is_scrubbed_subprocess_env_key(key: &str) -> bool {
         || EXTRA_SCRUB_SUFFIXES
             .iter()
             .any(|suffix| upper.ends_with(suffix))
-}
-
-pub(super) fn scrubbed_subprocess_env_from<I, K, V>(
-    vars: I,
-) -> std::collections::BTreeMap<String, String>
-where
-    I: IntoIterator<Item = (K, V)>,
-    K: Into<String>,
-    V: Into<String>,
-{
-    let filtered = vars
-        .into_iter()
-        .map(|(k, v)| -> (String, String) { (k.into(), v.into()) })
-        .filter(|(k, _)| !is_scrubbed_subprocess_env_key(k));
-    hermes_core::subprocess_env::hermes_subprocess_env_from(filtered, false)
-}
-
-fn scrubbed_subprocess_env() -> std::collections::BTreeMap<String, String> {
-    let vars = std::env::vars_os()
-        .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)));
-    scrubbed_subprocess_env_from(vars)
 }
 
 pub(super) fn append_bounded_stream_chunk(
@@ -350,11 +305,12 @@ pub(super) async fn execute_bootstrap_command_with_limits(
         PathBuf::from(&command.executable)
     };
     let mut process = tokio::process::Command::new(&exec_path);
-    process
-        .args(&command.args)
-        .current_dir(skill_dir)
-        .env_clear()
-        .envs(scrubbed_subprocess_env());
+    process.args(&command.args).current_dir(skill_dir);
+    for (key, _) in std::env::vars_os() {
+        if is_scrubbed_subprocess_env_key(&key.to_string_lossy()) {
+            process.env_remove(key);
+        }
+    }
     let run = run_bounded_command(&mut process, max_output_bytes, StreamCaptureMode::Head);
     let output = tokio::time::timeout(timeout, run)
         .await

@@ -371,7 +371,7 @@ The Telegram adapter waits briefly so that it can join text messages sent close 
 | `HERMES_DISABLE_FILE_STATE_GUARD` | Set to `1` to let `write_file` replace a file that the session has not read in full, or that has changed since it was read. By default, `write_file` refuses to do this. |
 | `HERMES_BUNDLED_SKILLS` | Folder that holds the bundled skills, used by `reformed skills sync`, `opt-out` and `opt-in` (default: `skills` in the source checkout). |
 | `HERMES_OPTIONAL_SKILLS` | Folder that holds the optional skills. `reformed skills sync` uses it to recognise the ones you have installed (default: `optional-skills` in the source checkout). |
-| `HERMES_SKILL_BOOTSTRAP_TIMEOUT_SECS` | Seconds a skill's bootstrap command (run by `skills install`) may take before it is stopped (default: `900`). Set a larger whole number for slow builds or large package installs. |
+| `HERMES_SKILL_BOOTSTRAP_TIMEOUT_SECS` | Seconds a skill's bootstrap command (run by `skills install`) may take before it is stopped (default: `900`). Set a larger whole number for slow builds or large package installs. Bootstrap commands cannot prompt: they have no terminal or standard input, so one that asks for a password or sign-in fails. |
 
 These related settings are in `config.yaml`:
 

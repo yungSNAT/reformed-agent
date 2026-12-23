@@ -312,18 +312,19 @@ async fn fetch_contextlattice_search(
             .await,
     );
     match search_result {
-        Ok(resp) => match read_bounded_http_json_raw::<serde_json::Value>(
-            resp,
-            CONTEXTLATTICE_PREFLIGHT_MAX_JSON_BYTES,
-        )
-        .await
-        {
-            Ok(value) => value,
-            Err(err) => {
-                warnings.push(format!("search_json_parse_failed: {err}"));
-                serde_json::json!({})
+        Ok(resp) => {
+            match read_bounded_http_bytes_raw(resp, CONTEXTLATTICE_PREFLIGHT_MAX_JSON_BYTES).await {
+                Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|err| {
+                    warnings.push(format!("search_json_parse_failed: {err}"));
+                    serde_json::json!({})
+                }),
+                // An answer that was not read in full may have said it was degraded.
+                Err(err) => {
+                    warnings.push(format!("search_json_parse_failed: {err}"));
+                    serde_json::json!({ "degraded": true })
+                }
             }
-        },
+        }
         Err(err) => {
             warnings.push(format!("search_request_failed: {err}"));
             serde_json::json!({})
