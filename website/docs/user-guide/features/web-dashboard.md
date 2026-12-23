@@ -85,4 +85,4 @@ reformed gateway run
 
 ## Docker
 
-On Linux, use host networking so the host browser can reach the loopback listener. With `--no-open`, the sign-in link appears in the container's output. Keep that output private. For a dashboard that runs as a Compose service, see [how to get a new link](../docker.md#docker-compose-example).
+On Linux, use host networking so the host browser can reach the loopback listener. With `--no-open`, the sign-in link appears in the container's output. Keep that output private. For a dashboard that runs as a Compose service, see [how to get a new link](https://github.com/yungSNAT/reformed-agent/blob/main/website/docs/user-guide/docker.md#docker-compose-example).
