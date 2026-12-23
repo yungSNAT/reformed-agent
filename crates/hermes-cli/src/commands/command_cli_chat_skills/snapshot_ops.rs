@@ -141,7 +141,7 @@ fn is_windows_reserved_name(seg: &str) -> bool {
         && upper.as_bytes()[3].is_ascii_digit())
 }
 
-fn is_safe_segment(seg: &str) -> bool {
+pub(super) fn is_safe_segment(seg: &str) -> bool {
     let has_bad_char = seg.chars().any(|c| {
         c.is_control() || matches!(c, '/' | '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*')
     });

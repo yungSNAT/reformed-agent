@@ -339,7 +339,7 @@ async fn gateway_metadata_commands_are_scoped_to_the_addressed_session() {
             "/persona analyst",
             "Personality switched to: analyst",
         ),
-        ("chat2", "/sethome ..", "Home directory set to:"),
+        ("chat2", "/sethome ..", "Unknown command: /sethome"),
         ("chat1", "/title", "No explicit title set"),
         (
             "chat1",
@@ -353,12 +353,8 @@ async fn gateway_metadata_commands_are_scoped_to_the_addressed_session() {
             "/persona writer",
             "Personality switched to: writer",
         ),
-        ("chat1", "/sethome .", "Home directory set to:"),
-        (
-            "chat1",
-            invalid_home.as_str(),
-            "Path not found or not a directory",
-        ),
+        ("chat1", "/sethome .", "Unknown command: /sethome"),
+        ("chat1", invalid_home.as_str(), "Unknown command: /sethome"),
     ];
     for (chat_id, text, _) in cases {
         gateway
@@ -382,10 +378,10 @@ async fn gateway_metadata_commands_are_scoped_to_the_addressed_session() {
     let runtime = gateway.runtime_state.read().await;
     let selected = runtime.get(&primary).unwrap();
     assert_eq!(selected.personality.as_deref(), Some("writer"));
-    assert_eq!(selected.home.as_deref(), Some("."));
+    assert_eq!(selected.home, None, "a chat cannot move the home folder");
     let unaffected = runtime.get(&other).unwrap();
     assert_eq!(unaffected.personality.as_deref(), Some("analyst"));
-    assert_eq!(unaffected.home.as_deref(), Some(".."));
+    assert_eq!(unaffected.home, None);
 
     let replies = replies.lock().unwrap();
     assert_eq!(replies.len(), cases.len());
@@ -1656,6 +1652,27 @@ async fn gateway_telegram_reactions_require_explicit_policy_enable() {
             "add:123:457:👍".to_string()
         ]
     );
+
+    // A command gets no reaction, and the same text forwarded does.
+    let command = IncomingMessage {
+        text: "/version".into(),
+        message_id: Some("458".into()),
+        ..second_incoming
+    };
+    gw.route_message(&command).await.unwrap();
+    assert_eq!(reactions.lock().unwrap().len(), 3);
+    let forwarded = IncomingMessage {
+        message_id: Some("459".into()),
+        ..command
+    };
+    let sender = IncomingSender {
+        is_forwarded: true,
+        ..IncomingSender::human()
+    };
+    gw.route_message_from_sender(&forwarded, sender)
+        .await
+        .unwrap();
+    assert_eq!(reactions.lock().unwrap().len(), 6);
 }
 
 #[tokio::test]

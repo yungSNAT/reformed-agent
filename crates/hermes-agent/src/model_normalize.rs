@@ -166,10 +166,14 @@ pub fn normalize_for_deepseek(model: &str) -> String {
     }
 }
 
+/// OpenCode refuses model IDs that carry a vendor prefix.
+fn strip_any_vendor(model: &str) -> &str {
+    split_vendor_prefix(model).map_or(model, |(_, rest)| rest)
+}
+
 fn normalize_for_opencode_zen(model: &str) -> String {
-    let bare = strip_if_vendor_matches(model, &["opencode-zen", "zen"]);
-    let lower = bare.to_ascii_lowercase();
-    if lower.starts_with("claude-") || lower.starts_with("anthropic/claude-") {
+    let bare = strip_any_vendor(model);
+    if bare.to_ascii_lowercase().starts_with("claude-") {
         normalize_anthropic_model_name(bare, false)
     } else {
         bare.to_string()
@@ -187,7 +191,7 @@ pub fn normalize_model_for_provider(model: &str, provider: &str) -> String {
     match provider.as_str() {
         "anthropic" => normalize_anthropic_model_name(trimmed, false),
         "openrouter" | "nous" | "nous-api" => normalize_for_aggregator(trimmed),
-        "opencode-go" => strip_if_vendor_matches(trimmed, &["opencode-go", "go"]).to_string(),
+        "opencode-go" => strip_any_vendor(trimmed).to_string(),
         "opencode-zen" => normalize_for_opencode_zen(trimmed),
         "copilot" | "copilot-acp" => normalize_for_copilot(trimmed),
         "openai" | "openai-codex" | "codex" => {
@@ -216,6 +220,22 @@ mod tests {
             "some-model-1.0.3",
         ] {
             assert_eq!(normalize_model_for_provider(model, "opencode-go"), model);
+        }
+    }
+
+    #[test]
+    fn opencode_strips_any_vendor_prefix() {
+        for (model, provider, expected) in [
+            ("moonshotai/kimi-k2.5", "opencode-go", "kimi-k2.5"),
+            ("opencode-go/glm-5.1", "opencode-go", "glm-5.1"),
+            ("openai/gpt-5.4-pro", "opencode-zen", "gpt-5.4-pro"),
+            (
+                "anthropic/claude-opus-4.6",
+                "opencode-zen",
+                "claude-opus-4-6",
+            ),
+        ] {
+            assert_eq!(normalize_model_for_provider(model, provider), expected);
         }
     }
 
