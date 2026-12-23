@@ -272,6 +272,66 @@ async fn diagnostics_list_and_remove_local_reports_and_read_recent_logs() {
 }
 
 #[tokio::test]
+async fn doctor_says_why_config_yaml_is_not_used_without_quoting_it() {
+    const CANARY: &str = "canary-secret-6b1d0c9e";
+    let sandbox = tempfile::tempdir().unwrap();
+    let root = sandbox.path();
+    let config = root.join("hermes/config.yaml");
+    fs::create_dir(root.join("hermes")).unwrap();
+    let doctor = ["doctor", "--snapshot", "--snapshot-path", "doctor.json"];
+    let ignoring = [&["--ignore-user-config"], &doctor[..]].concat();
+    for (text, reason) in [
+        (
+            format!("model: example\napi_key: [{CANARY}\n"),
+            "not valid YAML: line 3, column 1",
+        ),
+        (
+            format!("model: example\nmax_turns: {CANARY}\n"),
+            "a setting is not valid: line 2, column 12",
+        ),
+        // The loader refuses this one, with an error that quotes the value.
+        (
+            format!("terminal:\n  backend: docker\nmax_turns: {CANARY}\n"),
+            "a setting is not valid: line 3, column 12",
+        ),
+    ] {
+        fs::write(&config, text).unwrap();
+        let output = command(root, &doctor, 0).await;
+        assert!(
+            output.contains(&format!("\nconfig.yaml... ✗ ({reason})\n")),
+            "{output}"
+        );
+        let unused = format!("config.yaml was not used: {reason}");
+        assert!(
+            output.contains(&format!("  Loading config... ✗ ({unused})\n")),
+            "{output}"
+        );
+        let saved = fs::read_to_string(root.join("doctor.json")).unwrap();
+        assert!(!output.contains(CANARY), "{output}");
+        assert!(!saved.contains(CANARY), "{saved}");
+        let saved: Value = serde_json::from_str(&saved).unwrap();
+        assert_eq!(saved["config_summary"]["loaded"], false);
+        for (name, error) in [("config_yaml", reason), ("config_load", unused.as_str())] {
+            let checks = saved["checks"].as_array().unwrap();
+            let check = checks.iter().find(|check| check["name"] == name).unwrap();
+            assert_eq!(check["ok"], false, "{name}");
+            assert_eq!(check["error"], error, "{name}");
+        }
+    }
+    // A run that ignores the file loads without it.
+    let output = command(root, &ignoring, 0).await;
+    assert!(output.contains("  Loading config... ✓\n"), "{output}");
+
+    fs::remove_file(&config).unwrap();
+    fs::create_dir(&config).unwrap();
+    let output = command(root, &doctor, 0).await;
+    assert!(
+        output.contains("\nconfig.yaml... ✗ (cannot be read: "),
+        "{output}"
+    );
+}
+
+#[tokio::test]
 async fn doctor_snapshot_verification_detects_tampering_and_key_rotation() {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
