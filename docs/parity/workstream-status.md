@@ -24,9 +24,9 @@
 
 - State: **complete**
 - send_message tool wired to live gateway backend in gateway runtime.
-- clarify tool wired to channel backend in gateway and stdio backend in CLI runtimes.
+- clarify tool wired to stdio backend in CLI runtimes; chat platforms do not offer it.
 - cronjob tool wired to live scheduler backend.
-- Metrics: `{"runtime_wiring_functions": 4}`
+- Metrics: `{"runtime_wiring_functions": 3}`
 
 ## WS4 — Skills parity
 

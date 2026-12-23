@@ -2494,7 +2494,7 @@
     },
     "3f543229f28c6a0fb588a73f093b85a183d86595": {
       "disposition": "superseded",
-      "notes": "Superseded by Rust gateway clarify shape: Telegram does not implement the upstream cl:<id> clarify inline-button protocol, so there is no stale clarify button tap to expire. Rust gateway clarify is queued through ChannelClarifyBackend and answered by the next user message, while Telegram approval callbacks already alert when no pending approval exists.",
+      "notes": "Superseded by Rust gateway clarify shape: Telegram does not implement the upstream cl:<id> clarify inline-button protocol, so there is no stale clarify button tap to expire. The Rust gateway does not offer the clarify tool, so the agent asks in its reply, while Telegram approval callbacks already alert when no pending approval exists.",
       "owner": "rust-runtime"
     },
     "3f69f84873dea164f7dde2d948a894afe32be43e": {
@@ -5841,7 +5841,7 @@
     },
     "9350e26e681e": {
       "disposition": "ported",
-      "notes": "Rust exposes the clarify tool as a typed ClarifyHandler with signal, stdio, and gateway channel backends, registers it in built-in/toolset/runtime wiring, and covers schema, trimming, choice normalization, empty-question rejection, stdio auto-answer, and gateway dispatcher roundtrip/timeout behavior."
+      "notes": "Rust exposes the clarify tool as a typed ClarifyHandler with signal and stdio backends, registers it in built-in/toolset/runtime wiring, and covers schema, trimming, choice normalization, empty-question rejection, and stdio auto-answer. The gateway does not offer it."
     },
     "935f2bc48daa9c7fad73f80c95d4375da18a39c1": {
       "disposition": "superseded",

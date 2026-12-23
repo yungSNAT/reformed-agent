@@ -9,9 +9,7 @@ use async_trait::async_trait;
 use hermes_config::GatewayConfig;
 use hermes_core::ToolHandler;
 use hermes_cron::{CronScheduler, ScheduledCronjobBackend};
-use hermes_gateway::tool_backends::{
-    ChannelClarifyBackend, ClarifyDispatcher, GatewayMessagingBackend,
-};
+use hermes_gateway::tool_backends::GatewayMessagingBackend;
 use hermes_gateway::Gateway;
 use hermes_mcp::{McpManager, McpServerConfig};
 use hermes_tools::tools::clarify::{ClarifyBackend, ClarifyHandler};
@@ -89,23 +87,6 @@ pub fn register_cronjob_tool(tool_registry: &Arc<ToolRegistry>, backend: Schedul
         handler,
         "Manage cron jobs: create, list, update, pause, resume, remove, or run scheduled tasks.",
         "⏰",
-    );
-}
-
-/// Replace `clarify` signal backend with a channel-backed async clarify flow.
-pub fn wire_gateway_clarify_backend(
-    tool_registry: &Arc<ToolRegistry>,
-    dispatcher: ClarifyDispatcher,
-) {
-    let backend = Arc::new(ChannelClarifyBackend::new(dispatcher));
-    let handler: Arc<dyn ToolHandler> = Arc::new(ClarifyHandler::new(backend));
-    register_runtime_tool(
-        tool_registry,
-        "clarify",
-        "clarify",
-        handler,
-        "Ask the user a clarification question. Optionally provide choices for the user to select from.",
-        "❓",
     );
 }
 

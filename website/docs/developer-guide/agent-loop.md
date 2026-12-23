@@ -169,7 +169,7 @@ These tools modify agent state directly and return synthetic tool results withou
 | `tool_progress_callback` | Before/after each tool execution | CLI spinner, gateway progress messages |
 | `thinking_callback` | When model starts/stops thinking | CLI "thinking..." indicator |
 | `reasoning_callback` | When model returns reasoning content | CLI reasoning display, gateway reasoning blocks |
-| `clarify_callback` | When `clarify` tool is called | CLI input prompt, gateway interactive message |
+| `clarify_callback` | When `clarify` tool is called | CLI input prompt |
 | `step_callback` | After each complete agent turn | Gateway step tracking, ACP progress |
 | `stream_delta_callback` | Each streaming token (when enabled) | CLI streaming display |
 | `tool_gen_callback` | When tool call is parsed from stream | CLI tool preview in spinner |
