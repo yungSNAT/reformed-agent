@@ -358,6 +358,16 @@ fn digits_after_an_au_tfn_stay_masked() {
             "TFN: 123 456 [REDACTED_IP]",
             "TFN: [REDACTED_TFN].[REDACTED_PHONE]",
         ),
+        (
+            "(TFN 123456782) 555 1234",
+            "(TFN 123[REDACTED_PHONE]",
+            "(TFN [REDACTED_TFN][REDACTED_PHONE]",
+        ),
+        (
+            "TFN: 123456782+1 555 123 4567 12",
+            "TFN: 123456782[REDACTED_PHONE] 12",
+            "TFN: [REDACTED_TFN][REDACTED_PHONE] 12",
+        ),
     ];
     for (input, before, expected) in cases {
         assert_eq!(without_tfn_step(input), before, "input={input}");
@@ -392,6 +402,7 @@ fn phone_masking_is_unchanged_without_an_au_tfn() {
 fn preserves_invalid_and_uncued_au_tfn_candidates() {
     let unchanged = [
         "TFN: 123456783",
+        "TFN: 123456770",
         "TFN: 12345678",
         "TFN: 12345678 9",
         "TFN: 000000000",
