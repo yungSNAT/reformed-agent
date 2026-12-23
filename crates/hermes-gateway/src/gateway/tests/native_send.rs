@@ -51,7 +51,7 @@ impl PlatformAdapter for FakeMediaAdapter {
         let texts = calls.iter().filter(|call| call.starts_with("text: "));
         if texts.count() > self.accepted_texts {
             return Err(if text.starts_with(LOST_REPLY) {
-                GatewayError::SendFailed("the message may have been delivered".into())
+                GatewayError::SendFailed("timed out; the message may have been delivered".into())
             } else {
                 GatewayError::ConnectionFailed("text refused".into())
             });
@@ -242,7 +242,7 @@ fn refuse_all_but_the_first_image(content: &str) -> Result<(), GatewayError> {
 fn leave_the_first_image_unconfirmed(content: &str) -> Result<(), GatewayError> {
     if content == FIRST_IMAGE {
         return Err(GatewayError::SendFailed(
-            "the message may have been delivered".into(),
+            "timed out; the message may have been delivered".into(),
         ));
     }
     refuse(content)
