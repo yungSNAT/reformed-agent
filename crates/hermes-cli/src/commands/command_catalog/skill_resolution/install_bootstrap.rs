@@ -149,7 +149,13 @@ fn skill_has_local_edits(dir: &Path, recorded_hash: &str, listed: &[String]) -> 
     files.sort_by(|a, b| a.0.cmp(&b.0));
     let unedited = |files: &[(String, Vec<u8>)]| match recorded_hash.strip_prefix("md5:") {
         // The bundled skill sync records this hash, and no file names, for the official skills.
-        Some(md5) => hermes_skills::files_hash(files.iter().map(|file| (&file.0, &file.1))) == md5,
+        // It never covers a `.DS_Store` file.
+        Some(md5) => {
+            let hashed = files
+                .iter()
+                .filter(|(name, _)| !name.split('/').any(|part| part.starts_with(".DS_Store")));
+            hermes_skills::files_hash(hashed.map(|file| (&file.0, &file.1))) == md5
+        }
         None => hash_skill_bundle(files) == recorded_hash,
     };
     if unedited(&files) {

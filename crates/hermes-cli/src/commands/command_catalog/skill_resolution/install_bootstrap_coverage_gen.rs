@@ -138,9 +138,10 @@ fn local_edits_are_found_against_either_recorded_hash() {
     for hash in &hashes {
         assert!(skill_has_local_edits(&skill, hash, &[]), "{hash}");
     }
+    // Even when the files read so far match the recorded hash.
     let file = skill.join("SKILL.md");
     assert!(
-        skill_has_local_edits(&file, &hashes[0], &[]),
+        skill_has_local_edits(&file, &hash_skill_bundle::<Vec<u8>>(&[]), &[]),
         "a folder that cannot be read counts as edited"
     );
 }
@@ -806,11 +807,19 @@ fn a_setup_question_is_refused_without_a_terminal() {
     let mut input = tempfile::tempfile().expect("prompt input");
     input.write_all(b"yes\n").expect("write the answer");
     input.rewind().expect("rewind prompt input");
-    if !run_isolated_with_stdin(
-        "a_setup_question_is_refused_without_a_terminal",
-        input.into(),
-    ) {
+    let test = "a_setup_question_is_refused_without_a_terminal";
+    if !run_isolated_with_stdin(test, input.into()) {
         assert!(!prompt_bootstrap_yes_no("Run? ", true));
+        return;
+    }
+
+    // Nor can anyone see a question that goes into a pipe.
+    #[cfg(target_os = "linux")]
+    {
+        use crate::runtime_tool_wiring::coverage_gen_runtime_tool_wiring::private_clarify_pty;
+        let (mut master, slave) = private_clarify_pty();
+        master.write_all(b"yes\n").expect("write the answer");
+        run_isolated_with_stdin(test, slave.into());
     }
 }
 

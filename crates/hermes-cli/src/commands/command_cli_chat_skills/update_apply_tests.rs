@@ -239,6 +239,7 @@ async fn an_official_skill_is_checked_against_the_hash_that_the_sync_recorded() 
     write(&dir, "scripts/seed.pyc", "Seed\n").await;
     let with_cache = format!("md5:{}", hermes_skills::dir_hash(&dir));
     assert_ne!(plain, with_cache);
+    write(&dir, "scripts/.DS_Store", "Finder\n").await;
     for hash in [&plain, &with_cache] {
         assert!(!is_edited(hash), "{hash}");
     }
