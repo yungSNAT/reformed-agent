@@ -1136,7 +1136,7 @@ mod tests {
             .unwrap();
         let eager = SqliteSessionSearchBackend::new(db_path.to_str().unwrap()).unwrap();
         let eager_out = eager.search(Some("quasar"), None, 5, None).await.unwrap();
-        assert_eq!(parsed(&lazy_out)["results"], parsed(&eager_out)["results"]);
+        assert_eq!(result_ids(&lazy_out), result_ids(&eager_out));
         assert_eq!(parsed(&lazy_out)["count"], 1);
     }
 

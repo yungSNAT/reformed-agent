@@ -799,8 +799,13 @@ impl HolographicMemoryPlugin {
             .and_then(|m| m.as_f64())
             .unwrap_or(0.0);
         let limit = args.get("limit").and_then(|l| l.as_u64()).unwrap_or(10) as i64;
-        let facts =
-            self.with_conn_mut(|conn| list_facts_query(conn, category, min_trust, limit))?;
+        let mut guard = self.conn.lock().map_err(|e| e.to_string())?;
+        let facts = if self.has_missing_db(&guard) {
+            Vec::new()
+        } else {
+            let conn = self.ensure_conn_locked(&mut guard)?;
+            list_facts_query(conn, category, min_trust, limit)?
+        };
         Ok(json!({"facts": facts, "count": facts.len()}))
     }
 
@@ -1041,6 +1046,10 @@ mod tests {
         assert!(plugin.system_prompt_block().contains("Empty fact store"));
         assert_eq!(plugin.fact_count(), 0);
         assert!(plugin.prefetch("rust", "lazy-session").is_empty());
+        assert_eq!(
+            plugin.handle_fact_list(&json!({})),
+            Ok(json!({"facts": [], "count": 0}))
+        );
         assert!(!db_path.exists());
 
         plugin
