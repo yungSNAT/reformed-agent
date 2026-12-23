@@ -202,11 +202,7 @@ impl GenericProvider {
     }
 
     fn apply_opencode_go_reasoning_controls(&self, body: &mut Value, effective_model: &str) {
-        if !self
-            .base_url
-            .to_ascii_lowercase()
-            .contains("opencode.ai/zen/go")
-        {
+        if !provider_profiles::is_opencode_go_base_url(&self.base_url) {
             return;
         }
 
@@ -225,7 +221,8 @@ impl GenericProvider {
             enabled = reasoning_obj
                 .get("enabled")
                 .and_then(|value| value.as_bool())
-                .unwrap_or(true);
+                .unwrap_or(true)
+                || (is_kimi_k2 && !provider_profiles::kimi_can_stop_thinking(&model));
             if effort.is_none() {
                 effort = reasoning_obj
                     .get("effort")
@@ -665,7 +662,7 @@ impl GenericProvider {
     }
 }
 
-fn flat_model_name(model: &str) -> String {
+pub(crate) fn flat_model_name(model: &str) -> String {
     let normalized = model.trim().to_ascii_lowercase();
     let parts = normalized
         .split(['/', ':'])

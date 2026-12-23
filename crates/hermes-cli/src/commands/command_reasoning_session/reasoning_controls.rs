@@ -38,9 +38,10 @@ fn parse_reasoning_effort(raw: &str) -> Result<Option<&'static str>, AgentError>
         "medium" | "med" => Ok(Some("medium")),
         "high" => Ok(Some("high")),
         "xhigh" | "max" => Ok(Some("xhigh")),
-        "auto" | "default" | "clear" | "reset" | "none" => Ok(None),
+        "none" => Ok(Some("none")),
+        "auto" | "default" | "clear" | "reset" => Ok(None),
         other => Err(AgentError::Config(format!(
-            "Unknown reasoning effort '{}'. Use one of: minimal, low, medium, high, xhigh, auto.",
+            "Unknown reasoning effort '{}'. Use one of: none, minimal, low, medium, high, xhigh, auto.",
             other
         ))),
     }
@@ -84,8 +85,17 @@ fn set_provider_reasoning_effort(cfg: &mut GatewayConfig, provider: &str, effort
         .and_then(|v| v.as_object().cloned())
         .unwrap_or_default();
 
+    // Any level but `none`, and `auto`, turn reasoning back on.
+    if let Some(reasoning_obj) = body_map
+        .get_mut("reasoning")
+        .and_then(|value| value.as_object_mut())
+        .filter(|obj| obj.get("enabled") == Some(&serde_json::Value::Bool(false)))
+    {
+        reasoning_obj.remove("enabled");
+    }
+
     match effort {
-        Some(level) => {
+        Some(level) if level != "none" => {
             // Keep request payloads OpenAI-compatible for Nous/OpenRouter/OpenAI routes:
             // use `reasoning.effort` (`low|medium|high`) instead of legacy top-level
             // `reasoning_effort` which can trigger schema validation errors.
@@ -137,7 +147,7 @@ fn set_provider_reasoning_effort(cfg: &mut GatewayConfig, provider: &str, effort
                 );
             }
         }
-        None => {
+        _ => {
             body_map.remove("reasoning_effort");
             if let Some(reasoning_obj) = body_map
                 .get_mut("reasoning")
@@ -157,6 +167,17 @@ fn set_provider_reasoning_effort(cfg: &mut GatewayConfig, provider: &str, effort
                 if google_obj.is_empty() {
                     body_map.remove("google");
                 }
+            }
+            if effort.is_some() {
+                let mut reasoning_obj = body_map
+                    .get("reasoning")
+                    .and_then(|v| v.as_object().cloned())
+                    .unwrap_or_default();
+                reasoning_obj.insert("enabled".to_string(), serde_json::Value::Bool(false));
+                body_map.insert(
+                    "reasoning".to_string(),
+                    serde_json::Value::Object(reasoning_obj),
+                );
             }
         }
     }
@@ -186,6 +207,73 @@ fn provider_reasoning_effort(cfg: &GatewayConfig, provider: &str) -> Option<Stri
         })
 }
 
+/// Whether a request to `provider` for `model` can carry a switch that turns reasoning off.
+fn can_turn_reasoning_off(cfg: &GatewayConfig, provider: &str, model: &str) -> bool {
+    let target =
+        hermes_provider_runtime::provider_runtime_diagnostic(cfg, &format!("{provider}:{model}"));
+    hermes_agent::provider_profiles::can_turn_reasoning_off(
+        &target.runtime_provider,
+        &hermes_agent::model_normalize::normalize_model_for_provider(
+            &target.model,
+            &target.runtime_provider,
+        ),
+        target.base_url.as_deref(),
+    )
+}
+
+/// The `/reasoning status` effort: `off` only when requests for `model` turn reasoning off.
+fn reasoning_effort_status(cfg: &GatewayConfig, provider: &str, model: &str) -> String {
+    let stored_off = cfg
+        .llm_providers
+        .get(&resolve_provider_key(cfg, provider))
+        .and_then(|entry| entry.extra_body.as_ref()?.pointer("/reasoning/enabled"))
+        == Some(&serde_json::Value::Bool(false));
+    if stored_off && can_turn_reasoning_off(cfg, provider, model) {
+        return "off (reasoning is turned off)".to_string();
+    }
+    provider_reasoning_effort(cfg, provider).unwrap_or_else(|| "auto".to_string())
+}
+
+fn apply_reasoning_effort(app: &mut App, raw: &str) -> Result<(), AgentError> {
+    let effort = parse_reasoning_effort(raw)?;
+    let current_model = app.current_model.clone();
+    let (provider, model) = split_provider_model(&current_model);
+    let off = effort == Some("none");
+    if off && !can_turn_reasoning_off(&app.config, provider, model) {
+        let status = reasoning_effort_status(&app.config, provider, model);
+        emit_command_output(
+            app,
+            format!(
+                "Reasoning can't be turned off for provider `{provider}` (model `{model}`): \
+                 there is no off setting to send. The effort is still `{status}`."
+            ),
+        );
+        return Ok(());
+    }
+    app.config = Arc::new({
+        let mut cfg = (*app.config).clone();
+        set_provider_reasoning_effort(&mut cfg, provider, effort);
+        cfg
+    });
+    app.switch_model(&current_model);
+    let mut reply = if off {
+        format!("Reasoning is off for provider `{provider}` (model `{current_model}`).")
+    } else {
+        format!(
+            "Reasoning effort set to `{}` for provider `{provider}` (model `{current_model}`).",
+            effort.unwrap_or("auto")
+        )
+    };
+    if off && provider.eq_ignore_ascii_case("openrouter") {
+        reply.push_str(
+            " OpenRouter refuses this for models that always reason: if requests fail, \
+             run `/reasoning auto`.",
+        );
+    }
+    emit_command_output(app, reply);
+    Ok(())
+}
+
 fn handle_reasoning_command(app: &mut App, args: &[&str]) -> Result<CommandResult, AgentError> {
     if args.is_empty() {
         let enabled = toggle_reasoning_display();
@@ -205,9 +293,8 @@ fn handle_reasoning_command(app: &mut App, args: &[&str]) -> Result<CommandResul
 
     match args[0].trim().to_ascii_lowercase().as_str() {
         "status" => {
-            let (provider, _) = split_provider_model(&app.current_model);
-            let effort = provider_reasoning_effort(&app.config, provider)
-                .unwrap_or_else(|| "auto".to_string());
+            let (provider, model) = split_provider_model(&app.current_model);
+            let effort = reasoning_effort_status(&app.config, provider, model);
             emit_command_output(
                 app,
                 format!(
@@ -270,27 +357,11 @@ fn handle_reasoning_command(app: &mut App, args: &[&str]) -> Result<CommandResul
             if args.len() < 2 {
                 emit_command_output(
                     app,
-                    "Usage: /reasoning set <minimal|low|medium|high|xhigh|auto>",
+                    "Usage: /reasoning set <none|minimal|low|medium|high|xhigh|auto>",
                 );
                 return Ok(CommandResult::Handled);
             }
-            let effort = parse_reasoning_effort(args[1])?;
-            let provider = split_provider_model(&app.current_model).0.to_string();
-            let current_model = app.current_model.clone();
-            app.config = Arc::new({
-                let mut cfg = (*app.config).clone();
-                set_provider_reasoning_effort(&mut cfg, &provider, effort);
-                cfg
-            });
-            app.switch_model(&current_model);
-            let effort_label = effort.unwrap_or("auto");
-            emit_command_output(
-                app,
-                format!(
-                    "Reasoning effort set to `{}` for provider `{}` (model `{}`).",
-                    effort_label, provider, current_model
-                ),
-            );
+            apply_reasoning_effort(app, args[1])?;
         }
         "help" => {
             emit_command_output(
@@ -301,28 +372,11 @@ fn handle_reasoning_command(app: &mut App, args: &[&str]) -> Result<CommandResul
                  - /reasoning on|off          Explicitly show/hide reasoning\n\
                  - /reasoning full|clamp      Keep full thinking previews or compact them\n\
                  - /reasoning set <level>     Set provider reasoning effort\n\
-                 Levels: minimal, low, medium, high, xhigh, auto",
+                 Levels: none (turns reasoning off), minimal, low, medium, high, xhigh, auto",
             );
         }
         shorthand => {
-            let effort = parse_reasoning_effort(shorthand)?;
-            let provider = split_provider_model(&app.current_model).0.to_string();
-            let current_model = app.current_model.clone();
-            app.config = Arc::new({
-                let mut cfg = (*app.config).clone();
-                set_provider_reasoning_effort(&mut cfg, &provider, effort);
-                cfg
-            });
-            app.switch_model(&current_model);
-            emit_command_output(
-                app,
-                format!(
-                    "Reasoning effort set to `{}` for provider `{}` (model `{}`).",
-                    effort.unwrap_or("auto"),
-                    provider,
-                    current_model
-                ),
-            );
+            apply_reasoning_effort(app, shorthand)?;
         }
     }
     Ok(CommandResult::Handled)
@@ -354,6 +408,90 @@ mod reasoning_controls_unit_tests {
             Some(serde_json::json!({"other": 1}));
         set_provider_reasoning_effort(&mut cfg, "openrouter", None);
         assert!(cfg.llm_providers["openrouter"].extra_body.is_some());
+    }
+
+    /// `/reasoning none` turns reasoning off where the provider can, a level or `auto` turns
+    /// it back on, and a provider with no off setting is left as it was.
+    #[tokio::test]
+    async fn reasoning_none_turns_reasoning_off_or_says_it_cannot() {
+        if !crate::isolated_test_profile::enter(
+            "commands::reasoning_controls_unit_tests::reasoning_none_turns_reasoning_off_or_says_it_cannot",
+        ) {
+            return;
+        }
+        fn run(app: &mut App, args: &[&str]) -> String {
+            app.ui_messages.clear();
+            handle_reasoning_command(app, args).unwrap();
+            app.ui_messages
+                .last()
+                .and_then(|row| row.message.content.clone())
+                .unwrap_or_default()
+        }
+        fn sent(app: &App) -> serde_json::Value {
+            app.agent
+                .config
+                .extra_body
+                .as_ref()
+                .and_then(|body| body.get("reasoning"))
+                .cloned()
+                .unwrap_or_default()
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let cli = crate::cli::Cli::try_parse_from([
+            "hermes",
+            "-C",
+            &dir.path().display().to_string(),
+            "--ignore-user-config",
+            "--ignore-rules",
+        ])
+        .unwrap();
+        let mut app = App::new(cli).await.unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        app.set_stream_handle(Some(tx.into()));
+        for provider in ["deepseek", "openai", "openrouter"] {
+            Arc::make_mut(&mut app.config).llm_providers.insert(
+                provider.into(),
+                hermes_config::LlmProviderConfig {
+                    api_key: Some("reasoning-fixture".into()),
+                    ..Default::default()
+                },
+            );
+        }
+
+        app.try_switch_model("deepseek:deepseek-v4-flash").unwrap();
+        let off = serde_json::json!({"enabled": false});
+        for (back_on, stored) in [
+            ("high", serde_json::json!({"effort": "high"})),
+            ("auto", serde_json::Value::Null),
+        ] {
+            let reply = run(&mut app, &["none"]);
+            assert!(reply.starts_with("Reasoning is off for provider `deepseek`"), "{reply}");
+            assert_eq!(sent(&app), off);
+            let status = run(&mut app, &["status"]);
+            assert!(status.contains("- effort: off (reasoning is turned off)"), "{status}");
+            run(&mut app, &["set", back_on]);
+            assert_eq!(sent(&app), stored);
+        }
+        // `off` keeps its meaning: it hides the reasoning display.
+        assert!(run(&mut app, &["off"]).starts_with("Reasoning display: OFF"));
+        assert_eq!(sent(&app), serde_json::Value::Null);
+
+        app.try_switch_model("openai:gpt-5.5").unwrap();
+        run(&mut app, &["low"]);
+        let reply = run(&mut app, &["none"]);
+        assert!(
+            reply.starts_with("Reasoning can't be turned off for provider `openai`"),
+            "{reply}"
+        );
+        assert!(reply.ends_with("The effort is still `low`."), "{reply}");
+        assert_eq!(sent(&app), serde_json::json!({"effort": "low"}));
+
+        // Off stored for one model is not claimed for another that always reasons.
+        app.try_switch_model("openrouter:deepseek/deepseek-v4-pro").unwrap();
+        assert!(run(&mut app, &["none"]).contains("OpenRouter refuses this for models"));
+        app.try_switch_model("openrouter:google/gemini-3.5-flash").unwrap();
+        assert!(run(&mut app, &["status"]).contains("- effort: auto"));
     }
 
     #[tokio::test]
