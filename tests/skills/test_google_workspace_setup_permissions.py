@@ -249,8 +249,6 @@ def test_docs_name_further_tabs_and_append_refuses_them(tmp_path, monkeypatch, c
         return
 
     # A client package from before tabs reads on with a warning, and does not write.
-    fault = "Got an unexpected keyword argument includeTabsContent"
-
     def old_get(self, **params):
         if "includeTabsContent" in params:
             raise TypeError(fault)
@@ -258,15 +256,17 @@ def test_docs_name_further_tabs_and_append_refuses_them(tmp_path, monkeypatch, c
         return types.SimpleNamespace(execute=lambda: dict(doc))
 
     monkeypatch.setattr(Documents, "get", old_get)
-    api.docs_get(args)
-    result = json.loads(capsys.readouterr().out)
-    assert result["body"] == "First\n"
-    assert "other tabs may be missing" in result["warning"]
-    with pytest.raises(SystemExit) as stopped:
-        api.docs_append(args)
-    assert stopped.value.code == 1
-    assert "Nothing was written" in capsys.readouterr().err
-    assert writes == []
+    for name in ("includeTabsContent", '"includeTabsContent"'):
+        fault = f"Got an unexpected keyword argument {name}"
+        api.docs_get(args)
+        result = json.loads(capsys.readouterr().out)
+        assert result["body"] == "First\n"
+        assert "other tabs may be missing" in result["warning"]
+        with pytest.raises(SystemExit) as stopped:
+            api.docs_append(args)
+        assert stopped.value.code == 1
+        assert "Nothing was written" in capsys.readouterr().err
+        assert writes == []
 
     # Any other fault is not taken for an old package.
     fault = 'Parameter "documentId" does not match the pattern'

@@ -985,7 +985,8 @@ def _get_doc(doc_id: str) -> tuple[dict, list[str] | None]:
             request = documents.get(**params)
         except TypeError as e:
             # The package checks arguments against the API description it ships.
-            if "unexpected keyword argument includeTabsContent" not in str(e):
+            # Before 2.15.0 it put the argument name in double quotes.
+            if "keyword argument includeTabsContent" not in str(e).replace('"', ""):
                 raise
             return documents.get(documentId=doc_id).execute(), None
         doc = request.execute()
