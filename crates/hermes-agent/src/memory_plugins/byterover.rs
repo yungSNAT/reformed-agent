@@ -110,7 +110,8 @@ struct BrvCacheKey {
     home_dir: Option<std::path::PathBuf>,
 }
 
-type BrvCacheSlot = Mutex<Option<(BrvCacheKey, Option<String>)>>;
+/// Holds only a path that was found, so that a later install of `brv` is picked up.
+type BrvCacheSlot = Mutex<Option<(BrvCacheKey, String)>>;
 
 static BRV_PATH_CACHE: BrvCacheSlot = Mutex::new(None);
 
@@ -143,16 +144,12 @@ fn resolve_brv_path_with(
 ) -> Option<String> {
     let mut guard = cache.lock_or_recover();
     if let Some((cached_key, cached_path)) = guard.as_ref() {
-        if cached_key == &key
-            && cached_path
-                .as_deref()
-                .is_none_or(|path| std::path::Path::new(path).exists())
-        {
-            return cached_path.clone();
+        if cached_key == &key && std::path::Path::new(cached_path).exists() {
+            return Some(cached_path.clone());
         }
     }
     let resolved = probe();
-    *guard = Some((key, resolved.clone()));
+    *guard = resolved.clone().map(|path| (key, path));
     resolved
 }
 
@@ -589,23 +586,26 @@ mod tests {
     }
 
     #[test]
-    fn test_resolve_brv_path_caches_hits_and_invalidates_each_key_field() {
+    fn test_resolve_brv_path_probes_after_a_miss_and_when_a_key_field_changes() {
         let cache: BrvCacheSlot = Mutex::new(None);
-        let probes = std::cell::Cell::new(0usize);
-        let resolve = |key, result: Option<&str>| {
-            resolve_brv_path_with(&cache, key, || {
-                probes.set(probes.get() + 1);
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let found = tmp.path().to_str().expect("UTF-8 path");
+        let resolve = |(path, pathext, home), result: Option<&str>| {
+            resolve_brv_path_with(&cache, cache_key(path, pathext, home), || {
                 result.map(str::to_string)
             })
         };
 
-        assert_eq!(resolve(cache_key("p1", ".EXE", "h1"), None), None);
-        assert_eq!(resolve(cache_key("p1", ".EXE", "h1"), Some("stale")), None);
-        assert_eq!(probes.get(), 1);
-        assert_eq!(resolve(cache_key("p2", ".EXE", "h1"), None), None);
-        assert_eq!(resolve(cache_key("p2", ".CMD", "h1"), None), None);
-        assert_eq!(resolve(cache_key("p2", ".CMD", "h2"), None), None);
-        assert_eq!(probes.get(), 4);
+        let first = ("p1", ".EXE", "h1");
+        assert_eq!(resolve(first, None), None);
+        for changed in [
+            ("p2", ".EXE", "h1"),
+            ("p1", ".CMD", "h1"),
+            ("p1", ".EXE", "h2"),
+        ] {
+            assert_eq!(resolve(first, Some(found)).as_deref(), Some(found));
+            assert_eq!(resolve(changed, None), None);
+        }
     }
 
     #[test]
