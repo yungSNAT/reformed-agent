@@ -142,8 +142,8 @@ client gains them.
 
 **Why.** The Tauri app replaced an earlier egui app, and the work on the gateway outlived it.
 
-**Trade-off.** The egui app could check a provider key and the Tauri app cannot yet. Until it can, set
-up a provider with `reformed setup`. No release ships the Tauri app before it has the key form.
+**Trade-off.** The egui app could review proposed skill changes and the Tauri app cannot. No current
+feature creates proposals, so nothing is waiting for review.
 
 ### 9. A sandbox is opt-in
 
