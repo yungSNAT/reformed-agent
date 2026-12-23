@@ -46,7 +46,7 @@ fn s4_linked_provider_root_backup_restores_into_clean_home_without_widening_allo
     let archive = open_tar_gz(&archive_path);
     let report = restore_backup_archive_with_roots(archive, &clean_hermes, &clean_roots).unwrap();
     assert_eq!((report.restored, report.restored_external), (1, 1));
-    assert!(report.skipped_external.is_empty());
+    assert!(report.skipped.is_empty());
     assert_eq!(
         std::fs::read_to_string(clean_home.join(".openviking/auth.json")).unwrap(),
         "{\"ok\":true}"
@@ -78,16 +78,16 @@ fn s6_non_utf8_and_newline_skipped_external_names_stay_distinct_and_single_line(
     let roots = ExternalRestoreRoots::from_declared_paths(&home, &hermes, []);
     let archive = open_tar_gz(&archive_path);
     let report = restore_backup_archive_with_roots(archive, &hermes, &roots).unwrap();
-    let unique: HashSet<&str> = report.skipped_external.iter().map(String::as_str).collect();
+    let unique: HashSet<&str> = report.skipped.iter().map(String::as_str).collect();
     assert_eq!(
-        report.skipped_external.len(),
+        report.skipped.len(),
         3,
         "{:?}",
-        report.skipped_external
+        report.skipped
     );
     assert_eq!(unique.len(), 3);
     assert!(report
-        .skipped_external
+        .skipped
         .iter()
         .all(|entry| !entry.contains('\n') && !entry.contains('\r')));
 }

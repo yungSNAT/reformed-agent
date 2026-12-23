@@ -849,11 +849,14 @@ async fn browser_cdp_timeout_path_surfaces_endpoint_and_hints() {
 
 #[tokio::test]
 async fn browser_navigate_failure_is_labeled_failed_to_open() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
+    let reserved = tokio::net::TcpSocket::new_v4().expect("socket");
+    reserved
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
         .expect("bind");
-    let addr = listener.local_addr().expect("addr");
-    drop(listener);
+    let addr = reserved.local_addr().expect("addr");
+    // macOS drops, not refuses, a connection to a port that is not listening.
+    #[cfg(target_os = "macos")]
+    drop(reserved);
 
     let backend = CdpBrowserBackend::new(format!("http://{addr}"));
     let err = backend
@@ -1107,12 +1110,14 @@ async fn cdp_command_without_page_target_fails() {
     assert!(err.to_string().contains("has no page target"), "{err}");
 }
 
-/// A loopback address with nothing listening on it.
-async fn closed_addr() -> std::net::SocketAddr {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
+fn closed_addr() -> (std::net::SocketAddr, Option<tokio::net::TcpSocket>) {
+    let reserved = tokio::net::TcpSocket::new_v4().expect("socket");
+    reserved
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
         .expect("bind");
-    listener.local_addr().expect("addr")
+    let addr = reserved.local_addr().expect("addr");
+    // macOS drops connections to bound idle sockets instead of refusing them.
+    (addr, cfg!(not(target_os = "macos")).then_some(reserved))
 }
 
 /// Fail when `rendered` quotes the user info, path or query of a CDP endpoint.
@@ -1124,7 +1129,7 @@ fn assert_no_endpoint_secret(rendered: &str) {
 
 #[tokio::test]
 async fn local_cdp_http_endpoint_secret_stays_out_of_errors() {
-    let closed = closed_addr().await;
+    let (closed, _reserved) = closed_addr();
     let backend = CdpBrowserBackend::new(format!(
         "http://cdp-user:cdp-pass@{closed}/cdp-path-secret?token=cdp-secret"
     ));
@@ -1195,7 +1200,7 @@ async fn local_cdp_http_error_does_not_echo_reason_phrase() {
 
 #[tokio::test]
 async fn local_cdp_websocket_endpoint_secret_stays_out_of_errors() {
-    let closed = closed_addr().await;
+    let (closed, _reserved) = closed_addr();
     let backend = CdpBrowserBackend::new(format!(
         "ws://cdp-user:cdp-pass@{closed}/devtools/browser/cdp-path-secret?token=cdp-secret"
     ));
@@ -2143,10 +2148,13 @@ async fn browserbase_lost_connection_releases_the_session() {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, ResponseTemplate};
 
-    let closed = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
+    let closed = tokio::net::TcpSocket::new_v4().expect("socket");
+    closed
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
         .expect("bind");
     let closed_addr = closed.local_addr().expect("addr");
+    // macOS drops, not refuses, a connection to a port that is not listening.
+    #[cfg(target_os = "macos")]
     drop(closed);
     let api = vendor_api(
         "/v1/sessions",
@@ -2300,7 +2308,8 @@ async fn queued_cloud_action_waits_for_lost_page_cleanup() {
         .await;
     let mut config = BrowserbaseConfig::new("bb-key".into(), "project".into());
     config.base_url = api.uri();
-    let local = CdpBrowserBackend::new(format!("http://{}", closed_addr().await));
+    let (addr, _reserved) = closed_addr();
+    let local = CdpBrowserBackend::new(format!("http://{}", addr));
     let backend = CloudFallbackBrowserBackend {
         provider: "BrowserbaseProvider",
         cloud: BrowserbaseBrowserBackend::new(config),
@@ -2415,10 +2424,13 @@ async fn cloud_fallback_returns_cloud_page_error_without_touching_local() {
 
 #[tokio::test]
 async fn cloud_fallback_uses_local_when_cloud_connection_fails() {
-    let closed = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
+    let closed = tokio::net::TcpSocket::new_v4().expect("socket");
+    closed
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
         .expect("bind");
     let closed_addr = closed.local_addr().expect("addr");
+    // macOS drops, not refuses, a connection to a port that is not listening.
+    #[cfg(target_os = "macos")]
     drop(closed);
     let api = vendor_api(
         "/v2/browser",
@@ -2454,7 +2466,7 @@ async fn cloud_fallback_uses_local_when_cloud_connection_fails() {
 
 #[tokio::test]
 async fn cloud_fallback_stays_local_after_the_cloud_connection_fails() {
-    let closed = closed_addr().await;
+    let (closed, _reserved) = closed_addr();
     let api = vendor_api("/v2/browser", format!("ws://{closed}/devtools/browser/B")).await;
     let (local_http, mut local_commands) = spawn_local_cdp(answer_all(
         json!({"result": {"type": "string", "value": "clicked"}}),
@@ -3266,7 +3278,8 @@ async fn the_isolated_factory_isolates_every_local_backend() {
         })))
         .await;
     let endpoint = format!("ws://{addr}/devtools/browser/B");
-    let unreachable = format!("http://{}", closed_addr().await);
+    let (addr, _reserved) = closed_addr();
+    let unreachable = format!("http://{}", addr);
     let cases = [
         ("plain CDP", vec![("CHROME_CDP_URL", endpoint.as_str())]),
         (

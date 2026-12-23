@@ -425,14 +425,23 @@ jobs:
           - runner: windows-latest
             platform: windows
             artifact: reformed-desktop-windows-x86_64.msi
+            upload-name: release-desktop-windows-x86_64
           - runner: macos-latest
             platform: macos
+            lipo-arch: arm64
             artifact: reformed-desktop-macos-aarch64.dmg
+            upload-name: release-desktop-macos-aarch64
+          - runner: macos-15-intel
+            platform: macos
+            lipo-arch: x86_64
+            artifact: reformed-desktop-macos-x86_64.dmg
+            upload-name: release-desktop-macos-x86_64
           # Build and smoke-test on 24.04. A newer runner can silently raise
           # the AppImage's glibc requirement for the desktop or bundled engine.
           - runner: ubuntu-24.04
             platform: linux
             artifact: reformed-desktop-linux-x86_64.AppImage
+            upload-name: release-desktop-linux-x86_64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 75
     steps:
@@ -548,6 +557,7 @@ jobs:
         env:
           VERSION: ${{ needs.qualify.outputs.version }}
           ARTIFACT: ${{ matrix.artifact }}
+          LIPO_ARCH: ${{ matrix.lipo-arch }}
         run: |
           ver="${VERSION#v}"
           if [[ ! "${ver}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -573,15 +583,28 @@ jobs:
           trap 'hdiutil detach "${mnt}" -quiet || true' EXIT
           mounted_app="${mnt}/Reformed Agent Desktop.app"
           plutil -lint "${mounted_app}/Contents/Info.plist"
+          test -n "${LIPO_ARCH}"
           for bin in reformed-desktop reformed; do
-            lipo -archs "${mounted_app}/Contents/MacOS/${bin}" | grep -Fw arm64
+            test "$(lipo -archs "${mounted_app}/Contents/MacOS/${bin}")" = "${LIPO_ARCH}"
           done
           for res in LICENSE NOTICE UPSTREAM_ATTRIBUTION.md icon.icns; do
             test -s "${mounted_app}/Contents/Resources/${res}"
           done
           HERMES_HOME="${RUNNER_TEMP}/desktop-smoke-home" "${mounted_app}/Contents/MacOS/reformed-desktop" --version | grep -F "${ver}"
           HERMES_HOME="${RUNNER_TEMP}/desktop-smoke-home" "${mounted_app}/Contents/MacOS/reformed" --version | grep -F "${ver}"
-          HERMES_HOME="${RUNNER_TEMP}/desktop-smoke-home" "${mounted_app}/Contents/MacOS/reformed-desktop" --exit-after-first-frame
+      # Separate step so a window that never renders a first frame fails in
+      # minutes instead of waiting for the 75-minute job timeout.
+      - name: Smoke the DMG app's first frame
+        if: matrix.platform == 'macos'
+        timeout-minutes: 3
+        env:
+          ARTIFACT: ${{ matrix.artifact }}
+        run: |
+          mnt="${RUNNER_TEMP}/dmg-first-frame"
+          mkdir -p "${mnt}"
+          hdiutil attach -readonly -nobrowse -mountpoint "${mnt}" "dist/${ARTIFACT}"
+          trap 'hdiutil detach "${mnt}" -quiet || true' EXIT
+          HERMES_HOME="${RUNNER_TEMP}/desktop-smoke-home" "${mnt}/Reformed Agent Desktop.app/Contents/MacOS/reformed-desktop" --exit-after-first-frame
       - name: Package and smoke Linux AppImage (appimagetool 1.9.1 + pinned runtime 20251108)
         if: matrix.platform == 'linux'
         env:
@@ -646,7 +669,7 @@ jobs:
       - name: Upload desktop package artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-desktop-${{ matrix.platform }}
+          name: ${{ matrix.upload-name }}
           if-no-files-found: error
           path: dist/${{ matrix.artifact }}
 
@@ -760,6 +783,7 @@ jobs:
           for expected in \
             reformed-desktop-windows-x86_64.msi \
             reformed-desktop-macos-aarch64.dmg \
+            reformed-desktop-macos-x86_64.dmg \
             reformed-desktop-linux-x86_64.AppImage; do
             if [ ! -f "dist/${expected}" ] || [ ! -s "dist/${expected}" ]; then
               echo "::error::Expected non-empty desktop package dist/${expected} is missing."
@@ -767,8 +791,8 @@ jobs:
             fi
           done
           count="$(find dist -maxdepth 1 \( -name '*.msi' -o -name '*.dmg' -o -name '*.AppImage' \) | wc -l)"
-          if [ "${count}" -ne 3 ]; then
-            echo "::error::Expected exactly 3 desktop packages, found ${count}."
+          if [ "${count}" -ne 4 ]; then
+            echo "::error::Expected exactly 4 desktop packages, found ${count}."
             exit 1
           fi
           cp scripts/install.sh scripts/install.ps1 Formula/reformed-agent.rb security/release-sbom.cdx.json security/release-desktop-sbom.cdx.json security/release-desktop-appimage-sbom.cdx.json dist/
@@ -1145,7 +1169,7 @@ jobs:
           name: signed-release
           path: dist
       - name: Publish release assets
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           fail_on_unmatched_files: true
           files: dist/*

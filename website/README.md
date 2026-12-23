@@ -1,6 +1,13 @@
 # Reformed Agent documentation
 
 Use Node.js 26 to match the [Docs workflow](../.github/workflows/docs.yml).
+The minimum version is 22.12.0. For a sparse checkout, include the
+[shared HTML adapter](../plugins/platforms/photon/sidecar/domutils-compat/).
+It lives with Photon so the sidecar can install on its own. Both packages
+use it for older HTML selectors. Update both lockfiles together and run
+the site and [sidecar tests](../plugins/platforms/photon/sidecar/metadata.test.mjs)
+when changing it.
+
 From `website/`, install the locked dependencies and start the local site.
 
 ```sh
@@ -12,6 +19,16 @@ Run `npm run typecheck` to check the site configuration, then `npm run build`
 to check links and anchors and write the site to `build/`. Preview that build
 with `npm run serve`. The prebuild script copies the installers from
 [scripts](../scripts/) and writes their SHA-256 checksums.
+
+## Check story filters
+
+The production build tests filter selection, resets and the selected palette. It excludes
+the gallery and the interactive check. To test both themes in a browser, copy
+`tests/story-filters.mdx` into `docs/guides/` and run `npm start`. Open
+`/reformed-agent/guides/story-filters` and select **Check filters** in each theme. The
+check selects and resets both filters, then verifies the pressed state
+and rendered colours. Tab through the selected filters to check the focus
+outline. Remove the copy afterwards. The production build excludes it.
 
 ## Update a skill page
 
