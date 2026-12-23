@@ -1,8 +1,6 @@
 # Spotify
 
-Hermes can control Spotify directly — playback, queue, search, playlists, saved tracks/albums, and listening history — using Spotify's official Web API with PKCE OAuth. Tokens are stored in `~/.hermes/auth.json` and refreshed automatically on 401; you only log in once per machine.
-
-Unlike Hermes' built-in OAuth integrations (Google, GitHub Copilot, Codex), Spotify requires every user to register their own lightweight developer app. Spotify does not let third parties ship a public OAuth app that anyone can use. It takes about two minutes and `hermes auth spotify` walks you through it.
+Hermes can control Spotify directly — playback, queue, search, playlists, saved tracks/albums, and listening history — using Spotify's official Web API. You give Hermes a Spotify access token. Hermes does not sign in to Spotify or refresh the token for you.
 
 ## Prerequisites
 
@@ -12,75 +10,29 @@ Unlike Hermes' built-in OAuth integrations (Google, GitHub Copilot, Codex), Spot
 
 ## Setup
 
-### One-shot: `hermes tools`
+### 1. Get an access token
 
-The fastest path. Run:
+Create an app at [developer.spotify.com/dashboard](https://developer.spotify.com/dashboard) and use one of [Spotify's authorisation flows](https://developer.spotify.com/documentation/web-api/concepts/authorization) to get a user access token. Request the [scopes](https://developer.spotify.com/documentation/web-api/concepts/scopes) for the tools you want to use. If the token has fewer scopes than a tool needs, that tool's calls fail with 403.
 
-```bash
-hermes tools
-```
+### 2. Give the token to Hermes
 
-Scroll to `🎵 Spotify`, press space to toggle it on, then `s` to save. Hermes drops you straight into the OAuth flow — if you don't have a Spotify app yet, it walks you through creating one inline. Once you finish, the toolset is enabled AND authenticated in one pass.
-
-If you prefer to do the steps separately (or you're re-authing later), use the two-step flow below.
-
-### Two-step flow
-
-#### 1. Enable the toolset
+Add it to `~/.reformed-agent/.env`:
 
 ```bash
-hermes tools
+HERMES_SPOTIFY_ACCESS_TOKEN=your-access-token
 ```
 
-Toggle `🎵 Spotify` on, save, and when the inline wizard opens, dismiss it (Ctrl+C). The toolset stays on; only the auth step is deferred.
+`SPOTIFY_ACCESS_TOKEN` works too. If neither is set, Hermes reads `providers.spotify.access_token` from `~/.reformed-agent/auth.json`.
 
-#### 2. Run the login wizard
+Restart Hermes after you change the token. When Spotify stops accepting it, get a new one and replace it.
 
-```bash
-hermes auth spotify
-```
+### 3. Enable the toolset
 
-The 7 Spotify tools only appear in the agent's toolset after step 1 — they're off by default so users who don't want them don't ship extra tool schemas on every API call.
-
-If no `HERMES_SPOTIFY_CLIENT_ID` is set, Hermes walks you through the app registration inline:
-
-1. Opens `https://developer.spotify.com/dashboard` in your browser
-2. Prints the exact values to paste into Spotify's "Create app" form
-3. Prompts you for the Client ID you get back
-4. Saves it to `~/.hermes/.env` so future runs skip this step
-5. Continues straight into the OAuth consent flow
-
-After you approve, tokens are written under `providers.spotify` in `~/.hermes/auth.json`. The active inference provider is NOT changed — Spotify auth is independent of your LLM provider.
-
-### Creating the Spotify app (what the wizard asks for)
-
-When the dashboard opens, click **Create app** and fill in:
-
-| Field | Value |
-|-------|-------|
-| App name | anything (e.g. `hermes-agent`) |
-| App description | anything (e.g. `personal Hermes integration`) |
-| Website | leave blank |
-| Redirect URI | `http://127.0.0.1:43827/spotify/callback` |
-| Which API/SDKs? | check **Web API** |
-
-Agree to the terms and click **Save**. On the next page click **Settings** → copy the **Client ID** and paste it into the Hermes prompt. That's the only value Hermes needs — PKCE doesn't use a client secret.
-
-### Running over SSH / in a headless environment
-
-If `SSH_CLIENT` or `SSH_TTY` is set, Hermes skips the automatic browser open during both the wizard and the OAuth step. Copy the dashboard URL and the authorization URL Hermes prints, open them in a browser on your local machine, and proceed normally — the local HTTP listener still runs on the remote host on port 43827. If you need to reach it through an SSH tunnel, forward that port: `ssh -L 43827:127.0.0.1:43827 remote`.
-
-## Verify
-
-```bash
-hermes auth status spotify
-```
-
-Shows whether tokens are present and when the access token expires. Refresh is automatic: when any Spotify API call returns 401, the client exchanges the refresh token and retries once. Refresh tokens persist across Hermes restarts, so you only re-auth if you revoke the app in your Spotify account settings or run `hermes auth logout spotify`.
+Add `spotify` to your enabled toolsets in `~/.reformed-agent/config.yaml`.
 
 ## Using it
 
-Once logged in, the agent has access to 7 Spotify tools. You talk to the agent naturally — it picks the right tool and action. For the best behavior, the agent loads a companion skill that teaches canonical usage patterns (single-search-then-play, when not to preflight `get_state`, etc.).
+Once the token is set, the agent has access to 7 Spotify tools. You talk to the agent naturally — it picks the right tool and action. For the best behavior, the agent loads a companion skill that teaches canonical usage patterns (single-search-then-play, when not to preflight `get_state`, etc.).
 
 ```
 > play some miles davis
@@ -207,11 +159,7 @@ Full cron reference: [Cron Jobs](./cron).
 
 ## Sign out
 
-```bash
-hermes auth logout spotify
-```
-
-Removes tokens from `~/.hermes/auth.json`. To also clear the app config, delete `HERMES_SPOTIFY_CLIENT_ID` (and `HERMES_SPOTIFY_REDIRECT_URI` if you set it) from `~/.hermes/.env`, or run the wizard again.
+Remove the token from `~/.reformed-agent/.env`, and `providers.spotify` from `~/.reformed-agent/auth.json` if you put it there.
 
 To revoke the app on Spotify's side, visit [Apps connected to your account](https://www.spotify.com/account/apps/) and click **REMOVE ACCESS**.
 
@@ -223,43 +171,14 @@ To revoke the app on Spotify's side, visit [Apps connected to your account](http
 
 **`204 No Content` on `get_currently_playing`** — nothing is currently playing on any device. This is Spotify's normal response, not an error; Hermes surfaces it as an explanatory empty result (`is_playing: false`).
 
-**`INVALID_CLIENT: Invalid redirect URI`** — the redirect URI in your Spotify app settings doesn't match what Hermes is using. The default is `http://127.0.0.1:43827/spotify/callback`. Either add that to your app's allowed redirect URIs, or set `HERMES_SPOTIFY_REDIRECT_URI` in `~/.hermes/.env` to whatever you registered.
-
 **`429 Too Many Requests`** — Spotify's rate limit. Hermes returns a friendly error; wait a minute and retry. If this persists, you're probably running a tight loop in a script — Spotify's quota resets roughly every 30 seconds.
 
-**`401 Unauthorized` keeps coming back** — Your refresh token was revoked (usually because you removed the app from your account, or the app was deleted). Run `hermes auth spotify` again.
-
-**Wizard doesn't open the browser** — If you're over SSH or in a container without a display, Hermes detects it and skips the auto-open. Copy the dashboard URL it prints and open it manually.
-
-## Advanced: custom scopes
-
-By default Hermes requests the scopes needed for every shipped tool. Override if you want to restrict access:
-
-```bash
-hermes auth spotify --scope "user-read-playback-state user-modify-playback-state playlist-read-private"
-```
-
-Scope reference: [Spotify Web API scopes](https://developer.spotify.com/documentation/web-api/concepts/scopes). If you request fewer scopes than a tool needs, that tool's calls will fail with 403.
-
-## Advanced: custom client ID / redirect URI
-
-```bash
-hermes auth spotify --client-id <id> --redirect-uri http://localhost:3000/callback
-```
-
-Or set them permanently in `~/.hermes/.env`:
-
-```
-HERMES_SPOTIFY_CLIENT_ID=<your_id>
-HERMES_SPOTIFY_REDIRECT_URI=http://localhost:3000/callback
-```
-
-The redirect URI must be allow-listed in your Spotify app's settings. The default works for almost everyone — only change it if port 43827 is taken.
+**Spotify authentication failed or expired**: Spotify rejected the token or Hermes has none. Get a new access token, replace the old one and restart Hermes. The error tells you to run `hermes auth spotify`, but that command can't get a token.
 
 ## Where things live
 
 | File | Contents |
 |------|----------|
-| `~/.hermes/auth.json` → `providers.spotify` | access token, refresh token, expiry, scope, redirect URI |
-| `~/.hermes/.env` | `HERMES_SPOTIFY_CLIENT_ID`, optional `HERMES_SPOTIFY_REDIRECT_URI` |
-| Spotify app | owned by you at [developer.spotify.com/dashboard](https://developer.spotify.com/dashboard); contains the Client ID and the redirect URI allow-list |
+| `~/.reformed-agent/.env` | `HERMES_SPOTIFY_ACCESS_TOKEN` or `SPOTIFY_ACCESS_TOKEN` |
+| `~/.reformed-agent/auth.json` → `providers.spotify` | `access_token`, used when neither variable is set |
+| Spotify app | owned by you at [developer.spotify.com/dashboard](https://developer.spotify.com/dashboard) |

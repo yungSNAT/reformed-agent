@@ -1,7 +1,7 @@
 ---
 sidebar_position: 2
 title: "Adding Tools"
-description: "How to add a new tool to Hermes Agent — schemas, handlers, registration, and toolsets"
+description: "How to add a new tool to Hermes Agent: schemas, handlers, registration and toolsets"
 ---
 
 # Adding Tools
@@ -10,201 +10,129 @@ Before writing a tool, ask yourself: **should this be a [skill](creating-skills.
 
 :::warning Built-in Core Tools Only
 This page is for adding a **built-in Hermes tool** to the repository itself.
-If you want a personal, project-local, or otherwise custom tool without
-modifying Hermes core, use the plugin route instead:
-
-- [Plugins](/user-guide/features/plugins)
-
-Default to plugins for most custom tool creation. Only follow this page when
-you explicitly want to ship a new built-in tool in `tools/` and `toolsets.py`.
+If you want a personal or project-local tool without modifying Hermes core,
+connect an [MCP server](/user-guide/features/mcp) instead.
 :::
 
 Make it a **Skill** when the capability can be expressed as instructions + shell commands + existing tools (arXiv search, git workflows, Docker management, PDF processing).
 
-Make it a **Tool** when it requires end-to-end integration with API keys, custom processing logic, binary data handling, or streaming (browser automation, TTS, vision analysis).
+Make it a **Tool** when it requires end-to-end integration with API keys, custom processing logic, binary data handling or streaming (browser automation, TTS, vision analysis).
 
 ## Overview
 
-Adding a tool touches **2 files**:
+Adding a tool touches **4 files** in `crates/hermes-tools/src`:
 
-1. **`tools/your_tool.py`** — handler, schema, check function, `registry.register()` call
-2. **`toolsets.py`** — add tool name to `_HERMES_CORE_TOOLS` (or a specific toolset)
-
-Any `tools/*.py` file with a top-level `registry.register()` call is auto-discovered at startup — no manual import list required.
+1. **`tools/your_tool.rs`**: the handler and its schema
+2. **`tools/mod.rs`**: a `pub mod your_tool;` line
+3. **`register_builtins.rs`**: the registration call
+4. **`toolset.rs`**: the tool name in a toolset
 
 ## Step 1: Create the Built-in Tool File
 
-Every tool file follows the same structure:
+A tool is a type that implements `ToolHandler`:
 
-```python
-# tools/weather_tool.py
-"""Weather Tool -- look up current weather for a location."""
+```rust
+// crates/hermes-tools/src/tools/weather.rs
+//! Weather tool: look up the current weather for a location.
 
-import json
-import os
-import logging
+use async_trait::async_trait;
+use hermes_core::{tool_schema, JsonSchema, ToolError, ToolHandler, ToolSchema};
+use indexmap::IndexMap;
+use serde_json::{json, Value};
 
-logger = logging.getLogger(__name__)
-
-
-# --- Availability check ---
-
-def check_weather_requirements() -> bool:
-    """Return True if the tool's dependencies are available."""
-    return bool(os.getenv("WEATHER_API_KEY"))
-
-
-# --- Handler ---
-
-def weather_tool(location: str, units: str = "metric") -> str:
-    """Fetch weather for a location. Returns JSON string."""
-    api_key = os.getenv("WEATHER_API_KEY")
-    if not api_key:
-        return json.dumps({"error": "WEATHER_API_KEY not configured"})
-    try:
-        # ... call weather API ...
-        return json.dumps({"location": location, "temp": 22, "units": units})
-    except Exception as e:
-        return json.dumps({"error": str(e)})
-
-
-# --- Schema ---
-
-WEATHER_SCHEMA = {
-    "name": "weather",
-    "description": "Get current weather for a location.",
-    "parameters": {
-        "type": "object",
-        "properties": {
-            "location": {
-                "type": "string",
-                "description": "City name or coordinates (e.g. 'London' or '51.5,-0.1')"
-            },
-            "units": {
-                "type": "string",
-                "enum": ["metric", "imperial"],
-                "description": "Temperature units (default: metric)",
-                "default": "metric"
-            }
-        },
-        "required": ["location"]
-    }
+pub fn weather_api_key() -> Option<String> {
+    std::env::var("WEATHER_API_KEY")
+        .ok()
+        .filter(|key| !key.trim().is_empty())
 }
 
+pub struct WeatherHandler;
 
-# --- Registration ---
+#[async_trait]
+impl ToolHandler for WeatherHandler {
+    async fn execute(&self, params: Value) -> Result<String, ToolError> {
+        let location = params
+            .get("location")
+            .and_then(Value::as_str)
+            .ok_or_else(|| ToolError::InvalidParams("Missing 'location'".into()))?;
+        let _key = weather_api_key()
+            .ok_or_else(|| ToolError::ExecutionFailed("WEATHER_API_KEY is not set".into()))?;
+        // ... call the weather API ...
+        Ok(json!({ "location": location, "temp": 22 }).to_string())
+    }
 
-from tools.registry import registry
-
-registry.register(
-    name="weather",
-    toolset="weather",
-    schema=WEATHER_SCHEMA,
-    handler=lambda args, **kw: weather_tool(
-        location=args.get("location", ""),
-        units=args.get("units", "metric")),
-    check_fn=check_weather_requirements,
-    requires_env=["WEATHER_API_KEY"],
-)
+    fn schema(&self) -> ToolSchema {
+        let mut props = IndexMap::new();
+        props.insert(
+            "location".into(),
+            json!({
+                "type": "string",
+                "description": "City name or coordinates (e.g. 'London' or '51.5,-0.1')"
+            }),
+        );
+        tool_schema(
+            "weather",
+            "Get current weather for a location.",
+            JsonSchema::object(props, vec!["location".into()]),
+        )
+    }
+}
 ```
 
 ### Key Rules
 
 :::danger Important
-- Handlers **MUST** return a JSON string (via `json.dumps()`), never raw dicts
-- Errors **MUST** be returned as `{"error": "message"}`, never raised as exceptions
-- The `check_fn` is called when building tool definitions — if it returns `False`, the tool is silently excluded
-- The `handler` receives `(args: dict, **kwargs)` where `args` is the LLM's tool call arguments
+- `execute` returns a `String`. Return a JSON string when the result has more than one field
+- Return a problem as a `ToolError`. Do not panic
+- `params` holds the model's tool call arguments, so check each one
+- The tool's name and description come from `schema()`
 :::
 
-## Step 2: Add the Built-in Tool to a Toolset
+## Step 2: Register the Tool
 
-In `toolsets.py`, add the tool name:
+Add a call in `register_builtin_tools_with_data_dir` in `register_builtins.rs`. Use `reg` for a tool that is always available. Use `reg_with_check` when the tool needs something, such as an API key:
 
-```python
-# If it should be available on all platforms (CLI + messaging):
-_HERMES_CORE_TOOLS = [
-    ...
-    "weather",  # <-- add here
-]
-
-# Or create a new standalone toolset:
-"weather": {
-    "description": "Weather lookup tools",
-    "tools": ["weather"],
-    "includes": []
-},
+```rust
+reg_with_check(
+    registry,
+    "weather",
+    Arc::new(crate::tools::weather::WeatherHandler),
+    "🌤️",
+    vec!["WEATHER_API_KEY".into()],
+    Arc::new(|| crate::tools::weather::weather_api_key().is_some()),
+);
 ```
 
-## ~~Step 3: Add Discovery Import~~ (No longer needed)
+The arguments are the registry, the toolset, the handler, an emoji, the environment variables that the tool needs and the check. When the check returns `false`, the model does not see the tool.
 
-Tool modules with a top-level `registry.register()` call are auto-discovered by `discover_builtin_tools()` in `tools/registry.py`. No manual import list to maintain — just create your file in `tools/` and it's picked up at startup.
+## Step 3: Add the Tool to a Toolset
 
-## Async Handlers
+In `toolset.rs`, add a constant and register it beside the other built-in toolsets:
 
-If your handler needs async code, mark it with `is_async=True`:
-
-```python
-async def weather_tool_async(location: str) -> str:
-    async with aiohttp.ClientSession() as session:
-        ...
-    return json.dumps(result)
-
-registry.register(
-    name="weather",
-    toolset="weather",
-    schema=WEATHER_SCHEMA,
-    handler=lambda args, **kw: weather_tool_async(args.get("location", "")),
-    check_fn=check_weather_requirements,
-    is_async=True,  # registry calls _run_async() automatically
-)
+```rust
+/// Weather lookup tools.
+pub const TOOLSET_WEATHER: &[&str] = &["weather"];
 ```
 
-The registry handles async bridging transparently — you never call `asyncio.run()` yourself.
+Then add `"weather"` to the list of the `hermes-cli` toolset in the same file. The model sees only the toolsets in that list, or the ones that a user names under `platform_toolsets` in `config.yaml`. The other platforms have lists of their own there, such as `hermes-api-server`.
 
-## Handlers That Need task_id
+To put the tool in a toolset that exists, add its name to that toolset's constant instead.
 
-Tools that manage per-session state receive `task_id` via `**kwargs`:
+## API Keys
 
-```python
-def _handle_weather(args, **kw):
-    task_id = kw.get("task_id")
-    return weather_tool(args.get("location", ""), task_id=task_id)
+A tool reads its key from the environment, so a user sets it in `~/.reformed-agent/.env`:
 
-registry.register(
-    name="weather",
-    ...
-    handler=_handle_weather,
-)
+```
+WEATHER_API_KEY=your-key
 ```
 
-## Agent-Loop Intercepted Tools
-
-Some tools (`todo`, `memory`, `session_search`, `delegate_task`) need access to per-session agent state. These are intercepted by `run_agent.py` before reaching the registry. The registry still holds their schemas, but `dispatch()` returns a fallback error if the intercept is bypassed.
-
-## Optional: Setup Wizard Integration
-
-If your tool requires an API key, add it to `hermes_cli/config.py`:
-
-```python
-OPTIONAL_ENV_VARS = {
-    ...
-    "WEATHER_API_KEY": {
-        "description": "Weather API key for weather lookup",
-        "prompt": "Weather API key",
-        "url": "https://weatherapi.com/",
-        "tools": ["weather"],
-        "password": True,
-    },
-}
-```
+Add the variable to `website/docs/reference/environment-variables.md`. Also add it to the lists in `crates/hermes-core/src/subprocess_env.rs`, so that shell commands which the agent runs do not receive the key.
 
 ## Checklist
 
-- [ ] Tool file created with handler, schema, check function, and registration
-- [ ] Added to appropriate toolset in `toolsets.py`
-- [ ] Confirmed this really should be a built-in/core tool and not a plugin
-- [ ] Handler returns JSON strings, errors returned as `{"error": "..."}`
-- [ ] Optional: API key added to `OPTIONAL_ENV_VARS` in `hermes_cli/config.py`
-- [ ] Optional: Added to `toolset_distributions.py` for batch processing
-- [ ] Tested with `hermes chat -q "Use the weather tool for London"`
+- [ ] The handler is in `tools/` and `tools/mod.rs` names it
+- [ ] The tool is registered in `register_builtins.rs`, with a check if it needs a key
+- [ ] The name is in a toolset in `toolset.rs`, and the toolset is in the list of each platform that needs it
+- [ ] Bad arguments and failures return a `ToolError`
+- [ ] New keys are in `subprocess_env.rs` and in the environment variable reference
+- [ ] The tool has tests

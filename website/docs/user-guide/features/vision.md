@@ -11,15 +11,13 @@ Hermes Agent supports **multimodal vision** — you can paste images from your c
 
 ## How It Works
 
-1. Copy an image to your clipboard (screenshot, browser image, etc.)
-2. Attach it using one of the methods below
-3. Type your question and press Enter
-4. The image appears as a `[📎 Image #1]` badge above the input
-5. On submit, the image is sent to the model as a vision content block
+1. Attach an image with `/image <path>`
+2. Type your question and press Enter
+3. Hermes adds the image's path to that message
 
-You can attach multiple images before sending — each gets its own badge. Press `Ctrl+C` to clear all attached images.
+In the CLI, Hermes holds 1 image for your next message. Another `/image <path>` replaces it. Run `/image clear` to remove it. `Ctrl+C` does not clear the image: it closes the CLI.
 
-Images are saved to `~/.hermes/images/` as PNG files with timestamped filenames.
+Images are saved to `~/.reformed-agent/images/` as PNG files with timestamped filenames.
 
 ## Paste Methods
 
@@ -201,4 +199,4 @@ When a user attaches an image — from the CLI clipboard, the gateway (Telegram/
 
 You don't configure this — Hermes looks up your current model's capability in the provider metadata and picks the right path automatically. The practical effect: you can switch between vision and non-vision models mid-session and image handling "just works" without changing your workflow. Text-only models get coherent context about the image rather than a broken multimodal payload they'd have to reject.
 
-Which auxiliary model handles the text-description path is configurable under `auxiliary.vision` — see [Auxiliary Models](/user-guide/configuration#auxiliary-models).
+`AUXILIARY_VISION_PROVIDER` and `AUXILIARY_VISION_MODEL` set which auxiliary model handles the text-description path — see [Auxiliary Tasks](/user-guide/features/fallback-providers#auxiliary-tasks).

@@ -13,14 +13,13 @@ Hermes Agent includes a full browser automation toolset with multiple backend op
 - **Browser Use cloud mode** via [Browser Use](https://browser-use.com) as an alternative cloud browser provider
 - **Firecrawl cloud mode** via [Firecrawl](https://firecrawl.dev) for cloud browsers with built-in scraping
 - **Camofox local mode** via [Camofox](https://github.com/jo-inc/camofox-browser) for local anti-detection browsing (Firefox-based fingerprint spoofing)
-- **Local Chrome via CDP** — connect browser tools to your own Chrome instance using `/browser connect`
-- **Local browser mode** via the `agent-browser` CLI and a local Chromium installation
+- **Local Chrome via CDP** — connect browser tools to your own Chrome instance using `/browser connect` or `/browser launch`
 
 In all modes, the agent can navigate websites, interact with page elements, fill forms, and extract information.
 
 ## Overview
 
-Pages are represented as **accessibility trees** (text-based snapshots), making them ideal for LLM agents. Interactive elements get ref IDs (like `@e1`, `@e2`) that the agent uses for clicking and typing.
+Pages are represented as **accessibility trees** (text-based snapshots), making them ideal for LLM agents. The agent uses CSS selectors to click and type.
 
 Key capabilities:
 
@@ -28,7 +27,7 @@ Key capabilities:
 - **Local Chrome integration** — attach to your running Chrome via CDP for hands-on browsing
 - **Built-in stealth** — random fingerprints, CAPTCHA solving, residential proxies (Browserbase)
 - **Session isolation** — each task gets its own browser session
-- **Automatic cleanup** — inactive sessions are closed after a timeout
+- **Automatic cleanup** — the messaging gateway releases a chat's browser after 5 minutes without use
 - **Vision analysis** — screenshot + AI analysis for visual understanding
 
 ## Setup
@@ -42,7 +41,7 @@ If you have a paid [Nous Portal](https://portal.nousresearch.com) subscription, 
 To use Browserbase-managed cloud browsers, add:
 
 ```bash
-# Add to ~/.hermes/.env
+# Add to ~/.reformed-agent/.env
 BROWSERBASE_API_KEY=***
 BROWSERBASE_PROJECT_ID=your-project-id-here
 ```
@@ -54,7 +53,7 @@ Get your credentials at [browserbase.com](https://browserbase.com).
 To use Browser Use as your cloud browser provider, add:
 
 ```bash
-# Add to ~/.hermes/.env
+# Add to ~/.reformed-agent/.env
 BROWSER_USE_API_KEY=***
 ```
 
@@ -65,7 +64,7 @@ Get your API key at [browser-use.com](https://browser-use.com). Browser Use prov
 To use Firecrawl as your cloud browser provider, add:
 
 ```bash
-# Add to ~/.hermes/.env
+# Add to ~/.reformed-agent/.env
 FIRECRAWL_API_KEY=fc-***
 ```
 
@@ -86,39 +85,26 @@ FIRECRAWL_API_URL=http://localhost:3002
 FIRECRAWL_BROWSER_TTL=600
 ```
 
-### Hybrid routing: cloud for public URLs, local for LAN/localhost
+### Private and local addresses
 
-When a cloud provider is configured, Hermes auto-spawns a **local Chromium sidecar**
-for URLs that resolve to a private/loopback/LAN address (`localhost`, `127.0.0.1`,
-`192.168.x.x`, `10.x.x.x`, `172.16-31.x.x`, `*.local`, `*.lan`, `*.internal`,
-IPv6 loopback `::1`, link-local `169.254.x.x`). Public URLs continue to use the
-cloud provider in the same conversation.
+`browser_navigate` refuses a URL that resolves to a private or internal address
+when you use a cloud provider, or when `CHROME_CDP_URL` or `BROWSER_CDP_URL` is
+set. `/browser connect` and `/browser launch` set `CHROME_CDP_URL`. The error
+starts with `Blocked: URL targets a private or internal address`.
 
-This solves the common "I'm developing locally but using Browserbase" workflow —
-the agent can screenshot your dashboard at `http://localhost:3000` AND scrape
-`https://github.com` without you switching providers or disabling the SSRF guard.
-The cloud provider never sees the private URL.
-
-The feature is **on by default**. To disable it (all URLs go to the configured
-cloud provider, as before):
+To allow these addresses, set:
 
 ```yaml
-# ~/.hermes/config.yaml
-browser:
-  cloud_provider: browserbase
-  auto_local_for_private_urls: false
+# ~/.reformed-agent/config.yaml
+security:
+  allow_private_urls: true
 ```
 
-With auto-routing disabled, private URLs are rejected with
-`"Blocked: URL targets a private or internal address"` unless you also set
-`browser.allow_private_urls: true` (which lets the cloud provider attempt them —
-usually won't work since Browserbase etc. can't reach your LAN).
+`HERMES_ALLOW_PRIVATE_URLS` takes priority over this setting. A cloud browser
+usually still can't reach your LAN.
 
-Requirements: the local sidecar uses the same `agent-browser` CLI as pure local
-mode, so you need it installed (`hermes setup tools → Browser Automation`
-auto-installs it). Post-navigation redirects from a public URL onto a private
-address are still blocked (you can't use a redirect-to-internal trick to reach
-your LAN through the public path).
+You don't need this setting for Chrome on its default debugging port, 9222, when
+neither of those variables is set and the terminal backend is `local`.
 
 ### Camofox local mode
 
@@ -179,65 +165,18 @@ make down
 # then run the custom docker run command above
 ```
 
-Then set in `~/.hermes/.env`:
+Then set in `~/.reformed-agent/.env`:
 
 ```bash
 CAMOFOX_URL=http://localhost:9377
+CAMOFOX_CDP_URL=http://localhost:9222
 ```
 
-Or configure via `hermes tools` → Browser Automation → Camofox.
+`CAMOFOX_URL` selects Camofox when you have not set a CDP endpoint, a `browser.cloud_provider` or the credentials of Browserbase or Browser Use. To select Camofox whatever else is set, use `HERMES_BROWSER_BACKEND=camofox`.
 
-When `CAMOFOX_URL` is set, all browser tools automatically route through Camofox instead of Browserbase or agent-browser.
+Hermes sends its browser commands to the CDP endpoint in `CAMOFOX_CDP_URL`, not to `CAMOFOX_URL`. If `CAMOFOX_CDP_URL` is unset, it uses `CHROME_CDP_URL`, then `BROWSER_CDP_URL`, then `http://localhost:9222`.
 
-#### Persistent browser sessions
-
-By default, each Camofox session gets a random identity — cookies and logins don't survive across agent restarts. To enable persistent browser sessions, add the following to `~/.hermes/config.yaml`:
-
-```yaml
-browser:
-  camofox:
-    managed_persistence: true
-```
-
-Then fully restart Hermes so the new config is picked up.
-
-:::warning Nested path matters
-Hermes reads `browser.camofox.managed_persistence`, **not** a top-level `managed_persistence`. A common mistake is writing:
-
-```yaml
-# ❌ Wrong — Hermes ignores this
-managed_persistence: true
-```
-
-If the flag is placed at the wrong path, Hermes silently falls back to a random ephemeral `userId` and your login state will be lost on every session.
-:::
-
-##### What Hermes does
-- Sends a deterministic profile-scoped `userId` to Camofox so the server can reuse the same Firefox profile across sessions.
-- Skips server-side context destruction on cleanup, so cookies and logins survive between agent tasks.
-- Scopes the `userId` to the active Hermes profile, so different Hermes profiles get different browser profiles (profile isolation).
-
-##### What Hermes does not do
-- It does not force persistence on the Camofox server. Hermes only sends a stable `userId`; the server must honor it by mapping that `userId` to a persistent Firefox profile directory.
-- If your Camofox server build treats every request as ephemeral (e.g. always calls `browser.newContext()` without loading a stored profile), Hermes cannot make those sessions persist. Make sure you are running a Camofox build that implements userId-based profile persistence.
-
-##### Verify it's working
-
-1. Start Hermes and your Camofox server.
-2. Open Google (or any login site) in a browser task and sign in manually.
-3. End the browser task normally.
-4. Start a new browser task.
-5. Open the same site again — you should still be signed in.
-
-If step 5 logs you out, the Camofox server isn't honoring the stable `userId`. Double-check your config path, confirm you fully restarted Hermes after editing `config.yaml`, and verify your Camofox server version supports persistent per-user profiles.
-
-##### Where state lives
-
-Hermes derives the stable `userId` from the profile-scoped directory `~/.hermes/browser_auth/camofox/` (or the equivalent under `$HERMES_HOME` for non-default profiles). The actual browser profile data lives on the Camofox server side, keyed by that `userId`. To fully reset a persistent profile, clear it on the Camofox server and remove the corresponding Hermes profile's state directory.
-
-#### VNC live view
-
-When Camofox runs in headed mode (with a visible browser window), it exposes a VNC port in its health check response. Hermes automatically discovers this and includes the VNC URL in navigation responses, so the agent can share a link for you to watch the browser live.
+If Camofox runs in Docker and must open pages on the host, set `CAMOFOX_REWRITE_LOOPBACK_URLS=true`. Hermes then replaces `localhost` in a URL with `host.docker.internal`, or with the name in `CAMOFOX_LOOPBACK_HOST_ALIAS`.
 
 ### Local Chrome via CDP (`/browser connect`)
 
@@ -250,13 +189,15 @@ Instead of a cloud provider, you can attach Hermes browser tools to your own run
 In the CLI, use:
 
 ```
-/browser connect              # Connect to Chrome at ws://localhost:9222
-/browser connect ws://host:port  # Connect to a specific CDP endpoint
 /browser status               # Check current connection
-/browser disconnect            # Detach and return to cloud/local mode
+/browser launch               # Start Chrome with debugging on port 9222 and connect
+/browser launch 9333          # Use another port
+/browser connect              # Connect to Chrome at http://127.0.0.1:9222
+/browser connect ws://host:port  # Connect to a specific CDP endpoint
+/browser disconnect           # Forget the saved endpoint
 ```
 
-If Chrome isn't already running with remote debugging, Hermes will attempt to auto-launch it with `--remote-debugging-port=9222`.
+`/browser connect` does not start Chrome. If Chrome isn't already running with remote debugging, use `/browser launch`. Both commands save the endpoint as `CHROME_CDP_URL` in `~/.reformed-agent/.env`, so it also applies to later sessions.
 
 :::tip
 To start Chrome manually with CDP enabled, use a dedicated user-data-dir so the debug port actually comes up even if Chrome is already running with your normal profile:
@@ -302,7 +243,7 @@ See the MCP guide for the practical setup:
 
 ### Local browser mode
 
-If you do **not** set any cloud credentials and don't use `/browser connect`, Hermes can still use the browser tools through a local Chromium install driven by `agent-browser`.
+If you do **not** set any cloud credentials, `CAMOFOX_URL` or CDP endpoint, the browser tools connect to Chrome's debugging port at `http://localhost:9222`. Set `CHROME_CDP_URL` to use another endpoint. If it is unset, Hermes reads `BROWSER_CDP_URL`.
 
 ### Optional Environment Variables
 
@@ -319,28 +260,17 @@ BROWSERBASE_KEEP_ALIVE=true
 # Custom session timeout in seconds (max 21600 = 6 hours) (default: project default)
 # Examples: 600 (10min), 1800 (30min), 21600 (6h max)
 BROWSERBASE_SESSION_TIMEOUT=1800
-
-# Inactivity timeout before auto-cleanup in seconds (default: 120)
-BROWSER_INACTIVITY_TIMEOUT=120
-```
-
-### Install agent-browser CLI
-
-```bash
-npm install -g agent-browser
-# Or install locally in the repo:
-npm install
 ```
 
 :::info
-The `browser` toolset must be included in your config's `toolsets` list or enabled via `hermes config set toolsets '["hermes-cli", "browser"]'`.
+The `browser` toolset must be included in your config's `toolsets` list.
 :::
 
 ## Available Tools
 
 ### `browser_navigate`
 
-Navigate to a URL. Must be called before any other browser tool. Initializes the Browserbase session.
+Navigate to a URL. Must be called before any other browser tool. With a cloud provider, it also starts the cloud session.
 
 ```
 Navigate to https://github.com/NousResearch
@@ -352,19 +282,14 @@ For simple information retrieval, prefer `web_search` or `web_extract` — they 
 
 ### `browser_snapshot`
 
-Get a text-based snapshot of the current page's accessibility tree. Returns interactive elements with ref IDs like `@e1`, `@e2` for use with `browser_click` and `browser_type`.
-
-- **`full=false`** (default): Compact view showing only interactive elements
-- **`full=true`**: Complete page content
-
-Snapshots over 8000 characters are automatically summarized by an LLM.
+Get a text-based snapshot of the current page's accessibility tree. It takes no parameters.
 
 ### `browser_click`
 
-Click an element identified by its ref ID from the snapshot.
+Click the first element that matches a CSS selector.
 
 ```
-Click @e5 to press the "Sign In" button
+Click button[type="submit"] to sign in
 ```
 
 ### `browser_type`
@@ -372,7 +297,7 @@ Click @e5 to press the "Sign In" button
 Type text into an input field. Clears the field first, then types the new text.
 
 ```
-Type "hermes agent" into the search field @e3
+Type "hermes agent" into the search field input[name="q"]
 ```
 
 ### `browser_scroll`
@@ -411,7 +336,7 @@ The screenshot is saved persistently and the file path is returned alongside the
 What does the chart on this page show?
 ```
 
-Screenshots are stored in `~/.hermes/cache/screenshots/` and automatically cleaned up after 24 hours.
+Screenshots are stored in `~/.reformed-agent/cache/screenshots/` and automatically cleaned up after 24 hours.
 
 ### `browser_console`
 
@@ -423,79 +348,6 @@ Check the browser console for any JavaScript errors
 
 Use `clear=True` to clear the console after reading, so subsequent calls only show new messages.
 
-### `browser_cdp`
-
-Raw Chrome DevTools Protocol passthrough — the escape hatch for browser operations not covered by the other tools. Use for native dialog handling, iframe-scoped evaluation, cookie/network control, or any CDP verb the agent needs.
-
-**Only available when a CDP endpoint is reachable at session start** — meaning `/browser connect` has attached to a running Chrome, or `browser.cdp_url` is set in `config.yaml`. The default local agent-browser mode, Camofox, and cloud providers (Browserbase, Browser Use, Firecrawl) do not currently expose CDP to this tool — cloud providers have per-session CDP URLs but live-session routing is a follow-up.
-
-**CDP method reference:** https://chromedevtools.github.io/devtools-protocol/ — the agent can `web_extract` a specific method's page to look up parameters and return shape.
-
-Common patterns:
-
-```
-# List tabs (browser-level, no target_id)
-browser_cdp(method="Target.getTargets")
-
-# Handle a native JS dialog on a tab
-browser_cdp(method="Page.handleJavaScriptDialog",
-            params={"accept": true, "promptText": ""},
-            target_id="<tabId>")
-
-# Evaluate JS in a specific tab
-browser_cdp(method="Runtime.evaluate",
-            params={"expression": "document.title", "returnByValue": true},
-            target_id="<tabId>")
-
-# Get all cookies
-browser_cdp(method="Network.getAllCookies")
-```
-
-Browser-level methods (`Target.*`, `Browser.*`, `Storage.*`) omit `target_id`. Page-level methods (`Page.*`, `Runtime.*`, `DOM.*`, `Emulation.*`) require a `target_id` from `Target.getTargets`. Each stateless call is independent — sessions do not persist between calls.
-
-**Cross-origin iframes:** pass `frame_id` (from `browser_snapshot.frame_tree.children[]` where `is_oopif=true`) to route the CDP call through the supervisor's live session for that iframe. This is how `Runtime.evaluate` inside a cross-origin iframe works on Browserbase, where stateless CDP connections would hit signed-URL expiry. Example:
-
-```
-browser_cdp(
-  method="Runtime.evaluate",
-  params={"expression": "document.title", "returnByValue": True},
-  frame_id="<frame_id from browser_snapshot>",
-)
-```
-
-Same-origin iframes don't need `frame_id` — use `document.querySelector('iframe').contentDocument` from a top-level `Runtime.evaluate` instead.
-
-### `browser_dialog`
-
-Responds to a native JS dialog (`alert` / `confirm` / `prompt` / `beforeunload`). Before this tool existed, dialogs would silently block the page's JavaScript thread and subsequent `browser_*` calls would hang or throw; now the agent sees pending dialogs in `browser_snapshot` output and responds explicitly.
-
-**Workflow:**
-1. Call `browser_snapshot`. If a dialog is blocking the page, it shows up as `pending_dialogs: [{"id": "d-1", "type": "alert", "message": "..."}]`.
-2. Call `browser_dialog(action="accept")` or `browser_dialog(action="dismiss")`. For `prompt()` dialogs, pass `prompt_text="..."` to supply the response.
-3. Re-snapshot — `pending_dialogs` is empty; the page's JS thread has resumed.
-
-**Detection happens automatically** via a persistent CDP supervisor — one WebSocket per task that subscribes to Page/Runtime/Target events. The supervisor also populates a `frame_tree` field in the snapshot so the agent can see the iframe structure of the current page, including cross-origin (OOPIF) iframes.
-
-**Availability matrix:**
-
-| Backend | Detection via `pending_dialogs` | Response (`browser_dialog` tool) |
-|---|---|---|
-| Local Chrome via `/browser connect` or `browser.cdp_url` | ✓ | ✓ full workflow |
-| Browserbase | ✓ | ✓ full workflow (via injected XHR bridge) |
-| Camofox / default local agent-browser | ✗ | ✗ (no CDP endpoint) |
-
-**How it works on Browserbase.** Browserbase's CDP proxy auto-dismisses real native dialogs server-side within ~10ms, so we can't use `Page.handleJavaScriptDialog`. The supervisor injects a small script via `Page.addScriptToEvaluateOnNewDocument` that overrides `window.alert`/`confirm`/`prompt` with a synchronous XHR. We intercept those XHRs via `Fetch.enable` — the page's JS thread stays blocked on the XHR until we call `Fetch.fulfillRequest` with the agent's response. `prompt()` return values round-trip back into page JS unchanged.
-
-**Dialog policy** is configured in `config.yaml` under `browser.dialog_policy`:
-
-| Policy | Behavior |
-|--------|----------|
-| `must_respond` (default) | Capture, surface in snapshot, wait for explicit `browser_dialog()` call. Safety auto-dismiss after `browser.dialog_timeout_s` (default 300s) so a buggy agent can't stall forever. |
-| `auto_dismiss` | Capture, dismiss immediately. Agent still sees the dialog in `browser_state` history but doesn't have to act. |
-| `auto_accept` | Capture, accept immediately. Useful when navigating pages with aggressive `beforeunload` prompts. |
-
-**Frame tree** inside `browser_snapshot.frame_tree` is capped to 30 frames and OOPIF depth 2 to keep payloads bounded on ad-heavy pages. A `truncated: true` flag surfaces when limits were hit; agents needing the full tree can use `browser_cdp` with `Page.getFrameTree`.
-
 ## Practical Examples
 
 ### Filling Out a Web Form
@@ -505,10 +357,10 @@ User: Sign up for an account on example.com with my email john@example.com
 
 Agent workflow:
 1. browser_navigate("https://example.com/signup")
-2. browser_snapshot()  → sees form fields with refs
-3. browser_type(ref="@e3", text="john@example.com")
-4. browser_type(ref="@e5", text="SecurePass123")
-5. browser_click(ref="@e8")  → clicks "Create Account"
+2. browser_snapshot()  → sees the form fields
+3. browser_type(selector="#email", text="john@example.com")
+4. browser_type(selector="#password", text="SecurePass123")
+5. browser_click(selector="button[type=submit]")  → clicks "Create Account"
 6. browser_snapshot()  → confirms success
 ```
 
@@ -519,20 +371,9 @@ User: What are the top trending repos on GitHub right now?
 
 Agent workflow:
 1. browser_navigate("https://github.com/trending")
-2. browser_snapshot(full=true)  → reads trending repo list
+2. browser_snapshot()  → reads trending repo list
 3. Returns formatted results
 ```
-
-## Session Recording
-
-Automatically record browser sessions as WebM video files:
-
-```yaml
-browser:
-  record_sessions: true  # default: false
-```
-
-When enabled, recording starts automatically on the first `browser_navigate` and saves to `~/.hermes/browser_recordings/` when the session closes. Works in both local and cloud (Browserbase) modes. Recordings older than 72 hours are automatically cleaned up.
 
 ## Stealth Features
 
@@ -551,16 +392,14 @@ If paid features aren't available on your plan, Hermes automatically falls back 
 
 ## Session Management
 
-- Each task gets an isolated browser session via Browserbase
-- Sessions are automatically cleaned up after inactivity (default: 2 minutes)
-- A background thread checks every 30 seconds for stale sessions
-- Emergency cleanup runs on process exit to prevent orphaned sessions
-- Sessions are released via the Browserbase API (`REQUEST_RELEASE` status)
+- In the messaging gateway, each chat gets its own browser session
+- The gateway checks every minute and releases a chat's browser after 5 minutes without use. You can't change this time
+- Browserbase sessions are released via the Browserbase API (`REQUEST_RELEASE` status)
 
 ## Limitations
 
 - **Text-based interaction** — relies on accessibility tree, not pixel coordinates
-- **Snapshot size** — large pages may be truncated or LLM-summarized at 8000 characters
+- **Snapshot size** — a large page gives a large snapshot
 - **Session timeout** — cloud sessions expire based on your provider's plan settings
-- **Cost** — cloud sessions consume provider credits; sessions are automatically cleaned up when the conversation ends or after inactivity. Use `/browser connect` for free local browsing.
+- **Cost** — cloud sessions consume provider credits; the messaging gateway releases them when the chat session ends or after 5 minutes without use. Use `/browser connect` for free local browsing.
 - **No file downloads** — cannot download files from the browser

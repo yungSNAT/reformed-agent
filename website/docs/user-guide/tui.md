@@ -6,37 +6,28 @@ description: "Launch the modern terminal UI for Hermes — mouse-friendly, rich 
 
 # TUI
 
-The TUI is the modern front-end for Hermes — a terminal UI backed by the same Python runtime as the [Classic CLI](cli.md). Same agent, same sessions, same slash commands; a cleaner, more responsive surface for interacting with them.
-
-It's the recommended way to run Hermes interactively.
+The TUI is the modern front-end for Hermes — a terminal UI that works alongside the [Classic CLI](cli.md). Same agent, same sessions, same slash commands; a cleaner, more responsive surface for interacting with them.
 
 ## Launch
 
-```bash
-# Launch the TUI
-hermes --tui
-
-# Resume the latest TUI session (falls back to the latest classic session)
-hermes --tui -c
-hermes --tui --continue
-
-# Resume a specific session by ID or title
-hermes --tui -r 20260409_000000_aa11bb
-hermes --tui --resume "my t0p session"
-
-# Run source directly — skips the prebuild step (for TUI contributors)
-hermes --tui --dev
-```
-
-You can also enable it via env var:
+The TUI runs from a checkout of the repository. Build its gateway once, from the repository root:
 
 ```bash
-export HERMES_TUI=1
-hermes          # now uses the TUI
-hermes chat     # same
+cargo build --release -p hermes-desktop-gateway
 ```
 
-The classic CLI remains available as the default. Anything documented in [CLI Interface](cli.md) — slash commands, quick commands, skill preloading, personalities, multi-line input, interrupts — works in the TUI identically.
+Then install the dependencies and start it:
+
+```bash
+cd ui-tui
+npm install
+npm run build --prefix packages/hermes-ink
+npm start
+```
+
+If the gateway binary is somewhere else, set `HERMES_TUI_GATEWAY_BIN` to its absolute path.
+
+The `hermes` command starts the [Classic CLI](cli.md), not the TUI.
 
 ## Why the TUI
 
@@ -52,21 +43,8 @@ The same [personalities](features/personality.md) apply. Switch mid-session with
 
 ## Requirements
 
-- **Node.js** ≥ 20 — the TUI runs as a subprocess launched from the Python CLI. `hermes doctor` verifies this.
-- **TTY** — like the classic CLI, piping stdin or running in non-interactive environments falls back to single-query mode.
-
-On first launch Hermes installs the TUI's Node dependencies into `ui-tui/node_modules` (one-time, a few seconds). Subsequent launches are fast. If you pull a new Hermes version, the TUI bundle is rebuilt automatically when sources are newer than the dist.
-
-### External prebuild
-
-Distributions that ship a prebuilt bundle (Nix, system packages) can point Hermes at it:
-
-```bash
-export HERMES_TUI_DIR=/path/to/prebuilt/ui-tui
-hermes --tui
-```
-
-The directory must contain `dist/entry.js` and an up-to-date `node_modules`.
+- **Node.js**: the TUI is a Node program.
+- **TTY**: the TUI does not start when stdin is piped or the environment is non-interactive.
 
 ## Keybindings
 
@@ -92,7 +70,7 @@ All slash commands work unchanged. A few are TUI-owned — they produce richer o
 | `/details` | Toggle verbose tool-call details (global or per-section) |
 | `/usage` | Rich token / cost / context panel |
 | `/agents` (alias `/tasks`) | Observability overlay — live subagent tree with kill/pause controls, per-branch cost / token / file rollups, turn-by-turn history |
-| `/reload` | Re-reads `~/.hermes/.env` into the running TUI process so newly added API keys take effect without a restart |
+| `/reload` | Re-reads `~/.reformed-agent/.env` into the running TUI process so newly added API keys take effect without a restart |
 | `/mouse` | Toggle mouse tracking on/off at runtime (also persists to `display.mouse_tracking` in `config.yaml`) |
 
 Every other slash command (including installed skills, quick commands, and personality toggles) works identically to the classic CLI. See [Slash Commands Reference](../reference/slash-commands.md).
@@ -140,15 +118,18 @@ Or in-session: `/indicator emoji` (etc.). Styles ship with matched glyph widths 
 
 ## Auto-resume
 
-By default, `hermes --tui` starts a fresh session each launch. To re-attach to the most recent TUI session automatically (useful when your terminal or SSH connection drops unexpectedly), opt in:
+By default, the TUI starts a fresh session each launch. To resume your most recent conversation instead, set this in `~/.reformed-agent/config.yaml`:
 
-```bash
-export HERMES_TUI_RESUME=1          # most-recent TUI session
-# or:
-export HERMES_TUI_RESUME=<session-id>   # specific session
+```yaml
+display:
+  tui_auto_resume_recent: true
 ```
 
-Unset the variable or pass `--resume <id>` explicitly to override on a per-launch basis.
+To resume a specific session, give its ID when you start the TUI. The ID takes priority over the setting above.
+
+```bash
+HERMES_TUI_RESUME=<session-id> npm start
+```
 
 ## Status line
 
@@ -160,7 +141,7 @@ The TUI's status line tracks agent state in real time:
 | `ready` | Agent is idle, accepting input. |
 | `thinking…` / `running…` | Agent is reasoning or running a tool. |
 | `interrupted` | Current turn was cancelled; press Enter to send again. |
-| `forging session…` / `resuming…` | Initial connect or `--resume` handshake. |
+| `forging session…` / `resuming…` | Connecting, or resuming a session. |
 
 The status line also shows:
 
@@ -169,7 +150,7 @@ The status line also shows:
 
 ## Configuration
 
-The TUI respects all standard Hermes config: `~/.hermes/config.yaml`, profiles, personalities, quick commands, credential pools, memory providers, tool/skill enablement. No TUI-specific config file exists.
+The TUI respects all standard Hermes config: `~/.reformed-agent/config.yaml`, profiles, personalities, quick commands, credential pools, memory providers, tool/skill enablement. No TUI-specific config file exists.
 
 A handful of keys tune the TUI surface specifically:
 
@@ -218,15 +199,9 @@ existing configs keep working unchanged.
 
 ## Sessions
 
-Sessions are shared between the TUI and the classic CLI — both write to the same `~/.hermes/state.db`. You can start a session in one, resume in the other. The session picker surfaces sessions from both sources, with a source tag.
+Sessions are shared between the TUI and the classic CLI — both write to the same `~/.reformed-agent/sessions.db`. You can start a session in one, resume in the other. The session picker surfaces sessions from both sources, with a source tag.
 
 See [Sessions](sessions.md) for lifecycle, search, compression, and export.
-
-## Reverting to the classic CLI
-
-Launching `hermes` (without `--tui`) stays on the classic CLI. To make a machine prefer the TUI, set `HERMES_TUI=1` in your shell profile. To go back, unset it.
-
-If the TUI fails to launch (no Node, missing bundle, TTY issue), Hermes prints a diagnostic and falls back — rather than leaving you stuck.
 
 ## See also
 

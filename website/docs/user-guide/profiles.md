@@ -38,7 +38,7 @@ Creates a fresh profile with bundled skills seeded. Run `mybot setup` to configu
 hermes profile create work --clone
 ```
 
-Copies your current profile's `config.yaml`, `.env`, and `SOUL.md` into the new profile. Same API keys and model, but fresh sessions and memory. Edit `~/.hermes/profiles/work/.env` for different API keys, or `~/.hermes/profiles/work/SOUL.md` for a different personality.
+Copies your current profile's `config.yaml`, `.env`, and `SOUL.md` into the new profile. Same API keys and model, but fresh sessions and memory. Edit `~/.reformed-agent/profiles/work/.env` for different API keys, or `~/.reformed-agent/profiles/work/SOUL.md` for a different personality.
 
 ### Clone everything (`--clone-all`)
 
@@ -72,7 +72,7 @@ coder setup                   # configure coder's settings
 coder gateway start           # start coder's gateway
 coder doctor                  # check coder's health
 coder skills list             # list coder's skills
-coder config set model.default anthropic/claude-sonnet-4
+coder config set model anthropic:claude-sonnet-4-6
 ```
 
 The alias works with every hermes subcommand — it's just `hermes -p <name>` under the hood.
@@ -147,10 +147,10 @@ Each profile has its own `.env` file. Configure a different Telegram/Discord/Sla
 
 ```bash
 # Edit coder's tokens
-nano ~/.hermes/profiles/coder/.env
+nano ~/.reformed-agent/profiles/coder/.env
 
 # Edit assistant's tokens
-nano ~/.hermes/profiles/assistant/.env
+nano ~/.reformed-agent/profiles/assistant/.env
 ```
 
 ### Safety: token locks
@@ -202,14 +202,15 @@ Each profile has its own:
 - **`SOUL.md`** — personality and instructions
 
 ```bash
-coder config set model.default anthropic/claude-sonnet-4
-echo "You are a focused coding assistant." > ~/.hermes/profiles/coder/SOUL.md
+coder config set model anthropic:claude-sonnet-4-6
+echo "You are a focused coding assistant." > ~/.reformed-agent/profiles/coder/SOUL.md
 ```
 
-If you want this profile to work in a specific project by default, also set its own `terminal.cwd`:
+If you want this profile to work in a specific project by default, also set `terminal.cwd` in the profile's `config.yaml`:
 
-```bash
-coder config set terminal.cwd /absolute/path/to/project
+```yaml
+terminal:
+  cwd: /absolute/path/to/project
 ```
 
 ## Updating
@@ -245,7 +246,7 @@ This stops the gateway, removes the systemd/launchd service, removes the command
 Use `--yes` to skip confirmation: `hermes profile delete coder --yes`
 
 :::note
-You cannot delete the default profile (`~/.hermes`). To remove everything, use `hermes uninstall`.
+You cannot delete the default profile (`~/.reformed-agent`). To remove everything, use `hermes uninstall`.
 :::
 
 ## Tab completion
@@ -262,13 +263,13 @@ Add the line to your `~/.bashrc` or `~/.zshrc` for persistent completion. Comple
 
 ## How it works
 
-Profiles use the `HERMES_HOME` environment variable. When you run `coder chat`, the wrapper script sets `HERMES_HOME=~/.hermes/profiles/coder` before launching hermes. Since 119+ files in the codebase resolve paths via `get_hermes_home()`, Hermes state automatically scopes to the profile's directory — config, sessions, memory, skills, state database, gateway PID, logs, and cron jobs.
+Profiles use the `HERMES_HOME` environment variable. When you run `coder chat`, the wrapper script sets `HERMES_HOME=~/.reformed-agent/profiles/coder` before launching hermes. Since 119+ files in the codebase resolve paths via `get_hermes_home()`, Hermes state automatically scopes to the profile's directory — config, sessions, memory, skills, state database, gateway PID, logs, and cron jobs.
 
 This is separate from terminal working directory. Tool execution starts from `terminal.cwd` (or the launch directory when `cwd: "."` on the local backend), not automatically from `HERMES_HOME`.
 
 Local terminal commands also keep your real operating-system `HOME` by default. If you want tools launched from a profile to use an isolated home directory, set `terminal.home_mode: profile`; Hermes will use `$HERMES_HOME/home` for local terminal and `execute_code` subprocesses while still exposing `HERMES_REAL_HOME` for tools that need the host user's original home.
 
-The default profile is simply `~/.hermes` itself. No migration needed — existing installs work identically.
+The default profile is simply `~/.reformed-agent` itself.
 
 ## Sharing profiles as distributions
 

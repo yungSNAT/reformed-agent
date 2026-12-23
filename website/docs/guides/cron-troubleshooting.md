@@ -59,15 +59,15 @@ Delivery targets are case-sensitive and require the correct platform to be confi
 
 | Target | Requires |
 |--------|----------|
-| `telegram` | `TELEGRAM_BOT_TOKEN` in `~/.hermes/.env` |
-| `discord` | `DISCORD_BOT_TOKEN` in `~/.hermes/.env` |
-| `slack` | `SLACK_BOT_TOKEN` in `~/.hermes/.env` |
+| `telegram` | `TELEGRAM_BOT_TOKEN` in `~/.reformed-agent/.env` |
+| `discord` | `DISCORD_BOT_TOKEN` in `~/.reformed-agent/.env` |
+| `slack` | `SLACK_BOT_TOKEN` in `~/.reformed-agent/.env` |
 | `whatsapp` | WhatsApp gateway configured |
 | `signal` | Signal gateway configured |
 | `matrix` | Matrix homeserver configured |
 | `email` | SMTP configured in `config.yaml` |
 | `sms` | SMS provider configured |
-| `local` | Write access to `~/.hermes/cron/output/` |
+| `local` | Write access to `~/.reformed-agent/cron/output/` |
 | `origin` | Delivers to the chat where the job was created |
 
 Other supported platforms include `mattermost`, `homeassistant`, `dingtalk`, `feishu`, `wecom`, `weixin`, `bluebubbles`, `qqbot`, and `webhook`. You can also target a specific chat with `platform:chat_id` syntax (e.g., `telegram:-1001234567890`).
@@ -138,26 +138,29 @@ In this example, `context-skill` loads before `target-skill`.
 If a job ran and failed, you may see error context in:
 
 1. The chat where the job delivers (if delivery succeeded)
-2. `~/.hermes/logs/agent.log` for scheduler messages (or `errors.log` for warnings)
+2. `~/.reformed-agent/logs/agent.log` for scheduler messages (or `errors.log` for warnings)
 3. The job's `last_run` metadata via `hermes cron list`
 
 ### Check 2: Common error patterns
 
 **"No such file or directory" for scripts**
-The `script` path must be an absolute path (or relative to the Hermes config directory). Verify:
+The script must be inside `~/.reformed-agent/scripts/`. Give a path relative to that folder, or the absolute path of a file in it. Verify:
 ```bash
-ls ~/.hermes/scripts/your-script.py   # Must exist
-hermes cron edit <job_id> --script ~/.hermes/scripts/your-script.py
+ls ~/.reformed-agent/scripts/your-script.py   # Must exist
+hermes cron edit <job_id> --script ~/.reformed-agent/scripts/your-script.py
 ```
 
-**"Skill not found" at job execution**
-The skill must be installed on the machine running the scheduler. If you move between machines, skills don't automatically sync — reinstall them with `hermes skills install <skill-name>`.
+**A skill is missing at job execution**
+The skill must be installed on the machine running the scheduler. If it is not, the job still runs: its prompt says `[Skill '<name>' could not be found.]` in place of the skill. If you move between machines, skills don't automatically sync. Reinstall them with `hermes skills install <skill-name>`.
 
 **Job runs but delivers nothing**
 Likely a delivery target issue (see Delivery Failures above) or a silently suppressed response (`[SILENT]`).
 
-**Job hangs or times out**
-The scheduler uses an inactivity-based timeout (default 600s, configurable via `HERMES_CRON_TIMEOUT` env var, `0` for unlimited). The agent can run as long as it's actively calling tools — the timer only fires after sustained inactivity. Long-running jobs should use scripts to handle data collection and deliver only the result.
+**Script times out**
+A job's script has 120 seconds to finish. After that, it stops and the error says `script timed out`. To allow more time, set `HERMES_CRON_SCRIPT_TIMEOUT` to a number of seconds in `~/.reformed-agent/.env`.
+
+**Job runs for a long time**
+There is no time limit on the agent part of a job. A model request fails if the provider sends nothing for 15 minutes. To keep a job short, let a script collect the data and let the agent write only the result.
 
 ### Check 3: Lock contention
 
@@ -171,11 +174,11 @@ ps aux | grep hermes
 
 ### Check 4: Permissions on jobs.json
 
-Jobs are stored in `~/.hermes/cron/jobs.json`. If this file is not readable/writable by your user, the scheduler will fail silently:
+Jobs are stored in `~/.reformed-agent/cron/jobs.json`. If this file is not readable/writable by your user, the scheduler will fail silently:
 
 ```bash
-ls -la ~/.hermes/cron/jobs.json
-chmod 600 ~/.hermes/cron/jobs.json   # Your user should own it
+ls -la ~/.reformed-agent/cron/jobs.json
+chmod 600 ~/.reformed-agent/cron/jobs.json   # Your user should own it
 ```
 
 ---
@@ -213,7 +216,7 @@ hermes skills list                  # Verify installed skills
 If you've worked through this guide and the issue persists:
 
 1. Run the job with `hermes cron run <job_id>` (fires on next gateway tick) and watch for errors in the chat output
-2. Check `~/.hermes/logs/agent.log` for scheduler messages and `~/.hermes/logs/errors.log` for warnings
+2. Check `~/.reformed-agent/logs/agent.log` for scheduler messages and `~/.reformed-agent/logs/errors.log` for warnings
 3. Open an issue at [github.com/NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent) with:
    - The job ID and schedule
    - The delivery target
