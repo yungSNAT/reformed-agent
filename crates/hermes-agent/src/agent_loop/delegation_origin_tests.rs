@@ -156,6 +156,7 @@ fn provider_default_http_base_urls_cover_all_families() {
         ("minimax-cn", "https://api.minimaxi.com/anthropic"),
         ("minimax-oauth", "https://api.minimax.io/anthropic"),
         ("minimax_oauth", "https://api.minimax.io/anthropic"),
+        ("kimi-coding-cn", "https://api.moonshot.cn/v1"),
         (
             "qwen-oauth",
             "https://dashscope.aliyuncs.com/compatible-mode/v1",

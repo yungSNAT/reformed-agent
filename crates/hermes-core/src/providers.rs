@@ -499,6 +499,21 @@ mod tests {
     }
 
     #[test]
+    fn kimi_and_minimax_china_names_read_their_own_keys_first() {
+        assert_eq!(
+            super::provider_api_key_env_vars("kimi-coding-cn", "kimi"),
+            &["KIMI_CN_API_KEY", "KIMI_API_KEY", "MOONSHOT_API_KEY"]
+        );
+        for name in ["minimax-cn", "minimax_cn", "minimax-china"] {
+            assert_eq!(
+                super::provider_api_key_env_vars(name, "minimax-cn"),
+                &["MINIMAX_CN_API_KEY", "MINIMAX_API_KEY"],
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
     fn known_provider_registry_covers_upstream_snapshot_required_ids() {
         let snapshot = load_snapshot();
         let known: BTreeSet<String> = known_providers()

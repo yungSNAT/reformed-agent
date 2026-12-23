@@ -382,6 +382,7 @@ mod tests {
         assert_eq!(normalize_provider_name("google-ai-studio"), "gemini");
         assert_eq!(normalize_provider_name("gmicloud"), "gmi");
         assert_eq!(normalize_provider_name("arcee-ai"), "arcee");
+        assert_eq!(normalize_provider_name("alibaba"), "qwen");
         assert_eq!(normalize_provider_name("mimo"), "xiaomi");
         assert_eq!(normalize_provider_name("minimax_cn"), "minimax-cn");
         assert_eq!(normalize_provider_name("minimax-china"), "minimax-cn");

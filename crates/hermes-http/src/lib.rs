@@ -1189,7 +1189,7 @@ mod tests {
         }
     }
 
-    /// A key and an address saved for each of `names`.
+    /// A key, its variable and an address saved for each of `names`.
     fn config_with_saved_keys(names: &[&str]) -> GatewayConfig {
         let mut config = GatewayConfig::default();
         for name in names {
@@ -1197,6 +1197,7 @@ mod tests {
                 name.to_string(),
                 LlmProviderConfig {
                     api_key: Some(format!("{name}-key")),
+                    api_key_env: Some(format!("{name}-key-env")),
                     base_url: Some(format!("https://{name}.example/anthropic")),
                     ..Default::default()
                 },
@@ -1264,6 +1265,7 @@ mod tests {
                 Some(
                     AuxiliaryMainRuntime::new(provider, "MiniMax-M3")
                         .with_api_key(format!("{saved}-key"))
+                        .with_api_key_env(format!("{saved}-key-env"))
                         .with_base_url(format!("https://{saved}.example/anthropic"))
                 )
             );

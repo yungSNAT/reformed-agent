@@ -100,6 +100,26 @@ fn build_explicit_api_key_provider_covers_all_supported_adapters() {
 }
 
 #[tokio::test]
+async fn copilot_key_test_at_a_remote_address_uses_the_responses_api() {
+    let server = MockServer::start().await;
+    let built = build_explicit_api_key_provider(
+        "copilot",
+        "sk-builder-test",
+        "gpt-5.1",
+        Some(server.uri()),
+        5,
+        HttpTransportPolicy::NoRedirect,
+    )
+    .unwrap();
+    let reply = built
+        .chat_completion(&[Message::user("ping")], &[], None, None, None, None)
+        .await;
+    assert!(reply.is_err(), "the server has no reply to give");
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests[0].url.path(), "/responses");
+}
+
+#[tokio::test]
 async fn verify_built_provider_maps_builder_error_and_redacts_secret() {
     let secret = "sk-unknown-provider-secret-987";
     let res = verify_built_provider(

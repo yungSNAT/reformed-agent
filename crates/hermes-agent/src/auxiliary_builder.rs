@@ -894,6 +894,17 @@ mod tests {
     }
 
     #[test]
+    fn copilot_main_runtime_builds_without_a_saved_address() {
+        for label in ["copilot", "copilot-acp"] {
+            let main = AuxiliaryMainRuntime::new(label, "gpt-4o").with_api_key("fixture-only");
+            assert!(
+                build_main_runtime_candidate(label, "gpt-4o", &main).is_some(),
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
     fn main_runtime_skips_incomplete_configuration_and_unknown_endpoint() {
         let mut builder = AuxiliaryClient::builder();
         let mut summary = AuxiliaryWiringSummary {
