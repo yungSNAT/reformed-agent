@@ -97,7 +97,7 @@ jobs:
 
   deploy:
     if: github.ref == 'refs/heads/main'
-    needs: build
+    needs: [build, settings]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
