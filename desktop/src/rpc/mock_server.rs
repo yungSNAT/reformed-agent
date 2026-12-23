@@ -122,7 +122,7 @@ impl MockGateway {
 
 impl Drop for MockGateway {
     fn drop(&mut self) {
-        self.shutdown.notify_waiters();
+        self.shutdown.notify_one();
     }
 }
 
@@ -196,7 +196,8 @@ impl BlockingMockGateway {
 
 impl Drop for BlockingMockGateway {
     fn drop(&mut self) {
-        self.shutdown.notify_waiters();
+        // Kept for a loop that is busy with a new connection, which `notify_waiters` would miss.
+        self.shutdown.notify_one();
         let handle = self.thread.take().expect("mock thread handle must exist");
         let _ = handle.join();
     }
