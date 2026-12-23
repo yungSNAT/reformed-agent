@@ -102,18 +102,91 @@ async fn todo_tool_reports_bad_requests_and_file_errors() {
     }
     assert!(matches!(
         handler
+            .execute(json!({"action": "create", "title": "Cannot replace a directory"}))
+            .await
+            .unwrap_err(),
+        ToolError::ExecutionFailed(message) if message.starts_with("Cannot read the to-do list ")
+    ));
+    assert!(path.is_dir());
+    assert_eq!(std::fs::read(sentinel).unwrap(), b"preserved");
+
+    let handler = TodoHandler::new(Arc::new(FileTodoBackend::new(
+        temporary.path().join("other.json"),
+    )));
+    assert!(matches!(
+        handler
             .execute(json!({"action": "update", "id": "missing"}))
             .await
             .unwrap_err(),
         ToolError::NotFound(message) if message == "Todo 'missing' not found"
     ));
-    assert!(matches!(
-        handler
-            .execute(json!({"action": "create", "title": "Cannot replace a directory"}))
-            .await
-            .unwrap_err(),
-        ToolError::ExecutionFailed(message) if message.starts_with("Failed to write todos: ")
-    ));
-    assert!(path.is_dir());
-    assert_eq!(std::fs::read(sentinel).unwrap(), b"preserved");
+}
+
+#[tokio::test]
+async fn a_damaged_todo_file_is_reported_and_never_overwritten() {
+    let temporary = tempfile::tempdir().unwrap();
+    let path = temporary.path().join("todos.json");
+    let handler = TodoHandler::new(Arc::new(FileTodoBackend::new(path.clone())));
+    let item = todo_result(&handler, json!({"action": "create", "title": "Keep me"})).await;
+    let whole = tokio::fs::read(&path).await.unwrap();
+    for damaged in [&whole[..whole.len() / 2], b"", b"\xff"] {
+        tokio::fs::write(&path, damaged).await.unwrap();
+        for params in [
+            json!({"action": "create", "title": "Second task"}),
+            json!({"action": "update", "id": item["id"], "status": "completed"}),
+            json!({"action": "list"}),
+        ] {
+            assert!(matches!(
+                handler.execute(params).await.unwrap_err(),
+                ToolError::ExecutionFailed(message) if message.contains("it was left unchanged")
+            ));
+        }
+        assert_eq!(tokio::fs::read(&path).await.unwrap(), damaged);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn running_copies_keep_each_others_items() {
+    let temporary = tempfile::tempdir().unwrap();
+    let path = temporary.path().join("todos.json");
+    // All open before any of them writes, as the terminal and the gateway are.
+    let copies: Vec<_> = (0..8)
+        .map(|_| TodoHandler::new(Arc::new(FileTodoBackend::new(path.clone()))))
+        .collect();
+    let writers: Vec<_> = copies
+        .into_iter()
+        .map(|copy| {
+            tokio::spawn(async move {
+                todo_result(&copy, json!({"action": "create", "title": "Task"})).await;
+                copy
+            })
+        })
+        .collect();
+    for writer in writers {
+        writer.await.unwrap();
+    }
+    let reader = TodoHandler::new(Arc::new(FileTodoBackend::new(path)));
+    let all = todo_result(&reader, json!({"action": "list"})).await;
+    assert_eq!(all["total"], 8);
+}
+
+#[tokio::test]
+async fn a_blank_title_is_refused() {
+    let temporary = tempfile::tempdir().unwrap();
+    let path = temporary.path().join("todos.json");
+    let handler = TodoHandler::new(Arc::new(FileTodoBackend::new(path)));
+    let item = todo_result(&handler, json!({"action": "create", "title": "Named"})).await;
+    for params in [
+        json!({"action": "create", "title": ""}),
+        json!({"action": "create", "title": " \n"}),
+        json!({"action": "update", "id": item["id"], "title": " "}),
+    ] {
+        assert!(matches!(
+            handler.execute(params).await.unwrap_err(),
+            ToolError::InvalidParams(message) if message == "'title' cannot be blank"
+        ));
+    }
+    let all = todo_result(&handler, json!({"action": "list"})).await;
+    assert_eq!(all["total"], 1);
+    assert_eq!(all["todos"][0]["title"], "Named");
 }
