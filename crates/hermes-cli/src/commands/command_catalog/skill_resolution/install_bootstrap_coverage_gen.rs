@@ -60,8 +60,8 @@ fn skill_md(frontmatter_extra: &str) -> Bytes {
 }
 
 #[test]
-fn install_skill_files_writes_files_and_replaces_existing() {
-    if run_isolated("install_skill_files_writes_files_and_replaces_existing") {
+fn replace_skill_files_writes_files_and_replaces_existing() {
+    if run_isolated("replace_skill_files_writes_files_and_replaces_existing") {
         return;
     }
 
@@ -78,7 +78,7 @@ fn install_skill_files_writes_files_and_replaces_existing() {
             Bytes::from_static(b"some notes"),
         ),
     ];
-    let target = install_skill_files(&skills, "demo", &files).expect("install ok");
+    let target = replace_skill_files(&skills, "demo", &files).expect("install ok");
     assert_eq!(target, skills.join("demo"));
     assert!(target.join("SKILL.md").exists());
     assert_eq!(
@@ -86,6 +86,63 @@ fn install_skill_files_writes_files_and_replaces_existing() {
         "some notes"
     );
     assert!(!target.join("stale.txt").exists());
+}
+
+#[test]
+fn install_skill_files_replaces_only_an_unedited_hub_skill() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let skills = tmp.path().join("skills");
+    let files = vec![("SKILL.md".to_string(), skill_md(""))];
+    let install = || install_skill_files(&skills, "demo", &files);
+    let refused = || {
+        let message = install().expect_err("not replaced").to_string();
+        assert!(message.contains("skills uninstall demo"), "{message}");
+    };
+
+    // The first install writes the skill. Nothing records it yet, so it could be the user's own.
+    let target = install().expect("first install");
+    refused();
+    let provenance = SkillInstallProvenance {
+        source: "tap".into(),
+        identifier: "field/notes/demo".into(),
+        trust_level: "trusted".into(),
+        metadata: serde_json::Value::Null,
+    };
+    record_skill_install_in_hub_lock(&skills, "demo", &target, &files, &provenance)
+        .expect("record the install");
+    install().expect("an unedited hub skill can be installed again");
+
+    std::fs::write(target.join("SKILL.md"), "edited").expect("edit the skill");
+    refused();
+    assert_eq!(
+        std::fs::read_to_string(target.join("SKILL.md")).expect("skill kept"),
+        "edited"
+    );
+}
+
+#[test]
+fn local_edits_are_found_against_either_recorded_hash() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let skill = tmp.path().join("demo");
+    assert!(!skill_has_local_edits(&skill, ""), "nothing to keep");
+    std::fs::create_dir(&skill).expect("create skill");
+    std::fs::write(skill.join("SKILL.md"), "installed").expect("write skill");
+    let hashes = [
+        hash_installed_skill_dir(&skill).expect("hash"),
+        format!("md5:{}", hermes_skills::dir_hash(&skill)),
+    ];
+    for hash in &hashes {
+        assert!(!skill_has_local_edits(&skill, hash), "{hash}");
+    }
+    std::fs::write(skill.join("SKILL.md"), "edited").expect("edit skill");
+    for hash in &hashes {
+        assert!(skill_has_local_edits(&skill, hash), "{hash}");
+    }
+    let file = skill.join("SKILL.md");
+    assert!(
+        skill_has_local_edits(&file, &hashes[0]),
+        "a folder that cannot be read counts as edited"
+    );
 }
 
 #[test]
@@ -128,8 +185,8 @@ fn install_skill_files_rejects_unsafe_paths() {
 }
 
 #[test]
-fn install_skill_files_keeps_the_installed_skill_when_a_bundle_is_refused() {
-    if run_isolated("install_skill_files_keeps_the_installed_skill_when_a_bundle_is_refused") {
+fn replace_skill_files_keeps_the_installed_skill_when_a_bundle_is_refused() {
+    if run_isolated("replace_skill_files_keeps_the_installed_skill_when_a_bundle_is_refused") {
         return;
     }
 
@@ -147,7 +204,7 @@ fn install_skill_files_keeps_the_installed_skill_when_a_bundle_is_refused() {
         vec![("README.md".to_string(), Bytes::from_static(b"no skill"))],
         vec![("SKILL.md/child".to_string(), Bytes::from_static(b"x"))],
     ] {
-        assert!(install_skill_files(&skills, "demo", &files).is_err());
+        assert!(replace_skill_files(&skills, "demo", &files).is_err());
         assert_eq!(
             std::fs::read_to_string(installed.join("SKILL.md")).expect("installed kept"),
             "installed"
@@ -404,7 +461,7 @@ fn a_previous_skill_that_cannot_be_removed_is_named_and_the_install_still_succee
     let skills = tmp.path().join("skills");
     install_a_skill_that_cannot_be_removed(&skills);
     let files = vec![("SKILL.md".to_string(), skill_md(""))];
-    let installed = install_skill_files(&skills, "demo", &files);
+    let installed = replace_skill_files(&skills, "demo", &files);
     assert_eq!(leftover_backups(&skills).len(), 1);
     assert_eq!(installed.expect("install succeeds"), skills.join("demo"));
 }

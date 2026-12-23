@@ -128,7 +128,41 @@ async fn fetch_bundle_for_lock_entry(
     fetch_registry_install_source(client, source).await
 }
 
+/// Whether the skill folder `dir` holds anything but the copy recorded as `recorded_hash` when it
+/// was installed. A folder that cannot be read counts as edited, so its files are kept.
+fn skill_has_local_edits(dir: &Path, recorded_hash: &str) -> bool {
+    dir.exists()
+        && match recorded_hash.strip_prefix("md5:") {
+            // The bundled skill sync records this hash for the official skills it finds.
+            Some(md5) => hermes_skills::dir_hash(dir) != md5,
+            None => hash_installed_skill_dir(dir).ok().as_deref() != Some(recorded_hash),
+        }
+}
+
+/// Installs a skill, but never over one the user wrote or edited.
 fn install_skill_files(
+    skills_dir: &std::path::Path,
+    install_name: &str,
+    files: &[(String, Bytes)],
+) -> Result<std::path::PathBuf, AgentError> {
+    let target = skills_dir.join(install_name);
+    let recorded_hash = read_skills_hub_lock(skills_dir)
+        .installed
+        .into_iter()
+        .find(|entry| entry.name == install_name)
+        .map(|entry| entry.content_hash)
+        .unwrap_or_default();
+    if skill_has_local_edits(&target, &recorded_hash) {
+        return Err(AgentError::Config(format!(
+            "{} holds a skill that you wrote or edited, so it was not replaced. To replace it, uninstall it first with `hermes skills uninstall {install_name}`.",
+            target.display()
+        )));
+    }
+    replace_skill_files(skills_dir, install_name, files)
+}
+
+/// Installs a skill over whatever its folder holds.
+fn replace_skill_files(
     skills_dir: &std::path::Path,
     install_name: &str,
     files: &[(String, Bytes)],
