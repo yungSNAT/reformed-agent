@@ -484,7 +484,11 @@ fn corrupt_rebuild_enforces_owner_only_permissions_on_rebuilt_store() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = fs::metadata(&auth).expect("stat rebuilt").permissions().mode() & 0o777;
+        let mode = fs::metadata(&auth)
+            .expect("stat rebuilt")
+            .permissions()
+            .mode()
+            & 0o777;
         assert_eq!(mode, 0o600, "rebuilt store must be owner-only");
     }
 }

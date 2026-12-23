@@ -14,11 +14,11 @@ use tokio::process::Command;
 mod download;
 
 #[cfg(test)]
-use download::VIDEO_DOWNLOAD_MAX_BYTES;
-#[cfg(test)]
 use crate::tools::url_safety::SafeFetchClient;
 use crate::tools::video::VideoBackend;
 use crate::tools::vision::VisionBackend;
+#[cfg(test)]
+use download::VIDEO_DOWNLOAD_MAX_BYTES;
 use hermes_core::{subprocess::CommandNoWindowExt, ToolError};
 
 /// Video backend that samples frames via ffmpeg and calls a vision backend.

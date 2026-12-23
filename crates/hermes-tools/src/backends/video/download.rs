@@ -56,7 +56,10 @@ impl VisionFrameSamplingVideoBackend {
         CheckedGetOptions::new(VIDEO_DOWNLOAD_TIMEOUT, self.max_download_bytes)
     }
 
-    pub(super) async fn download_remote_video(&self, video_url: &str) -> Result<Vec<u8>, ToolError> {
+    pub(super) async fn download_remote_video(
+        &self,
+        video_url: &str,
+    ) -> Result<Vec<u8>, ToolError> {
         let client = self.download_client().map_err(map_video_fetch_error)?;
         let options = self.download_options();
         let (bytes, _) = checked_get_bytes(&client, video_url.trim(), options)
