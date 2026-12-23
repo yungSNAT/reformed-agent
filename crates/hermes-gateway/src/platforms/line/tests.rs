@@ -249,10 +249,18 @@ async fn recorded_fixture_webhook_rejects_bad_sig_oversized_and_closed_channel()
     let adapter = fixture_line_adapter("http://127.0.0.1:9".into());
     let body = sample_line_webhook();
     let sig = sign_line("line-fixture-secret", &body);
-    assert!(adapter
-        .handle_webhook_payload(&body, Some("bad"))
-        .await
-        .is_err());
+    let (tx, mut queue) = mpsc::channel::<IncomingMessage>(8);
+    adapter.set_inbound_sender(tx).await;
+    let forged = sign_line("another-secret", &body);
+    for signature in [None, Some("bad"), Some(forged.as_str())] {
+        let error = adapter
+            .handle_webhook_payload(&body, signature)
+            .await
+            .expect_err("unverified webhook");
+        assert!(matches!(error, super::GatewayError::Auth(_)), "{error}");
+        assert!(queue.try_recv().is_err(), "queued an unverified event");
+    }
+    adapter.stop().await.expect("detach the queue");
     let huge = vec![b'a'; super::MAX_WEBHOOK_BODY_BYTES + 1];
     assert!(adapter
         .handle_webhook_payload(&huge, Some(&sig))
