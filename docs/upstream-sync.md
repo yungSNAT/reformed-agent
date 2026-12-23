@@ -4,7 +4,9 @@ This fork includes automation to keep `main` close to upstream while preserving
 fork-specific history.
 
 The [daily upstream port](agents/daily-upstream-port.md) is the job that works
-through upstream commits after the cursor.
+through upstream commits after the cursor. The
+[parity section of the roadmap](roadmap.md#upstream-parity) says which upstream
+changes to follow and which to decline.
 
 ## Subsystem refresh for v0.23.6
 

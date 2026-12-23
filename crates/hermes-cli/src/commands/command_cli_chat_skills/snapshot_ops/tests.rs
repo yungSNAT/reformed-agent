@@ -170,6 +170,30 @@ fn snapshot_rejects_missing_and_damaged_gzip_trailers_before_publish() {
 }
 
 #[test]
+fn import_replaces_a_skill_that_cannot_be_hard_linked() {
+    let dir = tempfile::tempdir().expect("root");
+    let skills = dir.path().join("skills");
+    fs::create_dir(&skills).expect("skills");
+    let file = skills.join("SKILL.md");
+    fs::write(&file, "replacement").expect("write input");
+    let archive = dir.path().join("skills.tar.gz");
+    export_snapshot(&skills, &archive).expect("export");
+    fs::write(&file, "original").expect("write original");
+    let stage = tempfile::tempdir_in(&skills).expect("stage");
+    let staged = extract_into_stage(File::open(&archive).unwrap(), stage.path()).unwrap();
+    commit_staged_snapshot(stage.path(), &skills, &staged, |_, _| {
+        Err(ErrorKind::Unsupported.into())
+    })
+    .expect("import without a hard link");
+    assert_eq!(fs::read(&file).expect("read skill"), b"replacement");
+
+    // Also exercise the native filesystem through the public entry point.
+    fs::write(&file, "changed again").unwrap();
+    import_snapshot(&skills, &archive).expect("import");
+    assert_eq!(fs::read(&file).expect("read skill"), b"replacement");
+}
+
+#[test]
 fn snapshot_rolls_back_replacements_and_new_paths_after_a_late_publish_error() {
     let dir = tempfile::tempdir().expect("root");
     let skills = dir.path().join("skills");
@@ -186,7 +210,9 @@ fn snapshot_rolls_back_replacements_and_new_paths_after_a_late_publish_error() {
         files: ["a", "b/new", "c"].map(PathBuf::from).into(),
     };
     // The staged copy of c vanished after preflight.
-    let error = commit_staged_snapshot(&stage, &skills, &staged).expect_err("missing source");
+    let error =
+        commit_staged_snapshot(&stage, &skills, &staged, |from, to| fs::hard_link(from, to))
+            .expect_err("missing source");
     assert!(
         error.to_string().contains("Failed to extract archive"),
         "{error}"
@@ -199,6 +225,39 @@ fn snapshot_rolls_back_replacements_and_new_paths_after_a_late_publish_error() {
     }
     assert!(!skills.join("b").exists());
     assert_eq!(fs::read_dir(&skills).expect("skills").count(), 2);
+}
+
+#[test]
+fn snapshot_restores_file_identity_when_link_creation_is_unavailable() {
+    let dir = tempfile::tempdir().unwrap();
+    let skills = dir.path().join("skills");
+    let stage = dir.path().join("stage");
+    fs::create_dir(&skills).unwrap();
+    fs::create_dir(&stage).unwrap();
+    let originals = ["a", "b"].map(|name| {
+        fs::write(skills.join(name), name).unwrap();
+        (name, File::open(skills.join(name)).unwrap())
+    });
+    fs::write(stage.join("a"), "replacement").unwrap();
+    let staged = StagedSnapshot {
+        dirs: BTreeSet::new(),
+        files: ["a", "b"].map(PathBuf::from).into(),
+    };
+    // The first replacement succeeds. The second staged file has disappeared.
+    let err = commit_staged_snapshot(&stage, &skills, &staged, |_, _| {
+        Err(ErrorKind::Unsupported.into())
+    })
+    .unwrap_err();
+    assert!(!err.to_string().contains("Rollback failed"), "{err}");
+    assert!(!stage.join("a").exists());
+    for (name, mut original) in originals {
+        assert_eq!(fs::read_to_string(skills.join(name)).unwrap(), name);
+        fs::write(skills.join(name), "restored").unwrap();
+        let mut content = String::new();
+        original.read_to_string(&mut content).unwrap();
+        assert_eq!(content, "restored");
+    }
+    assert_eq!(fs::read_dir(skills).unwrap().count(), 2);
 }
 
 #[cfg(target_os = "linux")]

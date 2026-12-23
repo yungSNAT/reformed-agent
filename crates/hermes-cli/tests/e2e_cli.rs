@@ -585,6 +585,9 @@ fn e2e_cli_runs_with_one_mib_main_thread_stack() {
     );
 }
 
+#[path = "e2e_cli/query_output.rs"]
+mod query_output;
+
 /// Run `hermes -z <prompt>` with HERMES_HOME `dir` and `env` against a mock
 /// `/chat/completions` that answers with `status` and `body`. stdout is
 /// captured; stderr goes to `stderr`.
@@ -611,11 +614,15 @@ async fn run_oneshot_with(
 ) -> (tempfile::TempDir, std::process::Output) {
     let _server = mock_provider(&dir, config, replies).await;
     let mut command = oneshot_command(dir.path(), env, args);
-    let output =
-        tokio::task::spawn_blocking(move || command.stderr(stderr).output().expect("run hermes"))
-            .await
-            .expect("join");
-    (dir, output)
+    command.stderr(stderr);
+    (dir, run_query_command(command).await)
+}
+
+/// Keep the mock server responsive and preserve explicit stdout and stderr handles.
+async fn run_query_command(mut command: std::process::Command) -> std::process::Output {
+    tokio::task::spawn_blocking(move || command.output().expect("run hermes"))
+        .await
+        .expect("join")
 }
 
 /// A mock provider answering with `replies` as [`run_oneshot_with`] says, and `config.yaml`

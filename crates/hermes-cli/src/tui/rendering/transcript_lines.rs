@@ -195,13 +195,10 @@ fn build_transcript_lines(
             lines.push(Line::from(String::new()));
         }
         lines.push(Line::from(vec![
-            Span::styled(
-                " ╭ ● ",
-                styles.assistant_response.add_modifier(Modifier::BOLD),
-            ),
+            Span::styled(" ╭ ● ", styles.assistant_label.add_modifier(Modifier::BOLD)),
             Span::styled(
                 "REFORMED (streaming)",
-                styles.assistant_response.add_modifier(Modifier::BOLD),
+                styles.assistant_label.add_modifier(Modifier::BOLD),
             ),
         ]));
         let stream_lines = render_assistant_markdown_lines(&state.stream_buffer, styles, colors);
