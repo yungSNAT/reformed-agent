@@ -757,6 +757,9 @@ impl App {
             match self.run_quorum_fanout_turn(run_started_at, policy).await {
                 Ok(true) => return Ok(()),
                 Ok(false) => {}
+                Err(err) if self.handle_agent_interrupted_error(run_started_at, &err) => {
+                    return Ok(());
+                }
                 Err(err) => return Err(err),
             }
         }

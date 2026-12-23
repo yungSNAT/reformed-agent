@@ -162,31 +162,25 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
                         continue;
                     }
                     TerminalEvent::Key(key) => {
-                        let ctrl_c = is_ctrl_c(&key);
-                        if ctrl_c
-                            && stop_running_turn(
+                        if is_ctrl_c(&key) {
+                            handle_ctrl_c(
                                 &mut app,
                                 &mut state,
                                 &mut active_agent_task,
                                 &mut tui.stream_events,
                             )
-                            .await
-                        {
+                            .await;
                             needs_redraw = true;
                             continue;
                         }
-                        if !ctrl_c && state.modal_active() {
+                        if state.modal_active() {
                             let action = state.handle_modal_key(key);
                             dispatch_modal_action(action, &mut app, &mut state).await?;
                             needs_redraw = true;
                             continue;
                         }
                         let input_before_key = state.input.clone();
-                        let quit_reason = if ctrl_c {
-                            Some("ctrl_c")
-                        } else {
-                            state.handle_key(key, &mut app).then_some("tui_quit")
-                        };
+                        let quit_reason = state.handle_key(key, &mut app).then_some("tui_quit");
                         if maybe_finish_tui_quit(quit_reason, &mut app, &mut state, &mut active_agent_task).await {
                             break 'main_loop;
                         }
@@ -240,7 +234,7 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
                                         let session_before_command = app.session_id.clone();
                                         let stop = app.interrupt_controller.clone();
                                         let command = app.handle_input_with_charge_key(&input, prepared_charge_key.as_deref());
-                                        match run_command_until_stopped(command, &stop, &mut terminal_events, &held_input_sender).await {
+                                        match run_command_until_stopped(command, &stop, &mut terminal_events, &held_input_sender, &mut state.stopped_at).await {
                                             Ok(_) => {
                                                 state.finish_processing_cycle("✔ completed in");
                                                 if let Some(prefill) =
@@ -446,6 +440,30 @@ fn log_disk_cleanup_session_end(
 /// How long a stopped turn has to end by itself, which keeps its tool calls and results.
 const STOP_GRACE: Duration = Duration::from_secs(1);
 
+/// How long Ctrl+C must rest after a stop before it exits, so a double press or a held key only
+/// stops the work.
+const STOP_COOLDOWN: Duration = Duration::from_secs(1);
+
+/// Ctrl+C: stops a running turn, or exits when nothing runs and nothing was stopped just now.
+async fn handle_ctrl_c(
+    app: &mut App,
+    state: &mut TuiState,
+    active_agent_task: &mut Option<JoinHandle<()>>,
+    stream_events: &mut mpsc::UnboundedReceiver<Event>,
+) {
+    let pressed_again = state
+        .stopped_at
+        .is_some_and(|stopped| stopped.elapsed() < STOP_COOLDOWN);
+    if stop_running_turn(app, state, active_agent_task, stream_events).await {
+        state.stopped_at = Some(Instant::now());
+    } else if pressed_again {
+        state.stopped_at = Some(Instant::now());
+        state.status_message = "Stopped. Wait a second, then press Ctrl+C to exit.".to_string();
+    } else {
+        finish_tui_quit(app, state, active_agent_task, "ctrl_c").await;
+    }
+}
+
 /// Ctrl+C whilst a turn runs: ends its work and keeps the interface and the conversation.
 /// Returns `false` when no turn runs.
 async fn stop_running_turn(
@@ -471,6 +489,7 @@ async fn stop_running_turn(
         if let Some(prompt) = state.managed_prompt.take() {
             app.ui_messages.pop();
             app.messages.push(Message::user(prompt));
+            app.abandon_quorum_turn();
         }
         finalize_interrupted_tui_session(app, state, "ctrl_c");
         app.push_ui_assistant(INTERRUPTED_NOTICE);
@@ -485,27 +504,38 @@ async fn stop_running_turn(
 }
 
 /// Runs a slash command, which holds the event loop, and lets Ctrl+C stop a reply it started.
-/// Other input waits in `held` until the command ends.
+/// Other input waits in `held` until the command ends. `stopped_at` is set when Ctrl+C was pressed.
 async fn run_command_until_stopped<T>(
     command: impl std::future::Future<Output = T>,
     stop: &InterruptController,
     input: &mut mpsc::UnboundedReceiver<TerminalEvent>,
     held: &mpsc::UnboundedSender<TerminalEvent>,
+    stopped_at: &mut Option<Instant>,
 ) -> T {
     tokio::pin!(command);
     let mut waiting = Vec::new();
+    let mut stopped = false;
     let done = loop {
         tokio::select! {
             biased;
             done = &mut command => break done,
             Some(event) = input.recv() => match event {
-                TerminalEvent::Key(key) if is_ctrl_c(&key) => stop.interrupt(None),
+                TerminalEvent::Key(key) if is_ctrl_c(&key) => {
+                    stopped = true;
+                    stop.interrupt(None);
+                }
                 other => waiting.push(other),
             },
         }
     };
     while let Ok(event) = input.try_recv() {
-        waiting.push(event);
+        match event {
+            TerminalEvent::Key(key) if is_ctrl_c(&key) => stopped = true,
+            other => waiting.push(other),
+        }
+    }
+    if stopped {
+        *stopped_at = Some(Instant::now());
     }
     for event in waiting {
         let _ = held.send(event);

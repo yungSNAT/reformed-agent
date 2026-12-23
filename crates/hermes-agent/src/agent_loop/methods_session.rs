@@ -239,12 +239,18 @@ impl AgentLoop {
     }
 
     /// The reservation belongs to one dispatched attempt, including fallback requests.
+    /// An interrupt drops the request, whose spend stays unconfirmed.
     async fn metered_completion(
         &self,
         request: impl std::future::Future<Output = Result<LlmResponse, AgentError>>,
     ) -> Result<LlmResponse, AgentError> {
         self.begin_budget_request()?;
-        let response = match request.await {
+        let reply = tokio::select! {
+            biased;
+            reply = request => reply,
+            () = self.interrupt.interrupted() => Err(AgentError::Interrupted { message: None }),
+        };
+        let response = match reply {
             Ok(response) => response,
             Err(error) => {
                 self.settle_rejected_budget(&error)?;

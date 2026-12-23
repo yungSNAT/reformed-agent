@@ -209,33 +209,21 @@ async fn ctrl_c_stops_a_running_tool_and_keeps_the_chat_open() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn ctrl_c_drops_an_unanswered_reply_and_the_next_prompt_still_runs() {
+async fn ctrl_c_drops_a_turn_that_ignores_it_and_the_next_prompt_still_runs() {
     use hermes_core::MessageRole::{Assistant, User};
     if !crate::isolated_test_profile::enter(
-        "tui::tests::ctrl_c_drops_an_unanswered_reply_and_the_next_prompt_still_runs",
+        "tui::tests::ctrl_c_drops_a_turn_that_ignores_it_and_the_next_prompt_still_runs",
     ) {
         return;
     }
-    let answer = |text| {
-        interrupt_reply(
-            serde_json::json!({"role": "assistant", "content": text}),
-            "stop",
-        )
-    };
-    let (mut app, server) = interrupt_app(vec![
-        answer("Too late").set_delay(Duration::from_secs(60)),
-        answer("Next answer"),
-    ])
-    .await;
+    let answer = serde_json::json!({"role": "assistant", "content": "Next answer"});
+    let (mut app, _server) = interrupt_app(vec![interrupt_reply(answer, "stop")]).await;
     let mut state = TuiState::default();
     let (events, mut lane) = mpsc::unbounded_channel();
-    let mut task =
-        spawn_tui_direct_agent_turn(&mut app, &mut state, "a slow question", events.clone());
+    app.messages.push(Message::user("a slow question"));
+    state.begin_processing_cycle("fixture");
+    let mut task = Some(tokio::spawn(std::future::pending()));
     events.send(Event::StreamDelta("Half an ans".into())).unwrap();
-
-    while server.received_requests().await.unwrap().is_empty() {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
 
     let pressed = Instant::now();
     assert!(stop_running_turn(&mut app, &mut state, &mut task, &mut lane).await);
@@ -257,6 +245,85 @@ async fn ctrl_c_drops_an_unanswered_reply_and_the_next_prompt_still_runs() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn ctrl_c_during_a_later_reply_keeps_the_tool_round_and_only_a_later_press_exits() {
+    use hermes_core::MessageRole::Tool;
+    if !crate::isolated_test_profile::enter(
+        "tui::tests::ctrl_c_during_a_later_reply_keeps_the_tool_round_and_only_a_later_press_exits",
+    ) {
+        return;
+    }
+    let answer = |text| {
+        interrupt_reply(
+            serde_json::json!({"role": "assistant", "content": text}),
+            "stop",
+        )
+    };
+    let (mut app, server) = interrupt_app(vec![
+        interrupt_tool_call(),
+        answer("Too late").set_delay(Duration::from_secs(60)),
+        answer("Next answer"),
+    ])
+    .await;
+    let mut state = TuiState::default();
+    let (events, mut lane) = mpsc::unbounded_channel();
+    let mut task = spawn_tui_direct_agent_turn(&mut app, &mut state, "do the work", events);
+    while server.received_requests().await.unwrap().len() < 2 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    handle_ctrl_c(&mut app, &mut state, &mut task, &mut lane).await;
+    assert!(app.running && task.is_none() && !state.processing);
+    assert!(state.status_message.is_empty());
+    // A double press, or a held key.
+    for _ in 0..2 {
+        handle_ctrl_c(&mut app, &mut state, &mut task, &mut lane).await;
+        assert!(app.running);
+        assert!(state.status_message.contains("press Ctrl+C to exit"));
+    }
+    assert_eq!(stop_notices(&app), 1);
+    assert!(conversation(&app).iter().any(|(role, _)| *role == Tool));
+
+    assert_eq!(
+        complete_direct_turn(&mut app, &mut state, "carry on").await,
+        "Next answer"
+    );
+    let asked = server.received_requests().await.unwrap();
+    let next = asked.last().unwrap().body_json::<serde_json::Value>().unwrap();
+    assert!(
+        next["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|message| message["role"] == "tool" && message["tool_call_id"] == "call-1"),
+        "{next}"
+    );
+
+    assert!(state.stopped_at.is_none(), "a new turn ends the wait");
+    state.stopped_at = Instant::now().checked_sub(STOP_COOLDOWN);
+    handle_ctrl_c(&mut app, &mut state, &mut task, &mut lane).await;
+    assert!(!app.running);
+}
+
+#[tokio::test]
+async fn a_clarify_question_never_waits_on_the_interfaces_own_input() {
+    if !crate::isolated_test_profile::enter(
+        "tui::tests::a_clarify_question_never_waits_on_the_interfaces_own_input",
+    ) {
+        return;
+    }
+    let (app, _server) = interrupt_app(vec![interrupt_tool_call()]).await;
+    let question = serde_json::json!({"question": "Which one?", "choices": ["a", "b"]});
+    std::env::remove_var("HERMES_CLARIFY_AUTO_ANSWER");
+    let refused = app.tool_registry.dispatch_async("clarify", question.clone()).await;
+    assert!(refused.contains("Ask it in your reply"), "{refused}");
+
+    std::env::set_var("HERMES_CLARIFY_AUTO_ANSWER", "b");
+    let answered = app.tool_registry.dispatch_async("clarify", question).await;
+    let answered: serde_json::Value = serde_json::from_str(&answered).unwrap();
+    assert_eq!(answered["answer"], "b");
+}
+
 #[tokio::test]
 async fn a_dropped_managed_turn_keeps_its_prompt_and_stays_interrupted() {
     use hermes_core::MessageRole::User;
@@ -267,6 +334,9 @@ async fn a_dropped_managed_turn_keeps_its_prompt_and_stays_interrupted() {
     }
     let (mut app, _server) = interrupt_app(vec![interrupt_tool_call()]).await;
     let mut state = TuiState::default();
+    app.quorum_armed_once = true;
+    app.messages.push(Message::system("[QUORUM_MODE] quorum armed"));
+    std::env::set_var("HERMES_MODEL", "fixture:voter");
     app.push_ui_user("ask the quorum");
     state.begin_processing_cycle("fixture");
     state.managed_prompt = Some("ask the quorum".to_string());
@@ -281,6 +351,8 @@ async fn a_dropped_managed_turn_keeps_its_prompt_and_stays_interrupted() {
 
     assert!(stop_running_turn(&mut app, &mut state, &mut task, &mut lane).await);
     assert_eq!(conversation(&app), [(User, "ask the quorum".to_string())]);
+    assert!(!app.quorum_armed_once);
+    assert_eq!(std::env::var("HERMES_MODEL").unwrap(), app.current_model);
     let shown: Vec<_> = app
         .ui_messages
         .iter()
@@ -295,6 +367,32 @@ async fn a_dropped_managed_turn_keeps_its_prompt_and_stays_interrupted() {
 }
 
 #[tokio::test]
+async fn a_managed_turn_that_ends_on_a_stop_is_labelled_as_interrupted() {
+    if !crate::isolated_test_profile::enter(
+        "tui::tests::a_managed_turn_that_ends_on_a_stop_is_labelled_as_interrupted",
+    ) {
+        return;
+    }
+    let (mut app, _server) = interrupt_app(vec![interrupt_tool_call()]).await;
+    for (reply, label) in [
+        (INTERRUPTED_NOTICE, "interrupted after"),
+        ("Answered", "completed in"),
+    ] {
+        let mut finished = Box::new(app.clone());
+        finished.push_ui_assistant(reply);
+        let mut state = TuiState::default();
+        state.begin_processing_cycle("fixture");
+        let done = Event::ManagedAppRunComplete {
+            result: Ok(finished),
+            elapsed_secs: 0.5,
+        };
+        process_stream_lane_event(&mut app, &mut state, done);
+        let activity = state.recent_activity.join("\n");
+        assert!(activity.contains(label), "{activity}");
+    }
+}
+
+#[tokio::test]
 async fn ctrl_c_during_a_slash_command_stops_it_and_keeps_other_input() {
     use crossterm::event::{KeyCode, KeyModifiers};
     let stop = InterruptController::new();
@@ -304,6 +402,7 @@ async fn ctrl_c_during_a_slash_command_stops_it_and_keeps_other_input() {
         key(KeyCode::Char('a'), KeyModifiers::NONE),
         key(KeyCode::Char('c'), KeyModifiers::CONTROL),
         TerminalEvent::Paste("b".to_string()),
+        key(KeyCode::Char('c'), KeyModifiers::CONTROL),
     ] {
         assert!(sender.send(event).is_ok());
     }
@@ -311,9 +410,10 @@ async fn ctrl_c_during_a_slash_command_stops_it_and_keeps_other_input() {
         stop.interrupted().await;
         "stopped"
     };
+    let mut stopped_at = None;
     let done = tokio::time::timeout(
         Duration::from_secs(5),
-        run_command_until_stopped(command, &stop, &mut input, &sender),
+        run_command_until_stopped(command, &stop, &mut input, &sender, &mut stopped_at),
     )
     .await
     .expect("Ctrl+C reaches the command");
@@ -323,7 +423,20 @@ async fn ctrl_c_during_a_slash_command_stops_it_and_keeps_other_input() {
         Ok(TerminalEvent::Key(KeyEvent { code: KeyCode::Char('a'), .. }))
     ));
     assert!(matches!(input.try_recv(), Ok(TerminalEvent::Paste(text)) if text == "b"));
-    assert!(input.try_recv().is_err());
+    assert!(input.try_recv().is_err(), "the second press has done its work");
+    assert!(stopped_at.is_some());
+
+    // A press the command never saw was still meant for it.
+    for (presses, expected) in [(0, false), (1, true)] {
+        for _ in 0..presses {
+            assert!(sender.send(key(KeyCode::Char('c'), KeyModifiers::CONTROL)).is_ok());
+        }
+        let mut stopped_at = None;
+        let ready = std::future::ready(());
+        run_command_until_stopped(ready, &stop, &mut input, &sender, &mut stopped_at).await;
+        assert_eq!(stopped_at.is_some(), expected);
+        assert!(input.try_recv().is_err());
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

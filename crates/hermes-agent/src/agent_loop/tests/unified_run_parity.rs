@@ -401,3 +401,119 @@ async fn streaming_unmutes_on_max_turns_exit_after_housekeeping_mute() {
         "must emit mute=false on max-turn exit"
     );
 }
+
+enum Step {
+    Reply(Box<LlmResponse>),
+    Fail(&'static str),
+    Hang,
+}
+
+/// Follows its steps in order and reports each request it receives.
+struct StepProvider {
+    steps: Mutex<VecDeque<Step>>,
+    asked: tokio::sync::mpsc::UnboundedSender<()>,
+}
+
+#[async_trait::async_trait]
+impl LlmProvider for StepProvider {
+    async fn chat_completion(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolSchema],
+        _max_tokens: Option<u32>,
+        _temperature: Option<f64>,
+        _model: Option<&str>,
+        _extra_body: Option<&serde_json::Value>,
+    ) -> Result<LlmResponse, AgentError> {
+        let step = self.steps.lock().unwrap().pop_front();
+        self.asked.send(()).unwrap();
+        match step.expect("a step for each request") {
+            Step::Reply(reply) => Ok(*reply),
+            Step::Fail(error) => Err(AgentError::LlmApi(error.into())),
+            Step::Hang => std::future::pending().await,
+        }
+    }
+
+    fn chat_completion_stream(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolSchema],
+        _max_tokens: Option<u32>,
+        _temperature: Option<f64>,
+        _model: Option<&str>,
+        _extra_body: Option<&serde_json::Value>,
+    ) -> BoxStream<'static, Result<StreamChunk, AgentError>> {
+        unreachable!("only blocking runs are tested")
+    }
+}
+
+#[tokio::test]
+async fn an_interrupt_ends_a_blocking_reply_and_keeps_the_finished_tool_round() {
+    for (case, max_turns, waits, retries_before) in [
+        ("reply", 8, vec![Step::Hang], 0),
+        ("summary at the turn limit", 1, vec![Step::Hang], 0),
+        (
+            "retry without tools",
+            8,
+            vec![Step::Fail("tools payload is invalid"), Step::Hang],
+            0,
+        ),
+        ("backoff", 8, vec![Step::Fail("HTTP 503 unavailable")], 1),
+    ] {
+        let requests = waits.len() + 1;
+        let mut steps = VecDeque::from([Step::Reply(Box::new(tool_call_response(
+            "call-1",
+            "echo_tool",
+            r#"{"x":1}"#,
+        )))]);
+        steps.extend(waits);
+        steps.push_back(Step::Reply(Box::new(text_response("Next answer", 1, 1))));
+        let (asked, mut requested) = tokio::sync::mpsc::unbounded_channel();
+        let provider = Arc::new(StepProvider {
+            steps: Mutex::new(steps),
+            asked,
+        });
+        let (mut agent, _home) = make_agent(provider, true);
+        agent.config.max_turns = max_turns;
+        agent.config.retry.base_delay_ms = 60_000;
+        agent.config.retry.max_delay_ms = 60_000;
+        let retries = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = retries.clone();
+        let agent = agent.with_callbacks(AgentCallbacks {
+            status_callback: Some(Arc::new(move |_, message| {
+                if message.contains("retry in") {
+                    counted.fetch_add(1, Ordering::Relaxed);
+                }
+            })),
+            ..AgentCallbacks::default()
+        });
+
+        let stop = agent.interrupt.clone();
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(20), async {
+            tokio::join!(agent.run(vec![Message::user("work")], None), async {
+                for _ in 0..requests {
+                    requested.recv().await.unwrap();
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                stop.interrupt(None);
+            })
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{case}: the interrupt did not end the run"));
+        let result = result.unwrap_or_else(|error| panic!("{case}: {error}"));
+        assert!(result.interrupted, "{case}");
+        assert!(
+            result
+                .messages
+                .iter()
+                .any(|message| message.tool_call_id.as_deref() == Some("call-1")),
+            "{case}: {:?}",
+            result.messages
+        );
+        assert_eq!(retries.load(Ordering::Relaxed), retries_before, "{case}");
+
+        // The stop is used up, so the next run answers.
+        let next = agent.run(vec![Message::user("again")], None).await.unwrap();
+        assert!(next.finished_naturally, "{case}");
+    }
+}

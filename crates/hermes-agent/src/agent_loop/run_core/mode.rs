@@ -294,7 +294,8 @@ async fn call_blocking_attempt(
         .await
     {
         Ok(r) => LlmAttemptOutcome::Response(r),
-        Err(AgentError::Interrupted { .. }) => {
+        // A fallback request words an interrupt as its own failure.
+        Err(_) if agent.interrupt.take_interrupt_graceful().is_some() => {
             LlmAttemptOutcome::EarlyReturn(Ok(state.graceful_interrupt(agent)))
         }
         Err(e) => {

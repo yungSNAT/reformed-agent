@@ -236,7 +236,7 @@ Where the terminal cannot distinguish them, `Alt+Enter` and `Ctrl+J` continue to
 You can interrupt the agent at any point:
 
 - **Type a new message + Enter** while the agent is working — it interrupts and processes your new instructions
-- **`Ctrl+C`** stops the running reply or tool and keeps the conversation so far. Press it again once the work has stopped to exit
+- **`Ctrl+C`** stops the running reply or tool and keeps the conversation so far. Ctrl+C is then ignored until you leave it alone for a second, so a double press does not close the chat. After that, press it again to exit
 - A terminal command that is still running is ended at once, along with the processes it started
 - Multiple messages typed during interrupt are combined into one prompt
 

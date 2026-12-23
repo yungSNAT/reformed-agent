@@ -579,7 +579,14 @@ fn handle_managed_app_run_complete(
     match result {
         Ok(completed_app) => {
             *app = *completed_app;
-            state.finish_processing_cycle("✔ completed in");
+            let interrupted = app.ui_messages.last().is_some_and(|entry| {
+                entry.message.content.as_deref() == Some(INTERRUPTED_NOTICE)
+            });
+            state.finish_processing_cycle(if interrupted {
+                INTERRUPTED_ACTIVITY
+            } else {
+                "✔ completed in"
+            });
             state.status_message.clear();
             state.push_activity(format!("managed run finished in {:.2}s", elapsed_secs));
         }

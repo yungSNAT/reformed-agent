@@ -497,6 +497,67 @@ fn quorum_artifact_path(home: &Path) -> std::path::PathBuf {
         .unwrap()
 }
 
+#[tokio::test]
+async fn a_stop_ends_the_whole_quorum_and_restores_the_model() {
+    let _lock = test_env_lock::lock_async().await;
+    // The stop arrives whilst the first voter, or the synthesis, waits for its reply.
+    for (stopped_model, requests) in [("survey-a", 1), ("survey-summary", 4)] {
+        let temp = tempfile::tempdir().unwrap();
+        let _env = configure_quorum_fixture_environment(temp.path());
+        std::env::set_var("HERMES_QUORUM_VOTER_PASSES", "1");
+        set_quorum_policy(true, Some(3), Some(survey_quorum_policy().models)).unwrap();
+        let server = MockServer::start().await;
+        let fixture_key = format!("fixture-{}", uuid::Uuid::new_v4());
+        for model in ["survey-a", "survey-b", "survey-c", "survey-summary"] {
+            let mut reply = quorum_survey_response(model, "The heron returned.");
+            if model == stopped_model {
+                reply = reply.set_delay(std::time::Duration::from_secs(60));
+            }
+            quorum_survey_request(model, &fixture_key)
+                .respond_with(reply)
+                .mount(&server)
+                .await;
+        }
+        let mut app = survey_quorum_app(temp.path(), &server, fixture_key);
+        let (events, _lane) = tokio::sync::mpsc::unbounded_channel();
+        app.set_stream_handle(Some(StreamHandle::from(events)));
+        app.quorum_armed_once = true;
+
+        let stop = app.interrupt_controller.clone();
+        let (turn, ()) = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+            tokio::join!(app.run_agent(), async {
+                while server.received_requests().await.unwrap().len() < requests {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+                stop.interrupt(None);
+            })
+        })
+        .await
+        .expect("the stop ends the quorum");
+        turn.unwrap();
+
+        let asked = server.received_requests().await.unwrap().len();
+        assert_eq!(asked, requests, "no model is asked after the stop");
+        assert_eq!(app.current_model, "custom:survey-summary");
+        assert_eq!(
+            std::env::var("HERMES_MODEL").unwrap(),
+            "custom:survey-summary"
+        );
+        assert!(!app.quorum_armed_once);
+        let notices = app
+            .ui_messages
+            .iter()
+            .filter(|entry| {
+                entry.message.content.as_deref() == Some("[Agent execution interrupted]")
+            })
+            .count();
+        assert_eq!(notices, 1);
+        let saved = temp.path().join("sessions").join("test-session.json");
+        let saved = std::fs::read_to_string(saved).expect("the session is saved");
+        assert!(saved.contains("Summarise the fixture surveys."));
+    }
+}
+
 fn read_quorum_artifact(home: &Path) -> Value {
     serde_json::from_slice(&std::fs::read(quorum_artifact_path(home)).unwrap()).unwrap()
 }
