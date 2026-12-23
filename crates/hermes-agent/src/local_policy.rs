@@ -4,12 +4,14 @@ use std::env::VarError;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 use futures::StreamExt;
-use hermes_agent::local_backends;
-use hermes_agent::provider_profiles::{normalize_runtime_provider_name, provider_default_base_url};
-use hermes_agent::vertex::VERTEX_PROVIDER_ID;
+use hermes_config::GatewayConfig;
 use hermes_core::{AgentError, LlmProvider};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+use crate::local_backends;
+use crate::provider_profiles::{normalize_runtime_provider_name, provider_default_base_url};
+use crate::vertex::VERTEX_PROVIDER_ID;
 
 pub const CLOUD_ESCALATION_ENV: &str = "HERMES_CLOUD_ESCALATION";
 
@@ -68,12 +70,25 @@ impl CloudEscalationPolicy {
         }
     }
 
+    /// The profile's own rule, `safety.cloud_escalation`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the rule cannot be read. Take it as [`Self::Never`] where no reason can be given.
+    pub fn from_config(config: &GatewayConfig) -> Result<Self, String> {
+        config
+            .safety
+            .allows_cloud()
+            .map(|allowed| if allowed { Self::Allow } else { Self::Never })
+            .map_err(|err| format!("cloud escalation blocked by policy (cloud_escalation): {err}"))
+    }
+
     pub fn is_never(self) -> bool {
         matches!(self, Self::Never)
     }
 }
 
-/// Endpoint capability classification owned by `hermes-provider-runtime`.
+/// Endpoint capability classification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProviderEndpointCapability {
     /// Virtual provider (`moa`) that does not itself open a network connection.

@@ -1816,6 +1816,7 @@ mod tests {
     include!("tests/provider_setup.rs");
 
     include!("tests/cron_inbox_root.rs");
+    include!("tests/messaging_cloud_rule.rs");
 
     include!("tests/uninstall.rs");
 

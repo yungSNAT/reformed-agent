@@ -18,6 +18,7 @@ use std::time::Duration as StdDuration;
 
 use futures::FutureExt;
 use hermes_agent::agent_loop::ToolRegistry;
+use hermes_agent::local_policy::CloudEscalationPolicy;
 use hermes_agent::skill_orchestrator::parse_frontmatter;
 use hermes_agent::{AgentConfig, AgentLoop};
 use hermes_config::{load_config, load_prefill_messages, GatewayConfig};
@@ -662,9 +663,17 @@ impl CronRunner {
             .map(|workdir| EnvVarGuard::set("TERMINAL_CWD", workdir));
 
         // Build agent config from job settings
-        let mut config = AgentConfig::default();
+        let mut config = AgentConfig {
+            cloud_escalation: CloudEscalationPolicy::Never,
+            ..AgentConfig::default()
+        };
         let runtime_config = match load_config(None) {
-            Ok(config) => config,
+            Ok(loaded) => {
+                if let Ok(rule) = CloudEscalationPolicy::from_config(&loaded) {
+                    config.cloud_escalation = rule;
+                }
+                loaded
+            }
             Err(err) => {
                 tracing::warn!(
                     "Cron runtime config load failed for job '{}'; prefill disabled: {}",

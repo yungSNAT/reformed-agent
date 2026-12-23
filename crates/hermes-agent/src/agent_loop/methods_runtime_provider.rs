@@ -1097,6 +1097,16 @@ impl AgentLoop {
         api_mode: Option<&ApiMode>,
         credential_pool: Option<&Arc<CredentialPool>>,
     ) -> Result<Arc<dyn LlmProvider>, AgentError> {
+        if CloudEscalationPolicy::effective(self.config.cloud_escalation).is_never() {
+            return self.build_local_runtime_provider(
+                provider,
+                model_name,
+                route_base_url,
+                api_key_env_override,
+                explicit_api_key,
+                credential_pool,
+            );
+        }
         if hermes_core::providers::canonical_provider_id(provider)
             == crate::vertex::VERTEX_PROVIDER_ID
         {
@@ -1278,6 +1288,58 @@ impl AgentLoop {
             }
         };
         Ok(provider_obj)
+    }
+
+    /// [`Self::build_runtime_provider`] where the cloud is forbidden: a model on this computer,
+    /// reached with no proxy and no redirect.
+    ///
+    /// # Errors
+    ///
+    /// Fails for any other endpoint, so that the caller skips the route.
+    fn build_local_runtime_provider(
+        &self,
+        provider: &str,
+        model_name: &str,
+        route_base_url: Option<&str>,
+        api_key_env_override: Option<&str>,
+        explicit_api_key: Option<&str>,
+        credential_pool: Option<&Arc<CredentialPool>>,
+    ) -> Result<Arc<dyn LlmProvider>, AgentError> {
+        let runtime = crate::provider_profiles::normalize_runtime_provider_name(provider);
+        let base_url = self.resolve_runtime_base_url(provider, route_base_url);
+        let never = CloudEscalationPolicy::Never;
+        validate_cloud_escalation(never, provider, &runtime, base_url.as_deref())
+            .map_err(AgentError::Config)?;
+        let Some(url) = base_url.filter(|url| is_strict_loopback_url(url)) else {
+            return Err(AgentError::Config(format!(
+                "cloud escalation blocked by policy (cloud_escalation=never): provider '{provider}' has no local endpoint"
+            )));
+        };
+        let api_key = self
+            .resolve_runtime_api_key_with_source(provider, api_key_env_override, explicit_api_key)
+            .map_or_else(|| "local-no-key".to_owned(), |(key, _)| key);
+        let model = crate::model_normalize::normalize_model_for_provider(model_name, provider);
+        let model = Self::runtime_wire_model_for_provider(provider, &model);
+        let timeout = self.resolve_runtime_request_timeout_seconds(provider);
+        if runtime == "anthropic" {
+            let mut p = AnthropicProvider::new(&api_key)
+                .with_model(model.as_str())
+                .with_optional_request_timeout_seconds(timeout)
+                .with_base_url(url)
+                .with_transport_policy(HttpTransportPolicy::LocalOnly)?;
+            if let Some(pool) = credential_pool {
+                p = p.with_credential_pool(pool.clone());
+            }
+            return Ok(Arc::new(p));
+        }
+        let mut p = GenericProvider::new(url, &api_key, model.as_str())
+            .with_optional_request_timeout_seconds(timeout)
+            .with_provider_profile(provider)
+            .with_transport_policy(HttpTransportPolicy::LocalOnly)?;
+        if let Some(pool) = credential_pool {
+            p = p.with_credential_pool(pool.clone());
+        }
+        Ok(Arc::new(p))
     }
 
     pub(crate) fn build_delegation_runtime_provider(

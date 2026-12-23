@@ -31,11 +31,13 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures::StreamExt;
 use hermes_agent::agent_loop::ToolRegistry as AgentToolRegistry;
+use hermes_agent::local_policy::CloudEscalationPolicy;
 use hermes_agent::session_persistence::{persist_gateway_result, SessionPersistence};
 use hermes_agent::smart_model_routing::ApiMode;
 use hermes_agent::{
-    build_auxiliary_client_with_main_runtime, run_oneshot_with_client, AgentConfig, AgentLoop,
-    AuxiliaryConfig, AuxiliaryMainRuntime, OneShotError, OneShotRequest,
+    build_auxiliary_client_with_main_runtime, build_auxiliary_client_with_provider,
+    run_oneshot_with_client, AgentConfig, AgentLoop, AuxiliaryClient, AuxiliaryConfig,
+    AuxiliaryMainRuntime, OneShotError, OneShotRequest,
 };
 use hermes_config::GatewayConfig;
 use hermes_core::errors::GatewayError;
@@ -44,7 +46,8 @@ use hermes_core::{AgentError, LlmProvider, Message, MessageRole, StreamChunk};
 use hermes_gateway::gateway::{GatewayConfig as RuntimeGatewayConfig, IncomingMessage};
 use hermes_gateway::{DmManager, Gateway, GatewayRuntimeContext, SessionManager};
 use hermes_provider_runtime::{
-    build_provider as build_runtime_provider, select_startup_model_with_fallback,
+    build_provider as build_runtime_provider, resolve_provider_and_model,
+    select_startup_model_with_fallback,
 };
 use hermes_tools::ToolRegistry;
 use serde::{Deserialize, Serialize};
@@ -666,6 +669,20 @@ fn main_runtime_from_model(model: Option<String>) -> Option<AuxiliaryMainRuntime
     Some(AuxiliaryMainRuntime::new(provider, model_part))
 }
 
+/// The client of a one-shot request. Where the cloud is forbidden it calls the main model alone,
+/// as the other candidates are cloud providers named by keys in the environment.
+fn oneshot_client(config: &GatewayConfig, model: Option<String>) -> AuxiliaryClient {
+    let rule = CloudEscalationPolicy::from_config(config).unwrap_or(CloudEscalationPolicy::Never);
+    let auxiliary = AuxiliaryConfig::default();
+    if CloudEscalationPolicy::effective(rule).is_never() {
+        let model = model.unwrap_or_default();
+        let provider = build_provider(config, &model);
+        let (_, model) = resolve_provider_and_model(config, &model);
+        return build_auxiliary_client_with_provider(auxiliary, &model, provider);
+    }
+    build_auxiliary_client_with_main_runtime(auxiliary, main_runtime_from_model(model)).0
+}
+
 async fn exec_rpc(
     State(state): State<HttpServerState>,
     Json(req): Json<RpcRequest>,
@@ -728,17 +745,16 @@ async fn exec_rpc(
             let session_id = rpc_param_str(&params, "session_id")
                 .or_else(|| rpc_param_str(&params, "session_key"));
             let user_id = http_user_id(rpc_param_str(&params, "user_id"));
-            let main_runtime = match session_id.as_deref() {
-                Some(session_id) => main_runtime_from_model(
+            let model = match session_id.as_deref() {
+                Some(session_id) => {
                     state
                         .gateway
                         .effective_model_for_session(HTTP_PLATFORM, session_id, &user_id)
-                        .await,
-                ),
-                None => main_runtime_from_model(state.config.model.clone()),
+                        .await
+                }
+                None => state.config.model.clone(),
             };
-            let (client, _summary) =
-                build_auxiliary_client_with_main_runtime(AuxiliaryConfig::default(), main_runtime);
+            let client = oneshot_client(&state.config, model);
             let request = OneShotRequest {
                 instructions,
                 user_input,
@@ -961,6 +977,8 @@ pub fn build_agent_config(config: &GatewayConfig, model: &str) -> AgentConfig {
         harness_profile: config.harness.profile,
         turn_resource_meter: config.display.turn_resource_meter,
         prompt_caching: config.prompt_caching,
+        cloud_escalation: CloudEscalationPolicy::from_config(config)
+            .unwrap_or(CloudEscalationPolicy::Never),
         ..AgentConfig::default()
     }
 }
