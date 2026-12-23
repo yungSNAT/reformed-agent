@@ -122,6 +122,10 @@ pub const PROVIDER_ALIASES: &[(&str, &[&str])] = &[
     ("reka", &["reka-ai"]),
     ("bf16", &["bf16.ai", "bf16-ai"]),
     ("minimax", &["mini-max"]),
+    (
+        "minimax-oauth",
+        &["minimax_oauth", "minimax-portal", "minimax-global"],
+    ),
 ];
 
 /// The canonical id of a lowercase alias listed in `PROVIDER_ALIASES`.

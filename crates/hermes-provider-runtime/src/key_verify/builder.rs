@@ -41,7 +41,7 @@ pub(crate) fn build_explicit_api_key_provider(
     let timeout = Some(timeout_secs as f64);
     if let Some(url) = base_url.as_deref().filter(|_| {
         transport_policy == HttpTransportPolicy::LocalOnly
-            && !matches!(runtime_provider, "anthropic" | "minimax")
+            && !matches!(runtime_provider, "anthropic" | "minimax" | "minimax-oauth")
     }) {
         return Ok(Arc::new(
             GenericProvider::new(url.to_string(), api_key, model)
@@ -105,7 +105,7 @@ pub(crate) fn build_explicit_api_key_provider(
             }
             Ok(Arc::new(p))
         }
-        "minimax" => minimax_provider_with_policy(
+        "minimax" | "minimax-oauth" => minimax_provider_with_policy(
             api_key,
             model,
             base_url.as_deref(),

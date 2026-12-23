@@ -154,6 +154,8 @@ fn provider_default_http_base_urls_cover_all_families() {
         ("or", "https://openrouter.ai/api/v1"),
         ("minimax", "https://api.minimax.io/anthropic"),
         ("minimax-cn", "https://api.minimaxi.com/anthropic"),
+        ("minimax-oauth", "https://api.minimax.io/anthropic"),
+        ("minimax_oauth", "https://api.minimax.io/anthropic"),
         (
             "qwen-oauth",
             "https://dashscope.aliyuncs.com/compatible-mode/v1",

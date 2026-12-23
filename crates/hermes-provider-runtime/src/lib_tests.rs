@@ -1208,6 +1208,8 @@ mod tests {
                 ("minimax-cn", "'https://api.minimaxi.com'"),
                 ("minimax_cn", "'https://api.minimaxi.com'"),
                 ("minimax-china", "'https://api.minimaxi.com'"),
+                ("minimax-oauth", "'https://api.minimax.io'"),
+                ("minimax_oauth", "'https://api.minimax.io'"),
             ]
             .map(|(provider, host)| {
                 let built = build_provider_with_policy(
@@ -1258,6 +1260,39 @@ mod tests {
             source(&config, "minimax:MiniMax-M3").as_deref(),
             Some("config.api_key")
         );
+    }
+
+    #[test]
+    fn minimax_oauth_uses_its_own_entry_at_the_documented_address() {
+        let _guard = env_test_lock();
+        // These two variables belong to `minimax`.
+        let _env = EnvSnapshot::capture(&["MINIMAX_API_KEY", "MINIMAX_BASE_URL"]);
+        std::env::set_var("MINIMAX_API_KEY", "global-variable");
+        std::env::set_var("MINIMAX_BASE_URL", "https://global-variable.example/v1");
+        for (saved, asked, source) in [
+            ("minimax-oauth", "minimax-oauth", Some("config.api_key")),
+            ("minimax-oauth", "minimax_oauth", Some("config.api_key")),
+            ("minimax_oauth", "minimax-oauth", Some("config.api_key")),
+            ("minimax", "minimax-oauth", None),
+        ] {
+            let mut config = GatewayConfig::default();
+            let entry = LlmProviderConfig {
+                api_key: Some("fixture-only".into()),
+                ..Default::default()
+            };
+            config.llm_providers.insert(saved.into(), entry);
+            let shown = provider_runtime_diagnostic(&config, &format!("{asked}:MiniMax-M3"));
+            assert_eq!(
+                shown.base_url.as_deref(),
+                Some(provider_profiles::MINIMAX_BASE_URL),
+                "{asked} with {saved}"
+            );
+            assert_eq!(
+                shown.api_key_source.as_deref(),
+                source,
+                "{asked} with {saved}"
+            );
+        }
     }
 
     #[tokio::test]

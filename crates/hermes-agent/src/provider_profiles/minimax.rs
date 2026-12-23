@@ -1,5 +1,6 @@
 //! MiniMax rules. MiniMax runs separate global and China services, each with
-//! its own keys, so neither may use the other's saved entry.
+//! its own keys, so neither may use the other's saved entry. `minimax-oauth`
+//! signs in to the global service and keeps an entry of its own.
 
 use hermes_core::providers::canonical_provider_id;
 use serde_json::{json, Value};
@@ -14,11 +15,12 @@ pub fn is_minimax_china(provider: &str) -> bool {
     canonical_provider_id(provider) == "minimax-cn"
 }
 
-/// Whether `provider` names MiniMax or MiniMax China, in any spelling.
+/// Whether `provider` names MiniMax, MiniMax China or MiniMax OAuth, in any
+/// spelling.
 pub fn is_minimax(provider: &str) -> bool {
     matches!(
         canonical_provider_id(provider).as_str(),
-        "minimax" | "minimax-cn"
+        "minimax" | "minimax-cn" | "minimax-oauth"
     )
 }
 
@@ -173,6 +175,16 @@ mod tests {
             (&["minimax-cn", "mini-max"], "minimax", Some("mini-max")),
             (&["minimax-cn", "minimax"], "mini-max", Some("minimax")),
             (&["minimax-oauth", "openai"], "minimax", None),
+            (
+                &["minimax", "minimax_oauth"],
+                "minimax-oauth",
+                Some("minimax_oauth"),
+            ),
+            (
+                &["minimax", "minimax-oauth"],
+                "minimax_oauth",
+                Some("minimax-oauth"),
+            ),
         ] {
             let saved: Vec<String> = saved.iter().map(|name| name.to_string()).collect();
             assert_eq!(

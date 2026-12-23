@@ -565,7 +565,7 @@ fn default_base_url(label: &str) -> Option<&'static str> {
         "tencent-tokenhub" => Some(default_base_urls::TENCENT_TOKENHUB),
         "huggingface" => Some(default_base_urls::HUGGINGFACE),
         "zai" => Some(default_base_urls::ZAI),
-        "minimax" => Some(default_base_urls::MINIMAX),
+        "minimax" | "minimax-oauth" => Some(default_base_urls::MINIMAX),
         "minimax-cn" => Some(default_base_urls::MINIMAX_CN),
         "novita" => Some(default_base_urls::NOVITA),
         "nvidia" => Some(default_base_urls::NVIDIA),
@@ -648,7 +648,9 @@ fn direct_key_client(
     model: &str,
 ) -> Arc<dyn LlmProvider> {
     match label {
-        "minimax" | "minimax-cn" => minimax_provider(api_key, model, Some(base_url), None),
+        "minimax" | "minimax-cn" | "minimax-oauth" => {
+            minimax_provider(api_key, model, Some(base_url), None)
+        }
         _ => Arc::new(direct_key_provider(label, base_url, api_key, model)),
     }
 }
@@ -832,7 +834,7 @@ mod tests {
                 .and(path(route))
                 .and(header("authorization", "Bearer fixture-only"))
                 .respond_with(ResponseTemplate::new(200).set_body_json(reply))
-                .expect(7)
+                .expect(9)
                 .mount(&server)
                 .await;
         }
@@ -846,6 +848,8 @@ mod tests {
                 "minimax-cn",
                 "minimax_cn",
                 "minimax-china",
+                "minimax-oauth",
+                "minimax_oauth",
             ] {
                 let main = AuxiliaryMainRuntime::new(provider, "MiniMax-M3")
                     .with_base_url(&base)
@@ -882,6 +886,10 @@ mod tests {
         assert_eq!(
             default_base_url("minimax-cn"),
             Some("https://api.minimaxi.com/anthropic")
+        );
+        assert_eq!(
+            default_base_url("minimax-oauth"),
+            Some("https://api.minimax.io/anthropic")
         );
     }
 

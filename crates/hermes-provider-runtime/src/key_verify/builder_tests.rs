@@ -255,6 +255,8 @@ async fn assert_minimax_requests(saved: &str, route: &str) {
         "minimax-cn",
         "minimax_cn",
         "minimax-china",
+        "minimax-oauth",
+        "minimax_oauth",
     ] {
         let server = minimax_server().await;
         let address = format!("{}{saved}", server.uri());
@@ -318,6 +320,7 @@ async fn minimax_key_test_without_an_address_uses_the_documented_host() {
     for (provider, host) in [
         ("minimax", "'https://api.minimax.io'"),
         ("minimax-cn", "'https://api.minimaxi.com'"),
+        ("minimax-oauth", "'https://api.minimax.io'"),
     ] {
         let result = verify_api_key(&minimax_key_test(provider, None)).await;
         assert_eq!(result.status, ApiKeyVerificationStatus::BlockedByPolicy);

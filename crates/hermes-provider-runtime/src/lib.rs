@@ -976,7 +976,7 @@ pub(crate) fn build_provider_with_managed_policy(
                 .with_transport_policy(HttpTransportPolicy::LocalOnly);
             return finish_local_provider(built, model_name);
         }
-        if runtime_provider == "minimax" {
+        if is_minimax(&runtime_provider) {
             let built = minimax_provider_with_policy(
                 &api_key,
                 model_name.as_str(),
@@ -1095,7 +1095,7 @@ pub(crate) fn build_provider_with_managed_policy(
             }
             Arc::new(p)
         }
-        "minimax" => minimax_provider(
+        "minimax" | "minimax-oauth" => minimax_provider(
             &api_key,
             model_name.as_str(),
             base_url.as_deref(),

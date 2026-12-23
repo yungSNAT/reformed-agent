@@ -426,6 +426,8 @@ fn minimax_subagents(server: &MockServer, saved: &str, key: &str) -> Vec<Arc<dyn
         "minimax-cn",
         "minimax_cn",
         "minimax-china",
+        "minimax-oauth",
+        "minimax_oauth",
     ]
     .map(|provider| {
         make_single_provider_agent(
@@ -496,7 +498,7 @@ async fn minimax_subagent_at_a_saved_anthropic_address_sends_messages_requests()
     }
 
     let requests = server.received_requests().await.expect("requests");
-    assert_eq!(requests.len(), 20);
+    assert_eq!(requests.len(), 28);
     for request in requests {
         assert_eq!(request.url.path(), "/anthropic/v1/messages");
         assert_eq!(
@@ -627,14 +629,35 @@ fn a_minimax_name_with_no_key_never_takes_the_other_services() {
 }
 
 #[test]
-fn minimax_oauth_reads_its_own_entry() {
-    let agent = agent_with_other_services_key("minimax-oauth", None);
-    assert_eq!(
-        agent
-            .resolve_runtime_api_key("minimax-oauth", None, None)
-            .as_deref(),
-        Some("other-service")
+fn minimax_oauth_uses_its_own_entry_at_the_documented_address() {
+    let _env_lock = super::tests::env_test_lock();
+    // These two variables belong to `minimax`.
+    let _env = ScopedEnvVars::apply(
+        &[],
+        &[
+            ("MINIMAX_API_KEY", "global-variable"),
+            ("MINIMAX_BASE_URL", "https://global-variable.example/v1"),
+        ],
     );
+    for (saved, asked) in [
+        ("minimax-oauth", "minimax-oauth"),
+        ("minimax-oauth", "minimax_oauth"),
+        ("minimax_oauth", "minimax-oauth"),
+        ("minimax-oauth", "minimax-portal"),
+        ("minimax-oauth", "minimax-global"),
+    ] {
+        let agent = agent_with_other_services_key(saved, None);
+        assert_eq!(
+            agent.resolve_runtime_api_key(asked, None, None).as_deref(),
+            Some("other-service"),
+            "{asked} with {saved}"
+        );
+        assert_eq!(
+            agent.resolve_runtime_base_url(asked, None).as_deref(),
+            Some("https://api.minimax.io/anthropic"),
+            "{asked} with {saved}"
+        );
+    }
 }
 
 #[test]

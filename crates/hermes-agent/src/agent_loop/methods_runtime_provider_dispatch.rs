@@ -120,15 +120,13 @@ fn build_regional_compat_runtime_provider(
             }
             Some(Arc::new(p))
         }
-        // `minimax-cn` keeps its own name here, so match the runtime name.
-        name if crate::provider_profiles::normalize_runtime_provider_name(name) == "minimax" => {
-            Some(minimax_provider(
-                input.api_key,
-                input.model_name,
-                url.as_deref(),
-                timeout,
-            ))
-        }
+        // Names keep the spelling they were given here, so match them all.
+        name if crate::provider_profiles::is_minimax(name) => Some(minimax_provider(
+            input.api_key,
+            input.model_name,
+            url.as_deref(),
+            timeout,
+        )),
         _ => None,
     }
 }

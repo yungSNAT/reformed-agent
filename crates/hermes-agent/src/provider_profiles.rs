@@ -203,7 +203,9 @@ pub fn canonical_provider_profile_id(provider: &str) -> Option<&'static str> {
         "kimi-coding-cn" | "kimi-cn" | "moonshot-cn" => Some("kimi-coding-cn"),
         "openrouter" | "or" => Some("openrouter"),
         "minimax" | "mini-max" | "minimax-cn" | "minimax_cn" | "minimax-china"
-        | "minimax-oauth" | "minimax_oauth" => Some("minimax"),
+        | "minimax-oauth" | "minimax_oauth" | "minimax-portal" | "minimax-global" => {
+            Some("minimax")
+        }
         "nous" | "nous-portal" | "nous-api" | "nous_api" | "nousapi" | "nous-portal-api" => {
             Some("nous")
         }
@@ -526,7 +528,7 @@ pub fn provider_default_base_url(provider: &str) -> Option<&'static str> {
         "kimi-coding" => Some(KIMI_CODE_BASE_URL),
         "kimi" | "moonshot" => Some(KIMI_LEGACY_BASE_URL),
         "kimi-coding-cn" => Some(KIMI_CN_BASE_URL),
-        "minimax" => Some(MINIMAX_BASE_URL),
+        "minimax" | "minimax-oauth" => Some(MINIMAX_BASE_URL),
         "minimax-cn" | "minimax_cn" | "minimax-china" => Some(MINIMAX_CN_BASE_URL),
         "novita" | "novita-ai" | "novitaai" => Some(NOVITA_BASE_URL),
         "xai" => Some(XAI_BASE_URL),
