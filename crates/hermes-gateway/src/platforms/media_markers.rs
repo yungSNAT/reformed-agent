@@ -110,27 +110,33 @@ fn is_underscore_close_boundary(tail: &str) -> bool {
 }
 
 /// Finds the apostrophe that closes a single-quoted path. One inside a word (`Ryan's file.png`)
-/// closes nothing. One after a word (`The Smiths' photo.png`) closes only if no later one follows
-/// a whole filename, or if another quotation opens first (`'/tmp/LICENSE' and 'b.png'`).
+/// closes nothing. Of the rest, the last one after a whole filename closes, because an earlier one
+/// may only look like it follows an extension (`01.Livin' on a Prayer.mp3`). With none, the first
+/// one after a word closes. The search stops where another quotation opens (`'a.png' and 'b.png'`).
 fn find_closing_apostrophe(slice: &str) -> Option<usize> {
     let path_start = slice.len() - slice.trim_start_matches(['\'', ' ', '\t']).len();
-    let mut fallback = None;
+    let mut after_file = None;
+    let mut after_word = None;
     for (pos, _) in slice.match_indices('\'').filter(|&(pos, _)| pos > 0) {
         let next = slice[pos + 1..].chars().next();
         let closes = !next.is_some_and(char::is_alphanumeric);
-        if closes && slice.get(path_start..pos).is_none_or(is_path_end) {
-            return Some(pos);
+        let path = slice.get(path_start..pos);
+        if closes && path.is_none() {
+            return Some(pos); // An empty quotation.
         }
         let opens = next.is_some_and(|c| !c.is_whitespace())
-            && slice[..pos].ends_with([' ', '\t', '(', '[', '{', ',', ':', '=']);
-        if opens && fallback.is_some() {
-            return fallback;
+            && slice[..pos]
+                .ends_with([' ', '\t', '(', '[', '{', ',', ':', '=', '"', '`', '*', '_']);
+        if opens && after_file.or(after_word).is_some() {
+            break;
         }
-        if closes && fallback.is_none() {
-            fallback = Some(pos);
+        if closes && path.is_some_and(is_path_end) {
+            after_file = Some(pos);
+        } else if closes && after_word.is_none() {
+            after_word = Some(pos);
         }
     }
-    fallback
+    after_file.or(after_word)
 }
 
 fn find_closing_wrapper(slice: &str, closing: &str) -> Option<usize> {

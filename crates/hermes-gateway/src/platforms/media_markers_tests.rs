@@ -195,6 +195,14 @@ fn delivers_filenames_that_hold_closing_punctuation() {
             "'MEDIA:/tmp/The Smiths' photo.png'",
             "/tmp/The Smiths' photo.png",
         ),
+        (
+            "MEDIA:'/tmp/01.Livin' on a Prayer.mp3'",
+            "/tmp/01.Livin' on a Prayer.mp3",
+        ),
+        (
+            "MEDIA:'/tmp/J.Smiths' photo.png'",
+            "/tmp/J.Smiths' photo.png",
+        ),
         ("MEDIA:'/tmp/Rock 'n' Roll.mp3'", "/tmp/Rock 'n' Roll.mp3"),
         ("MEDIA:/tmp/1.2) Intro.pdf", "/tmp/1.2) Intro.pdf"),
         ("_MEDIA:C:\\Users\\me_\\a.png_", "C:\\Users\\me_\\a.png"),
@@ -256,6 +264,11 @@ fn closes_a_single_quoted_path_before_later_text() {
             "MEDIA:'/tmp/a.png' and 'b.png'",
             "/tmp/a.png",
             "and 'b.png'",
+        ),
+        (
+            "MEDIA:'/tmp/a.png' and **'b.png'**",
+            "/tmp/a.png",
+            "and **'b.png'**",
         ),
         (
             "MEDIA:'/tmp/The Smiths' photo.png' and 'b.png'",
