@@ -649,7 +649,7 @@ fn inline_reasoning_without_an_answer_is_asked_again() {
             result.messages.last().unwrap().content.as_deref(),
             Some("Answer")
         );
-        // Stored history keeps every reply; only the request leaves some out.
+        // Stored history keeps every reply; only the request leaves them out.
         let stored: Vec<_> = result
             .messages
             .iter()
@@ -660,12 +660,11 @@ fn inline_reasoning_without_an_answer_is_asked_again() {
 
         let sent = fixture.sent_messages().await;
         assert_eq!(sent.len(), 3, "streaming={streaming}");
-        let trailing = sent[2]
-            .iter()
-            .rev()
-            .take_while(|message| message["role"] == "assistant")
-            .count();
-        assert_eq!(trailing, 1, "streaming={streaming}: {:?}", sent[2]);
+        assert!(
+            sent[2].iter().all(|message| message["role"] != "assistant"),
+            "streaming={streaming}: {:?}",
+            sent[2]
+        );
     });
 }
 

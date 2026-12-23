@@ -975,20 +975,26 @@ fn reply_with_reasoning(content: &str, reasoning: &str) -> Message {
 const LOCAL_SERVER_URL: &str = "http://127.0.0.1:8080/v1";
 
 #[test]
-fn reasoning_only_replies_never_sit_beside_another_assistant_message() {
+fn reasoning_only_replies_are_not_sent() {
     let user = || Message::user("hello");
     let first = || reply_with_reasoning("", "first plan");
     let second = || reply_with_reasoning("", "second plan");
     let user_sent = serde_json::json!({ "role": "user", "content": "hello" });
     let answer_sent = serde_json::json!({ "role": "assistant", "content": "Answer" });
-    let second_sent = serde_json::json!({
-        "role": "assistant", "content": "", "reasoning_content": "second plan"
-    });
 
-    assert_eq!(
-        sent_messages(LOCAL_SERVER_URL, &[user(), first(), second()]),
-        serde_json::json!([user_sent, second_sent])
-    );
+    // Gemini refuses a request that ends with a model turn.
+    for base_url in [
+        "https://generativelanguage.googleapis.com/v1beta/openai",
+        LOCAL_SERVER_URL,
+    ] {
+        for messages in [vec![user(), first()], vec![user(), first(), second()]] {
+            assert_eq!(
+                sent_messages(base_url, &messages),
+                serde_json::json!([user_sent]),
+                "{base_url}"
+            );
+        }
+    }
     assert_eq!(
         sent_messages(
             LOCAL_SERVER_URL,
@@ -1030,12 +1036,27 @@ fn hosts_without_a_reasoning_field_are_sent_no_reasoning() {
             ]),
             "{base_url}"
         );
+        // A removed first reply has no earlier message to join.
+        assert_eq!(
+            sent_messages(base_url, &messages[1..]),
+            serde_json::json!([
+                { "role": "user", "content": "again" },
+                { "role": "assistant", "content": "Answer" },
+                { "role": "user", "content": "thanks" },
+            ]),
+            "{base_url}"
+        );
     }
-    // Guard: every other host keeps the field.
+    // Guard: every other host keeps the field on a reply with an answer.
     for base_url in [LOCAL_SERVER_URL, "https://notgroq.com/v1"] {
-        let sent = sent_messages(base_url, &messages);
-        assert_eq!(sent.as_array().unwrap().len(), messages.len(), "{base_url}");
-        assert_eq!(sent[1]["reasoning_content"], "plan", "{base_url}");
-        assert_eq!(sent[3]["reasoning_content"], "plan", "{base_url}");
+        assert_eq!(
+            sent_messages(base_url, &messages),
+            serde_json::json!([
+                { "role": "user", "content": "hello\n\nagain" },
+                { "role": "assistant", "content": "Answer", "reasoning_content": "plan" },
+                { "role": "user", "content": "thanks" },
+            ]),
+            "{base_url}"
+        );
     }
 }

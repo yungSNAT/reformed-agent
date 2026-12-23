@@ -413,6 +413,15 @@ fn inline_reasoning_moves_out_of_whole_replies() {
         ),
         ("<think>plan</think>Done", Some(""), "Done", Some("plan")),
         ("<think>\n</think>Done", None, "Done", None),
+        // An unclosed block beside other server reasoning is an answer about the tag.
+        (
+            "<thinking> opens it",
+            Some("server plan"),
+            "<thinking> opens it",
+            Some("server plan"),
+        ),
+        ("<think>plan", Some("plan one"), "", Some("plan one")),
+        ("<think>plan", Some(" "), "", Some("plan")),
         // Guards: a reply without inline reasoning is unchanged.
         ("a < b", Some(""), "a < b", Some("")),
         ("reasoning</think>Done", None, "reasoning</think>Done", None),
@@ -430,4 +439,11 @@ fn inline_reasoning_moves_out_of_whole_replies() {
             "{content:?}"
         );
     }
+
+    let json = serde_json::json!({ "choices": [{ "message": {
+        "role": "assistant", "content": "<thinking> opens it", "reasoning": "server plan"
+    } }] });
+    let parsed = parse_openai_response(&json).unwrap().message;
+    assert_eq!(parsed.content.as_deref(), Some("<thinking> opens it"));
+    assert_eq!(parsed.reasoning_content.as_deref(), Some("server plan"));
 }

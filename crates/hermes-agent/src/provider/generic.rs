@@ -389,7 +389,7 @@ impl GenericProvider {
         profile: Option<&str>,
         extra_body: Option<&Value>,
         request_extra_body: Option<&Value>,
-    ) -> Value {
+    ) -> Vec<Value> {
         let model_supports_vision =
             Self::supports_multimodal_tool_results(profile, effective_model, extra_body);
         // The model on the wire once `chat_request_body` merges `request_extra_body`.
@@ -414,7 +414,7 @@ impl GenericProvider {
             }
             out.push(api_msg);
         }
-        Value::Array(out)
+        out
     }
 
     fn decode_multimodal_content(
@@ -511,6 +511,7 @@ impl GenericProvider {
             request_extra_body.as_ref(),
         );
         think_scrubber::drop_refused_reasoning(&self.base_url, &mut api_messages);
+        let mut api_messages = Value::Array(api_messages);
         provider_profiles::normalize_messages_for_profile(profile, &mut api_messages);
         let mut body = serde_json::json!({
             "model": effective_model,

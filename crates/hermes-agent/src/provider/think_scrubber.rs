@@ -17,6 +17,7 @@ const OPENING_TAGS: &[&str] = &[
     "<推敲>",
     "<mm:think>",
 ];
+/// The closing form of each of [`OPENING_TAGS`], in the same order.
 const CLOSING_TAGS: &[&str] = &[
     "</think>",
     "</thinking>",
@@ -63,7 +64,11 @@ fn find_tags<'a>(
 /// such as a code sample or a file written by a tool call in the text.
 #[derive(Default)]
 pub(super) struct ThinkScrubber {
-    in_block: bool,
+    /// Index in `OPENING_TAGS` of the tag that opened the current block, which only its own
+    /// closing form ends, as reasoning may quote another tag pair.
+    open: Option<usize>,
+    /// The current block as it arrived, from its opening tag.
+    block: String,
     /// A block has been hidden, so blank text before the answer is dropped.
     hid: bool,
     /// Text that may be the start of a tag.
@@ -76,6 +81,8 @@ pub(super) struct ThinkScrubber {
     thought: bool,
     /// The server sends its own reasoning field, so hidden text is not repeated.
     native: bool,
+    /// All the text of the server's own reasoning field.
+    native_text: String,
 }
 
 impl ThinkScrubber {
@@ -87,18 +94,17 @@ impl ThinkScrubber {
         let (mut visible, mut hidden) = (String::new(), String::new());
         let mut at = 0;
         loop {
-            let found = if self.in_block {
-                find_tags(&lower[at..], CLOSING_TAGS).next()
-            } else if self.shown {
-                None
-            } else {
-                find_tags(&lower[at..], OPENING_TAGS)
+            let found = match self.open {
+                Some(tag) => find_tags(&lower[at..], &CLOSING_TAGS[tag..=tag]).next(),
+                None if self.shown => None,
+                None => find_tags(&lower[at..], OPENING_TAGS)
                     .next()
-                    .filter(|(start, _)| work[at..at + start].trim().is_empty())
+                    .filter(|(start, _)| work[at..at + start].trim().is_empty()),
             };
             let start = found.map_or(work.len(), |(start, _)| at + start);
             let text = &work[at..start];
-            if self.in_block {
+            if self.open.is_some() {
+                self.block.push_str(text);
                 hidden.push_str(self.hide(text));
             } else {
                 visible.push_str(&self.show(text));
@@ -107,17 +113,35 @@ impl ThinkScrubber {
                 self.held = work[start..].to_string();
                 return (visible, hidden);
             };
-            self.in_block = !self.in_block;
-            self.hid = true;
             at += end;
+            self.block.clear();
+            self.open = if self.open.is_some() {
+                None
+            } else {
+                self.block.push_str(&work[start..at]);
+                OPENING_TAGS
+                    .iter()
+                    .position(|&tag| tag == &lower[start..at])
+            };
+            self.hid = true;
         }
     }
 
     /// Returns the text still held once the reply has ended.
+    ///
+    /// A block that never closed is an answer that starts with a tag name if the server sent
+    /// different reasoning in its own field, so it is returned with its opening tag.
     fn flush(&mut self) -> String {
         let held = std::mem::take(&mut self.held);
-        if self.in_block {
-            return String::new();
+        if let Some(tag) = self.open {
+            let block = std::mem::take(&mut self.block);
+            let body = block.get(OPENING_TAGS[tag].len()..).unwrap_or_default();
+            let native = self.native_text.trim();
+            // A reply cut short repeats only the start of the server's reasoning.
+            if native.is_empty() || native.starts_with(body.trim()) {
+                return String::new();
+            }
+            return block + &held;
         }
         let mut rest = self.show(&held);
         let lead = std::mem::take(&mut self.lead);
@@ -128,18 +152,20 @@ impl ThinkScrubber {
     }
 
     fn show(&mut self, text: &str) -> String {
-        let mut text = std::mem::take(&mut self.lead) + text;
-        if !self.shown {
-            if text.trim().is_empty() {
-                self.lead = text;
-                return String::new();
-            }
-            if self.hid {
-                text = text.trim_start().to_string();
-            }
-            self.shown = true;
+        if self.shown {
+            return text.to_string();
         }
-        text
+        self.lead.push_str(text);
+        if text.trim().is_empty() {
+            return String::new();
+        }
+        self.shown = true;
+        let text = std::mem::take(&mut self.lead);
+        if self.hid {
+            text.trim_start().to_string()
+        } else {
+            text
+        }
     }
 
     fn hide<'a>(&mut self, text: &'a str) -> &'a str {
@@ -158,9 +184,12 @@ impl ThinkScrubber {
             let native = delta
                 .extra
                 .as_ref()
-                .is_some_and(|extra| extra.get("thinking").is_some());
-            // The first source to send reasoning wins, as the other repeats it.
-            self.native |= native && !self.thought;
+                .and_then(|extra| extra.get("thinking")?.as_str());
+            if let Some(text) = native {
+                // The first source to send reasoning wins, as the other repeats it.
+                self.native |= !self.thought;
+                self.native_text.push_str(text);
+            }
             let (visible, hidden) = self.feed(delta.content.as_deref().unwrap_or_default());
             delta.content = (!visible.is_empty()).then_some(visible);
             if !self.native {
@@ -201,9 +230,13 @@ impl ThinkScrubber {
     }
 }
 
-/// Splits a whole reply into its visible text and its hidden reasoning.
-pub(super) fn split_reasoning(content: &str) -> (String, String) {
-    let mut scrubber = ThinkScrubber::default();
+/// Splits a whole reply into its visible text and its hidden reasoning. `native` is the text
+/// of the server's own reasoning field, if any.
+pub(super) fn split_reasoning(content: &str, native: &str) -> (String, String) {
+    let mut scrubber = ThinkScrubber {
+        native_text: native.to_string(),
+        ..Default::default()
+    };
     let (mut visible, hidden) = scrubber.feed(content);
     visible.push_str(&scrubber.flush());
     (visible, hidden)
@@ -233,29 +266,42 @@ fn is_blank_assistant(message: &Value) -> bool {
     message["role"] == "assistant" && blank_content && !has_calls
 }
 
+fn content_parts(content: &Value) -> Option<Vec<Value>> {
+    match content {
+        Value::String(text) => Some(vec![json!({ "type": "text", "text": text })]),
+        Value::Array(parts) => Some(parts.clone()),
+        _ => None,
+    }
+}
+
 /// Joins the user messages on both sides of a removed reply, as upstream does, so that roles
 /// still alternate.
-fn merge_user_texts(messages: &mut Vec<Value>, index: usize) {
-    let user_text = |at: usize| {
+fn merge_user_messages(messages: &mut Vec<Value>, index: usize) {
+    let user_content = |at: usize| {
         let message = messages.get(at).filter(|m| m["role"] == "user")?;
-        message["content"].as_str()
+        message.get("content")
     };
     let Some(before) = index.checked_sub(1) else {
         return;
     };
-    if let (Some(first), Some(second)) = (user_text(before), user_text(index)) {
-        messages[before]["content"] = format!("{first}\n\n{second}").into();
-        messages.remove(index);
-    }
-}
-
-/// Removes replies that hold only reasoning from an outgoing request where the
-/// server would refuse them. Some servers refuse a request that ends with 2
-/// assistant messages, and others refuse the reasoning field itself.
-pub(super) fn drop_refused_reasoning(base_url: &str, messages: &mut Value) {
-    let Some(messages) = messages.as_array_mut() else {
+    let (Some(first), Some(second)) = (user_content(before), user_content(index)) else {
         return;
     };
+    let joined: Value = if let (Some(first), Some(second)) = (first.as_str(), second.as_str()) {
+        format!("{first}\n\n{second}").into()
+    } else if let (Some(first), Some(second)) = (content_parts(first), content_parts(second)) {
+        Value::Array([first, second].concat())
+    } else {
+        return;
+    };
+    messages[before]["content"] = joined;
+    messages.remove(index);
+}
+
+/// Removes replies that hold only reasoning from an outgoing request, as upstream does for
+/// every server. Some refuse a request that ends with an assistant message. Also removes the
+/// reasoning field, and any blank reply, for servers that refuse the field.
+pub(super) fn drop_refused_reasoning(base_url: &str, messages: &mut Vec<Value>) {
     let strict = rejects_reasoning(base_url);
     let mut index = 0;
     while index < messages.len() {
@@ -264,11 +310,9 @@ pub(super) fn drop_refused_reasoning(base_url: &str, messages: &mut Value) {
             .get("reasoning_content")
             .and_then(Value::as_str)
             .is_some_and(|text| !text.trim().is_empty());
-        let is_assistant = |at: usize| messages.get(at).is_some_and(|m| m["role"] == "assistant");
-        let beside_assistant = is_assistant(index + 1) || (index > 0 && is_assistant(index - 1));
-        if is_blank_assistant(message) && (strict || (has_reasoning && beside_assistant)) {
+        if is_blank_assistant(message) && (strict || has_reasoning) {
             messages.remove(index);
-            merge_user_texts(messages, index);
+            merge_user_messages(messages, index);
         } else {
             index += 1;
         }
@@ -284,28 +328,38 @@ pub(super) fn drop_refused_reasoning(base_url: &str, messages: &mut Value) {
 mod tests {
     use super::*;
 
-    /// Feeds `text` whole and one character at a time, and checks that both agree.
-    fn split(text: &str) -> (String, String) {
-        let whole = split_reasoning(text);
-        let mut scrubber = ThinkScrubber::default();
+    fn assert_chunks(native: &str, chunks: &[&str], expected: &(String, String)) {
+        let mut scrubber = ThinkScrubber {
+            native_text: native.to_string(),
+            ..Default::default()
+        };
         let (mut visible, mut hidden) = (String::new(), String::new());
-        for character in text.chars() {
-            let (shown, thought) = scrubber.feed(character.encode_utf8(&mut [0; 4]));
+        for chunk in chunks {
+            let (shown, thought) = scrubber.feed(chunk);
             visible.push_str(&shown);
             hidden.push_str(&thought);
         }
         visible.push_str(&scrubber.flush());
-        assert_eq!(scrubber.flush(), "", "a second flush of {text:?}");
-        assert_eq!((visible, hidden), whole, "chunking changed {text:?}");
-        whole
+        assert_eq!(scrubber.flush(), "", "a second flush of {chunks:?}");
+        assert_eq!(&(visible, hidden), expected, "{chunks:?}");
+    }
+
+    /// Checks `text` whole, cut in 2 at every character boundary and one character at a time.
+    fn assert_split_beside(native: &str, text: &str, visible: &str, hidden: &str) {
+        let expected = (visible.to_string(), hidden.to_string());
+        assert_eq!(split_reasoning(text, native), expected, "{text:?}");
+        let cuts: Vec<_> = (0..=text.len())
+            .filter(|&at| text.is_char_boundary(at))
+            .collect();
+        for &at in &cuts {
+            assert_chunks(native, &[&text[..at], &text[at..]], &expected);
+        }
+        let characters: Vec<_> = cuts.windows(2).map(|cut| &text[cut[0]..cut[1]]).collect();
+        assert_chunks(native, &characters, &expected);
     }
 
     fn assert_split(text: &str, visible: &str, hidden: &str) {
-        assert_eq!(
-            split(text),
-            (visible.to_string(), hidden.to_string()),
-            "{text:?}"
-        );
+        assert_split_beside("", text, visible, hidden);
     }
 
     #[test]
@@ -327,6 +381,35 @@ mod tests {
     fn unclosed_and_repeated_blocks_are_hidden() {
         assert_split("<think>plan\n<tool_call>", "", "plan\n<tool_call>");
         assert_split("<think>a</think>\n<think>b</think>Done", "Done", "ab");
+    }
+
+    #[test]
+    fn only_the_tag_that_opened_a_block_closes_it() {
+        assert_split(
+            "<think>a <thinking>b</thinking> c</think>Done",
+            "Done",
+            "a <thinking>b</thinking> c",
+        );
+        assert_split(
+            "<thinking>a</think> b</thinking>Done",
+            "Done",
+            "a</think> b",
+        );
+    }
+
+    #[test]
+    fn an_unclosed_block_is_the_answer_when_the_server_sent_other_reasoning() {
+        let answer = "<Thinking> opens a block </thin";
+        assert_split_beside("plan", answer, answer, "opens a block ");
+        assert_split_beside(
+            "plan",
+            "<think>plan</think>\n<thought> is a tag",
+            "<thought> is a tag",
+            "plan is a tag",
+        );
+        // Guards: text that repeats the server's reasoning stays hidden, as does a closed block.
+        assert_split_beside(" plan first\n", "<think>\nplan</thi", "", "plan");
+        assert_split_beside("plan", "<think>other</think>Done", "Done", "other");
     }
 
     #[test]
@@ -360,6 +443,22 @@ mod tests {
         ] {
             assert_split(text, text, "");
         }
+    }
+
+    #[test]
+    fn user_messages_with_parts_are_joined_around_a_removed_reply() {
+        let text = |text: &str| json!({ "type": "text", "text": text });
+        let image = json!({ "type": "image_url", "image_url": { "url": "data:," } });
+        let mut messages = vec![
+            json!({ "role": "user", "content": "first" }),
+            json!({ "role": "assistant", "content": "", "reasoning_content": "plan" }),
+            json!({ "role": "user", "content": [text("second"), image] }),
+        ];
+        drop_refused_reasoning("http://127.0.0.1:8080/v1", &mut messages);
+        assert_eq!(
+            messages,
+            [json!({ "role": "user", "content": [text("first"), text("second"), image] })]
+        );
     }
 
     #[test]

@@ -569,6 +569,25 @@ async fn generic_sse_stream_does_not_repeat_native_reasoning() {
     assert_eq!(summary.thinking, "plan");
 }
 
+#[tokio::test]
+async fn generic_sse_stream_returns_an_answer_that_starts_with_a_tag_name() {
+    let native = r#"{"choices":[{"delta":{"reasoning_content":"plan"}}]}"#;
+    for (parts, answer) in [
+        (["<think", "ing> opens it"], "<thinking> opens it"),
+        // Guard: a repeat of the server's reasoning stays hidden.
+        (["<think>", "plan"], ""),
+    ] {
+        for ending in [STOP_EVENT, DONE_EVENT] {
+            let mut events = vec![format!("data: {native}\n\n")];
+            events.extend(parts.map(content_event));
+            events.push(ending.into());
+            let (summary, _) = stream_events(events).await;
+            assert_eq!(summary.content, answer);
+            assert_eq!(summary.thinking, "plan");
+        }
+    }
+}
+
 /// Guard: text held as a possible tag is returned however the stream ends.
 #[tokio::test]
 async fn generic_sse_stream_returns_held_text_at_the_end() {

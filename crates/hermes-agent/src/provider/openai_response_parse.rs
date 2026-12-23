@@ -207,7 +207,11 @@ fn parse_openai_message(message_obj: &Value) -> Message {
         .get("content")
         .and_then(|c| c.as_str())
         .unwrap_or("");
-    let (content, hidden) = think_scrubber::split_reasoning(content);
+    // Every field a server may use, so that an answer is told apart from inline reasoning.
+    let server_reasoning = crate::reasoning::extract_reasoning_from_obj(message_obj)
+        .filter(|text| !text.trim().is_empty());
+    let (content, hidden) =
+        think_scrubber::split_reasoning(content, server_reasoning.as_deref().unwrap_or_default());
     let role = message_obj
         .get("role")
         .and_then(|r| r.as_str())
@@ -217,7 +221,8 @@ fn parse_openai_message(message_obj: &Value) -> Message {
         .and_then(|r| r.as_str())
         .filter(|text| hidden.is_empty() || !text.trim().is_empty())
         .map(str::to_string);
-    let reasoning_content = native.or_else(|| (!hidden.is_empty()).then_some(hidden));
+    let reasoning_content =
+        native.or_else(|| (!hidden.is_empty()).then(|| server_reasoning.unwrap_or(hidden)));
     Message {
         role: parse_openai_message_role(role),
         content: Some(content),
