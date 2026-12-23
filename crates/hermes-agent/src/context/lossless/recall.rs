@@ -401,7 +401,7 @@ fn expand(
 }
 
 /// Return only this session's candidate context archives, newest first.
-fn newest_first(
+pub(super) fn newest_first(
     session_id: &str,
     entries: impl Iterator<Item = std::io::Result<fs::DirEntry>>,
 ) -> (Vec<String>, bool) {
