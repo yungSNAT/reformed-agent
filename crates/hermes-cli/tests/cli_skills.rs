@@ -293,27 +293,34 @@ fn skills_cli_uninstall_updates_only_the_matching_lock_and_audit_records() {
     let read_lock = || serde_json::from_str::<Value>(&fs::read_to_string(&lock).unwrap()).unwrap();
 
     let original = fs::read_to_string(&lock).unwrap();
-    let mut waiting = std::process::Command::new(cargo_bin!("reformed"))
-        .args(["skills", "uninstall", "heron-notes"])
-        .env("HERMES_HOME", root)
-        .env("HOME", root)
-        .env("HERMES_SKILLS_EXECUTION_TIER", "open")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    // The input stays open and silent, and closes late only so that a regression cannot hang.
-    let input = waiting.stdin.take();
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(10));
-        drop(input);
-    });
-    let refused = waiting.wait_with_output().unwrap();
-    assert!(!refused.status.success());
-    assert!(String::from_utf8_lossy(&refused.stderr).contains("Add --yes"));
-    assert!(installed.join("heron-notes/SKILL.md").exists());
-    assert_eq!(fs::read_to_string(&lock).unwrap(), original);
+    // Both inputs stay open and silent. The second is a terminal, but the question would not be
+    // printed on one.
+    let silent_inputs = [
+        std::process::Stdio::piped(),
+        fs::File::open("/dev/ptmx").unwrap().into(),
+    ];
+    for input in silent_inputs {
+        let mut waiting = std::process::Command::new(cargo_bin!("reformed"))
+            .args(["skills", "uninstall", "heron-notes"])
+            .env("HERMES_HOME", root)
+            .env("HOME", root)
+            .env("HERMES_SKILLS_EXECUTION_TIER", "open")
+            .stdin(input)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while waiting.try_wait().unwrap().is_none() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = waiting.kill();
+        let refused = waiting.wait_with_output().unwrap();
+        assert!(!refused.status.success());
+        assert!(String::from_utf8_lossy(&refused.stderr).contains("Add --yes"));
+        assert!(installed.join("heron-notes/SKILL.md").exists());
+        assert_eq!(fs::read_to_string(&lock).unwrap(), original);
+    }
 
     let removed = success_text(skills(root, &["uninstall", "heron-notes", "--yes"]).assert());
     assert!(removed

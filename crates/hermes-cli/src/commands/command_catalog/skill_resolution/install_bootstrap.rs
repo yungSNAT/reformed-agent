@@ -293,7 +293,12 @@ fn skill_bootstrap_force_confirmed() -> bool {
 }
 
 fn prompt_bootstrap_yes_no(prompt: &str, default_yes: bool) -> bool {
-    prompt_bootstrap_yes_no_from(&mut std::io::stdin().lock(), prompt, default_yes)
+    let stdin = std::io::stdin();
+    if !can_ask(&stdin, &std::io::stdout()) {
+        println!("There is no terminal to confirm these commands on. Set HERMES_SKILL_BOOTSTRAP_ASSUME_YES=1 to allow them.");
+        return false;
+    }
+    prompt_bootstrap_yes_no_from(&mut stdin.lock(), prompt, default_yes)
 }
 
 fn prompt_bootstrap_yes_no_from(
@@ -306,9 +311,8 @@ fn prompt_bootstrap_yes_no_from(
     let _ = std::io::stdout().flush();
     let mut buf = String::new();
     match reader.read_line(&mut buf) {
-        // The input has ended, so nobody answered: do not take that as consent.
-        Ok(0) => return false,
-        Err(_) => return default_yes,
+        // The input has ended or failed, so nobody answered: do not take that as consent.
+        Ok(0) | Err(_) => return false,
         Ok(_) => {}
     }
     let answer = buf.trim().to_ascii_lowercase();

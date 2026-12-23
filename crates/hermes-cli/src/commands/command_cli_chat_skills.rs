@@ -549,15 +549,20 @@ fn annotate_model_not_found_error(
     ))
 }
 
+/// Whether a question printed on `output` can be seen, and answered on `input`. A piped or
+/// scheduled run would otherwise wait for an answer that nobody can give.
+fn can_ask(input: &impl std::io::IsTerminal, output: &impl std::io::IsTerminal) -> bool {
+    input.is_terminal() && output.is_terminal()
+}
+
 /// Asks `question` before skill files are deleted, unless `yes` already answers it.
 ///
 /// # Errors
 ///
-/// Returns an error when the answer is not yes, or when there is no terminal to ask on: a piped or
-/// scheduled run would otherwise wait for an answer nobody can give.
+/// Returns an error when the answer is not yes, or when there is no terminal to ask on.
 fn confirm_skill_removal(yes: bool, question: &str) -> Result<(), AgentError> {
     let stdin = std::io::stdin();
-    let interactive = std::io::IsTerminal::is_terminal(&stdin);
+    let interactive = can_ask(&stdin, &std::io::stdout());
     confirm_skill_removal_from(&mut stdin.lock(), interactive, yes, question)
 }
 
@@ -1432,6 +1437,18 @@ mod cli_chat_skills_extra_tests {
         )
         .await
         .is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_question_needs_a_terminal_for_the_prompt_and_for_the_answer() {
+        // Opening this device gives one end of a new pseudoterminal, which counts as a terminal.
+        let terminal = std::fs::File::open("/dev/ptmx").unwrap();
+        let file = tempfile::tempfile().unwrap();
+        assert!(can_ask(&terminal, &terminal));
+        for (input, output) in [(&terminal, &file), (&file, &terminal), (&file, &file)] {
+            assert!(!can_ask(input, output), "{input:?} {output:?}");
+        }
     }
 
     #[test]

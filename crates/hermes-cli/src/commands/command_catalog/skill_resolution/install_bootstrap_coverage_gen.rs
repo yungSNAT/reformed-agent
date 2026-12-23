@@ -798,25 +798,58 @@ fn maybe_run_skill_bootstrap_runs_forced_script() {
     );
 }
 
-#[cfg(unix)]
 #[test]
-fn maybe_run_skill_bootstrap_respects_installer_confirmation() {
+fn a_setup_question_is_refused_without_a_terminal() {
     use std::io::{Seek, Write};
 
+    // Nobody can answer, even when the input holds a yes.
     let mut input = tempfile::tempfile().expect("prompt input");
-    input
-        .write_all(b"no\n Yes \n\n")
-        .expect("write prompt answers");
+    input.write_all(b"yes\n").expect("write the answer");
     input.rewind().expect("rewind prompt input");
-    if run_isolated_with_stdin(
-        "maybe_run_skill_bootstrap_respects_installer_confirmation",
+    if !run_isolated_with_stdin(
+        "a_setup_question_is_refused_without_a_terminal",
         input.into(),
     ) {
-        return;
+        assert!(!prompt_bootstrap_yes_no("Run? ", true));
     }
+}
 
-    let _guard = EnvGuard::new();
-    set_env("HERMES_YOLO_MODE", Some("0"));
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn maybe_run_skill_bootstrap_respects_installer_confirmation() {
+    use crate::runtime_tool_wiring::coverage_gen_runtime_tool_wiring::private_clarify_pty;
+    use std::io::Write;
+
+    let Some(done) = std::env::var_os("HERMES_COVERAGE_GEN_ISOLATED") else {
+        // Run this test again on a pseudoterminal that already holds the answers.
+        let (mut master, slave) = private_clarify_pty();
+        master
+            .write_all(b"no\n Yes \n\n")
+            .expect("write prompt answers");
+        let dir = tempfile::tempdir().expect("marker directory");
+        let done = dir.path().join("done");
+        let (_, module) = module_path!().split_once("::").expect("test module path");
+        let name = format!("{module}::maybe_run_skill_bootstrap_respects_installer_confirmation");
+        let exe = std::env::current_exe().expect("test binary"); // nosemgrep: rust.lang.security.current-exe.current-exe
+        let mut test = tokio::process::Command::new(exe);
+        for key in BOOTSTRAP_ENV_KEYS {
+            test.env_remove(key);
+        }
+        test.args([name.as_str(), "--exact", "--test-threads=1", "--nocapture"])
+            .env("HERMES_COVERAGE_GEN_ISOLATED", &done)
+            .env("HERMES_YOLO_MODE", "0")
+            .stdin(slave.try_clone().expect("share the terminal"))
+            .stdout(slave)
+            .kill_on_drop(true);
+        let status = tokio::time::timeout(std::time::Duration::from_secs(60), test.status())
+            .await
+            .expect("the setup question waited too long")
+            .expect("run the isolated test");
+        assert!(status.success(), "{status}");
+        assert!(tokio::fs::try_exists(&done).await.expect("look for marker"));
+        return;
+    };
+
     let command = "bash -c 'mkdir confirmed'";
     assert!(matches!(
         hermes_tools::check_approval(command),
@@ -828,9 +861,15 @@ fn maybe_run_skill_bootstrap_respects_installer_confirmation() {
     )];
     for (answer, expected) in [("no", false), ("yes", true), ("blank", true)] {
         let dir = tempfile::tempdir().expect("skill directory");
-        block_on(maybe_run_skill_bootstrap("demo", dir.path(), &files)).expect("bootstrap result");
-        assert_eq!(dir.path().join("confirmed").is_dir(), expected, "{answer}");
+        maybe_run_skill_bootstrap("demo", dir.path(), &files)
+            .await
+            .expect("bootstrap result");
+        let confirmed = tokio::fs::try_exists(dir.path().join("confirmed"))
+            .await
+            .expect("look for the result");
+        assert_eq!(confirmed, expected, "{answer}");
     }
+    tokio::fs::write(done, "").await.expect("write the marker");
 }
 
 /// Re-runs one test of this module alone in a child test process with the isolation marker set,
@@ -869,23 +908,17 @@ fn install_bootstrap_remaining_branches_and_prompt_io_error() {
         return;
     }
 
-    // prompt_bootstrap_yes_no_from I/O error returns default
+    // A read error is not consent, whatever the default is.
     struct FailRead;
     impl std::io::Read for FailRead {
         fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
             Err(std::io::Error::other("broken stdin"))
         }
     }
-    assert!(prompt_bootstrap_yes_no_from(
-        &mut std::io::BufReader::new(FailRead),
-        "p",
-        true,
-    ));
-    assert!(!prompt_bootstrap_yes_no_from(
-        &mut std::io::BufReader::new(FailRead),
-        "p",
-        false,
-    ));
+    for default_yes in [true, false] {
+        let mut broken = std::io::BufReader::new(FailRead);
+        assert!(!prompt_bootstrap_yes_no_from(&mut broken, "p", default_yes));
+    }
     // Input that has ended is not consent. An empty line still takes the default.
     assert!(!prompt_bootstrap_yes_no_from(&mut &b""[..], "p", true));
     assert!(prompt_bootstrap_yes_no_from(&mut &b"\n"[..], "p", true));
