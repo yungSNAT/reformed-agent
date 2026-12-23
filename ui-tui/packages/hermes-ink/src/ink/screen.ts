@@ -257,8 +257,7 @@ export class StylePool {
   }
 
   /**
-   * Selection overlay: REPLACE the cell's background with a solid color
-   * while preserving its foreground (color, bold, italic, dim, underline).
+   * Use a solid selection background and optional contrasting foreground.
    * Matches native terminal selection — a dedicated bg color, not SGR-7
    * inverse. Inverse swaps fg/bg per-cell, which fragments visually over
    * syntax-highlighted text (every fg color becomes a different bg stripe).
@@ -272,13 +271,15 @@ export class StylePool {
    * Cache is keyed by baseId only — setSelectionBg() clears it on change.
    */
   private selectionBgCode: AnsiCode | null = null
+  private selectionFgCode: AnsiCode | null = null
   private selectionBgCache = new Map<number, number>()
-  setSelectionBg(bg: AnsiCode | null): void {
-    if (this.selectionBgCode?.code === bg?.code) {
+  setSelectionBg(bg: AnsiCode | null, fg: AnsiCode | null = null): void {
+    if (this.selectionBgCode?.code === bg?.code && this.selectionFgCode?.code === fg?.code) {
       return
     }
 
     this.selectionBgCode = bg
+    this.selectionFgCode = fg
     this.selectionBgCache.clear()
   }
   withSelectionBg(baseId: number): number {
@@ -291,9 +292,15 @@ export class StylePool {
     let id = this.selectionBgCache.get(baseId)
 
     if (id === undefined) {
-      // Keep everything except bg (49m) and inverse (27m). Fg, bold, dim,
-      // italic, underline, strikethrough all preserved.
-      const kept = this.get(baseId).filter(c => c.endCode !== '\x1b[49m' && c.endCode !== '\x1b[27m')
+      const fg = this.selectionFgCode
+
+      const kept = this.get(baseId).filter(
+        c => c.endCode !== '\x1b[49m' && c.endCode !== '\x1b[27m' && !(fg && c.endCode === '\x1b[39m')
+      )
+
+      if (fg) {
+        kept.push(fg)
+      }
 
       kept.push(bg)
       id = this.intern(kept)

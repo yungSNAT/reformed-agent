@@ -741,26 +741,19 @@ pub fn is_local_endpoint(base_url: &str) -> bool {
 
     if host_lower == "localhost"
         || host_lower == "0.0.0.0"
-        || host_lower == "::1"
         || host_lower.ends_with(".docker.internal")
         || host_lower.ends_with(".containers.internal")
+        || host_lower.ends_with(".lima.internal")
     {
         return true;
     }
 
-    if !host_lower.is_empty() && !host_lower.contains('.') {
-        return true;
+    if let Some(local) = is_local_ip_literal(&host_lower) {
+        return local;
     }
 
-    if let Ok(addr) = host.parse::<IpAddr>() {
-        return match addr {
-            IpAddr::V4(v4) => {
-                v4.is_private() || v4.is_loopback() || v4.is_link_local() || is_tailscale_cgnat(v4)
-            }
-            IpAddr::V6(v6) => {
-                v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local()
-            }
-        };
+    if !host_lower.is_empty() && !host_lower.contains('.') && !host_lower.contains(':') {
+        return true;
     }
 
     // Fallback for dotted IPv4-like strings that fail Url/IP parsing.
@@ -775,6 +768,20 @@ pub fn is_local_endpoint(base_url: &str) -> bool {
     }
 
     false
+}
+
+fn is_local_ip_literal(host: &str) -> Option<bool> {
+    let addr = if let Some(v6) = host.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        IpAddr::V6(v6.parse().ok()?)
+    } else {
+        host.parse().ok()?
+    };
+    Some(match addr {
+        IpAddr::V4(v4) => {
+            v4.is_private() || v4.is_loopback() || v4.is_link_local() || is_tailscale_cgnat(v4)
+        }
+        IpAddr::V6(v6) => v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local(),
+    })
 }
 
 fn is_tailscale_cgnat(ip: Ipv4Addr) -> bool {
