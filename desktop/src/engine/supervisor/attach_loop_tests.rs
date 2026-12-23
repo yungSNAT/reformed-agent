@@ -16,6 +16,7 @@ use crate::engine::EngineState;
 use crate::engine::Event;
 use crate::engine::Resolve;
 use crate::engine::Supervisor;
+use crate::engine::launch_tests::CHILD_WAIT;
 use crate::engine::launch_tests::FastClock;
 use crate::rpc::GatewayToken;
 
@@ -51,9 +52,7 @@ fn closing_during_discovery_does_not_launch_a_private_engine() {
             let _ = fallback.send(());
         }),
     );
-    resolving
-        .recv_timeout(Duration::from_secs(5))
-        .expect("resolving");
+    resolving.recv_timeout(CHILD_WAIT).expect("resolving");
     supervisor.events.send(Event::Stop).expect("stop");
     release.send(()).expect("release");
     supervisor.stop();

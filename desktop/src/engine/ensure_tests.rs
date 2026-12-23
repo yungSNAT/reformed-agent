@@ -46,7 +46,7 @@ fn holder(home: &std::path::Path, mode: &str) -> Config {
         .map(Into::into)
         .into();
     config.extra_env.push(("FAKE_HOLDER".into(), mode.into()));
-    config.probe_deadline = Duration::from_secs(3);
+    config.probe_deadline = CHILD_WAIT;
     config
 }
 
@@ -56,7 +56,7 @@ fn inherited_stdout_is_closed_when_ensure_returns() {
     let home = tempfile::tempdir().expect("profile");
     let config = holder(home.path(), "parent");
     assert!(matches!(
-        run(&config, &inbox, Duration::from_secs(3)),
+        run(&config, &inbox, CHILD_WAIT),
         Err(Failure::Fallback(TIMEOUT))
     ));
     check_closed(home.path());

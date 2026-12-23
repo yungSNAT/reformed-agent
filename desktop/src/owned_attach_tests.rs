@@ -19,6 +19,7 @@ use tempfile::TempDir;
 use crate::engine::EngineState;
 use crate::engine::Resolve;
 use crate::engine::Supervisor;
+use crate::engine::launch_tests::CHILD_WAIT;
 use crate::engine::launch_tests::FastClock;
 use crate::rpc::GatewayToken;
 use crate::rpc::mock_server::BlockingMockGateway;
@@ -39,7 +40,7 @@ use crate::ipc::connect_gateway;
 const TICKET: &str = "fedcba9876543210fedcba9876543210";
 
 fn wait_for(what: &str, done: impl Fn() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + CHILD_WAIT;
     while !done() {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
         std::thread::sleep(Duration::from_millis(15));
