@@ -1,0 +1,172 @@
+//! Outbound Google Chat API calls: threading, pacing and error mapping.
+
+use std::time::Duration;
+
+use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, RETRY_AFTER};
+use reqwest::{Method, Response, StatusCode};
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+use hermes_core::errors::GatewayError;
+
+use super::format::validate_thread_name;
+use super::GoogleChatAdapter;
+
+/// Google allows each space 1 write per second, shared by all of its Chat apps.
+pub(super) const WRITE_INTERVAL: Duration = Duration::from_secs(1);
+const SEND_LABEL: &str = "Google Chat send";
+
+/// Build a message body whose text Google reads as Chat markup, whatever the app's default is.
+pub(super) fn text_body(text: &str) -> Value {
+    json!({"text": text, "markupSyntax": "MARKUP_SYNTAX_CHAT"})
+}
+
+/// Choose the thread for a message, checking that a given one belongs to `space`.
+fn message_thread(
+    space: &str,
+    thread_id: Option<&str>,
+    parts: usize,
+) -> Result<Option<Value>, GatewayError> {
+    let Some(thread) = thread_id else {
+        // Without a shared key, each part would start its own thread.
+        return Ok((parts > 1).then(|| json!({"threadKey": Uuid::new_v4().to_string()})));
+    };
+    let valid = validate_thread_name(thread)?;
+    if !valid.starts_with(&format!("{space}/threads/")) {
+        return Err(GatewayError::Platform(
+            "Google Chat thread does not match target space".into(),
+        ));
+    }
+    Ok(Some(json!({"name": valid})))
+}
+
+impl GoogleChatAdapter {
+    pub(super) async fn post_chunks(
+        &self,
+        space: &str,
+        chunks: &[String],
+        thread_id: Option<&str>,
+    ) -> Result<(), GatewayError> {
+        let mut url = format!("{}/{space}/messages", self.api_base);
+        let thread = message_thread(space, thread_id, chunks.len())?;
+        if thread.is_some() {
+            url.push_str("?messageReplyOption=REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD");
+        }
+        for (delivered, chunk) in chunks.iter().enumerate() {
+            if delivered > 0 {
+                tokio::time::sleep(self.write_interval).await;
+            }
+            let mut body = text_body(chunk);
+            if let Some(thread) = &thread {
+                body["thread"] = thread.clone();
+            }
+            self.send_authed_request(Method::POST, &url, Some(&body), SEND_LABEL)
+                .await
+                .map_err(|error| after_partial_delivery(error, delivered, chunks.len()))?;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn send_authed_request(
+        &self,
+        method: Method,
+        url: &str,
+        body: Option<&Value>,
+        label: &str,
+    ) -> Result<(), GatewayError> {
+        let mut req = self
+            .client
+            .request(method, url)
+            .header(AUTHORIZATION, self.auth_header.clone());
+        if let Some(payload) = body {
+            req = req.header(CONTENT_TYPE, "application/json").json(payload);
+        }
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| classify_transport_error(label, e))?;
+        if !resp.status().is_success() {
+            return Err(classify_status_error(resp, label));
+        }
+        Ok(())
+    }
+}
+
+/// Add the delivered count to an error, so a caller knows a retry would repeat messages.
+fn after_partial_delivery(error: GatewayError, delivered: usize, total: usize) -> GatewayError {
+    if delivered == 0 {
+        return error;
+    }
+    let progress = format!("{delivered} of {total} messages already delivered");
+    match error {
+        GatewayError::Auth(reason) => GatewayError::Auth(format!("{reason}; {progress}")),
+        GatewayError::ConnectionFailed(reason) => {
+            GatewayError::ConnectionFailed(format!("{reason}; {progress}"))
+        }
+        GatewayError::SendFailed(reason) => {
+            GatewayError::SendFailed(format!("{reason}; {progress}"))
+        }
+        other => GatewayError::SendFailed(format!("{SEND_LABEL}: {other}; {progress}")),
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum TransportErrorKind {
+    Timeout,
+    Connect,
+    Other,
+}
+
+pub(super) fn classify_transport_kind(label: &str, kind: TransportErrorKind) -> GatewayError {
+    let reason = match kind {
+        TransportErrorKind::Timeout => "request timed out",
+        TransportErrorKind::Connect => "connection failed",
+        TransportErrorKind::Other => "request failed before replying",
+    };
+    let message = format!("{label}: {reason}");
+    if matches!(kind, TransportErrorKind::Connect) {
+        GatewayError::ConnectionFailed(message)
+    } else {
+        GatewayError::SendFailed(message)
+    }
+}
+
+pub(super) fn classify_transport_error(label: &str, err: reqwest::Error) -> GatewayError {
+    let kind = if err.is_timeout() {
+        TransportErrorKind::Timeout
+    } else if err.is_connect() {
+        TransportErrorKind::Connect
+    } else {
+        TransportErrorKind::Other
+    };
+    classify_transport_kind(label, kind)
+}
+
+fn classify_status_error(resp: Response, label: &str) -> GatewayError {
+    let status = resp.status();
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        let retry_after_secs = resp
+            .headers()
+            .get(RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.trim().parse::<u64>().ok());
+        return GatewayError::RateLimited { retry_after_secs };
+    }
+    if status == StatusCode::UNAUTHORIZED {
+        return GatewayError::Auth(format!(
+            "{label}: HTTP {status}; the access token is invalid or has expired. Reformed Agent \
+             does not renew it, so set a new one and restart the gateway"
+        ));
+    }
+    if status == StatusCode::FORBIDDEN {
+        return GatewayError::Auth(format!("{label}: HTTP {status}"));
+    }
+    if status == StatusCode::NOT_FOUND && label == SEND_LABEL {
+        return GatewayError::SendFailed(format!("{label}: chat not found (HTTP {status})"));
+    }
+    GatewayError::SendFailed(format!("{label}: HTTP {status}"))
+}
+
+#[cfg(test)]
+#[path = "delivery_tests.rs"]
+mod tests;

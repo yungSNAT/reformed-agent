@@ -59,6 +59,9 @@ pub mod homeassistant;
 #[cfg(feature = "ntfy")]
 pub mod ntfy;
 
+#[cfg(feature = "google-chat")]
+pub mod google_chat;
+
 #[cfg(feature = "api-server")]
 pub mod api_server;
 

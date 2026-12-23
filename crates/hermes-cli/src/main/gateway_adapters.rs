@@ -671,6 +671,21 @@ async fn register_gateway_adapters(
         }
     }
 
+    #[cfg(feature = "gateway-google-chat")]
+    if let Some(platform_cfg) = config.platforms.get("google_chat").filter(|c| c.enabled) {
+        let gchat_cfg = GoogleChatConfig::from_platform_config(platform_cfg);
+        let result = GoogleChatAdapter::new(gchat_cfg);
+        if let Some(adapter) = log_adapter_init_result("Google Chat", result) {
+            tracing::warn!(
+                "Google Chat sends only and is not live-tested. The CLI has no inbound callback \
+                 route. The access token is not renewed, so sends fail once it expires."
+            );
+            gateway
+                .register_adapter("google_chat", Arc::new(adapter))
+                .await;
+        }
+    }
+
     #[cfg(feature = "gateway-webhook")]
     if let Some(platform_cfg) = config.platforms.get("webhook").filter(|c| c.enabled) {
         let secret = platform_token_or_extra(platform_cfg)

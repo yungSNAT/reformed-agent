@@ -1353,6 +1353,8 @@ fn missing_gateway_adapter_feature(platform: &str) -> Option<&'static str> {
         #[cfg(not(feature = "gateway-homeassistant"))]
         "homeassistant" => Some("gateway-homeassistant"),
         "ntfy" if !cfg!(feature = "gateway-ntfy") => Some("gateway-ntfy"),
+        #[cfg(not(feature = "gateway-google-chat"))]
+        "google_chat" => Some("gateway-google-chat"),
         "api_server" if !cfg!(feature = "gateway-api-server") => Some("gateway-api-server"),
         "webhook" if !cfg!(feature = "gateway-webhook") => Some("gateway-webhook"),
         _ => None,

@@ -107,6 +107,8 @@ use hermes_gateway::platforms::discord::{
 use hermes_gateway::platforms::email::{EmailAdapter, EmailConfig};
 #[cfg(feature = "gateway-feishu")]
 use hermes_gateway::platforms::feishu::{FeishuAdapter, FeishuConfig};
+#[cfg(feature = "gateway-google-chat")]
+use hermes_gateway::platforms::google_chat::{GoogleChatAdapter, GoogleChatConfig};
 #[cfg(feature = "gateway-homeassistant")]
 use hermes_gateway::platforms::homeassistant::{HomeAssistantAdapter, HomeAssistantConfig};
 #[cfg(feature = "gateway-matrix")]

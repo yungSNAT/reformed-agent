@@ -121,6 +121,7 @@ gateway-adapters-all = [
     "gateway-sms",
     "gateway-homeassistant",
     "gateway-ntfy",
+    "gateway-google-chat",
     "gateway-api-server",
     "gateway-webhook",
 ]
@@ -142,6 +143,7 @@ gateway-email = ["hermes-gateway/email"]
 gateway-sms = ["hermes-gateway/sms"]
 gateway-homeassistant = ["hermes-gateway/homeassistant"]
 gateway-ntfy = ["hermes-gateway/ntfy"]
+gateway-google-chat = ["hermes-gateway/google-chat"]
 gateway-api-server = ["hermes-gateway/api-server"]
 gateway-webhook = ["hermes-gateway/webhook"]
 

@@ -160,6 +160,9 @@ pub use platforms::homeassistant::HomeAssistantAdapter;
 #[cfg(feature = "ntfy")]
 pub use platforms::ntfy::NtfyAdapter;
 
+#[cfg(feature = "google-chat")]
+pub use platforms::google_chat::GoogleChatAdapter;
+
 #[cfg(feature = "api-server")]
 pub use platforms::api_server::ApiServerAdapter;
 
