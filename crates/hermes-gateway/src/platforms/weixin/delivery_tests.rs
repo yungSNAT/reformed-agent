@@ -69,7 +69,12 @@ async fn only_a_message_without_a_usable_reply_may_have_been_delivered() {
         ),
         (
             "HTTP/1.1 413 Too Large\r\nContent-Length: 6\r\n\r\n<html>",
-            "weixin JSON",
+            "413 Payload Too Large [<html>]",
+            true,
+        ),
+        (
+            "HTTP/1.1 500 Failed\r\nContent-Length: 10\r\n\r\n{\"ret\":-1}",
+            "500 Internal Server Error [{\"ret\":-1}]",
             true,
         ),
         (

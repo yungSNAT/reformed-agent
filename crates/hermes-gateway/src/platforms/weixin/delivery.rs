@@ -40,26 +40,23 @@ pub(super) fn request_error(endpoint: &str, error: &reqwest::Error) -> GatewayEr
 
 /// Read the JSON reply to a request.
 ///
-/// An unusable reply with a failure status is a refusal. That includes a proxy's gateway timeout,
-/// after which the message may still arrive, because a lost message is worse than a repeated one.
+/// Any reply with a failure status is a refusal. That includes a proxy's gateway timeout, after
+/// which the message may still arrive, because a lost message is worse than a repeated one.
 pub(super) async fn read_reply(
     endpoint: &str,
     reply: reqwest::Response,
 ) -> Result<Value, GatewayError> {
-    let accepted = reply.status().is_success();
-    let unusable = |reason| {
-        if accepted {
-            after_connecting(endpoint, reason)
-        } else {
-            GatewayError::ConnectionFailed(reason)
-        }
-    };
-    let text = reply
-        .text()
-        .await
-        .map_err(|e| unusable(format!("weixin read: {e}")))?;
+    let status = reply.status();
+    let text = reply.text().await.map_err(|e| format!("weixin read: {e}"));
+    if !status.is_success() {
+        let text = text.unwrap_or_else(|reason| reason);
+        return Err(GatewayError::ConnectionFailed(format!(
+            "weixin POST {endpoint}: {status} [{text}]"
+        )));
+    }
+    let text = text.map_err(|reason| after_connecting(endpoint, reason))?;
     serde_json::from_str(&text)
-        .map_err(|e| unusable(format!("weixin JSON {endpoint}: {e} [{text}]")))
+        .map_err(|e| after_connecting(endpoint, format!("weixin JSON {endpoint}: {e} [{text}]")))
 }
 
 /// Map a failed caption, which goes out before its file.
