@@ -393,6 +393,7 @@ mod non_anthropic_cache_pricing_tests {
             "openai:gpt-4.1-nano",
             "openai:o3",
             "openai:o3-mini",
+            "deepseek:deepseek-flash",
             "deepseek:deepseek-chat",
             "deepseek:deepseek-reasoner",
             "deepseek:deepseek-v4-pro",

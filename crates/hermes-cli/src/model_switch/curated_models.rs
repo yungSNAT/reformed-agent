@@ -107,8 +107,7 @@ const CURATED_PROVIDER_MODELS: &[(&str, &[&str])] = &[
     (
         "deepseek",
         &[
-            "deepseek-chat",
-            "deepseek-reasoner",
+            "deepseek-flash",
             "deepseek-v4-pro",
             "deepseek-v4-flash",
             "deepseek-v3.2",
