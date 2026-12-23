@@ -88,7 +88,7 @@ enum CompletedFile {
     Patch(String),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RequestedAction {
     Read,
     Edit,
