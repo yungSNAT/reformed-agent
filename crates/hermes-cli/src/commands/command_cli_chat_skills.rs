@@ -391,13 +391,13 @@ pub async fn handle_cli_chat_with_output(
 }
 
 /// The exit code and stderr line when a limit set by `--max-turns` or `--max-cost` stopped the
-/// run (3), when `--max-cost` could not stop it because the run was priced at $0 (1), or when a
-/// cost cap set only in config stopped it (0, with the guard's note, as the reply printed may be
-/// partial). A reply still cut off at the output limit is also a limit stop (3). The
-/// loop's own checks stop it; this reads which one did. A flag replaces the config value, so a
-/// set flag is the limit the loop enforced. The turn stop is known by the notice it adds, so a
-/// run another guard ended on the same turn count (invalid tools, the tool-loop guard) keeps
-/// its old exit code.
+/// run (3), when `--max-cost` could not stop it because the run was priced at $0 (1), when the
+/// model finished without any reply text (1), or when a cost cap set only in config stopped it
+/// (0, with the guard's note, as the reply printed may be partial). A reply still cut off at the
+/// output limit is also a limit stop (3). The loop's own checks stop
+/// it; this reads which one did. A flag replaces the config value, so a set flag is the limit the
+/// loop enforced. The turn stop is known by the notice it adds, so a run another guard ended on
+/// the same turn count (invalid tools, the tool-loop guard) keeps its old exit code.
 fn run_limit_stop(
     limits: crate::cli::RunLimitArgs,
     result: &hermes_core::AgentResult,
@@ -412,8 +412,18 @@ fn run_limit_stop(
             ),
         ));
     }
-    if result.finished_naturally || result.interrupted {
+    if result.interrupted {
         return None;
+    }
+    if result.finished_naturally {
+        let blank = result
+            .messages
+            .iter()
+            .rev()
+            .find(|message| message.role == hermes_core::MessageRole::Assistant)
+            .and_then(|message| message.content.as_deref())
+            .is_none_or(|text| text.trim().is_empty());
+        return blank.then(|| (1, "Error: the model returned no reply text.".to_string()));
     }
     let turn_notice = Some(hermes_agent::AgentLoop::MAX_TURNS_NOTICE);
     if result.messages.iter().any(|message| {

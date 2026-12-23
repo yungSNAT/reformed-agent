@@ -114,7 +114,7 @@ reformed --profile fy2026-27 chat --query-file ./prompts/bas-precheck.txt --max-
 
 Only `INV-02` falls outside the quarter. For your own reviews, use non-sensitive filenames for exports in the matter directory and keep matter details in the prompt file so they stay off the command line.
 
-`--query-file` reads a UTF-8 prompt of up to 4 MiB (or `-` for standard input). Exit code `0` marks completion, whilst exit code `3` indicates that `--max-turns` or `--max-cost` stopped the run, or that the reply was still cut off at the model's output limit. Either way, the reply so far is printed. If a cost cap set only in config stopped the run first, the exit code is `0`.
+`--query-file` reads a UTF-8 prompt of up to 4 MiB (or `-` for standard input). Exit code `0` marks completion and exit code `1` an error, including a reply with no text, whilst exit code `3` indicates that `--max-turns` or `--max-cost` stopped the run, or that the reply was still cut off at the model's output limit. Either way, the reply so far is printed. If a cost cap set only in config stopped the run first, the exit code is `0`.
 
 Common local review tasks suited to this flow:
 
