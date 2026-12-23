@@ -174,7 +174,7 @@ pub struct IncomingMessage {
 }
 
 /// Sender metadata carried by platform adapters when routing a message.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IncomingSender {
     /// True when the source user is a bot/webhook account.
     pub is_bot: bool,
@@ -185,13 +185,16 @@ pub struct IncomingSender {
 
 impl IncomingSender {
     pub fn human() -> Self {
-        Self::default()
+        Self {
+            is_bot: false,
+            is_forwarded: false,
+        }
     }
 
     pub fn bot() -> Self {
         Self {
             is_bot: true,
-            ..Self::default()
+            ..Self::human()
         }
     }
 }

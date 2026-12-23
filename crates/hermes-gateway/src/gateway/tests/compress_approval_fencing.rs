@@ -290,7 +290,9 @@ async fn reset_invalidation_stops_reserved_replay_at_claim_boundary() {
         gw_d.route_message(&chat_msg("inv-claim", "fresh", true))
             .await
     });
-    pause.entered.notified().await;
+    tokio::time::timeout(Duration::from_secs(5), pause.entered.notified())
+        .await
+        .unwrap();
     gw.route_message(&chat_msg("inv-claim", "/reset", true))
         .await
         .unwrap();
