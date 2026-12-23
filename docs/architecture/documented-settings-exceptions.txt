@@ -50,6 +50,7 @@ any|NEWPLAT_ALLOWED_USERS|The made-up platform in the platform adapter guide.
 any|NEWPLAT_ALLOW_ALL_USERS|The made-up platform in the platform adapter guide.
 any|NEWPLAT_HOME_CHANNEL|The made-up platform in the platform adapter guide.
 any|NEWPLAT_TOKEN|The made-up platform in the platform adapter guide.
+any|NPM_TOKEN|Credential that npm configurations use, shown as an example.
 any|OLLAMA_CONTEXT_LENGTH|Setting of the Ollama server.
 any|OLLAMA_HOST|Setting of the Ollama server.
 any|OLLAMA_KEEP_ALIVE|Setting of the Ollama server.

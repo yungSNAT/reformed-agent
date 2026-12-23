@@ -203,7 +203,7 @@ pub use teams_pipeline::{
 // Re-export builtin registration helper
 pub use register_builtins::{
     register_builtin_tools, register_builtin_tools_with_browser,
-    register_builtin_tools_with_data_dir,
+    register_builtin_tools_with_data_dir, WITHHELD_TOOLS,
 };
 pub use session_browsers::{browser_overrides, unbound_browser, SessionBrowsers};
 

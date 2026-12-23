@@ -432,7 +432,7 @@ Enable/disable via `reformed tools` (interactive) or `reformed tools enable/disa
 | `browser` | Browser automation (Browserbase, Camofox, or local Chromium) |
 | `terminal` | Shell commands and process management |
 | `file` | File read/write/search/patch |
-| `code_execution` | Sandboxed Python execution |
+| `code_execution` | Nothing in this release: its only tool, `execute_code`, is withheld |
 | `vision` | Image analysis |
 | `image_gen` | AI image generation |
 | `video` | Video analysis and generation |
@@ -808,19 +808,6 @@ Ctrl+Enter?" This is how the Ctrl+Enter = c-j fact was established.
 with a UTF-8 BOM (common when Windows apps write it). Re-save as UTF-8
 without BOM. `reformed config edit` writes without BOM; manual edits in
 Notepad are the usual culprit.
-
-### `execute_code` / Sandbox
-
-**WinError 10106** ("The requested service provider could not be loaded
-or initialized") from the sandbox child process — it can't create an
-`AF_INET` socket, so the loopback-TCP RPC fallback fails before
-`connect()`. Root cause is usually **not** a broken Winsock LSP; it's
-Hermes's own env scrubber dropping `SYSTEMROOT` / `WINDIR` / `COMSPEC`
-from the child env. Python's `socket` module needs `SYSTEMROOT` to locate
-`mswsock.dll`. Fixed via the `_WINDOWS_ESSENTIAL_ENV_VARS` allowlist in
-`tools/code_execution_tool.py`. If you still hit it, echo `os.environ`
-inside an `execute_code` block to confirm `SYSTEMROOT` is set. Full
-diagnostic recipe in `references/execute-code-sandbox-env-windows.md`.
 
 ### Testing / Contributing
 

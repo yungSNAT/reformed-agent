@@ -266,7 +266,7 @@ Profiles use the `HERMES_HOME` environment variable. When you run `coder chat`, 
 
 This is separate from terminal working directory. Tool execution starts from `terminal.cwd` (or the launch directory when `cwd: "."` on the local backend), not automatically from `HERMES_HOME`.
 
-Local terminal commands also keep your real operating-system `HOME` by default. If you want tools launched from a profile to use an isolated home directory, set `terminal.home_mode: profile`; Hermes will use `$HERMES_HOME/home` for local terminal and `execute_code` subprocesses while still exposing `HERMES_REAL_HOME` for tools that need the host user's original home.
+Local terminal commands also keep your real operating-system `HOME` by default. If you want tools launched from a profile to use an isolated home directory, set `terminal.home_mode: profile`; Hermes will use `$HERMES_HOME/home` for local terminal subprocesses while still exposing `HERMES_REAL_HOME` for tools that need the host user's original home.
 
 The default profile is simply `~/.hermes` itself. No migration needed — existing installs work identically.
 

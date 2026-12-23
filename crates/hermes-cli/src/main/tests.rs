@@ -1499,6 +1499,60 @@ mod tests {
         }
     }
 
+    /// With the real built-in tools, no setting offers a withheld tool, a platform that names
+    /// nothing else is offered no other tool instead, and the log says so once.
+    #[test]
+    fn configuration_naming_a_withheld_tool_offers_none_and_warns_once() {
+        let _lock = env_lock();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _env_guard = CronEnvGuard::set_temp_home(dir.path());
+        let mut config = GatewayConfig::default();
+        let registry = Arc::new(ToolRegistry::new());
+        let skill_store = Arc::new(FileSkillStore::new(hermes_config::skills_dir()));
+        let skill_provider: Arc<dyn hermes_core::SkillProvider> =
+            Arc::new(SkillManager::new(skill_store));
+        hermes_tools::register_builtin_tools(
+            &registry,
+            build_terminal_backend(&config),
+            skill_provider,
+        );
+        let log = dir.path().join("warnings.log");
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_ansi(false)
+            .with_writer(std::fs::File::create(&log).unwrap())
+            .finish();
+        let offered = |config: &GatewayConfig| -> Vec<String> {
+            resolve_platform_tool_schemas(config, "cli", &registry)
+                .into_iter()
+                .map(|schema| schema.name)
+                .collect()
+        };
+
+        tracing::subscriber::with_default(subscriber, || {
+            config
+                .platform_toolsets
+                .insert("cli".to_string(), vec!["code_execution".to_string()]);
+            assert_eq!(offered(&config), Vec::<String>::new());
+
+            config.platform_toolsets.clear();
+            config.tools_config.enabled = hermes_tools::WITHHELD_TOOLS.map(String::from).to_vec();
+            let names = offered(&config);
+            assert!(names.iter().any(|name| name == "todo"), "{names:?}");
+            for tool in hermes_tools::WITHHELD_TOOLS {
+                assert!(!names.iter().any(|name| name == tool), "{tool} offered");
+            }
+        });
+
+        let warnings = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(
+            warnings.matches("this release withholds").count(),
+            1,
+            "{warnings}"
+        );
+        assert!(warnings.contains("'code_execution'"), "{warnings}");
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn live_cron_scheduler_background_review_only_reaches_planned_cron_tools() {
         use std::sync::atomic::AtomicUsize;
