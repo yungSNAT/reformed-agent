@@ -503,7 +503,7 @@ fn judge_write(path: &Path, safe_root: Option<&Path>) -> bool {
 fn account_homes() -> (Option<PathBuf>, Option<PathBuf>) {
     let account = dirs::home_dir();
     let selected =
-        hermes_config::paths::account_home_dir().filter(|home| Some(home) != account.as_ref());
+        hermes_config::paths::env_home_dir().filter(|home| Some(home) != account.as_ref());
     (account, selected)
 }
 

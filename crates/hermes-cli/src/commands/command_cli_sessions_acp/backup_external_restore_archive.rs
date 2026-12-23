@@ -194,8 +194,6 @@ pub(super) fn restore_backup_archive(
     home_dir: &Path,
 ) -> Result<RestoreReport, hermes_core::AgentError> {
     let declared_paths = installed_memory_provider_backup_paths();
-    #[cfg(all(test, windows))]
-    let declared_paths = rebase_on_account_home(declared_paths, home_dir);
     let external_roots =
         ExternalRestoreRoots::from_declared_paths(home_dir, hermes_dir, declared_paths);
     restore_backup_archive_with_roots(archive, hermes_dir, &external_roots)

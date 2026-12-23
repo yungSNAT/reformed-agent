@@ -272,7 +272,7 @@ fn duplicate_archive_entries_restore_last_copy_and_count_once() {
 #[test]
 fn installed_providers_declare_expected_external_backup_roots() {
     let paths = installed_memory_provider_backup_paths();
-    let home = dirs::home_dir().expect("home_dir");
+    let home = hermes_config::paths::account_home_dir().expect("account_home_dir");
     for expected in [".openviking", ".honcho", ".hindsight"] {
         assert!(
             paths.iter().any(|p| p == &home.join(expected)),

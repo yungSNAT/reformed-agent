@@ -69,7 +69,7 @@ fn default_plugin_and_simple_accessors() {
     {
         let _guard = crate::memory_plugins::config_io::TEST_ENV_LOCK
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .expect("env lock");
         let expected = hermes_config::paths::account_home_dir()
             .map(|home| vec![home.join(".honcho")])
             .unwrap_or_default();
