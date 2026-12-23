@@ -1,4 +1,4 @@
-use std::sync::Barrier;
+use std::sync::{mpsc, Barrier};
 use std::thread;
 
 use super::*;
@@ -43,24 +43,24 @@ fn mutes_toggle_per_chat_and_judge_by_time() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let home = tmp.path();
     let key = chat_key("telegram", "42");
-    assert!(handle_mute(home, &key, "", 1000.0).starts_with("🔇 Muted."));
+    assert!(handle_mute(home, &key, "", || 1000.0).starts_with("🔇 Muted."));
     assert!(is_muted(home, &key, 1000.0));
     assert!(!is_muted(home, &key, 999.0));
     assert!(!is_muted(home, &chat_key("telegram", "43"), 1000.0));
     // A new duration keeps the start and moves the end.
     assert_eq!(
-        handle_mute(home, &key, "1h", 1100.0),
+        handle_mute(home, &key, "1h", || 1100.0),
         "🔇 Muted for 1h 0m. I'll ignore messages in this chat until then; slash commands still work, and `/mute` again lifts it early."
     );
     assert!(is_muted(home, &key, 1000.0));
     assert!(!is_muted(home, &key, 4700.0));
-    assert_eq!(handle_mute(home, &key, "", 2000.0), UNMUTED);
+    assert_eq!(handle_mute(home, &key, "", || 2000.0), UNMUTED);
     assert!(!is_muted(home, &key, 2000.0));
     assert!(is_muted(home, &key, 1500.0), "earlier arrivals stay muted");
     // Not muted: a bare /mute mutes again; a bad argument changes nothing.
-    assert_eq!(handle_mute(home, &key, "soon", 2100.0), USAGE);
+    assert_eq!(handle_mute(home, &key, "soon", || 2100.0), USAGE);
     assert!(!is_muted(home, &key, 2100.0));
-    assert_eq!(handle_mute(home, &key, "on", 2100.0), MUTED);
+    assert_eq!(handle_mute(home, &key, "on", || 2100.0), MUTED);
     assert!(is_muted(home, &key, 2100.0));
 }
 
@@ -68,9 +68,9 @@ fn mutes_toggle_per_chat_and_judge_by_time() {
 fn one_mute_is_live_after_the_clock_steps_back() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let home = tmp.path();
-    assert_eq!(handle_mute(home, "a:1", "", 100.0), MUTED);
-    assert_eq!(handle_mute(home, "a:1", "", 90.0), MUTED);
-    assert_eq!(handle_mute(home, "a:1", "", 101.0), UNMUTED);
+    assert_eq!(handle_mute(home, "a:1", "", || 100.0), MUTED);
+    assert_eq!(handle_mute(home, "a:1", "", || 90.0), MUTED);
+    assert_eq!(handle_mute(home, "a:1", "", || 101.0), UNMUTED);
     assert!(!is_muted(home, "a:1", 101.0));
     assert!(!is_muted(home, "a:1", 1e12));
 }
@@ -118,6 +118,8 @@ fn a_broken_store_reads_as_nothing_muted() {
     std::fs::remove_file(store_path(home)).expect("remove store file");
     std::fs::create_dir(store_path(home)).expect("create store dir");
     assert!(!is_muted(home, "c:3", 0.0));
+    // Nor can it be replaced, which is reported.
+    assert!(handle_mute(home, "c:3", "", || 0.0).starts_with("❌ Could not save the mute"));
 }
 
 #[test]
@@ -127,8 +129,8 @@ fn a_store_that_cannot_be_written_is_reported() {
     std::fs::write(&file, "").expect("write blocking file");
     // A home below a file can be neither read nor written.
     let home = file.join("home");
-    assert!(handle_mute(&home, "a:1", "", 1.0).starts_with("❌ Could not save the mute"));
-    assert!(handle_mute(&home, "a:1", "5m", 1.0).starts_with("❌ Could not save the mute"));
+    assert!(handle_mute(&home, "a:1", "", || 1.0).starts_with("❌ Could not save the mute"));
+    assert!(handle_mute(&home, "a:1", "5m", || 1.0).starts_with("❌ Could not save the mute"));
     assert!(now() > 0.0);
 }
 
@@ -138,11 +140,12 @@ fn a_live_mute_that_cannot_be_lifted_is_reported() {
     use std::os::unix::fs::PermissionsExt;
     let tmp = tempfile::tempdir().expect("tempdir");
     let home = tmp.path();
-    set_mute(home, "a:1", None, 0.0).expect("mute a:1");
+    // Leaves the lock file in place, so only the store write can fail.
+    assert_eq!(handle_mute(home, "a:1", "", || 0.0), MUTED);
     std::fs::set_permissions(home, std::fs::Permissions::from_mode(0o555)).expect("lock dir");
     // Root ignores the mode, so there is nothing to test.
     let ignored = std::fs::write(home.join("probe"), "").is_ok();
-    let reply = handle_mute(home, "a:1", "", 1.0);
+    let reply = handle_mute(home, "a:1", "", || 1.0);
     std::fs::set_permissions(home, std::fs::Permissions::from_mode(0o755)).expect("unlock dir");
     // Reported, not left looking lifted.
     assert!(
@@ -216,7 +219,7 @@ fn mute_store_is_owner_only_from_first_creation_and_tightens_existing_file() {
 }
 
 #[test]
-fn concurrent_set_mute_preserves_every_chat() {
+fn concurrent_mutes_preserve_every_chat() {
     const THREADS: usize = 16;
     let tmp = tempfile::tempdir().expect("tempdir");
     let home = tmp.path();
@@ -228,7 +231,7 @@ fn concurrent_set_mute_preserves_every_chat() {
             scope.spawn(move || {
                 let key = chat_key("telegram", &idx.to_string());
                 barrier.wait();
-                set_mute(home, &key, None, 100.0).expect("concurrent set_mute");
+                assert_eq!(handle_mute(home, &key, "", || 100.0), MUTED);
             });
         }
     });
@@ -237,7 +240,7 @@ fn concurrent_set_mute_preserves_every_chat() {
     assert_eq!(
         store.len(),
         THREADS,
-        "all {THREADS} keys must survive concurrent set_mute"
+        "all {THREADS} keys must survive concurrent mutes"
     );
     for idx in 0..THREADS {
         let key = chat_key("telegram", &idx.to_string());
@@ -271,7 +274,7 @@ fn assert_mixed_mute_results(home: &Path, bystander: &str, pairs: usize) {
 }
 
 #[test]
-fn concurrent_set_and_clear_mute_keep_other_chats_intact() {
+fn concurrent_mutes_and_unmutes_keep_other_chats_intact() {
     const PAIRS: usize = 8;
     let tmp = tempfile::tempdir().expect("tempdir");
     let home = tmp.path();
@@ -289,13 +292,12 @@ fn concurrent_set_and_clear_mute_keep_other_chats_intact() {
             scope.spawn(move || {
                 let key = chat_key("clear", &idx.to_string());
                 barrier.wait();
-                let cleared = clear_mute(home, &key, 200.0).expect("concurrent clear_mute");
-                assert!(cleared, "{key} must report live mute cleared");
+                assert_eq!(handle_mute(home, &key, "", || 200.0), UNMUTED);
             });
             scope.spawn(move || {
                 let key = chat_key("add", &idx.to_string());
                 barrier.wait();
-                set_mute(home, &key, None, 200.0).expect("concurrent set_mute");
+                assert_eq!(handle_mute(home, &key, "", || 200.0), MUTED);
             });
         }
     });
@@ -304,20 +306,44 @@ fn concurrent_set_and_clear_mute_keep_other_chats_intact() {
 }
 
 #[test]
-fn lock_with_returns_error_when_mutex_is_poisoned() {
-    let mutex = Mutex::new(());
-    let poisoned = thread::scope(|scope| {
-        scope
-            .spawn(|| {
-                let _guard = lock_with(&mutex).expect("acquire local lock");
-                panic!("simulated panic whilst holding local lock");
-            })
-            .join()
+fn two_bare_mutes_at_once_mute_then_unmute() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let home = tmp.path();
+    let (entered, first_is_inside) = mpsc::channel();
+    thread::scope(|scope| {
+        let second = scope.spawn(move || {
+            first_is_inside.recv().expect("first /mute under way");
+            handle_mute(home, "a:1", "", || 101.0)
+        });
+        let first = handle_mute(home, "a:1", "", move || {
+            // Another process sees the lock as this separate handle does.
+            let other = std::fs::File::open(home.join(".chat_mutes.json.lock")).expect("lock file");
+            assert!(
+                matches!(other.try_lock(), Err(std::fs::TryLockError::WouldBlock)),
+                "the lock must be held before the store is read"
+            );
+            entered.send(()).expect("start the second /mute");
+            100.0
+        });
+        assert_eq!(first, MUTED);
+        assert_eq!(second.join().expect("second /mute"), UNMUTED);
     });
-    assert!(poisoned.is_err(), "helper thread must panic to poison lock");
-    let err = lock_with(&mutex).expect_err("poisoned lock must return error");
-    assert!(
-        err.to_string().contains("poisoned"),
-        "unexpected error: {err}"
+    assert!(is_muted(home, "a:1", 100.5));
+    assert!(!is_muted(home, "a:1", 101.0));
+}
+
+#[tokio::test]
+async fn waiting_for_the_lock_leaves_the_runtime_free() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let home = tmp.path().to_path_buf();
+    let held = hermes_config::loader::lock_for_update(&store_path(&home)).expect("hold the lock");
+    // This test has one runtime thread. If the wait blocked it, the lock would
+    // never be released and the reply would be an error.
+    let (reply, ()) = tokio::join!(
+        biased;
+        run_mute(home.clone(), "a:1".to_owned(), String::new()),
+        async { drop(held) },
     );
+    assert_eq!(reply, MUTED);
+    assert!(is_muted(&home, "a:1", now()));
 }

@@ -13,7 +13,6 @@
 //! never silence every chat. The next `/mute` logs a warning and replaces it.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
 
 use serde_json::{json, Map, Value};
 
@@ -29,20 +28,6 @@ const MUTED: &str =
 /// `[start, end]`; `None` ends never.
 type Interval = (f64, Option<f64>);
 type Store = Map<String, Value>;
-
-/// Serialises store mutations within this process so concurrent `/mute` calls
-/// on different chats do not overwrite each other's updates.
-static STORE_LOCK: Mutex<()> = Mutex::new(());
-
-fn lock_with(mutex: &Mutex<()>) -> std::io::Result<MutexGuard<'_, ()>> {
-    mutex
-        .lock()
-        .map_err(|_| std::io::Error::other("chat mute store lock poisoned"))
-}
-
-fn lock_store() -> std::io::Result<MutexGuard<'static, ()>> {
-    lock_with(&STORE_LOCK)
-}
 
 /// The store key for a chat.
 pub fn chat_key(platform: &str, chat_id: &str) -> String {
@@ -121,7 +106,7 @@ pub fn is_muted(home: &Path, key: &str, at: f64) -> bool {
 
 /// Saves `rows` for `key` into the previously read store `old`, dropping every
 /// interval that closed more than the retention period before `now` and every
-/// chat left without one. Callers must hold `STORE_LOCK`.
+/// chat left without one. The caller holds the store lock.
 fn write(
     home: &Path,
     old: Option<Store>,
@@ -155,13 +140,13 @@ fn write(
 
 /// Mutes `key` from `at`, indefinitely or for `seconds`, ending any mute still
 /// open, so a new duration replaces the current end. Returns the new end.
-pub fn set_mute(
+/// The caller holds the store lock.
+pub(crate) fn set_mute(
     home: &Path,
     key: &str,
     seconds: Option<f64>,
     at: f64,
 ) -> std::io::Result<Option<f64>> {
-    let _guard = lock_store()?;
     let until = seconds.map(|seconds| at + seconds);
     let old = read(home);
     let mut rows = intervals(old.as_ref().and_then(|store| store.get(key)));
@@ -172,8 +157,8 @@ pub fn set_mute(
 }
 
 /// Ends every mute open on `key` at `at`. False when the chat was not muted.
-pub fn clear_mute(home: &Path, key: &str, at: f64) -> std::io::Result<bool> {
-    let _guard = lock_store()?;
+/// The caller holds the store lock.
+fn clear_mute(home: &Path, key: &str, at: f64) -> std::io::Result<bool> {
     let Some(old) = read(home) else {
         return Ok(false);
     };
@@ -218,28 +203,48 @@ pub fn format_remaining(until: f64, now: f64) -> String {
     }
 }
 
-/// Runs `/mute [duration]` for `key` at `at` and returns the reply. A bare
-/// `/mute` lifts a live mute; otherwise it mutes, replacing any current end.
-pub fn handle_mute(home: &Path, key: &str, args: &str, at: f64) -> String {
-    let saved = |error: std::io::Error| format!("❌ Could not save the mute: {error}");
+fn not_saved(error: impl std::fmt::Display) -> String {
+    format!("❌ Could not save the mute: {error}")
+}
+
+/// Runs `/mute [duration]` for `key` and returns the reply. A bare `/mute`
+/// lifts a live mute; otherwise it mutes, replacing any current end.
+///
+/// One lock, shared with other processes on the same home, covers the whole
+/// change. `clock` is read under it, so a second `/mute` that waited is never
+/// timed before the first.
+fn handle_mute(home: &Path, key: &str, args: &str, clock: impl FnOnce() -> f64) -> String {
+    let Some(seconds) = parse_mute_duration(args) else {
+        return USAGE.to_owned();
+    };
+    let _lock = match hermes_config::loader::lock_for_update(&store_path(home)) {
+        Ok(lock) => lock,
+        Err(error) => return not_saved(error),
+    };
+    let at = clock();
     if args.trim().is_empty() {
         match clear_mute(home, key, at) {
             Ok(true) => return UNMUTED.to_owned(),
             Ok(false) => {}
-            Err(error) => return saved(error),
+            Err(error) => return not_saved(error),
         }
     }
-    let Some(seconds) = parse_mute_duration(args) else {
-        return USAGE.to_owned();
-    };
     match set_mute(home, key, seconds, at) {
         Ok(Some(until)) => format!(
             "🔇 Muted for {}. I'll ignore messages in this chat until then; slash commands still work, and `/mute` again lifts it early.",
             format_remaining(until, at)
         ),
         Ok(None) => MUTED.to_owned(),
-        Err(error) => saved(error),
+        Err(error) => not_saved(error),
     }
+}
+
+/// Runs `/mute [duration]` for `key` now and returns the reply. The wait for
+/// the store lock sleeps, so it happens on a blocking thread.
+pub async fn run_mute(home: PathBuf, key: String, args: String) -> String {
+    tokio::task::spawn_blocking(move || handle_mute(&home, &key, &args, now))
+        .await
+        .unwrap_or_else(not_saved)
 }
 
 /// Now in Unix seconds.

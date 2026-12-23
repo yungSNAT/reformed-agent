@@ -1049,12 +1049,12 @@ impl Gateway {
                 Ok(true)
             }
             GatewayCommandResult::Mute(args) => {
-                let reply = crate::chat_mute::handle_mute(
-                    &hermes_config::hermes_home(),
-                    &crate::chat_mute::chat_key(&incoming.platform, &incoming.chat_id),
-                    &args,
-                    crate::chat_mute::now(),
-                );
+                let reply = crate::chat_mute::run_mute(
+                    hermes_config::hermes_home(),
+                    crate::chat_mute::chat_key(&incoming.platform, &incoming.chat_id),
+                    args,
+                )
+                .await;
                 self.send_message(&incoming.platform, &incoming.chat_id, &reply, None)
                     .await?;
                 Ok(true)
