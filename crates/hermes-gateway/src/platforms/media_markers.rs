@@ -3,8 +3,8 @@
 //! Strips optional Markdown emphasis/quote wrappers (`**MEDIA:/x.pdf**`, `_MEDIA:/x.pdf_`,
 //! `` `MEDIA:/x.pdf` ``, `MEDIA:**/x.pdf**`), handles quoted and spaced Unicode paths, preserves
 //! underscore suffixes after extensions (`report.pdf_backup`), separates multiple `MEDIA:`
-//! markers on the same line and stops before unbalanced surrounding container delimiters so
-//! balanced filename brackets stay intact.
+//! markers on the same line and stops before the closing bracket of a surrounding container, so
+//! brackets in a filename stay intact. Text without a marker or directive is returned unchanged.
 
 use std::borrow::Cow;
 use std::sync::LazyLock;
@@ -32,6 +32,44 @@ fn is_wrapper_byte(b: u8) -> bool {
 
 fn is_quote_byte(b: u8) -> bool {
     matches!(b, b'`' | b'"' | b'\'')
+}
+
+/// Punctuation that means nothing once the marker it surrounded is gone.
+fn is_marker_residue(c: char) -> bool {
+    c.is_whitespace() || "`\"'*_,.;-()[]{}".contains(c)
+}
+
+/// The kind of bracket `b` is, and whether it opens.
+fn bracket(b: u8) -> Option<(usize, bool)> {
+    match b {
+        b'(' => Some((0, true)),
+        b')' => Some((0, false)),
+        b'[' => Some((1, true)),
+        b']' => Some((1, false)),
+        b'{' => Some((2, true)),
+        b'}' => Some((2, false)),
+        _ => None,
+    }
+}
+
+/// Updates `open`, the count of each kind of bracket left open on the current line.
+fn count_open_brackets(text: &str, open: &mut [usize; 3]) {
+    for b in text.bytes() {
+        match bracket(b) {
+            Some((kind, true)) => open[kind] += 1,
+            Some((kind, false)) => open[kind] = open[kind].saturating_sub(1),
+            None if matches!(b, b'\r' | b'\n') => *open = [0; 3],
+            None => {}
+        }
+    }
+}
+
+/// Whether punctuation after `path` can end it: `a.png` is whole, `Smith` in `Smith; Jones.pdf`
+/// is not. An empty path always ends.
+fn is_path_end(path: &str) -> bool {
+    let stem = path.trim_end_matches(|c: char| c.is_ascii_alphanumeric());
+    path.is_empty()
+        || (stem.ends_with('.') && path[stem.len()..].bytes().any(|b| b.is_ascii_alphabetic()))
 }
 
 fn find_line_end(s: &str, start: usize) -> usize {
@@ -64,8 +102,16 @@ fn is_underscore_close_boundary(tail: &str) -> bool {
     match chars.next() {
         None => true,
         Some('.') => !chars.next().is_some_and(char::is_alphanumeric),
-        Some(c) => !c.is_alphanumeric() && !matches!(c, '_' | '/' | '\\'),
+        Some(c) => {
+            !c.is_alphanumeric()
+                && !matches!(c, '_' | '/' | '\\' | '-' | '(' | '[' | '{' | '&' | '+')
+        }
     }
+}
+
+/// An apostrophe inside a word, as in `Ryan's file.png`, closes nothing.
+fn is_apostrophe_close_boundary(tail: &str) -> bool {
+    tail.starts_with(MEDIA_PREFIX) || !tail.chars().next().is_some_and(char::is_alphanumeric)
 }
 
 fn find_closing_wrapper(slice: &str, closing: &str) -> Option<usize> {
@@ -73,7 +119,13 @@ fn find_closing_wrapper(slice: &str, closing: &str) -> Option<usize> {
     if target.is_empty() {
         return None;
     }
-    let requires_boundary = target.iter().all(|&b| b == b'_');
+    let is_boundary: fn(&str) -> bool = if target.iter().all(|&b| b == b'_') {
+        is_underscore_close_boundary
+    } else if target == b"'" {
+        is_apostrophe_close_boundary
+    } else {
+        |_| true
+    };
     slice
         .as_bytes()
         .get(1..)?
@@ -82,23 +134,19 @@ fn find_closing_wrapper(slice: &str, closing: &str) -> Option<usize> {
         .find_map(|(idx, window)| {
             let pos = idx + 1;
             let after = pos + target.len();
-            (window == target
-                && (!requires_boundary || is_underscore_close_boundary(&slice[after..])))
-            .then_some(pos)
+            (window == target && is_boundary(&slice[after..])).then_some(pos)
         })
 }
 
-fn find_unbalanced_closer(slice: &str) -> Option<usize> {
-    let (mut parens, mut brackets, mut braces) = (0_usize, 0_usize, 0_usize);
+fn find_unbalanced_closer(slice: &str, open_before: &[usize; 3]) -> Option<usize> {
+    let mut open = [0_usize; 3];
     for (idx, b) in slice.bytes().enumerate() {
-        match b {
-            b'(' => parens += 1,
-            b'[' => brackets += 1,
-            b'{' => braces += 1,
-            b')' if parens > 0 => parens -= 1,
-            b']' if brackets > 0 => brackets -= 1,
-            b'}' if braces > 0 => braces -= 1,
-            b')' | b']' | b'}' => return Some(idx),
+        match bracket(b) {
+            Some((kind, true)) => open[kind] += 1,
+            Some((kind, false)) if open[kind] > 0 => open[kind] -= 1,
+            Some((kind, false)) if open_before[kind] > 0 || is_path_end(&slice[..idx]) => {
+                return Some(idx);
+            }
             _ => {}
         }
     }
@@ -112,6 +160,7 @@ fn find_statement_semicolon(slice: &str) -> Option<usize> {
             && bytes
                 .get(idx + 1)
                 .is_none_or(|next| matches!(next, b' ' | b'\t'))
+            && is_path_end(&slice[..idx])
         {
             return Some(idx);
         }
@@ -129,10 +178,11 @@ fn parse_quoted_payload(
     if !is_quote_byte(quote) {
         return DelimitedPayload::NotDelimited;
     }
-    let Some(rel_close) = s[payload_start + 1..line_end].find(quote as char) else {
+    let closing_quote = &s[payload_start..=payload_start];
+    let Some(rel_close) = find_closing_wrapper(&s[payload_start..line_end], closing_quote) else {
         return DelimitedPayload::NotDelimited;
     };
-    let close_pos = payload_start + 1 + rel_close;
+    let close_pos = payload_start + rel_close;
     let path = s[payload_start + 1..close_pos].trim().to_string();
     if path.is_empty() {
         return DelimitedPayload::Empty;
@@ -183,6 +233,7 @@ fn unquoted_span_end(
     leading: &str,
     payload_start: usize,
     line_end: usize,
+    open_before: &[usize; 3],
 ) -> (usize, Option<usize>) {
     let mut span_end = line_end;
     if let Some(rel_next) = s[payload_start..span_end].find(MEDIA_PREFIX) {
@@ -194,7 +245,7 @@ fn unquoted_span_end(
         let close_pos = payload_start + rel_close;
         return (close_pos, Some(close_pos + closing.len()));
     }
-    if let Some(closer) = find_unbalanced_closer(&s[payload_start..span_end]) {
+    if let Some(closer) = find_unbalanced_closer(&s[payload_start..span_end], open_before) {
         span_end = payload_start + closer;
     }
     if let Some(semi) = find_statement_semicolon(&s[payload_start..span_end]) {
@@ -228,6 +279,7 @@ fn parse_marker_payload(
     leading: &str,
     payload_start: usize,
     line_end: usize,
+    open_before: &[usize; 3],
 ) -> Option<(String, usize)> {
     if payload_start == line_end {
         return None;
@@ -237,7 +289,8 @@ fn parse_marker_payload(
         DelimitedPayload::Empty => return None,
         DelimitedPayload::NotDelimited => {}
     }
-    let (span_end, explicit_consumed) = unquoted_span_end(s, leading, payload_start, line_end);
+    let (span_end, explicit_consumed) =
+        unquoted_span_end(s, leading, payload_start, line_end, open_before);
     if leading.is_empty() {
         match parse_inner_emphasis(s, payload_start, span_end) {
             DelimitedPayload::Matched(path, end) => return Some((path, end)),
@@ -246,6 +299,15 @@ fn parse_marker_payload(
         }
     }
     trim_unquoted_path(s, leading, payload_start, span_end, explicit_consumed)
+}
+
+fn tidy_remaining_text(cleaned: &str, marker_removed: bool) -> String {
+    let normalised = BLANK_LINES_RE.replace_all(cleaned, "\n\n");
+    let remaining = normalised.trim();
+    if marker_removed && remaining.chars().all(is_marker_residue) {
+        return String::new();
+    }
+    remaining.to_string()
 }
 
 /// Extracts `MEDIA:<path>` markers and `[[audio_as_voice]]` directives from `text`.
@@ -260,6 +322,7 @@ pub(super) fn extract_media_markers(text: &str) -> (String, Vec<MediaMarkerRef>)
     let mut media = Vec::new();
     let mut cursor = 0;
     let mut line_end = 0;
+    let mut open = [0; 3];
 
     while let Some(rel_pos) = without_voice[cursor..].find(MEDIA_PREFIX) {
         let media_pos = cursor + rel_pos;
@@ -274,9 +337,10 @@ pub(super) fn extract_media_markers(text: &str) -> (String, Vec<MediaMarkerRef>)
         if media_pos >= line_end {
             line_end = find_line_end(&without_voice, payload_start);
         }
+        count_open_brackets(&without_voice[cursor..wrap_start], &mut open);
 
         if let Some((path, consumed_end)) =
-            parse_marker_payload(&without_voice, leading, payload_start, line_end)
+            parse_marker_payload(&without_voice, leading, payload_start, line_end, &open)
         {
             cleaned.push_str(&without_voice[cursor..wrap_start]);
             media.push(MediaMarkerRef { path, as_voice });
@@ -288,9 +352,12 @@ pub(super) fn extract_media_markers(text: &str) -> (String, Vec<MediaMarkerRef>)
     }
 
     cleaned.push_str(&without_voice[cursor..]);
-    let normalized = BLANK_LINES_RE
-        .replace_all(&cleaned, "\n\n")
-        .trim()
-        .to_string();
-    (normalized, media)
+    if media.is_empty() && !as_voice {
+        return (cleaned, media);
+    }
+    (tidy_remaining_text(&cleaned, !media.is_empty()), media)
 }
+
+#[cfg(test)]
+#[path = "media_markers_tests.rs"]
+mod tests;

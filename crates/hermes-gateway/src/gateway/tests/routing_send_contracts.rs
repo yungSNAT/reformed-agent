@@ -394,3 +394,30 @@ async fn usage_and_cost_withhold_account_credits_in_shared_chats_when_opted_in()
     assert!(default_reply.contains("📊 Usage"));
     assert!(!default_reply.contains("shown only to the owner"));
 }
+
+#[tokio::test]
+async fn a_reply_without_attachments_keeps_its_layout() {
+    let messages = Arc::new(Mutex::new(Vec::new()));
+    let sessions = Arc::new(SessionManager::new(SessionConfig::default()));
+    let gateway = Gateway::with_defaults(sessions, GatewayConfig::default());
+    let adapter = Arc::new(super::tests::TestAdapter {
+        messages: messages.clone(),
+    });
+    gateway.register_adapter("test", adapter).await;
+
+    let code = "Try this:\n```python\ndef f():\n    a = 1\n    \n    return a\n```\n";
+    for (text, expected) in [
+        (code, code),
+        ("A\r\n\r\nB", "A\r\n\r\nB"),
+        (
+            "[[audio_as_voice]]\nSteps:\n- one\n  - two",
+            "Steps:\n- one\n  - two",
+        ),
+    ] {
+        gateway
+            .send_message("test", "chat1", text, None)
+            .await
+            .unwrap();
+        assert_eq!(messages.lock().unwrap().last().unwrap().1, expected);
+    }
+}

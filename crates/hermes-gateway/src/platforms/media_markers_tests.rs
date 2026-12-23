@@ -117,10 +117,14 @@ fn handles_json_quoted_markers_and_inline_quoted_paths() {
 
 #[test]
 fn stops_at_statement_semicolon_and_handles_edge_cases() {
-    let shell = "echo hi MEDIA:/tmp/x; rm -rf ~/y\nMEDIA:/tmp/eol.png;\nMEDIA:/tmp/tab.png;\trest";
+    let shell =
+        "echo hi MEDIA:/tmp/x.txt; rm -rf ~/y\nMEDIA:/tmp/eol.png;\nMEDIA:/tmp/tab.png;\trest";
     let (cleaned, media) = extract_media_markers(shell);
     assert_eq!(cleaned, "echo hi ; rm -rf ~/y\n;\n;\trest");
-    assert_eq!(paths(&media), ["/tmp/x", "/tmp/eol.png", "/tmp/tab.png"]);
+    assert_eq!(
+        paths(&media),
+        ["/tmp/x.txt", "/tmp/eol.png", "/tmp/tab.png"]
+    );
 
     // Identifiers (ASCII and Unicode) before `_MEDIA:` keep their prefix intact.
     let ident = "foo_MEDIA:/tmp/bar.png.\ncafé_MEDIA:/tmp/cafe.png'\n__MEDIA:/tmp/mismatch.png_\nMEDIA:/tmp/bt.png`";
@@ -163,4 +167,78 @@ fn collapses_crlf_blank_lines_and_handles_windows_paths() {
             "C:\\Users\\Demo\\out.pdf",
         ]
     );
+}
+
+#[test]
+fn returns_text_without_a_marker_or_directive_unchanged() {
+    for text in [
+        "```python\ndef f():\n    a = 1\n    \n    return a\n```\n",
+        "A\r\n\r\nB",
+        "  A\n\n\n\nB  ",
+        "Use MEDIA:\n\n\nor MEDIA:;",
+        "...",
+    ] {
+        assert_eq!(extract_media_markers(text), (text.to_string(), Vec::new()));
+    }
+}
+
+#[test]
+fn delivers_filenames_that_hold_closing_punctuation() {
+    for (marker, path) in [
+        ("MEDIA:'/tmp/Ryan's file.png'", "/tmp/Ryan's file.png"),
+        ("'MEDIA:/tmp/Ryan's file.png'", "/tmp/Ryan's file.png"),
+        ("MEDIA:/home/u/1) Intro.pdf", "/home/u/1) Intro.pdf"),
+        ("(first) MEDIA:/home/u/1) Intro.pdf", "/home/u/1) Intro.pdf"),
+        ("MEDIA:/home/u/Smith; Jones.pdf", "/home/u/Smith; Jones.pdf"),
+        ("_MEDIA:/tmp/Artist_-_Title.mp3_", "/tmp/Artist_-_Title.mp3"),
+        ("_MEDIA:/tmp/Artist_(live).mp3_", "/tmp/Artist_(live).mp3"),
+    ] {
+        let (cleaned, media) = extract_media_markers(marker);
+        assert_eq!(paths(&media), [path], "{marker}");
+        let before = if marker.starts_with("(first)") {
+            "(first)"
+        } else {
+            ""
+        };
+        assert_eq!(cleaned, before, "{marker}");
+    }
+}
+
+#[test]
+fn stops_at_the_closer_of_a_container_opened_earlier_on_the_line() {
+    let text = "(see MEDIA:/tmp/LICENSE) or [MEDIA:/tmp/a.png MEDIA:/tmp/NOTICE] then\n(open\nMEDIA:/tmp/1) Intro.pdf";
+    let (cleaned, media) = extract_media_markers(text);
+    assert_eq!(cleaned, "(see ) or [ ] then\n(open");
+    assert_eq!(
+        paths(&media),
+        [
+            "/tmp/LICENSE",
+            "/tmp/a.png",
+            "/tmp/NOTICE",
+            "/tmp/1) Intro.pdf",
+        ]
+    );
+}
+
+#[test]
+fn separates_adjacent_single_quoted_markers() {
+    let (cleaned, media) = extract_media_markers("MEDIA:'/tmp/a.png'MEDIA:'/tmp/b.png'");
+    assert_eq!(cleaned, "");
+    assert_eq!(paths(&media), ["/tmp/a.png", "/tmp/b.png"]);
+}
+
+#[test]
+fn drops_punctuation_left_alone_by_a_marker_but_keeps_a_short_reply() {
+    for (text, expected) in [
+        ("MEDIA:/tmp/eol.png;", ""),
+        ("_MEDIA:/tmp/enddot.pdf_.", ""),
+        ("MEDIA:/tmp/a.png)", ""),
+        ("- MEDIA:/tmp/a.png\n- MEDIA:/tmp/b.png", ""),
+        ("🎉\nMEDIA:/tmp/a.png", "🎉"),
+        (":)\nMEDIA:/tmp/a.png", ":)"),
+    ] {
+        let (cleaned, media) = extract_media_markers(text);
+        assert_eq!(cleaned, expected, "{text}");
+        assert!(!media.is_empty(), "{text}");
+    }
 }
