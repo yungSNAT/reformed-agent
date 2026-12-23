@@ -393,9 +393,13 @@ mod non_anthropic_cache_pricing_tests {
             "openai:gpt-4.1-nano",
             "openai:o3",
             "openai:o3-mini",
+            "deepseek:deepseek-flash",
             "deepseek:deepseek-chat",
             "deepseek:deepseek-reasoner",
             "deepseek:deepseek-v4-pro",
+            "deepseek:deepseek-v4-flash",
+            "deepseek:deepseek-v4-flash-vision-exp",
+            "deepseek:DeepSeek-V4.1-Flash-1214",
         ] {
             let entry = listed_pricing(model, None).expect(model);
             let input = entry.input_cost_per_million.unwrap();

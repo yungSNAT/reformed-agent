@@ -168,26 +168,28 @@ fn official_pricing_db() -> HashMap<(&'static str, &'static str), PricingEntry> 
         None,
     );
 
-    // DeepSeek
-    add(&mut db, "deepseek", "deepseek-chat", 0.14, 0.28, None, None);
-    add(
-        &mut db,
-        "deepseek",
-        "deepseek-reasoner",
-        0.55,
-        2.19,
-        None,
-        None,
-    );
-    add(
-        &mut db,
-        "deepseek",
-        "deepseek-v4-pro",
-        1.74,
-        3.48,
-        Some(0.0145),
-        None,
-    );
+    // DeepSeek peak rates (23 December 2026), so spend limits never see too little. Off-peak
+    // hours cost half as much. The first 2 names are retired, and are sent and billed as
+    // `deepseek-flash`. DeepSeek still accepts `deepseek-v4-flash` and bills it the same.
+    // `deepseek-v4.1-flash` is the version behind these names, in case a reply gives it.
+    for (model, input, output, cached) in [
+        ("deepseek-chat", 0.30, 1.20, 0.006),
+        ("deepseek-reasoner", 0.30, 1.20, 0.006),
+        ("deepseek-flash", 0.30, 1.20, 0.006),
+        ("deepseek-v4-flash", 0.30, 1.20, 0.006),
+        ("deepseek-v4.1-flash", 0.30, 1.20, 0.006),
+        ("deepseek-v4-pro", 1.32, 3.96, 0.044),
+    ] {
+        add(
+            &mut db,
+            "deepseek",
+            model,
+            input,
+            output,
+            Some(cached),
+            None,
+        );
+    }
 
     db
 }
@@ -925,9 +927,10 @@ mod tests {
     #[test]
     fn test_deepseek_v4_pro_pricing_entry_exists() {
         let entry = get_pricing_entry("deepseek-v4-pro", Some("deepseek"), None).unwrap();
-        assert_eq!(entry.input_cost_per_million, Some(1.74));
-        assert_eq!(entry.output_cost_per_million, Some(3.48));
-        assert_eq!(entry.cache_read_cost_per_million, Some(0.0145));
+        assert_eq!(entry.input_cost_per_million, Some(1.32));
+        assert_eq!(entry.output_cost_per_million, Some(3.96));
+        assert_eq!(entry.cache_read_cost_per_million, Some(0.044));
+        assert!(has_known_pricing("deepseek-flash", Some("deepseek"), None));
     }
 
     #[test]
@@ -940,7 +943,7 @@ mod tests {
         };
         let result = calculate_cost("deepseek-v4-pro", &usage, Some("deepseek"), None);
         assert_eq!(result.status, CostStatus::Estimated);
-        assert_eq!(result.amount_usd, Some(3.48));
+        assert_eq!(result.amount_usd, Some(3.30));
     }
 
     #[test]

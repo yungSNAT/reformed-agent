@@ -368,3 +368,53 @@ fn reka_sends_no_effort_to_a_model_that_declares_no_levels() {
     let deepinfra = direct_provider_body("deepinfra", "fixture-reka-no-levels", Some(&extra));
     assert_eq!(deepinfra["reasoning_effort"], "high");
 }
+
+#[test]
+fn deepseeks_own_address_needs_no_profile() {
+    let sent = |url| GenericProvider::new(url, "k", "m").wire_model(Some("deepseek-chat"), "k");
+    assert_eq!(sent("https://api.deepseek.com/v1"), "deepseek-flash");
+    assert_eq!(sent("https://relay.example/v1"), "deepseek-chat");
+}
+
+/// Turns pass the saved model name on every call, streamed or not.
+#[tokio::test]
+async fn deepseek_calls_replace_only_the_retired_names() {
+    use wiremock::matchers::method;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(400))
+        .mount(&server)
+        .await;
+    for (profile, model, sent) in [
+        ("deepseek", "deepseek-chat", "deepseek-flash"),
+        ("deepseek", "deepseek-reasoner", "deepseek-flash"),
+        ("deepseek", "Own-Model", "Own-Model"),
+        ("openrouter", "deepseek-chat", "deepseek-chat"),
+    ] {
+        let provider =
+            GenericProvider::new(server.uri(), "k", "built-model").with_provider_profile(profile);
+        let messages = [Message::user("hi")];
+        let call = provider.chat_completion(&messages, &[], None, None, Some(model), None);
+        assert!(call.await.is_err());
+        let mut stream =
+            provider.chat_completion_stream(&messages, &[], None, None, Some(model), None);
+        assert!(futures::StreamExt::next(&mut stream)
+            .await
+            .unwrap()
+            .is_err());
+
+        let requests = server.received_requests().await.unwrap();
+        let models: Vec<_> = requests
+            .iter()
+            .map(|request| request.body_json::<Value>().unwrap()["model"].clone())
+            .collect();
+        assert_eq!(models, [sent, sent], "{profile} {model}");
+        server.reset().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(400))
+            .mount(&server)
+            .await;
+    }
+}

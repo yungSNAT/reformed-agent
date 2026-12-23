@@ -30,6 +30,27 @@ pub struct GenericProvider {
 }
 
 impl GenericProvider {
+    /// The model name to send. Each turn passes the saved name, so a name DeepSeek retired is
+    /// replaced here as well as when the provider is built.
+    fn wire_model(&self, model: Option<&str>, api_key: &str) -> String {
+        let model = resolve_openai_compatible_dynamic_wire_model(
+            model.unwrap_or(&self.model),
+            api_key,
+            &self.base_url,
+        );
+        // Helper clients have no profile, so DeepSeek's own address counts too.
+        let is_deepseek = self.provider_profile.as_deref() == Some("deepseek")
+            || url::Url::parse(self.base_url.trim())
+                .is_ok_and(|url| url.host_str() == Some("api.deepseek.com"));
+        if is_deepseek {
+            let current = crate::model_normalize::normalize_for_deepseek(&model);
+            if current == "deepseek-flash" {
+                return current;
+            }
+        }
+        model
+    }
+
     /// Create a new generic provider.
     pub fn new(
         base_url: impl Into<String>,
@@ -394,9 +415,21 @@ impl GenericProvider {
         let mut out = Vec::with_capacity(messages.len());
         let keep_empty_reasoning =
             provider_profiles::echoes_empty_reasoning(profile, effective_model);
+        let needs_reasoning = effective_model
+            .rsplit('/')
+            .next()
+            .is_some_and(provider_profiles::is_deepseek_thinking_model);
         for msg in messages {
             let mut api_msg = serde_json::to_value(msg).unwrap_or_else(|_| serde_json::json!({}));
-            if !keep_empty_reasoning && msg.reasoning_content.as_deref() == Some("") {
+            let reasoning = msg.reasoning_content.as_deref();
+            if needs_reasoning
+                && msg.role == MessageRole::Assistant
+                && reasoning.is_none_or(|text| text.trim().is_empty())
+            {
+                // DeepSeek refuses a request with tools when an earlier reply has no reasoning,
+                // as replies from another model do. Upstream sends a space: `""` is refused too.
+                api_msg["reasoning_content"] = serde_json::json!(" ");
+            } else if !keep_empty_reasoning && reasoning == Some("") {
                 if let Some(obj) = api_msg.as_object_mut() {
                     obj.remove("reasoning_content");
                 }
@@ -929,11 +962,7 @@ impl LlmProvider for GenericProvider {
         self.check_rate_limit().await;
 
         let api_key = self.effective_api_key();
-        let effective_model = resolve_openai_compatible_dynamic_wire_model(
-            model.unwrap_or(&self.model),
-            &api_key,
-            &self.base_url,
-        );
+        let effective_model = self.wire_model(model, &api_key);
         let body = self.chat_request_body(ChatRequestParams {
             messages,
             tools,
@@ -1000,11 +1029,7 @@ impl LlmProvider for GenericProvider {
             provider.check_rate_limit().await;
 
             let api_key = provider.effective_api_key();
-            let effective_model = resolve_openai_compatible_dynamic_wire_model(
-                model.as_deref().unwrap_or(&provider.model),
-                &api_key,
-                &provider.base_url,
-            );
+            let effective_model = provider.wire_model(model.as_deref(), &api_key);
             let mut body = provider.chat_request_body(ChatRequestParams {
                 messages: &messages,
                 tools: &tools,

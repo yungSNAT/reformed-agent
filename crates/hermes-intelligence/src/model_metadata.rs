@@ -99,6 +99,7 @@ static DEFAULT_CONTEXT_LENGTHS: &[(&str, u64)] = &[
     ("gemma-3", 131_072),
     ("gemma", 8_192),
     // DeepSeek
+    ("deepseek-flash", 1_000_000),
     ("deepseek", 128_000),
     // Meta
     ("llama", 131_072),
@@ -820,6 +821,12 @@ mod tests {
             get_model_context_length("unknown-model"),
             CONTEXT_PROBE_TIERS[0]
         );
+    }
+
+    #[test]
+    fn deepseek_flash_takes_its_own_context_length() {
+        assert_eq!(get_model_context_length("deepseek-flash"), 1_000_000);
+        assert_eq!(get_model_context_length("deepseek-v3.2"), 128_000);
     }
 
     #[test]
