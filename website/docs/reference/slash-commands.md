@@ -60,7 +60,7 @@ Type `/` to open the completion menu. Type command names in lower case. You can 
 | Command | Description |
 |---------|-------------|
 | `/config [get <key>\|set <key> <value>]` | Prints the configuration or one value. `set` accepts `model`, `personality` and `max_turns`, and lasts for this session only. |
-| `/model [name\|provider:model]` | Opens the model picker, or switches model and saves it as the default. Other forms are `list`, `failover`, `backend`, `harness`, `refresh`, `explain` and `why-not`. |
+| `/model [name\|provider:model]` | Opens the model picker, or switches model and saves it as the default. Other forms are `failover`, `backend`, `harness`, `refresh`, `explain` and `why-not`. |
 | `/provider` | Prints the current model and the providers that have models. |
 | `/auth [status\|verify\|refresh]` | Prints, checks or refreshes the sign-in for the current provider. |
 | `/codex-runtime [auto\|codex_app_server]` (alias: `/codex_runtime`) | Shows or saves the runtime for OpenAI and Codex models. A change applies from the next session. |
