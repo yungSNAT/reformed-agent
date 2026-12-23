@@ -188,3 +188,12 @@ async fn an_image_whose_caption_was_not_confirmed_falls_back_to_text() {
         [&json!("Chart"), &json!(format!("Chart\n{IMAGE_URL}"))]
     );
 }
+
+#[test]
+fn a_refused_caption_keeps_its_own_error() {
+    let refused = GatewayError::ConnectionFailed("refused".into());
+    assert_eq!(
+        caption_error(refused).to_string(),
+        "Connection failed: refused"
+    );
+}
