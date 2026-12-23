@@ -195,6 +195,48 @@ pub fn standard_agent_homes(user_home: &Path) -> [PathBuf; 3] {
     [DEFAULT_HOME_DIR, UPSTREAM_HOME_DIR, EARLIER_HOME_DIR].map(|name| user_home.join(name))
 }
 
+/// Home files that claw migrate, import-agent and auth discovery read as
+/// tokens, and the memory plugins' shared configs (an API key and the
+/// endpoint it is sent to). The write guard matches them as stores: by any
+/// case or stream spelling, and where the file or a folder above it links.
+pub const HOME_TOKEN_SOURCES: &[&str] = &[
+    ".claude/.credentials.json",
+    ".codex/auth.json",
+    ".pi/agent/auth.json",
+    ".hermes/auth.json",
+    ".reformed-agent/auth.json",
+    ".hermes/.anthropic_oauth.json",
+    ".hermes/.nous_oauth.json",
+    ".qwen/oauth_creds.json",
+    ".honcho/config.json",
+    ".hermes/honcho.json",
+    ".hindsight/config.json",
+];
+
+/// Home folders whose every file is a token source: the Hindsight plugin
+/// writes `<name>.env` here with the LLM key and base URL its local daemon
+/// starts with.
+pub const HOME_TOKEN_FOLDERS: &[&str] = &[".hindsight/profiles"];
+
+/// Home folders whose every file counts as a credential.
+pub const HOME_CREDENTIAL_FOLDERS: &[&str] = &[
+    ".ssh",
+    ".aws",
+    ".gnupg",
+    ".kube",
+    ".docker",
+    ".azure",
+    ".config/gh",
+];
+
+/// The files this fork writes in `auth/`.
+pub const AUTH_STORE_FILES: &[&str] = &[
+    "tokens.json",
+    "pool.json",
+    "provenance.key",
+    "google_oauth.json",
+];
+
 /// `~/.hermes-agent-ultra`, this fork's default home before the rename.
 pub fn earlier_home() -> PathBuf {
     user_home_dir().join(EARLIER_HOME_DIR)

@@ -11,6 +11,9 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
+use hermes_config::paths::{
+    AUTH_STORE_FILES, HOME_CREDENTIAL_FOLDERS, HOME_TOKEN_FOLDERS, HOME_TOKEN_SOURCES,
+};
 use hermes_intelligence::estimate_tokens_rough;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -21,7 +24,6 @@ mod url_fetch;
 mod url_policy;
 
 const TRAILING_PUNCTUATION: &str = ",.;!?";
-const SENSITIVE_HOME_DIRS: &[&str] = &[".ssh", ".aws", ".gnupg", ".kube"];
 const HIDDEN_SKIP_DIRS: &[&str] = &[".git", "node_modules", "target", "__pycache__"];
 /// Under the Hermes home, each blocked with everything below it: the
 /// credential stores hermes-tools' write guard denies
@@ -41,15 +43,17 @@ const SENSITIVE_HOME_FILES: &[&str] = &[
     ".ssh/id_rsa",
     ".ssh/id_ed25519",
     ".ssh/config",
+    ".netrc",
+    ".pgpass",
+    ".npmrc",
+    ".pypirc",
+];
+const SHELL_PROFILES: &[&str] = &[
     ".bashrc",
     ".zshrc",
     ".profile",
     ".bash_profile",
     ".zprofile",
-    ".netrc",
-    ".pgpass",
-    ".npmrc",
-    ".pypirc",
 ];
 const MAX_FOLDER_LIST_ENTRIES: usize = 200;
 const MAX_URL_CHARS: usize = 20_000;
@@ -693,6 +697,10 @@ fn resolve_path(cwd: &Path, target: &str, allowed_root: Option<&Path>) -> Result
             return Err("path is outside the allowed workspace".to_string());
         }
     }
+    // A credential that links out of a blocked folder is refused by its own name too.
+    if let (Some(folder), Some(name)) = (joined.parent(), joined.file_name()) {
+        ensure_reference_path_allowed(&canonicalize_or_normalize(folder).join(name))?;
+    }
     Ok(resolved)
 }
 
@@ -802,7 +810,7 @@ fn check_reference_homes(path: &Path, homes: &[PathBuf]) -> Result<(), String> {
         return Err("home directory is unavailable".to_string());
     }
     let hermes_home = canonicalize_or_normalize(&hermes_config::hermes_home());
-    // Canonical, as `path` is, so an entry that links elsewhere is blocked where it points.
+    // Canonical, so an entry that links elsewhere is blocked where it points.
     let under = |root: &Path, names: &[&str]| -> Vec<PathBuf> {
         names
             .iter()
@@ -810,10 +818,15 @@ fn check_reference_homes(path: &Path, homes: &[PathBuf]) -> Result<(), String> {
             .collect()
     };
 
-    let mut blocked_exact: Vec<PathBuf> = homes
-        .iter()
-        .flat_map(|home| under(home, SENSITIVE_HOME_FILES))
-        .collect();
+    let files = [SENSITIVE_HOME_FILES, HOME_TOKEN_SOURCES].concat();
+    let mut blocked_exact: Vec<PathBuf> =
+        homes.iter().flat_map(|home| under(home, &files)).collect();
+    // Not resolved: a dotfiles repository may attach the file that a shell profile links to.
+    blocked_exact.extend(
+        homes
+            .iter()
+            .flat_map(|home| SHELL_PROFILES.iter().map(move |name| home.join(name))),
+    );
     blocked_exact.extend(
         hermes_config::paths::auth_json_override().map(|file| canonicalize_or_normalize(&file)),
     );
@@ -821,17 +834,18 @@ fn check_reference_homes(path: &Path, homes: &[PathBuf]) -> Result<(), String> {
         return Err("path is a sensitive credential file and cannot be attached".to_string());
     }
 
+    let folders = [HOME_CREDENTIAL_FOLDERS, HOME_TOKEN_FOLDERS].concat();
     let mut blocked_dirs: Vec<PathBuf> = homes
         .iter()
-        .flat_map(|home| under(home, SENSITIVE_HOME_DIRS))
+        .flat_map(|home| under(home, &folders))
         .collect();
-    blocked_dirs.extend(under(&hermes_home, SENSITIVE_HERMES_PATHS));
-    for home in homes {
-        for root in hermes_config::paths::standard_agent_homes(home) {
-            if root != hermes_home {
-                blocked_dirs.extend(under(&root, SENSITIVE_HERMES_PATHS));
-            }
-        }
+    let standard_homes = homes
+        .iter()
+        .flat_map(|home| hermes_config::paths::standard_agent_homes(home));
+    for root in std::iter::once(hermes_home).chain(standard_homes) {
+        blocked_dirs.extend(under(&root, SENSITIVE_HERMES_PATHS));
+        // Each store by name as well, so one that links elsewhere is blocked there.
+        blocked_dirs.extend(under(&root.join("auth"), AUTH_STORE_FILES));
     }
     if blocked_dirs.iter().any(|dir| path.starts_with(dir)) {
         return Err(
@@ -1163,7 +1177,7 @@ mod tests {
                 let blocked = result
                     .warnings
                     .iter()
-                    .filter(|w| w.contains("sensitive credential"))
+                    .filter(|w| w.contains("credential"))
                     .count();
                 assert_eq!(blocked, references.len(), "{:?}", result.warnings);
             },
@@ -1189,7 +1203,14 @@ mod tests {
                 for home in &homes {
                     for store in [
                         ".aws/credentials",
+                        ".azure/accessTokens.json",
+                        ".codex/auth.json",
+                        ".config/gh/hosts.yml",
+                        ".docker/config.json",
+                        ".hermes/.anthropic_oauth.json",
+                        ".hindsight/profiles/work.env",
                         ".netrc",
+                        ".bashrc",
                         ".reformed-agent/.env",
                         ".reformed-agent/auth.json",
                         ".reformed-agent/auth/tokens.json",
@@ -1243,8 +1264,57 @@ mod tests {
                 // On Windows the profile folder ignores HOME and USERPROFILE,
                 // so it differs from the sandbox the child selects.
                 for root in [dirs::home_dir().unwrap(), home] {
-                    let key = canonicalize_or_normalize(&root).join(".ssh/id_rsa");
+                    let key = canonicalize_or_normalize(&root.join(".ssh/id_rsa"));
                     assert!(ensure_reference_path_allowed(&key).is_err(), "{key:?}");
+                }
+            },
+        )
+        .await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn blocks_a_linked_credential_by_name_and_attaches_a_linked_shell_profile() {
+        in_isolated_env(
+            module_path!(),
+            "blocks_a_linked_credential_by_name_and_attaches_a_linked_shell_profile",
+            |home| async move {
+                std::fs::create_dir(home.join("dotfiles")).unwrap();
+                for (link, target) in [
+                    (".reformed-agent/auth/tokens.json", "dotfiles/tokens.json"),
+                    (".aws/credentials", "dotfiles/aws"),
+                    (".netrc", "dotfiles/netrc"),
+                    (".bashrc", "dotfiles/bashrc"),
+                ] {
+                    let link = home.join(link);
+                    std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+                    std::fs::write(home.join(target), "LINKED-TEXT\n").unwrap();
+                    std::os::unix::fs::symlink(home.join(target), link).unwrap();
+                }
+                for (reference, refused) in [
+                    (".reformed-agent/auth/tokens.json", true),
+                    ("dotfiles/tokens.json", true),
+                    (".aws/credentials", true),
+                    (".netrc", true),
+                    ("dotfiles/netrc", true),
+                    (".bashrc", true),
+                    ("dotfiles/bashrc", false),
+                ] {
+                    let message = format!("read @file:{reference}");
+                    let result =
+                        preprocess_context_references_async(&message, &home, 100_000, Some(&home))
+                            .await;
+                    assert_eq!(
+                        result.message.contains("LINKED-TEXT"),
+                        !refused,
+                        "{reference}"
+                    );
+                    assert_eq!(
+                        result.warnings.iter().any(|w| w.contains("credential")),
+                        refused,
+                        "{reference}: {:?}",
+                        result.warnings
+                    );
                 }
             },
         )

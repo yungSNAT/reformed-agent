@@ -6,6 +6,9 @@
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
+use hermes_config::paths::{
+    AUTH_STORE_FILES, HOME_CREDENTIAL_FOLDERS, HOME_TOKEN_FOLDERS, HOME_TOKEN_SOURCES,
+};
 use hermes_core::ToolError;
 use regex::Regex;
 
@@ -90,31 +93,10 @@ const WRITE_DENY_HOME_EXACT: &[&str] = &[
     ".pypirc",
     ".pgpass",
 ];
-/// Home files that claw migrate, import-agent and auth discovery read as
-/// tokens, and the memory plugins' shared configs (an API key and the
-/// endpoint it is sent to). Matched as stores are: by any case or stream
-/// spelling, and where the file or a folder above it links.
-const HOME_TOKEN_SOURCES: &[&str] = &[
-    ".claude/.credentials.json",
-    ".codex/auth.json",
-    ".pi/agent/auth.json",
-    ".hermes/auth.json",
-    ".reformed-agent/auth.json",
-    ".hermes/.anthropic_oauth.json",
-    ".hermes/.nous_oauth.json",
-    ".qwen/oauth_creds.json",
-    ".honcho/config.json",
-    ".hermes/honcho.json",
-    ".hindsight/config.json",
-];
 /// Git's global configuration. A `url.<base>.insteadOf` or `core.sshCommand` planted here
 /// steers every clone, the plugin installer's included, and can run a command. Matched as
 /// stores are; Git's other files in `.config/git` stay writable.
 const HOME_GIT_CONFIGS: &[&str] = &[".gitconfig", ".config/git/config"];
-/// Home folders whose every file is a token source: the Hindsight plugin
-/// writes `<name>.env` here with the LLM key and base URL its local daemon
-/// starts with. Matched as stores are.
-const HOME_TOKEN_FOLDERS: &[&str] = &[".hindsight/profiles"];
 /// Memory plugin configs under each profile's Hermes home, matched as
 /// `HOME_TOKEN_SOURCES` are. The plugins and `hermes memory setup` write them
 /// without the file tools.
@@ -125,22 +107,6 @@ const HERMES_HOME_TOKEN_SOURCES: &[&str] = &[
     "mem0.json",
     "supermemory.json",
     "contextlattice.json",
-];
-const WRITE_DENY_HOME_PREFIX: &[&str] = &[
-    ".ssh",
-    ".aws",
-    ".gnupg",
-    ".kube",
-    ".docker",
-    ".azure",
-    ".config/gh",
-];
-/// The files this fork writes in `auth/`.
-const AUTH_STORE_FILES: &[&str] = &[
-    "tokens.json",
-    "pool.json",
-    "provenance.key",
-    "google_oauth.json",
 ];
 
 /// A key for comparing a path with a store: each component folded to lower
@@ -833,7 +799,7 @@ impl ProtectedPaths {
                     .map(|name| (home.join(name), true)),
             );
             paths.extend(
-                WRITE_DENY_HOME_PREFIX
+                HOME_CREDENTIAL_FOLDERS
                     .iter()
                     .map(|name| (home.join(name), false)),
             );
@@ -1048,7 +1014,7 @@ fn is_hard_link_to_protected_file(
     let mut pending: Vec<PathBuf> = home
         .into_iter()
         .flat_map(|home| {
-            WRITE_DENY_HOME_PREFIX
+            HOME_CREDENTIAL_FOLDERS
                 .iter()
                 .map(move |name| home.join(name))
         })
@@ -1180,7 +1146,7 @@ fn is_expanded_write_denied(
                 if WRITE_DENY_HOME_EXACT
                     .iter()
                     .any(|candidate| rel == store_key(Path::new(candidate)))
-                    || WRITE_DENY_HOME_PREFIX
+                    || HOME_CREDENTIAL_FOLDERS
                         .iter()
                         .any(|prefix| rel.starts_with(store_key(Path::new(prefix))))
                 {
