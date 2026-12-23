@@ -306,13 +306,14 @@ fn ticked(value: &Py) -> String {
 /// Words whose usual spelling is not a capital followed by small letters. Each entry may differ
 /// from the skill's own name only in its capitals, so [`drop_title_h1`] still finds the title.
 const PROPER_WORDS: &str = "\
-    AI arXiv ASCII AudioCraft BCI CLI CLIP ComfyUI DCF debugpy DSPy DuckDuckGo EVM FAISS \
+    AI arXiv ASCII AudioCraft BCI CLI CLIP ComfyUI DCF debugpy DevOps DSPy DuckDuckGo EVM FAISS \
     FastMCP FindMy FSDP GIF GitHub GitNexus GPU GraphQL here.now HuggingFace iMessage IP \
-    LBO LLaVA LLM LLMs macOS MCP MCPorter NeMo NeuroSkill OAuth OCR OpenClaw OpenCode \
+    LBO LLaVA LLM LLMs macOS MCP MCPorter MLOps NeMo NeuroSkill OAuth OCR OpenClaw OpenCode \
     OpenHands OpenHue OSINT OSS p5js PDF PEFT PowerPoint PPTX PR PyTorch QMD REST RL SDLC \
     SearXNG SimPO SiYuan TensorRT TorchTitan TouchDesigner TRL TUI UX vLLM xurl YouTube";
 
-/// The name that readers see: `github-pr-workflow` becomes `GitHub PR Workflow`.
+/// The name that readers see: `github-pr-workflow` becomes `GitHub PR Workflow`. The site's menu
+/// names its folders the same way: see `folderLabel` in `docusaurus.config.ts`.
 fn display_name(name: &str) -> String {
     title(&name.replace(['-', '_'], " "))
         .split(' ')
@@ -544,7 +545,8 @@ fn catalog_rows(skills: &[Skill], bundled: bool, tag: &Regex) -> BTreeMap<String
 fn catalog(head: &str, header: &str, rows: BTreeMap<String, Vec<String>>, tail: &str) -> String {
     let mut out = head.to_string();
     for (category, lines) in rows {
-        out.push_str(&format!("## {category}\n\n{header}\n"));
+        let heading = display_name(&category);
+        out.push_str(&format!("## {heading}\n\n{header}\n"));
         for line in lines {
             out.push_str(&line);
             out.push('\n');
@@ -659,6 +661,7 @@ mod extra_tests {
             ("here.now", "here.now"),
             ("apple-notes", "Apple Notes"),
             ("price-list", "Price List"),
+            ("mlops", "MLOps"),
         ] {
             assert_eq!(display_name(name), shown);
         }

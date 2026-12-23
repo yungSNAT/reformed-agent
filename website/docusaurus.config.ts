@@ -70,6 +70,15 @@ const softwareApplicationJsonLd = {
   ],
 };
 
+// A folder of skill pages is named like `autonomous-ai-agents`; readers see 'Autonomous AI Agents'.
+// The catalogue headings use the same names: see display_name in hermes-parity-tools.
+const properWords: Record<string, string> = {ai: 'AI', devops: 'DevOps', github: 'GitHub', mcp: 'MCP', mlops: 'MLOps'};
+const folderLabel = (folder: string) =>
+  folder
+    .split('-')
+    .map((word) => properWords[word] ?? word[0].toUpperCase() + word.slice(1))
+    .join(' ');
+
 const config: Config = {
   title: 'Reformed Agent',
   tagline: 'A Rust port of Hermes Agent that runs without Python or Node.js',
@@ -126,7 +135,9 @@ const config: Config = {
         async sidebarItemsGenerator({defaultSidebarItemsGenerator, ...args}) {
           const items = await defaultSidebarItemsGenerator(args);
           return items.map((item) =>
-            item.type === 'category' ? {...item, key: `${args.item.dirName}/${item.label}`} : item,
+            item.type === 'category'
+              ? {...item, key: `${args.item.dirName}/${item.label}`, label: folderLabel(item.label)}
+              : item,
           );
         },
         exclude: [

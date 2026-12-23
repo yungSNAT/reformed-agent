@@ -107,6 +107,11 @@ test('every skill page has a menu, breadcrumbs and a link to its catalogue', () 
     const catalogue = path.includes('/bundled/') ? 'skills-catalog' : 'optional-skills-catalog';
     assert.ok(crumbs.includes(`href="/reformed-agent/reference/${catalogue}"`), path);
   }
+  // A folder's name is spelt for readers, not as it is on disk.
+  for (const [folder, label] of [['github', 'GitHub'], ['mlops', 'MLOps'], ['autonomous-ai-agents', 'Autonomous AI Agents']]) {
+    const page = skillPages.find(({path}) => path.includes(`/bundled/${folder}/`));
+    assert.ok(page.html.includes(`>${label}<`), label);
+  }
   // The catalogues stay in the menu of the guides.
   for (const id of ['skills-catalog', 'optional-skills-catalog']) {
     assert.match(readFileSync(`build/reference/${id}/index.html`, 'utf8'), />Getting Started</);
