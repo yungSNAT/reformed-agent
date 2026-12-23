@@ -121,3 +121,12 @@ test('the build leaves out every page that is held back', () => {
     assert.equal(existsSync(`build/${page}/index.html`), false, page);
   }
 });
+
+test('skill pages have one top heading, named columns and a short page list', () => {
+  for (const {path, html} of skillPages) {
+    assert.equal(html.match(/<h1[ >]/g).length, 1, path);
+    assert.match(html, /<thead><tr><th>Field<\/th><th>Value<\/th><\/tr><\/thead>/, path);
+    const list = html.match(/<ul class="table-of-contents.*?<\/div>/s)?.[0] ?? '';
+    assert.equal(list.match(/<ul/g).length, 1, path);
+  }
+});
