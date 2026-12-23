@@ -82,7 +82,7 @@ With `--no-open` the dashboard prints a one-use sign-in link. Open it in a brows
 The dashboard refuses any host other than `127.0.0.1`, `::1` or `localhost`, with or without `--insecure`. It does not start the gateway or turn on the API server: this repository's `docker-compose.yml` runs `reformed gateway run`, and the API server is on only when `config.yaml` or `API_SERVER_ENABLED=true` turns it on. The Rust API server still refuses network-accessible binds without `API_SERVER_KEY`.
 
 :::note
-There is no `HERMES_DASHBOARD_INSECURE` Docker escape hatch in the Rust/tini entrypoint. Use loopback, SSH/Tailscale, or a real `API_SERVER_KEY` for any network-accessible bind.
+There is no `HERMES_DASHBOARD_INSECURE` Docker escape hatch in the Rust/tini entrypoint. `API_SERVER_KEY` applies to the API server only and does not open the dashboard to the network. To use the dashboard from another computer, run `ssh -L 9119:127.0.0.1:9119 <docker-host>` there and open the sign-in link in its browser. Use the same port at both ends. Do not put the dashboard behind a proxy that rewrites the `Host` or `Origin` header, because that removes its protection against other websites.
 :::
 
 ## Running interactively (CLI chat)
@@ -247,6 +247,15 @@ services:
 ```
 
 Set `HERMES_HOME` to the existing host profile directory. Start with `HERMES_UID=$(id -u) HERMES_GID=$(id -g) docker compose up -d` and view logs with `docker compose logs -f`.
+
+The dashboard prints one sign-in link when its container starts, and the link works for 60 seconds. To sign in, or to sign in again after the session ends, restart the dashboard and read its new link:
+
+```sh
+docker compose restart dashboard
+docker compose logs --tail 5 dashboard
+```
+
+Open the last link shown. Restarting the dashboard signs out every browser and leaves the gateway running.
 
 ## Resource limits
 
