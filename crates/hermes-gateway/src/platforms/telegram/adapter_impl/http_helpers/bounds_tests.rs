@@ -4,6 +4,7 @@ use reqwest::Client;
 use tokio::task::JoinHandle;
 
 use super::*;
+use crate::platforms::send_limit::{counted_from, limit_send};
 use crate::relay::http_guard_tests::{
     await_server, declared_length_only_response, fixed_length_response, loopback_client,
     oversize_chunked_response, spawn_raw_http_server,
@@ -55,6 +56,28 @@ fn assert_no_token_leak(err: &GatewayError, expected_fragment: &str) {
         msg.contains(expected_fragment) && !msg.contains(FIXTURE_TOKEN),
         "unexpected error text: {msg}"
     );
+}
+
+#[tokio::test]
+async fn a_wait_that_telegram_asks_for_starts_the_send_limit_again() {
+    let replies = vec![
+        fixed_length_response(
+            "429 Too Many Requests",
+            br#"{"ok":false,"parameters":{"retry_after":0}}"#,
+        ),
+        fixed_length_response("200 OK", br#"{"ok":true,"result":true}"#),
+    ];
+    let (adapter, endpoint, server) = spawn_telegram_fixture(replies, "sendMessage").await;
+    let send = async {
+        let began = counted_from();
+        let payload = serde_json::json!({"chat_id": "1", "text": "ping"});
+        let sent = adapter.post_json::<bool>(&endpoint, &payload).await;
+        assert!(sent.expect("sent after the wait").ok);
+        assert!(counted_from() > began);
+        Ok(())
+    };
+    limit_send(send).await.unwrap();
+    await_server(server).await;
 }
 
 #[tokio::test]

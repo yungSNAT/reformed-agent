@@ -16,8 +16,48 @@ use crate::engine::EngineState;
 use crate::engine::Event;
 use crate::engine::Resolve;
 use crate::engine::Supervisor;
+use crate::engine::launch_tests::CHILD_WAIT;
 use crate::engine::launch_tests::FastClock;
 use crate::rpc::GatewayToken;
+
+#[test]
+fn closing_during_discovery_does_not_launch_a_private_engine() {
+    let profile = tempfile::tempdir().expect("profile");
+    let config = crate::engine::launch_tests::fake_engine_config(
+        profile.path(),
+        "ready",
+        1234,
+        env!("CARGO_PKG_VERSION"),
+        &[],
+        Arc::new(Mutex::new(Vec::new())),
+    );
+    let (entered, resolving) = channel();
+    let (release, hold) = channel();
+    let hold = Mutex::new(hold);
+    let (fallback, observed) = channel();
+    let resolve: Resolve = Arc::new(move || {
+        entered.send(()).expect("entered");
+        hold.lock()
+            .expect("lock")
+            .recv_timeout(Duration::from_secs(5))
+            .expect("release");
+        Err("no peer".to_owned())
+    });
+    let mut supervisor = Supervisor::background(
+        config,
+        resolve,
+        Arc::new(FastClock::default()),
+        Arc::new(|_| {}),
+        Box::new(move |_| {
+            let _ = fallback.send(());
+        }),
+    );
+    resolving.recv_timeout(CHILD_WAIT).expect("resolving");
+    supervisor.events.send(Event::Stop).expect("stop");
+    release.send(()).expect("release");
+    supervisor.stop();
+    assert!(observed.try_recv().is_err());
+}
 
 fn ticket(n: usize) -> GatewayToken {
     GatewayToken::ticket(format!("{n:0>40}")).expect("valid ticket")

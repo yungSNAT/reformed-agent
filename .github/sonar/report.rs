@@ -1,4 +1,4 @@
-//! Accept the line records from one Linux cargo-llvm-cov report.
+//! Validate coverage from the unprivileged test jobs.
 use std::env;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
@@ -78,16 +78,27 @@ pub(super) fn read() -> Result<(), Box<dyn std::error::Error>> {
     if !report.metadata()?.is_file() || report.metadata()?.len() > 128 * 1024 * 1024 {
         return Err("unexpected coverage file".into());
     }
-    prepare(
+    read_scoped(
         BufReader::new(report),
         BufWriter::new(io::stdout().lock()),
         &root,
-        match env::args().nth(4).as_deref() {
-            Some("reader") => ".github/sonar/",
-            Some("workspace") | None => "crates/",
-            _ => return Err("unknown report scope".into()),
-        },
+        env::args().nth(4).as_deref(),
     )
+}
+
+fn read_scoped(
+    input: impl BufRead,
+    output: impl Write,
+    root: &Path,
+    scope: Option<&str>,
+) -> crate::Result<()> {
+    let required = match scope {
+        Some("webview") => return super::webview::prepare(input, output, root),
+        Some("reader") => ".github/sonar/",
+        Some("workspace") | None => "crates/",
+        _ => return Err("unknown report scope".into()),
+    };
+    prepare(input, output, root, required)
 }
 
 /// Returns the path of the listed record that `line` starts, if any.
@@ -170,11 +181,11 @@ mod tests {
 
     fn check(text: &str) -> Result<String, Box<dyn std::error::Error>> {
         let mut out = Vec::new();
-        prepare(
+        read_scoped(
             text.as_bytes(),
             &mut out,
             &fs::canonicalize(".")?,
-            ".github/sonar/",
+            Some("reader"),
         )?;
         Ok(String::from_utf8(out)?)
     }
@@ -197,7 +208,12 @@ mod tests {
             assert!(prepare(report.as_bytes(), io::sink(), &root, "crates/").is_err());
         }
         let covered = workspace.replace("DA:1,0", "DA:1,1");
-        prepare(covered.as_bytes(), io::sink(), &root, "crates/").unwrap();
+        for scope in [None, Some("workspace")] {
+            read_scoped(covered.as_bytes(), &mut Vec::new(), &root, scope).unwrap();
+        }
+        for scope in ["reader", "webview", "unknown"] {
+            assert!(read_scoped(covered.as_bytes(), &mut Vec::new(), &root, Some(scope)).is_err());
+        }
     }
 
     #[test]
