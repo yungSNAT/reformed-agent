@@ -409,7 +409,7 @@ Context compression is automatic and has no environment variables. When a conver
 | `AUXILIARY_VISION_BASE_URL` | Direct OpenAI-compatible endpoint for vision tasks |
 | `AUXILIARY_VISION_API_KEY` | API key for vision tasks. Without it, the vision provider's own key is used. |
 
-For a custom vision endpoint, Reformed Agent uses `AUXILIARY_VISION_API_KEY` or falls back to `OPENAI_API_KEY`. It does not reuse `OPENROUTER_API_KEY` for custom endpoints.
+For a custom vision endpoint, Reformed Agent uses the first of these that is set: `AUXILIARY_VISION_API_KEY`, `VISION_API_KEY`, `HERMES_OPENAI_API_KEY` or `OPENAI_API_KEY`. It does not reuse `OPENROUTER_API_KEY` for custom endpoints.
 
 ## Fallback Providers {#fallback-providers-configyaml-only}
 

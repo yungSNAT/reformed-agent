@@ -83,7 +83,7 @@ Then enter these values in your client:
 
 - **Base URL**: `http://127.0.0.1:8642/v1`
 - **API key**: the token from step 1
-- **Model ID**: the output of `reformed config get model`, for example `openai:gpt-5.5`
+- **Model ID**: the output of `reformed config get model`, for example `openai:gpt-5.5`. If it prints `(not set)`, choose a model with `reformed model` first.
 
 For Open WebUI, follow the [Open WebUI guide](/user-guide/messaging/open-webui).
 

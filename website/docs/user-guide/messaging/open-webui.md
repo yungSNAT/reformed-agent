@@ -135,6 +135,8 @@ The gateway passes the model ID that Open WebUI sends to your model provider. Th
 reformed config get model
 ```
 
+If it prints `(not set)`, choose a model with `reformed model` first.
+
 1. In Open WebUI, click your avatar, then go to **Settings > Connections** in the admin section.
 2. Click **Configure** (the gear icon) on the gateway's connection. If there is none, click **+** and choose **OpenAI-Compatible (Chat Completions)**.
 3. Check these values:
