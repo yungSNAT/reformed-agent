@@ -100,7 +100,6 @@ fn every_setting() -> GatewayConfig {
             provider: text("sample"),
             base_url: text("https://child.invalid"),
             api_key: text("made-up-child-value-32"),
-            max_iterations: Some(3),
         },
         session: SessionConfig {
             reset_policy: daily.clone(),
@@ -282,8 +281,6 @@ fn every_setting() -> GatewayConfig {
             disabled: list("off"),
             per_tool: HashMap::from([("read".to_string(), json!({"limit": 40}))]),
             hashline_edit: true,
-            mcp_query_max_tools: Some(41),
-            mcp_query_max_bytes: Some(42),
         },
         mcp_servers: vec![McpServerEntry {
             name: "sample".to_string(),
@@ -333,6 +330,7 @@ fn every_setting() -> GatewayConfig {
             standalone: true,
             profile_routes: Some(serde_yaml::Value::Sequence(vec![])),
         },
+        safety: serde_json::from_value(json!({"cloud_escalation": "never"})).unwrap(),
         // `load_config` sets it from the home it reads.
         home_dir: None,
     }

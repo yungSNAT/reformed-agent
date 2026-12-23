@@ -178,14 +178,6 @@ impl FileSettings {
     /// `root` is the mapping that `alone` was read from.
     pub(crate) fn new(root: &Yaml, alone: GatewayConfig) -> Self {
         let mut said = root.as_mapping().cloned().unwrap_or_default();
-        // The one setting where a null is a choice: no limit.
-        if let Some(limit) = said
-            .get_mut("delegation")
-            .and_then(|delegation| delegation.get_mut("max_iterations"))
-            .filter(|limit| limit.is_null())
-        {
-            *limit = 0.into();
-        }
         drop_blank(&mut said, &config_as_json(&alone).unwrap_or_default());
         use_current_names(&mut said);
         // Entries an earlier release wrote are not the user's.
@@ -562,15 +554,6 @@ agent: {stream_max_lifetime: 5}
         ] {
             assert_eq!(merge_yaml(&[low, blank]), merge_yaml(&[low]), "{blank}");
         }
-    }
-
-    #[test]
-    fn a_null_limit_on_child_turns_means_no_limit() {
-        let null = "delegation: {max_iterations: null}";
-        let merged = merge_yaml(&["delegation: {max_iterations: 5}", null]);
-        assert_eq!(merged.delegation.max_iterations, Some(0));
-        let merged = merge_yaml(&[null, "delegation: {model: sample}"]);
-        assert_eq!(merged.delegation.max_iterations, Some(0));
     }
 
     #[test]
