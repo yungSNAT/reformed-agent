@@ -178,15 +178,21 @@ pub struct IncomingMessage {
 pub struct IncomingSender {
     /// True when the source user is a bot/webhook account.
     pub is_bot: bool,
+    /// True when the user forwarded the message rather than writing it. Its text
+    /// goes to the agent and is never a command.
+    pub is_forwarded: bool,
 }
 
 impl IncomingSender {
     pub fn human() -> Self {
-        Self { is_bot: false }
+        Self::default()
     }
 
     pub fn bot() -> Self {
-        Self { is_bot: true }
+        Self {
+            is_bot: true,
+            ..Self::default()
+        }
     }
 }
 

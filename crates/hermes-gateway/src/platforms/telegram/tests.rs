@@ -917,6 +917,7 @@ fn telegram_text_batcher_aggregates_by_chat_user_and_thread() {
         message_thread_id: Some(8),
         chat_type: ChatKind::Private,
         is_group: false,
+        is_forwarded: false,
         callback_query_id: None,
         callback_data: None,
     };

@@ -1,0 +1,267 @@
+//! A forwarded message reaches the agent as text, whatever its text starts with.
+
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use hermes_config::session::SessionConfig;
+use hermes_tools::gateway_approval::{self, GatewayApprovalBinding};
+use serde_json::{json, Value};
+
+use super::*;
+use crate::dm::DmManager;
+use crate::gateway::GatewayConfig;
+use crate::platforms::telegram::{TelegramConfig, Update};
+use crate::SessionManager;
+
+const USER: i64 = 42;
+const GROUP: i64 = -10042;
+
+/// A gateway whose agent records each prompt it is given.
+async fn recording_gateway() -> (Gateway, Arc<SessionManager>, Arc<Mutex<Vec<String>>>) {
+    let prompts = Arc::new(Mutex::new(Vec::new()));
+    let sessions = Arc::new(SessionManager::new(SessionConfig::default()));
+    let mut dm = DmManager::with_ignore_behavior();
+    dm.authorize_user_for_platform("telegram", USER.to_string());
+    let gateway = Gateway::new(sessions.clone(), dm, GatewayConfig::default());
+    let seen = prompts.clone();
+    gateway
+        .set_message_handler(Arc::new(move |messages| {
+            let prompt = messages.last().and_then(|message| message.content.clone());
+            seen.lock().unwrap().extend(prompt);
+            Box::pin(async { Ok(String::new()) })
+        }))
+        .await;
+    (gateway, sessions, prompts)
+}
+
+fn adapter() -> TelegramAdapter {
+    let config: TelegramConfig = serde_json::from_value(json!({
+        "token": "fixture", "bot_username": "fixture_bot", "require_mention": true
+    }))
+    .expect("fixture bot config");
+    TelegramAdapter::new(config).expect("fixture bot")
+}
+
+/// A private message from the user with `fields` added or replaced.
+fn message(id: i64, fields: Value) -> Value {
+    let mut message = json!({
+        "message_id": id, "date": 0,
+        "chat": {"id": USER, "type": "private"},
+        "from": {"id": USER, "is_bot": false, "first_name": "Fixture"}
+    });
+    let object = message.as_object_mut().unwrap();
+    object.extend(fields.as_object().unwrap().clone());
+    message
+}
+
+fn update(kind: &str, body: Value) -> Update {
+    serde_json::from_value(json!({"update_id": 1, kind: body})).expect("fixture update")
+}
+
+fn parse(id: i64, fields: Value) -> IncomingMessage {
+    TelegramAdapter::parse_update(&update("message", message(id, fields))).expect("a message")
+}
+
+/// Forwarded by `USER`, as the current Bot API sends it.
+fn forwarded(id: i64, text: &str) -> IncomingMessage {
+    let origin = json!({"type": "hidden_user", "date": 1, "sender_user_name": "Someone"});
+    parse(id, json!({"text": text, "forward_origin": origin}))
+}
+
+fn typed(id: i64, text: &str) -> IncomingMessage {
+    parse(id, json!({"text": text}))
+}
+
+/// The prompts the agent gets when one update passes the gate and is routed.
+async fn prompts_for(update: &Update) -> Vec<String> {
+    assert!(adapter().should_process_update(update), "{update:?}");
+    let (gateway, _, prompts) = recording_gateway().await;
+    if let Some(message) = TelegramAdapter::parse_update(update) {
+        route_telegram_message(&gateway, message).await;
+    }
+    let prompts = prompts.lock().unwrap().clone();
+    prompts
+}
+
+#[tokio::test]
+async fn every_shape_of_forward_reaches_the_agent_as_text() {
+    let user = json!({"id": 7, "is_bot": false, "first_name": "Someone"});
+    let channel = json!({"id": -1007, "type": "channel", "title": "News"});
+    for origin in [
+        json!({"forward_origin": {"type": "user", "date": 1, "sender_user": user}}),
+        json!({"forward_origin": {"type": "hidden_user", "date": 1, "sender_user_name": "Someone"}}),
+        json!({"forward_origin": {"type": "chat", "date": 1, "sender_chat": channel}}),
+        json!({"forward_origin": {"type": "channel", "date": 1, "chat": channel, "message_id": 3}}),
+        json!({"forward_origin": {"type": "added_later", "anything": [1]}}),
+        // Before Bot API 7.0.
+        json!({"forward_date": 1, "forward_from": user}),
+        json!({"forward_date": 1, "forward_sender_name": "Someone"}),
+        json!({"forward_date": 1, "forward_from_chat": channel, "forward_from_message_id": 3}),
+    ] {
+        let mut fields = origin.clone();
+        fields["text"] = json!("/version");
+        let update = update("message", message(5, fields));
+        assert_eq!(prompts_for(&update).await, ["/version"], "{origin}");
+    }
+}
+
+#[tokio::test]
+async fn a_forward_is_text_wherever_it_arrives() {
+    let origin = json!({"type": "hidden_user", "date": 1, "sender_user_name": "Someone"});
+    let group = json!({"id": GROUP, "type": "supergroup"});
+    let addressed = "/version@fixture_bot";
+    let entities = json!([{"type": "bot_command", "offset": 0, "length": addressed.len()}]);
+    for (fields, expected) in [
+        (json!({"text": "  /version"}), "  /version"),
+        (json!({"text": addressed}), addressed),
+        (
+            json!({"text": "/version", "message_thread_id": 9}),
+            "/version",
+        ),
+        (
+            json!({"caption": "/version", "photo": [
+                {"file_id": "photo", "file_unique_id": "unique", "width": 1, "height": 1}
+            ]}),
+            "/version",
+        ),
+        (
+            json!({"text": addressed, "entities": entities, "chat": group}),
+            addressed,
+        ),
+        (
+            json!({"text": addressed, "entities": entities, "chat": group, "message_thread_id": 9}),
+            addressed,
+        ),
+    ] {
+        // The same message typed by the user still runs its command.
+        let typed = update("message", message(5, fields.clone()));
+        assert!(prompts_for(&typed).await.is_empty(), "{fields}");
+
+        let mut fields = fields;
+        fields["forward_origin"] = origin.clone();
+        let forward = update("message", message(5, fields.clone()));
+        assert_eq!(prompts_for(&forward).await, [expected], "{fields}");
+    }
+}
+
+#[tokio::test]
+async fn a_reply_to_a_forward_can_still_be_a_command() {
+    let replied = message(4, json!({"text": "/version", "forward_date": 1}));
+    let reply = json!({"text": "/version", "reply_to_message": replied});
+    let update = update("message", message(5, reply));
+    assert!(prompts_for(&update).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_button_under_a_forward_does_not_run_its_data() {
+    let tap = |fields| {
+        let query = json!({
+            "id": "tap", "data": "/version",
+            "from": {"id": USER, "is_bot": false, "first_name": "Fixture"},
+            "message": message(5, fields)
+        });
+        update("callback_query", query)
+    };
+    assert!(prompts_for(&tap(json!({}))).await.is_empty());
+    let forward = tap(json!({"forward_date": 1}));
+    assert_eq!(prompts_for(&forward).await, ["/version"]);
+}
+
+#[test]
+fn an_edited_forward_is_not_read() {
+    let edited = message(5, json!({"text": "/version", "forward_date": 1}));
+    let update = update("edited_message", edited);
+    assert!(TelegramAdapter::parse_update(&update).is_none());
+}
+
+#[tokio::test]
+async fn a_forward_cannot_answer_an_approval() {
+    let (gateway, sessions, prompts) = recording_gateway().await;
+    let key = sessions.compose_session_key("telegram", "42", "42");
+    let _ = sessions.admit_session("telegram", "42", "42", None).await;
+    gateway_approval::clear(&key);
+    let binding = GatewayApprovalBinding {
+        session_key: key.clone(),
+        user_id: "42".to_string(),
+        generation: Default::default(),
+        notify: gateway_approval::notify_with(|_| async { true }),
+    };
+    let params = json!({"command": "echo fixture"});
+    gateway_approval::authorise(&binding, "echo fixture", &params)
+        .await
+        .expect_err("the command waits for approval");
+    let request = gateway_approval::pending_request_id(&key, "42").expect("a pending request");
+
+    for (id, text) in [(1, "/approve"), (2, "/deny")] {
+        route_telegram_message(&gateway, forwarded(id, text)).await;
+        assert_eq!(
+            gateway_approval::pending_request_id(&key, "42").ok(),
+            Some(request)
+        );
+    }
+    route_telegram_message(&gateway, typed(3, "/approve")).await;
+    assert!(gateway_approval::pending_request_id(&key, "42").is_err());
+    assert_eq!(
+        *prompts.lock().unwrap(),
+        [
+            "/approve",
+            "/deny",
+            gateway_approval::APPROVED_RETRY_MESSAGE
+        ]
+    );
+    gateway_approval::clear(&key);
+}
+
+/// The text and forwarded mark of each message one batch turns `messages` into.
+fn batched(messages: Vec<IncomingMessage>) -> Vec<(String, bool)> {
+    let now = Instant::now();
+    let mut batcher = TelegramTextBatcher::new(Duration::ZERO);
+    for message in messages {
+        batcher.enqueue_at(message, now);
+    }
+    batcher
+        .drain_ready_at(now)
+        .into_iter()
+        .map(|message| (message.text.unwrap_or_default(), message.is_forwarded))
+        .collect()
+}
+
+#[test]
+fn a_batch_with_a_forward_is_not_a_command() {
+    for (messages, joined) in [
+        (
+            vec![forwarded(1, "/stop"), typed(2, "hello")],
+            "/stop\nhello",
+        ),
+        (
+            vec![typed(1, "hello"), forwarded(2, "/stop")],
+            "hello\n/stop",
+        ),
+        (vec![forwarded(1, "/a"), forwarded(2, "/b")], "/a\n/b"),
+    ] {
+        assert_eq!(batched(messages), [(joined.to_string(), true)]);
+    }
+    let typed_only = batched(vec![typed(1, "/queue first"), typed(2, "second")]);
+    assert_eq!(typed_only, [("/queue first\nsecond".to_string(), false)]);
+}
+
+#[test]
+fn a_forward_does_not_join_the_command_typed_before_it() {
+    // Several chats, so that the order cannot come out right by chance.
+    let mut messages = Vec::new();
+    let mut expected = Vec::new();
+    for chat in 0..16 {
+        let id = chat * 3;
+        for mut message in [
+            typed(id, " /model"),
+            forwarded(id + 1, "fixture-model"),
+            typed(id + 2, "thanks"),
+        ] {
+            message.chat_id = USER + chat;
+            messages.push(message);
+        }
+        expected.push(("/model".to_string(), false));
+        expected.push(("fixture-model\nthanks".to_string(), true));
+    }
+    assert_eq!(batched(messages), expected);
+}

@@ -124,9 +124,10 @@ impl Gateway {
 
     fn reaction_lifecycle_plan(
         incoming: &IncomingMessage,
+        is_slash_command: bool,
         access_policy: Option<&PlatformAccessPolicy>,
     ) -> Option<ReactionLifecyclePlan> {
-        if incoming.text.trim_start().starts_with('/') {
+        if is_slash_command {
             return None;
         }
         incoming
@@ -417,6 +418,9 @@ impl Gateway {
                 .metadata
                 .insert("sender_is_bot".to_string(), serde_json::Value::Bool(true));
         }
+        if sender.is_forwarded {
+            event.mark_forwarded();
+        }
         event
     }
 
@@ -426,6 +430,7 @@ impl Gateway {
             .get("sender_is_bot")
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false);
+        let is_forwarded = event.is_forwarded();
         let incoming = IncomingMessage {
             platform: event.source.platform,
             chat_id: event.source.chat_id,
@@ -438,7 +443,13 @@ impl Gateway {
             thread_id: event.source.thread_id,
             is_dm: event.source.chat_type.eq_ignore_ascii_case("dm"),
         };
-        (incoming, IncomingSender { is_bot })
+        (
+            incoming,
+            IncomingSender {
+                is_bot,
+                is_forwarded,
+            },
+        )
     }
 
     /// Register a platform adapter under the given name.
