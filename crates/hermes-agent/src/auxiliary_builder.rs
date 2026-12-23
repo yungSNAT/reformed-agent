@@ -1035,7 +1035,7 @@ mod tests {
             assert_eq!(client.chain_labels(), vec!["deepseek", "openrouter"]);
             assert_eq!(
                 client.chain_entries()[0],
-                ("deepseek".to_string(), "deepseek-chat".to_string(), false,)
+                ("deepseek".to_string(), "deepseek-flash".to_string(), false,)
             );
             assert_eq!(summary.registered[0], "main:deepseek");
         }

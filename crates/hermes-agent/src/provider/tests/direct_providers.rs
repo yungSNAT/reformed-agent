@@ -101,7 +101,6 @@ fn reasoning_off_reaches_only_the_models_that_take_it() {
     for (provider, model, base_url, sent) in [
         ("deepseek", "deepseek-v4-flash", ANY, &thinking_off),
         ("deepseek", "deepseek-flash", ANY, &thinking_off),
-        ("deepseek", "deepseek-chat", ANY, &nothing),
         ("deepseek", "deepseek-v3.2", ANY, &nothing),
         ("kimi", "kimi-k2.6", ANY, &thinking_off),
         ("minimax", "MiniMax-M3", MINIMAX, &thinking_off),
@@ -121,6 +120,9 @@ fn reasoning_off_reaches_only_the_models_that_take_it() {
         assert!(can_turn_reasoning_off(provider, model, Some(base_url)), "{provider}:{model}");
         assert_eq!(controls(&body(provider, model, base_url)), *sent, "{provider}:{model}");
     }
+
+    // A retired name goes out as `deepseek-flash`, which takes the switch.
+    assert!(can_turn_reasoning_off("deepseek", "deepseek-chat", None));
 
     // Off stored for one model must not reach another of the same provider that refuses it.
     for (provider, model, base_url) in [

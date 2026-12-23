@@ -866,12 +866,10 @@ pub fn extra_headers_for_profile(
 /// this client has no off switch to send that provider.
 pub fn can_turn_reasoning_off(provider: &str, model: &str, base_url: Option<&str>) -> bool {
     match provider {
-        // DeepSeek's V3 models, which take no switch, have no thinking mode.
+        // The V3 models take no switch and have no thinking mode.
         "deepseek" => {
-            let id = model.trim().to_ascii_lowercase();
-            is_deepseek_thinking_model(&id)
-                || id == "deepseek-chat"
-                || id.starts_with("deepseek-v3")
+            let id = crate::model_normalize::normalize_for_deepseek(model);
+            is_deepseek_thinking_model(&id) || id.starts_with("deepseek-v3")
         }
         "kimi" => kimi_can_stop_thinking(model),
         "minimax" => {
@@ -994,7 +992,7 @@ pub(crate) fn echoes_empty_reasoning(profile: Option<&str>, model: &str) -> bool
 }
 
 /// DeepSeek V4 and later, `deepseek-flash` and the legacy `deepseek-reasoner`
-/// think unless a request turns it off; V3 (`deepseek-chat`) has no thinking mode. The
+/// think unless a request turns it off; V3 has no thinking mode. The
 /// model id is DeepSeek's own, as upstream matches it: a relay strips its
 /// vendor prefix first.
 pub(crate) fn is_deepseek_thinking_model(model: &str) -> bool {

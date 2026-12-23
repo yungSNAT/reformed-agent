@@ -448,9 +448,10 @@ fn test_pinned_gemini_2_5_pro_and_deepseek_v4_pro() {
 
     let ds = get_pricing_entry("deepseek-v4-pro", Some("deepseek"), None)
         .expect("deepseek-v4-pro should exist");
-    assert_eq!(ds.input_cost_per_million, Some(1.74));
-    assert_eq!(ds.output_cost_per_million, Some(3.48));
-    assert_eq!(ds.cache_read_cost_per_million, Some(0.0145));
+    assert_eq!(ds.input_cost_per_million, Some(1.32));
+    assert_eq!(ds.output_cost_per_million, Some(3.96));
+    assert_eq!(ds.cache_read_cost_per_million, Some(0.044));
+    assert!(has_known_pricing("deepseek-flash", Some("deepseek"), None));
 
     let ds_usage = CanonicalUsage {
         input_tokens: 1_000_000,
@@ -460,7 +461,7 @@ fn test_pinned_gemini_2_5_pro_and_deepseek_v4_pro() {
     };
     let ds_cost = calculate_cost("deepseek-v4-pro", &ds_usage, Some("deepseek"), None);
     assert_eq!(ds_cost.status, CostStatus::Estimated);
-    assert_eq!(ds_cost.amount_usd, Some(3.48));
+    assert_eq!(ds_cost.amount_usd, Some(3.30));
 }
 
 #[test]
