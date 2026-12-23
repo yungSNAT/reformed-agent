@@ -688,7 +688,7 @@ fn oneshot_client(config: &GatewayConfig, model: Option<String>) -> AuxiliaryCli
     let rule = CloudEscalationPolicy::from_config(config).unwrap_or(CloudEscalationPolicy::Never);
     let auxiliary = AuxiliaryConfig::default();
     if CloudEscalationPolicy::effective(rule).is_never() {
-        let model = model.unwrap_or_default();
+        let model = model.or_else(|| config.model.clone()).unwrap_or_default();
         let provider = build_provider(config, &model);
         let (_, model) = resolve_provider_and_model(config, &model);
         return build_auxiliary_client_with_provider(auxiliary, &model, provider);
