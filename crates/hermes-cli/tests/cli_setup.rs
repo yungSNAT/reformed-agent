@@ -48,7 +48,7 @@ async fn run_setup(
     mode: &str,
     model_choice: &str,
     answers: &str,
-    tool_to_enable: Option<&str>,
+    tools_to_toggle: &[&str],
 ) -> String {
     tokio::time::timeout(Duration::from_secs(30), async {
         let mut child = isolated_hermes::isolated_hermes(home)
@@ -71,8 +71,10 @@ async fn run_setup(
             .write_all(answers.as_bytes())
             .await
             .expect("finish setup");
-        if let Some(tool) = tool_to_enable {
+        for tool in tools_to_toggle {
             select(&mut menu, &mut input, tool).await;
+        }
+        if !tools_to_toggle.is_empty() {
             input.write_all(b"\n").await.expect("confirm tools setup");
         }
         drop(input);
@@ -687,7 +689,7 @@ async fn setup_discovers_a_local_model_and_preserves_existing_configuration() {
         "Full setup",
         "ollama-local:fixture-catalog-model",
         "Fixture persona\nn\n",
-        None,
+        &[],
     )
     .await;
     assert!(full.contains("Wrote config.yaml"), "{full}");
@@ -715,7 +717,7 @@ async fn setup_discovers_a_local_model_and_preserves_existing_configuration() {
         "Quick setup",
         "ollama-local:fixture-catalog-model",
         "n\n",
-        None,
+        &[],
     )
     .await;
     assert!(quick.contains("Keeping existing config.yaml"), "{quick}");
@@ -798,7 +800,7 @@ async fn setup_saves_a_custom_model_when_the_local_catalogue_is_unavailable() {
         "Full setup",
         "Custom model ID",
         "  fixture-model  \nfixture-personality\nn\n",
-        None,
+        &[],
     )
     .await;
     assert!(
@@ -931,7 +933,7 @@ mcp_servers:
         "Full setup",
         "ollama-local:fixture-catalog-model",
         "\nn\n\n1\n2\n3\n4\n\n",
-        None,
+        &[],
     )
     .await;
 
@@ -978,7 +980,7 @@ async fn full_setup_keeps_disabled_tools_and_initialises_selected_backends() {
         "Full setup",
         "Custom model ID",
         "ollama-local:fixture-model\n\nn\n\n3\n4\n\n\n",
-        None,
+        &[],
     )
     .await;
     for message in [
@@ -1036,7 +1038,7 @@ async fn full_setup_changes_known_tools_and_preserves_custom_keys() {
     let config_path = home.join("config.yaml");
     std::fs::write(
         &config_path,
-        "tools_config:\n  enabled: [fixture_custom_enabled]\n  disabled: [fixture_custom_disabled, todo]\n",
+        "tools_config:\n  enabled: [fixture_custom_enabled, read_file]\n  disabled: [fixture_custom_disabled, todo]\n",
     )
     .unwrap();
 
@@ -1046,7 +1048,7 @@ async fn full_setup_changes_known_tools_and_preserves_custom_keys() {
         "Full setup",
         "ollama-local:fixture-catalog-model",
         "\nn\n\n\n",
-        Some("todo disabled "),
+        &["read_file enabled ", "todo disabled "],
     )
     .await;
     assert!(result.contains("Updated tools setup:"), "{result}");
@@ -1055,5 +1057,8 @@ async fn full_setup_changes_known_tools_and_preserves_custom_keys() {
         config.tools_config.enabled,
         ["fixture_custom_enabled", "todo"]
     );
-    assert_eq!(config.tools_config.disabled, ["fixture_custom_disabled"]);
+    assert_eq!(
+        config.tools_config.disabled,
+        ["fixture_custom_disabled", "read_file"]
+    );
 }
