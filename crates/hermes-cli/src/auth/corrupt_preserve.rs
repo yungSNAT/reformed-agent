@@ -252,27 +252,86 @@ fn io_read_err(path: &Path, err: io::Error) -> AgentError {
     AgentError::Io(format!("read {}: {err}", path.display()))
 }
 
+pub(super) struct CorruptRebuildGuard {
+    target: PathBuf,
+    identity: FileIdentity,
+    bytes: Vec<u8>,
+    open: File,
+}
+
+impl CorruptRebuildGuard {
+    pub(super) fn write_owner_only(self, bytes: &[u8]) -> Result<(), AgentError> {
+        hermes_config::atomic_write_owner_only_if_unchanged(
+            &self.target,
+            bytes,
+            self.identity,
+            &self.bytes,
+            self.open,
+        )
+        .map_err(|err| {
+            AgentError::Io(match err {
+                hermes_core::ConfigError::ParseError(message) => message,
+                other => other.to_string(),
+            })
+        })
+    }
+}
+
 /// Loads `auth.json` before a credential save under the store lock.
 ///
 /// Unparseable or non-object content is preserved to an exclusive private
-/// backup copy before returning an empty store for rebuild. Valid JSON objects
-/// with malformed fields, duplicate keys, or unreadable files fail untouched.
-pub(super) fn load_auth_store_for_save(path: &Path) -> Result<AuthStore, AgentError> {
+/// backup copy before returning an empty store for rebuild, along with a
+/// guard that refuses to overwrite the file if another writer changes it
+/// before the rebuilt store is published. Valid JSON objects with malformed
+/// fields, duplicate keys, or unreadable files fail untouched.
+pub(super) fn load_auth_store_for_save(
+    path: &Path,
+) -> Result<(AuthStore, Option<CorruptRebuildGuard>), AgentError> {
     let target =
         hermes_config::resolve_credential_link_target(path).map_err(|e| io_read_err(path, e))?;
-    let bytes = match fs::read(&target) {
-        Ok(bytes) => bytes,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(AuthStore::default()),
+    let mut file = match open_slot_no_follow(&target) {
+        Ok(Some(file)) => file,
+        Ok(None) => {
+            return Err(io_read_err(
+                path,
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "credential target is a symlink or has too many links",
+                ),
+            ));
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            return Ok((AuthStore::default(), None));
+        }
         Err(err) => return Err(io_read_err(path, err)),
     };
+    let meta = file.metadata().map_err(|e| io_read_err(path, e))?;
+    if !meta.is_file() {
+        return Err(io_read_err(
+            path,
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "credential target is not a file",
+            ),
+        ));
+    }
+    let identity = hermes_config::file_identity_from_file(&file).ok_or_else(|| {
+        io_read_err(
+            path,
+            io::Error::other("cannot read credential target file identity"),
+        )
+    })?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)
+        .map_err(|e| io_read_err(path, e))?;
     let slice = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes);
     if slice.iter().all(u8::is_ascii_whitespace) {
-        return Ok(AuthStore::default());
+        return Ok((AuthStore::default(), None));
     }
     match serde_json::from_slice::<Value>(slice) {
         Ok(val @ Value::Object(_)) => {
             register_credential_json("auth", &val);
-            parse_auth_object_bytes(path, slice)
+            parse_auth_object_bytes(path, slice).map(|store| (store, None))
         }
         _ => {
             let preserved = preserve_corrupt_bytes(&target, &bytes).map_err(|err| {
@@ -280,7 +339,15 @@ pub(super) fn load_auth_store_for_save(path: &Path) -> Result<AuthStore, AgentEr
             })?;
             let backup = preserved.display();
             tracing::warn!(%backup, "Preserved the invalid auth store before rebuilding");
-            Ok(AuthStore::default())
+            Ok((
+                AuthStore::default(),
+                Some(CorruptRebuildGuard {
+                    target,
+                    identity,
+                    bytes,
+                    open: file,
+                }),
+            ))
         }
     }
 }

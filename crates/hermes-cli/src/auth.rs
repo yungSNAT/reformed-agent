@@ -63,6 +63,14 @@ fn write_owner_only_atomic(path: &Path, raw: &str) -> Result<(), AgentError> {
 pub use hermes_auth::probe_auth_store_write;
 
 fn save_auth_store(path: &Path, store: &AuthStore) -> Result<(), AgentError> {
+    save_auth_store_with_guard(path, store, None)
+}
+
+fn save_auth_store_with_guard(
+    path: &Path,
+    store: &AuthStore,
+    guard: Option<corrupt_preserve::CorruptRebuildGuard>,
+) -> Result<(), AgentError> {
     // Keep upstream pools verbatim as JSON values, including an explicit null.
     // Refuse unsupported sections on both login and logout.
     if store
@@ -81,7 +89,10 @@ fn save_auth_store(path: &Path, store: &AuthStore) -> Result<(), AgentError> {
     let mut raw = serde_json::to_string_pretty(store)
         .map_err(|e| AgentError::Config(format!("serialize auth store: {}", e)))?;
     raw.push('\n');
-    write_owner_only_atomic(path, &raw)
+    match guard {
+        Some(guard) => guard.write_owner_only(raw.as_bytes()),
+        None => write_owner_only_atomic(path, &raw),
+    }
 }
 
 fn auth_store_lock_path(path: &Path, suffix: &str) -> std::io::Result<PathBuf> {
@@ -190,11 +201,11 @@ fn save_provider_auth_state_at(
 ) -> Result<PathBuf, AgentError> {
     let provider = provider.trim().to_ascii_lowercase();
     let _lock = lock_auth_store(path)?;
-    let mut store = corrupt_preserve::load_auth_store_for_save(path)?;
+    let (mut store, guard) = corrupt_preserve::load_auth_store_for_save(path)?;
     store.providers.insert(provider.clone(), state);
     store.active_provider = Some(provider);
     store.updated_at = Some(hermes_core::time::now_rfc3339());
-    save_auth_store(path, &store)?;
+    save_auth_store_with_guard(path, &store, guard)?;
     Ok(path.to_path_buf())
 }
 

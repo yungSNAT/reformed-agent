@@ -512,30 +512,36 @@ impl AuthManager {
                 return Ok(None);
             };
             credential = latest;
-            if !credential.is_expired(30) {
-                return Ok(Some(credential.access_token));
+            for _ in 0..2 {
+                if !credential.is_expired(30) {
+                    return Ok(Some(credential.access_token));
+                }
+                let Some(refresh_token) = credential.refresh_token.clone() else {
+                    return Ok(None);
+                };
+                let handler = self
+                    .refresh_handlers
+                    .read()
+                    .await
+                    .get(provider)
+                    .cloned()
+                    .ok_or_else(|| {
+                        AgentError::AuthFailed(format!("no refresh handler for {}", provider))
+                    })?;
+                let refreshed = handler(provider.to_string(), refresh_token).await?;
+                let Some(active) = self
+                    .store
+                    .compare_and_swap_refresh(provider, &credential, refreshed)
+                    .await?
+                else {
+                    return Ok(None);
+                };
+                if !active.is_expired(30) {
+                    return Ok(Some(active.access_token));
+                }
+                credential = active;
             }
-            let Some(refresh_token) = credential.refresh_token.clone() else {
-                return Ok(None);
-            };
-            let handler = self
-                .refresh_handlers
-                .read()
-                .await
-                .get(provider)
-                .cloned()
-                .ok_or_else(|| {
-                    AgentError::AuthFailed(format!("no refresh handler for {}", provider))
-                })?;
-            let refreshed = handler(provider.to_string(), refresh_token).await?;
-            let Some(active) = self
-                .store
-                .compare_and_swap_refresh(provider, &credential, refreshed)
-                .await?
-            else {
-                return Ok(None);
-            };
-            return Ok(Some(active.access_token));
+            return Ok(None);
         }
 
         Ok(Some(credential.access_token))

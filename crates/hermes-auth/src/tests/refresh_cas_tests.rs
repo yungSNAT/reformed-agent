@@ -374,3 +374,41 @@ async fn compare_and_swap_checks_refresh_token_and_lock_suffix_varies_by_provide
     assert_eq!(out.access_token, "same-access");
     assert_eq!(out.refresh_token.as_deref(), Some("rt-on-disk"));
 }
+
+#[tokio::test]
+async fn get_access_token_re_refreshes_when_adopted_credential_is_expired() {
+    let (_dir, store) = temp_store().await;
+    let seed = cred("codex", "old-access", Some("rt-1"), -60);
+    store.upsert(seed).await.expect("seed");
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let calls_cb = calls.clone();
+    let store_cb = store.clone();
+    let manager = AuthManager::new(store.clone());
+    manager
+        .register_refresh_handler(
+            "codex",
+            Arc::new(move |_provider, rt| {
+                let calls_cb = calls_cb.clone();
+                let store_cb = store_cb.clone();
+                Box::pin(async move {
+                    let n = calls_cb.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if n == 0 {
+                        assert_eq!(rt, "rt-1");
+                        // Another writer saves a different, already-expired credential before CAS.
+                        store_cb
+                            .upsert(cred("codex", "adopted-expired", Some("rt-2"), -10))
+                            .await
+                            .expect("concurrent expired write");
+                        Ok(cred("codex", "discarded", Some("rt-1-next"), 3600))
+                    } else {
+                        assert_eq!(rt, "rt-2");
+                        Ok(cred("codex", "fresh-after-adopt", Some("rt-3"), 3600))
+                    }
+                })
+            }),
+        )
+        .await;
+    let token = manager.get_access_token("codex").await.expect("refresh ok");
+    assert_eq!(token.as_deref(), Some("fresh-after-adopt"));
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+}

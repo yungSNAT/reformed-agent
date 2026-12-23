@@ -173,7 +173,7 @@ Additional Rust Port Attribution
 
 Selected security and reliability patterns in Reformed Agent (including corrupt
 credential-store preservation, OAuth refresh concurrency hardening, endpoint
-pinning, and protocol/compaction guards) are adapted from MIT-licensed Rust
+pinning and protocol/compaction guards) are adapted from MIT-licensed Rust
 design work by Michel Abboud. Its notice:
 
 MIT License

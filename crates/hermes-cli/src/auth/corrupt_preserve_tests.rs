@@ -54,6 +54,7 @@ fn save_preserves_corrupt_or_non_object_store_and_rebuilds() {
         .with_ansi(false)
         .with_writer(fs::File::create(&log).unwrap())
         .finish();
+    tracing::callsite::rebuild_interest_cache();
     tracing::subscriber::with_default(warnings, || {
         save_provider_auth_state_at(&path, "openai", json!({"token": "fresh-1"})).expect("rebuild");
     });
@@ -435,4 +436,32 @@ fn corrupt_preserve_slot_matching_and_providers_visitor_edge_cases() {
     let err = serde_json::from_str::<super::AuthStore>(duplicate)
         .expect_err("escaped names must not overwrite the first provider");
     assert!(err.to_string().contains("duplicate provider key"), "{err}");
+}
+
+#[test]
+fn corrupt_rebuild_guard_refuses_to_overwrite_concurrent_replacement_or_edit() {
+    for replace_file in [true, false] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let auth = dir.path().join("auth.json");
+        fs::write(&auth, b"{corrupt").expect("seed corrupt");
+        let (store, guard) =
+            super::corrupt_preserve::load_auth_store_for_save(&auth).expect("load corrupt");
+        assert!(store.providers.is_empty());
+        let guard = guard.expect("corrupt rebuild must return a guard");
+
+        let valid = br#"{"providers":{"peer":{"token":"keep"}}}"#;
+        if replace_file {
+            let tmp = dir.path().join("peer.tmp");
+            fs::write(&tmp, valid).expect("write replacement");
+            fs::rename(&tmp, &auth).expect("rename replacement");
+        } else {
+            fs::write(&auth, valid).expect("overwrite in place");
+        }
+
+        let err = guard
+            .write_owner_only(br#"{"providers":{"stale":{}}}"#)
+            .expect_err("must not overwrite concurrent valid credentials");
+        assert!(err.to_string().contains("changed"), "{err}");
+        assert_eq!(fs::read(&auth).expect("read preserved"), valid);
+    }
 }

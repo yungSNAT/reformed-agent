@@ -50,7 +50,10 @@ fn default_backend() -> VisionFrameSamplingVideoBackend {
 #[tokio::test]
 async fn remote_video_blocks_metadata_private_and_rfc2765_addresses() {
     let work_dir = tempfile::tempdir().unwrap();
-    let backend = default_backend();
+    let backend = default_backend().with_test_fetch_client(
+        SafeFetchClient::new(CheckedFetchPolicy::StrictPublic, DEFAULT_CONNECT_TIMEOUT).unwrap(),
+        VIDEO_DOWNLOAD_MAX_BYTES,
+    );
     assert!(backend.vision_backend.analyze("", "").await.is_err());
     let userinfo_url = format!("https://{}:{}@93.184.216.34/clip.mp4", "u", "p");
     for blocked in [

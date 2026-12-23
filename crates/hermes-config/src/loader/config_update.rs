@@ -154,7 +154,8 @@ fn replace_profile(path: &Path, bytes: &[u8], read: NoFollowRead) -> Result<(), 
         bytes,
         super::AtomicWriteMode::NoFollowExisting {
             identity: Some(read.identity),
-            profile: Some(&read.content),
+            expected_bytes: Some(read.content.as_bytes()),
+            force_owner_only: false,
         },
         Some(read.open),
     )

@@ -1714,7 +1714,8 @@ fn loader_edge_cases_and_prefill_error_paths() {
     let other_file = std::fs::File::open(&other).unwrap();
     let mode = AtomicWriteMode::NoFollowExisting {
         identity: Some(target_id),
-        profile: None,
+        expected_bytes: None,
+        force_owner_only: false,
     };
     assert!(atomic_write_bytes_with_mode(&target, b"x", mode, Some(other_file)).is_err());
 
