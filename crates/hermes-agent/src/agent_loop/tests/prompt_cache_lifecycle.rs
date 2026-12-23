@@ -175,14 +175,10 @@ fn the_one_hour_tier_applies_only_on_the_anthropic_provider() {
 }
 
 #[tokio::test]
-async fn auto_tier_moves_a_paused_chat_to_one_hour_as_upstream_does() {
+async fn auto_tier_is_default_and_moves_a_paused_chat_to_one_hour() {
     use hermes_config::PromptCacheTtl::{Auto, FiveMinutes, OneHour};
-    let auto = hermes_config::PromptCachingConfig {
-        cache_ttl: Auto,
-        ..Default::default()
-    };
-    let default_ttl = hermes_config::PromptCachingConfig::default().cache_ttl;
-    assert_eq!(default_ttl, FiveMinutes, "auto is opt-in");
+    let auto = hermes_config::PromptCachingConfig::default();
+    assert_eq!(auto.cache_ttl, Auto, "auto is the upstream v1.0 default");
     let paused = Instant::now()
         .checked_sub(Duration::from_secs(301))
         .expect("five minutes ago");
@@ -212,10 +208,23 @@ async fn auto_tier_moves_a_paused_chat_to_one_hour_as_upstream_does() {
     crate::context::tool_result_prune::record_cache_touch("auto-warm");
     warm.upgrade_auto_cache_tier();
     assert_eq!(warm.prompt_cache_ttl(), FiveMinutes);
+}
+
+#[test]
+fn auto_tier_keeps_machine_paced_routed_and_pinned_sessions_bounded() {
+    use hermes_config::PromptCacheTtl::{FiveMinutes, OneHour};
+    let auto = hermes_config::PromptCachingConfig::default();
+    let paused = Instant::now()
+        .checked_sub(Duration::from_secs(301))
+        .expect("five minutes ago");
+    crate::context::tool_result_prune::record_cache_touch_at("auto-shared-paused", paused);
+    let (seed, _provider, _home) = lifecycle_agent("auto-shared-paused", auto);
+    seed.upgrade_auto_cache_tier();
+    assert_eq!(seed.prompt_cache_ttl(), OneHour);
 
     // Machine-paced: sub-agents and API/cron platforms never upgrade, even once the session did.
     for (platform, depth) in [(Some("http"), 0), (Some(" Cron "), 0), (None, 1)] {
-        let (mut machine, _provider, _home) = lifecycle_agent("auto-paused", auto);
+        let (mut machine, _provider, _home) = lifecycle_agent("auto-shared-paused", auto);
         machine.config.platform = platform.map(str::to_string);
         machine.delegate_depth = depth;
         assert_eq!(machine.prompt_cache_ttl(), FiveMinutes, "{platform:?} {depth}");
@@ -226,7 +235,7 @@ async fn auto_tier_moves_a_paused_chat_to_one_hour_as_upstream_does() {
     }
 
     // A messaging platform is human-paced; a session without an id never upgrades.
-    let (mut chat, _provider, _home) = lifecycle_agent("auto-paused", auto);
+    let (mut chat, _provider, _home) = lifecycle_agent("auto-shared-paused", auto);
     chat.config.platform = Some("telegram".into());
     assert_eq!(chat.prompt_cache_ttl(), OneHour);
     chat.config.session_id = None;
@@ -234,7 +243,7 @@ async fn auto_tier_moves_a_paused_chat_to_one_hour_as_upstream_does() {
     assert_eq!(chat.prompt_cache_ttl(), FiveMinutes);
 
     // Other providers keep 5m; explicit pins behave as before.
-    let (mut routed, _provider, _home) = lifecycle_agent("auto-paused", auto);
+    let (mut routed, _provider, _home) = lifecycle_agent("auto-shared-paused", auto);
     routed.config.model = "openrouter:anthropic/claude-test".into();
     assert_eq!(routed.prompt_cache_ttl(), FiveMinutes);
     routed.config.session_id = Some("auto-routed".into());

@@ -2,11 +2,12 @@ import type { ReactNode } from 'react'
 import React from 'react'
 import { c as _c } from 'react/compiler-runtime'
 
+import { detectLightMode } from '../light-mode.js'
 import type { Color, Styles } from '../styles.js'
 
 const ENV_ON_RE = /^(?:1|true|yes|on)$/i
 const ENV_OFF_RE = /^(?:0|false|no|off)$/i
-const LEGACY_APPLE_DIM_COLOR: Color = '#6B7280'
+
 type BaseProps = {
   /**
    * Change text color. Accepts a raw color value (rgb, hex, ansi).
@@ -91,7 +92,11 @@ export function dimColorFallback(env: NodeJS.ProcessEnv = process.env): Color | 
     return undefined
   }
 
-  return (env.TERM_PROGRAM ?? '').trim() === 'Apple_Terminal' ? LEGACY_APPLE_DIM_COLOR : undefined
+  if ((env.TERM_PROGRAM ?? '').trim() !== 'Apple_Terminal') {
+    return undefined
+  }
+
+  return detectLightMode(env) ? '#5B5B63' : '#A8A8B4'
 }
 
 const memoizedStylesForWrap: Record<NonNullable<Styles['textWrap']>, Styles> = {
