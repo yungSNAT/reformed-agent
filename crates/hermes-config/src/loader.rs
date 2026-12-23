@@ -37,6 +37,27 @@ fn io_to_config_error(e: std::io::Error) -> ConfigError {
     ConfigError::ParseError(e.to_string())
 }
 
+/// Reads configuration. An error names the key, and for a value of the wrong type the type expected
+/// there; serde's own message quotes the value too, which may be a secret.
+fn read_config<'de, T, D>(deserializer: D) -> Result<T, ConfigError>
+where
+    T: serde::Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+    D::Error: std::fmt::Display,
+{
+    serde_path_to_error::deserialize(deserializer).map_err(|err| {
+        let message = err.inner().to_string();
+        // The type comes last, so a value that holds these words is still left out.
+        let fault = match message.rsplit_once(", expected ") {
+            Some((_, expected)) => format!("expected {expected}"),
+            None => message,
+        };
+        let named = format!("{}: {fault}", err.path());
+        // The path of the whole file is a dot.
+        ConfigError::ParseError(named.trim_start_matches(".: ").to_string())
+    })
+}
+
 static ATOMIC_WRITE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn target_parent(path: &Path) -> &Path {
@@ -1926,8 +1947,8 @@ fn apply_managed_config_overlay(
     let mut base =
         config_as_json(config).map_err(|err| format!("failed to serialize base config: {err}"))?;
     merge_managed_overlay(&mut base, overlay);
-    let mut merged = serde_json::from_value::<GatewayConfig>(base)
-        .map_err(|err| format!("failed to apply config overlay: {err}"))?;
+    let mut merged: GatewayConfig =
+        read_config(base).map_err(|err| format!("failed to apply config overlay: {err}"))?;
     for (name, provider) in &mut merged.llm_providers {
         let overlay_sets_key = overlay
             .get("llm_providers")
@@ -2160,8 +2181,7 @@ fn load_from_yaml_preserving_env_refs(path: &Path) -> Result<GatewayConfig, Conf
 
 fn load_from_yaml_inner(path: &Path, expand_env_refs: bool) -> Result<GatewayConfig, ConfigError> {
     let contents = std::fs::read_to_string(path).map_err(io_to_config_error)?;
-    let mut root: serde_yaml::Value =
-        serde_yaml::from_str(&contents).map_err(yaml_to_config_error)?;
+    let mut root: serde_yaml::Value = read_config(serde_yaml::Deserializer::from_str(&contents))?;
     let api_key_env_sources = if expand_env_refs {
         let sources = collect_normalized_provider_api_key_env_sources(&root);
         expand_env_vars_in_yaml(&mut root);
@@ -2174,7 +2194,7 @@ fn load_from_yaml_inner(path: &Path, expand_env_refs: bool) -> Result<GatewayCon
     }
     mark_platform_enabled_explicit(&mut root, "slack");
     mark_platform_enabled_explicit(&mut root, "ntfy");
-    let mut config: GatewayConfig = serde_yaml::from_value(root).map_err(yaml_to_config_error)?;
+    let mut config: GatewayConfig = read_config(root)?;
     for (provider_name, env_var) in api_key_env_sources {
         if let Some(provider) = config.llm_providers.get_mut(&provider_name) {
             provider.api_key_env_source = Some(env_var);
@@ -2489,8 +2509,9 @@ include!("loader/config_write.rs");
 /// Load a GatewayConfig from a JSON file.
 pub fn load_from_json(path: &Path) -> Result<GatewayConfig, ConfigError> {
     let contents = std::fs::read_to_string(path).map_err(io_to_config_error)?;
-    let mut config: GatewayConfig =
-        serde_json::from_str(&contents).map_err(json_to_config_error)?;
+    let mut json = serde_json::Deserializer::from_str(&contents);
+    let mut config: GatewayConfig = read_config(&mut json)?;
+    json.end().map_err(json_to_config_error)?;
     crate::python_yaml_compat::drop_written_default_platform_toolsets(
         &mut config.platform_toolsets,
     );
@@ -2560,7 +2581,7 @@ pub fn load_prefill_messages_file(path: &Path) -> Vec<hermes_core::Message> {
         tracing::warn!("Prefill messages file must contain a JSON array: {p}");
         return Vec::new();
     }
-    match serde_json::from_value::<Vec<hermes_core::Message>>(value) {
+    match read_config::<Vec<hermes_core::Message>, _>(value) {
         Ok(messages) => messages,
         Err(err) => {
             tracing::warn!("Failed to parse prefill messages from {p}: {err}");

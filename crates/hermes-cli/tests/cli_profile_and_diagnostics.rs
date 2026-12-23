@@ -289,14 +289,27 @@ async fn doctor_says_why_config_yaml_is_not_used_without_quoting_it() {
             format!("model: example\nmax_turns: {CANARY}\n"),
             "a setting is not valid: line 2, column 12",
         ),
-        // The loader refuses this one, with an error that quotes the value.
+        // The loader refuses this one.
         (
             format!("terminal:\n  backend: docker\nmax_turns: {CANARY}\n"),
             "a setting is not valid: line 3, column 12",
         ),
-        // The fault is in the variable's value, so it has no place in the file.
+        (
+            format!("display:\n  tool_progress_command: {CANARY}\n"),
+            "a setting is not valid: line 2, column 26",
+        ),
+        (
+            "mcp_servers: [{}]\n".to_string(),
+            "a setting is not valid: line 1, column 15",
+        ),
+        // The fault is in the variable's value; the place is where the file uses it.
         (
             "model: example\nmax_turns: ${HERMES_HOME}\n".to_string(),
+            "a setting is not valid: line 2, column 12",
+        ),
+        // The raw text fails first at a setting that the loader can read, so there is no place.
+        (
+            "model:\n  default: example\nmax_turns: many\n".to_string(),
             "a setting is not valid",
         ),
     ] {

@@ -502,8 +502,11 @@ fn config_yaml_problem(path: &Path) -> Option<String> {
             serde_yaml::from_str::<GatewayConfig>(&text)
                 .err()
                 .filter(|raw| {
+                    // The loader's error gives only the key and the expected type; the raw one
+                    // has the value between them.
+                    let raw = raw.to_string();
                     matches!(&error, hermes_core::ConfigError::ParseError(message)
-                        if raw.to_string().contains(message))
+                        if message.split(": expected ").all(|part| raw.contains(part)))
                 })
                 .and_then(|raw| raw.location()),
         ),
