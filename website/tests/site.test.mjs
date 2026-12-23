@@ -94,6 +94,13 @@ for (const [mode, ink, paper, comment, keyword, operator] of [
   });
 }
 
+test('a tab shows the icon and a shared link shows the picture', () => {
+  const html = readFileSync('build/index.html', 'utf8');
+  assert.match(html, /<link [^>]*rel="icon"[^>]*href="\/reformed-agent\/img\/icon\.svg"/);
+  assert.match(html, /property="og:image" content="https:\/\/yungsnat\.github\.io\/reformed-agent\/img\/social\.png"/);
+  for (const file of ['icon.svg', 'social.png']) assert.ok(existsSync(`build/img/${file}`), file);
+});
+
 test('every skill page has a menu, breadcrumbs and a link to its catalogue', () => {
   assert.ok(skillPages.length > 200, `${skillPages.length} skill pages`);
   for (const {path, html} of skillPages) {

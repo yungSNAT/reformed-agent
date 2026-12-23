@@ -82,6 +82,7 @@ const folderLabel = (folder: string) =>
 const config: Config = {
   title: 'Reformed Agent',
   tagline: 'A Rust port of Hermes Agent that runs without Python or Node.js',
+  favicon: 'img/icon.svg',
 
   url: 'https://yungsnat.github.io',
   baseUrl: '/reformed-agent/',
@@ -196,7 +197,14 @@ const config: Config = {
   ],
 
   themeConfig: {
+    // The picture for shared links: the README banner on a 1200 x 630 black page.
+    image: 'img/social.png',
     metadata: [
+      {
+        property: 'og:image:alt',
+        content:
+          'Reformed Agent. A Rust port of Hermes Agent that runs without Python or Node.js. Pixel art of a hammer striking an anvil beside the Reformed Agent wordmark.',
+      },
       {
         name: 'description',
         content:
@@ -222,7 +230,7 @@ const config: Config = {
       },
       {
         name: 'twitter:card',
-        content: 'summary',
+        content: 'summary_large_image',
       },
     ],
     colorMode: {
