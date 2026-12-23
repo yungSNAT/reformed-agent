@@ -102,7 +102,8 @@ fn test_persist_session_snapshot_respects_app_state_root() {
 #[test]
 fn app_tracks_actual_usage_from_agent_results_and_resets() {
     let _guard = env_test_lock();
-    let mut app = build_minimal_test_app();
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut app = build_minimal_test_app_with_state_root(tmp.path().to_path_buf());
     let first = hermes_core::UsageStats {
         prompt_tokens: 10,
         completion_tokens: 5,
