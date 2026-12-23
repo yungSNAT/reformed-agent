@@ -527,9 +527,10 @@ fn honcho_config_load_paths(
     hermes_home: &str,
     homes: &[std::path::PathBuf],
 ) -> Vec<std::path::PathBuf> {
-    let mut paths: Vec<_> = [".honcho/config.json", ".hermes/honcho.json"]
+    let files = [".honcho/config.json", ".hermes/honcho.json"];
+    let mut paths: Vec<_> = crate::account_files::home_of(homes, &files)
         .into_iter()
-        .filter_map(|file| hermes_config::paths::account_file(homes, file))
+        .flat_map(|home| files.map(|file| home.join(file)))
         .collect();
     paths.push(HonchoConfig::config_path(hermes_home));
 

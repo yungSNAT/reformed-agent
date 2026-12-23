@@ -365,7 +365,14 @@ fn collect_external_backup_files_from_homes(
     homes
         .iter()
         .flat_map(|home| {
-            let declared_paths = declared_paths.iter().cloned();
+            // A home inside this one collects its own files, or their archived path would name it.
+            let inner = homes
+                .iter()
+                .filter(|other| *other != home && other.starts_with(home));
+            let declared_paths = declared_paths
+                .iter()
+                .filter(move |path| !inner.clone().any(|other| path.starts_with(other)))
+                .cloned();
             collect_external_backup_files_from_paths(declared_paths, hermes_dir, home)
         })
         .filter(|(file, member)| files.insert(file.clone()) && members.insert(member.clone()))
