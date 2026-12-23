@@ -427,5 +427,9 @@ mod transport_tests;
 mod session_tests;
 
 #[cfg(test)]
+#[path = "irc/tls_tests.rs"]
+mod tls_tests;
+
+#[cfg(test)]
 #[path = "irc/pump_tests.rs"]
 mod pump_tests;
