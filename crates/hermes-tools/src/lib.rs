@@ -64,9 +64,10 @@ pub use dispatch::{dispatch_single, dispatch_tools, DispatchedResult};
 // Re-export approval types
 pub use approval::{check_approval, ApprovalDecision, ApprovalManager};
 
-// Re-export credential guard
+// Re-export credential guard and secret redaction
 pub mod credential_guard;
 pub use credential_guard::CredentialGuard;
+pub use hermes_intelligence::redact_sensitive_text;
 
 // Re-export all tool handler implementations and their backend traits
 pub use tools::alpha_snapshot::{MissionSnapshotHandler, ObjectiveSnapshotHandler};
@@ -190,12 +191,13 @@ pub use teams_pipeline::{
     default_change_type_for_resource, expected_client_state, extract_meeting_id_from_resource,
     heuristic_summary, maintain_graph_subscriptions, parse_summary_json, render_summary_markdown,
     resolve_teams_pipeline_store_path, select_preferred_transcript, sync_graph_subscription_record,
-    GraphSubscription, HeuristicTeamsSummarizer, MeetingArtifact, MicrosoftGraphClient,
-    MicrosoftGraphTeamsBackend, MicrosoftGraphTokenProvider, SummaryParts, TeamsGraphBackend,
-    TeamsMeetingPipeline, TeamsMeetingPipelineJob, TeamsMeetingRef, TeamsMeetingSummaryPayload,
-    TeamsPipelineConfig, TeamsPipelineError, TeamsPipelineResult, TeamsPipelineStore,
-    TeamsSinkKind, TeamsSinkWriter, TeamsSummarizer, TeamsTranscriber,
-    TranscriptionToolTeamsTranscriber, DEFAULT_TEAMS_PIPELINE_STORE_FILENAME,
+    GraphDownloadResult, GraphSubscription, HeuristicTeamsSummarizer, MeetingArtifact,
+    MicrosoftGraphClient, MicrosoftGraphTeamsBackend, MicrosoftGraphTokenProvider, SummaryParts,
+    TeamsGraphBackend, TeamsMeetingPipeline, TeamsMeetingPipelineJob, TeamsMeetingRef,
+    TeamsMeetingSummaryPayload, TeamsPipelineConfig, TeamsPipelineError, TeamsPipelineResult,
+    TeamsPipelineStore, TeamsSinkKind, TeamsSinkWriter, TeamsSummarizer, TeamsTranscriber,
+    TranscriptionToolTeamsTranscriber, DEFAULT_GRAPH_MAX_RETRIES,
+    DEFAULT_TEAMS_PIPELINE_STORE_FILENAME, DEFAULT_TOKEN_SKEW_SECONDS,
 };
 
 // Re-export builtin registration helper

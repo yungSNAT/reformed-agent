@@ -102,6 +102,8 @@ fn rust_ci_classifies_test_inputs_before_documentation() {
             "set -e\nrust_changed=false\n{}done < <(printf '%s\\0' \"$@\")\necho \"$rust_changed\"",
             &workflow[start..end]
         );
+        // Only the main job regenerates and checks the terminal coverage manifest.
+        let tui_parity = if file == "ci.yml" { "true" } else { "false" };
         for (path, expected) in [
             ("docs/parity/fork-carry-contracts.v1.json", "true"),
             ("docs/parity/test-intent-domains.json", "true"),
@@ -114,7 +116,8 @@ fn rust_ci_classifies_test_inputs_before_documentation() {
             ("README.md", "true"),
             ("docs/desktop-chats.md", "false"),
             ("website/sidebars.ts", "false"),
-            ("ui-tui/src/index.ts", "false"),
+            ("ui-tui/src/index.ts", tui_parity),
+            ("ui-tui/README.md", tui_parity),
         ] {
             let result = std::process::Command::new("bash")
                 .args(["-c", &script, file, path, "docs/guide.md"])

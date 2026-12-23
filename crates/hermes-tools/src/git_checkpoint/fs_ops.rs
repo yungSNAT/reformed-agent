@@ -353,6 +353,7 @@ where
 mod win_tests {
     use std::os::windows::fs::OpenOptionsExt;
 
+    use super::super::limits::apply_scrubbed_subprocess_env;
     use super::*;
 
     #[test]
@@ -360,26 +361,32 @@ mod win_tests {
         const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
         const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tempfile::tempdir().expect("create temp dir");
         let target = tmp.path().join("target");
-        std::fs::create_dir_all(&target).unwrap();
+        std::fs::create_dir_all(&target).expect("create junction target dir");
         let link = tmp.path().join("junc");
-        let status = std::process::Command::new("cmd")
+        let mut cmd = std::process::Command::new("cmd");
+        apply_scrubbed_subprocess_env(&mut cmd);
+        let status = cmd
             .args(["/C", "mklink", "/J"])
             .arg(&link)
             .arg(&target)
             .status()
-            .unwrap();
-        assert!(status.success());
+            .expect("run mklink junction command");
+        assert!(status.success(), "mklink /J must create junction");
 
         let file = OpenOptions::new()
             .read(true)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
             .open(&link)
-            .unwrap();
+            .expect("open junction handle");
         assert!(matches!(
             verify_opened_regular(file, "junc"),
             Err(CheckpointError::SymlinkOrSpecialFile(_))
         ));
     }
 }
+
+#[cfg(test)]
+#[path = "env_guard_tests.rs"]
+mod env_guard_tests;

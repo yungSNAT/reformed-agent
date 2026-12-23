@@ -320,7 +320,21 @@ fn workstream_report_counts_source_evidence_and_marks_deferred_work() {
     );
     write(
         ".github/workflows/ci.yml",
-        "tests:\r\n  runs-on: fixture\r\n  steps:\r\n    - cargo test --workspace\r\n    - cargo test -p hermes-parity-tests\r\n    - check-runtime-placeholders.sh\r\n    - clippy-warning-gate.sh\r\n",
+        &r"jobs:
+  changes:
+    uses: ./checks.yml
+  tests:
+    needs: changes
+    runs-on: fixture
+    steps:
+      - run: cargo fmt --all --check
+      - run: |
+          cargo test --workspace
+          cargo test -p hermes-parity-tests
+      - run: bash scripts/check-runtime-placeholders.sh
+      - run: bash scripts/clippy-warning-gate.sh --check
+"
+        .replace('\n', "\r\n"),
     );
     for name in [
         "upstream_webhook_sync.py",
@@ -391,7 +405,10 @@ fn workstream_report_counts_source_evidence_and_marks_deferred_work() {
         })
     );
     assert_eq!(get("WS5")["metrics"]["e2e_cli_tests"], 2);
-    assert_eq!(get("WS6")["metrics"]["ci_jobs"], 1);
+    assert_eq!(
+        get("WS6")["metrics"],
+        json!({"ci_jobs": 2, "parity_gate_present": true})
+    );
     let markdown = fs::read_to_string(root.join("docs/parity/workstream-status.md")).unwrap();
     assert!(markdown.contains(&format!("- Local HEAD: `{local}`")));
     assert!(markdown.contains(&format!("- Upstream: `HEAD^` (`{upstream}`)")));
@@ -434,6 +451,66 @@ fn workstream_report_counts_source_evidence_and_marks_deferred_work() {
     assert_eq!(skills["metrics"]["upstream_skill_files"], 2);
     assert_eq!(skills["metrics"]["local_skill_files"], 2);
     assert_eq!(skills["metrics"]["divergence_documented"], false);
+
+    check_manifest_pin(root, &report_path, &upstream, &local);
+}
+
+fn check_manifest_pin(root: &Path, report: &Path, upstream: &str, local: &str) {
+    let pin = "refs/remotes/upstream/parity-reference";
+    let path = "optional-skills/fixture/SKILL.md";
+    let blob = fixture_git(root, &["rev-parse", &format!("{upstream}:{path}")]);
+    let run = |reference: &str| {
+        let mut tool = parity_tool(root, "generate-workstream-status");
+        isolate_git(&mut tool, root);
+        tool.args(["--upstream-ref", reference, "--no-fetch"])
+            .output()
+            .unwrap()
+    };
+    let manifest = root.join("docs/parity/python-test-suite-coverage.json");
+    let write = |path: &str, blob: Option<&str>| {
+        let entries = json!({"entries":[
+            {"path": path, "status": "covered_by_rust_test_suite_contracts", "cited_upstream_blob": blob},
+            {"path": "old.py", "status": "not_rechecked_since_upstream_changed"},
+            {"path": "future.py", "status": "deferred_not_covered"}
+        ]});
+        fs::write(&manifest, entries.to_string()).unwrap();
+    };
+    let reference = "upstream/parity-reference";
+    write(path, Some(&blob));
+    for revision in [upstream, local] {
+        fixture_git(root, &["update-ref", pin, revision]);
+        assert_exit(run(reference), 0, "an unchanged source survives a repin");
+    }
+    let before = fs::read(report).unwrap();
+    fs::write(root.join(path), "Changed upstream behaviour").unwrap();
+    fixture_git(root, &["add", "--", path]);
+    fixture_commit(root, "Change the cited file");
+    fixture_git(root, &["update-ref", pin, "HEAD"]);
+    for (name, cited) in [
+        (path, Some(blob.as_str())),
+        (path, None),
+        ("removed.py", Some(blob.as_str())),
+        ("removed.py", None),
+    ] {
+        write(name, cited);
+        let output = run(reference);
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            error.contains(name) && error.contains("cited_upstream_blob"),
+            "{error}"
+        );
+        assert_exit(output, 1, "reject stale coverage before writing");
+        assert_eq!(fs::read(report).unwrap(), before);
+    }
+    assert_exit(run("HEAD^"), 0, "live drift reports remain independent");
+    fs::write(
+        manifest,
+        r#"{"entries":[{"status":"covered_by_rust_test_suite_contracts"}]}"#,
+    )
+    .unwrap();
+    let output = run(reference);
+    assert!(String::from_utf8_lossy(&output.stderr).contains("missing path"));
+    assert_exit(output, 1, "reject a covered row with no source path");
 }
 
 #[test]

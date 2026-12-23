@@ -4,6 +4,7 @@ use async_trait::async_trait;
 use reqwest::{Client, Method, StatusCode};
 use serde_json::{json, Value};
 use std::path::PathBuf;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use crate::tools::spotify::{SpotifyApiRequest, SpotifyBackend, SpotifyHttpMethod};
@@ -22,23 +23,27 @@ pub struct SpotifyRuntimeCredentials {
 
 #[derive(Debug)]
 pub struct SpotifyWebApiBackend {
-    client: Client,
+    client: OnceLock<Client>,
     credentials: Option<SpotifyRuntimeCredentials>,
 }
 
 impl SpotifyWebApiBackend {
     pub fn new(credentials: SpotifyRuntimeCredentials) -> Self {
         Self {
-            client: spotify_http_client(),
+            client: OnceLock::new(),
             credentials: Some(credentials),
         }
     }
 
     pub fn unconfigured() -> Self {
         Self {
-            client: spotify_http_client(),
+            client: OnceLock::new(),
             credentials: None,
         }
+    }
+
+    fn http_client(&self) -> &Client {
+        self.client.get_or_init(spotify_http_client)
     }
 
     pub fn from_env_or_auth_store() -> Result<Self, ToolError> {
@@ -59,7 +64,7 @@ impl SpotifyBackend for SpotifyWebApiBackend {
             .ok_or_else(|| ToolError::ExecutionFailed(SPOTIFY_AUTH_ERROR.into()))?;
         let url = build_url(&credentials.base_url, &request)?;
         let response = self
-            .client
+            .http_client()
             .request(method(request.method), url)
             .bearer_auth(&credentials.access_token)
             .header("Content-Type", "application/json")
@@ -428,7 +433,7 @@ mod tests {
         let server = MockServer::start().await;
         assert!(server.address().ip().is_loopback());
         let backend = SpotifyWebApiBackend {
-            client: Client::builder().no_proxy().build().unwrap(),
+            client: OnceLock::from(Client::builder().no_proxy().build().unwrap()),
             credentials: Some(SpotifyRuntimeCredentials {
                 access_token: "synthetic-spotify-fixture".into(),
                 base_url: format!("{}/v1/", server.uri()),
@@ -594,8 +599,13 @@ mod tests {
         )
         .contains("failed with status 500"));
 
-        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed = tokio::net::TcpSocket::new_v4().expect("socket");
+        closed
+            .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+            .expect("bind");
         let closed_addr = closed.local_addr().unwrap();
+        // macOS drops, not refuses, a connection to a port that is not listening.
+        #[cfg(target_os = "macos")]
         drop(closed);
         let closed_backend = SpotifyWebApiBackend::new(SpotifyRuntimeCredentials {
             access_token: "tok".into(),
@@ -661,5 +671,13 @@ mod tests {
                 .push(("HERMES_SPOTIFY_TEST_RESTORE", Some("1".into())));
         }
         std::env::remove_var("HERMES_SPOTIFY_TEST_RESTORE");
+    }
+
+    #[test]
+    fn spotify_backend_initializes_http_client_lazily() {
+        let backend = SpotifyWebApiBackend::unconfigured();
+        assert!(backend.client.get().is_none());
+        let _ = backend.http_client();
+        assert!(backend.client.get().is_some());
     }
 }

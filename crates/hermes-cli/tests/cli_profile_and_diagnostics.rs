@@ -359,3 +359,42 @@ async fn doctor_snapshot_verification_detects_tampering_and_key_rotation() {
     assert_eq!(after_rotation["ok"], false);
     assert_eq!(after_rotation["code"], "signature_mismatch");
 }
+
+#[tokio::test]
+async fn profile_export_redacts_handwritten_credentials_and_preserves_env_refs() {
+    let sandbox = tempfile::tempdir().expect("tempdir");
+    let root = sandbox.path();
+    let profiles = root.join("hermes/profiles");
+    fs::create_dir_all(&profiles).expect("profiles dir");
+    let secret_yaml = "\
+name: ops
+model: offline:ops
+api_key: handwritten-live-key
+env_token: '${OPS_TOKEN}'
+api_key_env: OPS_TOKEN
+base_url: https://ops:supersecret@api.example.com/v1
+";
+    fs::write(profiles.join("ops.yaml"), secret_yaml).expect("write profile");
+
+    let out = command(
+        root,
+        &["profile", "export", "ops", "--output", "ops.export.yaml"],
+        0,
+    )
+    .await;
+    assert!(out.contains("Exported profile 'ops'"), "{out}");
+
+    let exported = fs::read_to_string(root.join("ops.export.yaml")).expect("read exported");
+    assert!(!exported.contains("handwritten-live-key"), "{exported}");
+    assert!(!exported.contains("supersecret"), "{exported}");
+    let parsed: serde_yaml::Value = serde_yaml::from_str(&exported).expect("parse exported");
+    assert_eq!(parsed["name"].as_str(), Some("ops"));
+    assert_eq!(parsed["model"].as_str(), Some("offline:ops"));
+    assert_eq!(parsed["api_key"].as_str(), Some("[REDACTED]"));
+    assert_eq!(parsed["env_token"].as_str(), Some("${OPS_TOKEN}"));
+    assert_eq!(parsed["api_key_env"].as_str(), Some("OPS_TOKEN"));
+    assert_eq!(
+        parsed["base_url"].as_str(),
+        Some("https://[REDACTED]@api.example.com/v1")
+    );
+}

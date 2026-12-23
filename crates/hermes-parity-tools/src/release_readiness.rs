@@ -86,15 +86,7 @@ fn integer(value: Option<&Py>) -> Result<i128, String> {
 }
 
 fn truth(value: Option<&Py>) -> bool {
-    match value {
-        None | Some(Py::Null | Py::Bool(false)) => false,
-        Some(Py::Bool(true)) => true,
-        Some(Py::Int(value)) => *value != 0,
-        Some(Py::Float(value)) => *value != 0.0,
-        Some(Py::Str(value)) => !value.is_empty(),
-        Some(Py::List(value)) => !value.is_empty(),
-        Some(Py::Dict(value)) => !value.is_empty(),
-    }
+    value.is_some_and(crate::report_io::truth)
 }
 
 fn state(pass: bool) -> &'static str {

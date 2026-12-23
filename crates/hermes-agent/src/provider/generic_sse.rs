@@ -54,6 +54,8 @@ struct OpenAiSseToolCallDelta {
     #[serde(default)]
     id: Option<String>,
     #[serde(default)]
+    call_id: Option<String>,
+    #[serde(default)]
     function: Option<OpenAiSseFunctionDelta>,
 }
 
@@ -114,16 +116,24 @@ impl OpenAiSseUsage {
     }
 }
 
+fn non_blank_owned(raw: Option<String>) -> Option<String> {
+    raw.and_then(|s| {
+        let trimmed = s.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_string())
+    })
+}
+
 impl OpenAiSseToolCallDelta {
     fn into_tool_call_delta(self) -> Option<ToolCallDelta> {
         let index = self.index?;
+        let id = non_blank_owned(self.id).or_else(|| non_blank_owned(self.call_id));
         let function = self.function.map(|func| FunctionCallDelta {
             name: func.name,
             arguments: func.arguments,
         });
         Some(ToolCallDelta {
             index,
-            id: self.id,
+            id,
             function,
         })
     }

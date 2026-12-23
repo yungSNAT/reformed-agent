@@ -11,7 +11,7 @@ use tokio::sync::{Notify, RwLock};
 use tracing::{debug, info, warn};
 
 use hermes_core::errors::GatewayError;
-use hermes_core::traits::{ParseMode, PlatformAdapter};
+use hermes_core::traits::{image_fallback_text, ParseMode, PlatformAdapter};
 
 use crate::adapter::{AdapterProxyConfig, BasePlatformAdapter};
 
@@ -156,13 +156,6 @@ impl QqBotAdapter {
             "users"
         };
         format!("{}/v2/{scope}/{chat_id}/{resource}", self.api_base)
-    }
-
-    fn image_fallback_text(image_url: &str, caption: Option<&str>) -> String {
-        match caption.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(c) => format!("{c}\n{image_url}"),
-            None => image_url.to_string(),
-        }
     }
 
     fn json_file_info_value(upload: &serde_json::Value) -> Result<serde_json::Value, GatewayError> {
@@ -371,7 +364,7 @@ impl PlatformAdapter for QqBotAdapter {
                     error = %err,
                     "QQBot image send failed; falling back to text"
                 );
-                let fallback = Self::image_fallback_text(image_url, caption);
+                let fallback = image_fallback_text(image_url, caption);
                 self.send_text(chat_id, &fallback).await
             }
         }
@@ -397,11 +390,11 @@ mod tests {
     #[test]
     fn qqbot_image_fallback_text_formats_caption() {
         assert_eq!(
-            QqBotAdapter::image_fallback_text("https://example.com/plot.png", Some("Daily chart")),
+            image_fallback_text("https://example.com/plot.png", Some("Daily chart")),
             "Daily chart\nhttps://example.com/plot.png"
         );
         assert_eq!(
-            QqBotAdapter::image_fallback_text("https://example.com/plot.png", Some("   ")),
+            image_fallback_text("https://example.com/plot.png", Some("   ")),
             "https://example.com/plot.png"
         );
     }
@@ -445,9 +438,14 @@ mod tests {
         let img_path = img.to_str().unwrap();
 
         // Closed local port for network errors on upload_local_image and send_image_message.
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
+        let reserved = tokio::net::TcpSocket::new_v4().expect("socket");
+        reserved
+            .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+            .expect("bind");
+        let port = reserved.local_addr().unwrap().port();
+        // macOS drops, not refuses, a connection to a port that is not listening.
+        #[cfg(target_os = "macos")]
+        drop(reserved);
         let closed = make_adapter(format!("http://127.0.0.1:{port}")).await;
         assert!(closed
             .upload_local_image("u1", "/nonexistent/qq.png")

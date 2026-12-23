@@ -1,5 +1,7 @@
 use super::super::*;
 
+use crate::relay::http_guard::{read_bounded_json, PLATFORM_JSON_MAX_BYTES};
+
 /// Maximum character length permitted for a validated Slack topic, attachment, or thread title.
 pub(in crate::platforms::slack) const SLACK_TITLE_MAX_CHARS: usize = 250;
 
@@ -109,9 +111,11 @@ impl SlackAdapter {
             .await
             .map_err(|e| GatewayError::SendFailed(format!("Slack users.info failed: {}", e)))?;
 
-        let result: UserInfoResponse = resp.json().await.map_err(|e| {
-            GatewayError::SendFailed(format!("Failed to parse users.info response: {}", e))
-        })?;
+        let result: UserInfoResponse = read_bounded_json(resp, PLATFORM_JSON_MAX_BYTES)
+            .await
+            .map_err(|err| {
+                GatewayError::SendFailed(format!("Failed to parse users.info response: {err}"))
+            })?;
 
         if !result.ok {
             return Err(GatewayError::SendFailed(format!(
@@ -229,12 +233,13 @@ impl SlackAdapter {
                 GatewayError::ConnectionFailed(format!("Slack users.conversations failed: {}", e))
             })?;
 
-        let page: SlackConversationsResponse = resp.json().await.map_err(|e| {
-            GatewayError::ConnectionFailed(format!(
-                "Failed to parse Slack users.conversations response: {}",
-                e
-            ))
-        })?;
+        let page: SlackConversationsResponse = read_bounded_json(resp, PLATFORM_JSON_MAX_BYTES)
+            .await
+            .map_err(|err| {
+                GatewayError::ConnectionFailed(format!(
+                    "Failed to parse Slack users.conversations response: {err}"
+                ))
+            })?;
 
         if !page.ok {
             return Err(GatewayError::ConnectionFailed(format!(
@@ -291,9 +296,11 @@ impl SlackAdapter {
                 GatewayError::SendFailed(format!("Slack chat.getPermalink failed: {}", e))
             })?;
 
-        let result: PermalinkResponse = resp.json().await.map_err(|e| {
-            GatewayError::SendFailed(format!("Failed to parse getPermalink response: {}", e))
-        })?;
+        let result: PermalinkResponse = read_bounded_json(resp, PLATFORM_JSON_MAX_BYTES)
+            .await
+            .map_err(|err| {
+                GatewayError::SendFailed(format!("Failed to parse getPermalink response: {err}"))
+            })?;
 
         if !result.ok {
             return Err(GatewayError::SendFailed(format!(
@@ -327,3 +334,6 @@ fn append_slack_conversation_entries(
         entries.push(ChannelEntry::new("slack", id, name).with_kind(kind));
     }
 }
+
+#[cfg(test)]
+mod bounds_tests;

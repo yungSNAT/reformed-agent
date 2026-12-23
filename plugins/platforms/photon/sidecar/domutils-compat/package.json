@@ -1,0 +1,11 @@
+{
+  "name": "@reformed-agent/domutils-compat",
+  "private": true,
+  "version": "4.1.2+compat.1",
+  "type": "module",
+  "main": "index.js",
+  "dependencies": {
+    "domutils-current": "npm:domutils@4.1.2",
+    "domhandler": "6.0.1"
+  }
+}
