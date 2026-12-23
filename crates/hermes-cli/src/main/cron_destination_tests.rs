@@ -110,7 +110,8 @@ impl hermes_gateway::PlatformAdapter for RefusingAdapter {
 async fn delivery_log(jobs: &[hermes_cron::CronJob]) -> String {
     let dir = tempfile::tempdir().unwrap();
     let log_path = dir.path().join("gateway.log");
-    let log_file = Mutex::new(std::fs::File::create(&log_path).unwrap());
+    let log_file = tokio::fs::File::create(&log_path).await.unwrap();
+    let log_file = Mutex::new(log_file.into_std().await);
     let _guard = tracing::subscriber::set_default(
         tracing_subscriber::fmt()
             .with_max_level(tracing::Level::INFO)
@@ -131,7 +132,7 @@ async fn delivery_log(jobs: &[hermes_cron::CronJob]) -> String {
     }
     drop(tx);
     run_cron_gateway_delivery_loop(rx, gateway).await;
-    std::fs::read_to_string(&log_path).unwrap()
+    tokio::fs::read_to_string(&log_path).await.unwrap()
 }
 
 #[tokio::test]
