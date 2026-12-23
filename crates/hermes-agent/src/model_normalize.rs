@@ -161,6 +161,9 @@ pub fn normalize_for_deepseek(model: &str) -> String {
         || bare.contains("cot")
     {
         "deepseek-reasoner".to_string()
+    } else if bare.starts_with("deepseek-") {
+        // Such as `deepseek-flash`: DeepSeek adds names, and no longer lists `deepseek-chat`.
+        bare
     } else {
         "deepseek-chat".to_string()
     }
@@ -334,7 +337,11 @@ mod tests {
             normalize_model_for_provider("claude-3-5-sonnet-latest", "copilot"),
             "claude-3-5-sonnet-latest"
         );
-        assert_eq!(normalize_for_deepseek("deepseek-vision"), "deepseek-chat");
+        assert_eq!(normalize_for_deepseek("deepseek-vision"), "deepseek-vision");
+        assert_eq!(
+            normalize_for_deepseek("deepseek/DeepSeek-Flash"),
+            "deepseek-flash"
+        );
     }
 
     #[test]
