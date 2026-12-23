@@ -4,6 +4,7 @@ import test from 'node:test';
 import {parse} from '@easyops-cn/docusaurus-search-local/dist/server/server/utils/parse.js';
 import 'domutils/version.test.mjs';
 import PrettyError from 'pretty-error';
+import ts from 'typescript';
 import site from '../.docusaurus/docusaurus.config.mjs';
 import {storyFilters} from '../src/components/UserStoriesCollage/filters.mjs';
 
@@ -174,6 +175,33 @@ test('the build holds the keyboard fixes for the side menu', () => {
   for (const text of ['a.menu__link[role=button]', "button[class*='collapseSidebarButton']"]) {
     assert.ok(script.includes(text), text);
   }
+});
+
+test('the search shortcut works on both side menu buttons', () => {
+  const source = readFileSync('src/clientModules/keyboard.ts', 'utf8');
+  const {outputText} = ts.transpileModule(source, {compilerOptions: {module: ts.ModuleKind.CommonJS}});
+  class Button {
+    constructor(name) {
+      this.name = name;
+    }
+    matches(selector) {
+      return selector.includes(this.name);
+    }
+  }
+  const listeners = {};
+  const document = {addEventListener: (type, listener) => { listeners[type] = listener; }};
+  const environment = {__esModule: true, default: {canUseDOM: true}};
+  new Function('require', 'exports', 'document', 'HTMLElement', outputText)(
+    () => environment, {}, document, Button);
+  // The search plugin and the theme only see a key that this script does not stop.
+  function reachesOthers(name, key, ctrlKey = false) {
+    let reaches = true;
+    listeners.keydown({key, ctrlKey, target: new Button(name), stopPropagation: () => { reaches = false; }});
+    return reaches;
+  }
+  assert.ok(reachesOthers('collapseSidebarButton', 'k', true));
+  assert.ok(reachesOthers('expandButton', 'k', true));
+  assert.equal(reachesOthers('expandButton', 'Tab'), false);
 });
 
 test('a search without a match offers a next step', () => {

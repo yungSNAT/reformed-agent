@@ -46,12 +46,13 @@ if (ExecutionEnvironment.canUseDOM) {
         event.preventDefault();
         target.click();
       } else if (matches(target, `${collapseButton}, ${expandButton}`)) {
+        const collapsing = target.matches(collapseButton);
+        const isSearchShortcut = (event.ctrlKey || event.metaKey) && key.toLowerCase() === 'k';
         if (key === 'Enter' || key === ' ') {
-          const collapsing = target.matches(collapseButton);
           // The new button must not get the rest of this key press as a click.
           if (!collapsing) event.preventDefault();
           focusReplacement(target, collapsing ? expandButton : collapseButton);
-        } else {
+        } else if (!collapsing && !isSearchShortcut) {
           // The theme expands the menu on any key, Tab included.
           event.stopPropagation();
         }
