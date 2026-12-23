@@ -354,12 +354,10 @@ fn curses_checklist_inner(
         render_header_line(&mut stdout, 0, &title_text, max_x)?;
         execute!(stdout, cursor::MoveTo(0, 1))?;
         let sel_count = chosen.len();
-        render_note(
-            &mut stdout,
-            &format!(
-                "  ↑↓ navigate  SPACE toggle  ENTER confirm  ESC cancel  •  {sel_count} selected"
-            ),
-        )?;
+        let hint = format!(
+            "  ↑↓ navigate  SPACE toggle  ENTER confirm  ESC cancel  •  {sel_count} selected"
+        );
+        render_note(&mut stdout, &hint)?;
 
         // Items
         for (draw_i, i) in

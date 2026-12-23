@@ -49,7 +49,9 @@ fn render_completions_popup(
         height: popup_height,
     };
 
-    let inner_width = popup_width.saturating_sub(4) as usize;
+    // Each row keeps to one line inside the borders, clear of the scrollbar.
+    let scrolls = completions.len() > visible_rows;
+    let row_width = usize::from(popup_width.saturating_sub(2 + u16::from(scrolls)));
     let items: Vec<Line<'static>> = completions
         .iter()
         .enumerate()
@@ -66,12 +68,15 @@ fn render_completions_popup(
             let desc = crate::commands::help_for(cmd).unwrap_or("");
             // Without colour, only the mark tells the selected row apart.
             let mark = if selected == Some(i) { "▶" } else { " " };
-            let text = if desc.is_empty() {
+            let mut text = if desc.is_empty() {
                 format!("{mark} {cmd}")
             } else {
                 format!("{mark} {cmd:<18} {desc}")
             };
-            Line::from(Span::styled(truncate_chars(&text, inner_width), style))
+            if text.width() > row_width {
+                text = fit_status_line(&text, row_width.saturating_sub(1)) + "…";
+            }
+            Line::from(Span::styled(text, style))
         })
         .collect();
 

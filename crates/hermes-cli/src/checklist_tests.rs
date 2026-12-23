@@ -2,6 +2,8 @@ use super::*;
 
 #[test]
 fn select_hint_shows_the_option_count_and_propagates_a_full_output_buffer() {
+    // The palette test changes the colour setting of the whole process.
+    let _lock = crate::test_env_lock::lock();
     let mut output = Vec::new();
     render_select_hint(&mut output, 3).unwrap();
     assert!(std::str::from_utf8(&output)
