@@ -313,8 +313,10 @@ impl Children {
         Ok(lease)
     }
 
-    /// Replaces the child behind `lease` when it still holds the lease's port: nothing listens
-    /// there, so it serves no one, even while its exit cannot be collected yet.
+    /// Replaces the child behind `lease` when it still holds the lease's port, after a
+    /// pre-upgrade connect or handshake drop left no link established (for example, a killed
+    /// child whose last thread is still closing its listener and cannot be collected by
+    /// `try_wait` yet).
     async fn replace(self: &Arc<Self>, lease: &mut Lease) -> Result<(), String> {
         let home = self.home_of(&lease.name).ok_or("the profile is gone")?;
         // A live lease keeps its entry: only entries with no lease are evicted or swept.
@@ -529,12 +531,32 @@ pub(crate) fn child_host_read(headers: &axum::http::HeaderMap) -> bool {
         .is_some_and(|v| v.as_bytes() == b"1")
 }
 
+/// Whether a dial error means the child's listener died before completing the WebSocket
+/// handshake (before any RPC was sent): for example, a killed multi-threaded child whose
+/// thread group leader is already a zombie whilst a sibling thread finishes closing its
+/// listening socket. Never matches HTTP refusals or live protocol errors.
+fn is_dead_child_dial_error(err: &tungstenite::Error) -> bool {
+    match err {
+        tungstenite::Error::Io(e) => matches!(
+            e.kind(),
+            std::io::ErrorKind::ConnectionRefused
+                | std::io::ErrorKind::ConnectionReset
+                | std::io::ErrorKind::BrokenPipe
+        ),
+        tungstenite::Error::Protocol(tungstenite::error::ProtocolError::HandshakeIncomplete) => {
+            true
+        }
+        _ => false,
+    }
+}
+
 impl Link {
     /// Dials the leased child on the client's wire, as the client's origin, and starts copying
-    /// its events to `conn`. A child whose port refuses the connection is replaced once.
+    /// its events to `conn`. A child whose listener died before completing the WebSocket
+    /// handshake is replaced once before any RPC is sent.
     async fn dial(mut lease: Lease, conn: &Conn) -> Result<Self, String> {
         let socket = match Self::connect(&lease, conn).await {
-            Err(tungstenite::Error::Io(e)) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
+            Err(err) if is_dead_child_dial_error(&err) => {
                 Arc::clone(&lease.children).replace(&mut lease).await?;
                 Self::connect(&lease, conn).await
             }
@@ -1319,5 +1341,72 @@ mod tests {
         })
         .await;
         assert!(link.to_child.is_closed());
+    }
+
+    #[test]
+    fn dead_child_dial_errors_are_distinguished_from_live_refusals() {
+        use std::io::ErrorKind;
+        use tungstenite::error::ProtocolError;
+
+        for kind in [
+            ErrorKind::ConnectionRefused,
+            ErrorKind::ConnectionReset,
+            ErrorKind::BrokenPipe,
+        ] {
+            let err = tungstenite::Error::Io(std::io::Error::from(kind));
+            assert!(is_dead_child_dial_error(&err), "{kind:?}");
+        }
+        assert!(is_dead_child_dial_error(&tungstenite::Error::Protocol(
+            ProtocolError::HandshakeIncomplete
+        )));
+
+        for kind in [
+            ErrorKind::ConnectionAborted,
+            ErrorKind::UnexpectedEof,
+            ErrorKind::TimedOut,
+            ErrorKind::PermissionDenied,
+            ErrorKind::Other,
+        ] {
+            let err = tungstenite::Error::Io(std::io::Error::from(kind));
+            assert!(!is_dead_child_dial_error(&err), "{kind:?}");
+        }
+        assert!(!is_dead_child_dial_error(&tungstenite::Error::Protocol(
+            ProtocolError::ResetWithoutClosingHandshake
+        )));
+        assert!(!is_dead_child_dial_error(
+            &tungstenite::Error::ConnectionClosed
+        ));
+        let refused = tungstenite::http::Response::builder()
+            .status(401)
+            .body(None)
+            .unwrap();
+        assert!(!is_dead_child_dial_error(&tungstenite::Error::Http(
+            Box::new(refused)
+        )));
+    }
+
+    #[tokio::test]
+    async fn a_live_http_refusal_on_dial_fails_without_replacing_the_child() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf).await;
+            stream
+                .write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n")
+                .await
+                .unwrap();
+            let _ = stream.shutdown().await;
+        });
+        let (outbox, _events) = mpsc::unbounded_channel();
+        let err = Link::dial(lease_at(port), &Conn::new(1, outbox, false))
+            .await
+            .err()
+            .expect("HTTP 401 dial must fail");
+        assert!(err.contains("401"), "unexpected dial error: {err}");
+        within("refusing server to finish", server).await.unwrap();
     }
 }

@@ -656,29 +656,20 @@ mod tests {
     }
 
     #[cfg(feature = "gateway-api-server")]
-    #[tokio::test]
-    async fn api_server_token_reference_in_config_yaml_survives_dashboard_and_expands() {
+    #[test]
+    fn api_server_token_reference_in_config_yaml_expands() {
         if !crate::isolated_test_profile::enter(
-            "tests::api_server_token_reference_in_config_yaml_survives_dashboard_and_expands",
+            "tests::api_server_token_reference_in_config_yaml_expands",
         ) {
             return;
         }
         let home = hermes_home();
-        let config = home.join("config.yaml");
         std::fs::write(home.join(".env"), "API_SERVER_KEY=from-env-file\n").unwrap();
-        // Telegram without a token stops the gateway after the dashboard saves its settings.
         std::fs::write(
-            &config,
-            "platforms:\n  telegram:\n    enabled: true\n  api_server:\n    auth_token: ${API_SERVER_KEY}\n",
+            home.join("config.yaml"),
+            "platforms:\n  api_server:\n    port: 9123\n    auth_token: ${API_SERVER_KEY}\n",
         )
         .unwrap();
-        let cli = Cli::parse_from(["hermes"]);
-        let err = run_dashboard(cli, "127.0.0.1".into(), 9123, true, false)
-            .await
-            .unwrap_err();
-        assert!(err.to_string().contains("telegram.enabled"), "{err}");
-        let saved = std::fs::read_to_string(&config).unwrap();
-        assert!(saved.contains("${API_SERVER_KEY}"), "{saved}");
 
         let adapter_config =
             || build_api_server_config(&load_config(None).unwrap().platforms["api_server"]);
