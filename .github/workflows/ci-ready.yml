@@ -403,7 +403,8 @@ jobs:
                 'backends::file::tests::concurrent_patches_on_one_file_all_apply',
                 'backends::file::v4a_apply::tests::',
                 'backends::browser::coverage_gen::browser_environment_cases',
-                'tools::ultra_features::tests::concurrent_hash_edits_on_one_file_all_apply'
+                'tools::ultra_features::tests::concurrent_hash_edits_on_one_file_all_apply',
+                'tools::ultra_features::tests::codex_memories_resolve_under_userprofile_when_home_is_unset'
               )
             },
             @{
@@ -444,6 +445,7 @@ jobs:
                 'absent_streams_are_skipped_and_an_unusable_one_is_reported',
                 'windows_local_mode_off_',
                 'isolated_test_profile',
+                'discover_setup_env_sources_orders_the_isolated_legacy_profiles',
                 'debug_redaction'
               )
             },
@@ -458,6 +460,7 @@ jobs:
                 'read_valid_nous_auth_state_ignores_malformed_fallback_store',
                 'cli_backup_import_round_trips_openviking_external_state',
                 'backup_external_restore::',
+                'claw_reports_legacy_files_and_only_cleans_after_confirmation',
                 'windows_profiles_reject_invalid_names_and_existing_destinations',
                 'windows_migration_resolves_local_app_data_and_fallback',
                 'windows_prompt_uses_notepad_without_editor_overrides',
@@ -516,6 +519,8 @@ jobs:
               pkg = 'hermes-agent'
               filters = @(
                 'context_files',
+                'bedrock::auth_sigv4_tests::',
+                'coding_context::homes::tests::',
                 'plugin_provenance',
                 'context_references::tests::',
                 'explicit_state::io::unit_tests::',
@@ -523,7 +528,7 @@ jobs:
                 'memory_plugins::honcho::coverage_gen::persist_oauth_replaces_non_object_hosts',
                 'memory_plugins::honcho::coverage_gen::config_refresh_lock_acquires_and_fails_gracefully',
                 'memory_plugins::honcho::config_refresh_lock_handles_parentless_invalid_path',
-                'memory_plugins::honcho::coverage_gen::default_plugin_and_simple_accessors',
+                'memory_plugins::account_home_tests::',
                 'memory_plugins::openviking::tests::expanduser_resolves_the_home_directory_prefix',
                 'memory_plugins::tests::',
                 'sub_agent_orchestrator::recovery::attempts::tests::'

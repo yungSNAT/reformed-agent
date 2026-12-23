@@ -73,7 +73,6 @@ async fn write_session(sandbox: &Path, folder: &str, file: &str, session: &str) 
 #[tokio::test]
 async fn login_imports_the_session_from_the_selected_home() {
     check_login_home(false).await;
-    #[cfg(windows)]
     check_login_home(true).await;
 }
 

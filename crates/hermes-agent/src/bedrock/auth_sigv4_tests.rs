@@ -13,10 +13,13 @@ fn bedrock_auth_prefers_bearer_then_environment_then_selected_profile() {
             .env_clear()
             .env(CHILD, "1")
             .env("HOME", home.path())
+            .env("TEMP", home.path())
             .current_dir(home.path())
             .args(["--exact", TEST, "--color", "never"]);
-        if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
-            child.env("LLVM_PROFILE_FILE", profile);
+        for key in ["LLVM_PROFILE_FILE", "SystemRoot"] {
+            if let Some(value) = std::env::var_os(key) {
+                child.env(key, value);
+            }
         }
         let output = child.output().unwrap();
         assert!(

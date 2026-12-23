@@ -2118,7 +2118,7 @@ fn to_tool_err<E: std::fmt::Display>(e: E) -> ToolError {
 }
 
 fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(PathBuf::from)
+    hermes_config::paths::account_home_dir()
 }
 
 fn collect_matching_files(root: &Path, needle: &str, out: &mut Vec<PathBuf>, max: usize) {

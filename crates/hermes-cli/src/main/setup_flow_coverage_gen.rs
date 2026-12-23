@@ -1,6 +1,5 @@
 use super::*;
 
-#[cfg(unix)]
 #[test]
 fn discover_setup_env_sources_orders_the_isolated_legacy_profiles() {
     if !crate::isolated_test_profile::enter(
@@ -9,7 +8,7 @@ fn discover_setup_env_sources_orders_the_isolated_legacy_profiles() {
         return;
     }
 
-    let root = std::env::current_dir().unwrap();
+    let root = PathBuf::from(std::env::var_os("HOME").unwrap());
     let working = root.join("working");
     std::fs::create_dir(&working).unwrap();
     std::env::set_current_dir(working).unwrap();

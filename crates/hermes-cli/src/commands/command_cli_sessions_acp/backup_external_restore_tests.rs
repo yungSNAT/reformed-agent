@@ -271,8 +271,12 @@ fn duplicate_archive_entries_restore_last_copy_and_count_once() {
 
 #[test]
 fn installed_providers_declare_expected_external_backup_roots() {
+    let _lock = crate::test_env_lock::lock();
+    let _restore = crate::test_env_lock::EnvGuard::capture(&["HOME"]);
+    let tmp = tempdir().unwrap();
+    let home = tmp.path();
+    std::env::set_var("HOME", home);
     let paths = installed_memory_provider_backup_paths();
-    let home = hermes_config::paths::account_home_dir().expect("account_home_dir");
     for expected in [".openviking", ".honcho", ".hindsight"] {
         assert!(
             paths.iter().any(|p| p == &home.join(expected)),

@@ -248,23 +248,23 @@ pub(crate) fn write_owner_only_atomic(path: &Path, value: &Value) -> Result<(), 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use serde_json::json;
 
-    struct EnvGuard {
+    pub(crate) struct EnvGuard {
         key: &'static str,
         previous: Option<String>,
     }
 
     impl EnvGuard {
-        fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
+        pub(crate) fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
             let previous = std::env::var(key).ok();
             std::env::set_var(key, value);
             Self { key, previous }
         }
 
-        fn remove(key: &'static str) -> Self {
+        pub(crate) fn remove(key: &'static str) -> Self {
             let previous = std::env::var(key).ok();
             std::env::remove_var(key);
             Self { key, previous }
