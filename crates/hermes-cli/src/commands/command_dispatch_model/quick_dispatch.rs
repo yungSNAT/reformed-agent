@@ -449,12 +449,14 @@ fn prompt_editor_command() -> Result<Command, AgentError> {
         // Resolve vi without replacing the PATH its plugins and shell commands inherit.
         Ok(system_vi(std::path::Path::new("/usr/bin/vi")))
     }
-    #[cfg(not(unix))]
-    Ok(Command::new(if cfg!(windows) {
-        "notepad.exe"
-    } else {
-        "vi"
-    }))
+    #[cfg(windows)]
+    {
+        Ok(Command::new("notepad.exe"))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        Ok(Command::new("vi"))
+    }
 }
 
 #[cfg(unix)]
