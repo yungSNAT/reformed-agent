@@ -15,7 +15,6 @@ tracing = { workspace = true }
 directories = { workspace = true }
 dirs = "6"
 url = { workspace = true }
-indexmap = { workspace = true }
 jiff = { workspace = true }
 tokio = { workspace = true }
 tempfile = "3"
