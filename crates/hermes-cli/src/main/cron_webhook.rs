@@ -545,7 +545,7 @@ async fn run_webhook(
             }
             println!("Webhooks ({}):", path.display());
             for w in &store.webhooks {
-                println!("  {}  {}  {}", w.id, w.url, w.created_at);
+                println!("  {}  {}  {}", w.id, redact_url_origin(&w.url), w.created_at);
             }
         }
         "subscribe" => {
@@ -623,7 +623,7 @@ async fn run_webhook(
             };
             store.webhooks.push(rec.clone());
             hermes_cli::webhook_delivery::save_webhook_store(&path, &store)?;
-            println!("Added webhook {} -> {}", rec.id, rec.url);
+            println!("Added webhook {} -> {}", rec.id, redact_url_origin(&url));
         }
         "remove" | "rm" => {
             if let Some(route) = name.filter(|s| !s.trim().is_empty()) {
@@ -682,7 +682,7 @@ async fn run_webhook(
             let (status, text) =
                 hermes_cli::webhook_delivery::send_signed_webhook_test(&target_url, &sig, body)
                     .await?;
-            println!("Test POST {} -> {}", target_url, status);
+            println!("Test POST {} -> {}", redact_url_origin(&target_url), status);
             if !text.trim().is_empty() {
                 println!("{}", text);
             }

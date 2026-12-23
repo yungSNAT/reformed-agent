@@ -73,8 +73,8 @@ use hermes_config::{
     state_dir, user_config_field_display, validate_config, GatewayConfig, PlatformConfig,
     UnauthorizedDmBehavior,
 };
-use hermes_core::AgentError;
 use hermes_core::ParseMode;
+use hermes_core::{redact_url_origin, AgentError};
 use hermes_core::{MessageRole, StreamChunk};
 use hermes_cron::{
     cron_scheduler_for_data_dir, CronCompletionEvent, CronError, CronScheduler, DeliverTarget,
