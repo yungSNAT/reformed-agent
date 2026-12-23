@@ -206,6 +206,8 @@ pub struct AnthropicProvider {
     replaced_api_key: ReplacedKey,
     /// Whether `api_key` was loaded from the OAuth token store.
     credential_from_oauth_store: bool,
+    /// Whether to send the key as a bearer token at any address.
+    bearer_auth: bool,
 }
 
 impl AnthropicProvider {
@@ -228,7 +230,15 @@ impl AnthropicProvider {
             credential_pool: None,
             replaced_api_key: ReplacedKey::default(),
             credential_from_oauth_store: false,
+            bearer_auth: false,
         }
+    }
+
+    /// Send the key as a bearer token at any address. `requires_bearer_auth`
+    /// knows only two MiniMax hosts, not its US host or a user's proxy.
+    pub(crate) fn with_bearer_auth(mut self) -> Self {
+        self.bearer_auth = true;
+        self
     }
 
     /// Record whether this provider's credential came from the OAuth store.
@@ -386,7 +396,7 @@ impl AnthropicProvider {
     ) -> reqwest::RequestBuilder {
         let base_url = self.base_url.as_str();
         let native_oauth = !is_third_party_endpoint(Some(base_url)) && is_oauth_token(api_key);
-        let bearer_auth = native_oauth || requires_bearer_auth(Some(base_url));
+        let bearer_auth = self.bearer_auth || native_oauth || requires_bearer_auth(Some(base_url));
         let beta_header = default_anthropic_beta_header_value(Some(base_url), native_oauth);
 
         let mut request = client

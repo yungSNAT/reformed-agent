@@ -56,7 +56,7 @@ use crate::provider::{
     OpenAiProvider, OpenRouterProvider, OPENAI_CODEX_DYNAMIC_WIRE_MODEL,
 };
 use crate::providers_extra::{
-    CopilotProvider, KimiProvider, MiniMaxProvider, NousProvider, QwenProvider,
+    minimax_provider, CopilotProvider, KimiProvider, NousProvider, QwenProvider,
 };
 use crate::python_alignment::{
     budget_pressure_text, inject_budget_pressure_into_last_tool_result,

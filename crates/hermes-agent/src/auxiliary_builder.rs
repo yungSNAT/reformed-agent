@@ -18,7 +18,7 @@ use crate::provider::{
 };
 use crate::provider_profiles;
 use crate::providers_extra::{
-    CopilotProvider, KimiProvider, MiniMaxProvider, NousProvider, QwenProvider,
+    minimax_provider, CopilotProvider, KimiProvider, NousProvider, QwenProvider,
 };
 
 /// Default auxiliary models per source. Mirrors the Python
@@ -48,8 +48,8 @@ mod default_base_urls {
     pub const GMI: &str = "https://api.gmi-serving.com/v1";
     pub const HUGGINGFACE: &str = "https://router.huggingface.co/v1";
     pub const ZAI: &str = "https://api.z.ai/api/paas/v4";
-    pub const MINIMAX: &str = "https://api.minimax.io/v1";
-    pub const MINIMAX_CN: &str = "https://api.minimaxi.com/v1";
+    pub const MINIMAX: &str = crate::provider_profiles::MINIMAX_BASE_URL;
+    pub const MINIMAX_CN: &str = crate::provider_profiles::MINIMAX_CN_BASE_URL;
     pub const NOVITA: &str = "https://api.novita.ai/openai/v1";
     pub const NVIDIA: &str = "https://integrate.api.nvidia.com/v1";
     pub const ARCEE: &str = "https://api.arcee.ai/api/v1";
@@ -127,7 +127,7 @@ impl AuxiliaryMainRuntime {
 /// * `HERMES_OPENAI_API_KEY` (+ optional `OPENAI_BASE_URL`) → registers a
 ///   `custom` candidate (`OPENAI_API_KEY` kept as legacy fallback)
 /// * `ZAI_API_KEY`, `KIMI_API_KEY`, `MINIMAX_API_KEY`, `GEMINI_API_KEY` →
-///   register direct-key candidates (OpenAI-compatible base URLs)
+///   register direct-key candidates at their default addresses
 ///
 /// Order matches Python: OpenRouter > Custom > Anthropic > direct keys.
 pub fn build_default_auxiliary_client(
@@ -410,13 +410,6 @@ fn build_main_runtime_candidate(
             }
             Arc::new(provider)
         }
-        "minimax" => {
-            let mut provider = MiniMaxProvider::new(api_key).with_model(model);
-            if let Some(url) = base_url {
-                provider = provider.with_base_url(url);
-            }
-            Arc::new(provider)
-        }
         "copilot" | "copilot-acp" => {
             let provider = CopilotProvider::new(
                 base_url.unwrap_or_else(|| "https://api.githubcopilot.com".to_string()),
@@ -431,7 +424,7 @@ fn build_main_runtime_candidate(
         }
         _ => {
             let url = resolve_direct_main_base_url(label, base_url)?;
-            Arc::new(direct_key_provider(label, url, api_key, model))
+            direct_key_client(label, &url, &api_key, model)
         }
     };
 
@@ -460,6 +453,7 @@ fn canonical_provider_label(provider: &str) -> String {
         "deep-infra" | "deepinfra-ai" => "deepinfra".to_string(),
         "fireworks-ai" | "fw" => "fireworks".to_string(),
         "solar" => "upstage".to_string(),
+        "minimax_cn" => "minimax-cn".to_string(),
         "mimo" | "xiaomi-mimo" => "xiaomi".to_string(),
         "tencent" | "tokenhub" | "tencent-cloud" | "tencentmaas" => "tencent-tokenhub".to_string(),
         local if crate::local_backends::local_backend_spec(local).is_some() => {
@@ -633,8 +627,7 @@ fn register_direct_key(
             return;
         }
     };
-    let provider: Arc<dyn LlmProvider> =
-        Arc::new(direct_key_provider(label, base_url, key, default_model));
+    let provider = direct_key_client(label, base_url, key, default_model);
     add_candidate(
         builder,
         ProviderCandidate::new(
@@ -644,6 +637,20 @@ fn register_direct_key(
         ),
     );
     summary.registered.push(label.to_string());
+}
+
+/// The auxiliary client for `label`: OpenAI-compatible, except that a MiniMax
+/// address picks its own format.
+fn direct_key_client(
+    label: &str,
+    base_url: &str,
+    api_key: &str,
+    model: &str,
+) -> Arc<dyn LlmProvider> {
+    match label {
+        "minimax" | "minimax-cn" => minimax_provider(api_key, model, Some(base_url), None),
+        _ => Arc::new(direct_key_provider(label, base_url, api_key, model)),
+    }
 }
 
 /// An OpenAI-compatible auxiliary provider. GMI, xAI and Together keep their profile so
@@ -793,6 +800,83 @@ mod tests {
             assert_eq!(unset, None, "{label}");
             assert_eq!(set.as_deref(), Some("fixture-key"), "{label}");
         }
+    }
+
+    #[tokio::test]
+    async fn minimax_helper_calls_follow_the_address() {
+        use hermes_core::Message;
+        use serde_json::json;
+        use wiremock::matchers::{header, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        for (route, reply) in [
+            (
+                "/anthropic/v1/messages",
+                json!({
+                    "role": "assistant",
+                    "model": "MiniMax-M3",
+                    "content": [{"type": "text", "text": "Helped"}],
+                    "stop_reason": "end_turn"
+                }),
+            ),
+            (
+                "/v1/chat/completions",
+                json!({"choices": [{
+                    "message": {"role": "assistant", "content": "Helped"},
+                    "finish_reason": "stop"
+                }]}),
+            ),
+        ] {
+            Mock::given(method("POST"))
+                .and(path(route))
+                .and(header("authorization", "Bearer fixture-only"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(reply))
+                .expect(5)
+                .mount(&server)
+                .await;
+        }
+
+        for saved in ["/anthropic", "/v1"] {
+            let base = format!("{}{saved}", server.uri());
+            let mut clients = Vec::new();
+            for provider in ["minimax", "minimax-cn", "minimax_cn"] {
+                let main = AuxiliaryMainRuntime::new(provider, "MiniMax-M3")
+                    .with_base_url(&base)
+                    .with_api_key("fixture-only");
+                let label = canonical_provider_label(provider);
+                let candidate = build_main_runtime_candidate(&label, "MiniMax-M3", &main)
+                    .expect("main runtime candidate");
+                clients.push(candidate.provider);
+            }
+            for label in ["minimax", "minimax-cn"] {
+                clients.push(direct_key_client(
+                    label,
+                    &base,
+                    "fixture-only",
+                    "MiniMax-M3",
+                ));
+            }
+            for client in clients {
+                let reply = client
+                    .chat_completion(&[Message::user("Help")], &[], None, None, None, None)
+                    .await
+                    .expect("helper reply");
+                assert_eq!(reply.message.content.as_deref(), Some("Helped"), "{saved}");
+            }
+        }
+    }
+
+    #[test]
+    fn minimax_helper_calls_default_to_the_documented_address() {
+        assert_eq!(
+            default_base_url("minimax"),
+            Some("https://api.minimax.io/anthropic")
+        );
+        assert_eq!(
+            default_base_url("minimax-cn"),
+            Some("https://api.minimaxi.com/anthropic")
+        );
     }
 
     #[test]

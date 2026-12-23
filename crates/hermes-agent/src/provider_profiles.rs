@@ -126,6 +126,7 @@ pub const ALIBABA_TOKEN_PLAN_CN_BASE_URL: &str =
     "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1";
 pub const GOOGLE_GEMINI_CLI_BASE_URL: &str = "cloudcode-pa://google";
 pub const AI_GATEWAY_BASE_URL: &str = "https://ai-gateway.vercel.sh/v1";
+pub const MINIMAX_BASE_URL: &str = "https://api.minimax.io/anthropic";
 pub const MINIMAX_CN_BASE_URL: &str = "https://api.minimaxi.com/anthropic";
 pub const NOVITA_BASE_URL: &str = "https://api.novita.ai/openai/v1";
 pub const XAI_BASE_URL: &str = "https://api.x.ai/v1";
@@ -415,7 +416,7 @@ pub fn normalize_runtime_provider_name(provider: &str) -> String {
         "step" | "step-plan" => "stepfun".to_string(),
         "moonshot" | "kimi-coding" | "kimi-coding-cn" => "kimi".to_string(),
         name if is_dashscope_runtime_alias(name) => "qwen".to_string(),
-        "minimax-cn" => "minimax".to_string(),
+        "minimax-cn" | "minimax_cn" => "minimax".to_string(),
         "novita-ai" | "novitaai" => "novita".to_string(),
         "glm" | "z-ai" | "z_ai" | "zhipu" => "zai".to_string(),
         "aigateway" | "vercel" => "ai-gateway".to_string(),
@@ -520,6 +521,7 @@ pub fn provider_default_base_url(provider: &str) -> Option<&'static str> {
         "kimi-coding" => Some(KIMI_CODE_BASE_URL),
         "kimi" | "moonshot" => Some(KIMI_LEGACY_BASE_URL),
         "kimi-coding-cn" => Some(KIMI_CN_BASE_URL),
+        "minimax" => Some(MINIMAX_BASE_URL),
         "minimax-cn" | "minimax_cn" => Some(MINIMAX_CN_BASE_URL),
         "novita" | "novita-ai" | "novitaai" => Some(NOVITA_BASE_URL),
         "xai" => Some(XAI_BASE_URL),

@@ -7,7 +7,7 @@ use hermes_agent::provider::{
 };
 use hermes_agent::provider_profiles::{self, COPILOT_BASE_URL, STEPFUN_BASE_URL};
 use hermes_agent::providers_extra::{
-    CopilotProvider, KimiProvider, MiniMaxProvider, NousProvider, QwenProvider,
+    minimax_provider_with_policy, CopilotProvider, KimiProvider, NousProvider, QwenProvider,
 };
 use hermes_core::{AgentError, LlmProvider};
 
@@ -40,7 +40,8 @@ pub(crate) fn build_explicit_api_key_provider(
 ) -> Result<Arc<dyn LlmProvider>, AgentError> {
     let timeout = Some(timeout_secs as f64);
     if let Some(url) = base_url.as_deref().filter(|_| {
-        transport_policy == HttpTransportPolicy::LocalOnly && runtime_provider != "anthropic"
+        transport_policy == HttpTransportPolicy::LocalOnly
+            && !matches!(runtime_provider, "anthropic" | "minimax")
     }) {
         return Ok(Arc::new(
             GenericProvider::new(url.to_string(), api_key, model)
@@ -104,16 +105,13 @@ pub(crate) fn build_explicit_api_key_provider(
             }
             Ok(Arc::new(p))
         }
-        "minimax" => {
-            let mut p = MiniMaxProvider::new(api_key)
-                .with_model(model)
-                .with_optional_request_timeout_seconds(timeout)
-                .with_transport_policy(transport_policy)?;
-            if let Some(url) = base_url {
-                p = p.with_base_url(url);
-            }
-            Ok(Arc::new(p))
-        }
+        "minimax" => minimax_provider_with_policy(
+            api_key,
+            model,
+            base_url.as_deref(),
+            timeout,
+            transport_policy,
+        ),
         "gemini" => {
             let url = base_url
                 .as_deref()

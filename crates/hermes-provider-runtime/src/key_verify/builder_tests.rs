@@ -1,13 +1,20 @@
+use futures::StreamExt;
 use hermes_agent::provider::{GenericProvider, HttpTransportPolicy};
-use hermes_core::AgentError;
+use hermes_config::{GatewayConfig, LlmProviderConfig};
+use hermes_core::{AgentError, LlmProvider, Message};
+use serde_json::json;
+use wiremock::matchers::{body_partial_json, method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::builder::build_explicit_api_key_provider;
 use super::{
-    verification_error_result, verify_built_provider, verify_transport_policy,
-    ApiKeyVerificationStatus,
+    verification_error_result, verify_api_key, verify_built_provider, verify_transport_policy,
+    ApiKeyVerificationRequest, ApiKeyVerificationStatus,
 };
-use crate::finish_local_provider;
 use crate::local_policy::{sanitize_url_for_diagnostic, CloudEscalationPolicy};
+use crate::{build_provider_with_policy, finish_local_provider};
+
+const MINIMAX_KEY: &str = "mm-fixture-key";
 
 #[test]
 fn build_explicit_api_key_provider_covers_all_supported_adapters() {
@@ -160,4 +167,165 @@ async fn finish_local_provider_maps_err_to_blocked_provider() {
         .await
         .unwrap_err();
     assert!(err.to_string().contains("simulated transport failure"));
+}
+
+/// Answers both MiniMax formats, each only at its own path.
+async fn minimax_server() -> MockServer {
+    let server = MockServer::start().await;
+    for (route, reply, events) in [
+        (
+            "/anthropic/v1/messages",
+            json!({
+                "role": "assistant",
+                "model": "MiniMax-M3",
+                "content": [{"type": "text", "text": "pong"}],
+                "stop_reason": "end_turn"
+            }),
+            concat!(
+                "event: content_block_delta\n",
+                "data: {\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"pong\"}}\n\n",
+                "event: message_stop\n",
+                "data: {\"type\":\"message_stop\"}\n\n"
+            ),
+        ),
+        (
+            "/v1/chat/completions",
+            json!({"choices": [{
+                "message": {"role": "assistant", "content": "pong"},
+                "finish_reason": "stop"
+            }]}),
+            concat!(
+                "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"pong\"}}]}\n\n",
+                "data: [DONE]\n\n"
+            ),
+        ),
+    ] {
+        Mock::given(method("POST"))
+            .and(path(route))
+            .and(body_partial_json(json!({"stream": true})))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(events, "text/event-stream"))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(route))
+            .respond_with(ResponseTemplate::new(200).set_body_json(reply))
+            .with_priority(2)
+            .mount(&server)
+            .await;
+    }
+    server
+}
+
+fn minimax_key_test(provider: &str, base_url: Option<String>) -> ApiKeyVerificationRequest {
+    ApiKeyVerificationRequest {
+        provider: provider.to_string(),
+        api_key: MINIMAX_KEY.to_string(),
+        model: Some("MiniMax-M3".to_string()),
+        base_url,
+        allow_custom_base_url: true,
+        timeout_seconds: Some(5),
+        cloud_escalation: CloudEscalationPolicy::Never,
+    }
+}
+
+async fn assert_chats_and_streams(provider: &dyn LlmProvider) {
+    let messages = [Message::user("ping")];
+    let reply = provider
+        .chat_completion(&messages, &[], None, None, None, None)
+        .await
+        .unwrap();
+    assert_eq!(reply.message.content.as_deref(), Some("pong"));
+    let streamed: String = provider
+        .chat_completion_stream(&messages, &[], None, None, None, None)
+        .collect::<Vec<_>>()
+        .await
+        .into_iter()
+        .filter_map(|chunk| chunk.unwrap().delta?.content)
+        .collect();
+    assert_eq!(streamed, "pong");
+}
+
+/// Chats, streams and tests the key at `<server><saved>`, and checks that
+/// every request went to `route` with the key as a bearer token.
+async fn assert_minimax_requests(saved: &str, route: &str) {
+    for provider in ["minimax", "minimax-cn", "minimax_cn"] {
+        let server = minimax_server().await;
+        let address = format!("{}{saved}", server.uri());
+        let mut config = GatewayConfig::default();
+        config.llm_providers.insert(
+            provider.to_string(),
+            LlmProviderConfig {
+                api_key: Some(MINIMAX_KEY.to_string()),
+                base_url: Some(address.clone()),
+                ..Default::default()
+            },
+        );
+        for policy in [CloudEscalationPolicy::Allow, CloudEscalationPolicy::Never] {
+            let model = format!("{provider}:MiniMax-M3");
+            let built = build_provider_with_policy(&config, &model, None, policy);
+            assert_chats_and_streams(built.as_ref()).await;
+        }
+
+        let result = verify_api_key(&minimax_key_test(provider, Some(address.clone()))).await;
+        assert_eq!(result.status, ApiKeyVerificationStatus::Valid, "{provider}");
+        // A key test at a remote address uses this transport instead.
+        let built = build_explicit_api_key_provider(
+            "minimax",
+            MINIMAX_KEY,
+            "MiniMax-M3",
+            Some(address),
+            5,
+            HttpTransportPolicy::NoRedirect,
+        )
+        .unwrap();
+        assert_chats_and_streams(built.as_ref()).await;
+
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 7);
+        for request in requests {
+            assert_eq!(request.url.path(), route, "{provider}");
+            assert_eq!(
+                request.headers["authorization"],
+                format!("Bearer {MINIMAX_KEY}").as_str()
+            );
+            assert!(!request.headers.contains_key("x-api-key"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn minimax_at_a_saved_anthropic_address_sends_messages_requests() {
+    assert_minimax_requests("/anthropic", "/anthropic/v1/messages").await;
+}
+
+#[tokio::test]
+async fn minimax_at_a_saved_v1_address_keeps_chat_completions() {
+    assert_minimax_requests("/v1", "/v1/chat/completions").await;
+}
+
+#[tokio::test]
+async fn minimax_key_test_without_an_address_uses_the_documented_host() {
+    // The local-only policy names the address and sends nothing.
+    for (provider, host) in [
+        ("minimax", "'https://api.minimax.io'"),
+        ("minimax-cn", "'https://api.minimaxi.com'"),
+    ] {
+        let result = verify_api_key(&minimax_key_test(provider, None)).await;
+        assert_eq!(result.status, ApiKeyVerificationStatus::BlockedByPolicy);
+        assert!(result.message.contains(host), "{}", result.message);
+    }
+}
+
+#[tokio::test]
+async fn minimax_key_test_hides_a_rejected_key() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(401).set_body_string(MINIMAX_KEY))
+        .mount(&server)
+        .await;
+    let address = format!("{}/anthropic", server.uri());
+    let result = verify_api_key(&minimax_key_test("minimax", Some(address))).await;
+    assert_eq!(result.status, ApiKeyVerificationStatus::Unauthorized);
+    assert!(!result.message.contains(MINIMAX_KEY));
 }

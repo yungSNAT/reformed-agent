@@ -16,7 +16,8 @@ use hermes_agent::provider::{
 };
 use hermes_agent::provider_profiles;
 use hermes_agent::providers_extra::{
-    CopilotProvider, KimiProvider, MiniMaxProvider, NousProvider, QwenProvider,
+    minimax_provider, minimax_provider_with_policy, CopilotProvider, KimiProvider, NousProvider,
+    QwenProvider,
 };
 use hermes_agent::vertex::{
     has_vertex_credentials, VertexProvider, VERTEX_AUTH_SOURCE, VERTEX_PROVIDER_ID,
@@ -969,6 +970,16 @@ pub(crate) fn build_provider_with_managed_policy(
                 .with_transport_policy(HttpTransportPolicy::LocalOnly);
             return finish_local_provider(built, model_name);
         }
+        if runtime_provider == "minimax" {
+            let built = minimax_provider_with_policy(
+                &api_key,
+                model_name.as_str(),
+                Some(&local_url),
+                request_timeout_seconds,
+                HttpTransportPolicy::LocalOnly,
+            );
+            return finish_local_client(built, model_name);
+        }
         let built = GenericProvider::new(local_url, &api_key, model_name.as_str())
             .with_optional_request_timeout_seconds(request_timeout_seconds)
             .with_provider_profile(runtime_provider.as_str())
@@ -1078,15 +1089,12 @@ pub(crate) fn build_provider_with_managed_policy(
             }
             Arc::new(p)
         }
-        "minimax" => {
-            let mut p = MiniMaxProvider::new(&api_key)
-                .with_model(model_name.as_str())
-                .with_optional_request_timeout_seconds(request_timeout_seconds);
-            if let Some(url) = base_url {
-                p = p.with_base_url(url);
-            }
-            Arc::new(p)
-        }
+        "minimax" => minimax_provider(
+            &api_key,
+            model_name.as_str(),
+            base_url.as_deref(),
+            request_timeout_seconds,
+        ),
         "gemini" => {
             let url = base_url
                 .as_deref()
@@ -1189,8 +1197,15 @@ pub(crate) fn finish_local_provider<P: LlmProvider + 'static>(
     built: Result<P, AgentError>,
     model: String,
 ) -> Arc<dyn LlmProvider> {
+    finish_local_client(built.map(|p| Arc::new(p) as Arc<dyn LlmProvider>), model)
+}
+
+fn finish_local_client(
+    built: Result<Arc<dyn LlmProvider>, AgentError>,
+    model: String,
+) -> Arc<dyn LlmProvider> {
     match built {
-        Ok(p) => Arc::new(p),
+        Ok(p) => p,
         Err(e) => Arc::new(CloudEscalationBlockedProvider {
             model,
             reason: e.to_string(),

@@ -152,7 +152,7 @@ fn provider_default_http_base_urls_cover_all_families() {
         ("nous", "https://inference-api.nousresearch.com/v1"),
         ("openrouter", "https://openrouter.ai/api/v1"),
         ("or", "https://openrouter.ai/api/v1"),
-        ("minimax", "https://api.minimax.chat/v1"),
+        ("minimax", "https://api.minimax.io/anthropic"),
         ("minimax-cn", "https://api.minimaxi.com/anthropic"),
         (
             "qwen-oauth",

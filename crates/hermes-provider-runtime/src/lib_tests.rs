@@ -1192,6 +1192,41 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn minimax_without_a_saved_address_chats_at_the_documented_host() {
+        // The local-only policy names the address a chat would use and sends nothing.
+        let built = {
+            let _guard = env_test_lock();
+            let env_vars = ["MINIMAX_BASE_URL", "MINIMAX_CN_BASE_URL"];
+            let _env = EnvSnapshot::capture(&env_vars);
+            for env_var in env_vars {
+                std::env::remove_var(env_var);
+            }
+            [
+                ("minimax", "'https://api.minimax.io'"),
+                ("minimax-cn", "'https://api.minimaxi.com'"),
+                ("minimax_cn", "'https://api.minimaxi.com'"),
+            ]
+            .map(|(provider, host)| {
+                let built = build_provider_with_policy(
+                    &GatewayConfig::default(),
+                    &format!("{provider}:MiniMax-M3"),
+                    None,
+                    CloudEscalationPolicy::Never,
+                );
+                (built, host)
+            })
+        };
+        for (built, host) in built {
+            let err = built
+                .chat_completion(&[], &[], None, None, None, None)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(host), "{err}");
+        }
+    }
+
     #[test]
     fn provider_default_base_url_supports_upstream_aliases() {
         assert_eq!(

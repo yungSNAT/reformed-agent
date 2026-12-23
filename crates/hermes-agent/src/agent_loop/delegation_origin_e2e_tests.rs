@@ -10,7 +10,7 @@ use hermes_core::{
     AgentError, LlmProvider, LlmResponse, Message, StreamChunk, ToolSchema, UsageStats,
 };
 use serde_json::json;
-use wiremock::matchers::{method, path};
+use wiremock::matchers::{body_partial_json, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::agent_loop::delegation_origin::INVALID_DELEGATION_BASE_URL_ERR;
@@ -415,6 +415,123 @@ fn same_origin_default_port_inherits_oauth_and_custom_without_baseline_fails_clo
     drop(env_guard);
     assert!(std::env::var(CUSTOM_ENV).as_deref() == Ok("prior-custom-env"));
     std::env::remove_var(CUSTOM_ENV);
+}
+
+/// Builds a subagent client for each MiniMax name at `<server><saved>`.
+fn minimax_subagents(server: &MockServer, saved: &str, key: &str) -> Vec<Arc<dyn LlmProvider>> {
+    let home = tempfile::tempdir().expect("tempdir");
+    ["minimax", "minimax-cn", "minimax_cn"]
+        .map(|provider| {
+            make_single_provider_agent(
+                home.path(),
+                provider,
+                RuntimeProviderConfig {
+                    base_url: Some(format!("{}{saved}", server.uri())),
+                    api_key: Some(key.to_string()),
+                    ..Default::default()
+                },
+                None,
+            )
+            .build_delegation_runtime_provider(provider, "MiniMax-M3", None, None)
+            .expect("subagent client builds")
+        })
+        .into()
+}
+
+#[tokio::test]
+async fn minimax_subagent_at_a_saved_anthropic_address_sends_messages_requests() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/anthropic/v1/messages"))
+        .and(body_partial_json(json!({"stream": true})))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            concat!(
+                "event: content_block_delta\n",
+                "data: {\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\n",
+                "event: message_stop\n",
+                "data: {\"type\":\"message_stop\"}\n\n"
+            ),
+            "text/event-stream",
+        ))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/anthropic/v1/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "role": "assistant",
+            "model": "MiniMax-M3",
+            "content": [{"type": "text", "text": "ok"}],
+            "stop_reason": "end_turn"
+        })))
+        .with_priority(2)
+        .mount(&server)
+        .await;
+    let key = dyn_secret("minimax");
+
+    for built in minimax_subagents(&server, "/anthropic", &key) {
+        let messages = [Message::user("hi")];
+        let reply = built
+            .chat_completion(&messages, &[], None, None, None, None)
+            .await
+            .expect("subagent chat succeeds");
+        assert_eq!(reply.message.content.as_deref(), Some("ok"));
+        let streamed: String = built
+            .chat_completion_stream(&messages, &[], None, None, None, None)
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .filter_map(|chunk| chunk.expect("stream chunk").delta?.content)
+            .collect();
+        assert_eq!(streamed, "ok");
+    }
+
+    let requests = server.received_requests().await.expect("requests");
+    assert_eq!(requests.len(), 6);
+    for request in requests {
+        assert_eq!(request.url.path(), "/anthropic/v1/messages");
+        assert_eq!(
+            request.headers["authorization"].to_str().ok(),
+            Some(format!("Bearer {key}").as_str())
+        );
+        // The key goes out once, as the bearer token.
+        assert!(!request.headers.contains_key("x-api-key"));
+        // Anthropic's format requires `max_tokens`.
+        let body: serde_json::Value = request.body_json().expect("json body");
+        assert!(body["max_tokens"].is_u64());
+    }
+}
+
+#[tokio::test]
+async fn minimax_subagent_at_a_saved_v1_address_keeps_chat_completions() {
+    let server = MockServer::start().await;
+    mount_chat_ok(&server, "/v1/chat/completions").await;
+
+    for built in minimax_subagents(&server, "/v1", &dyn_secret("minimax")) {
+        let reply = built
+            .chat_completion(&[Message::user("hi")], &[], None, None, None, None)
+            .await
+            .expect("subagent chat succeeds");
+        assert_eq!(reply.message.content.as_deref(), Some("ok"));
+    }
+}
+
+#[test]
+fn minimax_subagent_without_a_saved_address_uses_the_documented_host() {
+    let _env_lock = super::tests::env_test_lock();
+    let _env = ScopedEnvVars::apply(&["MINIMAX_BASE_URL", "MINIMAX_CN_BASE_URL"], &[]);
+    let agent = make_agent(AgentConfig::default(), None);
+    for (provider, url) in [
+        ("minimax", "https://api.minimax.io/anthropic"),
+        ("minimax-cn", "https://api.minimaxi.com/anthropic"),
+        ("minimax_cn", "https://api.minimaxi.com/anthropic"),
+    ] {
+        assert_eq!(
+            agent.resolve_runtime_base_url(provider, None).as_deref(),
+            Some(url),
+            "{provider}"
+        );
+    }
 }
 
 #[tokio::test]
