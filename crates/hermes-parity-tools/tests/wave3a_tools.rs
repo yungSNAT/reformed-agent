@@ -262,6 +262,8 @@ esac
             .env_clear()
             .env("PATH", &fixture_bin)
             .env("FIXTURE_CURL_MODE", mode)
+            .env("CONTEXTLATTICE_ORCHESTRATOR_URL", "")
+            .env("MEMMCP_ORCHESTRATOR_URL", "https://fixture.invalid")
             .envs(Some("LLVM_PROFILE_FILE").zip(std::env::var_os("LLVM_PROFILE_FILE")))
             .current_dir(&repo)
             .args(["publish-automation-summary", "--repo-root"])
@@ -269,8 +271,6 @@ esac
             .args([
                 "--sink-order",
                 "contextlattice,local",
-                "--contextlattice-url",
-                "https://fixture.invalid",
                 "--context-api-key",
                 "",
                 "--preformatted-markdown",
@@ -336,7 +336,7 @@ fn publish_automation_summary_handles_stdout_json_hyphen_flags_and_py_metadata()
         .env_remove("AUTOMATION_SUMMARY_CONTEXT_API_KEY")
         .env_remove("CONTEXTLATTICE_API_KEY")
         .env("CONTEXTLATTICE_ORCHESTRATOR_URL", "")
-        .env("MEMMCP_ORCHESTRATOR_URL", "http://127.0.0.1:9")
+        .env("MEMMCP_ORCHESTRATOR_URL", "http://127.0.0.1:9/secret-token")
         .args([
             "publish-automation-summary",
             "--repo-root",
@@ -365,7 +365,7 @@ fn publish_automation_summary_handles_stdout_json_hyphen_flags_and_py_metadata()
     assert_eq!(parsed["ok"], true);
     assert_eq!(parsed["primary_sink"], "stdout");
     assert_eq!(parsed["metadata"]["status"], true);
-    assert_eq!(parsed["context"]["orchestrator_url"], "http://127.0.0.1:9");
+    assert!(!String::from_utf8_lossy(&stdout_json.stdout).contains("secret-token"));
     assert!(String::from_utf8_lossy(&stdout_json.stderr).contains("## - Hyphen Heading"));
 
     let log_file = root.join("rel-meta.log");

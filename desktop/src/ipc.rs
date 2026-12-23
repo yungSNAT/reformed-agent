@@ -48,6 +48,8 @@ use crate::state::ThemePreference;
 
 #[path = "ipc_connect.rs"]
 mod connect;
+#[path = "ipc_settings.rs"]
+mod settings;
 
 const ATTACH_MANAGED: &str = "Attach mode connects to the shared gateway on its own.";
 const ATTACH_RESTARTED: &str =
@@ -86,7 +88,24 @@ struct SendMessageArgs {
 /// Returns desktop version, licence, motto, and active launch metadata.
 #[tauri::command]
 pub fn app_info(state: State<'_, AppState>) -> AppInfo {
-    state.app_info()
+    let mut info = state.app_info();
+    // A reloaded WebView needs the next launch's choice, not this supervisor's startup mode.
+    if info.background.is_some() {
+        info.background = state.home_dir().as_deref().map(crate::background::read);
+    }
+    info
+}
+
+/// Saves the next launch's choice. This command never starts or stops a gateway.
+#[tauri::command]
+fn save_background(state: State<'_, AppState>, keep: bool) -> Result<(), &'static str> {
+    let home = state
+        .home_dir()
+        .filter(|_| state.background.is_some())
+        .ok_or("Background settings are unavailable for this launch.")?;
+    crate::background::save(&home, keep).map_err(
+        |_| "Could not save the background choice. Check profile permissions and try again.",
+    )
 }
 
 /// Parses and sanitises Markdown in Rust, rejecting oversized inputs.
@@ -331,7 +350,7 @@ async fn resolve_or_create_session(
     let created: Value = client
         .request("session.create", params)
         .await
-        .map_err(|err| err.to_string())?;
+        .map_err(settings::reason)?;
     created["session_id"]
         .as_str()
         .filter(|s| !s.is_empty())
@@ -400,6 +419,7 @@ async fn disconnect_generation<R: Runtime>(
 fn dispatch_sync_command<R: Runtime>(invoke: Invoke<R>) -> bool {
     let handler: fn(Invoke<R>) -> bool = tauri::generate_handler![
         app_info,
+        save_background,
         render_markdown,
         gateway_status,
         validate_gateway_url,
@@ -447,6 +467,11 @@ pub fn configure_builder<R: Runtime>(builder: Builder<R>, state: AppState) -> Bu
                         cancel_turn(app, args.session_id)
                     });
                 }
+                "session_settings" => dispatch_async(invoke, settings::session_settings),
+                "update_session_settings" => {
+                    dispatch_async(invoke, settings::update_session_settings);
+                }
+                "save_provider_key" => dispatch_async(invoke, settings::save_provider_key),
                 _ => return dispatch_sync_command(invoke),
             }
             true
@@ -456,6 +481,10 @@ pub fn configure_builder<R: Runtime>(builder: Builder<R>, state: AppState) -> Bu
 #[cfg(test)]
 #[path = "ipc_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "background_ipc_tests.rs"]
+mod background_tests;
 
 #[cfg(test)]
 #[path = "ipc_mode_tests.rs"]

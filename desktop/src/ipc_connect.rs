@@ -161,7 +161,7 @@ async fn load_gateway_token_async(
         .map_err(|err| err.to_string())
 }
 
-async fn query_setup_status(client: &RpcClient) -> Option<(bool, String, bool)> {
+pub(super) async fn query_setup_status(client: &RpcClient) -> Option<(bool, String, bool)> {
     let reply = client
         .request::<Value>("setup.status", json!({}))
         .await

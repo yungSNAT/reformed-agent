@@ -78,12 +78,16 @@ async fn run_cron(
     all: bool,
 ) -> Result<(), AgentError> {
     let data_dir = hermes_state_root(&cli).join("cron");
+    let resolved_id = job_id.or(id).filter(|s| !s.trim().is_empty());
+    // Before the folder is created: reading an empty Inbox leaves nothing behind.
+    if action.as_deref() == Some("inbox") {
+        return cron_inbox::show(&data_dir, resolved_id.as_deref(), &mut std::io::stdout());
+    }
     tokio::fs::create_dir_all(&data_dir)
         .await
         .map_err(|e| AgentError::Io(format!("cron dir {}: {}", data_dir.display(), e)))?;
     let sched = cron_scheduler_for_data_dir(data_dir.clone());
     sched.load_persisted_jobs().await.map_err(cron_cli_error)?;
-    let resolved_id = job_id.or(id).filter(|s| !s.trim().is_empty());
 
     match action.as_deref().unwrap_or("list") {
         "list" => {
@@ -352,7 +356,7 @@ async fn run_cron(
         }
         other => {
             return Err(AgentError::Config(format!(
-                "Unknown cron action: {} (use list|create|edit|pause|resume|run|remove|delete|history|status|tick)",
+                "Unknown cron action: {} (use list|create|edit|pause|resume|run|remove|delete|history|status|tick|inbox)",
                 other
             )));
         }
@@ -530,7 +534,7 @@ async fn run_webhook(
             }
             println!("Webhooks ({}):", path.display());
             for w in &store.webhooks {
-                println!("  {}  {}  {}", w.id, w.url, w.created_at);
+                println!("  {}  {}  {}", w.id, redact_url_origin(&w.url), w.created_at);
             }
         }
         "subscribe" => {
@@ -608,7 +612,7 @@ async fn run_webhook(
             };
             store.webhooks.push(rec.clone());
             hermes_cli::webhook_delivery::save_webhook_store(&path, &store)?;
-            println!("Added webhook {} -> {}", rec.id, rec.url);
+            println!("Added webhook {} -> {}", rec.id, redact_url_origin(&url));
         }
         "remove" | "rm" => {
             if let Some(route) = name.filter(|s| !s.trim().is_empty()) {
@@ -667,7 +671,7 @@ async fn run_webhook(
             let (status, text) =
                 hermes_cli::webhook_delivery::send_signed_webhook_test(&target_url, &sig, body)
                     .await?;
-            println!("Test POST {} -> {}", target_url, status);
+            println!("Test POST {} -> {}", redact_url_origin(&target_url), status);
             if !text.trim().is_empty() {
                 println!("{}", text);
             }
@@ -779,7 +783,8 @@ fn cron_home_channel_env_vars(platform: &str) -> &'static [&'static str] {
         "whatsapp" => &["WHATSAPP_HOME_CHANNEL"],
         "whatsapp_cloud" => &["WHATSAPP_CLOUD_HOME_CHANNEL"],
         "signal" => &["SIGNAL_HOME_CHANNEL"],
-        "matrix" => &["MATRIX_HOME_ROOM", "MATRIX_HOME_CHANNEL"],
+        // Setup saves the home room as `room_id`, which startup copies to `MATRIX_ROOM_ID`.
+        "matrix" => &["MATRIX_HOME_ROOM", "MATRIX_HOME_CHANNEL", "MATRIX_ROOM_ID"],
         "mattermost" => &["MATTERMOST_HOME_CHANNEL"],
         "google_chat" => &["GOOGLE_CHAT_HOME_CHANNEL"],
         "line" => &["LINE_HOME_CHANNEL"],

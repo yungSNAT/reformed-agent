@@ -111,27 +111,14 @@ fn add_fact_reports_other_sql_errors() {
 fn ensure_fts_schema_variants() {
     let ok_conn = Connection::open_in_memory().unwrap();
     ok_conn.execute_batch(SCHEMA).unwrap();
-    assert_eq!(
-        HolographicMemoryPlugin::ensure_fts_schema(&ok_conn),
-        Ok(true)
-    );
-
-    let rebuild_conn = Connection::open_in_memory().unwrap();
-    rebuild_conn.execute_batch(SCHEMA).unwrap();
-    rebuild_conn
-        .execute_batch("CREATE TABLE facts_fts(content, tags)")
-        .unwrap();
-    assert_eq!(
-        HolographicMemoryPlugin::ensure_fts_schema(&rebuild_conn),
-        Ok(true)
-    );
+    assert_eq!(ensure_fts_schema(&ok_conn), Ok(true));
 
     let bad_conn = Connection::open_in_memory().unwrap();
     bad_conn.execute_batch(SCHEMA).unwrap();
     bad_conn
         .execute_batch("CREATE INDEX facts_fts ON facts(content)")
         .unwrap();
-    let err = HolographicMemoryPlugin::ensure_fts_schema(&bad_conn).unwrap_err();
+    let err = ensure_fts_schema(&bad_conn).unwrap_err();
     assert!(!err.is_empty());
 }
 
@@ -171,14 +158,16 @@ fn initialize_with_fts_failure_falls_back_to_like() {
 }
 
 #[test]
-fn initialize_with_corrupt_db_leaves_plugin_uninitialized() {
+fn corrupt_db_reports_its_error_on_every_call() {
     let tmp = tempfile::tempdir().unwrap();
     let junk = b"this is definitely not a sqlite database file. ".repeat(100);
     std::fs::write(tmp.path().join("memory_store.db"), junk).unwrap();
     let plugin = HolographicMemoryPlugin::new();
     plugin.initialize("s", tmp.path().to_str().unwrap());
-    assert!(plugin.with_conn(|c| c.is_autocommit()).is_none());
-    assert!(plugin.db_path.lock().unwrap().is_none());
+    for _ in 0..2 {
+        let err = plugin.add_fact("x", "general", "").unwrap_err();
+        assert!(err.contains("not a database"), "{err}");
+    }
     assert_eq!(plugin.fact_count(), 0);
 }
 

@@ -65,6 +65,7 @@ const CURRENT_THREAD_CLI_CASES: &[&[&str]] = &[
     &["reformed", "cron", "list"],
     &["reformed", "cron", "status"],
     &["reformed", "cron", "history"],
+    &["reformed", "cron", "inbox"],
     &["reformed", "-z", "ignored", "policy"],
     &["reformed", "-z", "ignored", "storage"],
 ];

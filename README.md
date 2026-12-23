@@ -206,10 +206,16 @@ If the v0.25.0 AppImage reports that `GLIBC_2.43` is missing, download
 [v0.25.1](./docs/releases/v0.25.1.md) or later. The v0.25.1 desktop and
 bundled engine both run on Ubuntu 24.04 with glibc 2.39.
 
-The AppImage needs `libxkbcommon-x11` to open a window under X11.
-If it reports a missing `libxkbcommon-x11.so` on Debian or Ubuntu, install the
-`libxkbcommon-x11-0` package via `apt install libxkbcommon-x11-0` (with administrator privileges). Then launch the app from the download
-directory.
+From [v0.26.0](./docs/releases/v0.26.0.md) the app draws its window with the
+system web view:
+
+- **Linux:** the AppImage needs WebKitGTK 4.1 from the system. On Debian or
+  Ubuntu, install it with `apt install libwebkit2gtk-4.1-0` (with
+  administrator privileges). Then launch the app from the download directory.
+- **Windows:** the app needs the WebView2 Runtime. Windows 11 includes it. If
+  the app does not open on Windows 10, install the WebView2 Runtime from
+  Microsoft.
+- **macOS:** no extra package is needed.
 
 ```bash
 chmod +x reformed-desktop-linux-x86_64.AppImage

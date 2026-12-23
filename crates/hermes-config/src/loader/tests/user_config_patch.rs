@@ -258,6 +258,26 @@ fn config_set_accepts_an_empty_document_and_keeps_raw_references() {
 }
 
 #[test]
+fn config_set_replaces_a_custom_provider_key_reference_with_the_new_key() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("config.yaml");
+    std::fs::write(
+        &path,
+        "custom_providers:\n  - name: tuzi\n    api_key: ${TU_ZI_API_KEY}\n    model: claude-opus-4-6\nmodel:\n  default: claude-opus-4-6\n",
+    )
+    .unwrap();
+    set_test_env("TU_ZI_API_KEY", "sk-old-secret");
+    let result = set_user_config_value(home.path(), "custom_providers.0.api_key", "sk-new-secret");
+    remove_test_env("TU_ZI_API_KEY");
+    assert!(!result.unwrap().wrote_env());
+    let saved = std::fs::read_to_string(path).unwrap();
+    assert!(saved.contains("api_key: sk-new-secret"), "{saved}");
+    assert!(!saved.contains("TU_ZI_API_KEY"), "{saved}");
+    assert!(!saved.contains("sk-old-secret"), "{saved}");
+}
+
+#[test]
 fn config_set_keeps_keys_that_yaml_can_round_trip() {
     let home = tempfile::tempdir().unwrap();
     let path = home.path().join("config.yaml");

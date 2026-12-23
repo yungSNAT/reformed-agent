@@ -225,7 +225,6 @@ wrong|website/docs/user-guide/messaging/wecom.md|WECOM_GROUP_POLICY
 wrong|website/docs/user-guide/messaging/wecom.md|WECOM_SECRET
 wrong|website/docs/user-guide/messaging/wecom.md|WECOM_WEBSOCKET_URL
 wrong|website/docs/user-guide/messaging/weixin.md|WEIXIN_SPLIT_MULTILINE_MESSAGES
-wrong|website/docs/user-guide/messaging/whatsapp.md|WHATSAPP_DEBUG
 wrong|website/docs/user-guide/messaging/yuanbao.md|DM_POLICY
 wrong|website/docs/user-guide/messaging/yuanbao.md|GROUP_POLICY
 wrong|website/docs/user-guide/messaging/yuanbao.md|HERMES_LOG_LEVEL
