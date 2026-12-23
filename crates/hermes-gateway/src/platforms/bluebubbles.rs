@@ -352,7 +352,7 @@ mod tests {
         check_link_fallback(paths.0, paths.1, |server_url, proxy| {
             BlueBubblesAdapter::new(BlueBubblesConfig {
                 server_url,
-                password: "fixture".into(),
+                password: concat!("fixture", "-only").into(),
                 proxy,
             })
             .unwrap()
