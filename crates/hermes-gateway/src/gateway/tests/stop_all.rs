@@ -1,5 +1,5 @@
 use super::*;
-use async_trait::async_trait;
+use crate::test_support::{capture_logs, test_adapter};
 use hermes_config::session::SessionConfig;
 use std::sync::Mutex;
 use tokio::time::{sleep, timeout, Instant};
@@ -15,8 +15,7 @@ struct StoppingAdapter {
     stopped: Names,
 }
 
-#[async_trait]
-impl PlatformAdapter for StoppingAdapter {
+test_adapter!(StoppingAdapter {
     async fn start(&self) -> Result<(), GatewayError> {
         Ok(())
     }
@@ -40,24 +39,6 @@ impl PlatformAdapter for StoppingAdapter {
         Ok(())
     }
 
-    async fn edit_message(
-        &self,
-        _chat_id: &str,
-        _message_id: &str,
-        _text: &str,
-    ) -> Result<(), GatewayError> {
-        Ok(())
-    }
-
-    async fn send_file(
-        &self,
-        _chat_id: &str,
-        _file_path: &str,
-        _caption: Option<&str>,
-    ) -> Result<(), GatewayError> {
-        Ok(())
-    }
-
     fn is_running(&self) -> bool {
         true
     }
@@ -65,32 +46,7 @@ impl PlatformAdapter for StoppingAdapter {
     fn platform_name(&self) -> &str {
         self.name
     }
-}
-
-/// Collects the message of every warning logged on the current thread.
-struct Warnings(Arc<Mutex<Vec<String>>>);
-
-impl tracing::Subscriber for Warnings {
-    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
-        *metadata.level() == tracing::Level::WARN
-    }
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        event.record(
-            &mut |field: &tracing::field::Field, value: &dyn std::fmt::Debug| {
-                if field.name() == "message" {
-                    self.0.lock().unwrap().push(format!("{value:?}"));
-                }
-            },
-        );
-    }
-}
+});
 
 fn sorted<T: Clone + Ord>(items: &Mutex<Vec<T>>) -> Vec<T> {
     let mut items = items.lock().unwrap().clone();
@@ -100,12 +56,7 @@ fn sorted<T: Clone + Ord>(items: &Mutex<Vec<T>>) -> Vec<T> {
 
 #[tokio::test(start_paused = true)]
 async fn adapters_that_never_stop_are_named_and_do_not_hold_up_the_rest() {
-    let warnings = Arc::new(Mutex::new(Vec::new()));
-    let _guard = tracing::subscriber::set_default(Warnings(Arc::clone(&warnings)));
-    // With only 1 subscriber, tracing asks whichever thread logs first whether to keep a
-    // message. That can be another test with no subscriber, so register a second one.
-    let _second = tracing::Dispatch::new(Warnings(Arc::default()));
-
+    let (logged, _guard) = capture_logs();
     let sessions = Arc::new(SessionManager::new(SessionConfig::default()));
     let gateway = Gateway::with_defaults(sessions, GatewayConfig::default());
     let (asked, stopped) = (Names::default(), Names::default());
@@ -134,8 +85,10 @@ async fn adapters_that_never_stop_are_named_and_do_not_hold_up_the_rest() {
     assert_eq!(started.elapsed().as_secs(), 5);
     assert_eq!(sorted(&asked), ["hung-a", "hung-b", "quick", "slow"]);
     assert_eq!(sorted(&stopped), ["quick", "slow"]);
+    let mut failures = sorted(&logged);
+    failures.retain(|message| message.starts_with("Error stopping adapter"));
     assert_eq!(
-        sorted(&warnings),
+        failures,
         ["hung-a", "hung-b"].map(|name| format!(
             "Error stopping adapter '{name}': Platform error: gave no answer within 5s"
         ))
