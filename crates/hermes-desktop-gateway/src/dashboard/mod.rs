@@ -404,6 +404,20 @@ async fn not_found() -> Response {
 /// Maximum `config.yaml` size the dashboard `/status` page will read (1 MiB).
 const MAX_CONFIG_BYTES: u64 = 1 << 20;
 
+/// What `config.yaml` sets, or why it is not shown: `missing`, `too_large` or `unreadable`.
+fn read_config(home: &Path) -> Result<hermes_config::GatewayConfig, &'static str> {
+    let path = home.join("config.yaml");
+    let meta = match path.metadata() {
+        Ok(meta) if meta.is_file() => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err("missing"),
+        _ => return Err("unreadable"),
+    };
+    if meta.len() > MAX_CONFIG_BYTES {
+        return Err("too_large");
+    }
+    hermes_config::loader::load_existing_user_config_file(&path).map_err(|_| "unreadable")
+}
+
 /// Status: the version, the gateway and what `config.yaml` sets. Nothing secret is read into
 /// the page: no key, token or `.env` value, and no config error text (it can quote the file).
 async fn status_page(State(dashboard): State<Arc<Dashboard>>, headers: HeaderMap) -> Response {
@@ -417,18 +431,10 @@ async fn status_page(State(dashboard): State<Arc<Dashboard>>, headers: HeaderMap
 
 // The configuration loader and gateway process probe both use synchronous I/O.
 fn render_status(dashboard: &Dashboard) -> Response {
-    let Ok(gateway_pid) = (dashboard.gateway)(&dashboard.home) else {
-        return plain(StatusCode::INTERNAL_SERVER_ERROR);
-    };
-    let config_path = dashboard.home.join("config.yaml");
-    let config = match config_path.metadata() {
-        Ok(meta) if meta.is_file() && meta.len() <= MAX_CONFIG_BYTES => {
-            hermes_config::loader::load_existing_user_config_file(&config_path).ok()
-        }
-        _ => None,
-    };
+    let gateway = (dashboard.gateway)(&dashboard.home);
+    let config = read_config(&dashboard.home);
     let (model, platforms) = match &config {
-        Some(config) => {
+        Ok(config) => {
             let mut enabled: Vec<&str> = config
                 .platforms
                 .iter()
@@ -438,7 +444,7 @@ fn render_status(dashboard: &Dashboard) -> Response {
             enabled.sort_unstable();
             (config.model.as_deref(), enabled)
         }
-        None => (None, Vec::new()),
+        Err(_) => (None, Vec::new()),
     };
     dashboard.page(
         StatusCode::OK,
@@ -448,8 +454,9 @@ fn render_status(dashboard: &Dashboard) -> Response {
             signed_in => true,
             version => env!("CARGO_PKG_VERSION"),
             home => dashboard.home.display().to_string(),
-            gateway_pid => gateway_pid,
-            config_read => config.is_some(),
+            gateway_checked => gateway.is_ok(),
+            gateway_pid => gateway.ok().flatten(),
+            config_problem => config.as_ref().err(),
             model => model,
             platforms => platforms,
         },

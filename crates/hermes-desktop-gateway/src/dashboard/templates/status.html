@@ -1,22 +1,26 @@
 {% extends "base.html" %}
 {% block content %}
 <h1>Status</h1>
+{% if config_problem == "missing" %}
+<p>There is no <code>config.yaml</code> yet. Run <code>reformed setup</code> to create it.</p>
+{% elif config_problem == "too_large" %}
+<p class="warning"><strong>Warning:</strong> <code>config.yaml</code> is larger than 1 MiB, so the model and platforms are not shown.</p>
+{% elif config_problem %}
+<p class="warning"><strong>Warning:</strong> <code>config.yaml</code> could not be read, so the model and platforms are not shown. Run <code>reformed doctor</code> to see why.</p>
+{% endif %}
 <dl>
 <dt>Version</dt>
 <dd>{{ version }}</dd>
-<dt>Home</dt>
+<dt>Home folder</dt>
 <dd><code>{{ home }}</code></dd>
 <dt>Gateway</dt>
-<dd>{% if gateway_pid %}running (PID {{ gateway_pid }}){% else %}not running{% endif %}</dd>
-{% if config_read %}
+<dd>{% if not gateway_checked %}could not be checked. Run <code>reformed doctor</code>.{% elif gateway_pid %}running (PID {{ gateway_pid }}){% else %}not running. Start it with <code>reformed gateway run</code>.{% endif %}</dd>
+{% if not config_problem %}
 <dt>Model</dt>
-<dd>{% if model %}{{ model }}{% else %}not set{% endif %}</dd>
+<dd>{% if model %}{{ model }}{% else %}not set in <code>config.yaml</code>{% endif %}</dd>
 <dt>Platforms enabled</dt>
-<dd>{% if platforms %}{{ platforms|join(", ") }}{% else %}none{% endif %}</dd>
+<dd>{% if platforms %}{{ platforms|join(", ") }}{% else %}none in <code>config.yaml</code>{% endif %}</dd>
 {% endif %}
 </dl>
-{% if not config_read %}
-<p class="warning" role="status">config.yaml could not be read, so the model and platforms are not shown. Run <code>reformed doctor</code> to see why.</p>
-{% endif %}
-<p class="note">This page is read-only.{% if config_read %} The model and platforms come from <code>config.yaml</code>.{% endif %}</p>
+<p class="note">This page is read-only. Reload it to update.{% if not config_problem %} The model and platforms come from <code>config.yaml</code>. Environment variables can change what the gateway uses.{% endif %}</p>
 {% endblock %}

@@ -157,6 +157,7 @@ async fn a_fresh_home_serves_on_the_default_home_over_loopback_only() {
     let serve = unselected(sandbox, &["serve", "--no-open", "--port", "0"]);
     let page = dashboard_status(serve, sandbox).await;
     assert!(page.contains(".reformed-agent</code>"));
+    assert!(page.contains("reformed setup"));
     assert!(!sandbox.join(".reformed-agent/config.yaml").exists());
     assert!(!sandbox.join(".hermes").exists());
 

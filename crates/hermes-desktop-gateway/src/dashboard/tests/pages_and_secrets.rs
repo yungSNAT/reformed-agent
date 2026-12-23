@@ -98,7 +98,12 @@ async fn assert_status_page_sorts_platforms() {
                   charlie: {enabled: true}\n  alpha: {enabled: true}\n  \
                   delta: {enabled: true}\n  bravo: {enabled: true}\n";
     let page = status_page(sorted, stopped).await;
-    assert!(page.body.contains("not running"), "{}", page.body);
+    assert!(
+        page.body
+            .contains("not running. Start it with <code>reformed gateway run</code>."),
+        "{}",
+        page.body
+    );
     assert!(page.body.contains("status-model"));
     assert!(
         page.body.contains("alpha, bravo, charlie, delta, echo"),
@@ -107,6 +112,7 @@ async fn assert_status_page_sorts_platforms() {
     );
     assert!(!page.body.contains("could not be read"));
     assert!(page.body.contains("come from <code>config.yaml</code>"));
+    assert!(page.body.contains("Environment variables can change"));
 }
 
 #[tokio::test]
@@ -121,10 +127,38 @@ async fn the_status_page_shows_the_gateway_and_escapes_what_config_sets() {
     assert!(!page.body.contains("<dt>Platforms enabled</dt>"));
     assert!(page
         .body
-        .contains(r#"<p class="note">This page is read-only.</p>"#));
+        .contains(r#"<p class="note">This page is read-only. Reload it to update.</p>"#));
     let page = status_page("platforms: {}\n", stopped).await;
-    assert!(page.body.contains("not set"));
-    assert!(page.body.contains("<dd>none</dd>"));
+    assert!(page
+        .body
+        .contains("<dd>not set in <code>config.yaml</code></dd>"));
+    assert!(page
+        .body
+        .contains("<dd>none in <code>config.yaml</code></dd>"));
+}
+
+#[tokio::test]
+async fn a_missing_config_is_not_shown_as_a_fault() {
+    let served = Served::start(PLAIN_CONFIG, stopped).await;
+    let cookie = served.sign_in().await;
+    std::fs::remove_file(served.home.path().join("config.yaml")).unwrap();
+    let page = served
+        .call("GET", "/", &[("Cookie", cookie.as_str())])
+        .await;
+    served.stop().await;
+    assert_eq!(page.status, 200);
+    assert!(
+        page.body.contains("Run <code>reformed setup</code>"),
+        "{}",
+        page.body
+    );
+    assert!(!page.body.contains("Warning:"));
+    assert!(!page.body.contains("<dt>Model</dt>"));
+    // Any other failure to find the file is a fault.
+    assert_eq!(
+        read_config(Path::new("bad\0home")).err(),
+        Some("unreadable")
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -154,21 +188,27 @@ async fn status_reads_the_exact_config_limit_and_skips_one_extra_byte() {
     config.push('x');
     let page = status_page(&config, stopped).await;
     assert_eq!(page.status, 200);
-    assert!(page.body.contains("could not be read"));
+    assert!(page.body.contains("is larger than 1 MiB"));
+    assert!(!page.body.contains("could not be read"));
     assert!(!page.body.contains("size-boundary"));
 }
 
 #[tokio::test]
 async fn a_failed_probe_never_reports_the_gateway_as_stopped() {
-    let probes: [GatewayProbe; 2] = [
-        |_| panic!("fixture probe failed"),
-        |_| Err(std::io::Error::other("fixture probe failed")),
+    let probes: [(GatewayProbe, u16); 2] = [
+        (|_| panic!("fixture probe failed"), 500),
+        (|_| Err(std::io::Error::other("fixture probe failed")), 200),
     ];
-    for probe in probes {
+    for (probe, status) in probes {
         let page = status_page(PLAIN_CONFIG, probe).await;
-        assert_eq!(page.status, 500);
+        assert_eq!(page.status, status);
         assert!(!page.body.contains("not running"));
         assert!(!page.body.contains("fixture probe failed"));
+        // The rest of the page survives a probe that reports an error.
+        let rendered = status == 200;
+        assert_eq!(page.body.contains("could not be checked"), rendered);
+        assert_eq!(page.body.contains("status-model"), rendered);
+        assert_eq!(page.body.contains("Sign out"), rendered);
     }
 }
 
