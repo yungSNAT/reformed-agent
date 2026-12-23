@@ -1075,6 +1075,14 @@ llm_providers:
         for (typed, expected) in [
             ("opencode-go:opencode-go/kimi-k2.5", "opencode-go:kimi-k2.5"),
             (
+                "opencode-go:moonshotai/kimi-k2.5",
+                "opencode-go:kimi-k2.5",
+            ),
+            (
+                "opencode-zen:moonshotai/kimi-k2.5",
+                "opencode-zen:kimi-k2.5",
+            ),
+            (
                 "opencode-zen:claude-opus-4.6",
                 "opencode-zen:claude-opus-4-6",
             ),
