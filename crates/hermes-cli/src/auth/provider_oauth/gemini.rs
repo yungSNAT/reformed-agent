@@ -316,7 +316,7 @@ fn wait_for_gemini_oauth_callback(
                     respond_oauth_callback(
                         &mut stream,
                         "400 Bad Request",
-                        "<html><body><h1>Invalid callback</h1></body></html>",
+                        &crate::lumio::error_page("Invalid callback"),
                     );
                     continue;
                 };
@@ -324,7 +324,7 @@ fn wait_for_gemini_oauth_callback(
                     respond_oauth_callback(
                         &mut stream,
                         "404 Not Found",
-                        "<html><body><h1>Not found</h1></body></html>",
+                        &crate::lumio::error_page("Not found"),
                     );
                     continue;
                 }
@@ -350,42 +350,44 @@ fn wait_for_gemini_oauth_callback(
                         }
                     }
                 }
+                // Google's documented error reply carries no `state`. Only a different
+                // state may replace the provider's reason with a mismatch.
+                let state_matches = state
+                    .as_deref()
+                    .map_or(error.is_some(), |value| value == expected_state);
+                if !state_matches {
+                    respond_oauth_callback(
+                        &mut stream,
+                        "400 Bad Request",
+                        &crate::lumio::error_page("State mismatch"),
+                    );
+                    return Err(AgentError::AuthFailed(
+                        "Google OAuth callback state mismatch".into(),
+                    ));
+                }
                 if let Some(err) = error {
                     respond_oauth_callback(
                         &mut stream,
                         "400 Bad Request",
-                        &format!(
-                            "<html><body><h1>Google sign-in failed</h1><p>{}</p></body></html>",
-                            err
-                        ),
+                        &crate::lumio::error_page(&format!("Google sign-in failed: {err}")),
                     );
                     return Err(AgentError::AuthFailed(format!(
                         "Google OAuth authorization failed: {}",
                         err
                     )));
                 }
-                if state.as_deref() != Some(expected_state) {
-                    respond_oauth_callback(
-                        &mut stream,
-                        "400 Bad Request",
-                        "<html><body><h1>State mismatch</h1></body></html>",
-                    );
-                    return Err(AgentError::AuthFailed(
-                        "Google OAuth callback state mismatch".into(),
-                    ));
-                }
                 if let Some(code) = code {
                     respond_oauth_callback(
                         &mut stream,
                         "200 OK",
-                        "<html><body><h1>Signed in to Google</h1><p>You can close this tab and return to Hermes.</p></body></html>",
+                        &crate::lumio::success_page(""),
                     );
                     return Ok(Some(code));
                 }
                 respond_oauth_callback(
                     &mut stream,
                     "400 Bad Request",
-                    "<html><body><h1>Missing authorization code</h1></body></html>",
+                    &crate::lumio::error_page("Missing authorization code"),
                 );
             }
             Err(err) => handle_google_oauth_accept_error(err)?,

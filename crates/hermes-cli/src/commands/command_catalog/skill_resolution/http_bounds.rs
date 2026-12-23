@@ -26,7 +26,11 @@ pub(super) async fn read_bounded_http_bytes_raw(
         ));
     }
     let mut body = Vec::new();
-    while let Some(chunk) = resp.chunk().await.map_err(|err| err.to_string())? {
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|err| err.without_url().to_string())?
+    {
         if chunk.len() > max_bytes.saturating_sub(body.len()) {
             return Err(format!(
                 "response exceeded maximum size of {max_bytes} bytes"

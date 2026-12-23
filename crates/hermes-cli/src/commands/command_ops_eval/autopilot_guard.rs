@@ -255,7 +255,7 @@ pub(super) fn build_contextlattice_http_client(
 fn check_contextlattice_response(
     result: Result<reqwest::Response, reqwest::Error>,
 ) -> Result<reqwest::Response, String> {
-    let resp = result.map_err(|err| err.to_string())?;
+    let resp = result.map_err(|err| err.without_url().to_string())?;
     if !resp.status().is_success() {
         return Err(format!("HTTP status {}", resp.status()));
     }
@@ -370,7 +370,8 @@ async fn run_contextlattice_preflight_with_validated_base<E: std::fmt::Display>(
     client_result: Result<reqwest::Client, E>,
     started: jiff::Timestamp,
 ) -> serde_json::Value {
-    let command = format!("GET {base}/health + POST {base}/memory/search");
+    let shown = hermes_core::redact_base_url(base);
+    let command = format!("GET {shown}/health + POST {shown}/memory/search");
     let client = match client_result {
         Ok(client) => client,
         Err(err) => {

@@ -173,19 +173,28 @@ pub struct IncomingMessage {
 }
 
 /// Sender metadata carried by platform adapters when routing a message.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IncomingSender {
     /// True when the source user is a bot/webhook account.
     pub is_bot: bool,
+    /// True when the user forwarded the message, or sent it through an inline bot,
+    /// rather than writing it. Its text goes to the agent and is never a command.
+    pub is_forwarded: bool,
 }
 
 impl IncomingSender {
     pub fn human() -> Self {
-        Self { is_bot: false }
+        Self {
+            is_bot: false,
+            is_forwarded: false,
+        }
     }
 
     pub fn bot() -> Self {
-        Self { is_bot: true }
+        Self {
+            is_bot: true,
+            ..Self::human()
+        }
     }
 }
 
@@ -568,6 +577,10 @@ use reply_recovery_methods::*;
 #[cfg(test)]
 #[path = "gateway/tests/routing_send_contracts.rs"]
 mod routing_send_tests;
+
+#[cfg(test)]
+#[path = "gateway/tests/stop_all.rs"]
+mod stop_all_tests;
 
 #[cfg(test)]
 mod tests;

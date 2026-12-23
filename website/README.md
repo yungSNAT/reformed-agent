@@ -18,7 +18,8 @@ npm start
 Run `npm run typecheck` to check the site configuration, then `npm run build`
 to check links and anchors and write the site to `build/`. Preview that build
 with `npm run serve`. The prebuild script copies the installers from
-[scripts](../scripts/) and writes their SHA-256 checksums.
+[scripts](../scripts/) and writes their SHA-256 checksums. It also copies
+[llms.txt](../llms.txt), so edit that file and not the copy in `static/`.
 
 ## Check story filters
 
