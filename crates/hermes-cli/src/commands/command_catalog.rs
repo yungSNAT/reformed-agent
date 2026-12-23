@@ -1226,7 +1226,7 @@ fn append_skills_hub_audit(
         .map_err(|e| AgentError::Io(format!("Failed to append skills hub audit log: {}", e)))
 }
 
-fn hash_skill_bundle(files: &[(String, Bytes)]) -> String {
+fn hash_skill_bundle<B: AsRef<[u8]>>(files: &[(String, B)]) -> String {
     let mut sorted: Vec<_> = files.iter().collect();
     sorted.sort_by(|a, b| a.0.cmp(&b.0));
     let mut h = Sha256::new();
@@ -1243,10 +1243,23 @@ fn skill_io_err(action: &str, path: &Path, e: impl std::fmt::Display) -> AgentEr
     AgentError::Io(format!("{action} '{}': {e}", path.display()))
 }
 
+/// Whether a tool, and not the user, left the file `name` in a skill folder. The files that the
+/// installed bundle `listed` belong to the skill.
+fn is_generated_skill_file(name: &str, listed: &[String]) -> bool {
+    let (folder, file) = name.rsplit_once('/').unwrap_or(("", name));
+    let generated = matches!(file, ".DS_Store" | "Thumbs.db")
+        || file.ends_with(".pyc")
+        || folder.split('/').any(|part| part == "__pycache__");
+    generated && !listed.iter().any(|path| path == name)
+}
+
+/// Reads the plain files of the skill folder `dir` into `out`. The names of entries that are
+/// neither a plain file nor a plain folder, such as links, go to `others`.
 fn collect_skill_files_recursive(
     root: &Path,
     dir: &Path,
     out: &mut Vec<(String, Vec<u8>)>,
+    others: &mut Vec<String>,
 ) -> Result<(), AgentError> {
     for entry in std::fs::read_dir(dir).map_err(|e| skill_io_err("Failed to read dir", dir, e))? {
         let entry = entry.map_err(|e| skill_io_err("Failed to read dir entry", dir, e))?;
@@ -1255,10 +1268,7 @@ fn collect_skill_files_recursive(
             .file_type()
             .map_err(|e| skill_io_err("Failed to get file type for", &path, e))?;
         if file_type.is_dir() {
-            collect_skill_files_recursive(root, &path, out)?;
-            continue;
-        }
-        if !file_type.is_file() {
+            collect_skill_files_recursive(root, &path, out, others)?;
             continue;
         }
         let rel = path
@@ -1266,6 +1276,10 @@ fn collect_skill_files_recursive(
             .map_err(|e| AgentError::Io(format!("Failed to compute relative path: {}", e)))?
             .to_string_lossy()
             .replace('\\', "/");
+        if !file_type.is_file() {
+            others.push(rel);
+            continue;
+        }
         let bytes = std::fs::read(&path)
             .map_err(|e| AgentError::Io(format!("Failed to read '{}': {}", path.display(), e)))?;
         out.push((rel, bytes));
@@ -1273,7 +1287,8 @@ fn collect_skill_files_recursive(
     Ok(())
 }
 
-fn hash_installed_skill_dir(skill_dir: &Path) -> Result<String, AgentError> {
+/// The [`hash_skill_bundle`] of an installed skill, without the files that tools generated.
+fn hash_installed_skill_dir(skill_dir: &Path, listed: &[String]) -> Result<String, AgentError> {
     if !skill_dir.exists() {
         return Err(AgentError::Config(format!(
             "Installed skill path does not exist: {}",
@@ -1281,16 +1296,9 @@ fn hash_installed_skill_dir(skill_dir: &Path) -> Result<String, AgentError> {
         )));
     }
     let mut files = Vec::new();
-    collect_skill_files_recursive(skill_dir, skill_dir, &mut files)?;
-    files.sort_by(|a, b| a.0.cmp(&b.0));
-    let mut h = Sha256::new();
-    for (rel_path, bytes) in files {
-        h.update(rel_path.as_bytes());
-        h.update([0]);
-        h.update(&bytes);
-        h.update([0xFF]);
-    }
-    Ok(format!("sha256:{:x}", h.finalize()))
+    collect_skill_files_recursive(skill_dir, skill_dir, &mut files, &mut Vec::new())?;
+    files.retain(|(name, _)| !is_generated_skill_file(name, listed));
+    Ok(hash_skill_bundle(&files))
 }
 
 fn record_skill_install_in_hub_lock(
@@ -1307,8 +1315,8 @@ fn record_skill_install_in_hub_lock(
         .unwrap_or(install_path)
         .to_string_lossy()
         .replace('\\', "/");
-    let content_hash = hash_installed_skill_dir(install_path)?;
     let files_rel: Vec<String> = files.iter().map(|(p, _)| p.clone()).collect();
+    let content_hash = hash_installed_skill_dir(install_path, &files_rel)?;
     let entry = SkillHubInstalledEntry {
         name: installed_name.to_string(),
         source: provenance.source.clone(),

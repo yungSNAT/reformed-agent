@@ -124,23 +124,23 @@ fn install_skill_files_replaces_only_an_unedited_hub_skill() {
 fn local_edits_are_found_against_either_recorded_hash() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let skill = tmp.path().join("demo");
-    assert!(!skill_has_local_edits(&skill, ""), "nothing to keep");
+    assert!(!skill_has_local_edits(&skill, "", &[]), "nothing to keep");
     std::fs::create_dir(&skill).expect("create skill");
     std::fs::write(skill.join("SKILL.md"), "installed").expect("write skill");
     let hashes = [
-        hash_installed_skill_dir(&skill).expect("hash"),
+        hash_installed_skill_dir(&skill, &[]).expect("hash"),
         format!("md5:{}", hermes_skills::dir_hash(&skill)),
     ];
     for hash in &hashes {
-        assert!(!skill_has_local_edits(&skill, hash), "{hash}");
+        assert!(!skill_has_local_edits(&skill, hash, &[]), "{hash}");
     }
     std::fs::write(skill.join("SKILL.md"), "edited").expect("edit skill");
     for hash in &hashes {
-        assert!(skill_has_local_edits(&skill, hash), "{hash}");
+        assert!(skill_has_local_edits(&skill, hash, &[]), "{hash}");
     }
     let file = skill.join("SKILL.md");
     assert!(
-        skill_has_local_edits(&file, &hashes[0]),
+        skill_has_local_edits(&file, &hashes[0], &[]),
         "a folder that cannot be read counts as edited"
     );
 }

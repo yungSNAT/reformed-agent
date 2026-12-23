@@ -1,5 +1,7 @@
 use super::*;
-use crate::commands::{hash_skill_bundle, install_skill_files, read_skills_hub_lock};
+use crate::commands::{
+    hash_installed_skill_dir, hash_skill_bundle, install_skill_files, read_skills_hub_lock,
+};
 
 fn bundle(markdown: &str) -> Vec<(String, Bytes)> {
     vec![
@@ -10,15 +12,18 @@ fn bundle(markdown: &str) -> Vec<(String, Bytes)> {
 
 /// Installs version 1 of `name` and returns its lock entry.
 fn install(skills: &Path, name: &str) -> SkillHubInstalledEntry {
-    let files = bundle("# Version 1\n");
-    let target = install_skill_files(skills, name, &files).unwrap();
+    install_bundle(skills, name, &bundle("# Version 1\n"))
+}
+
+fn install_bundle(skills: &Path, name: &str, files: &[(String, Bytes)]) -> SkillHubInstalledEntry {
+    let target = install_skill_files(skills, name, files).unwrap();
     let provenance = SkillInstallProvenance {
         source: "tap".into(),
         identifier: format!("field/notes/{name}"),
         trust_level: "trusted".into(),
         metadata: serde_json::Value::Null,
     };
-    record_skill_install_in_hub_lock(skills, name, &target, &files, &provenance).unwrap();
+    record_skill_install_in_hub_lock(skills, name, &target, files, &provenance).unwrap();
     let installed = read_skills_hub_lock(skills).installed;
     tracked_skills(installed, Some(name)).unwrap().remove(0)
 }
@@ -50,6 +55,19 @@ async fn read(path: std::path::PathBuf) -> String {
     tokio::fs::read_to_string(path).await.unwrap()
 }
 
+/// Writes the file `name` in the skill folder `dir`, with the folders it needs.
+async fn write(dir: &Path, name: &str, text: &str) {
+    let path = dir.join(name);
+    tokio::fs::create_dir_all(path.parent().unwrap())
+        .await
+        .unwrap();
+    tokio::fs::write(path, text).await.unwrap();
+}
+
+fn edited(dir: &Path, entry: &SkillHubInstalledEntry) -> bool {
+    skill_has_local_edits(dir, &entry.content_hash, &entry.files)
+}
+
 #[tokio::test]
 async fn an_update_keeps_and_names_edited_files_until_told_to_replace_them() {
     let root = tempfile::tempdir().unwrap();
@@ -70,10 +88,11 @@ async fn an_update_keeps_and_names_edited_files_until_told_to_replace_them() {
     }
 
     let applied = update(skills, &entries, Some("--apply")).await;
+    let folder = skills.join("heron").display().to_string();
     assert!(
-        applied.contains(
-            "heron kept, because you have edited it. 2 file(s) differ from the new version, including: SKILL.md, local.txt\n"
-        ),
+        applied.contains(&format!(
+            "heron kept, because {folder} holds files that you wrote or edited. 2 file(s) differ from the new version: SKILL.md, local.txt\n"
+        )),
         "{applied}"
     );
     assert!(applied.contains("skills update heron --force"), "{applied}");
@@ -120,7 +139,11 @@ async fn an_update_checks_both_the_recorded_folder_and_the_one_it_writes_to() {
         .unwrap();
     let entries = [entry];
     let shown = update(skills, &entries, Some("--apply")).await;
-    assert!(shown.contains("essay kept"), "{shown}");
+    let kept = |folder: &str| {
+        let folder = skills.join(folder);
+        format!("essay kept, because {} holds", folder.display())
+    };
+    assert!(shown.contains(&kept("essay")), "{shown}");
     assert_eq!(read(skills.join("essay/SKILL.md")).await, "# My own\n");
 
     // The recorded folder holds the edits.
@@ -131,8 +154,176 @@ async fn an_update_checks_both_the_recorded_folder_and_the_one_it_writes_to() {
         .await
         .unwrap();
     let shown = update(skills, &entries, Some("--apply")).await;
-    assert!(shown.contains("essay kept"), "{shown}");
+    assert!(shown.contains(&kept("writing/essay")), "{shown}");
+    let target = skills.join("essay").display().to_string();
+    assert!(
+        shown.contains(&format!("over everything in {target}, run")),
+        "{shown}"
+    );
     assert!(!tokio::fs::try_exists(skills.join("essay")).await.unwrap());
+}
+
+#[tokio::test]
+async fn files_that_tools_generate_are_not_edits() {
+    let root = tempfile::tempdir().unwrap();
+    let skills = root.path();
+    for (index, (file, expected)) in [
+        (".DS_Store", false),
+        ("docs/Thumbs.db", false),
+        ("helper.pyc", false),
+        ("scripts/__pycache__/common.txt", false),
+        ("__pycache__/deep/common.txt", false),
+        ("DS_Store", true),
+        ("helper.pyc.md", true),
+        ("helper.pyc/notes.md", true),
+        ("scripts/pycache/common.txt", true),
+        ("__pycache__", true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let name = format!("skill-{index}");
+        let entry = install(skills, &name);
+        let dir = skills.join(&name);
+        assert!(!edited(&dir, &entry), "{file}");
+        write(&dir, file, "Text\n").await;
+        assert_eq!(edited(&dir, &entry), expected, "{file}");
+        let hash = hash_installed_skill_dir(&dir, &entry.files).unwrap();
+        assert_eq!(hash != entry.content_hash, expected, "{file}");
+    }
+
+    // A generated file neither blocks an update nor hides an edit beside it.
+    let entries = [install(skills, "heron"), install(skills, "wren")];
+    for name in ["heron", "wren"] {
+        write(&skills.join(name), "__pycache__/common.pyc", "Cache\n").await;
+    }
+    write(&skills.join("wren"), "shared.md", "Mine\n").await;
+    let shown = update(skills, &entries, Some("--apply")).await;
+    assert!(shown.contains("heron updated"), "{shown}");
+    assert_eq!(read(skills.join("heron/SKILL.md")).await, "# Version 2\n");
+    assert!(
+        shown.contains("2 file(s) differ from the new version: SKILL.md, shared.md\n"),
+        "{shown}"
+    );
+    assert_eq!(read(skills.join("wren/shared.md")).await, "Mine\n");
+}
+
+#[tokio::test]
+async fn a_generated_file_that_the_bundle_listed_belongs_to_the_skill() {
+    let root = tempfile::tempdir().unwrap();
+    let skills = root.path();
+    let mut files = bundle("# Version 1\n");
+    files.push(("seed.pyc".into(), Bytes::from_static(b"Seed\n")));
+    let entry = install_bundle(skills, "heron", &files);
+    assert_eq!(entry.content_hash, hash_skill_bundle(&files));
+    let dir = skills.join("heron");
+    assert!(!edited(&dir, &entry));
+    write(&dir, ".DS_Store", "Folder view\n").await;
+    assert!(!edited(&dir, &entry));
+    // `install` reads the recorded names as well.
+    install_bundle(skills, "heron", &files);
+
+    write(&dir, "seed.pyc", "Mine\n").await;
+    assert!(edited(&dir, &entry));
+    let new = bundle("# Version 1\n");
+    assert_eq!(differing_files(&dir, &new, &entry.files), ["seed.pyc"]);
+}
+
+#[tokio::test]
+async fn an_official_skill_is_checked_against_the_hash_that_the_sync_recorded() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("heron");
+    let is_edited = |hash: &str| skill_has_local_edits(&dir, hash, &[]);
+    write(&dir, "SKILL.md", "# Official\n").await;
+    let plain = format!("md5:{}", hermes_skills::dir_hash(&dir));
+    write(&dir, "scripts/seed.pyc", "Seed\n").await;
+    let with_cache = format!("md5:{}", hermes_skills::dir_hash(&dir));
+    assert_ne!(plain, with_cache);
+    for hash in [&plain, &with_cache] {
+        assert!(!is_edited(hash), "{hash}");
+    }
+
+    // The recorded hash leaves this folder out, but an update would delete it.
+    write(&dir, ".git/HEAD", "ref: refs/heads/main\n").await;
+    assert!(is_edited(&plain));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_link_counts_as_an_edit() {
+    let root = tempfile::tempdir().unwrap();
+    let skills = &root.path().join("skills");
+    let mine = root.path().join("mine");
+    write(&mine, "notes.md", "Mine\n").await;
+    for (index, (link, target)) in [
+        ("notes", mine.clone()),
+        ("docs/notes.md", mine.join("notes.md")),
+        ("notes.pyc", mine.join("missing")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let name = format!("skill-{index}");
+        let entry = install(skills, &name);
+        let dir = skills.join(&name);
+        tokio::fs::create_dir_all(dir.join("docs")).await.unwrap();
+        assert!(!edited(&dir, &entry), "{link}");
+        tokio::fs::symlink(&target, dir.join(link)).await.unwrap();
+        assert!(edited(&dir, &entry), "{link}");
+        let shown = update(skills, &[entry], Some("--apply")).await;
+        assert!(
+            shown.contains(&format!(
+                "2 file(s) differ from the new version: SKILL.md, {link}\n"
+            )),
+            "{shown}"
+        );
+        assert_eq!(tokio::fs::read_link(dir.join(link)).await.unwrap(), target);
+    }
+
+    // The skill folder itself can be the link, and its target can be gone.
+    let entry = install(skills, "heron");
+    let dir = skills.join("heron");
+    let moved = root.path().join("moved");
+    tokio::fs::rename(&dir, &moved).await.unwrap();
+    assert!(!edited(&dir, &entry));
+    tokio::fs::symlink(&moved, &dir).await.unwrap();
+    assert!(edited(&dir, &entry));
+    tokio::fs::remove_dir_all(&moved).await.unwrap();
+    assert!(edited(&dir, &entry));
+}
+
+#[tokio::test]
+async fn a_kept_skill_names_the_files_of_the_bundle_first() {
+    let root = tempfile::tempdir().unwrap();
+    let skills = root.path();
+    for (name, extra_files, more) in [("heron", 18, ""), ("wren", 19, " and 1 more")] {
+        let entry = install(skills, name);
+        let dir = skills.join(name);
+        write(&dir, "shared.md", "Mine\n").await;
+        for index in 0..extra_files {
+            write(&dir, &format!("node_modules/{index:02}.js"), "Code\n").await;
+        }
+        let shown = update(skills, &[entry], Some("--apply")).await;
+        let count = extra_files + 2;
+        assert!(
+            shown.contains(&format!(
+                "{count} file(s) differ from the new version: SKILL.md, shared.md, node_modules/00.js, "
+            )),
+            "{shown}"
+        );
+        assert!(
+            shown.contains(&format!("node_modules/17.js{more}\n")),
+            "{shown}"
+        );
+    }
+
+    let dir = root.path().join("robin");
+    write(&dir, "a.txt", "Mine\n").await;
+    let new = ["b.md", "c.md"].map(|name| (name.to_string(), Bytes::from_static(b"New\n")));
+    assert_eq!(
+        differing_files(&dir, &new, &["c.md".to_string()]),
+        ["c.md", "b.md", "a.txt"]
+    );
 }
 
 #[tokio::test]

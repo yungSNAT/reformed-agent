@@ -35,7 +35,8 @@
             let mut pending: Vec<PendingUpdate> = Vec::new();
 
             for entry in skill_update::tracked_skills(lock.installed, name.as_deref())? {
-                let local_hash = hash_installed_skill_dir(&skills_dir.join(&entry.install_path))
+                let local_dir = skills_dir.join(&entry.install_path);
+                let local_hash = hash_installed_skill_dir(&local_dir, &entry.files)
                     .unwrap_or_else(|_| entry.content_hash.clone());
 
                 match fetch_bundle_for_lock_entry(&client, &entry, &merged_taps).await {

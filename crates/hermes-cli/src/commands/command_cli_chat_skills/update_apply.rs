@@ -7,9 +7,9 @@ use bytes::Bytes;
 use hermes_core::AgentError;
 
 use super::{
-    collect_skill_files_recursive, maybe_run_skill_bootstrap, record_skill_install_in_hub_lock,
-    replace_skill_files, sanitize_skill_install_name, skill_has_local_edits, skills_extra_has_flag,
-    SkillHubInstalledEntry, SkillInstallProvenance,
+    collect_skill_files_recursive, is_generated_skill_file, maybe_run_skill_bootstrap,
+    record_skill_install_in_hub_lock, replace_skill_files, sanitize_skill_install_name,
+    skill_has_local_edits, skills_extra_has_flag, SkillHubInstalledEntry, SkillInstallProvenance,
 };
 
 /// File names listed for a kept skill. The count beside them covers the rest.
@@ -38,23 +38,34 @@ pub(super) fn tracked_skills(
     }
 }
 
-/// The files that differ between the skill folder `dir` and the new version.
-fn differing_files(dir: &Path, new: &[(String, Bytes)]) -> BTreeSet<String> {
+/// The files that differ between the skill folder `dir` and the new version, without the files
+/// that tools generated. Those the installed bundle `listed` come first, then the other files of
+/// the new version.
+fn differing_files(dir: &Path, new: &[(String, Bytes)], listed: &[String]) -> Vec<String> {
     let mut local = Vec::new();
+    let mut others = Vec::new();
     // After a read error the unread files count as different, which is what the list is for.
-    let _ = collect_skill_files_recursive(dir, dir, &mut local);
+    let _ = collect_skill_files_recursive(dir, dir, &mut local, &mut others);
     let local: BTreeSet<(&str, &[u8])> = local
         .iter()
         .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
         .collect();
-    let new: BTreeSet<(&str, &[u8])> = new
+    let upstream: BTreeSet<(&str, &[u8])> = new
         .iter()
         .map(|(name, bytes)| (name.as_str(), bytes.as_ref()))
         .collect();
-    local
-        .symmetric_difference(&new)
+    let names: BTreeSet<String> = local
+        .symmetric_difference(&upstream)
         .map(|(name, _)| (*name).to_string())
-        .collect()
+        .filter(|name| !is_generated_skill_file(name, listed))
+        .chain(others)
+        .collect();
+    let mut names: Vec<String> = names.into_iter().collect();
+    names.sort_by_cached_key(|name| {
+        let in_new = new.iter().any(|(path, _)| path == name);
+        (!listed.contains(name), !in_new)
+    });
+    names
 }
 
 /// Installs `pending` when `extra` holds `--apply` or `--force`. Only `--force` replaces a skill
@@ -88,15 +99,22 @@ pub(super) async fn finish_updates(
         let edited = [&entry.install_path, &install_name]
             .into_iter()
             .map(|folder| skills_dir.join(folder))
-            .find(|dir| !replace_edits && skill_has_local_edits(dir, &entry.content_hash));
+            .find(|dir| {
+                !replace_edits && skill_has_local_edits(dir, &entry.content_hash, &entry.files)
+            });
         if let Some(dir) = edited {
-            let differing = differing_files(&dir, &files);
-            let count = differing.len();
-            let names: Vec<_> = differing.into_iter().take(LISTED_FILES).collect();
+            let differing = differing_files(&dir, &files, &entry.files);
+            let (listed, left_out) = differing.split_at(differing.len().min(LISTED_FILES));
+            let mut names = listed.join(", ");
+            if !left_out.is_empty() {
+                names.push_str(&format!(" and {} more", left_out.len()));
+            }
             show(&format!(
-                "  - {} kept, because you have edited it. {count} file(s) differ from the new version, including: {}\n    To replace them, run `hermes skills update {} --force`.",
+                "  - {} kept, because {} holds files that you wrote or edited. {} file(s) differ from the new version: {names}\n    To install the update over everything in {}, run `hermes skills update {} --force`.",
                 entry.name,
-                names.join(", "),
+                dir.display(),
+                differing.len(),
+                skills_dir.join(&install_name).display(),
                 entry.name
             ));
             continue;
