@@ -116,10 +116,10 @@ pub enum CliCommand {
     /// Manage the local Kanban board without starting an interactive session.
     Kanban(KanbanArgs),
 
-    /// Start the dashboard-compatible local HTTP UI/API helper.
+    /// Serve the read-only web dashboard on this machine (127.0.0.1:9119 by default).
     Dashboard(DashboardArgs),
 
-    /// Start the headless dashboard-compatible HTTP API helper.
+    /// Alias of `dashboard`.
     Serve(DashboardArgs),
 
     /// Serve the desktop gateway as the private child of a desktop app.
@@ -615,7 +615,7 @@ pub struct DashboardArgs {
     /// Do not auto-open browser.
     #[arg(long)]
     pub no_open: bool,
-    /// Allow binding to non-localhost.
+    /// No effect yet: the dashboard binds loopback only until it has a password sign-in.
     #[arg(long)]
     pub insecure: bool,
 }
@@ -726,9 +726,11 @@ pub struct SecretsArgs {
 
 #[derive(Debug, Clone, Args)]
 pub struct CronArgs {
-    /// Action: list/create/edit/pause/resume/run/remove/delete/history/status/tick
+    /// Action: list/create/edit/pause/resume/run/remove/delete/history/status/tick/inbox.
+    /// `inbox` lists the results of jobs that deliver to `inbox`.
     pub action: Option<String>,
-    /// Job id (edit/delete/pause/resume/run/history/remove).
+    /// Job id (edit/delete/pause/resume/run/history/remove), or the id of the result to
+    /// print and mark read (inbox).
     pub job_id: Option<String>,
     /// Job id (legacy flag alias).
     #[arg(long)]

@@ -656,29 +656,20 @@ mod tests {
     }
 
     #[cfg(feature = "gateway-api-server")]
-    #[tokio::test]
-    async fn api_server_token_reference_in_config_yaml_survives_dashboard_and_expands() {
+    #[test]
+    fn api_server_token_reference_in_config_yaml_expands() {
         if !crate::isolated_test_profile::enter(
-            "tests::api_server_token_reference_in_config_yaml_survives_dashboard_and_expands",
+            "tests::api_server_token_reference_in_config_yaml_expands",
         ) {
             return;
         }
         let home = hermes_home();
-        let config = home.join("config.yaml");
         std::fs::write(home.join(".env"), "API_SERVER_KEY=from-env-file\n").unwrap();
-        // Telegram without a token stops the gateway after the dashboard saves its settings.
         std::fs::write(
-            &config,
-            "platforms:\n  telegram:\n    enabled: true\n  api_server:\n    auth_token: ${API_SERVER_KEY}\n",
+            home.join("config.yaml"),
+            "platforms:\n  api_server:\n    port: 9123\n    auth_token: ${API_SERVER_KEY}\n",
         )
         .unwrap();
-        let cli = Cli::parse_from(["hermes"]);
-        let err = run_dashboard(cli, "127.0.0.1".into(), 9123, true, false)
-            .await
-            .unwrap_err();
-        assert!(err.to_string().contains("telegram.enabled"), "{err}");
-        let saved = std::fs::read_to_string(&config).unwrap();
-        assert!(saved.contains("${API_SERVER_KEY}"), "{saved}");
 
         let adapter_config =
             || build_api_server_config(&load_config(None).unwrap().platforms["api_server"]);
@@ -791,6 +782,41 @@ mod tests {
             Some(value) => std::env::set_var("TELEGRAM_HOME_CHANNEL", value),
             None => std::env::remove_var("TELEGRAM_HOME_CHANNEL"),
         }
+    }
+
+    #[test]
+    fn cron_uses_the_matrix_room_saved_by_setup() {
+        let _guard = env_lock();
+        let before: std::collections::HashMap<_, _> = std::env::vars_os().collect();
+        for name in cron_home_channel_env_vars("matrix") {
+            std::env::remove_var(name);
+        }
+        let mut config = hermes_config::GatewayConfig::default();
+        config
+            .platforms
+            .entry("matrix".to_string())
+            .or_default()
+            .extra
+            .insert(
+                "room_id".to_string(),
+                serde_json::json!("!saved:example.invalid"),
+            );
+
+        hermes_cli::config_env::hydrate_env_from_config(&config);
+        let saved = cron_home_channel_for_platform("matrix");
+        std::env::set_var("MATRIX_HOME_ROOM", "!chosen:example.invalid");
+        let chosen = cron_home_channel_for_platform("matrix");
+
+        for (name, _) in std::env::vars_os().filter(|(name, _)| !before.contains_key(name)) {
+            std::env::remove_var(name);
+        }
+        for name in cron_home_channel_env_vars("matrix") {
+            if let Some(value) = before.get(std::ffi::OsStr::new(name)) {
+                std::env::set_var(name, value);
+            }
+        }
+        assert_eq!(saved.as_deref(), Some("!saved:example.invalid"));
+        assert_eq!(chosen.as_deref(), Some("!chosen:example.invalid"));
     }
 
     #[test]

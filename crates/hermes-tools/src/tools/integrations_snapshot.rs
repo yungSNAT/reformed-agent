@@ -6,7 +6,6 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use async_trait::async_trait;
 use hermes_core::providers::{known_providers, provider_capability_for};
@@ -17,6 +16,11 @@ use serde_json::{json, Value};
 
 use crate::tools::auth_snapshot::auth_status_snapshot;
 use crate::{ToolRegistry, WeakToolRegistry};
+
+#[path = "integrations_snapshot_memory.rs"]
+mod memory;
+
+use memory::memory_panel;
 
 const TOOL_NAME: &str = "integrations_snapshot";
 const DEFAULT_CONTEXTLATTICE_URL: &str = "http://127.0.0.1:8075";
@@ -380,101 +384,6 @@ fn gateway_panel_with_config_path(
     })
 }
 
-fn is_localhost_domain(host: &str) -> bool {
-    let bare = host.strip_suffix('.').unwrap_or(host);
-    bare.eq_ignore_ascii_case("localhost")
-        || bare.rsplit_once('.').is_some_and(|(prefix, suffix)| {
-            suffix.eq_ignore_ascii_case("localhost")
-                && !prefix.is_empty()
-                && prefix.split('.').all(|label| !label.is_empty())
-        })
-}
-
-fn is_loopback_memory_url(raw_url: &str) -> bool {
-    let Ok(parsed) = url::Url::parse(raw_url) else {
-        return false;
-    };
-    match parsed.host() {
-        Some(url::Host::Ipv4(v4)) => v4.is_loopback(),
-        Some(url::Host::Ipv6(v6)) => {
-            v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
-        }
-        Some(url::Host::Domain(host)) => is_localhost_domain(host),
-        None => false,
-    }
-}
-
-fn memory_probe_client_builder(memory_url: &str, timeout_ms: u64) -> reqwest::ClientBuilder {
-    let timeout = Duration::from_millis(timeout_ms);
-    let mut builder = reqwest::Client::builder()
-        .connect_timeout(timeout)
-        .timeout(timeout)
-        .redirect(reqwest::redirect::Policy::none())
-        .referer(false);
-    if is_loopback_memory_url(memory_url) {
-        builder = builder.no_proxy();
-    }
-    builder
-}
-
-async fn memory_panel(memory_url: &str, timeout_ms: u64, probe_memory: bool) -> Value {
-    let builder = memory_probe_client_builder(memory_url, timeout_ms);
-    memory_panel_with_builder(memory_url, probe_memory, builder).await
-}
-
-async fn memory_panel_with_builder(
-    memory_url: &str,
-    probe_memory: bool,
-    builder: reqwest::ClientBuilder,
-) -> Value {
-    let normalized = memory_url.trim_end_matches('/').to_string();
-    let health_url = format!("{normalized}/health");
-    if !probe_memory {
-        return json!({
-            "contextlattice_url": normalized,
-            "health_url": health_url,
-            "probe": "SKIPPED",
-            "status": "skipped",
-        });
-    }
-
-    match builder.build() {
-        Ok(client) => match client.get(&health_url).send().await {
-            Ok(resp) if resp.status().is_success() => json!({
-                "contextlattice_url": normalized,
-                "health_url": health_url,
-                "probe": "PASS",
-                "status": "pass",
-                "http_status": resp.status().as_u16(),
-            }),
-            Ok(resp) => json!({
-                "contextlattice_url": normalized,
-                "health_url": health_url,
-                "probe": "WARN",
-                "status": "warn",
-                "http_status": resp.status().as_u16(),
-            }),
-            Err(err) => json!({
-                "contextlattice_url": normalized,
-                "health_url": health_url,
-                "probe": "WARN",
-                "status": "warn",
-                "error": truncate_chars(&err.to_string(), 160),
-            }),
-        },
-        Err(err) => json!({
-            "contextlattice_url": normalized,
-            "health_url": health_url,
-            "probe": "WARN",
-            "status": "warn",
-            "error": format!(
-                "client build failed: {}",
-                truncate_chars(&err.to_string(), 160)
-            ),
-        }),
-    }
-}
-
 fn repair_plan(auth: &Value, memory: &Value) -> Value {
     let auth_ok = auth.get("status").and_then(Value::as_str) == Some("PASS");
     let memory_ok = memory.get("status").and_then(Value::as_str) == Some("pass")
@@ -645,6 +554,10 @@ mod tests;
 #[cfg(test)]
 #[path = "integrations_snapshot_probe_tests.rs"]
 mod probe_tests;
+
+#[cfg(test)]
+#[path = "integrations_snapshot_redaction_tests.rs"]
+mod redaction_tests;
 
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "integrations_snapshot_coverage_gen.rs"]

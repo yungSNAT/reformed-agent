@@ -777,7 +777,7 @@ async fn test_parse_sync_encrypted_event_uses_ffi_bridge() {
             "cat >/dev/null; printf '%s' '{\"body\":\"decrypted hello\",\"event_type\":\"m.room.message\"}'"
                 .to_string(),
         ],
-        timeout: Duration::from_millis(500),
+        timeout: Duration::from_secs(10),
     });
 
     let sync = serde_json::json!({

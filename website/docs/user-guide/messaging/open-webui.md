@@ -1,334 +1,468 @@
 ---
 sidebar_position: 8
 title: "Open WebUI"
-description: "Connect Open WebUI to Hermes Agent via the OpenAI-compatible API server"
+description: "Connect Open WebUI to Reformed Agent via the OpenAI-compatible API server"
 ---
 
 # Open WebUI Integration
 
-[Open WebUI](https://github.com/open-webui/open-webui) (126k★) is the most popular self-hosted chat interface for AI. With Hermes Agent's built-in API server, you can use Open WebUI as a polished web frontend for your agent — complete with conversation management, user accounts, and a modern chat interface.
+[Open WebUI](https://github.com/open-webui/open-webui) is a self-hosted chat interface that runs in your browser. Connect it to Reformed Agent's [API server](/user-guide/features/api-server) to chat with your agent there.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
     A["Open WebUI<br/>browser UI<br/>port 3000"]
-    B["hermes-agent<br/>gateway API server<br/>port 8642"]
+    B["Reformed Agent<br/>gateway API server<br/>port 8642"]
     A -->|POST /v1/chat/completions| B
-    B -->|SSE streaming response| A
+    B -->|reply| A
 ```
 
-Open WebUI connects to Hermes Agent's API server just like it would connect to OpenAI. Hermes handles the requests with its full toolset — terminal, file operations, web search, memory, skills — and returns the final response.
+Open WebUI's server sends each message to the gateway, so you do not need any cross-origin (CORS) settings. The agent handles the message with its tools, such as the terminal, file operations, web search and memory, then returns its answer.
 
 :::important Runtime location
-The API server is a **Hermes agent runtime**, not a pure LLM proxy. For each request, Hermes creates a server-side `AIAgent` on the API-server host. Tool calls run where that API server is running.
-
-For example, if a laptop points Open WebUI or another OpenAI-compatible client at a Hermes API server on a remote machine, `pwd`, file tools, browser tools, local MCP tools, and other workspace tools run on the remote API-server host, not on the laptop.
+Tools run on the computer that runs the gateway. If Open WebUI is on your laptop and the gateway is on a server, commands and file changes happen on the server.
 :::
-
-Open WebUI talks to Hermes server-to-server, so you do not need `API_SERVER_CORS_ORIGINS` for this integration.
 
 ## Quick Setup
 
-### One-command local bootstrap (macOS/Linux, no Docker)
-
-If you want Hermes + Open WebUI wired together locally with a reusable launcher, run:
-
-```bash
-cd ~/.hermes/hermes-agent
-bash scripts/setup_open_webui.sh
-```
-
-What the script does:
-
-- ensures `~/.hermes/.env` contains `API_SERVER_ENABLED`, `API_SERVER_HOST`, `API_SERVER_KEY`, `API_SERVER_PORT`, and `API_SERVER_MODEL_NAME`
-- restarts the Hermes gateway so the API server comes up
-- installs Open WebUI into `~/.local/open-webui-venv`
-- writes a launcher at `~/.local/bin/start-open-webui-hermes.sh`
-- on macOS, installs a `launchd` user service; on Linux with `systemd --user`, installs a user service there
-
-Defaults:
-
-- Hermes API: `http://127.0.0.1:8642/v1`
-- Open WebUI: `http://127.0.0.1:8080`
-- model name advertised to Open WebUI: `Hermes Agent`
-
-Useful overrides:
-
-```bash
-OPEN_WEBUI_NAME='My Hermes UI' \
-OPEN_WEBUI_ENABLE_SIGNUP=true \
-HERMES_API_MODEL_NAME='My Hermes Agent' \
-bash scripts/setup_open_webui.sh
-```
-
-On Linux, automatic background service setup requires a working `systemd --user` session. If you are on a headless SSH box and want to skip service installation, run:
-
-```bash
-OPEN_WEBUI_ENABLE_SERVICE=false bash scripts/setup_open_webui.sh
-```
+You need a working Reformed Agent with a model provider set up, and [Docker](https://docs.docker.com/get-docker/). To run Open WebUI without Docker, see [below](#without-docker).
 
 ### 1. Enable the API server
 
-```bash
-hermes config set API_SERVER_ENABLED true
-hermes config set API_SERVER_KEY your-secret-key
-```
-
-`hermes config set` auto-routes the flag to `config.yaml` and the secret to `~/.hermes/.env`. If the gateway is already running, restart it so the change takes effect:
+Create a token of 32 to 512 characters, using only letters and digits. On macOS and Linux this command makes one:
 
 ```bash
-hermes gateway stop && hermes gateway
+openssl rand -hex 32
 ```
 
-### 2. Start Hermes Agent gateway
+In Windows PowerShell, use this one:
+
+```powershell
+-join (1..2 | ForEach-Object { (New-Guid).ToString('N') })
+```
+
+Add the token to your profile's `.env` file. `reformed config env-path` prints the file's location.
 
 ```bash
-hermes gateway
+API_SERVER_KEY=your-token
 ```
 
-You should see:
+Then add this to `config.yaml`, merging it into any existing `platforms` section. `reformed config path` prints the file's location.
 
+```yaml
+platforms:
+  api_server:
+    enabled: true
+    host: 127.0.0.1
+    port: 8642
+    auth_token: ${API_SERVER_KEY}
+    allowed_users:
+      - api-client
 ```
-[API Server] API server listening on http://127.0.0.1:8642
+
+Requests from Open WebUI arrive as the user `api-client`, so that name goes in `allowed_users`. This guide uses port 8642. If you omit `port`, the gateway uses 8090.
+
+### 2. Start the gateway
+
+```bash
+reformed gateway run
 ```
+
+The output includes these lines:
+
+```text
+API server adapter enabled on 127.0.0.1:8642
+Gateway is ready. Press Ctrl+C to stop.
+```
+
+Keep this terminal open. If the gateway was already running, use `reformed gateway restart` instead so that it reads the new settings.
+
+On macOS you can run the gateway in the background instead. Press Ctrl+C, then run `reformed gateway install`. The service also starts when you log in.
 
 ### 3. Verify the API server is reachable
 
-```bash
-curl -s http://127.0.0.1:8642/health
-# {"status": "ok", ...}
+Run these on the computer that runs the gateway. In Windows PowerShell, type `curl.exe` instead of `curl`.
 
-curl -s -H "Authorization: Bearer your-secret-key" http://127.0.0.1:8642/v1/models
-# {"object":"list","data":[{"id":"hermes-agent", ...}]}
+```bash
+curl -H "Authorization: Bearer your-token" http://127.0.0.1:8642/health
+curl -H "Authorization: Bearer your-token" http://127.0.0.1:8642/v1/models
 ```
 
-If `/health` fails, the gateway didn't pick up `API_SERVER_ENABLED=true` — restart it. If `/v1/models` returns `401`, your `Authorization` header doesn't match `API_SERVER_KEY`.
+The first reply contains `"status":"ok"`. The second lists `hermes-agent` and `hermes`. Every request needs the token, including `/health`.
 
 ### 4. Start Open WebUI
 
+On Windows or macOS with Docker Desktop, run this as one line:
+
 ```bash
-docker run -d -p 3000:8080 \
-  -e OPENAI_API_BASE_URL=http://host.docker.internal:8642/v1 \
-  -e OPENAI_API_KEY=your-secret-key \
+docker run -d -p 127.0.0.1:3000:8080 -e OPENAI_API_BASE_URL=http://host.docker.internal:8642/v1 -e OPENAI_API_KEY=your-token -e ENABLE_OLLAMA_API=false -e ENABLE_TITLE_GENERATION=false -e ENABLE_TAGS_GENERATION=false -e ENABLE_FOLLOW_UP_GENERATION=false -v open-webui:/app/backend/data --name open-webui --restart always ghcr.io/open-webui/open-webui:main
+```
+
+On Linux with Docker Engine, share the host's network:
+
+```bash
+docker run -d --network=host \
+  -e HOST=127.0.0.1 \
+  -e OPENAI_API_BASE_URL=http://127.0.0.1:8642/v1 \
+  -e OPENAI_API_KEY=your-token \
   -e ENABLE_OLLAMA_API=false \
-  --add-host=host.docker.internal:host-gateway \
+  -e ENABLE_TITLE_GENERATION=false \
+  -e ENABLE_TAGS_GENERATION=false \
+  -e ENABLE_FOLLOW_UP_GENERATION=false \
   -v open-webui:/app/backend/data \
   --name open-webui \
   --restart always \
   ghcr.io/open-webui/open-webui:main
 ```
 
-`ENABLE_OLLAMA_API=false` suppresses the default Ollama backend, which would otherwise show up empty and clutter the model picker. Omit it if you actually have Ollama running alongside.
+Both commands keep the Open WebUI page private to this computer. `ENABLE_OLLAMA_API=false` turns off Open WebUI's Ollama connection. Omit it if you also use Ollama. The 3 `GENERATION` settings stop Open WebUI from running your agent again to write chat titles, tags and suggested questions.
 
-First launch takes 15–30 seconds: Open WebUI downloads sentence-transformer embedding models (~150MB) the first time it starts. Wait for `docker logs open-webui` to settle before opening the UI.
+Open WebUI is ready when `docker logs open-webui` shows `Uvicorn running on`.
 
 ### 5. Open the UI
 
-Go to **http://localhost:3000**. Create your admin account (the first user becomes admin). You should see your agent in the model dropdown (named after your profile, or **hermes-agent** for the default profile). Start chatting!
+1. Go to **http://localhost:3000**, or **http://localhost:8080** on Linux with host networking.
+2. Create your account. The first account is the administrator.
+3. Follow [the next section](#configuring-via-the-admin-ui) to add your model ID.
+4. Start a new chat and select that model.
+
+## Configuring via the Admin UI
+
+The gateway passes the model ID that Open WebUI sends to your model provider. The listed IDs, `hermes-agent` and `hermes`, are not provider models, so add the ID of the model your agent uses. This command prints it, for example `openai:gpt-5.5`:
+
+```bash
+reformed config get model
+```
+
+If it prints `(not set)`, choose a model with `reformed model` first.
+
+1. In Open WebUI, click your avatar, then go to **Settings > Connections** in the admin section.
+2. Click **Configure** (the gear icon) on the gateway's connection. If there is none, click **+** and choose **OpenAI-Compatible (Chat Completions)**.
+3. Check these values:
+   - **URL**: the address for your setup in [Bind address](#bind-address), such as `http://host.docker.internal:8642/v1`
+   - **API Key**: the token from step 1
+   - **Model IDs**: type the ID that the command printed, then press **Enter**
+4. Click **Verify Connection**, then **Save**.
+
+Open WebUI now lists only the IDs you entered.
+
+:::warning
+Open WebUI saves its connection settings on the **first start**. After that, changing the variables in this guide that start with `OPENAI_` or `ENABLE_` has no effect on its own. Change the connection in **Settings > Connections** instead. To stop titles, tags and suggested questions, turn off **Title Generation**, **Tags Generation** and **Follow Up Generation** in **Settings > System Model**.
+:::
+
+## Bind address
+
+`host` in `config.yaml` sets which computers and containers can reach the API. Use the narrowest address that works. It must be an IP address, not a name such as `localhost`.
+
+| Where Open WebUI runs | `host` | URL in Open WebUI | What can reach the port |
+|---|---|---|---|
+| Docker Desktop on Windows or macOS | `127.0.0.1` | `http://host.docker.internal:8642/v1` | Programs on this computer and containers in Docker Desktop |
+| Docker Engine on Linux, host networking | `127.0.0.1` | `http://127.0.0.1:8642/v1` | Programs on this computer and containers that use host networking |
+| Docker Engine on Linux, bridge networking | Docker's bridge address, usually `172.17.0.1` | `http://host.docker.internal:8642/v1` | Programs and containers on this computer, and other devices unless a firewall blocks them |
+| Same computer, without Docker | `127.0.0.1` | `http://127.0.0.1:8642/v1` | Programs on this computer |
+
+The Docker Desktop row assumes that the gateway runs directly on Windows or macOS. This guide does not cover a gateway in WSL. For how WSL and Windows reach each other, see [WSL networking](/user-guide/windows-wsl-quickstart#networking-wsl--windows).
+
+None of these setups needs `0.0.0.0`, which opens the port to every network the computer is on. Any address other than loopback (`127.0.0.1`) requires a token of 32 to 512 bytes. The API uses plain HTTP, so the token is not encrypted in transit.
+
+:::warning
+Anyone who has the token can use the agent's tools, including the terminal. Keep it private.
+:::
 
 ## Docker Compose Setup
 
-For a more permanent setup, create a `docker-compose.yml`:
+To keep the settings in a file, create a `docker-compose.yml`. Replace `your-token` and the model ID with your own. `OPENAI_API_CONFIGS` fills in **Model IDs**, so you can skip the admin steps on a new installation.
+
+If you already started Open WebUI in step 4, remove that container first with `docker rm -f open-webui`. Compose creates its own volume, so accounts and chats from step 4 do not carry over.
+
+For Docker Desktop on Windows or macOS:
 
 ```yaml
 services:
   open-webui:
     image: ghcr.io/open-webui/open-webui:main
+    container_name: open-webui
     ports:
-      - "3000:8080"
+      - "127.0.0.1:3000:8080"
     volumes:
       - open-webui:/app/backend/data
     environment:
       - OPENAI_API_BASE_URL=http://host.docker.internal:8642/v1
-      - OPENAI_API_KEY=your-secret-key
+      - OPENAI_API_KEY=your-token
+      - 'OPENAI_API_CONFIGS={"0": {"enable": true, "model_ids": ["openai:gpt-5.5"]}}'
       - ENABLE_OLLAMA_API=false
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+      - ENABLE_TITLE_GENERATION=false
+      - ENABLE_TAGS_GENERATION=false
+      - ENABLE_FOLLOW_UP_GENERATION=false
     restart: always
 
 volumes:
   open-webui:
 ```
 
-Then:
+For Docker Engine on Linux:
+
+```yaml
+services:
+  open-webui:
+    image: ghcr.io/open-webui/open-webui:main
+    container_name: open-webui
+    network_mode: host
+    volumes:
+      - open-webui:/app/backend/data
+    environment:
+      - HOST=127.0.0.1
+      - OPENAI_API_BASE_URL=http://127.0.0.1:8642/v1
+      - OPENAI_API_KEY=your-token
+      - 'OPENAI_API_CONFIGS={"0": {"enable": true, "model_ids": ["openai:gpt-5.5"]}}'
+      - ENABLE_OLLAMA_API=false
+      - ENABLE_TITLE_GENERATION=false
+      - ENABLE_TAGS_GENERATION=false
+      - ENABLE_FOLLOW_UP_GENERATION=false
+    restart: always
+
+volumes:
+  open-webui:
+```
+
+Then start it:
 
 ```bash
 docker compose up -d
 ```
 
-## Configuring via the Admin UI
+## Linux Docker (no Docker Desktop)
 
-If you prefer to configure the connection through the UI instead of environment variables:
+On Linux, a container on Docker's bridge network cannot reach a service on the host's `127.0.0.1`. Adding `host.docker.internal` does not change that. Use host networking, as shown above, where you can.
 
-1. Log in to Open WebUI at **http://localhost:3000**
-2. Click your **profile avatar** → **Admin Settings**
-3. Go to **Connections**
-4. Under **OpenAI API**, click the **wrench icon** (Manage)
-5. Click **+ Add New Connection**
-6. Enter:
-   - **URL**: `http://host.docker.internal:8642/v1`
-   - **API Key**: the exact same value as `API_SERVER_KEY` in Hermes
-7. Click the **checkmark** to verify the connection
-8. **Save**
+If you need bridge networking:
 
-Your agent model should now appear in the model dropdown (named after your profile, or **hermes-agent** for the default profile).
+1. Find the bridge address. It is the `inet` value, usually `172.17.0.1`.
 
-:::warning
-Environment variables only take effect on Open WebUI's **first launch**. After that, connection settings are stored in its internal database. To change them later, use the Admin UI or delete the Docker volume and start fresh.
-:::
+   ```bash
+   ip -4 addr show docker0
+   ```
+
+2. Set `host` under `platforms.api_server` to that address and restart the gateway.
+3. If you already started Open WebUI in step 4, remove that container with `docker rm -f open-webui`. Your accounts and chats stay in the `open-webui` volume.
+4. Start Open WebUI with a host mapping:
+
+   ```bash
+   docker run -d -p 127.0.0.1:3000:8080 \
+     --add-host=host.docker.internal:host-gateway \
+     -e OPENAI_API_BASE_URL=http://host.docker.internal:8642/v1 \
+     -e OPENAI_API_KEY=your-token \
+     -e ENABLE_OLLAMA_API=false \
+     -e ENABLE_TITLE_GENERATION=false \
+     -e ENABLE_TAGS_GENERATION=false \
+     -e ENABLE_FOLLOW_UP_GENERATION=false \
+     -v open-webui:/app/backend/data \
+     --name open-webui \
+     --restart always \
+     ghcr.io/open-webui/open-webui:main
+   ```
+
+5. In your firewall, allow port 8642 from Docker's bridge and block it from other devices. If you use `ufw` and it blocks incoming connections by default, add this rule:
+
+   ```bash
+   sudo ufw allow in on docker0 to 172.17.0.1 port 8642 proto tcp
+   ```
+
+   Other firewalls need an equivalent rule.
+6. Go to **http://localhost:3000**. If you kept the volume from step 4, change the connection's URL to `http://host.docker.internal:8642/v1` in **Settings > Connections**.
+
+Docker must be running before the gateway starts, because Docker creates the bridge address. To test the gateway from the host, use the bridge address instead of `127.0.0.1`.
+
+## Without Docker
+
+You need Python 3.11 or 3.12. Install Open WebUI in its own virtual environment and keep it on loopback. On macOS and Linux:
+
+```bash
+python3.12 -m venv open-webui-env
+open-webui-env/bin/python -m pip install open-webui
+open-webui-env/bin/open-webui serve --host 127.0.0.1
+```
+
+In Windows PowerShell:
+
+```powershell
+py -3.12 -m venv open-webui-env
+.\open-webui-env\Scripts\python.exe -m pip install open-webui
+.\open-webui-env\Scripts\open-webui.exe serve --host 127.0.0.1
+```
+
+For Python 3.11, change the version in the first command. To start Open WebUI again later, run only the last command from the same folder.
+
+Go to **http://localhost:8080**, create the administrator account and [add the connection](#configuring-via-the-admin-ui) with the URL `http://127.0.0.1:8642/v1`. Then turn off **Title Generation**, **Tags Generation** and **Follow Up Generation** in **Settings > System Model**, so that Open WebUI does not run your agent again for each of them.
 
 ## API Type: Chat Completions vs Responses
 
-Open WebUI supports two API modes when connecting to a backend:
+Keep **API Type** on **Chat Completions**, which is Open WebUI's default. With each message, Open WebUI sends the conversation so far.
 
-| Mode | Format | When to use |
-|------|--------|-------------|
-| **Chat Completions** (default) | `/v1/chat/completions` | Recommended. Works out of the box. |
-| **Responses** (experimental) | `/v1/responses` | For server-side conversation state via `previous_response_id`. |
-
-### Using Chat Completions (recommended)
-
-This is the default and requires no extra configuration. Open WebUI sends standard OpenAI-format requests and Hermes Agent responds accordingly. Each request includes the full conversation history.
-
-### Using Responses API
-
-To use the Responses API mode:
-
-1. Go to **Admin Settings** → **Connections** → **OpenAI** → **Manage**
-2. Edit your hermes-agent connection
-3. Change **API Type** from "Chat Completions" to **"Responses (Experimental)"**
-4. Save
-
-With the Responses API, Open WebUI sends requests in the Responses format (`input` array + `instructions`), and Hermes Agent can preserve full tool call history across turns via `previous_response_id`. When `stream: true`, Hermes also streams spec-native `function_call` and `function_call_output` items, which enables custom structured tool-call UI in clients that render Responses events.
-
-:::note
-Open WebUI currently manages conversation history client-side even in Responses mode — it sends the full message history in each request rather than using `previous_response_id`. The main advantage of Responses mode today is the structured event stream: text deltas, `function_call`, and `function_call_output` items arrive as OpenAI Responses SSE events instead of Chat Completions chunks.
-:::
+Do not select **Responses** for this connection. The gateway has a `/v1/responses` endpoint, but its stream does not contain the typed `response.*` events that Open WebUI reads. Its output holds only the final message, without tool calls.
 
 ## How It Works
 
 When you send a message in Open WebUI:
 
-1. Open WebUI sends a `POST /v1/chat/completions` request with your message and conversation history
-2. Hermes Agent creates a server-side `AIAgent` instance using the API server's profile, model/provider config, memory, skills, and configured API-server toolsets
-3. The agent processes your request — it may call tools (terminal, file operations, web search, etc.) on the API-server host
-4. As tools execute, **inline progress messages stream to the UI** so you can see what the agent is doing (e.g. `` `💻 ls -la` ``, `` `🔍 Python 3.12 release` ``)
-5. The agent's final text response streams back to Open WebUI
-6. Open WebUI displays the response in its chat interface
+1. Open WebUI sends the message and the conversation so far to `/v1/chat/completions`.
+2. The gateway runs your agent with its profile's configuration, memory, skills and tools.
+3. The agent works on the request and may call tools on the gateway's computer.
+4. When the agent has finished, the gateway returns the answer and Open WebUI displays it.
 
-Your agent has access to the same tools and capabilities as that API-server Hermes instance. If the API server is remote, those tools are remote too.
+The answer arrives after the agent has finished, even with streaming on. Open WebUI does not show tool progress whilst the agent works.
 
-If you need tools to run against your **local** workspace today, run Hermes locally and point it at a pure LLM provider or pure OpenAI-compatible model proxy (for example vLLM, LiteLLM, Ollama, llama.cpp, OpenAI, OpenRouter, etc.). A future split-runtime mode for "remote brain, local hands" is being tracked in [#18715](https://github.com/NousResearch/hermes-agent/issues/18715); it is not the behavior of the current API server.
+- **One at a time**: the gateway answers one chat request at a time, so other requests wait, including those from other people.
+- **Approvals**: Open WebUI cannot show approval prompts, so the gateway blocks terminal commands that need approval.
+- **Images**: the gateway reads text only. It ignores images that you attach.
 
-:::tip Tool Progress
-With streaming enabled (the default), you'll see brief inline indicators as tools run — the tool emoji and its key argument. These appear in the response stream before the agent's final answer, giving you visibility into what's happening behind the scenes.
-:::
+Everyone who uses the same connection shares one agent, including its memory. For separate agents, [use profiles](#multi-user-setup-with-profiles).
 
 ## Configuration Reference
 
-### Hermes Agent (API server)
+### Reformed Agent (API server)
 
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `API_SERVER_ENABLED` | `false` | Enable the API server |
-| `API_SERVER_PORT` | `8642` | HTTP server port |
-| `API_SERVER_HOST` | `127.0.0.1` | Bind address |
-| `API_SERVER_KEY` | _(required)_ | Bearer token for auth. Match `OPENAI_API_KEY`. |
+These settings go under `platforms.api_server` in `config.yaml`. Restart the gateway after you change them.
+
+| Setting | Default | Description |
+|---------|---------|-------------|
+| `enabled` | `false` | Turns on the API server |
+| `host` | `127.0.0.1` | IP address to listen on. See [Bind address](#bind-address) |
+| `port` | `8090` | Port to listen on |
+| `auth_token` | none | Token that clients send. `token` also works and takes priority |
+| `allowed_users` | empty | User names for this API. Open WebUI's requests use `api-client` |
 
 ### Open WebUI
 
 | Variable | Description |
 |----------|-------------|
-| `OPENAI_API_BASE_URL` | Hermes Agent's API URL (include `/v1`) |
-| `OPENAI_API_KEY` | Must be non-empty. Match your `API_SERVER_KEY`. |
+| `OPENAI_API_BASE_URL` | The gateway's address, ending in `/v1` |
+| `OPENAI_API_KEY` | The same token as `auth_token` |
+| `OPENAI_API_CONFIGS` | Settings for each connection as JSON, including `model_ids` |
+| `ENABLE_OLLAMA_API` | Set to `false` to turn off the Ollama connection |
+| `ENABLE_TITLE_GENERATION` | Set to `false` to stop automatic chat titles |
+| `ENABLE_TAGS_GENERATION` | Set to `false` to stop automatic chat tags |
+| `ENABLE_FOLLOW_UP_GENERATION` | Set to `false` to stop suggested questions |
 
 ## Troubleshooting
 
 ### No models appear in the dropdown
 
-- **Check the URL has `/v1` suffix**: `http://host.docker.internal:8642/v1` (not just `:8642`)
-- **Verify the gateway is running**: `curl http://localhost:8642/health` should return `{"status": "ok"}`
-- **Check model listing**: `curl -H "Authorization: Bearer your-secret-key" http://localhost:8642/v1/models` should return a list with `hermes-agent`
-- **Docker networking**: From inside Docker, `localhost` means the container, not your host. Use `host.docker.internal` or `--network=host`.
-- **Empty Ollama backend shadowing the picker**: If you omitted `ENABLE_OLLAMA_API=false`, Open WebUI shows an empty Ollama section above your Hermes models. Restart the container with `-e ENABLE_OLLAMA_API=false` or disable Ollama in **Admin Settings → Connections**.
+- **Check the URL**. It must end in `/v1`.
+- **Check the gateway**. Run the 2 `curl` commands from [step 3](#3-verify-the-api-server-is-reachable).
+- **Check the connection from the container**. This uses the Docker Desktop address, so change the URL to match your setup:
 
-### Connection test passes but no models load
+  ```bash
+  docker exec open-webui curl -H "Authorization: Bearer your-token" http://host.docker.internal:8642/v1/models
+  ```
 
-This is almost always the missing `/v1` suffix. Open WebUI's connection test is a basic connectivity check — it doesn't verify model listing works.
+  If this fails but step 3 works, compare `host` and the URL with the [Bind address](#bind-address) table.
+- **Check the gateway's output**. `API server failed to bind` means that the port is in use or that the address does not exist on this computer.
+
+### The reply is an error about the model
+
+Select the model ID you added under **Model IDs**, not `hermes-agent` or `hermes`. The ID must match the output of `reformed config get model`.
+
+### The reply is a pairing code
+
+Add `api-client` to `allowed_users` under `platforms.api_server`, then restart the gateway.
 
 ### Response takes a long time
 
-Hermes Agent may be executing multiple tool calls (reading files, running commands, searching the web) before producing its final response. This is normal for complex queries. The response appears all at once when the agent finishes.
+The agent may be calling several tools, or the gateway may still be working on an earlier request. The gateway waits up to 120 seconds for the answer, including time in the queue, then returns `Gateway response timeout`. Split long tasks into smaller requests.
 
-### "Invalid API key" errors
+The agent may keep working after the timeout. Check what it did before you send the request again, because it may repeat its actions.
 
-Make sure your `OPENAI_API_KEY` in Open WebUI matches the `API_SERVER_KEY` in Hermes Agent.
+### The agent says a command was blocked
 
-:::warning
-Open WebUI persists OpenAI-compatible connection settings in its own database after first launch. If you accidentally saved a wrong key in the Admin UI, fixing the environment variables alone is not enough — update or delete the saved connection in **Admin Settings → Connections**, or reset the Open WebUI data directory / database.
-:::
+The gateway refuses terminal commands that need approval, and the agent may report `BLOCKED`. No approval prompt will appear in Open WebUI. If you have checked the command and still want it, run it yourself in a terminal.
+
+### 'Invalid API key' errors
+
+The gateway returns `401 Unauthorized` when the token is missing or wrong. Make sure that **API Key** in Open WebUI matches `API_SERVER_KEY` in the profile's `.env`. If you changed the token, restart the gateway and update the connection in **Settings > Connections**.
+
+### The gateway refuses to start
+
+Read the error in the terminal. Common causes are a token shorter than 32 bytes with a network address, a token that contains spaces, an `API_SERVER_KEY` that is not set and a `host` that is not an IP address. If another platform starts, the gateway keeps running without the API server and logs the same error.
 
 ## Multi-User Setup with Profiles
 
-To run separate Hermes instances per user — each with their own config, memory, and skills — use [profiles](/user-guide/profiles). Each profile runs its own API server on a different port and automatically advertises the profile name as the model in Open WebUI.
+To give people separate agents, use one [profile](/user-guide/profiles) each. Every profile has its own configuration, memory and skills, and runs its own API server on its own port. Their tools still run as the same operating system user, so profiles do not keep one person's files private from another.
 
 ### 1. Create profiles and configure API servers
 
-`API_SERVER_*` are env vars, not YAML config keys, so write them to each profile's `.env`. Pick ports outside the default-platform range (`8644` is the webhook adapter, `8645` is wecom-callback, `8646` is msgraph-webhook), e.g. `8650+`:
+Create a folder for each profile. On macOS and Linux:
 
 ```bash
-hermes profile create alice
-cat >> ~/.hermes/profiles/alice/.env <<EOF
-API_SERVER_ENABLED=true
-API_SERVER_PORT=8650
-API_SERVER_KEY=alice-secret
-EOF
-
-hermes profile create bob
-cat >> ~/.hermes/profiles/bob/.env <<EOF
-API_SERVER_ENABLED=true
-API_SERVER_PORT=8651
-API_SERVER_KEY=bob-secret
-EOF
+mkdir -p ~/.reformed-agent/profiles/alice ~/.reformed-agent/profiles/bob
 ```
+
+In Windows PowerShell:
+
+```powershell
+New-Item -ItemType Directory -Force "$HOME\.reformed-agent\profiles\alice", "$HOME\.reformed-agent\profiles\bob"
+```
+
+If `reformed config path` prints a `config.yaml` in a different folder, create `profiles` in that folder instead.
+
+Then set up each profile's model provider:
+
+```bash
+reformed --profile alice setup
+reformed --profile bob setup
+```
+
+Put a different token in each profile's `.env` as `API_SERVER_KEY`. Then add the API server to each profile's `config.yaml` with a different port. For `alice`:
+
+```yaml
+platforms:
+  api_server:
+    enabled: true
+    host: 127.0.0.1
+    port: 8650
+    auth_token: ${API_SERVER_KEY}
+    allowed_users:
+      - api-client
+```
+
+Use port 8651 for `bob`.
 
 ### 2. Start each gateway
 
+Run each command in its own terminal:
+
 ```bash
-hermes -p alice gateway &
-hermes -p bob gateway &
+reformed --profile alice gateway run
+```
+
+```bash
+reformed --profile bob gateway run
 ```
 
 ### 3. Add connections in Open WebUI
 
-In **Admin Settings** → **Connections** → **OpenAI API** → **Manage**, add one connection per profile:
+In **Settings > Connections**, add a connection for each profile. These URLs are for Docker Desktop.
 
-| Connection | URL | API Key |
-|-----------|-----|---------|
-| Alice | `http://host.docker.internal:8650/v1` | `alice-secret` |
-| Bob | `http://host.docker.internal:8651/v1` | `bob-secret` |
+| Connection | URL | API Key | Prefix ID | Model IDs |
+|-----------|-----|---------|-----------|-----------|
+| Alice | `http://host.docker.internal:8650/v1` | Alice's token | `alice` | Output of `reformed --profile alice config get model` |
+| Bob | `http://host.docker.internal:8651/v1` | Bob's token | `bob` | Output of `reformed --profile bob config get model` |
 
-The model dropdown will show `alice` and `bob` as distinct models. You can assign models to Open WebUI users via the admin panel, giving each user their own isolated Hermes agent.
+Open WebUI puts the **Prefix ID** in front of each model ID, which keeps the 2 connections apart even if they use the same model. Set who can use each model in **Settings > Models** in the admin section.
 
-:::tip Custom Model Names
-The model name defaults to the profile name. To override it, set `API_SERVER_MODEL_NAME` in the profile's `.env`:
-```bash
-hermes -p alice config set API_SERVER_MODEL_NAME "Alice's Agent"
-```
-:::
+### 4. Let other people open the page
 
-## Linux Docker (no Docker Desktop)
+The setups above keep the Open WebUI page private to this computer. To open it to other devices on a network you trust, create your administrator account first, then change the address that Open WebUI uses:
 
-On Linux without Docker Desktop, `host.docker.internal` doesn't resolve by default. Options:
+| Setup | Change | Address for other devices |
+|-------|--------|---------------------------|
+| Docker with `-p` or `ports` | `127.0.0.1:3000:8080` to `3000:8080` | `http://<this computer's IP address>:3000` |
+| Docker with host networking | `HOST=127.0.0.1` to `HOST=0.0.0.0` | `http://<this computer's IP address>:8080` |
+| Without Docker | `--host 127.0.0.1` to `--host 0.0.0.0` | `http://<this computer's IP address>:8080` |
 
-```bash
-# Option 1: Add host mapping
-docker run --add-host=host.docker.internal:host-gateway ...
+For `docker run`, remove the container with `docker rm -f open-webui`, then run the changed command. For Compose, edit the file and run `docker compose up -d` again. If other devices still cannot connect, allow the port in this computer's firewall.
 
-# Option 2: Use host networking
-docker run --network=host -e OPENAI_API_BASE_URL=http://localhost:8642/v1 ...
+Keep the gateway's `host` as it is, because only Open WebUI needs to reach the gateway. The page uses plain HTTP, so passwords and chats are not encrypted in transit unless you put an HTTPS proxy in front of it.
 
-# Option 3: Use Docker bridge IP
-docker run -e OPENAI_API_BASE_URL=http://172.17.0.1:8642/v1 ...
-```
+Open WebUI turns off sign-up after the first account. Add an account for each person with **Add User** on the **Users** page in the admin section.
