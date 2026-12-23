@@ -577,9 +577,12 @@ fn skill_dir_to_remove(
     name: &str,
 ) -> Result<std::path::PathBuf, hermes_core::AgentError> {
     let target = skills_dir.join(name);
-    let named = name
-        .split('/')
-        .all(|part| !part.starts_with('.') && skill_snapshot::is_safe_segment(part));
+    // Outside Windows a folder may keep an old name such as `essay.`, which must stay removable.
+    let named = name.split('/').all(|part| {
+        !part.is_empty()
+            && !part.starts_with('.')
+            && (cfg!(unix) || skill_snapshot::is_safe_segment(part))
+    });
     // Removing a skill through a linked category would delete from the folder it links to.
     let linked = target
         .ancestors()
@@ -1367,17 +1370,25 @@ mod cli_chat_skills_extra_tests {
         }
         assert!(tokio::fs::try_exists(outside.join("essay")).await.unwrap());
         assert!(tokio::fs::try_exists(&nested).await.unwrap());
-        handle_cli_skills(
-            Some("uninstall".into()),
-            Some("writing/essay".into()),
-            None,
-            false,
-            false,
-            false,
-        )
-        .await
-        .unwrap();
-        assert!(!tokio::fs::try_exists(&nested).await.unwrap());
+        for name in [
+            "writing/essay",
+            #[cfg(unix)]
+            "essay.",
+        ] {
+            let folder = skills_dir.join(name);
+            tokio::fs::create_dir_all(&folder).await.unwrap();
+            handle_cli_skills(
+                Some("uninstall".into()),
+                Some(name.into()),
+                None,
+                false,
+                false,
+                false,
+            )
+            .await
+            .unwrap();
+            assert!(!tokio::fs::try_exists(&folder).await.unwrap(), "{name}");
+        }
 
         std::fs::remove_dir_all(&skills_dir).unwrap();
         std::fs::write(&skills_dir, "blocked").unwrap();

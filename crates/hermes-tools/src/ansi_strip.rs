@@ -5,7 +5,9 @@
 //! tool output copies them into the files it writes. Covers ECMA-48: CSI
 //! (private `?` prefix, colon parameters, intermediate bytes), OSC ended by
 //! BEL or ST, DCS, SOS, PM and APC strings, nF escapes, single-byte Fp, Fe
-//! and Fs escapes, and 8-bit C1 controls.
+//! and Fs escapes, and 8-bit C1 controls. Unlike upstream, an escape inside a
+//! string cancels it, as in a terminal, so a search for the end of a string
+//! never passes the next escape and long input takes linear time.
 
 use std::borrow::Cow;
 use std::sync::OnceLock;
@@ -19,13 +21,13 @@ fn escape_regex() -> &'static Regex {
         Regex::new(concat!(
             r"\x1b(?:",
             r"\[[\x30-\x3f]*[\x20-\x2f]*[\x40-\x7e]", // CSI
-            r"|\][\s\S]*?(?:\x07|\x1b\\)",            // OSC, BEL or ST
-            r"|[PX^_][\s\S]*?\x1b\\",                 // DCS, SOS, PM, APC
+            r"|\][^\x07\x1b]*(?:\x07|\x1b\\)",        // OSC, BEL or ST
+            r"|[PX^_][^\x1b]*\x1b\\",                 // DCS, SOS, PM, APC
             r"|[\x20-\x2f]+[\x30-\x7e]",              // nF
             r"|[\x30-\x7e]",                          // Fp, Fe, Fs
             r")",
             r"|\x{9b}[\x30-\x3f]*[\x20-\x2f]*[\x40-\x7e]", // 8-bit CSI
-            r"|\x{9d}[\s\S]*?(?:\x07|\x{9c})",             // 8-bit OSC
+            r"|\x{9d}[^\x07\x{9c}\x{9d}]*(?:\x07|\x{9c})", // 8-bit OSC
             r"|[\x{80}-\x{9f}]",                           // other C1 controls
         ))
         .expect("ANSI escape regex")
@@ -109,6 +111,23 @@ mod tests {
         ];
         for (raw, expected) in cases {
             assert_eq!(strip_ansi(raw), expected, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn an_unfinished_string_hides_no_text_and_costs_no_repeated_search() {
+        for (raw, expected) in [
+            ("\x1b_one\ntwo\x1b\\three", "three"),
+            ("\u{9d}0;title\x07one\u{9d}0;title\u{9c}two", "onetwo"),
+            ("\x1b]one\x1b[31mtwo", "onetwo"),
+            ("\x1bPone\x1b[0mtwo", "onetwo"),
+            ("\u{9d}one\u{9d}two", "onetwo"),
+        ] {
+            assert_eq!(strip_ansi(raw), expected, "{raw:?}");
+        }
+        for opener in ["\x1b]", "\x1bP", "\u{9d}"] {
+            let text = opener.repeat(100_000);
+            assert_eq!(strip_ansi(&text), "", "{opener:?}");
         }
     }
 
