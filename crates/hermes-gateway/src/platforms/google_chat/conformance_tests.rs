@@ -35,19 +35,19 @@ impl Subject for GoogleChatSubject {
     }
 
     fn adapter(base_url: &str) -> Box<dyn PlatformAdapter> {
-        Box::new(
-            GoogleChatAdapter::new(GoogleChatConfig {
-                access_token: Self::SECRET.to_owned(),
-                api_base_url: format!("{base_url}/v1"),
-                home_space: Some(Self::CHAT.to_owned()),
-                allowed_users: Vec::new(),
-                allow_all_users: true,
-                inbound_audience: None,
-                inbound_service_account: None,
-                proxy: Default::default(),
-            })
-            .expect("conformance Google Chat adapter"),
-        )
+        let mut adapter = GoogleChatAdapter::new(GoogleChatConfig {
+            access_token: Self::SECRET.to_owned(),
+            api_base_url: format!("{base_url}/v1"),
+            home_space: Some(Self::CHAT.to_owned()),
+            allowed_users: Vec::new(),
+            allow_all_users: true,
+            inbound_audience: None,
+            inbound_service_account: None,
+            proxy: Default::default(),
+        })
+        .expect("conformance Google Chat adapter");
+        adapter.write_interval = std::time::Duration::from_millis(1);
+        Box::new(adapter)
     }
 
     fn ok_response(_request: &Request) -> ResponseTemplate {

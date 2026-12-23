@@ -27,6 +27,7 @@ use reqwest::{Client, Method};
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::sync::{mpsc, Mutex, RwLock};
+use tokio::time::Instant;
 use tracing::info;
 
 use hermes_core::errors::GatewayError;
@@ -165,6 +166,8 @@ pub struct GoogleChatAdapter {
     auth_header: HeaderValue,
     client: Client,
     write_interval: Duration,
+    /// When each recently used space may next be written to.
+    next_writes: Mutex<HashMap<String, Instant>>,
     token_verifier: Option<TokenVerifier>,
     inbound_tx: RwLock<Option<mpsc::Sender<IncomingMessage>>>,
     seen_ids: Mutex<VecDeque<String>>,
@@ -199,6 +202,7 @@ impl GoogleChatAdapter {
             auth_header,
             client,
             write_interval: WRITE_INTERVAL,
+            next_writes: Mutex::default(),
             token_verifier,
             inbound_tx: RwLock::new(None),
             seen_ids: Mutex::new(VecDeque::new()),
@@ -345,20 +349,22 @@ impl PlatformAdapter for GoogleChatAdapter {
         let msg_name = resolve_message_name(chat_id, message_id)?;
         let url = format!("{}/{msg_name}?updateMask=text", self.api_base);
         let rendered = format_message(text);
-        if rendered.chars().count() > MAX_GOOGLE_CHAT_CHARS {
+        // Count bytes, as the splitting of long messages does.
+        if rendered.len() > MAX_GOOGLE_CHAT_CHARS {
             return Err(GatewayError::Platform(
                 "Google Chat edit is too long".into(),
             ));
         }
         let body = text_body(&rendered);
-        self.send_authed_request(Method::PATCH, &url, Some(&body), "Google Chat edit")
+        let label = "Google Chat edit";
+        self.send_authed_request(chat_id, Method::PATCH, &url, Some(&body), label)
             .await
     }
 
     async fn delete_message(&self, chat_id: &str, message_id: &str) -> Result<bool, GatewayError> {
         let msg_name = resolve_message_name(chat_id, message_id)?;
         let url = format!("{}/{msg_name}", self.api_base);
-        self.send_authed_request(Method::DELETE, &url, None, "Google Chat delete")
+        self.send_authed_request(chat_id, Method::DELETE, &url, None, "Google Chat delete")
             .await?;
         Ok(true)
     }

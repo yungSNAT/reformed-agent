@@ -5,6 +5,7 @@ use std::time::Duration;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, RETRY_AFTER};
 use reqwest::{Method, Response, StatusCode};
 use serde_json::{json, Value};
+use tokio::time::Instant;
 use uuid::Uuid;
 
 use hermes_core::errors::GatewayError;
@@ -17,7 +18,10 @@ pub(super) const WRITE_INTERVAL: Duration = Duration::from_secs(1);
 const SEND_LABEL: &str = "Google Chat send";
 
 /// Build a message body whose text Google reads as Chat markup, whatever the app's default is.
+///
+/// The text may quote other people, so it must not be able to notify everyone in the space.
 pub(super) fn text_body(text: &str) -> Value {
+    let text = text.replace("<users/all>", "@all");
     json!({"text": text, "markupSyntax": "MARKUP_SYNTAX_CHAT"})
 }
 
@@ -53,22 +57,34 @@ impl GoogleChatAdapter {
             url.push_str("?messageReplyOption=REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD");
         }
         for (delivered, chunk) in chunks.iter().enumerate() {
-            if delivered > 0 {
-                tokio::time::sleep(self.write_interval).await;
-            }
             let mut body = text_body(chunk);
             if let Some(thread) = &thread {
                 body["thread"] = thread.clone();
             }
-            self.send_authed_request(Method::POST, &url, Some(&body), SEND_LABEL)
+            self.send_authed_request(space, Method::POST, &url, Some(&body), SEND_LABEL)
                 .await
                 .map_err(|error| after_partial_delivery(error, delivered, chunks.len()))?;
         }
         Ok(())
     }
 
+    /// Reserve the next free write to `space`, then wait for it.
+    async fn wait_to_write(&self, space: &str) {
+        let now = Instant::now();
+        let slot = {
+            let mut next_writes = self.next_writes.lock().await;
+            next_writes.retain(|_, next| !next.saturating_duration_since(now).is_zero());
+            let next = next_writes.entry(space.to_owned()).or_insert(now);
+            let slot = *next;
+            *next += self.write_interval;
+            slot
+        };
+        tokio::time::sleep_until(slot).await;
+    }
+
     pub(super) async fn send_authed_request(
         &self,
+        space: &str,
         method: Method,
         url: &str,
         body: Option<&Value>,
@@ -81,6 +97,7 @@ impl GoogleChatAdapter {
         if let Some(payload) = body {
             req = req.header(CONTENT_TYPE, "application/json").json(payload);
         }
+        self.wait_to_write(space).await;
         let resp = req
             .send()
             .await

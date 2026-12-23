@@ -28,9 +28,11 @@ const CHAT_KEYS_URL: &str =
 const GOOGLE_ISSUERS: [&str; 2] = ["https://accounts.google.com", "accounts.google.com"];
 const GOOGLE_KEYS_URL: &str = "https://www.googleapis.com/oauth2/v3/certs";
 /// Longest time that fetched keys are trusted.
-const KEYS_LIFETIME: Duration = Duration::from_secs(60 * 60);
+const KEYS_LIFETIME: Duration = Duration::from_secs(3600);
 /// Shortest time between key requests, so that made-up key IDs cannot cause a flood of them.
 const KEYS_FETCH_INTERVAL: Duration = Duration::from_secs(60);
+/// The same limit after a failed request, short so that genuine events are soon accepted again.
+const KEYS_RETRY_INTERVAL: Duration = Duration::from_secs(5);
 
 #[derive(Deserialize)]
 struct SenderClaims {
@@ -43,7 +45,7 @@ struct SenderClaims {
 #[derive(Default)]
 struct KeyCache {
     keys: Option<(JwkSet, Instant)>,
-    last_fetch: Option<Instant>,
+    next_fetch: Option<Instant>,
 }
 
 impl KeyCache {
@@ -130,12 +132,16 @@ impl TokenVerifier {
         if let Some(key) = cache.find(key_id) {
             return Ok(key);
         }
+        let now = Instant::now();
         if cache
-            .last_fetch
-            .is_none_or(|at| at.elapsed() >= KEYS_FETCH_INTERVAL)
+            .next_fetch
+            .is_none_or(|at| at.saturating_duration_since(now).is_zero())
         {
-            cache.last_fetch = Some(Instant::now());
-            cache.keys = Some((self.fetch_keys().await?, Instant::now()));
+            cache.next_fetch = Some(now + KEYS_RETRY_INTERVAL);
+            let keys = self.fetch_keys().await?;
+            let fetched_at = Instant::now();
+            cache.next_fetch = Some(fetched_at + KEYS_FETCH_INTERVAL);
+            cache.keys = Some((keys, fetched_at));
         }
         cache
             .find(key_id)

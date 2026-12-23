@@ -305,6 +305,41 @@ async fn keys_older_than_an_hour_are_not_used() {
 }
 
 #[tokio::test]
+async fn a_failed_key_request_is_repeated_after_five_seconds() {
+    let server = MockServer::start().await;
+    Mock::given(path("/keys"))
+        .respond_with(ResponseTemplate::new(503))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(path("/keys"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(key_set()))
+        .mount(&server)
+        .await;
+    let endpoint = verifier(AUDIENCE, None, &server);
+    for _ in 0..3 {
+        assert_refused(endpoint.verify(Some(&bearer())).await, "no keys yet");
+    }
+    assert_eq!(fetches(&server).await, 1);
+
+    move_clock(Duration::from_secs(5)).await;
+    endpoint
+        .verify(Some(&bearer()))
+        .await
+        .expect("keys from the second request");
+
+    // The shorter wait applies only after a failure.
+    move_clock(Duration::from_secs(5)).await;
+    let unknown = bearer_with(
+        &header(Some("key-2")),
+        &id_token_claims(),
+        &fixture_key().signing,
+    );
+    assert_refused(endpoint.verify(Some(&unknown)).await, "unknown key");
+    assert_eq!(fetches(&server).await, 2);
+}
+
+#[tokio::test]
 async fn unusable_key_responses_refuse_the_event() {
     let elsewhere = working_key_server().await;
     let redirect = format!("{}/keys", elsewhere.uri());

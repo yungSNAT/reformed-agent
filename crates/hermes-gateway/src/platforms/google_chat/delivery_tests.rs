@@ -27,10 +27,15 @@ async fn accepting_server() -> MockServer {
     server
 }
 
-/// Build an adapter that waits only briefly between parts.
+/// Build an adapter that waits only briefly between writes.
 fn quick_adapter(server: &MockServer) -> GoogleChatAdapter {
-    let mut adapter = fixture_adapter(format!("{}/v1", server.uri()));
-    adapter.write_interval = Duration::from_millis(1);
+    fixture_adapter(format!("{}/v1", server.uri()))
+}
+
+/// Build an adapter whose waits are long enough to measure.
+fn paced_adapter(server: &MockServer) -> GoogleChatAdapter {
+    let mut adapter = quick_adapter(server);
+    adapter.write_interval = Duration::from_millis(300);
     adapter
 }
 
@@ -52,19 +57,22 @@ async fn sends_and_edits_ask_for_chat_markup_whatever_the_app_default() {
     let adapter = quick_adapter(&server);
     for mode in [None, Some(ParseMode::Markdown), Some(ParseMode::Plain)] {
         adapter
-            .send_message(SPACE, "**hi**", mode)
+            .send_message(SPACE, "**hi** <users/all>", mode)
             .await
             .expect("send");
     }
     adapter
-        .edit_message(SPACE, "m1", "**hi**")
+        .edit_message(SPACE, "m1", "**hi** <users/all>")
         .await
         .expect("edit");
 
     let requests = requests(&server).await;
     assert_eq!(requests.len(), 4);
     for request in &requests {
-        assert_eq!(body(request)["markupSyntax"], "MARKUP_SYNTAX_CHAT");
+        let body = body(request);
+        assert_eq!(body["markupSyntax"], "MARKUP_SYNTAX_CHAT");
+        // Google would notify everyone in the space for `<users/all>`.
+        assert!(body["text"].as_str().expect("text").ends_with("* @all"));
     }
     // Google rejects an update mask that names markupSyntax.
     assert_eq!(requests[3].url.query(), Some("updateMask=text"));
@@ -73,9 +81,9 @@ async fn sends_and_edits_ask_for_chat_markup_whatever_the_app_default() {
 #[tokio::test]
 async fn parts_of_a_long_message_wait_their_turn_in_one_thread() {
     let server = accepting_server().await;
-    let mut adapter = fixture_adapter(format!("{}/v1", server.uri()));
-    assert_eq!(adapter.write_interval, Duration::from_secs(1));
-    adapter.write_interval = Duration::from_millis(300);
+    let adapter = paced_adapter(&server);
+    let production = GoogleChatAdapter::new(adapter.config().clone()).expect("adapter");
+    assert_eq!(production.write_interval, Duration::from_secs(1));
     let started = Instant::now();
     adapter
         .send_message(SPACE, &parts(3), None)
@@ -113,6 +121,48 @@ async fn parts_of_a_long_message_wait_their_turn_in_one_thread() {
 }
 
 #[tokio::test]
+async fn every_write_to_a_space_waits_its_turn() {
+    let server = accepting_server().await;
+    let adapter = paced_adapter(&server);
+    let started = Instant::now();
+    let (sent, edited) = tokio::join!(
+        adapter.send_message(SPACE, "one", None),
+        adapter.edit_message(SPACE, "m1", "two"),
+    );
+    sent.expect("send");
+    edited.expect("edit");
+    assert!(started.elapsed() >= Duration::from_millis(300));
+    adapter.delete_message(SPACE, "m1").await.expect("delete");
+    assert!(started.elapsed() >= Duration::from_millis(600));
+}
+
+#[tokio::test]
+async fn spaces_wait_separately_and_are_forgotten_once_free() {
+    let server = accepting_server().await;
+    let mut adapter = quick_adapter(&server);
+    adapter.write_interval = Duration::from_secs(3600);
+    for space in [SPACE, "spaces/BBB"] {
+        tokio::time::timeout(
+            Duration::from_secs(30),
+            adapter.send_message(space, "hi", None),
+        )
+        .await
+        .expect("no wait for another space")
+        .expect("send");
+    }
+    assert_eq!(adapter.next_writes.lock().await.len(), 2);
+
+    tokio::time::pause();
+    tokio::time::advance(adapter.write_interval).await;
+    tokio::time::resume();
+    adapter
+        .send_message("spaces/CCC", "hi", None)
+        .await
+        .expect("send");
+    assert_eq!(adapter.next_writes.lock().await.len(), 1);
+}
+
+#[tokio::test]
 async fn failure_after_the_first_part_reports_what_was_delivered() {
     for status in [401, 429, 503] {
         let server = MockServer::start().await;
@@ -135,6 +185,11 @@ async fn failure_after_the_first_part_reports_what_was_delivered() {
         assert!(
             rendered.contains("2 of 4 messages already delivered"),
             "HTTP {status}: {rendered}"
+        );
+        assert_eq!(
+            rendered.matches("Google Chat send").count(),
+            1,
+            "{rendered}"
         );
         assert_eq!(matches!(error, GatewayError::Auth(_)), status == 401);
         assert_eq!(rendered.contains("retry after 7s"), status == 429);
@@ -179,7 +234,7 @@ async fn expired_access_token_is_named_as_the_cause() {
 }
 
 #[tokio::test]
-async fn images_in_a_reply_stay_in_its_thread() {
+async fn images_in_a_reply_wait_their_turn_and_stay_in_its_thread() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(query_param(
@@ -195,10 +250,11 @@ async fn images_in_a_reply_stay_in_its_thread() {
         GatewayConfig::default(),
     );
     gateway
-        .register_adapter("google_chat", Arc::new(quick_adapter(&server)))
+        .register_adapter("google_chat", Arc::new(paced_adapter(&server)))
         .await;
 
     let image = "https://img.example.test/chart.png";
+    let started = Instant::now();
     gateway
         .send_message_threaded(
             "google_chat",
@@ -209,6 +265,7 @@ async fn images_in_a_reply_stay_in_its_thread() {
         )
         .await
         .expect("reply with an image");
+    assert!(started.elapsed() >= Duration::from_millis(300));
 
     let requests = requests(&server).await;
     assert_eq!(requests.len(), 2);

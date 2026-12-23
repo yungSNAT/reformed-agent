@@ -54,7 +54,7 @@ fn event_parser_handles_direct_http_pubsub_and_slash_commands() {
                 "name": "spaces/ROOM1/messages/M2",
                 "sender": {"name": "users/2"},
                 "text": "run report",
-                "slashCommand": {"commandId": 42}
+                "slashCommand": {"commandId": "42"}
             }
         }))
         .expect("encode pubsub payload"),
@@ -64,11 +64,16 @@ fn event_parser_handles_direct_http_pubsub_and_slash_commands() {
     let from_pubsub = parse_chat_event(&pubsub).expect("pubsub event");
     assert_eq!(from_pubsub.text, "/cmd_42 run report");
     assert!(!from_pubsub.is_dm);
-    let slash = json!({
-        "space": {"name": "spaces/ROOM1"},
-        "message": {"sender": {"name": "users/2"}, "text": "/help", "slashCommand": {"commandId": 42}}
-    });
-    assert_eq!(parse_chat_event(&slash).expect("slash event").text, "/help");
+    for (text, expected) in [("help", "/cmd_42 help"), ("/help", "/help")] {
+        let slash = json!({
+            "space": {"name": "spaces/ROOM1"},
+            "message": {"sender": {"name": "users/2"}, "text": text, "slashCommand": {"commandId": 42}}
+        });
+        assert_eq!(
+            parse_chat_event(&slash).expect("slash event").text,
+            expected
+        );
+    }
 }
 
 #[test]
@@ -86,6 +91,14 @@ fn event_parser_handles_null_empty_fallbacks_and_non_messages() {
     assert_eq!(fallbacks.user_id, "users/2");
     assert_eq!(fallbacks.text, "fallback text");
     assert!(fallbacks.is_dm);
+
+    let nested = parse_chat_event(&json!({
+        "user": {"name": "users/3"},
+        "message": {"space": {"name": "spaces/B"}, "text": "hi"}
+    }))
+    .expect("space in the message and user in the event");
+    assert_eq!(nested.chat_id, "spaces/B");
+    assert_eq!(nested.user_id, "users/3");
 
     assert!(parse_chat_event(&json!({"type": "ADDED_TO_SPACE"})).is_none());
     let empty_msg = json!({
@@ -137,8 +150,9 @@ fn config_from_platform_config_populates_fields() {
     assert_eq!(adapter.config().allowed_users, vec!["alice@example.test"]);
 }
 
+/// Build an adapter that waits only briefly between writes.
 pub(super) fn fixture_adapter(api_base_url: String) -> GoogleChatAdapter {
-    GoogleChatAdapter::new(GoogleChatConfig {
+    let mut adapter = GoogleChatAdapter::new(GoogleChatConfig {
         access_token: "fixture-token".into(),
         api_base_url,
         home_space: Some("spaces/AAA".into()),
@@ -148,7 +162,9 @@ pub(super) fn fixture_adapter(api_base_url: String) -> GoogleChatAdapter {
         inbound_service_account: None,
         proxy: Default::default(),
     })
-    .expect("adapter")
+    .expect("adapter");
+    adapter.write_interval = std::time::Duration::from_millis(1);
+    adapter
 }
 
 async fn mount_space_mocks(server: &MockServer) {
@@ -176,7 +192,7 @@ async fn mount_space_mocks(server: &MockServer) {
 }
 
 #[tokio::test]
-async fn edit_accepts_the_last_character_and_rejects_the_next() {
+async fn edit_accepts_the_last_byte_and_rejects_the_next() {
     let server = MockServer::start().await;
     Mock::given(method("PATCH"))
         .and(path("/v1/spaces/AAA/messages/m1"))
@@ -185,7 +201,7 @@ async fn edit_accepts_the_last_character_and_rejects_the_next() {
         .mount(&server)
         .await;
     let adapter = fixture_adapter(format!("{}/v1", server.uri()));
-    let exact = "é".repeat(super::MAX_GOOGLE_CHAT_CHARS);
+    let exact = "é".repeat(super::MAX_GOOGLE_CHAT_CHARS / 2);
     adapter
         .edit_message("spaces/AAA", "m1", &exact)
         .await

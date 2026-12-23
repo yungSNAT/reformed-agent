@@ -328,6 +328,7 @@ fn provider_keys_can_be_inherited_but_tier1_stays_stripped() {
             ("TELEGRAM_BOT_TOKEN", "bot-secret"),
             ("HERMES_GATEWAY_TOKEN", "gateway-secret"),
             ("REFORMED_SUPERVISOR_TOKEN", "supervisor-secret"),
+            ("GOOGLE_CHAT_ACCESS_TOKEN", "chat-secret"),
         ],
         true,
     );
@@ -343,6 +344,7 @@ fn provider_keys_can_be_inherited_but_tier1_stays_stripped() {
     assert!(!env.contains_key("TELEGRAM_BOT_TOKEN"));
     assert!(!env.contains_key("HERMES_GATEWAY_TOKEN"));
     assert!(!env.contains_key("REFORMED_SUPERVISOR_TOKEN"));
+    assert!(!env.contains_key("GOOGLE_CHAT_ACCESS_TOKEN"));
 }
 
 #[test]
