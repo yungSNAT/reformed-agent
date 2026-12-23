@@ -676,14 +676,14 @@ async fn run_prepared_cli(
             host,
             port,
             no_open,
-            insecure,
+            insecure: _,
         })
         | CliCommand::Serve(DashboardArgs {
             host,
             port,
             no_open,
-            insecure,
-        }) => run_dashboard(cli, host, port, no_open, insecure).await,
+            insecure: _,
+        }) => run_dashboard(cli, host, port, no_open).await,
         CliCommand::DesktopGateway(_) => run_desktop_gateway(&cli).await,
         CliCommand::Debug(DebugArgs {
             action,

@@ -58,6 +58,7 @@ async fn gateway_registration_skips_incomplete_configs_and_keeps_configured_adap
             "mattermost",
             "signal",
             "whatsapp",
+            "whatsapp_cloud",
             "dingtalk",
             "feishu",
             "wecom",
@@ -173,6 +174,18 @@ async fn gateway_registration_skips_incomplete_configs_and_keeps_configured_adap
             "whatsapp",
             "whatsapp",
             cfg!(feature = "gateway-whatsapp"),
+            serde_json::json!({
+                "token": value,
+                "extra": {
+                    "phone_number_id": "12345",
+                    "api_base_url": loopback,
+                },
+            }),
+        ),
+        (
+            "whatsapp_cloud",
+            "whatsapp_cloud",
+            cfg!(feature = "gateway-whatsapp-cloud"),
             serde_json::json!({
                 "token": value,
                 "extra": {

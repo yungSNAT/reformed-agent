@@ -118,6 +118,9 @@ pub use platforms::slack::SlackAdapter;
 #[cfg(feature = "whatsapp")]
 pub use platforms::whatsapp::WhatsAppAdapter;
 
+#[cfg(feature = "whatsapp-cloud")]
+pub use platforms::whatsapp_cloud::WhatsAppCloudAdapter;
+
 #[cfg(feature = "signal")]
 pub use platforms::signal::SignalAdapter;
 
