@@ -551,7 +551,8 @@ async fn run_main_with_cli(mut cli: Cli) -> ExitCode {
             lines,
             expire,
             local,
-        }) => run_debug(cli, action, url, lines, expire, local).await,
+            yes,
+        }) => run_debug(cli, action, url, lines, expire, local, yes).await,
         CliCommand::Logs(LogsArgs { lines, follow }) => run_logs(cli, lines, follow).await,
         CliCommand::Profile(ProfileArgs {
             action,

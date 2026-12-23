@@ -70,7 +70,7 @@ The descriptions are the binary's own `--help` text.
 | `reformed dashboard` | Start the dashboard-compatible local HTTP UI/API helper |
 | `reformed serve` | Start the headless dashboard-compatible HTTP API helper |
 | `reformed desktop-gateway` | Serve the desktop gateway as the private child of a desktop app |
-| `reformed debug` | Debug diagnostics and support report helpers |
+| `reformed debug` | Save a debug report on this computer, or share it on a public page |
 | `reformed logs` | Show recent logs |
 | `reformed profile` | Profile management (list, switch, create) |
 | `reformed auth` | Authentication management |
