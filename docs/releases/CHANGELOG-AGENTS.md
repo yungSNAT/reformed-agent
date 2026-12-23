@@ -1,18 +1,20 @@
 # Reformed Agent: Agent-Readable Release Changelog
 
 - Package: `reformed-agent` (`hermes-cli` binary `reformed`, desktop binary `reformed-desktop`)
-- Latest stable tag: `v0.25.2` (2026-12-17)
+- Latest stable release: `https://github.com/yungSNAT/reformed-agent/releases/latest`
 - Licence: MIT
 - Releases: `https://github.com/yungSNAT/reformed-agent/releases`
 - Verification: file assets (`.tar.gz`, `.zip`, `.deb`, `.rpm`, `.msi`, `.dmg`, `.AppImage` and `.mcpb`) carry `SHA256SUMS`, cosign 3 `.sigstore.json` bundles and `gh attestation verify` SLSA provenance, with CycloneDX SBOM attestations on CLI archives, `.deb`/`.rpm` packages and desktop installers. Container images (from `v0.24.0`) are signed by OCI digest with cosign and attested with SLSA build provenance and CycloneDX SBOM attestations (no `SHA256SUMS` or `.sigstore.json` blob bundles).
 - Supported versions for security fixes: latest release and `main` (`SECURITY.md`).
 
-> **Critical upgrade action:** If running `v0.25.1`, upgrade to `v0.25.2` before executing `reformed sessions prune` to prevent unintended snapshot deletion.
+> **Critical upgrade action:** Upgrade to the [latest release](https://github.com/yungSNAT/reformed-agent/releases/latest). `v0.25.3` and `v0.25.4` contain only security and data loss fixes, and both change some defaults, so read the upgrade actions of each release after yours first. On `v0.25.1`, upgrade before running `reformed sessions prune` to prevent unintended snapshot deletion.
 
 ## Release Index
 
 | Tag | Date | Commit | Key change | Upgrade action | Release notes |
 | --- | --- | --- | --- | --- | --- |
+| `v0.25.4` | 2026-12-23 | `7284d384` | Security and data loss fixes: project `.env` files, group chats, credentials in commands, stored chats | Move project `.env` keys, set group allowlists and list the credentials that commands need | [Release page](https://github.com/yungSNAT/reformed-agent/releases/tag/v0.25.4) |
+| `v0.25.3` | 2026-12-23 | `42d2474f` | Security and data loss fixes: local API, imports, profile exports, snapshot restore | Set an API token for other users and containers; take a new snapshot | [`v0.25.3.md`](./v0.25.3.md) |
 | `v0.25.2` | 2026-12-17 | `1ebbb27a` | Safe `sessions prune`, backup size limits, media context budgets | Upgrade before pruning sessions | [`v0.25.2.md`](./v0.25.2.md) |
 | `v0.25.1` | 2026-12-17 | `cc84674b` | Linux AppImage built on Ubuntu 24.04 (`glibc` 2.39 baseline) | Replace `v0.25.0` AppImage if `GLIBC_2.43` missing | [`v0.25.1.md`](./v0.25.1.md) |
 | `v0.25.0` | 2026-12-16 | `a2d7351c` | In-process PDF/Office/ODF extraction, extra architectures, MCP resources & `.mcpb` | Check API server token, TLS key permissions, cron commands and skill/tool policy | [`v0.25.0.md`](./v0.25.0.md) |
@@ -21,9 +23,56 @@
 | `v0.23.0` | 2026-12-13 | `eadd9f10` | First desktop installers (MSI, DMG, AppImage); prevents duplicate scheduled runs | Use matching desktop/CLI builds; read `v0.22.0` migration guide if upgrading from `v0.22.0` | Tag only (no file in `docs/releases/`) |
 | `v0.22.0` | 2026-11-24 | `3e3e09d4` | Earlier baseline release with checksummed, cosign-signed archives (`hermes-ultra` naming) | Stop legacy gateway and set `HERMES_HOME` before moving to `v0.23.0+` | Tag only (no file in `docs/releases/`) |
 
+## v0.25.4 (2026-12-23)
+
+- status: `stable`
+- commit: `7284d384` (tag object `737656c9`)
+- compare: `https://github.com/yungSNAT/reformed-agent/compare/v0.25.3...v0.25.4`
+- notes: `https://github.com/yungSNAT/reformed-agent/releases/tag/v0.25.4`
+- upgrade_action:
+  - Move keys from a project folder's `.env` to the `.env` in the Reformed Agent home; the folder's file is no longer loaded or rewritten. `HERMES_ENABLE_PROJECT_ENV=1`, set in the starting environment, loads it for one run; use it only in a folder you trust.
+  - On Telegram, DingTalk and WeCom callback, a bot with no allowed users or chats now ignores group messages. List user IDs in `allow_from`, or set `group_policy: open` to keep the old behaviour. Once a list exists, strangers who send a direct message get a pairing code only if `unauthorized_dm_behavior: pair` is set.
+  - Local terminal commands, gateway hooks and gateway quick commands no longer receive variables whose names look like credentials. List the ones a command or skill needs in `terminal.env_passthrough`, but never the agent's own provider or gateway keys.
+  - `execute_code` and `ultra-feature-13` are withheld, and no setting restores them. Add `terminal` to any platform whose only toolset is `code_execution`.
+  - Without a token, the local API answers `403` to requests addressed to any name other than `localhost` or a loopback IP address, and to web pages not served from the same computer. Set `platforms.api_server.auth_token` for clients that can send a Bearer token.
+  - If you use the Photon helper, run `npm install` again in `plugins/platforms/photon/sidecar`.
+- fixed:
+  - The first turn after `/new`, an automatic reset, the idle sweep or a gateway restart no longer replaces the chat's stored conversation. `/new` does not erase a conversation; delete it with `reformed sessions delete <id>`.
+  - `/background` runs are saved as their own sessions and `/btw` side questions are not saved; both used to replace the chat's stored history.
+  - Several chats that start at once in a new home are each saved.
+  - In chats, the agent asks its questions in the reply instead of holding the chat with the `clarify` tool.
+  - `es-toolkit`, `domutils` and `parse5` are updated to versions without known security advisories.
+- known_limits:
+  - A bot that lists only `allowed_chats` or `allowed_channels` stays open to every member of those chats, and anyone allowed in a Telegram group can still approve their own flagged commands.
+  - Cron scripts and quick commands run from the CLI still inherit the full environment. An inline cron script created from a local CLI session still runs without the terminal's approval checks.
+  - The tool calls and results of earlier turns are still dropped from the stored copy when the next turn is saved. `/compress` and `/undo` also shorten the stored copy.
+
+## v0.25.3 (2026-12-23)
+
+- status: `superseded`
+- commit: `42d2474f` (tag object `c88712dc`)
+- compare: `https://github.com/yungSNAT/reformed-agent/compare/v0.25.2...v0.25.3`
+- notes: `docs/releases/v0.25.3.md`
+- upgrade_action:
+  - On Linux, the local API without a token answers only the user who runs the gateway; health checks, containers and other accounts, including root, get `403`. Set `platforms.api_server.auth_token` and send it as a Bearer token to let them in. On macOS and Windows, set it if other people use the computer.
+  - The gateway refuses to start if `token` or `auth_token` under `platforms.api_server` refers to a variable that is not set.
+  - Take a new snapshot after upgrading, because earlier snapshots have no checksums.
+  - On Linux and macOS, run `chmod 600` on `mcp_auth.json` in the Reformed Agent home and in each folder under `profiles/`.
+  - Check a profile export before sharing it; credentials are replaced with `[REDACTED]`, but some secrets are not detected. An export is no longer a full backup of a profile that holds keys.
+- fixed:
+  - The local API checks which user owns a connection when no token is set, on Linux (`#1403`).
+  - Backup import cannot write outside the declared provider folders (`#1218`), and skill snapshot import cannot replace files outside `skills/` (`#1420`).
+  - Profile exports replace credentials that they recognise (`#1535`).
+  - The vision tool refuses credential files and unsupported image formats (`#1350`).
+  - Commands already refused for `sd` disks are also refused for `vd`, `xvd` and `mmcblk` disks (`#1201`).
+  - `reformed mcp login` saves tokens so that only your account can read them (`#1374`).
+  - `matrix-sdk-crypto` is updated to 0.20.1 for RUSTSEC-2026-0699 to RUSTSEC-2026-0702 (`#1526`).
+  - Restoring a snapshot refuses missing, shortened or swapped files and leaves live data in place (`#1527`).
+  - `reformed mcp login` and `reformed skills config` no longer overwrite a settings file that they cannot read (`#1374`, `#1430`).
+
 ## v0.25.2 (2026-12-17)
 
-- status: `stable` (latest)
+- status: `superseded`
 - commit: `1ebbb27a` (tag object `aff756cc`)
 - compare: `https://github.com/yungSNAT/reformed-agent/compare/v0.25.1...v0.25.2`
 - notes: `docs/releases/v0.25.2.md`
@@ -37,7 +86,7 @@
 
 ## v0.25.1 (2026-12-17)
 
-- status: `superseded` (upgrade to `v0.25.2` for `sessions prune` fix)
+- status: `superseded` (`sessions prune` fixed in `v0.25.2`)
 - commit: `cc84674b` (tag object `bbecca74`)
 - compare: `https://github.com/yungSNAT/reformed-agent/compare/v0.25.0...v0.25.1`
 - notes: `docs/releases/v0.25.1.md`
