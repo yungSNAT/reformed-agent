@@ -1338,7 +1338,6 @@ dependencies = [
  "directories",
  "flate2",
  "hermes-core",
- "indexmap",
  "jiff",
  "libc",
  "serde",
