@@ -7,7 +7,8 @@ impl Gateway {
     ) -> Result<RouteStep, GatewayError> {
         let replayed = drain.active_reservation.is_some();
         let access_policy = self.platform_access_policy(&incoming.platform).await;
-        let is_slash_command = incoming.text.trim_start().starts_with('/');
+        let is_slash_command =
+            !sender.is_forwarded && incoming.text.trim_start().starts_with('/');
         if let Some(policy) = access_policy.as_ref() {
             let source_authorized = {
                 let dm_manager = self.dm_manager.read().await;
@@ -232,7 +233,11 @@ impl Gateway {
         self.bump_input_usage(&session_key, agent_text.chars().count())
             .await;
 
-        let reaction_plan = Self::reaction_lifecycle_plan(incoming, access_policy.as_ref());
+        let reaction_plan = Self::reaction_lifecycle_plan(
+            incoming,
+            is_slash_command,
+            access_policy.as_ref(),
+        );
         let reaction_adapter = if reaction_plan.is_some() {
             self.get_adapter(&incoming.platform).await
         } else {

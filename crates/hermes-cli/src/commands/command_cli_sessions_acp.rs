@@ -1811,7 +1811,7 @@ async fn whatsapp_setup_with_base(api_base: &str) -> Result<(), hermes_core::Age
         config_path.display()
     );
     println!("Phone Number ID: {}", phone_number_id);
-    println!("\nRun `hermes whatsapp status` to verify.");
+    println!("\nRun `reformed whatsapp status` to verify.");
     Ok(())
 }
 
@@ -1820,7 +1820,7 @@ async fn whatsapp_status() -> Result<(), hermes_core::AgentError> {
     let config_path = hermes_config::hermes_home().join("config.yaml");
     if !config_path.exists() {
         println!("WhatsApp: not configured");
-        println!("Run `hermes whatsapp setup` to configure.");
+        println!("Run `reformed whatsapp setup` to configure.");
         return Ok(());
     }
 
@@ -1835,7 +1835,7 @@ async fn whatsapp_status() -> Result<(), hermes_core::AgentError> {
     match wa {
         None => {
             println!("WhatsApp: not configured");
-            println!("Run `hermes whatsapp setup` to configure.");
+            println!("Run `reformed whatsapp setup` to configure.");
         }
         Some(wa_cfg) => {
             let phone_id = wa_cfg
@@ -1918,39 +1918,25 @@ async fn whatsapp_qr() -> Result<(), hermes_core::AgentError> {
             println!("  WhatsApp → Settings → Linked Devices → Link a Device");
         }
         Ok(resp) => {
-            println!(
-                "Bridge returned HTTP {}. Is the bridge server running?",
-                resp.status()
-            );
-            println!("Start it with: {}", whatsapp_bridge_start_command());
+            println!("Bridge returned HTTP {}.", resp.status());
+            println!("\n{}", whatsapp_bridge_help(&qr_url, &config_path));
         }
         Err(e) => {
             println!("Could not connect to bridge at {}: {}", bridge_url, e);
-            println!("\nMake sure the WhatsApp Web bridge is running:");
-            println!("  {}", whatsapp_bridge_start_command());
-            println!("  # or: docker run -p 3000:3000 hermes/whatsapp-bridge");
+            println!("\n{}", whatsapp_bridge_help(&qr_url, &config_path));
         }
     }
     Ok(())
 }
 
-fn whatsapp_bridge_start_command() -> String {
-    find_node_executable("npx")
-        .map(|path| format!("{} hermes-whatsapp-bridge", quote_shell_arg(&path)))
-        .unwrap_or_else(|| "npx hermes-whatsapp-bridge".to_string())
-}
-
-fn quote_shell_arg(path: &Path) -> String {
-    let value = path.display().to_string();
-    if !value.is_empty()
-        && value
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "@%_+=:,./-\\".contains(c))
-    {
-        value
-    } else {
-        format!("'{}'", value.replace('\'', "'\\''"))
-    }
+fn whatsapp_bridge_help(qr_url: &str, config_path: &Path) -> String {
+    format!(
+        "This command needs a WhatsApp Web bridge that you run yourself.\n\
+         Reformed Agent does not include one.\n\
+         The command looks for the QR code at {qr_url}.\n\
+         To use another address, set 'platforms.whatsapp.bridge_url' in {}.",
+        config_path.display()
+    )
 }
 
 /// Print `data` as a scannable QR code in Unicode half-blocks.

@@ -3,7 +3,7 @@ use std::time::Duration;
 use hermes_core::traits::PlatformAdapter;
 
 use super::{IncomingMessage, PollResult, TelegramAdapter, TelegramTextBatcher};
-use crate::gateway::IncomingMessage as GatewayIncomingMessage;
+use crate::gateway::{IncomingMessage as GatewayIncomingMessage, IncomingSender};
 use crate::Gateway;
 
 fn telegram_should_batch_text(msg: &IncomingMessage) -> bool {
@@ -71,8 +71,12 @@ fn telegram_gateway_message(msg: IncomingMessage) -> GatewayIncomingMessage {
 }
 
 async fn route_telegram_message(gateway: &Gateway, msg: IncomingMessage) {
+    let sender = IncomingSender {
+        is_forwarded: msg.is_forwarded,
+        ..IncomingSender::human()
+    };
     let incoming = telegram_gateway_message(msg);
-    if let Err(err) = gateway.route_message(&incoming).await {
+    if let Err(err) = gateway.route_message_from_sender(&incoming, sender).await {
         tracing::warn!("Failed to route telegram message: {}", err);
     }
 }
@@ -182,6 +186,10 @@ impl TelegramAdapter {
 #[cfg(test)]
 #[path = "gateway_polling_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "forwarded_tests.rs"]
+mod forwarded_tests;
 
 #[cfg(test)]
 #[path = "conformance_tests.rs"]

@@ -370,6 +370,24 @@ pub struct TelegramMessage {
     pub message_thread_id: Option<i64>,
     #[serde(default)]
     pub is_topic_message: Option<bool>,
+    /// Origin of a forwarded message, kept raw so a new origin type still parses.
+    #[serde(default)]
+    pub forward_origin: Option<serde_json::Value>,
+    /// Date of a forwarded message's original. Servers older than Bot API 7.0
+    /// send this and no `forward_origin`.
+    #[serde(default)]
+    pub forward_date: Option<i64>,
+    /// The inline bot that supplied the text the user sent.
+    #[serde(default)]
+    pub via_bot: Option<User>,
+}
+
+impl TelegramMessage {
+    /// Whether the sender passed this message on rather than writing it: a forward,
+    /// or text from an inline bot.
+    pub fn is_forwarded(&self) -> bool {
+        self.forward_origin.is_some() || self.forward_date.is_some() || self.via_bot.is_some()
+    }
 }
 
 /// Telegram message entity metadata for mention/bot-command gates.
@@ -554,6 +572,8 @@ pub struct IncomingMessage {
     pub message_thread_id: Option<i64>,
     pub chat_type: ChatKind,
     pub is_group: bool,
+    /// Whether the text was forwarded or came from an inline bot, so it is never a command.
+    pub is_forwarded: bool,
     /// If this is a callback query, its ID (needed for `answerCallbackQuery`).
     pub callback_query_id: Option<String>,
     /// Data payload from a callback query button press.
@@ -597,6 +617,16 @@ struct PendingTextBatch {
     ready_at: Instant,
 }
 
+impl PendingTextBatch {
+    fn is_typed_command(&self) -> bool {
+        !self.message.is_forwarded
+            && self
+                .parts
+                .first()
+                .is_some_and(|text| text.trim_start().starts_with('/'))
+    }
+}
+
 /// Deterministic aggregator for Telegram clients that split long text into
 /// rapid successive updates.
 #[derive(Debug)]
@@ -622,7 +652,19 @@ impl TelegramTextBatcher {
     }
 
     pub fn enqueue_at(&mut self, message: IncomingMessage, now: Instant) {
-        let key = Self::batch_key(&message);
+        let mut key = Self::batch_key(&message);
+        // A forward must not become the arguments of the command typed before it,
+        // so it starts a second batch that also takes whatever follows it.
+        let after_command = format!("{key}:after-command");
+        if self.pending.contains_key(&after_command)
+            || message.is_forwarded
+                && self
+                    .pending
+                    .get(&key)
+                    .is_some_and(PendingTextBatch::is_typed_command)
+        {
+            key = after_command;
+        }
         let ready_at = now + self.delay;
         let text = message.text.clone().unwrap_or_default();
         self.pending
@@ -632,7 +674,11 @@ impl TelegramTextBatcher {
                     batch.parts.push(text.clone());
                 }
                 batch.ready_at = ready_at;
-                batch.message = message.clone();
+                let is_forwarded = batch.message.is_forwarded || message.is_forwarded;
+                batch.message = IncomingMessage {
+                    is_forwarded,
+                    ..message.clone()
+                };
             })
             .or_insert_with(|| PendingTextBatch {
                 message,
@@ -657,9 +703,14 @@ impl TelegramTextBatcher {
             .map(|(key, _)| key.clone())
             .collect::<Vec<_>>();
 
-        ready_keys
+        let mut ready = ready_keys
             .into_iter()
             .filter_map(|key| self.pending.remove(&key))
+            .collect::<Vec<_>>();
+        // A forward goes out after the command it followed.
+        ready.sort_by_key(|batch| batch.message.message_id);
+        ready
+            .into_iter()
             .map(|mut batch| {
                 let joined = batch
                     .parts
