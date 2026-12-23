@@ -2804,3 +2804,98 @@ fn test_vacuum_warns_when_fts_table_missing_and_rewind_fails_when_messages_table
         sp.vacuum().unwrap();
     });
 }
+
+#[test]
+fn batched_schema_init_commits_once_and_skips_warm_writes() {
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    assert!(!SessionPersistence::base_schema_ready(&conn).unwrap());
+    assert!(!SessionPersistence::fts_schema_current(&conn).unwrap());
+
+    let commits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let commits_ref = std::sync::Arc::clone(&commits);
+    let _ = conn.commit_hook(Some(move || {
+        commits_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        false
+    }));
+    assert!(SessionPersistence::init_schema_in_tx(&conn, Path::new("in-memory")).unwrap());
+    assert_eq!(commits.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(SessionPersistence::base_schema_ready(&conn).unwrap());
+    assert!(SessionPersistence::fts_schema_current(&conn).unwrap());
+
+    // Dropping any required index must fail readiness even when all columns exist.
+    conn.execute("DROP INDEX idx_messages_session_active", [])
+        .unwrap();
+    assert!(!SessionPersistence::base_schema_ready(&conn).unwrap());
+    conn.execute(
+        "CREATE INDEX idx_messages_session_active ON messages(session_id, active, id)",
+        [],
+    )
+    .unwrap();
+    assert!(SessionPersistence::base_schema_ready(&conn).unwrap());
+
+    // Warm opens must not execute any DDL or commits on an already-ready database.
+    conn.execute_batch("PRAGMA query_only = ON;").unwrap();
+    assert!(SessionPersistence::ensure_fts_schema(&conn, Path::new("in-memory")).unwrap());
+    assert_eq!(commits.load(std::sync::atomic::Ordering::SeqCst), 3);
+}
+
+#[test]
+fn batched_schema_init_migrates_legacy_rows_and_preserves_existing_fts() {
+    // Missing a migrated column with pre-existing messages must skip in-tx FTS creation so
+    // ensure_fts_schema still rebuilds the FTS index for legacy rows.
+    let legacy = rusqlite::Connection::open_in_memory().unwrap();
+    legacy
+        .execute_batch(
+            "CREATE TABLE sessions (id TEXT PRIMARY KEY, model TEXT, platform TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, title TEXT, message_count INTEGER, system_prompt TEXT, parent_session_id TEXT, model_config TEXT, end_reason TEXT, ended_at TEXT, rewind_count INTEGER, spent_usd REAL);
+             CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT, tool_call_id TEXT, name TEXT, tool_calls TEXT, reasoning_content TEXT, created_at TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1);
+             CREATE TABLE state_meta (key TEXT PRIMARY KEY, value TEXT);
+             CREATE TABLE request_usage (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, provider TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', prompt_tokens INTEGER NOT NULL DEFAULT 0, completion_tokens INTEGER NOT NULL DEFAULT 0, cache_read_tokens INTEGER NOT NULL DEFAULT 0, cache_write_tokens INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
+             CREATE INDEX idx_messages_session ON messages(session_id);
+             CREATE INDEX idx_request_usage_session ON request_usage(session_id, id);
+             CREATE INDEX idx_messages_session_active ON messages(session_id, active, id);
+             INSERT INTO sessions (id, created_at, updated_at) VALUES ('s1', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+             INSERT INTO messages (session_id, role, content, created_at) VALUES ('s1', 'user', 'legacysearchabletoken', '2026-01-01T00:00:00Z');",
+        )
+        .unwrap();
+    assert!(!SessionPersistence::base_schema_ready(&legacy).unwrap());
+    assert!(!SessionPersistence::init_schema_in_tx(&legacy, Path::new("legacy")).unwrap());
+    assert!(SessionPersistence::base_schema_ready(&legacy).unwrap());
+    assert!(!SessionPersistence::has_fts_table_entry(&legacy).unwrap());
+    assert!(SessionPersistence::ensure_fts_schema(&legacy, Path::new("legacy")).unwrap());
+    let hits: i64 = legacy
+        .query_row(
+            "SELECT COUNT(*) FROM messages_fts WHERE messages_fts MATCH 'legacysearchabletoken'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(hits, 1);
+}
+
+#[test]
+fn batched_schema_init_skips_fresh_fts_when_entry_exists_and_propagates_errors() {
+    // Empty database missing an index but with an existing messages_fts table must leave
+    // FTS trigger repair to ensure_fts_schema (returning false).
+    let existing_fts = rusqlite::Connection::open_in_memory().unwrap();
+    existing_fts
+        .execute_batch(SessionPersistence::CORE_SCHEMA_SQL)
+        .unwrap();
+    existing_fts
+        .execute_batch(SessionPersistence::FTS_TABLE_SQL)
+        .unwrap();
+    assert!(!SessionPersistence::fts_schema_current(&existing_fts).unwrap());
+    assert!(
+        !SessionPersistence::init_schema_in_tx(&existing_fts, Path::new("existing-fts")).unwrap()
+    );
+    assert!(!SessionPersistence::fts_schema_current(&existing_fts).unwrap());
+    assert!(
+        SessionPersistence::ensure_fts_schema(&existing_fts, Path::new("existing-fts")).unwrap()
+    );
+    assert!(SessionPersistence::fts_schema_current(&existing_fts).unwrap());
+
+    // Error paths on query_only connections propagate cleanly through schema_io_err / handle_fts_create_error.
+    let ro = rusqlite::Connection::open_in_memory().unwrap();
+    ro.execute_batch("PRAGMA query_only = ON;").unwrap();
+    assert!(SessionPersistence::init_schema_in_tx(&ro, Path::new("ro")).is_err());
+    assert!(SessionPersistence::create_fresh_fts_in_tx(&ro, Path::new("ro")).is_err());
+}

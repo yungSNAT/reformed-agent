@@ -11,6 +11,7 @@
 
 [![CI](https://github.com/yungSNAT/reformed-agent/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/yungSNAT/reformed-agent/actions/workflows/ci.yml?query=branch%3Amain) [![Codecov](https://codecov.io/gh/yungSNAT/reformed-agent/branch/main/graph/badge.svg)](https://app.codecov.io/gh/yungSNAT/reformed-agent/tree/main) [![Mutation score (cron notifications)](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2FyungSNAT%2Freformed-agent%2Fmain%2F.github%2Fmutation-score%2Fbadge.json)](.github/mutation-score/report.md) [![Audit](https://github.com/yungSNAT/reformed-agent/actions/workflows/audit.yml/badge.svg?branch=main)](https://github.com/yungSNAT/reformed-agent/actions/workflows/audit.yml?query=branch%3Amain) [![SonarCloud](https://sonarcloud.io/api/project_badges/measure?project=yungSNAT_reformed-agent&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=yungSNAT_reformed-agent)<br> [![VirusTotal lookup](.github/assets/badges/virustotal.svg)](https://www.virustotal.com/gui/home/search)
 [![rust: 1.100.1](.github/assets/badges/rust.svg)](docs/releases/v0.25.0.md#rust-11001) [![licence: MIT](.github/assets/badges/licence.svg)](#licence)
+[![Listed on Rustyard](https://rustyard.store/badge.svg)](https://rustyard.store/apps/reformed-agent/)
 
 [![CodeQL](https://github.com/yungSNAT/reformed-agent/actions/workflows/github-code-scanning/codeql/badge.svg?branch=main)](https://github.com/yungSNAT/reformed-agent/actions/workflows/github-code-scanning/codeql) [![OpenSSF Scorecard](https://img.shields.io/ossf-scorecard/github.com/yungSNAT/reformed-agent?label=Scorecard&labelColor=000000&style=flat)](https://scorecard.dev/viewer/?uri=github.com/yungSNAT/reformed-agent) [![Glama MCP server](https://glama.ai/mcp/servers/yungSNAT/reformed-agent/badges/score.svg)](https://glama.ai/mcp/servers/yungSNAT/reformed-agent)
 
@@ -413,6 +414,14 @@ reformed chat --query "summarize this repository"
 
 `chat --query-file <path>` reads the prompt from a UTF-8 file of at most 4 MiB, and `--query-file -` reads it from standard input, so a long prompt stays off the command line.
 
+For scripts, add `--output-format json` to `-z`, `chat --query` or `chat --query-file`. The result includes the reply, model, turn count, completion and interruption flags, usage, estimated cost in USD and exit code. Usage and cost can be `null`. Text remains the default.
+
+```bash
+reformed chat --query-file task.txt --output-format ndjson
+```
+
+`ndjson` (alias `jsonl`) emits one JSON object per line. Each `tool_start` and `tool_complete` record names the tool and omits its arguments and output. The last record has `"type":"result"`. The reply itself can quote tool output. Diagnostics go to stderr. Check the process exit code and the final record. A provider failure can end the stream before a result arrives. Structured queries skip interactive sign-in repair and reject slash commands and the one-shot app runtime.
+
 A one-shot run (`-z "<prompt>"`, `chat --query` or `chat --query-file`) can be capped for that run alone. `--max-turns <N>` overrides `max_turns`, `HERMES_MAX_TURNS` and `HERMES_MAX_TURNS_UNLIMITED`; `--max-cost <USD>` overrides `agent.max_session_cost_usd` and must be 0 or a positive number. 0 lifts either limit for the run (config takes 0 for the cost cap, not for `max_turns`). A command run without a query and slash commands such as `-z "/init"` refuse the flags. When a flag's limit stops the run, the reply so far is still printed and stderr names the limit:
 
 ```bash
@@ -504,7 +513,7 @@ let reply = agent.ask("What time is it?").await?; // reply.text, reply.ending
 
 ## Against Hermes Agent
 
-What Reformed has against [Hermes Agent v0.23.1](https://github.com/NousResearch/hermes-agent/releases/tag/v0.23.1) (`3b421578`, released 10 November 2026), checked on 16 November 2026 against this repository's `main` and Hermes's source at that tag. Each cell links its evidence.
+What Reformed has against [Hermes Agent v0.23.1](https://github.com/NousResearch/hermes-agent/releases/tag/v0.23.1) (`3b421578`, released 10 November 2026), checked on 16 November 2026 against this repository's `main` and Hermes's source at that tag. Each cell links its evidence. The [competitive position](./docs/competitive/README.md) compares both projects as of 22 December 2026, including where Reformed is behind.
 
 | Area | Reformed Agent | Hermes Agent v0.23.1 |
 | --- | --- | --- |
@@ -552,6 +561,12 @@ What Reformed has against [OpenClaw v2026.11.4](https://github.com/openclaw/open
 
 Reformed Agent v0.22.0 had the smallest installed payload of the 4 Linux builds in the
 [28 November 2026 footprint benchmark](docs/installed-footprint-benchmark.md) (43,504,416 bytes / 41.49 MiB, 18.1% smaller than the next smallest build).
+
+In the [18 December 2026 benchmark](docs/installed-footprint-benchmark.md#18-december-2026-benchmark) on 1 x86_64 Linux machine (AMD Ryzen 7 4800H, CachyOS, Linux 7.3.8-1-cachyos) with no other job running (300 timed trials, all exiting 0), Reformed Agent was ahead on every row:
+
+- **Against mercury-hermes-rust-rewrite (v0.4.0 release assets; binaries built at `4150bcd5`):** 18,409,516 B vs 116,954,277 B Linux `.tar.gz` download (6.35x smaller; 2.83x with the Reformed desktop AppImage added), 20,201,472 B vs 85,879,031 B Windows desktop installer (4.25x smaller) and 41,759,784 B vs 119,723,040 B stripped headless binary (2.87x smaller; 4.11x against its 171,780,992 B desktop binary). `--version` took 3.089 ms vs 6.790 ms warm (2.20x faster) and 56.905 ms vs 78.262 ms cold (1.38x faster) against its headless gateway, and 22.646 ms warm (7.33x) and 410.751 ms cold (7.22x) against its desktop binary, with 5,756 KiB peak RSS vs 10,764 KiB and 25,732 KiB warm.
+- **Against Hermes Agent at `a4c1df0f` (v1.0.6 plus 361 commits):** `--version` 56.905 ms / 5,600 KiB peak RSS vs 1,312.643 ms / 37,024 KiB cold (23.07x faster, 6.61x less RAM) and 3.089 ms / 5,756 KiB vs 566.373 ms / 37,508 KiB warm (183.34x faster, 6.52x less RAM); 41,759,784 B stripped binary vs 158,142,489 B `.venv` (3.79x smaller).
+- **[15 December 2026](docs/installed-footprint-benchmark.md#15-december-2026-benchmark) against mercury-hermes-rust-rewrite v0.3.1:** 16,113,142 B `.tar.gz` of the built binary, compressed locally, vs its 114,441,654 B release `.tar.gz` (7.1x smaller), 34,935,984 B vs 177,400,624 B binary (5.1x smaller) and `--version` 2.37 ms vs 23.43 ms warm (9.9x faster).
 
 In the [12 December 2026 benchmark](docs/installed-footprint-benchmark.md#12-december-2026-benchmark) on 1 x86_64 Linux machine (CachyOS, Linux 7.3.8-1-cachyos, 16 CPU threads, 31 GiB RAM, manifest SHA-256 `bb2490df707a386d1affe72f9254fb4324e100693c4702d73a7e8b57f5d38153`):
 
@@ -620,6 +635,7 @@ Guides for this fork live in the repository, and the documentation site is at [y
 - [Demo and readiness](./docs/demo.md): the source-tree proof path and the release smoke evidence.
 - [Parity reports](./docs/parity/README.md) and [upstream sync](./docs/upstream-sync.md): how parity is measured and upstream changes are brought in.
 - [How a turn runs](./docs/architecture/how-a-turn-runs.md): from a prompt to the answer, with the file that owns each step.
+- [Competitive position](./docs/competitive/README.md), [target architecture](./docs/architecture/target-architecture.md) and [roadmap](./docs/roadmap.md): where Reformed leads and trails, and what comes next.
 - [Decision records](./docs/decisions/README.md): the pinned upstream parity reference and the Rust runtime without Python.
 - [CONTRIBUTING.md](./CONTRIBUTING.md): development setup, PR rules and the no-stub gate.
 
@@ -689,7 +705,7 @@ Reformed Agent keeps parity work separate from intentional extensions.
 - `Memory fusion`: ContextLattice + external memory providers with scoring/fusion logic
 - `One-true-harness cockpit`: `/harness` and `harness_cockpit` unify skills, proof, OIDC, replay, objectives, onboarding, and chaos probes
 - `Ultra autonomy cockpit`: `ultra_autonomy`, `/harness autonomy`, and `harness.autonomy` expose task boards, loop detection, resource-governed subagents, ContextLattice-first memory lifecycle, channel surfaces, and objective-to-board planning
-- `One-command always-on UX`: `reformed up` composes gateway service install/start/status into a single operator command
+- `One-command gateway service`: `reformed up` installs, starts and reports the gateway service on macOS; on Linux and Windows it prints how to start the gateway instead
 - `Advanced sync gates`: differential parity checks, red-team/adversarial gating, elite sync gate
 - `Operational tooling`: deep doctor snapshots, replay traces, queue-based upstream webhook sync
 - `Rust-only implementation strategy`: parity in Rust first; no direct Python runtime vendoring
@@ -840,7 +856,18 @@ Reformed Agent loads project and persona context:
 - `.hermes.md` / `HERMES.md`
 - `MEMORY.md` / `USER.md`
 
-Subdirectory discovery is enabled so context follows the code path being edited.
+At startup the search runs from the verified Git root to the working directory, or just in the
+working directory without a verified root. A matching Hermes project file takes priority over
+`AGENTS.md`. Discovery **below** the working directory is [roadmap item 3.6](./docs/roadmap.md#milestone-3-less-context-better-used).
+
+### Perplexity web search
+
+Set `HERMES_WEB_SEARCH_BACKEND=perplexity` (or `web.search_backend: perplexity` in
+your profile configuration) and set `PERPLEXITY_API_KEY` in the profile's `.env`.
+A key alone does not select Perplexity. `PERPLEXITY_BASE_URL` is an optional
+HTTPS API base override (HTTP is allowed for loopback IPs for development).
+This uses the direct Search API only; `web_extract`, `web_crawl`, and managed
+Nous routing are unchanged.
 
 ### Skills and Registry Surface
 
@@ -864,7 +891,7 @@ one-true-harness index, including Matt Pocock `teach`, `domain-modeling`,
 Use `/harness autonomy` or the `ultra_autonomy` tool for board execution,
 loop detection, resource admission, ContextLattice-first memory lifecycle, and
 objective-to-board planning. Dashboard clients can call `harness.autonomy` via
-`/v1/rpc`; see [Ultra Autonomy Surfaces](./docs/ultra-autonomy-surfaces.md).
+`/v1/rpc`; see the [operator reference](./docs/operator-surfaces.md#the-ultra_autonomy-tool).
 
 ### Dashboard OIDC
 
@@ -886,13 +913,7 @@ Optional env includes `HERMES_DASHBOARD_OIDC_CLIENT_SECRET`,
 `HERMES_DASHBOARD_COOKIE_SECURE`, and explicit authorization/token/JWKS endpoint
 overrides.
 
-OpenHuman runbooks and matrices:
-- `docs/implementation/openhuman-p0-p1-runbook.md`
-- `docs/implementation/openhuman-p0-p1-surface-matrix.md`
-- `docs/implementation/openhuman-p2a-p2b-runbook.md`
-- `docs/implementation/openhuman-p2a-p2b-surface-matrix.md`
-- `docs/implementation/openhuman-p3-swarms-runbook.md`
-- `docs/implementation/openhuman-p3-swarms-surface-matrix.md`
+The [operator reference](./docs/operator-surfaces.md) lists the operator slash commands and tools.
 
 ### Security Posture
 

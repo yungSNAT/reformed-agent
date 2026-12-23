@@ -11,6 +11,7 @@ on:
     paths:
       - .github/workflows/docs.yml
       - website/**
+      - plugins/platforms/photon/sidecar/domutils-compat/**
       - scripts/install.sh
       - scripts/install.ps1
       - crates/hermes-parity-tools/**
@@ -20,6 +21,7 @@ on:
     paths:
       - .github/workflows/docs.yml
       - website/**
+      - plugins/platforms/photon/sidecar/domutils-compat/**
       - scripts/install.sh
       - scripts/install.ps1
       - crates/hermes-parity-tools/**
@@ -54,9 +56,17 @@ jobs:
           node-version: 26
       - name: Install dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Check site types
+        run: npm run typecheck
       # onBrokenLinks and onBrokenMarkdownLinks are 'throw', so a broken link fails the build.
       - name: Build
         run: npm run build
+      - name: Set up the minimum supported Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22.12.0
+      - name: Test the built site and error renderer on Node.js 22.12
+        run: node --test tests/site.test.mjs
       - name: Upload the site
         if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0

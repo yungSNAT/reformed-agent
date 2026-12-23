@@ -6,7 +6,7 @@ description: "Expose hermes-agent as an OpenAI-compatible API for any frontend"
 
 # API Server
 
-The API server exposes hermes-agent as an OpenAI-compatible HTTP endpoint. Any frontend that speaks the OpenAI format — Open WebUI, LobeChat, LibreChat, NextChat, ChatBox, and hundreds more — can connect to hermes-agent and use it as a backend.
+Use Reformed Agent as the backend for an OpenAI-compatible client. Start with a local connection and configure a token before allowing other users to connect.
 
 Your agent handles requests with its full toolset (terminal, file operations, web search, memory, skills) and returns the final response. When streaming, tool progress indicators appear inline so frontends can show what the agent is doing.
 
@@ -14,35 +14,32 @@ Your agent handles requests with its full toolset (terminal, file operations, we
 
 ### 1. Enable the API server
 
-Add to `~/.hermes/.env`:
+Set a private value for `API_SERVER_KEY` in the gateway's environment and in the client that will send requests. Add the following to your profile's `config.yaml`, merging it into any existing `platforms` section.
 
-```bash
-API_SERVER_ENABLED=true
-API_SERVER_KEY=change-me-local-dev
-# Optional: only if a browser must call Hermes directly
-# API_SERVER_CORS_ORIGINS=http://localhost:3000
+```yaml
+platforms:
+  api_server:
+    enabled: true
+    host: 127.0.0.1
+    port: 8642
+    auth_token: ${API_SERVER_KEY}
 ```
 
 ### 2. Start the gateway
 
 ```bash
-hermes gateway
+reformed gateway run
 ```
 
-You'll see:
-
-```
-[API Server] API server listening on http://127.0.0.1:8642
-```
+This example sets port 8642 explicitly. If you omit `port`, the gateway uses 8090.
 
 ### 3. Connect a frontend
 
-Point any OpenAI-compatible client at `http://localhost:8642/v1`:
+Point your client at `http://127.0.0.1:8642/v1`. For example, in a shell with the same variable set, send a request with curl.
 
 ```bash
-# Test with curl
-curl http://localhost:8642/v1/chat/completions \
-  -H "Authorization: Bearer change-me-local-dev" \
+curl http://127.0.0.1:8642/v1/chat/completions \
+  -H "Authorization: Bearer $API_SERVER_KEY" \
   -H "Content-Type: application/json" \
   -d '{"model": "hermes-agent", "messages": [{"role": "user", "content": "Hello!"}]}'
 ```
@@ -314,39 +311,37 @@ This means you can customize behavior per-frontend without losing capabilities:
 
 ## Authentication
 
-Bearer token auth via the `Authorization` header:
+Send the configured token in the `Authorization` header on every request, including health checks.
 
+```http
+Authorization: Bearer <token>
 ```
-Authorization: Bearer ***
-```
 
-Configure the key via `API_SERVER_KEY` env var. If you need a browser to call Hermes directly, also set `API_SERVER_CORS_ORIGINS` to an explicit allowlist.
-
-:::warning Security
-The API server gives full access to hermes-agent's toolset, **including terminal commands**. When binding to a non-loopback address like `0.0.0.0`, `API_SERVER_KEY` is **required**. Also keep `API_SERVER_CORS_ORIGINS` narrow to control browser access.
-
-The default bind address (`127.0.0.1`) is for local-only use. Browser access is disabled by default; enable it only for explicit trusted origins.
+:::warning
+The API exposes the agent's tools, including terminal commands. Keep the default loopback address for local use. For a network bind the server requires a token of 32 to 512 bytes. Do not include whitespace or control characters.
 :::
 
 ## Configuration
 
 ### Environment Variables
 
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `API_SERVER_ENABLED` | `false` | Enable the API server |
-| `API_SERVER_PORT` | `8642` | HTTP server port |
-| `API_SERVER_HOST` | `127.0.0.1` | Bind address (localhost only by default) |
-| `API_SERVER_KEY` | _(none)_ | Bearer token for auth |
-| `API_SERVER_CORS_ORIGINS` | _(none)_ | Comma-separated allowed browser origins |
-| `API_SERVER_MODEL_NAME` | _(profile name)_ | Model name on `/v1/models`. Defaults to profile name, or `hermes-agent` for default profile. |
+The gateway reads `enabled`, `host`, `port` and `auth_token` from `platforms.api_server`. A value such as `${API_SERVER_KEY}` refers to the variable in the environment or the profile's `.env`. Setting the variable alone has no effect.
 
 ### config.yaml
 
-```yaml
-# Not yet supported — use environment variables.
-# config.yaml support coming in a future release.
-```
+The adapter is disabled by default. The [quick start](#1-enable-the-api-server) shows a complete configuration. If you omit the host and port, the gateway uses `127.0.0.1:8090`.
+
+The server uses `platforms.api_server.token` first. If that value is blank, it uses `platforms.api_server.auth_token`. The gateway expands variables once. If the resulting token still contains `${`, the server refuses to start. Check that the variable is set and that the token itself does not contain this reserved sequence.
+
+### Without an auth token
+
+Without a token, the server accepts only a loopback bind. On Linux it also checks which user owns each connecting socket. It returns `403 Forbidden` in these cases.
+
+- The client runs as another user, including a monitoring service, a container health check or root when the gateway runs as a different user.
+- The gateway cannot read the kernel socket table, for example with systemd's `ProcSubset=pid`.
+- The gateway runs as the kernel overflow user (`nobody`, typically UID 65534).
+
+The same check applies to `/health`. To allow clients running as other users, configure a token and send it in the `Authorization` header. Without a token, a process with the same user ID in the same network namespace can connect, including a sidecar container.
 
 ## Security Headers
 
@@ -356,20 +351,7 @@ All responses include security headers:
 
 ## CORS
 
-The API server does **not** enable browser CORS by default.
-
-For direct browser access, set an explicit allowlist:
-
-```bash
-API_SERVER_CORS_ORIGINS=http://localhost:3000,http://127.0.0.1:3000
-```
-
-When CORS is enabled:
-- **Preflight responses** include `Access-Control-Max-Age: 600` (10 minute cache)
-- **SSE streaming responses** include CORS headers so browser EventSource clients work correctly
-- **`Idempotency-Key`** is an allowed request header — clients can send it for deduplication (responses are cached by key for 5 minutes)
-
-Most documented frontends such as Open WebUI connect server-to-server and do not need CORS at all.
+The API does not set cross-origin response headers. Configure a server-side connection for browser frontends so the token stays on the server.
 
 ## Compatible Frontends
 
@@ -391,38 +373,17 @@ Any frontend that supports the OpenAI API format works. Tested/documented integr
 
 ## Multi-User Setup with Profiles
 
-To give multiple users their own isolated Hermes instance (separate config, memory, skills), use [profiles](/user-guide/profiles):
+Create a [profile](/user-guide/profiles) per user. Configure the API in each profile's `config.yaml` as shown above. Use a separate token for each profile and a different port, such as 8643 for work and 8644 for personal use.
 
 ```bash
-# Create a profile per user
-hermes profile create alice
-hermes profile create bob
-
-# Configure each profile's API server on a different port. API_SERVER_* are env
-# vars (not config.yaml keys), so write them to each profile's .env:
-cat >> ~/.hermes/profiles/alice/.env <<EOF
-API_SERVER_ENABLED=true
-API_SERVER_PORT=8643
-API_SERVER_KEY=alice-secret
-EOF
-
-cat >> ~/.hermes/profiles/bob/.env <<EOF
-API_SERVER_ENABLED=true
-API_SERVER_PORT=8644
-API_SERVER_KEY=bob-secret
-EOF
-
-# Start each profile's gateway
-hermes -p alice gateway &
-hermes -p bob gateway &
+reformed profile create work
+reformed profile create personal
+# Configure both profiles before starting either gateway.
+reformed --profile work gateway run &
+reformed --profile personal gateway run &
 ```
 
-Each profile's API server automatically advertises the profile name as the model ID:
-
-- `http://localhost:8643/v1/models` → model `alice`
-- `http://localhost:8644/v1/models` → model `bob`
-
-In Open WebUI, add each as a separate connection. The model dropdown shows `alice` and `bob` as distinct models, each backed by a fully isolated Hermes instance. See the [Open WebUI guide](/user-guide/messaging/open-webui#multi-user-setup-with-profiles) for details.
+In your frontend, add separate connections for `http://127.0.0.1:8643/v1` and `http://127.0.0.1:8644/v1`. Label each connection with the profile name. Both servers advertise the same model IDs, `hermes-agent` and `hermes`.
 
 ## Limitations
 

@@ -24,9 +24,13 @@ pub const KNOWN_PROVIDERS: &[&str] = &[
     "copilot-acp",
     "ai-gateway",
     "alibaba",
+    "alibaba-cn",
     "alibaba-coding-plan",
+    "alibaba-token-plan",
+    "alibaba-token-plan-cn",
     "arcee",
     "azure-foundry",
+    "bf16",
     "coreweave",
     "deepinfra",
     "fireworks",
@@ -108,11 +112,15 @@ pub fn oauth_capable_providers() -> Vec<&'static str> {
 /// Providers whose aliases every provider-name normaliser shares: the
 /// canonical id, then its aliases. Each normaliser falls back to this table.
 pub const PROVIDER_ALIASES: &[(&str, &[&str])] = &[
+    ("alibaba-cn", &["dashscope-cn", "alibaba-cloud-cn"]),
+    ("alibaba-token-plan", &["dashscope-token-plan"]),
+    ("alibaba-token-plan-cn", &["dashscope-token-plan-cn"]),
     ("deepinfra", &["deep-infra", "deepinfra-ai"]),
     ("fireworks", &["fireworks-ai", "fw"]),
     ("upstage", &["solar"]),
     ("together", &["together-ai", "togetherai"]),
     ("reka", &["reka-ai"]),
+    ("bf16", &["bf16.ai", "bf16-ai"]),
 ];
 
 /// The canonical id of a lowercase alias listed in `PROVIDER_ALIASES`.
@@ -131,6 +139,24 @@ pub fn provider_aliases(id: &str) -> &'static [&'static str] {
         .map_or(&[], |(_, aliases)| aliases)
 }
 
+const QWEN_DASHSCOPE_ALIASES: &[&str] = &[
+    "alibaba",
+    "alibaba-coding-plan",
+    "dashscope",
+    "alibaba-cloud",
+    "qwen-dashscope",
+    "aliyun",
+];
+
+const ALIBABA_TOKEN_PLAN_CN_KEYS: &[&str] = &[
+    "ALIBABA_TOKEN_PLAN_CN_API_KEY",
+    "ALIBABA_TOKEN_PLAN_API_KEY",
+];
+
+fn is_qwen_dashscope_alias(provider: &str) -> bool {
+    QWEN_DASHSCOPE_ALIASES.contains(&provider)
+}
+
 pub fn canonical_provider_id(provider: &str) -> String {
     let normalized = provider.trim().to_ascii_lowercase();
     match normalized.as_str() {
@@ -145,7 +171,7 @@ pub fn canonical_provider_id(provider: &str) -> String {
         "azure" | "azure-ai-foundry" | "azure_ai_foundry" => "azure-foundry".to_string(),
         "step" | "step-plan" => "stepfun".to_string(),
         "moonshot" | "kimi-coding" | "kimi-coding-cn" => "kimi".to_string(),
-        "alibaba" | "alibaba-coding-plan" => "qwen".to_string(),
+        name if is_qwen_dashscope_alias(name) => "qwen".to_string(),
         "minimax_cn" => "minimax-cn".to_string(),
         "novita-ai" | "novitaai" => "novita".to_string(),
         "glm" | "z-ai" | "z_ai" | "zhipu" => "zai".to_string(),
@@ -181,6 +207,58 @@ pub fn canonical_provider_id(provider: &str) -> String {
     }
 }
 
+/// Whether `provider` names a built-in provider or one of its known aliases.
+pub fn is_known_provider(provider: &str) -> bool {
+    let trimmed = provider.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let canonical = canonical_provider_id(trimmed);
+    KNOWN_PROVIDERS
+        .iter()
+        .chain(MODELS_DEV_MERGED_PROVIDERS.iter())
+        .any(|known| known.eq_ignore_ascii_case(&canonical))
+}
+
+/// Whether `prefix` resolves to a known provider, one of `configured_providers`,
+/// or `explicit_provider`.
+pub fn is_provider_prefix<S: AsRef<str>>(
+    prefix: &str,
+    configured_providers: &[S],
+    explicit_provider: Option<&str>,
+) -> bool {
+    let trimmed = prefix.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if is_known_provider(trimmed) {
+        return true;
+    }
+    if explicit_provider.is_some_and(|explicit| trimmed.eq_ignore_ascii_case(explicit.trim())) {
+        return true;
+    }
+    configured_providers
+        .iter()
+        .any(|candidate| trimmed.eq_ignore_ascii_case(candidate.as_ref().trim()))
+}
+
+/// Split `spec` into `(provider, model)` only when the substring before the
+/// first `:` identifies a known, configured, or explicit provider.
+pub fn split_qualified_provider_model<'a, S: AsRef<str>>(
+    spec: &'a str,
+    configured_providers: &[S],
+    explicit_provider: Option<&str>,
+) -> Option<(&'a str, &'a str)> {
+    let trimmed = spec.trim();
+    let (left, right) = trimmed.split_once(':')?;
+    let left = left.trim();
+    if is_provider_prefix(left, configured_providers, explicit_provider) {
+        Some((left, right.trim()))
+    } else {
+        None
+    }
+}
+
 pub fn provider_capability_for(provider: &str) -> Option<ProviderCapability> {
     let normalized = canonical_provider_id(provider);
     if normalized.is_empty() {
@@ -208,6 +286,8 @@ pub fn provider_api_key_env_vars(configured: &str, canonical: &str) -> &'static 
         "kimi-coding" => return &["KIMI_CODING_API_KEY", "KIMI_API_KEY", "MOONSHOT_API_KEY"],
         "kimi-coding-cn" => return &["KIMI_CN_API_KEY", "KIMI_API_KEY", "MOONSHOT_API_KEY"],
         "minimax-cn" | "minimax_cn" => return &["MINIMAX_CN_API_KEY", "MINIMAX_API_KEY"],
+        "alibaba-token-plan" | "dashscope-token-plan" => return &["ALIBABA_TOKEN_PLAN_API_KEY"],
+        "alibaba-token-plan-cn" | "dashscope-token-plan-cn" => return ALIBABA_TOKEN_PLAN_CN_KEYS,
         _ => {}
     }
     match canonical {
@@ -226,7 +306,9 @@ pub fn provider_api_key_env_vars(configured: &str, canonical: &str) -> &'static 
             "GEMINI_API_KEY",
         ],
         "openrouter" => &["OPENROUTER_API_KEY"],
-        "qwen" => &["DASHSCOPE_API_KEY"],
+        "qwen" | "alibaba-cn" => &["DASHSCOPE_API_KEY"],
+        "alibaba-token-plan" => &["ALIBABA_TOKEN_PLAN_API_KEY"],
+        "alibaba-token-plan-cn" => ALIBABA_TOKEN_PLAN_CN_KEYS,
         "qwen-oauth" => &["HERMES_QWEN_OAUTH_API_KEY", "DASHSCOPE_API_KEY"],
         "kimi" => &[
             "KIMI_API_KEY",
@@ -252,6 +334,7 @@ pub fn provider_api_key_env_vars(configured: &str, canonical: &str) -> &'static 
         "coreweave" => &["COREWEAVE_API_KEY"],
         "together" => &["TOGETHER_API_KEY"],
         "reka" => &["REKA_API_KEY"],
+        "bf16" => &["BF16_API_KEY"],
         "deepseek" => &["DEEPSEEK_API_KEY"],
         "huggingface" => &["HF_TOKEN"],
         "gmi" => &["GMI_API_KEY"],
@@ -321,6 +404,9 @@ mod tests {
             ("togetherai", "together", "TOGETHER_API_KEY"),
             ("reka", "reka", "REKA_API_KEY"),
             ("reka-ai", "reka", "REKA_API_KEY"),
+            ("bf16", "bf16", "BF16_API_KEY"),
+            ("bf16.ai", "bf16", "BF16_API_KEY"),
+            ("bf16-ai", "bf16", "BF16_API_KEY"),
         ] {
             assert_eq!(canonical_provider_id(configured), canonical, "{configured}");
             assert_eq!(
@@ -331,7 +417,7 @@ mod tests {
             assert!(known_providers().contains(&canonical), "{canonical}");
         }
         // Their pickers list each provider's own catalogue, not models.dev's.
-        for provider in ["coreweave", "togetherai", "reka"] {
+        for provider in ["coreweave", "togetherai", "reka", "bf16.ai"] {
             let capability = provider_capability_for(provider).expect("capability");
             assert!(!capability.models_dev_merged, "{provider}");
         }
@@ -339,6 +425,70 @@ mod tests {
             provider_capability_for("togetherai").unwrap().id,
             "together"
         );
+        assert_eq!(provider_capability_for("bf16.ai").unwrap().id, "bf16");
+    }
+
+    #[test]
+    fn alibaba_dashscope_qwen_aliases_resolve_ids_and_api_keys() {
+        assert_eq!(
+            super::provider_api_key_env_vars("openrouter", "openrouter"),
+            &["OPENROUTER_API_KEY"]
+        );
+        for alias in [
+            "alibaba",
+            "alibaba-coding-plan",
+            "dashscope",
+            "alibaba-cloud",
+            "qwen-dashscope",
+            "aliyun",
+        ] {
+            assert_eq!(canonical_provider_id(alias), "qwen", "{alias}");
+            assert_eq!(
+                super::provider_api_key_env_vars(alias, "qwen"),
+                &["DASHSCOPE_API_KEY"],
+                "{alias}"
+            );
+        }
+    }
+
+    #[test]
+    fn alibaba_dashscope_regional_and_token_plan_profiles_resolve_keys() {
+        let cn_keys: &[&str] = &["DASHSCOPE_API_KEY"];
+        let plan_keys: &[&str] = &["ALIBABA_TOKEN_PLAN_API_KEY"];
+        let plan_cn_keys: &[&str] = &[
+            "ALIBABA_TOKEN_PLAN_CN_API_KEY",
+            "ALIBABA_TOKEN_PLAN_API_KEY",
+        ];
+        for (configured, canonical, expected_keys) in [
+            ("alibaba-cn", "alibaba-cn", cn_keys),
+            ("dashscope-cn", "alibaba-cn", cn_keys),
+            ("alibaba-cloud-cn", "alibaba-cn", cn_keys),
+            ("alibaba-token-plan", "alibaba-token-plan", plan_keys),
+            ("dashscope-token-plan", "alibaba-token-plan", plan_keys),
+            (
+                "alibaba-token-plan-cn",
+                "alibaba-token-plan-cn",
+                plan_cn_keys,
+            ),
+            (
+                "dashscope-token-plan-cn",
+                "alibaba-token-plan-cn",
+                plan_cn_keys,
+            ),
+        ] {
+            assert_eq!(canonical_provider_id(configured), canonical, "{configured}");
+            assert!(known_providers().contains(&canonical), "{canonical}");
+            assert_eq!(
+                super::provider_api_key_env_vars(configured, "qwen"),
+                expected_keys,
+                "{configured} (via qwen runtime)"
+            );
+            assert_eq!(
+                super::provider_api_key_env_vars("other", canonical),
+                expected_keys,
+                "{canonical} (via canonical)"
+            );
+        }
     }
 
     #[test]
@@ -563,6 +713,74 @@ mod tests {
             missing.is_empty(),
             "bundled model-provider plugin dirs missing from Rust known_providers: {:?}",
             missing
+        );
+    }
+
+    #[test]
+    fn split_qualified_provider_model_preserves_colon_bearing_model_ids() {
+        let none: &[&str] = &[];
+        assert!(super::is_known_provider("bf16"));
+        assert!(super::is_known_provider("bf16.ai"));
+        assert!(super::is_known_provider("BF16-AI"));
+        assert!(super::is_known_provider("groq"));
+        assert!(!super::is_known_provider(""));
+        assert!(!super::is_known_provider("   "));
+        assert!(!super::is_known_provider("bf16/auto"));
+
+        assert!(!super::is_provider_prefix("", &[""], Some("")));
+        assert!(!super::is_provider_prefix("   ", &["   "], Some("   ")));
+        assert!(super::is_provider_prefix("bf16", none, None));
+        assert!(super::is_provider_prefix("bf16.ai", none, None));
+        assert!(super::is_provider_prefix(
+            " CUSTOM-GW ",
+            none,
+            Some(" custom-gw ")
+        ));
+        assert!(super::is_provider_prefix(
+            " CUSTOM-GW ",
+            &["other-gw", " custom-gw "],
+            None
+        ));
+        assert!(!super::is_provider_prefix(
+            "bf16/auto",
+            &["custom-gw", "  "],
+            Some("other-gw")
+        ));
+        assert!(!super::is_provider_prefix("unknown-gw", none, Some("  ")));
+
+        for model in [
+            "bf16/auto:fast",
+            "bf16/auto:coding",
+            "bf16/auto:reasoning",
+            "nvidia/nemotron-3.5-lightning:free",
+            ":gpt-4o",
+        ] {
+            assert_eq!(
+                super::split_qualified_provider_model(model, &["custom-gw"], Some("bf16")),
+                None,
+                "{model} must not be treated as provider-qualified"
+            );
+        }
+
+        assert_eq!(
+            super::split_qualified_provider_model("bf16:bf16/auto:fast", none, Some("bf16")),
+            Some(("bf16", "bf16/auto:fast"))
+        );
+        assert_eq!(
+            super::split_qualified_provider_model("bf16.ai:bf16/auto:coding", none, Some("bf16")),
+            Some(("bf16.ai", "bf16/auto:coding"))
+        );
+        assert_eq!(
+            super::split_qualified_provider_model("custom-gw:bf16/auto:fast", &["custom-gw"], None),
+            Some(("custom-gw", "bf16/auto:fast"))
+        );
+        assert_eq!(
+            super::split_qualified_provider_model(
+                "custom-gw:bf16/auto:fast",
+                none,
+                Some("custom-gw")
+            ),
+            Some(("custom-gw", "bf16/auto:fast"))
         );
     }
 }

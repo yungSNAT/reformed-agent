@@ -840,12 +840,17 @@ mod tests {
             .unwrap_err();
         assert!(err.to_string().contains("Cannot read audio file"));
 
-        // Transport error against an immediately closed loopback port.
+        // Transport error against a loopback port that refuses connections.
         let audio = scope._tmp.path().join("sample.wav");
         std::fs::write(&audio, b"RIFF").unwrap();
-        let closed_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let closed_port = closed_listener.local_addr().unwrap().port();
-        drop(closed_listener);
+        let reserved = tokio::net::TcpSocket::new_v4().expect("socket");
+        reserved
+            .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+            .expect("bind");
+        let closed_port = reserved.local_addr().unwrap().port();
+        // macOS drops, not refuses, a connection to a port that is not listening.
+        #[cfg(target_os = "macos")]
+        drop(reserved);
         std::env::set_var("OPENAI_API_KEY", "o-key");
         std::env::set_var(
             "STT_OPENAI_BASE_URL",

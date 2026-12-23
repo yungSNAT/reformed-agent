@@ -8,6 +8,13 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+mod endpoint_classify;
+pub(crate) use endpoint_classify::{base_url_matches_domain, is_google_gemini_endpoint};
+pub use endpoint_classify::{
+    base_url_needs_context_1m_beta, is_azure_anthropic_endpoint, is_minimax_anthropic_endpoint,
+    is_third_party_endpoint, requires_bearer_auth,
+};
+
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
@@ -21,6 +28,10 @@ const MCP_TOOL_PREFIX: &str = "mcp_";
 
 /// Max output token limits per Anthropic model.
 static ANTHROPIC_OUTPUT_LIMITS: &[(&str, u32)] = &[
+    ("claude-fable", 128_000),
+    ("claude-mythos", 128_000),
+    ("claude-opus-5", 128_000),
+    ("claude-sonnet-5", 128_000),
     ("claude-opus-4-8", 128_000),
     ("claude-opus-4-7", 128_000),
     ("claude-opus-4-6", 128_000),
@@ -51,9 +62,40 @@ const TOOL_STREAMING_BETA: &str = "fine-grained-tool-streaming-2025-05-14";
 const CONTEXT_1M_BETA: &str = "context-1m-2025-08-07";
 const FAST_MODE_BETA: &str = "fast-mode-2026-02-01";
 const OAUTH_ONLY_BETAS: &[&str] = &["claude-code-20250219", "oauth-2025-04-20"];
-const ADAPTIVE_THINKING_SUBSTRINGS: &[&str] = &["4-6", "4.6", "4-7", "4.7", "4-8", "4.8"];
-const XHIGH_EFFORT_SUBSTRINGS: &[&str] = &["4-7", "4.7", "4-8", "4.8"];
-const NO_SAMPLING_PARAMS_SUBSTRINGS: &[&str] = &["4-7", "4.7", "4-8", "4.8"];
+const LEGACY_MANUAL_THINKING_CLAUDE_SUBSTRINGS: &[&str] = &[
+    "claude-instant",
+    "claude-2",
+    "claude-3",
+    "claude-opus-4-0",
+    "claude-opus-4.0",
+    "claude-opus-4-1",
+    "claude-opus-4.1",
+    "claude-sonnet-4-0",
+    "claude-sonnet-4.0",
+    "claude-opus-4-5",
+    "claude-opus-4.5",
+    "claude-sonnet-4-5",
+    "claude-sonnet-4.5",
+    "claude-haiku-4-5",
+    "claude-haiku-4.5",
+];
+const NO_XHIGH_CLAUDE_SUBSTRINGS: &[&str] = &[
+    "claude-opus-4-6",
+    "claude-opus-4.6",
+    "claude-sonnet-4-6",
+    "claude-sonnet-4.6",
+];
+const MANDATORY_THINKING_CLAUDE_SUBSTRINGS: &[&str] = &[
+    "claude-fable",
+    "claude-mythos",
+    "claude-opus-5-5",
+    "claude-opus-5.5",
+    "claude-opus-5-6",
+    "claude-opus-5.6",
+    "claude-sonnet-5-6",
+    "claude-sonnet-5.6",
+];
+const BETWEEN_TOOLS_OFF_CLAUDE_SUBSTRINGS: &[&str] = &["claude-sonnet-5-5", "claude-sonnet-5.5"];
 const FAST_MODE_SUPPORTED_SUBSTRINGS: &[&str] = &["opus-4-6", "opus-4.6"];
 
 // ---------------------------------------------------------------------------
@@ -209,25 +251,111 @@ pub fn get_anthropic_max_output(model: &str) -> u32 {
     best_val
 }
 
-/// Return true for Claude 4.6 models that support adaptive thinking.
+fn is_claude_model(lower: &str) -> bool {
+    lower.contains("claude")
+}
+
+fn matches_version_token(lower: &str, substrings: &[&str]) -> bool {
+    substrings.iter().any(|needle| {
+        lower.match_indices(needle).any(|(idx, _)| {
+            lower
+                .as_bytes()
+                .get(idx + needle.len())
+                .is_none_or(|b| !b.is_ascii_digit())
+        })
+    })
+}
+
+fn strip_anthropic_cloud_prefix(bare: &str) -> Option<&str> {
+    if let Some(rest) = bare.strip_prefix("anthropic.") {
+        return Some(rest);
+    }
+    let (region, name) = bare.split_once(".anthropic.")?;
+    matches!(region, "global" | "ap" | "apac" | "au" | "eu" | "jp" | "us").then_some(name)
+}
+
+fn strip_claude_bare_name(lower: &str) -> &str {
+    let bare = lower.rsplit_once('/').map_or(lower, |(_, tail)| tail);
+    let bare = bare.strip_prefix("anthropic:").unwrap_or(bare);
+    let bare = match strip_anthropic_cloud_prefix(bare) {
+        Some(model) => model
+            .strip_suffix("-v1:0")
+            .or_else(|| model.strip_suffix("-v2:0"))
+            .unwrap_or(model),
+        None => bare,
+    };
+    let bare = bare.split_once(':').map_or(bare, |(head, _)| head);
+    let bare = bare.strip_suffix("-latest").unwrap_or(bare);
+    match bare.rsplit_once(['-', '@']) {
+        Some((head, suffix)) if suffix.len() == 8 && suffix.bytes().all(|b| b.is_ascii_digit()) => {
+            head
+        }
+        _ => bare,
+    }
+}
+
+fn is_legacy_manual_thinking_claude(lower: &str) -> bool {
+    if matches_version_token(lower, LEGACY_MANUAL_THINKING_CLAUDE_SUBSTRINGS) {
+        return true;
+    }
+    let bare = strip_claude_bare_name(lower);
+    matches!(bare, "claude-opus-4" | "claude-sonnet-4" | "claude-haiku-4")
+}
+
+fn supports_adaptive_thinking_lower(lower: &str) -> bool {
+    is_claude_model(lower) && !is_legacy_manual_thinking_claude(lower)
+}
+
+/// Return true for Claude models that support adaptive thinking.
+#[must_use]
 pub fn supports_adaptive_thinking(model: &str) -> bool {
-    ADAPTIVE_THINKING_SUBSTRINGS
-        .iter()
-        .any(|needle| model.contains(needle))
+    let lower = model.trim().to_ascii_lowercase();
+    supports_adaptive_thinking_lower(&lower)
 }
 
 /// Return true for models that accept Anthropic's `xhigh` adaptive effort.
+#[must_use]
 pub fn supports_xhigh_effort(model: &str) -> bool {
-    XHIGH_EFFORT_SUBSTRINGS
-        .iter()
-        .any(|needle| model.contains(needle))
+    let lower = model.trim().to_ascii_lowercase();
+    supports_adaptive_thinking_lower(&lower)
+        && !matches_version_token(&lower, NO_XHIGH_CLAUDE_SUBSTRINGS)
 }
 
 /// Return true for models that reject explicit sampling parameters.
+#[must_use]
 pub fn forbids_sampling_params(model: &str) -> bool {
-    NO_SAMPLING_PARAMS_SUBSTRINGS
-        .iter()
-        .any(|needle| model.contains(needle))
+    let lower = model.trim().to_ascii_lowercase();
+    supports_adaptive_thinking_lower(&lower)
+        && !matches_version_token(&lower, NO_XHIGH_CLAUDE_SUBSTRINGS)
+}
+
+/// Return true for models that reject `thinking: {"type": "disabled"}`.
+#[must_use]
+pub fn supports_mandatory_thinking(model: &str) -> bool {
+    let lower = model.trim().to_ascii_lowercase();
+    matches_version_token(&lower, MANDATORY_THINKING_CLAUDE_SUBSTRINGS)
+}
+
+/// Return true for models that disable thinking with `type: "between_tools"`.
+#[must_use]
+pub fn uses_between_tools_thinking_off(model: &str) -> bool {
+    let lower = model.trim().to_ascii_lowercase();
+    matches_version_token(&lower, BETWEEN_TOOLS_OFF_CLAUDE_SUBSTRINGS)
+}
+
+/// Return the Anthropic `thinking` payload when thinking is disabled.
+///
+/// Returns `None` when the model requires thinking to stay enabled.
+#[must_use]
+pub fn anthropic_thinking_disabled_payload(model: &str) -> Option<Value> {
+    let lower = model.trim().to_ascii_lowercase();
+    if matches_version_token(&lower, MANDATORY_THINKING_CLAUDE_SUBSTRINGS) {
+        None
+    } else if matches_version_token(&lower, BETWEEN_TOOLS_OFF_CLAUDE_SUBSTRINGS) {
+        Some(serde_json::json!({"type": "between_tools"}))
+    } else {
+        Some(serde_json::json!({"type": "disabled"}))
+    }
 }
 
 /// Return true for models that support the Anthropic `speed=fast` parameter.
@@ -619,9 +747,7 @@ fn merge_same_role_content(target: &mut AnthropicMessage, source: AnthropicMessa
 }
 
 fn strip_stale_thinking_blocks(messages: &mut [AnthropicMessage], base_url: Option<&str>) {
-    let is_third_party = base_url
-        .map(|url| !url.is_empty() && !url.contains("anthropic.com"))
-        .unwrap_or(false);
+    let is_third_party = is_third_party_endpoint(base_url);
 
     let last_assistant_idx = messages.iter().rposition(|m| m.role == "assistant");
 
@@ -773,59 +899,6 @@ pub fn is_oauth_token(key: &str) -> bool {
     false
 }
 
-/// Check if a base URL points to a third-party Anthropic-compatible endpoint.
-pub fn is_third_party_endpoint(base_url: Option<&str>) -> bool {
-    match base_url {
-        None => false,
-        Some(url) => {
-            let normalized = url.trim().trim_end_matches('/').to_lowercase();
-            if normalized.is_empty() {
-                return false;
-            }
-            !normalized.contains("anthropic.com")
-        }
-    }
-}
-
-/// Return true for MiniMax's Anthropic-compatible endpoints.
-pub fn is_minimax_anthropic_endpoint(base_url: Option<&str>) -> bool {
-    match base_url {
-        None => false,
-        Some(url) => {
-            let normalized = url.trim().trim_end_matches('/').to_lowercase();
-            normalized.starts_with("https://api.minimax.io/anthropic")
-                || normalized.starts_with("https://api.minimaxi.com/anthropic")
-        }
-    }
-}
-
-/// Return true for Azure-hosted Anthropic Messages endpoints.
-pub fn is_azure_anthropic_endpoint(base_url: Option<&str>) -> bool {
-    let Some(raw) = base_url.map(str::trim).filter(|url| !url.is_empty()) else {
-        return false;
-    };
-    let Ok(parsed) = reqwest::Url::parse(raw) else {
-        return false;
-    };
-    let host = parsed
-        .host_str()
-        .unwrap_or("")
-        .trim_end_matches('.')
-        .to_lowercase();
-    let path = parsed.path().to_lowercase();
-    let host_padded = format!(".{host}.");
-    let is_foundry_host = host_padded.contains(".services.ai.azure.");
-    let is_legacy_azoai_host = host_padded.contains(".openai.azure.");
-    (is_foundry_host || is_legacy_azoai_host) && path.contains("/anthropic")
-}
-
-/// Return true for endpoints that still gate 1M context behind a beta header.
-pub fn base_url_needs_context_1m_beta(base_url: Option<&str>) -> bool {
-    base_url
-        .map(|url| url.trim().to_lowercase().contains("azure.com"))
-        .unwrap_or(false)
-}
-
 /// Return beta headers safe for the configured endpoint.
 pub fn common_betas_for_base_url(base_url: Option<&str>) -> Vec<&'static str> {
     let mut betas = COMMON_BETAS.to_vec();
@@ -875,18 +948,6 @@ pub fn fast_mode_request_beta_list(
     Some(betas)
 }
 
-/// Check if a base URL requires Bearer auth (e.g. MiniMax or Azure Foundry).
-pub fn requires_bearer_auth(base_url: Option<&str>) -> bool {
-    match base_url {
-        None => false,
-        Some(url) => {
-            let normalized = url.trim().trim_end_matches('/').to_lowercase();
-            is_minimax_anthropic_endpoint(Some(normalized.as_str()))
-                || normalized.contains("azure.com")
-        }
-    }
-}
-
 /// Get thinking budget for a given effort level.
 pub fn thinking_budget(effort: ReasoningEffort) -> u32 {
     match effort {
@@ -912,227 +973,10 @@ pub fn adaptive_effort_string(effort: ReasoningEffort) -> &'static str {
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+mod tests;
 
-    #[test]
-    fn test_normalize_model_name() {
-        assert_eq!(
-            normalize_model_name("anthropic/claude-opus-4.6", false),
-            "claude-opus-4-6"
-        );
-        assert_eq!(
-            normalize_model_name("anthropic/claude-opus-4.6", true),
-            "claude-opus-4.6"
-        );
-        assert_eq!(
-            normalize_model_name("claude-sonnet-4", false),
-            "claude-sonnet-4"
-        );
-        assert_eq!(
-            normalize_model_name("global.anthropic.claude-opus-4-7", false),
-            "global.anthropic.claude-opus-4-7"
-        );
-        assert_eq!(
-            normalize_model_name("claude-opus-4.6", false),
-            "claude-opus-4-6"
-        );
-    }
-
-    #[test]
-    fn test_get_anthropic_max_output() {
-        assert_eq!(get_anthropic_max_output("claude-opus-4-6"), 128_000);
-        assert_eq!(get_anthropic_max_output("claude-opus-4-8-fast"), 128_000);
-        assert_eq!(
-            get_anthropic_max_output("claude-sonnet-4-6-20260101"),
-            64_000
-        );
-        assert_eq!(get_anthropic_max_output("claude-3-opus-20240229"), 4_096);
-        assert_eq!(
-            get_anthropic_max_output("unknown-model"),
-            ANTHROPIC_DEFAULT_OUTPUT_LIMIT
-        );
-    }
-
-    #[test]
-    fn test_sanitize_tool_id() {
-        assert_eq!(sanitize_tool_id("abc-123_def"), "abc-123_def");
-        assert_eq!(sanitize_tool_id("abc.123"), "abc_123");
-        assert_eq!(sanitize_tool_id(""), "tool_0");
-    }
-
-    #[test]
-    fn test_is_oauth_token() {
-        assert!(!is_oauth_token("sk-ant-api03-xxx"));
-        assert!(is_oauth_token("sk-ant-oat-xxx"));
-        assert!(is_oauth_token("eyJhbGci..."));
-        assert!(is_oauth_token("cc-claude-code-oauth"));
-        assert!(!is_oauth_token("sk-proj-xxx"));
-        assert!(!is_oauth_token(""));
-    }
-
-    #[test]
-    fn test_supports_adaptive_thinking() {
-        assert!(supports_adaptive_thinking("claude-opus-4-6"));
-        assert!(supports_adaptive_thinking("claude-sonnet-4.6"));
-        assert!(supports_adaptive_thinking("claude-opus-4-7"));
-        assert!(supports_adaptive_thinking("claude-opus-4.8"));
-        assert!(!supports_adaptive_thinking("claude-sonnet-4"));
-    }
-
-    #[test]
-    fn test_sampling_and_fast_mode_predicates_cover_opus_4_8() {
-        assert!(supports_xhigh_effort("claude-opus-4-7"));
-        assert!(supports_xhigh_effort("claude-opus-4.8-fast"));
-        assert!(forbids_sampling_params("claude-opus-4-7"));
-        assert!(forbids_sampling_params("claude-opus-4-8-fast"));
-        assert!(!forbids_sampling_params("claude-opus-4-6"));
-        assert!(supports_fast_mode("claude-opus-4-6"));
-        assert!(supports_fast_mode("anthropic/claude-opus-4.6"));
-        assert!(!supports_fast_mode("claude-opus-4-7"));
-        assert!(!supports_fast_mode("claude-opus-4-8-fast"));
-        assert!(!supports_fast_mode("claude-sonnet-4-6"));
-    }
-
-    #[test]
-    fn test_convert_tools() {
-        let tools = vec![serde_json::json!({
-            "type": "function",
-            "function": {
-                "name": "read_file",
-                "description": "Read a file",
-                "parameters": {"type": "object", "properties": {"path": {"type": "string"}}}
-            }
-        })];
-        let result = convert_tools_to_anthropic(&tools);
-        assert_eq!(result.len(), 1);
-        assert_eq!(result[0].name, "read_file");
-    }
-
-    #[test]
-    fn test_normalize_response() {
-        let blocks = vec![
-            serde_json::json!({"type": "text", "text": "Hello!"}),
-            serde_json::json!({
-                "type": "tool_use",
-                "id": "toolu_01",
-                "name": "read_file",
-                "input": {"path": "/tmp/test.txt"}
-            }),
-        ];
-        let (msg, reason) = normalize_anthropic_response(&blocks, "tool_use", false);
-        assert_eq!(msg.content, Some("Hello!".to_string()));
-        assert_eq!(msg.tool_calls.as_ref().unwrap().len(), 1);
-        assert_eq!(reason, "tool_calls");
-    }
-
-    #[test]
-    fn test_normalize_redacted_thinking_in_reasoning_details() {
-        let redacted = serde_json::json!({"type": "redacted_thinking", "data": "opaque"});
-        let blocks = vec![
-            serde_json::json!({"type": "text", "text": "Hi"}),
-            redacted.clone(),
-        ];
-        let (msg, _) = normalize_anthropic_response(&blocks, "end_turn", false);
-        assert_eq!(msg.reasoning, None);
-        assert_eq!(msg.reasoning_details.as_ref().unwrap().len(), 1);
-        assert_eq!(msg.reasoning_details.unwrap()[0], redacted);
-    }
-
-    #[test]
-    fn test_default_anthropic_beta_list_oauth_appends() {
-        let api = default_anthropic_beta_list(None, false);
-        assert!(api.contains(&"fine-grained-tool-streaming-2025-05-14"));
-
-        let oauth = default_anthropic_beta_list(None, true);
-        assert!(oauth.contains(&"oauth-2025-04-20"));
-        assert!(oauth.len() > api.len());
-    }
-
-    #[test]
-    fn test_azure_anthropic_endpoint_detection_is_host_and_path_scoped() {
-        assert!(is_azure_anthropic_endpoint(Some(
-            "https://example.services.ai.azure.com/models/anthropic"
-        )));
-        assert!(is_azure_anthropic_endpoint(Some(
-            "https://example.services.ai.azure.us/anthropic"
-        )));
-        assert!(!is_azure_anthropic_endpoint(Some(
-            "https://example.openai.azure.com/openai/v1"
-        )));
-        assert!(!is_azure_anthropic_endpoint(Some(
-            "https://management.azure.com/anthropic"
-        )));
-    }
-
-    #[test]
-    fn test_azure_endpoint_keeps_context_1m_and_tool_streaming_betas() {
-        let betas =
-            common_betas_for_base_url(Some("https://my-resource.openai.azure.com/anthropic"));
-        assert!(betas.contains(&CONTEXT_1M_BETA));
-        assert!(betas.contains(&TOOL_STREAMING_BETA));
-    }
-
-    #[test]
-    fn test_requires_bearer_auth_covers_minimax_and_azure() {
-        assert!(requires_bearer_auth(Some(
-            "https://api.minimax.io/anthropic"
-        )));
-        assert!(requires_bearer_auth(Some(
-            "https://my-resource.openai.azure.com/anthropic"
-        )));
-        assert!(!requires_bearer_auth(Some("https://api.anthropic.com")));
-    }
-
-    #[test]
-    fn test_fast_mode_beta_list_third_party_none() {
-        assert!(fast_mode_request_beta_list(Some("https://example.com/v1"), false).is_none());
-        assert!(fast_mode_request_beta_list(None, false).is_some());
-    }
-
-    #[test]
-    fn convert_and_cleanup_handle_non_block_assistant_and_non_tool_user_blocks() {
-        let messages = vec![
-            serde_json::json!({
-                "role": "user",
-                "content": [{"type": "text", "text": "hello"}]
-            }),
-            serde_json::json!({
-                "role": "tool",
-                "tool_call_id": "orphan_1",
-                "content": "result"
-            }),
-            serde_json::json!({
-                "role": "assistant",
-                "content": null
-            }),
-        ];
-        let (_system, converted) = convert_messages_to_anthropic(&messages, None);
-        assert_eq!(converted.len(), 2);
-        assert_eq!(converted[0].role, "user");
-        assert_eq!(converted[1].role, "assistant");
-
-        let leading_tool = vec![serde_json::json!({
-            "role": "tool",
-            "tool_call_id": "first_tool",
-            "content": "ok"
-        })];
-        let (_system, converted_tool) = convert_messages_to_anthropic(&leading_tool, None);
-        assert_eq!(converted_tool.len(), 1);
-        assert_eq!(converted_tool[0].role, "user");
-
-        let mut plain_assistant = vec![AnthropicMessage {
-            role: "assistant".to_string(),
-            content: AnthropicContent::Text("plain".to_string()),
-        }];
-        strip_orphaned_blocks(&mut plain_assistant);
-        strip_stale_thinking_blocks(&mut plain_assistant, Some("https://example.com/v1"));
-        assert!(matches!(
-            plain_assistant[0].content,
-            AnthropicContent::Text(ref t) if t == "plain"
-        ));
-    }
-}
+#[cfg(test)]
+mod thinking_guards_tests;
 
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "anthropic_adapter_coverage_gen.rs"]

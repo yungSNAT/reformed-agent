@@ -388,11 +388,9 @@ mod tests {
 
         // With an adapter registered, the approval notification sends (`Ok(()) => true`),
         // returns the approval-required error, and leaves a pending request that deny() resolves.
+        let (delivery_tx, mut delivery_rx) = tokio::sync::mpsc::unbounded_channel();
         gateway
-            .register_adapter(
-                "telegram",
-                Arc::new(ApiServerAdapter::new(ApiServerConfig::default())),
-            )
+            .register_adapter("telegram", Arc::new(DeliveryRecorder(delivery_tx)))
             .await;
         let err = tokio::time::timeout(
             std::time::Duration::from_secs(5),
@@ -411,6 +409,9 @@ mod tests {
             gateway_approval::deny("telegram:cli-turn", "4242"),
             Resolution::Resolved
         );
+
+        let (recipient, _, _) = delivery_rx.try_recv().expect("approval notification");
+        assert_eq!(recipient, "cli-turn");
 
         let mut without_generation = ctx("telegram", "4242");
         without_generation.session_generation = None;
@@ -654,6 +655,45 @@ mod tests {
         assert_eq!(cfg.auth_token.as_deref(), Some("platform-token"));
     }
 
+    #[cfg(feature = "gateway-api-server")]
+    #[tokio::test]
+    async fn api_server_token_reference_in_config_yaml_survives_dashboard_and_expands() {
+        if !crate::isolated_test_profile::enter(
+            "tests::api_server_token_reference_in_config_yaml_survives_dashboard_and_expands",
+        ) {
+            return;
+        }
+        let home = hermes_home();
+        let config = home.join("config.yaml");
+        std::fs::write(home.join(".env"), "API_SERVER_KEY=from-env-file\n").unwrap();
+        // Telegram without a token stops the gateway after the dashboard saves its settings.
+        std::fs::write(
+            &config,
+            "platforms:\n  telegram:\n    enabled: true\n  api_server:\n    auth_token: ${API_SERVER_KEY}\n",
+        )
+        .unwrap();
+        let cli = Cli::parse_from(["hermes"]);
+        let err = run_dashboard(cli, "127.0.0.1".into(), 9123, true, false)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("telegram.enabled"), "{err}");
+        let saved = std::fs::read_to_string(&config).unwrap();
+        assert!(saved.contains("${API_SERVER_KEY}"), "{saved}");
+
+        let adapter_config =
+            || build_api_server_config(&load_config(None).unwrap().platforms["api_server"]);
+        let cfg = adapter_config();
+        assert_eq!(cfg.port, 9123);
+        assert_eq!(cfg.auth_token.as_deref(), Some("from-env-file"));
+
+        std::fs::remove_file(home.join(".env")).unwrap();
+        std::env::set_var("API_SERVER_KEY", "from-environment");
+        assert_eq!(
+            adapter_config().auth_token.as_deref(),
+            Some("from-environment")
+        );
+    }
+
     #[test]
     fn cron_deliver_config_preserves_chat_id_and_telegram_thread_env() {
         let _guard = env_lock();
@@ -800,7 +840,7 @@ mod tests {
         assert_eq!(cron_platform_delivery_text(&silent), None);
     }
 
-    struct CronDeliveryRecorder(
+    struct DeliveryRecorder(
         tokio::sync::mpsc::UnboundedSender<(
             String,
             String,
@@ -809,7 +849,7 @@ mod tests {
     );
 
     #[async_trait::async_trait]
-    impl hermes_gateway::PlatformAdapter for CronDeliveryRecorder {
+    impl hermes_gateway::PlatformAdapter for DeliveryRecorder {
         async fn start(&self) -> Result<(), hermes_gateway::GatewayError> {
             Ok(())
         }
@@ -870,7 +910,7 @@ mod tests {
         let gateway = make_gateway();
         let (delivery_tx, mut deliveries) = tokio::sync::mpsc::unbounded_channel();
         gateway
-            .register_adapter("telegram", Arc::new(CronDeliveryRecorder(delivery_tx)))
+            .register_adapter("telegram", Arc::new(DeliveryRecorder(delivery_tx)))
             .await;
 
         let mut job = hermes_cron::CronJob::new("0 * * * *", "check inventory");
@@ -1606,6 +1646,8 @@ mod tests {
     include!("tests/uninstall.rs");
 
     include!("tests/storage_cli_contract.rs");
+
+    include!("tests/runtime_startup.rs");
 
     mod env_profile_diagnostics;
 }

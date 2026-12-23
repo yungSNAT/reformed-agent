@@ -1,56 +1,45 @@
 {
-            let sub = name.as_deref().unwrap_or("export");
-            match sub {
-                "export" => {
-                    let output = extra.unwrap_or_else(|| {
-                        format!(
-                            "skills-snapshot-{}.tar.gz",
-                            jiff::Timestamp::now().strftime("%Y%m%d-%H%M%S")
-                        )
-                    });
-                    println!("Exporting skills snapshot to: {}", output);
-                    if !skills_dir.exists() {
-                        println!("No skills directory found.");
-                        return Ok(());
+    match name.as_deref().unwrap_or("export") {
+        "export" => {
+            let output = extra.unwrap_or_else(|| {
+                format!(
+                    "skills-snapshot-{}.tar.gz",
+                    jiff::Timestamp::now().strftime("%Y%m%d-%H%M%S")
+                )
+            });
+            println!("Exporting skills snapshot to: {output}");
+            let (skills_root, output_path) =
+                (skills_dir.clone(), std::path::PathBuf::from(&output));
+            let exported = tokio::task::spawn_blocking(move || {
+                skill_snapshot::export_snapshot(&skills_root, &output_path)
+            })
+            .await
+            .map_err(std::io::Error::from)??;
+            match exported {
+                Some(skipped) => {
+                    println!("Snapshot exported to: {output}");
+                    if skipped > 0 {
+                        println!("Skipped {skipped} symlinks or special files; snapshots hold regular files and directories only.");
                     }
-                    // Create a tar.gz archive of skills directory
-                    let tar_gz = std::fs::File::create(&output).map_err(|e| {
-                        hermes_core::AgentError::Io(format!("Failed to create archive: {}", e))
-                    })?;
-                    let enc = flate2::write::GzEncoder::new(tar_gz, flate2::Compression::default());
-                    let mut tar = tar::Builder::new(enc);
-                    let archive_result: std::io::Result<()> = (|| {
-                        tar.append_dir_all("skills", &skills_dir)?;
-                        tar.finish()
-                    })();
-                    archive_result.map_err(|e| {
-                        hermes_core::AgentError::Io(format!("Failed to archive: {}", e))
-                    })?;
-                    println!("Snapshot exported to: {}", output);
                 }
-                "import" => {
-                    let input = extra.ok_or_else(|| {
-                        hermes_core::AgentError::Config(
-                            "Missing snapshot path. Usage: hermes skills snapshot import <path>"
-                                .into(),
-                        )
-                    })?;
-                    println!("Importing skills snapshot from: {}", input);
-                    let tar_gz = std::fs::File::open(&input).map_err(|e| {
-                        hermes_core::AgentError::Io(format!("Failed to open archive: {}", e))
-                    })?;
-                    let dec = flate2::read::GzDecoder::new(tar_gz);
-                    let mut archive = tar::Archive::new(dec);
-                    std::fs::create_dir_all(&skills_dir).map_err(|e| {
-                        hermes_core::AgentError::Io(format!("Failed to create skills dir: {}", e))
-                    })?;
-                    archive.unpack(hermes_config::hermes_home()).map_err(|e| {
-                        hermes_core::AgentError::Io(format!("Failed to extract archive: {}", e))
-                    })?;
-                    println!("Snapshot imported successfully.");
-                }
-                _ => {
-                    println!("Usage: hermes skills snapshot export|import [path]");
-                }
+                None => println!("No skills directory found."),
             }
         }
+        "import" => {
+            let input = extra.ok_or_else(|| {
+                hermes_core::AgentError::Config(
+                    "Missing snapshot path. Usage: hermes skills snapshot import <path>".into(),
+                )
+            })?;
+            println!("Importing skills snapshot from: {input}");
+            let (skills_root, input_path) = (skills_dir.clone(), std::path::PathBuf::from(&input));
+            tokio::task::spawn_blocking(move || {
+                skill_snapshot::import_snapshot(&skills_root, &input_path)
+            })
+            .await
+            .map_err(std::io::Error::from)??;
+            println!("Snapshot imported successfully.");
+        }
+        _ => println!("Usage: hermes skills snapshot export|import [path]"),
+    }
+}

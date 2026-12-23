@@ -1,122 +1,32 @@
-impl MicrosoftGraphTokenProvider {
-    pub fn from_env() -> TeamsPipelineResult<Self> {
-        let config = MicrosoftGraphAuthConfig {
-            direct_access_token: env_nonempty("MSGRAPH_ACCESS_TOKEN")
-                .or_else(|| env_nonempty("TEAMS_GRAPH_ACCESS_TOKEN")),
-            tenant_id: env_nonempty("MSGRAPH_TENANT_ID"),
-            client_id: env_nonempty("MSGRAPH_CLIENT_ID"),
-            client_secret: env_nonempty("MSGRAPH_CLIENT_SECRET"),
-            scope: env_nonempty("MSGRAPH_SCOPE")
-                .unwrap_or_else(|| "https://graph.microsoft.com/.default".into()),
-            authority_url: env_nonempty("MSGRAPH_AUTHORITY_URL")
-                .unwrap_or_else(|| "https://login.microsoftonline.com".into()),
-        };
-        if config.direct_access_token.is_none()
-            && (config.tenant_id.is_none()
-                || config.client_id.is_none()
-                || config.client_secret.is_none())
-        {
-            return Err(TeamsPipelineError::Config(
-                "Microsoft Graph is not configured. Set MSGRAPH_TENANT_ID, MSGRAPH_CLIENT_ID, and MSGRAPH_CLIENT_SECRET.".into(),
-            ));
-        }
-        Ok(Self {
-            client: graph_http_client(),
-            config,
-            cache: Arc::new(tokio::sync::Mutex::new(None)),
-        })
-    }
+use super::*;
 
-    pub fn inspect_token_health(&self) -> Value {
-        json!({
-            "configured": self.config.direct_access_token.is_some()
-                || (self.config.tenant_id.is_some()
-                    && self.config.client_id.is_some()
-                    && self.config.client_secret.is_some()),
-            "direct_access_token": self.config.direct_access_token.is_some(),
-            "tenant_id": self.config.tenant_id.is_some(),
-            "client_id": self.config.client_id.is_some(),
-            "client_secret": self.config.client_secret.is_some(),
-            "scope": self.config.scope,
-            "authority_url": self.config.authority_url,
-        })
-    }
+mod auth;
+mod client;
+mod download;
+#[cfg(test)]
+mod download_tests;
+mod meetings;
+mod retry;
+#[cfg(test)]
+mod retry_tests;
 
-    pub async fn get_access_token(&self, force_refresh: bool) -> TeamsPipelineResult<String> {
-        if let Some(token) = &self.config.direct_access_token {
-            return Ok(token.clone());
-        }
-        if !force_refresh {
-            if let Some(cached) = self.cache.lock().await.clone() {
-                if cached.expires_at > Timestamp::now() + SignedDuration::from_secs(60) {
-                    return Ok(cached.access_token);
-                }
-            }
-        }
-        let tenant =
-            self.config.tenant_id.as_deref().ok_or_else(|| {
-                TeamsPipelineError::Config("MSGRAPH_TENANT_ID is missing.".into())
-            })?;
-        let token_url = format!(
-            "{}/{}/oauth2/v2.0/token",
-            self.config.authority_url.trim_end_matches('/'),
-            path_percent_encode(tenant)
-        );
-        let response = self
-            .client
-            .post(token_url)
-            .form(&[
-                ("client_id", self.config.client_id.as_deref().unwrap_or("")),
-                (
-                    "client_secret",
-                    self.config.client_secret.as_deref().unwrap_or(""),
-                ),
-                ("scope", self.config.scope.as_str()),
-                ("grant_type", "client_credentials"),
-            ])
-            .send()
-            .await
-            .map_err(|e| TeamsPipelineError::Config(format!("Graph token request failed: {e}")))?;
-        let status = response.status();
-        let text = response.text().await.unwrap_or_default();
-        if !status.is_success() {
-            return Err(TeamsPipelineError::Config(format!(
-                "Graph token request failed with HTTP {status}: {text}"
-            )));
-        }
-        let payload: Value = serde_json::from_str(&text)?;
-        let access_token = payload
-            .get("access_token")
-            .and_then(Value::as_str)
-            .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| {
-                TeamsPipelineError::Config("Graph token response omitted access_token.".into())
-            })?
-            .to_string();
-        let expires_in = payload
-            .get("expires_in")
-            .and_then(Value::as_i64)
-            .unwrap_or(3600)
-            .max(120);
-        let expires_at = checked_plus_secs(Timestamp::now(), expires_in - 60).ok_or_else(|| {
-            TeamsPipelineError::Config(format!(
-                "Graph token response expires_in {expires_in} is out of range."
-            ))
-        })?;
-        let cached = CachedGraphToken {
-            access_token: access_token.clone(),
-            expires_at,
-        };
-        *self.cache.lock().await = Some(cached);
-        Ok(access_token)
-    }
-}
+pub use download::GraphDownloadResult;
+pub use meetings::MicrosoftGraphTeamsBackend;
+pub use retry::{DEFAULT_GRAPH_MAX_RETRIES, DEFAULT_TOKEN_SKEW_SECONDS};
+
+use client::{AttemptBodyError, GraphAttempt};
+use download::{
+    download_parent_dir, promote_temp_file, stream_response_to_temp_file, StreamWriteError,
+};
+use retry::DEFAULT_GRAPH_RETRY_BASE_DELAY;
 
 #[derive(Debug, Clone)]
 pub struct MicrosoftGraphClient {
-    client: Client,
-    token_provider: MicrosoftGraphTokenProvider,
-    base_url: String,
+    pub(super) client: Client,
+    pub(super) token_provider: MicrosoftGraphTokenProvider,
+    pub(super) base_url: String,
+    pub(super) max_retries: usize,
+    pub(super) retry_base_delay: Duration,
 }
 
 impl MicrosoftGraphClient {
@@ -126,6 +36,8 @@ impl MicrosoftGraphClient {
             token_provider: MicrosoftGraphTokenProvider::from_env()?,
             base_url: env_nonempty("MSGRAPH_BASE_URL")
                 .unwrap_or_else(|| "https://graph.microsoft.com/v1.0".into()),
+            max_retries: DEFAULT_GRAPH_MAX_RETRIES,
+            retry_base_delay: DEFAULT_GRAPH_RETRY_BASE_DELAY,
         })
     }
 
@@ -134,7 +46,16 @@ impl MicrosoftGraphClient {
             client: graph_http_client(),
             token_provider,
             base_url: base_url.into(),
+            max_retries: DEFAULT_GRAPH_MAX_RETRIES,
+            retry_base_delay: DEFAULT_GRAPH_RETRY_BASE_DELAY,
         }
+    }
+
+    /// Overrides the retry budget and exponential-backoff base delay.
+    pub fn with_retry_policy(mut self, max_retries: usize, retry_base_delay: Duration) -> Self {
+        self.max_retries = max_retries;
+        self.retry_base_delay = retry_base_delay;
+        self
     }
 
     pub fn token_provider(&self) -> &MicrosoftGraphTokenProvider {
@@ -179,31 +100,61 @@ impl MicrosoftGraphClient {
     }
 
     pub async fn download_bytes(&self, path_or_url: &str) -> TeamsPipelineResult<Vec<u8>> {
-        let url = self.build_url(path_or_url, &[])?;
-        let token = self.token_provider.get_access_token(false).await?;
-        let response = self
-            .client
-            .get(url)
-            .bearer_auth(token)
-            .send()
-            .await
-            .map_err(|e| TeamsPipelineError::Graph {
-                status: 0,
-                message: format!("Graph download failed: {e}"),
-            })?;
-        let status = response.status();
-        if !status.is_success() {
-            let text = response.text().await.unwrap_or_default();
-            return Err(friendly_graph_error(status, &text));
+        let request = GraphAttempt {
+            method: Method::GET,
+            url: self.build_url(path_or_url, &[])?,
+            body: None,
+            transport_label: "Graph download failed",
+        };
+        self.run_with_retries(request, |response| async move {
+            response
+                .bytes()
+                .await
+                .map(|bytes| bytes.to_vec())
+                .map_err(AttemptBodyError::Read)
+        })
+        .await
+    }
+
+    /// Streams a Graph resource directly to `destination` via a unique sibling
+    /// temporary file and atomically promotes it into place on success.
+    pub async fn download_to_file(
+        &self,
+        path_or_url: &str,
+        destination: &Path,
+    ) -> TeamsPipelineResult<GraphDownloadResult> {
+        if destination.as_os_str().is_empty() {
+            return Err(TeamsPipelineError::Invalid(
+                "Graph download destination path must not be empty.".into(),
+            ));
         }
-        Ok(response
-            .bytes()
-            .await
-            .map_err(|e| TeamsPipelineError::Graph {
-                status: 0,
-                message: format!("Graph download read failed: {e}"),
-            })?
-            .to_vec())
+        let url = self.build_url(path_or_url, &[])?;
+        let parent_dir = download_parent_dir(destination);
+        tokio::fs::create_dir_all(parent_dir).await?;
+        let request = GraphAttempt {
+            method: Method::GET,
+            url,
+            body: None,
+            transport_label: "Graph download failed",
+        };
+        let staged = self
+            .run_with_retries(request, |response| async move {
+                stream_response_to_temp_file(response, parent_dir)
+                    .await
+                    .map_err(|err| match err {
+                        StreamWriteError::Read(read_err) => AttemptBodyError::Read(read_err),
+                        StreamWriteError::Io(io_err) => {
+                            AttemptBodyError::Fatal(TeamsPipelineError::from(io_err))
+                        }
+                    })
+            })
+            .await?;
+        promote_temp_file(staged.temp_path, destination)?;
+        Ok(GraphDownloadResult {
+            path: destination.to_path_buf(),
+            size_bytes: staged.size_bytes,
+            content_type: staged.content_type,
+        })
     }
 
     async fn request_json(
@@ -213,20 +164,18 @@ impl MicrosoftGraphClient {
         params: &[(&str, String)],
         body: Option<Value>,
     ) -> TeamsPipelineResult<Value> {
-        let url = self.build_url(path, params)?;
-        let token = self.token_provider.get_access_token(false).await?;
-        let mut request = self.client.request(method, url).bearer_auth(token);
-        if let Some(body) = body {
-            request = request.json(&body);
-        }
-        let response = request
-            .send()
-            .await
-            .map_err(|e| TeamsPipelineError::Graph {
-                status: 0,
-                message: format!("Graph request failed: {e}"),
-            })?;
-        read_graph_json_response(response).await
+        let request = GraphAttempt {
+            method,
+            url: self.build_url(path, params)?,
+            body: body.as_ref(),
+            transport_label: "Graph request failed",
+        };
+        self.run_with_retries(request, |response| async move {
+            read_graph_json_response(response)
+                .await
+                .map_err(AttemptBodyError::Fatal)
+        })
+        .await
     }
 
     fn build_url(
@@ -262,9 +211,6 @@ fn graph_http_client() -> Client {
 async fn read_graph_json_response(response: reqwest::Response) -> TeamsPipelineResult<Value> {
     let status = response.status();
     let text = response.text().await.unwrap_or_default();
-    if !status.is_success() {
-        return Err(friendly_graph_error(status, &text));
-    }
     if status == StatusCode::NO_CONTENT || text.trim().is_empty() {
         return Ok(json!({"success": true, "status_code": status.as_u16(), "empty": true}));
     }
@@ -302,204 +248,6 @@ fn extract_graph_error_message(text: &str) -> String {
         })
         .unwrap_or(&fallback)
         .to_string()
-}
-
-#[derive(Debug, Clone)]
-pub struct MicrosoftGraphTeamsBackend {
-    client: MicrosoftGraphClient,
-}
-
-impl MicrosoftGraphTeamsBackend {
-    pub fn from_env() -> TeamsPipelineResult<Self> {
-        Ok(Self {
-            client: MicrosoftGraphClient::from_env()?,
-        })
-    }
-
-    pub fn new(client: MicrosoftGraphClient) -> Self {
-        Self { client }
-    }
-
-    pub fn client(&self) -> &MicrosoftGraphClient {
-        &self.client
-    }
-}
-
-#[async_trait]
-impl TeamsGraphBackend for MicrosoftGraphTeamsBackend {
-    async fn resolve_meeting_reference(
-        &self,
-        meeting_id: Option<&str>,
-        join_web_url: Option<&str>,
-        tenant_id: Option<&str>,
-    ) -> TeamsPipelineResult<TeamsMeetingRef> {
-        if let Some(meeting_id) = meeting_id.filter(|value| !value.trim().is_empty()) {
-            let payload = self.client.get_json(&meeting_path(meeting_id), &[]).await?;
-            return normalize_meeting_ref(&payload, tenant_id);
-        }
-        if let Some(join_web_url) = join_web_url.filter(|value| !value.trim().is_empty()) {
-            let escaped = join_web_url.replace('\'', "''");
-            let payload = self
-                .client
-                .get_json(
-                    "/communications/onlineMeetings",
-                    &[("$filter", format!("JoinWebUrl eq '{escaped}'"))],
-                )
-                .await?;
-            let candidate = payload
-                .get("value")
-                .and_then(Value::as_array)
-                .and_then(|items| items.first())
-                .ok_or_else(|| {
-                    TeamsPipelineError::Invalid(format!(
-                        "Teams meeting not found for join URL: {join_web_url}"
-                    ))
-                })?;
-            return normalize_meeting_ref(candidate, tenant_id);
-        }
-        Err(TeamsPipelineError::Invalid(
-            "Either meeting_id or join_web_url is required.".into(),
-        ))
-    }
-
-    async fn fetch_preferred_transcript_text(
-        &self,
-        meeting_ref: &TeamsMeetingRef,
-    ) -> TeamsPipelineResult<Option<(MeetingArtifact, String)>> {
-        let transcripts = self
-            .client
-            .collect_paginated(&format!(
-                "{}/transcripts",
-                meeting_path(&meeting_ref.meeting_id)
-            ))
-            .await?
-            .into_iter()
-            .filter_map(|payload| normalize_artifact("transcript", &payload, None).ok())
-            .collect::<Vec<_>>();
-        let Some(transcript) = select_preferred_transcript(&transcripts) else {
-            return Ok(None);
-        };
-        let path = transcript_download_path(meeting_ref, &transcript);
-        let bytes = self.client.download_bytes(&path).await?;
-        let text = String::from_utf8_lossy(&bytes).trim().to_string();
-        if text.is_empty() {
-            return Ok(None);
-        }
-        Ok(Some((transcript, text)))
-    }
-
-    async fn list_recording_artifacts(
-        &self,
-        meeting_ref: &TeamsMeetingRef,
-    ) -> TeamsPipelineResult<Vec<MeetingArtifact>> {
-        let payloads = self
-            .client
-            .collect_paginated(&format!(
-                "{}/recordings",
-                meeting_path(&meeting_ref.meeting_id)
-            ))
-            .await?;
-        Ok(payloads
-            .into_iter()
-            .filter_map(|payload| normalize_artifact("recording", &payload, None).ok())
-            .collect())
-    }
-
-    async fn download_recording_artifact(
-        &self,
-        meeting_ref: &TeamsMeetingRef,
-        recording: &MeetingArtifact,
-    ) -> TeamsPipelineResult<Vec<u8>> {
-        self.client
-            .download_bytes(&recording_download_path(meeting_ref, recording))
-            .await
-    }
-
-    async fn enrich_meeting_with_call_record(
-        &self,
-        _meeting_ref: &TeamsMeetingRef,
-        call_record_id: Option<&str>,
-    ) -> TeamsPipelineResult<Option<MeetingArtifact>> {
-        let Some(call_record_id) = call_record_id.filter(|value| !value.trim().is_empty()) else {
-            return Ok(None);
-        };
-        let path = format!(
-            "/communications/callRecords/{}",
-            path_percent_encode(call_record_id)
-        );
-        match self.client.get_json(&path, &[]).await {
-            Ok(payload) => Ok(fetch_call_record_artifact_from_payload(&payload)),
-            Err(TeamsPipelineError::Graph {
-                status: 401 | 403 | 404,
-                ..
-            }) => Ok(None),
-            Err(error) => Err(error),
-        }
-    }
-}
-
-fn meeting_path(meeting_id: &str) -> String {
-    format!(
-        "/communications/onlineMeetings/{}",
-        path_percent_encode(meeting_id)
-    )
-}
-
-fn recording_download_path(meeting_ref: &TeamsMeetingRef, artifact: &MeetingArtifact) -> String {
-    artifact.download_url.clone().unwrap_or_else(|| {
-        format!(
-            "{}/recordings/{}/content",
-            meeting_path(&meeting_ref.meeting_id),
-            path_percent_encode(&artifact.artifact_id)
-        )
-    })
-}
-
-fn transcript_download_path(meeting_ref: &TeamsMeetingRef, artifact: &MeetingArtifact) -> String {
-    artifact.download_url.clone().unwrap_or_else(|| {
-        format!(
-            "{}/transcripts/{}/content",
-            meeting_path(&meeting_ref.meeting_id),
-            path_percent_encode(&artifact.artifact_id)
-        )
-    })
-}
-
-fn normalize_meeting_ref(
-    payload: &Value,
-    tenant_id: Option<&str>,
-) -> TeamsPipelineResult<TeamsMeetingRef> {
-    let object = payload.as_object().ok_or_else(|| {
-        TeamsPipelineError::Invalid("Graph meeting payload was not an object.".into())
-    })?;
-    let mut metadata = Map::new();
-    for key in [
-        "subject",
-        "startDateTime",
-        "endDateTime",
-        "createdDateTime",
-        "participants",
-    ] {
-        if let Some(value) = object.get(key) {
-            metadata.insert(key.into(), value.clone());
-        }
-    }
-    let meeting_ref = TeamsMeetingRef {
-        meeting_id: object
-            .get("id")
-            .and_then(value_to_string)
-            .unwrap_or_default(),
-        organizer_user_id: parse_organizer_user_id(payload),
-        join_web_url: object.get("joinWebUrl").and_then(value_to_string),
-        calendar_event_id: object.get("calendarEventId").and_then(value_to_string),
-        thread_id: parse_thread_id(payload),
-        tenant_id: tenant_id
-            .map(ToOwned::to_owned)
-            .or_else(|| object.get("tenantId").and_then(value_to_string)),
-        metadata,
-    };
-    meeting_ref.validate()?;
-    Ok(meeting_ref)
 }
 
 fn parse_organizer_user_id(payload: &Value) -> Option<String> {

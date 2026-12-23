@@ -28,6 +28,8 @@ async fn list_tools(sandbox: &std::path::Path) -> Vec<Value> {
         .spawn()
         .expect("start reformed mcp serve");
     let mut stdin = child.stdin.take().unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut reply = Value::Null;
     for message in [
         json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
             "protocolVersion": "2025-03-26",
@@ -41,23 +43,27 @@ async fn list_tools(sandbox: &std::path::Path) -> Vec<Value> {
             .write_all(format!("{message}\n").as_bytes())
             .await
             .unwrap();
-    }
-    stdin.flush().await.unwrap();
-    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-    let reply = tokio::time::timeout(Duration::from_secs(60), async {
-        loop {
-            let line = lines.next_line().await.unwrap().expect("server ended");
-            if let Ok(reply) = serde_json::from_str::<Value>(&line) {
-                if reply["id"] == 2 {
-                    return reply;
-                }
+        if let Some(id) = message.get("id") {
+            stdin.flush().await.unwrap();
+            let line = tokio::time::timeout(Duration::from_secs(60), lines.next_line())
+                .await
+                .expect("MCP response timed out")
+                .unwrap()
+                .expect("server ended");
+            reply = serde_json::from_str(&line).expect("JSON-RPC response");
+            assert_eq!(&reply["id"], id);
+            if id == 1 {
+                assert_eq!(reply["result"]["protocolVersion"], "2025-03-26");
             }
         }
-    })
-    .await
-    .expect("tools/list timed out");
+    }
     drop(stdin);
-    let _ = child.kill().await;
+    // EOF ends the stdio server. Let it finish writing its coverage profile.
+    let status = tokio::time::timeout(Duration::from_secs(60), child.wait())
+        .await
+        .expect("MCP server did not exit after EOF")
+        .expect("wait for MCP server");
+    assert!(status.success(), "MCP server exited with {status}");
     reply["result"]["tools"]
         .as_array()
         .expect("tools/list result")

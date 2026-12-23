@@ -729,9 +729,14 @@ mod tests {
             .unwrap()
             .starts_with("Basic "));
 
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
+        let reserved = tokio::net::TcpSocket::new_v4().expect("socket");
+        reserved
+            .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+            .expect("bind");
+        let port = reserved.local_addr().unwrap().port();
+        // macOS drops, not refuses, a connection to a port that is not listening.
+        #[cfg(target_os = "macos")]
+        drop(reserved);
         let closed_adapter =
             NtfyAdapter::new(test_config(format!("http://127.0.0.1:{port}"))).unwrap();
         assert!(closed_adapter

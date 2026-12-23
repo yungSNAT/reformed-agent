@@ -57,10 +57,7 @@ fn render_completions_popup(
         .take(end.saturating_sub(start))
         .map(|(i, cmd)| {
             let style = if selected == Some(i) {
-                Style::default()
-                    .fg(Color::Black)
-                    .bg(colors.status_bar_strong)
-                    .add_modifier(Modifier::BOLD)
+                colors.selection_style().add_modifier(Modifier::BOLD)
             } else {
                 Style::default()
                     .fg(colors.status_bar_text)
@@ -206,19 +203,14 @@ fn render_picker_modal(
                     ""
                 };
                 let row_style = if selected {
-                    Style::default()
-                        .fg(Color::Black)
-                        .bg(colors.status_bar_strong)
-                        .add_modifier(Modifier::BOLD)
+                    colors.selection_style().add_modifier(Modifier::BOLD)
                 } else {
                     Style::default()
                         .fg(colors.status_bar_text)
                         .bg(colors.status_bar_bg)
                 };
                 let detail_style = if selected {
-                    Style::default()
-                        .fg(Color::Black)
-                        .bg(colors.status_bar_strong)
+                    colors.selection_style()
                 } else {
                     Style::default()
                         .fg(colors.status_bar_dim)
@@ -388,6 +380,7 @@ fn status_message_style(message: &str, colors: &crate::theme::RatatuiColors) -> 
         Style::default()
             .fg(colors.status_bar_critical)
             .bg(colors.status_bar_bg)
+            .add_modifier(Modifier::BOLD | Modifier::REVERSED)
     } else if lower.contains("warn") {
         Style::default()
             .fg(colors.status_bar_warn)
