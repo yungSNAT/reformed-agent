@@ -185,3 +185,8 @@ test('a search without a match offers a next step', () => {
 test('long commands can wrap in a table of 2 columns', () => {
   assert.match(css, /td:first-child:nth-last-child\(2\) code[^{]*\{[^}]*overflow-wrap:anywhere/);
 });
+
+test('the text keeps its place when the web font arrives', () => {
+  assert.match(css, /size-adjust:107\.06%/);
+  assert.match(css, /--ifm-font-family-base:["']?Inter["']?,["']?Inter Fallback/);
+});
