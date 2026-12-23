@@ -69,6 +69,17 @@ fn account_home() -> Option<std::path::PathBuf> {
     hermes_config::paths::account_home_dir()
 }
 
+// The homes to look in for another tool's files, the selected one first.
+#[cfg(all(test, windows))]
+fn account_homes() -> Vec<std::path::PathBuf> {
+    account_home().into_iter().collect()
+}
+
+#[cfg(not(all(test, windows)))]
+fn account_homes() -> Vec<std::path::PathBuf> {
+    hermes_config::paths::account_home_dirs()
+}
+
 #[cfg(test)]
 pub(crate) mod test_env_lock;
 

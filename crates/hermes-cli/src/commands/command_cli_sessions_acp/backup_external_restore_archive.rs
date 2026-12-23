@@ -191,10 +191,9 @@ fn restore_checked_backup(
 pub(super) fn restore_backup_archive(
     archive: tar::Archive<BackupReader>,
     hermes_dir: &Path,
-    home_dir: &Path,
+    homes: &[PathBuf],
 ) -> Result<RestoreReport, hermes_core::AgentError> {
     let declared_paths = installed_memory_provider_backup_paths();
-    let external_roots =
-        ExternalRestoreRoots::from_declared_paths(home_dir, hermes_dir, declared_paths);
+    let external_roots = ExternalRestoreRoots::from_homes(homes, hermes_dir, &declared_paths);
     restore_backup_archive_with_roots(archive, hermes_dir, &external_roots)
 }

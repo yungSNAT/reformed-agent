@@ -407,6 +407,26 @@ pub fn account_home_dir() -> Option<PathBuf> {
     env_home_dir().or_else(dirs::home_dir)
 }
 
+/// The homes that may hold account files: the selected home, then the OS
+/// profile when it is another folder, as on Windows when `HOME` names one.
+pub fn account_home_dirs() -> Vec<PathBuf> {
+    let selected = env_home_dir();
+    let profile = dirs::home_dir().filter(|home| Some(home) != selected.as_ref());
+    selected.into_iter().chain(profile).collect()
+}
+
+/// Where another tool's file or folder, such as `.aws/credentials`, is: in the
+/// first of `homes` that has it, else in the first home. Updates then reach
+/// the file the tool already has instead of leaving a second copy.
+pub fn account_file(homes: &[PathBuf], relative: &str) -> Option<PathBuf> {
+    let mut paths = homes.iter().map(|home| home.join(relative));
+    let selected = paths.next()?;
+    if selected.exists() {
+        return Some(selected);
+    }
+    paths.find(|path| path.exists()).or(Some(selected))
+}
+
 /// Hermes state root directory (same rule as CLI `--config-dir` / gateway data).
 ///
 /// If `config_dir_override` is set, that path is used; otherwise [`hermes_home`].

@@ -49,6 +49,27 @@ fn bedrock_auth_prefers_bearer_then_environment_then_selected_profile() {
     assert_eq!(resolve_bedrock_auth(), None);
     assert_eq!(resolve_bedrock_region(), BEDROCK_DEFAULT_REGION);
 
+    // Files left in the profile folder work until the selected home has its own.
+    let profile = tempfile::tempdir().unwrap();
+    let kept = profile.path().join(".aws");
+    std::fs::create_dir(&kept).unwrap();
+    std::fs::write(
+        kept.join("credentials"),
+        "[default]\naws_access_key_id = kept-access\naws_secret_access_key = kept-secret\n",
+    )
+    .unwrap();
+    std::fs::write(kept.join("config"), "[default]\nregion = ca-central-1\n").unwrap();
+    std::env::set_var(crate::account_files::TEST_PROFILE_HOME, profile.path());
+    assert_eq!(
+        resolve_bedrock_auth(),
+        Some(BedrockAuth::SigV4(AwsCredentials {
+            access_key_id: "kept-access".into(),
+            secret_access_key: "kept-secret".into(),
+            session_token: None,
+        }))
+    );
+    assert_eq!(resolve_bedrock_region(), "ca-central-1");
+
     let aws = home.path().join(".aws");
     std::fs::create_dir(&aws).unwrap();
     std::fs::write(

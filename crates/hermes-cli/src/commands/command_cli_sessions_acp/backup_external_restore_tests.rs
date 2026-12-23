@@ -285,6 +285,78 @@ fn installed_providers_declare_expected_external_backup_roots() {
     }
 }
 
+/// The selected home, the profile folder and the paths declared in both.
+fn two_homes(root: &Path) -> ([PathBuf; 2], Vec<PathBuf>) {
+    let homes = ["selected", "profile"].map(|name| root.join(name));
+    let declared: Vec<_> = homes.iter().map(|home| home.join(".honcho")).collect();
+    for folder in &declared {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    (homes, declared)
+}
+
+#[test]
+fn backup_takes_files_from_both_homes_and_the_selected_copy_of_a_shared_one() {
+    let tmp = tempdir().unwrap();
+    let (homes, declared) = two_homes(tmp.path());
+    std::fs::write(declared[0].join("config.json"), "selected").unwrap();
+    std::fs::write(declared[1].join("config.json"), "profile").unwrap();
+    std::fs::write(declared[1].join("peers.json"), "profile").unwrap();
+
+    let hermes = homes[0].join(".hermes");
+    let collected: Vec<_> = collect_external_backup_files_from_homes(&declared, &hermes, &homes)
+        .into_iter()
+        .map(|(file, member)| (member, std::fs::read_to_string(file).unwrap()))
+        .collect();
+    assert_eq!(
+        collected,
+        [
+            ("external/.honcho/config.json", "selected"),
+            ("external/.honcho/peers.json", "profile"),
+        ]
+        .map(|(member, contents)| (PathBuf::from(member), contents.to_string()))
+    );
+}
+
+#[test]
+fn restore_updates_a_file_that_only_the_profile_folder_has() {
+    let tmp = tempdir().unwrap();
+    let (homes, declared) = two_homes(tmp.path());
+    let [selected, profile] = [&declared[0], &declared[1]];
+    std::fs::write(profile.join("config.json"), "old").unwrap();
+    std::fs::write(profile.join("peers.json"), "old").unwrap();
+    std::fs::write(selected.join("peers.json"), "old").unwrap();
+    std::fs::write(homes[1].join(".bashrc"), "old").unwrap();
+    let archive = tmp.path().join("backup.tar.gz");
+    let members = [
+        "external/.honcho/config.json",
+        "external/.honcho/peers.json",
+        "external/.honcho/new.json",
+        "external/.bashrc",
+    ];
+    write_tar_gz(
+        &archive,
+        &members.map(|name| (name, tar::EntryType::Regular, b"new".as_slice())),
+    );
+
+    let hermes = homes[0].join(".hermes");
+    let roots = ExternalRestoreRoots::from_homes(&homes, &hermes, &declared);
+    let report = restore_backup_archive_with_roots(open_tar_gz(&archive), &hermes, &roots).unwrap();
+
+    assert_eq!(report.restored_external, 3);
+    assert_eq!(report.skipped, ["external/.bashrc"]);
+    let read = |path: PathBuf| std::fs::read_to_string(path).ok();
+    for (file, in_selected, in_profile) in [
+        ("config.json", None, Some("new")),
+        ("peers.json", Some("new"), Some("old")),
+        ("new.json", Some("new"), None),
+    ] {
+        assert_eq!(read(selected.join(file)).as_deref(), in_selected, "{file}");
+        assert_eq!(read(profile.join(file)).as_deref(), in_profile, "{file}");
+    }
+    assert_eq!(read(homes[1].join(".bashrc")).as_deref(), Some("old"));
+}
+
 #[test]
 fn restore_reports_corrupt_archive_and_obstructed_file_extract_errors() {
     let tmp = tempdir().unwrap();

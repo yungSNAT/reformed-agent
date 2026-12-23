@@ -128,19 +128,14 @@ fn aws_shared_credentials_path() -> Option<PathBuf> {
     std::env::var("AWS_SHARED_CREDENTIALS_FILE")
         .ok()
         .map(PathBuf::from)
-        .or_else(|| {
-            hermes_config::paths::account_home_dir()
-                .map(|home| home.join(".aws").join("credentials"))
-        })
+        .or_else(|| crate::account_files::find(".aws/credentials"))
 }
 
 fn aws_config_path() -> Option<PathBuf> {
     std::env::var("AWS_CONFIG_FILE")
         .ok()
         .map(PathBuf::from)
-        .or_else(|| {
-            hermes_config::paths::account_home_dir().map(|home| home.join(".aws").join("config"))
-        })
+        .or_else(|| crate::account_files::find(".aws/config"))
 }
 
 fn parse_ini_section(raw: &str, profile: &str) -> HashMap<String, String> {

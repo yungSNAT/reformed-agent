@@ -113,6 +113,37 @@ fn account_files_resolve_under_the_selected_home() {
 }
 
 #[test]
+fn account_homes_add_the_profile_folder_when_it_is_another_one() {
+    with_clean_home(|user_home| {
+        let homes = account_home_dirs();
+        assert_eq!(homes[0], user_home);
+        // Outside Windows the OS profile is `HOME` itself.
+        assert_eq!(homes.len(), if cfg!(windows) { 2 } else { 1 });
+
+        std::env::remove_var("HOME");
+        std::env::set_var("USERPROFILE", user_home);
+        let mut expected = vec![user_home.to_path_buf()];
+        expected.extend(dirs::home_dir());
+        assert_eq!(account_home_dirs(), expected);
+    });
+}
+
+#[test]
+fn an_account_file_is_found_in_the_profile_folder_until_the_selected_home_has_one() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let homes = ["selected", "profile"].map(|name| tmp.path().join(name));
+    for relative in [".aws/credentials", ".codex"] {
+        let [selected, profile] = homes.each_ref().map(|home| home.join(relative));
+        assert_eq!(account_file(&homes, relative).as_ref(), Some(&selected));
+        std::fs::create_dir_all(&profile).expect("profile file");
+        assert_eq!(account_file(&homes, relative).as_ref(), Some(&profile));
+        std::fs::create_dir_all(&selected).expect("selected file");
+        assert_eq!(account_file(&homes, relative).as_ref(), Some(&selected));
+    }
+    assert_eq!(account_file(&[], ".codex"), None);
+}
+
+#[test]
 fn an_unconfigured_default_needs_a_choice_until_a_profile_is_selected() {
     with_clean_home(|user_home| {
         assert!(needs_profile_choice());
