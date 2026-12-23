@@ -2,7 +2,7 @@
   "generated_at_utc": "2026-07-02T18:14:12Z",
   "source_backlog": "docs/parity/shared-diff-backlog.json",
   "summary": {
-    "covered_paths": 12,
+    "covered_paths": 13,
     "required_backlog_classification_paths": [
       "tests",
       "tests/agent",
@@ -20,7 +20,7 @@
     "guard_test": "crates/hermes-source-parity-tests/tests/python_test_suite_coverage_contract.rs",
     "coverage_kind": "rust_test_suite_contract_or_documented_divergence",
     "rust_only_runtime": true,
-    "deferred_paths": 152,
+    "deferred_paths": 151,
     "not_rechecked_paths": 0
   },
   "entries": [
@@ -2857,17 +2857,32 @@
     {
       "path": "tests/utils/test_ansi_strip.py",
       "classification_path": "tests",
-      "status": "deferred_not_covered",
-      "coverage_kind": "none",
+      "status": "covered_by_rust_test_suite_contracts",
+      "coverage_kind": "rust_contract_or_documented_divergence",
       "coverage_tags": [
         "test_ansi_strip",
         "repin_v0_23_6"
       ],
-      "rationale": "18 of 21 upstream tests (all strip_ansi ECMA-48 CSI/SGR/colon-truecolor/private/intermediate/OSC/hyperlink/DEC-private/Fe/nF/DCS/8-bit-C1/real-world/passthrough cases, including test_dcs) are fully ported and tested in crates/hermes-tools/src/ansi_strip.rs (removes_every_kind_of_escape_sequence and leaves_clean_text_alone). However, the 3 TestSanitizeDisplayText cases (sanitize_display_text stripping both ANSI escapes and bare C0/DEL control chars whilst preserving \\t and \\n, e.g. the codex#31494 fixture) are not ported in ansi_strip.rs (crates/hermes-cli/src/checklist.rs::sanitize_display_text does not strip CSI/OSC escape sequences and collapses \\t/\\n to spaces).",
-      "rust_tests": [],
-      "ticket": 924,
-      "ledger": "docs/upstream-sync.md#tests-moved-in-v0236",
-      "review_date": "2027-02-18"
+      "rationale": "Every kind of escape sequence in the upstream cases is removed, clean text is unchanged, and the recap uses the function when it prints stored messages.",
+      "rust_tests": [
+        {
+          "file": "crates/hermes-tools/src/ansi_strip.rs",
+          "name": "removes_every_kind_of_escape_sequence"
+        },
+        {
+          "file": "crates/hermes-tools/src/ansi_strip.rs",
+          "name": "leaves_clean_text_alone"
+        },
+        {
+          "file": "crates/hermes-tools/src/ansi_strip.rs",
+          "name": "display_text_keeps_no_escape_or_control_but_tab_and_newline"
+        },
+        {
+          "file": "crates/hermes-cli/src/commands/tests/policy_context_contract.rs",
+          "name": "recap_prints_stored_messages_without_terminal_controls"
+        }
+      ],
+      "cited_upstream_blob": "d9e087e2ba47a9b899cb2839b6428edf8f5c21b8"
     },
     {
       "path": "tests/website/test_generate_skill_docs.py",
