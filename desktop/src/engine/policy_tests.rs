@@ -32,6 +32,7 @@ use super::launch::command;
 use super::launch::describe_admissions_lock_error;
 use super::launch::resolve_path_against;
 use super::launch::resolve_relative_env_path;
+use super::launch_tests::CHILD_WAIT;
 use super::launch_tests::FastClock;
 use super::launch_tests::fake_engine_config;
 use super::supervisor::Outcome;
@@ -77,7 +78,7 @@ impl Clock for JumpClock {
 }
 
 fn wait_stopped(rx: &Receiver<EngineState>) -> String {
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + CHILD_WAIT;
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         if let EngineState::Stopped { reason } = rx.recv_timeout(left).expect("expected Stopped") {

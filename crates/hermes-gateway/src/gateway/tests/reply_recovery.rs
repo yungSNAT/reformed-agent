@@ -1219,3 +1219,50 @@ async fn enabled_turns_refuse_to_send_and_keep_record_when_begin_send_fails() {
         );
     }
 }
+
+const LOST_REPLY: &str = "no reply; the message may have been delivered";
+
+#[tokio::test]
+async fn a_reply_that_may_have_arrived_is_not_kept_for_a_restart() {
+    for (error, kept) in [(LOST_REPLY, false), ("platform offline", true)] {
+        let home = tempfile::tempdir().unwrap();
+        let messages = Arc::new(Mutex::new(Vec::new()));
+        let adapter = Arc::new(FailingSendAdapter {
+            messages: messages.clone(),
+            error,
+        });
+        let gateway = recovery_gateway(home.path(), adapter).await;
+        gateway
+            .set_message_handler(Arc::new(|_| Box::pin(async { Ok("Answer".to_string()) })))
+            .await;
+        gateway.route_message(&incoming("Hello")).await.unwrap_err();
+        assert_eq!(
+            record_files(home.path()).len(),
+            usize::from(kept),
+            "{error}"
+        );
+
+        let messages = messages.lock().unwrap();
+        let [(_, reply), (_, notice)] = messages.as_slice() else {
+            panic!("expected the reply and a notice: {messages:?}");
+        };
+        assert_eq!(reply, "Answer");
+        assert_eq!(notice.contains("Try again or use /reset"), kept, "{notice}");
+        assert_eq!(notice.contains("Look for the reply above"), !kept);
+    }
+}
+
+#[tokio::test]
+async fn a_recovered_reply_that_may_have_arrived_is_sent_once() {
+    let home = tempfile::tempdir().unwrap();
+    left_by_an_earlier_process(home.path(), "test:lost", Some("Answer"));
+    let messages = Arc::new(Mutex::new(Vec::new()));
+    let adapter = Arc::new(FailingSendAdapter {
+        messages: messages.clone(),
+        error: LOST_REPLY,
+    });
+    let gateway = recovery_gateway(home.path(), adapter).await;
+    assert_eq!(recover_with_retries(&gateway).await, 0);
+    assert_eq!(messages.lock().unwrap().len(), 1);
+    assert!(record_files(home.path()).is_empty());
+}
