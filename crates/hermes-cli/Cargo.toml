@@ -107,6 +107,7 @@ gateway-adapters-all = [
     "gateway-discord",
     "gateway-slack",
     "gateway-whatsapp",
+    "gateway-whatsapp-cloud",
     "gateway-signal",
     "gateway-matrix",
     "gateway-irc",
@@ -130,6 +131,7 @@ gateway-telegram = ["hermes-gateway/telegram"]
 gateway-discord = ["hermes-gateway/discord"]
 gateway-slack = ["hermes-gateway/slack"]
 gateway-whatsapp = ["hermes-gateway/whatsapp"]
+gateway-whatsapp-cloud = ["hermes-gateway/whatsapp-cloud"]
 gateway-signal = ["hermes-gateway/signal"]
 gateway-matrix = ["hermes-gateway/matrix"]
 gateway-irc = ["hermes-gateway/irc"]

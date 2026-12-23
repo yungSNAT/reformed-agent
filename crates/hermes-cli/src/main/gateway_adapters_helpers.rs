@@ -30,6 +30,7 @@ fn spawn_sidecar(
     feature = "gateway-mattermost",
     feature = "gateway-signal",
     feature = "gateway-whatsapp",
+    feature = "gateway-whatsapp-cloud",
     feature = "gateway-feishu",
     feature = "gateway-line",
     feature = "gateway-wecom",

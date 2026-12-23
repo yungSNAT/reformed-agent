@@ -110,6 +110,22 @@ fn provider_keys_are_stripped_by_default() {
 }
 
 #[test]
+fn whatsapp_cloud_secrets_never_reach_a_child() {
+    for key in [
+        "WHATSAPP_CLOUD_ACCESS_TOKEN",
+        "WHATSAPP_CLOUD_APP_SECRET",
+        "WHATSAPP_CLOUD_VERIFY_TOKEN",
+    ] {
+        for inherit_credentials in [false, true] {
+            assert!(
+                should_strip_subprocess_env_key(key, inherit_credentials),
+                "{key} reached the child"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_kanban_worker_binding_never_reaches_a_child() {
     let env = build(
         &[
