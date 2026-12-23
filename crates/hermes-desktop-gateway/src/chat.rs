@@ -614,13 +614,13 @@ impl Chat {
             }
         };
         tidy(&store);
-        let _ = self.admissions.set(store);
-        self.requeue(rows);
+        let _ = self.admissions.set(Arc::clone(&store));
+        self.requeue(&store, rows);
     }
 
     /// Makes each session with recovered admissions live again, on the model its waiting
     /// prompts were recorded to run on, and starts a runner for each with prompts waiting.
-    fn requeue(self: &Arc<Self>, rows: Vec<Row>) {
+    fn requeue(self: &Arc<Self>, store: &Admissions, rows: Vec<Row>) {
         let mut sessions: HashMap<String, Vec<Row>> = HashMap::new();
         for row in rows {
             sessions
@@ -629,6 +629,15 @@ impl Chat {
                 .push(row);
         }
         for (id, rows) in sessions {
+            // A chat platform's conversation does not open here, so its prompts do not run. One
+            // that cannot be settled stays waiting, for the next start to check again.
+            if self.history(&id).is_none() {
+                for row in &rows {
+                    let reason = Some("its conversation is from a chat platform");
+                    let _ = store.set(&row.admission_id, "failed", None, reason);
+                }
+                continue;
+            }
             // `config.set model` keeps every waiting prompt's model the session's choice.
             let model = rows
                 .iter()
@@ -1603,9 +1612,10 @@ impl Turn {
         let id = self.id.clone();
         let mut transcript = self
             .chat
-            .with_store(move |store| store.load_session(&id))
+            .with_store(move |store| store.load_local_session(&id))
             .await?
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())?
+            .ok_or("session not found")?;
         // The leading system rows hold the stored system prompt, which the agent adds itself.
         let prompt_rows = transcript
             .iter()

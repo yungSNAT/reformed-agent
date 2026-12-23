@@ -18,13 +18,27 @@ pub const PREVIEW_CHARS: i64 = 120;
 
 /// Selects a `sessions` row that holds a conversation from a chat platform or the HTTP API, whose
 /// messages can be other people's, whatever id and platform the row has now. Each such save names
-/// its conversation in `model_config`. A row an older version saved names none, so a reset gave
-/// it a new UUID and an end reason; the end reason alone is not enough, as an imported terminal
-/// or desktop session can carry it, under an id of another form.
-const CHAT_PLATFORM_ROW: &str = "(CASE WHEN json_valid(model_config)
-           THEN json_extract(model_config, '$._conversation') END IS NOT NULL
-     OR (COALESCE(end_reason, '') = 'session_reset'
-         AND id GLOB '????????-????-????-????-????????????'))";
+/// its conversation in `model_config`, which a compression moves to the row it adds as the
+/// session's parent, so that `line` is read too.
+///
+/// Two kinds of row name none: one an older version saved, which a reset gave a new UUID and an
+/// end reason, and one with the turns that a chat's first save had compressed. An imported session
+/// can look the same, as an editor's has a UUID and can have ended by a reset. It is the person's
+/// own, and its `line` has the settings text it came with or its platform is a local one.
+const CHAT_PLATFORM_ROW: &str = "(WITH RECURSIVE line(settings, parent) AS (
+         SELECT model_config, parent_session_id
+         UNION
+         SELECT up.model_config, up.parent_session_id FROM line
+         JOIN sessions up ON up.id = line.parent)
+     SELECT MAX(CASE WHEN json_valid(settings)
+                     THEN json_extract(settings, '$._conversation') END) IS NOT NULL
+         OR (COUNT(settings) = 0
+             AND id GLOB '????????-????-????-????-????????????'
+             AND COALESCE(platform, '') NOT IN ('acp', 'cli', 'tui')
+             AND (COALESCE(end_reason, '') = 'session_reset'
+                  OR (COALESCE(end_reason, '') = 'compression'
+                      AND COALESCE(platform, '') <> 'desktop')))
+     FROM line)";
 
 /// One page of [`SessionPersistence::list_session_page`].
 #[derive(Debug, Clone, PartialEq, Eq)]

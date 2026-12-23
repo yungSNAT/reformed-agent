@@ -25,10 +25,13 @@
 //! not listed, `session.most_recent` does not name it, and `session.resume` and the history
 //! route do not open it: not under its `platform:chat` key, not under the UUID it takes when
 //! the chat is reset, not as a background run the chat started and not after a client has
-//! continued it. The agent's `session_search` and `sessions delete` still reach it. A session
-//! imported from another install is listed whatever its source, unless a reset ended it there
-//! under a UUID. The rows that keep the turns a compression replaced open to a client that knows
-//! their UUID, but no listing names one.
+//! continued it. A prompt that waited for it when the gateway stopped is not run. The agent's
+//! `session_search` and `sessions delete` still reach it. A session imported from another install
+//! is listed whatever its source; one with no settings text that a reset ended under a UUID is
+//! listed only when its source is `acp`, `cli` or `tui`. The rows that keep the turns a
+//! compression replaced are in no listing, and a chat's do not open. The exception is a chat that
+//! a version before 0.25.4 saved and a client then continued: its compressed turns open to a
+//! client that knows their UUID.
 //!
 //! Differences from upstream at `ae2a81cc`, whose `limit` defaults to 20: a `limit` above 200
 //! is clamped to 200 (the picker asks for 200) and a `limit` or `offset` that is not a count
