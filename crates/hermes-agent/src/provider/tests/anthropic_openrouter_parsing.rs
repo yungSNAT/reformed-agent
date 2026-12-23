@@ -111,7 +111,7 @@ fn test_openrouter_parse_response_with_reasoning() {
             "total_tokens": 80
         }
     });
-    let resp = OpenRouterProvider::parse_openrouter_response(&json).unwrap();
+    let resp = OpenRouterProvider::parse_openrouter_response(&json, false).unwrap();
     assert_eq!(resp.message.content.as_deref(), Some("The answer is 42."));
     assert_eq!(
         resp.message.reasoning_content.as_deref(),
@@ -135,7 +135,7 @@ fn test_openrouter_parse_response_with_reasoning_details() {
         }],
         "model": "openai/o1-preview"
     });
-    let resp = OpenRouterProvider::parse_openrouter_response(&json).unwrap();
+    let resp = OpenRouterProvider::parse_openrouter_response(&json, false).unwrap();
     let reasoning = resp.message.reasoning_content.as_deref().unwrap();
     assert!(reasoning.contains("Step 1"));
     assert!(reasoning.contains("Step 2"));
@@ -155,7 +155,7 @@ fn test_openrouter_parse_response_null_content_preserves_reasoning() {
         "model": "deepseek/deepseek-r1"
     });
 
-    let resp = OpenRouterProvider::parse_openrouter_response(&json)
+    let resp = OpenRouterProvider::parse_openrouter_response(&json, false)
         .expect("reasoning-only OpenRouter response should parse");
 
     assert_eq!(resp.message.content.as_deref(), Some(""));

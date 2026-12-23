@@ -590,17 +590,21 @@ async fn a_reply_still_cut_after_3_more_requests_is_kept_and_marked() {
 
 #[tokio::test]
 async fn a_continuation_that_adds_no_text_ends_the_requests() {
-    for streaming in [false, true] {
-        let script = vec![
-            cut_reply("Part one"),
-            cut_reply(""),
-            text_response("never asked for", 10, 5),
-        ];
-        let (result, provider) = run_script(script, streaming).await;
-        assert_marked_cut(&result);
-        assert_one_reply(&result, "Part one");
-        assert_eq!(total_tokens(&result), Some(30));
-        assert_eq!(checked_requests(&provider), 2);
+    let mut reasoning_only = text_response("", 10, 5);
+    reasoning_only.message.reasoning_content = Some("Now the second part".into());
+    for rest in [cut_reply(""), text_response("", 10, 5), reasoning_only] {
+        for streaming in [false, true] {
+            let script = vec![
+                cut_reply("Part one"),
+                rest.clone(),
+                text_response("never asked for", 10, 5),
+            ];
+            let (result, provider) = run_script(script, streaming).await;
+            assert_marked_cut(&result);
+            assert_one_reply(&result, "Part one");
+            assert_eq!(total_tokens(&result), Some(30));
+            assert_eq!(checked_requests(&provider), 2);
+        }
     }
 }
 

@@ -202,7 +202,7 @@ fn parse_openai_message_role(role: &str) -> MessageRole {
     }
 }
 
-fn parse_openai_message(message_obj: &Value) -> Message {
+fn parse_openai_message(message_obj: &Value, joins: bool) -> Message {
     let content = message_obj
         .get("content")
         .and_then(|c| c.as_str())
@@ -211,8 +211,11 @@ fn parse_openai_message(message_obj: &Value) -> Message {
     let server_reasoning = crate::reasoning::extract_reasoning_from_obj(message_obj)
         .or_else(|| message_obj.get("thinking")?.as_str().map(str::to_string))
         .filter(|text| !text.trim().is_empty());
-    let (content, hidden) =
-        think_scrubber::split_reasoning(content, server_reasoning.as_deref().unwrap_or_default());
+    let (content, hidden) = think_scrubber::split_reasoning(
+        content,
+        server_reasoning.as_deref().unwrap_or_default(),
+        joins,
+    );
     let role = message_obj
         .get("role")
         .and_then(|r| r.as_str())
@@ -232,8 +235,8 @@ fn parse_openai_message(message_obj: &Value) -> Message {
     }
 }
 
-/// Parse an OpenAI-style chat completion response.
-fn parse_openai_response(json: &Value) -> Result<LlmResponse, AgentError> {
+/// Parse an OpenAI-style chat completion response. `joins` says it is the rest of a cut reply.
+fn parse_openai_response(json: &Value, joins: bool) -> Result<LlmResponse, AgentError> {
     let choices = json
         .get("choices")
         .and_then(|c| c.as_array())
@@ -264,7 +267,7 @@ fn parse_openai_response(json: &Value) -> Result<LlmResponse, AgentError> {
         .to_string();
 
     Ok(LlmResponse {
-        message: parse_openai_message(message_obj),
+        message: parse_openai_message(message_obj, joins),
         usage: parse_openai_usage(json),
         model,
         finish_reason,

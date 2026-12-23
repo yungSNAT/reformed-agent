@@ -6,6 +6,14 @@ use super::*;
 /// joined with nothing added, so it must bring any space or line break the cut lost.
 pub(super) const CONTINUE_CUT_REPLY: &str = "[System: Your previous response was cut off before it finished. Continue exactly where you left off, starting with the very next character, even if it is a space or line break. Do not restart or repeat prior text.]";
 
+/// Whether `messages` ask for the rest of a cut reply, so its first spaces belong to the join.
+pub(crate) fn asks_for_rest(messages: &[Message]) -> bool {
+    messages.iter().any(|message| {
+        let text = message.content.as_deref().unwrap_or_default();
+        message.role == MessageRole::User && text.starts_with(CONTINUE_CUT_REPLY)
+    })
+}
+
 /// Whether more text can be added to a cut reply: not inside open reasoning, and not when it
 /// holds a tool call written as text, whose arguments a join could change.
 pub(super) fn can_continue_text(text: &str) -> bool {

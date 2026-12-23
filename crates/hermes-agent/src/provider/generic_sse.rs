@@ -13,8 +13,8 @@ use hermes_core::{
 
 use super::think_scrubber::ThinkScrubber;
 use super::{
-    mark_if_rate_limited, resolve_openai_compatible_dynamic_wire_model, ChatRequestParams,
-    GenericProvider, SseEvents,
+    asks_for_rest, mark_if_rate_limited, resolve_openai_compatible_dynamic_wire_model,
+    ChatRequestParams, GenericProvider, SseEvents,
 };
 use crate::sse_buffer::extract_sse_data;
 
@@ -343,7 +343,7 @@ pub(super) fn stream_chat_completion(
             }
         };
 
-        let mut scrubber = ThinkScrubber::default();
+        let mut scrubber = ThinkScrubber::new(asks_for_rest(&request.messages));
         while let Some(event_block) = events.next().await {
             let event_block = match event_block {
                 Ok(block) => block,

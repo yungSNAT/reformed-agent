@@ -31,6 +31,7 @@ use hermes_core::{
     StreamChunk, StreamDelta, ToolCall, ToolCallDelta, ToolSchema, UsageStats,
 };
 
+use crate::agent_loop::cut_reply::asks_for_rest;
 use crate::credential_pool::{mark_if_rate_limited, CredentialPool, ReplacedKey};
 use crate::provider_profiles;
 use crate::rate_limit::RateLimitTracker;

@@ -1238,6 +1238,29 @@ async fn e2e_cli_a_reply_still_cut_off_exits_3_unless_max_cost_was_not_enforced(
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn e2e_cli_a_reply_cut_off_before_any_text_exits_3() {
+    for content in ["", "<think>still weighing"] {
+        let mut reply = cut_oneshot_reply();
+        reply["choices"][0]["message"]["content"] = content.into();
+        let (_dir, output) = run_oneshot_with(
+            tempfile::tempdir().expect("tempdir"),
+            &[],
+            &[],
+            "",
+            vec![(200, reply)],
+            std::process::Stdio::piped(),
+        )
+        .await;
+        assert_eq!(output.status.code(), Some(3), "{output:?}");
+        assert_eq!(
+            last_stderr_line(&output),
+            hermes_core::AgentResult::CUT_REPLY_NOTICE
+        );
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "\n");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn e2e_cli_max_turns_0_lifts_the_turn_limit() {
     // Without the lift the configured limit (1) would end the run after one turn at exit 0;
     // the --max-cost backstop ends it instead at turn 3, after 2 tool runs.

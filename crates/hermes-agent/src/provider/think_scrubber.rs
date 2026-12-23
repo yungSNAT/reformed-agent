@@ -80,6 +80,9 @@ pub(super) struct ThinkScrubber {
     block: String,
     /// A block has been hidden, so blank text before the answer is dropped.
     hid: bool,
+    /// The answer is the rest of a cut reply, so only blank lines are dropped: the spaces that
+    /// start its first line belong to the join.
+    joins: bool,
     /// Text that may be the start of a tag.
     held: String,
     /// Blank text waiting for the first visible text.
@@ -95,6 +98,14 @@ pub(super) struct ThinkScrubber {
 }
 
 impl ThinkScrubber {
+    /// `joins`: the reply is the rest of a cut one.
+    pub(super) fn new(joins: bool) -> Self {
+        Self {
+            joins,
+            ..Self::default()
+        }
+    }
+
     /// Returns the visible and the hidden text that `delta` completes.
     ///
     /// Only the closing tag of the same name ends a block. Upstream's stream accepts any
@@ -181,11 +192,17 @@ impl ThinkScrubber {
         }
         self.shown = true;
         let text = std::mem::take(&mut self.lead);
-        if self.hid {
-            text.trim_start().to_string()
-        } else {
-            text
+        if !self.hid {
+            return text;
         }
+        let answer = text.trim_start();
+        if !self.joins {
+            return answer.to_string();
+        }
+        let blank = &text[..text.len() - answer.len()];
+        // A line break the cut lost looks the same as one that ends the block, so it goes too.
+        let start = blank.rfind(['\r', '\n']).map_or(0, |at| at + 1);
+        text[start..].to_string()
     }
 
     fn hide<'a>(&mut self, text: &'a str) -> &'a str {
@@ -253,10 +270,11 @@ impl ThinkScrubber {
 }
 
 /// Splits a whole reply into its visible text and its hidden reasoning. `native` is the text
-/// of the server's own reasoning field, if any.
-pub(super) fn split_reasoning(content: &str, native: &str) -> (String, String) {
+/// of the server's own reasoning field, if any. `joins` is as in [`ThinkScrubber`].
+pub(super) fn split_reasoning(content: &str, native: &str, joins: bool) -> (String, String) {
     let mut scrubber = ThinkScrubber {
         native_text: native.to_string(),
+        joins,
         ..Default::default()
     };
     let (mut visible, hidden) = scrubber.feed(content);
@@ -369,7 +387,7 @@ mod tests {
     /// Checks `text` whole, cut in 2 at every character boundary and one character at a time.
     fn assert_split_beside(native: &str, text: &str, visible: &str, hidden: &str) {
         let expected = (visible.to_string(), hidden.to_string());
-        assert_eq!(split_reasoning(text, native), expected, "{text:?}");
+        assert_eq!(split_reasoning(text, native, false), expected, "{text:?}");
         let cuts: Vec<_> = (0..=text.len())
             .filter(|&at| text.is_char_boundary(at))
             .collect();
@@ -450,6 +468,19 @@ mod tests {
     fn blank_text_around_a_hidden_block_is_not_shown() {
         assert_split("\n<think>plan</think>\n\n", "", "plan");
         assert_split("<think>\n\n</think>\n\nDone", "Done", "");
+    }
+
+    #[test]
+    fn the_rest_of_a_cut_reply_keeps_the_spaces_that_start_it() {
+        for (text, visible) in [
+            ("<think>plan</think> under", " under"),
+            ("\n<think>plan</think>\r\n \n    return x", "    return x"),
+            ("<think>plan</think>\n\nunder", "under"),
+            ("<think>plan</think>ted", "ted"),
+            ("\n under", "\n under"),
+        ] {
+            assert_eq!(split_reasoning(text, "", true).0, visible, "{text:?}");
+        }
     }
 
     #[test]

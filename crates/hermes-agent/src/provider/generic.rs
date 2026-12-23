@@ -959,8 +959,9 @@ impl LlmProvider for GenericProvider {
         );
         self.capture_nous_credits_headers(resp.headers());
 
+        let joins = asks_for_rest(messages);
         if let Some(limit) = self.completion_response_limit {
-            return parse_openai_response(&bounded_completion_response(resp, limit).await?);
+            return parse_openai_response(&bounded_completion_response(resp, limit).await?, joins);
         }
         if !resp.status().is_success() {
             let status = resp.status();
@@ -975,7 +976,7 @@ impl LlmProvider for GenericProvider {
             .await
             .map_err(|e| AgentError::LlmApi(format!("Failed to parse response: {e}")))?;
 
-        parse_openai_response(&resp_json)
+        parse_openai_response(&resp_json, joins)
     }
 
     fn chat_completion_stream(

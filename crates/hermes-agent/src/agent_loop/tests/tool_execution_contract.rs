@@ -420,6 +420,9 @@ fn a_delegated_child_is_not_offered_the_kanban_tools() {
     assert_eq!(offered(&child, Some(inherited)), ["read_file"]);
 }
 
+/// Ends an [`InlineReasoningFixture`] reply that stops at the output limit. It is not sent.
+const CUT: &str = "[cut]";
+
 /// An agent on a real provider whose server sends `replies` in turn, one
 /// character per event when streamed. Each reply costs $2.
 struct InlineReasoningFixture {
@@ -492,13 +495,17 @@ impl InlineReasoningFixture {
         let usage = serde_json::json!({
             "prompt_tokens": 1_000, "completion_tokens": 1_000, "total_tokens": 2_000
         });
+        let (reply, finish_reason) = match reply.strip_suffix(CUT) {
+            Some(reply) => (reply, "length"),
+            None => (reply, "stop"),
+        };
         let template = wiremock::ResponseTemplate::new(200);
         if request.body_json::<Value>().unwrap()["stream"] != true {
             return template.set_body_json(serde_json::json!({
                 "model": "fixture-model",
                 "choices": [{
                     "message": { "role": "assistant", "content": reply },
-                    "finish_reason": "stop"
+                    "finish_reason": finish_reason
                 }],
                 "usage": usage
             }));
@@ -508,7 +515,7 @@ impl InlineReasoningFixture {
             .map(|text| serde_json::json!({ "choices": [{ "delta": { "content": text } }] }))
             .collect();
         events.push(serde_json::json!({
-            "choices": [{ "delta": {}, "finish_reason": "stop" }], "usage": usage
+            "choices": [{ "delta": {}, "finish_reason": finish_reason }], "usage": usage
         }));
         let mut body: String = events
             .iter()
@@ -629,6 +636,41 @@ fn a_tool_call_inside_inline_reasoning_never_runs() {
             Some("Done"),
             "streaming={streaming}"
         );
+    });
+}
+
+#[test]
+fn the_rest_of_a_cut_reply_keeps_its_first_spaces_after_inline_reasoning() {
+    const CASES: [(&[&str], &str); 2] = [
+        (
+            &[
+                "<think>plan</think> The heron nested[cut]",
+                "<think>go on</think> under the bridge",
+            ],
+            "The heron nested under the bridge",
+        ),
+        (
+            &[
+                "<think>plan</think>\n\n- Reeds\n[cut]",
+                "<think>go on</think>\n\n  - Willow",
+            ],
+            "- Reeds\n  - Willow",
+        ),
+    ];
+    run_inline_reasoning_test(async |streaming| {
+        for (replies, whole) in CASES {
+            let fixture = InlineReasoningFixture::start(replies, None).await;
+            let (result, streamed) = fixture
+                .turn(streaming, vec![Message::user("Greetings.")])
+                .await;
+            assert_eq!(
+                result.messages.last().unwrap().content.as_deref(),
+                Some(whole),
+                "streaming={streaming}"
+            );
+            assert_eq!(streamed, if streaming { whole } else { "" });
+            assert_eq!(fixture.sent_messages().await.len(), 2);
+        }
     });
 }
 

@@ -238,6 +238,11 @@ impl AgentLoop {
             };
             let added = Self::assistant_visible_text_after_think_blocks(&r.message);
             let joined = state.join_cut_reply(&mut r.message);
+            let has_tools = r.message.tool_calls.as_ref().is_some_and(|c| !c.is_empty());
+            if joined && !added && !has_tools {
+                // The reply still ends at its cut, however this request ended.
+                r.finish_reason = Some("length".into());
+            }
             if joined && r.finish_reason.as_deref() == Some("length") {
                 // The retry for a cut tool call drops its whole reply, earlier text included.
                 r.message = Self::without_tool_calls(r.message);

@@ -394,7 +394,7 @@ pub async fn handle_cli_chat_with_output(
 /// run (3), when `--max-cost` could not stop it because the run was priced at $0 (1), when the
 /// model finished without any reply text (1), or when a cost cap set only in config stopped it
 /// (0, with the guard's note, as the reply printed may be partial). A reply still cut off at the
-/// output limit is also a limit stop (3). The loop's own checks stop
+/// output limit, even before any text, is also a limit stop (3). The loop's own checks stop
 /// it; this reads which one did. A flag replaces the config value, so a set flag is the limit the
 /// loop enforced. The turn stop is known by the notice it adds, so a run another guard ended on
 /// the same turn count (invalid tools, the tool-loop guard) keeps its old exit code.
