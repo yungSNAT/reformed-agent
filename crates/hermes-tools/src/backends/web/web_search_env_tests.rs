@@ -245,11 +245,11 @@ mod web_search_env_tests {
     fn xai_from_env_honors_model_and_base_url_overrides() {
         let _scope = EnvScope::new();
         std::env::set_var("XAI_API_KEY", "xai-key");
-        std::env::set_var("XAI_BASE_URL", "https://proxy.example.com/xai/");
+        std::env::set_var("XAI_BASE_URL", "https://eu.api.x.ai/v1/");
         std::env::set_var("HERMES_WEB_XAI_MODEL", "grok-custom");
         let backend = XaiWebSearchBackend::from_env().expect("xai backend from env");
         assert_eq!(backend.model(), "grok-custom");
-        assert_eq!(backend.base_url(), "https://proxy.example.com/xai");
+        assert_eq!(backend.base_url(), "https://eu.api.x.ai/v1");
     }
 
     #[test]

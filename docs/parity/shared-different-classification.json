@@ -387,13 +387,11 @@
       "ticket": 25
     },
     {
-      "classification": "deferred",
+      "classification": "intentional_divergence",
       "owner": "yungSNAT",
       "path": "plugins/dashboard_auth/basic/__init__.py",
       "ticket": 3524,
-      "rationale": "Compared b51fbc73 with v0.23.2: upstream reworked the dashboard basic-auth provider (session revocation list, token kind and expiry checks, non-interactive mixin). Rust does not run this Python plugin, and no Rust code implements a basic-auth dashboard provider. Deferred until the dashboard auth providers are ported or dropped.",
-      "ledger": "R2338",
-      "review_date": "2027-02-18"
+      "rationale": "The rust-dashboard-basic-plugin-loading entry records the ADR 0002 restriction on Python imports. The reference file can differ because #1530 implements the provider in crates/hermes-http/src/dashboard_basic.rs. The config_tests.rs, scrypt_tests.rs, provider_tests.rs and http_tests.rs suites check the Rust implementation. The restriction does not excuse differences in behaviour."
     },
     {
       "classification": "intentional_divergence",

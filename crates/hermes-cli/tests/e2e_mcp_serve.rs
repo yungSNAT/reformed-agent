@@ -58,7 +58,12 @@ async fn list_tools(sandbox: &std::path::Path) -> Vec<Value> {
         }
     }
     drop(stdin);
-    let _ = child.kill().await;
+    // EOF ends the stdio server. Let it finish writing its coverage profile.
+    let status = tokio::time::timeout(Duration::from_secs(60), child.wait())
+        .await
+        .expect("MCP server did not exit after EOF")
+        .expect("wait for MCP server");
+    assert!(status.success(), "MCP server exited with {status}");
     reply["result"]["tools"]
         .as_array()
         .expect("tools/list result")
