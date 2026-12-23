@@ -169,3 +169,9 @@ test('the build keeps the keyboard in the open phone menu', () => {
   assert.ok(script.includes('.navbar-sidebar__close'));
   assert.match(css, /\.navbar-sidebar__close\{[^}]*padding:\.75rem/);
 });
+
+test('the build holds the keyboard fixes for the side menu', () => {
+  for (const text of ['a.menu__link[role=button]', "button[class*='collapseSidebarButton']"]) {
+    assert.ok(script.includes(text), text);
+  }
+});

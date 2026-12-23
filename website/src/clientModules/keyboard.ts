@@ -1,11 +1,25 @@
-// Fills keyboard gaps in the search plugin. The listeners run in the
+// Fills keyboard gaps in the search plugin and the theme. The listeners run in the
 // capture phase, before the ones that the plugin and React add.
 import ExecutionEnvironment from '@docusaurus/ExecutionEnvironment';
 
 const searchBox = '.navbar__search-input';
+const collapseButton = "button[class*='collapseSidebarButton']";
+const expandButton = "[role=button][class*='expandButton']";
 
 function matches(target: EventTarget | null, selector: string): target is HTMLElement {
   return target instanceof HTMLElement && target.matches(selector);
+}
+
+// The pressed button disappears. Move focus to the one that takes its place.
+function focusReplacement(pressed: HTMLElement, replacement: string) {
+  const menu = pressed.closest('aside');
+  if (!menu) return;
+  const observer = new MutationObserver(() => {
+    const button = menu.querySelector<HTMLElement>(replacement);
+    button?.focus();
+    if (button && document.activeElement === button) observer.disconnect();
+  });
+  observer.observe(menu, {attributeFilter: ['class'], childList: true, subtree: true});
 }
 
 if (ExecutionEnvironment.canUseDOM) {
@@ -26,6 +40,20 @@ if (ExecutionEnvironment.canUseDOM) {
           // The plugin closes the list and then calls blur(). Stay in the box.
           target.blur = () => {};
           setTimeout(() => Reflect.deleteProperty(target, 'blur'));
+        }
+      } else if (key === ' ' && matches(target, 'a.menu__link[role=button]')) {
+        // These links say that they are buttons, but Space scrolls the page.
+        event.preventDefault();
+        target.click();
+      } else if (matches(target, `${collapseButton}, ${expandButton}`)) {
+        if (key === 'Enter' || key === ' ') {
+          const collapsing = target.matches(collapseButton);
+          // The new button must not get the rest of this key press as a click.
+          if (!collapsing) event.preventDefault();
+          focusReplacement(target, collapsing ? expandButton : collapseButton);
+        } else {
+          // The theme expands the menu on any key, Tab included.
+          event.stopPropagation();
         }
       }
     },
