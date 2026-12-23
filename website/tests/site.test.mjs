@@ -130,3 +130,15 @@ test('skill pages have one top heading, named columns and a short page list', ()
     assert.equal(list.match(/<ul/g).length, 1, path);
   }
 });
+
+const css = readdirSync('build/assets/css')
+  .map((name) => readFileSync(`build/assets/css/${name}`, 'utf8'))
+  .join('\n');
+
+test('the chosen search suggestion does not use the colour of its row for its text', () => {
+  // The row is --ifm-color-primary: platinum in the dark theme, purple in the light one.
+  assert.match(css, /--search-local-hit-active-color:\s*var\(--paper\)/);
+  assert.match(css, /--search-local-muted-color:\s*var\(--muted\)/);
+  assert.match(css, /--search-local-hit-background:\s*var\(--paper\)/);
+  assert.match(css, /forced-colors:\s*active\)\{[^@]*mark\{color:(CanvasText|initial)!important/i);
+});
