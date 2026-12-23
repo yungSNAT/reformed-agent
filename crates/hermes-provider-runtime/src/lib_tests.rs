@@ -1229,6 +1229,24 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_minimax_china_key_variable_beats_the_global_entry() {
+        let _guard = env_test_lock();
+        let _env = EnvSnapshot::capture(&["MINIMAX_CN_API_KEY"]);
+        // Loading the configuration puts MINIMAX_API_KEY in an entry like this one.
+        let mut config = GatewayConfig::default();
+        let entry = LlmProviderConfig {
+            api_key: Some("fixture-only".into()),
+            ..Default::default()
+        };
+        config.llm_providers.insert("minimax".into(), entry);
+        for (own_key, borrowed) in [("", true), ("china-fixture", false)] {
+            std::env::set_var("MINIMAX_CN_API_KEY", own_key);
+            let entry = active_llm_provider_entry(&config, "minimax-cn", "minimax-cn");
+            assert_eq!(entry.is_some(), borrowed, "{own_key}");
+        }
+    }
+
     #[tokio::test]
     async fn minimax_china_never_uses_the_global_address() {
         // The local-only policy names the address a chat would use and sends nothing.
