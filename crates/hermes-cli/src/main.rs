@@ -137,6 +137,8 @@ use hermes_gateway::platforms::wecom_callback::{
 use hermes_gateway::platforms::weixin::{WeChatAdapter, WeixinConfig};
 #[cfg(feature = "gateway-whatsapp")]
 use hermes_gateway::platforms::whatsapp::{WhatsAppAdapter, WhatsAppConfig};
+#[cfg(feature = "gateway-whatsapp-cloud")]
+use hermes_gateway::platforms::whatsapp_cloud::{WhatsAppCloudAdapter, WhatsAppCloudConfig};
 use hermes_gateway::tool_backends::ClarifyDispatcher;
 use hermes_gateway::{
     ActiveSessionControl, DmManager, Gateway, GatewayRuntimeContext, SessionManager,

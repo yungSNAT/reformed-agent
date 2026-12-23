@@ -1,0 +1,145 @@
+//! Outbound Graph API calls: recipients, partial delivery and error mapping.
+
+use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, RETRY_AFTER};
+use reqwest::{Response, StatusCode};
+use serde_json::{json, Value};
+
+use hermes_core::errors::GatewayError;
+
+use crate::relay::http_guard::{read_bounded_json, SMALL_HTTP_BODY_MAX_BYTES};
+
+use super::WhatsAppCloudAdapter;
+
+/// Meta error codes for its app, account, throughput, spam, pair and template limits.
+const RATE_LIMIT_CODES: [i64; 6] = [4, 80007, 130_429, 131_048, 131_056, 131_064];
+
+/// Report whether `id` is a business-scoped user ID, such as `US.13491208655302741918`.
+///
+/// Meta uses one for a person whose phone number it cannot share.
+fn is_business_scoped_id(id: &str) -> bool {
+    matches!(id.as_bytes(), [a, b, b'.', _, ..] if a.is_ascii_uppercase() && b.is_ascii_uppercase())
+}
+
+/// Build a message of type `kind` for a phone number or a business-scoped user ID.
+pub(super) fn message_body(chat_id: &str, kind: &str, content: Value) -> Value {
+    let recipient = if is_business_scoped_id(chat_id) {
+        "recipient"
+    } else {
+        "to"
+    };
+    let mut body = json!({
+        "messaging_product": "whatsapp",
+        "recipient_type": "individual",
+        "type": kind
+    });
+    body[recipient] = json!(chat_id);
+    body[kind] = content;
+    body
+}
+
+impl WhatsAppCloudAdapter {
+    pub(super) async fn post_graph_json(
+        &self,
+        body: &Value,
+        label: &str,
+    ) -> Result<(), GatewayError> {
+        let resp = self
+            .client
+            .post(&self.messages_url)
+            .header(AUTHORIZATION, self.auth_header.clone())
+            .header(CONTENT_TYPE, "application/json")
+            .json(body)
+            .send()
+            .await
+            .map_err(|e| classify_transport_error(label, e))?;
+        check_response(resp, label).await
+    }
+}
+
+/// Add the delivered count to an error, so a caller knows a retry would repeat messages.
+pub(super) fn after_partial_delivery(
+    error: GatewayError,
+    delivered: usize,
+    total: usize,
+) -> GatewayError {
+    if delivered == 0 {
+        return error;
+    }
+    let progress = format!("{delivered} of {total} messages already delivered");
+    match error {
+        GatewayError::Auth(reason) => GatewayError::Auth(format!("{reason}; {progress}")),
+        GatewayError::ConnectionFailed(reason) => {
+            GatewayError::ConnectionFailed(format!("{reason}; {progress}"))
+        }
+        GatewayError::SendFailed(reason) => {
+            GatewayError::SendFailed(format!("{reason}; {progress}"))
+        }
+        other => GatewayError::SendFailed(format!("WhatsApp Cloud send: {other}; {progress}")),
+    }
+}
+
+#[derive(Clone, Copy)]
+enum TransportErrorKind {
+    Timeout,
+    Connect,
+    Other,
+}
+
+fn classify_transport_kind(label: &str, kind: TransportErrorKind) -> GatewayError {
+    let reason = match kind {
+        TransportErrorKind::Timeout => "request timed out",
+        TransportErrorKind::Connect => "connection failed",
+        TransportErrorKind::Other => "request failed before replying",
+    };
+    let message = format!("{label}: {reason}");
+    if matches!(kind, TransportErrorKind::Connect) {
+        GatewayError::ConnectionFailed(message)
+    } else {
+        GatewayError::SendFailed(message)
+    }
+}
+
+pub(super) fn classify_transport_error(label: &str, err: reqwest::Error) -> GatewayError {
+    let kind = if err.is_timeout() {
+        TransportErrorKind::Timeout
+    } else if err.is_connect() {
+        TransportErrorKind::Connect
+    } else {
+        TransportErrorKind::Other
+    };
+    classify_transport_kind(label, kind)
+}
+
+/// Map a Graph API reply by its error code first, as Meta advises, then by its HTTP status.
+async fn check_response(resp: Response, label: &str) -> Result<(), GatewayError> {
+    let status = resp.status();
+    let retry_after_secs = resp
+        .headers()
+        .get(RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok());
+    // An unreadable body leaves the status to decide.
+    let body: Value = read_bounded_json(resp, SMALL_HTTP_BODY_MAX_BYTES)
+        .await
+        .unwrap_or_default();
+    let error = &body["error"];
+    if status.is_success() && error.is_null() {
+        return Ok(());
+    }
+    let code = error["code"].as_i64();
+    if status == StatusCode::TOO_MANY_REQUESTS
+        || code.is_some_and(|code| RATE_LIMIT_CODES.contains(&code))
+    {
+        return Err(GatewayError::RateLimited { retry_after_secs });
+    }
+    let code = code.map_or_else(String::new, |code| format!(" (Meta error {code})"));
+    let message = format!("{label}: HTTP {status}{code}");
+    if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
+        return Err(GatewayError::Auth(message));
+    }
+    Err(GatewayError::SendFailed(message))
+}
+
+#[cfg(test)]
+#[path = "delivery_tests.rs"]
+mod tests;

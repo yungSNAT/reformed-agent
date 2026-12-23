@@ -397,6 +397,21 @@ async fn register_gateway_adapters(
         }
     }
 
+    #[cfg(feature = "gateway-whatsapp-cloud")]
+    if let Some(platform_cfg) = config.platforms.get("whatsapp_cloud").filter(|c| c.enabled) {
+        let wa_cfg = WhatsAppCloudConfig::from_platform_config(platform_cfg);
+        let result = WhatsAppCloudAdapter::new(wa_cfg);
+        if let Some(adapter) = log_adapter_init_result("WhatsApp Cloud", result) {
+            tracing::warn!(
+                "WhatsApp Cloud sends only and is not live-tested. The CLI has no inbound \
+                 webhook route."
+            );
+            gateway
+                .register_adapter("whatsapp_cloud", Arc::new(adapter))
+                .await;
+        }
+    }
+
     #[cfg(feature = "gateway-dingtalk")]
     if let Some(platform_cfg) = config.platforms.get("dingtalk").filter(|c| c.enabled) {
         let ding_cfg = DingTalkConfig::from_platform_config(platform_cfg);
