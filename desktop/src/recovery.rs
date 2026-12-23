@@ -5,6 +5,8 @@
 //! that submission and never sends the prompt again: the gateway is authoritative for the
 //! outcome. A turn whose outcome is unknown stays recorded until the user dismisses its notice,
 //! and no new turn is recorded or sent over it.
+//! Private and shared gateways each have their own record. If both exist, the second is reported
+//! on the next connect.
 
 mod assess;
 mod platform;
