@@ -261,8 +261,11 @@ pub async fn handle_cli_chat_with_output(
             cron_backend
         };
         register_cronjob_tool(&tool_registry, cron_backend);
-        let mut schemas =
-            hermes_tool_planning::resolve_platform_tool_schemas(&config, "cli", &tool_registry);
+        let mut schemas = hermes_tool_planning::resolve_query_tool_schemas(
+            &config,
+            &tool_registry,
+            query.as_deref(),
+        );
         crate::kanban::offer_kanban_worker_tools(&mut schemas, kanban_binding.as_ref());
         schemas
     } else {
