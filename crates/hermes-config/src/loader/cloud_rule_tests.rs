@@ -73,6 +73,9 @@ fn a_managed_folder_that_cannot_be_examined_refuses() {
     // A name longer than any file system allows gives an error other than "not found".
     let too_long = Path::new(&"x".repeat(300)).to_path_buf();
     assert!(rule(&[], Some(too_long.as_os_str())).is_err());
+    // The loader takes no rule from a file named as the folder, such as the managed config.yaml.
+    let file = tempfile::NamedTempFile::new().unwrap();
+    assert!(rule(&[], Some(file.path().as_os_str())).is_err());
     // A server that cannot be reached is not a folder that does not exist.
     #[cfg(windows)]
     assert!(rule(&[], Some(OsStr::new(r"\\localhost\no-such-share\managed"))).is_err());
