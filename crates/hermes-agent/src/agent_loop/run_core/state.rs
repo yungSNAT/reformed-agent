@@ -52,16 +52,6 @@ struct RunLoopState {
     cut_reply: Option<LlmResponse>,
 }
 
-/// A cut reply's text and its rest, on separate lines when neither has whitespace at the join.
-fn join_cut_text(head: &str, rest: &str) -> String {
-    let spaced = head.is_empty()
-        || rest.is_empty()
-        || head.ends_with(char::is_whitespace)
-        || rest.starts_with(char::is_whitespace);
-    let seam = if spaced { "" } else { "\n" };
-    format!("{head}{seam}{rest}")
-}
-
 struct RunLoopInit {
     ctx: ContextManager,
     session_id: String,
@@ -144,7 +134,8 @@ impl RunLoopState {
     }
 
     /// Put the reply being continued, if any, in front of `message`. Returns whether there was
-    /// one.
+    /// one. Nothing goes between the texts: the limit can cut inside a word, number or JSON string,
+    /// and the user has already seen them streamed that way.
     fn join_cut_reply(&mut self, message: &mut Message) -> bool {
         let Some(LlmResponse { message: cut, .. }) = self.take_cut_reply() else {
             return false;
@@ -153,10 +144,13 @@ impl RunLoopState {
         // Signed thinking is refused once an earlier row is gone, as the request for the rest is.
         message.anthropic_content_blocks = None;
         let rest = message.content.as_deref().unwrap_or_default();
-        message.content = Some(join_cut_text(&head, rest));
+        message.content = Some(head + rest);
         if let Some(reasoning) = cut.reasoning_content {
-            let rest = message.reasoning_content.as_deref().unwrap_or_default();
-            message.reasoning_content = Some(join_cut_text(&reasoning, rest));
+            // Each request reasons afresh, so these are 2 thoughts, not one that was cut.
+            message.reasoning_content = Some(match message.reasoning_content.take() {
+                Some(rest) => format!("{reasoning}\n{rest}"),
+                None => reasoning,
+            });
         }
         true
     }
@@ -164,8 +158,10 @@ impl RunLoopState {
     /// Add what the user saw of a failed request for the rest to the reply being continued.
     fn extend_cut_reply(&mut self, seen: &str) {
         if let Some(cut) = self.cut_reply.as_mut() {
-            let head = cut.message.content.as_deref().unwrap_or_default();
-            cut.message.content = Some(join_cut_text(head, seen));
+            cut.message
+                .content
+                .get_or_insert_with(String::new)
+                .push_str(seen);
         }
     }
 

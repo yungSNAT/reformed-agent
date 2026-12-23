@@ -343,10 +343,10 @@ fn only_assistant_text(result: &AgentResult) -> &str {
 #[tokio::test]
 async fn a_cut_anthropic_reply_is_asked_for_the_rest_with_a_user_message_last() {
     for streaming in [false, true] {
-        let second = anthropic_text_reply("part two", "end_turn", streaming);
+        let second = anthropic_text_reply(" part two", "end_turn", streaming);
         let (result, requests) = cut_anthropic_run(streaming, second).await;
         assert!(result.finished_naturally);
-        assert_eq!(only_assistant_text(&result), "Part one\npart two");
+        assert_eq!(only_assistant_text(&result), "Part one part two");
         assert_eq!(requests.len(), 2);
         let rows: Vec<_> = requests[1]["messages"]
             .as_array()

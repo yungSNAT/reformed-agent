@@ -11,6 +11,8 @@ use std::sync::{Arc, Mutex};
 
 /// The finish reason of a scripted reply whose request fails, once its text has streamed.
 const SCRIPTED_FAILURE: &str = "scripted_failure";
+/// As `SCRIPTED_FAILURE`, but the connection drops, which the agent may retry.
+const SCRIPTED_DROP: &str = "scripted_drop";
 
 struct ScriptedDualProvider {
     responses: Mutex<VecDeque<LlmResponse>>,
@@ -55,8 +57,8 @@ impl LlmProvider for ScriptedDualProvider {
     ) -> Result<LlmResponse, AgentError> {
         self.chat_calls.fetch_add(1, Ordering::Relaxed);
         let resp = self.next_response(messages);
-        if resp.finish_reason.as_deref() == Some(SCRIPTED_FAILURE) {
-            return Err(scripted_failure());
+        if let Some(error) = scripted_error(&resp) {
+            return Err(error);
         }
         Ok(resp)
     }
@@ -104,8 +106,8 @@ impl LlmProvider for ScriptedDualProvider {
                 usage: None,
             }));
         }
-        if resp.finish_reason.as_deref() == Some(SCRIPTED_FAILURE) {
-            chunks.push(Err(scripted_failure()));
+        if let Some(error) = scripted_error(&resp) {
+            chunks.push(Err(error));
             return stream::iter(chunks).boxed();
         }
         chunks.push(Ok(StreamChunk {
@@ -117,8 +119,13 @@ impl LlmProvider for ScriptedDualProvider {
     }
 }
 
-fn scripted_failure() -> AgentError {
-    AgentError::LlmApi("API error 400: fixture request rejected".into())
+fn scripted_error(resp: &LlmResponse) -> Option<AgentError> {
+    let error = match resp.finish_reason.as_deref()? {
+        SCRIPTED_FAILURE => "API error 400: fixture request rejected",
+        SCRIPTED_DROP => "connection reset",
+        _ => return None,
+    };
+    Some(AgentError::LlmApi(error.into()))
 }
 
 fn text_response(content: &str, prompt_tokens: u64, completion_tokens: u64) -> LlmResponse {
@@ -503,10 +510,10 @@ fn checked_requests(provider: &ScriptedDualProvider) -> usize {
 #[tokio::test]
 async fn a_cut_reply_is_finished_as_one_message() {
     for streaming in [false, true] {
-        let script = vec![cut_reply("Part one"), text_response("part two", 10, 5)];
+        let script = vec![cut_reply("Part one"), text_response(" part two", 10, 5)];
         let (result, provider) = run_script(script, streaming).await;
         assert!(result.finished_naturally);
-        assert_one_reply(&result, "Part one\npart two");
+        assert_one_reply(&result, "Part one part two");
         assert_eq!(total_tokens(&result), Some(30));
         assert_eq!(checked_requests(&provider), 2);
         let streamed = provider.stream_calls.load(Ordering::Relaxed);
@@ -519,6 +526,36 @@ async fn a_cut_reply_is_finished_as_one_message() {
                 (MessageRole::User, cut_reply::CONTINUE_CUT_REPLY)
             ]
         );
+    }
+}
+
+#[tokio::test]
+async fn a_cut_inside_a_word_or_number_is_joined_with_nothing_added() {
+    for (head, rest, whole) in [
+        ("The heron nes", "ted.", "The heron nested."),
+        (r#"{"total": 12"#, "34}", r#"{"total": 1234}"#),
+    ] {
+        let script = || vec![cut_reply(head), text_response(rest, 10, 5)];
+        let (result, _) = run_script(script(), false).await;
+        assert_one_reply(&result, whole);
+
+        let (agent, _tmp) = make_agent(Arc::new(ScriptedDualProvider::new(script())), true);
+        let streamed = Arc::new(Mutex::new(String::new()));
+        let seen = streamed.clone();
+        let result = agent
+            .run_stream(
+                vec![Message::user("hi")],
+                None,
+                Some(Box::new(move |chunk: StreamChunk| {
+                    if let Some(text) = chunk.delta.and_then(|d| d.content) {
+                        seen.lock().unwrap().push_str(&text);
+                    }
+                })),
+            )
+            .await
+            .expect("run");
+        assert_one_reply(&result, whole);
+        assert_eq!(streamed.lock().unwrap().as_str(), whole);
     }
 }
 
@@ -643,21 +680,21 @@ async fn a_tool_call_cut_in_the_rest_of_a_reply_is_dropped_and_the_text_kept() {
         let script = vec![
             cut_reply("Part one"),
             cut_reply(r#"<tool_call>{"name":"echo_tool","arguments":{"x":1}}</tool_call>"#),
-            text_response("part two", 10, 5),
+            text_response(" part two", 10, 5),
         ];
         let (result, provider) = run_script(script, streaming).await;
         assert!(result.finished_naturally);
-        assert_one_reply(&result, "Part one\npart two");
+        assert_one_reply(&result, "Part one part two");
         assert_eq!(checked_requests(&provider), 3);
     }
 }
 
 #[tokio::test]
 async fn a_failed_request_for_the_rest_keeps_the_text() {
-    for (streaming, kept) in [(false, "Part one"), (true, "Part one\npart two")] {
+    for (streaming, kept) in [(false, "Part one"), (true, "Part one part two")] {
         let script = vec![
             cut_reply("Part one"),
-            reply_ending("part two", SCRIPTED_FAILURE),
+            reply_ending(" part two", SCRIPTED_FAILURE),
         ];
         let (result, provider) = run_script(script, streaming).await;
         assert_marked_cut(&result);
@@ -665,6 +702,37 @@ async fn a_failed_request_for_the_rest_keeps_the_text() {
         assert_eq!(total_tokens(&result), Some(15));
         assert_eq!(checked_requests(&provider), 2);
     }
+}
+
+#[tokio::test]
+async fn a_reconnect_keeps_only_the_last_attempts_text() {
+    let mut dropped = tool_call_response("call-1", "echo_tool", "{}");
+    dropped.message.content = Some(" part".into());
+    dropped.finish_reason = Some(SCRIPTED_DROP.into());
+    let provider = Arc::new(ScriptedDualProvider::new(vec![
+        cut_reply("Part one"),
+        dropped,
+        reply_ending(" part two", SCRIPTED_FAILURE),
+    ]));
+    let (agent, _tmp) = make_agent(provider.clone(), true);
+    let notices = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = notices.clone();
+    let result = agent
+        .run_stream(
+            vec![Message::user("hi")],
+            None,
+            Some(Box::new(move |chunk: StreamChunk| {
+                if chunk.delta.and_then(|d| d.content).as_deref() == Some(STREAM_RECONNECT_MARKER) {
+                    seen.fetch_add(1, Ordering::Relaxed);
+                }
+            })),
+        )
+        .await
+        .expect("run");
+    assert_eq!(notices.load(Ordering::Relaxed), 1);
+    assert_marked_cut(&result);
+    assert_one_reply(&result, "Part one part two");
+    assert_eq!(checked_requests(&provider), 3);
 }
 
 #[tokio::test]
@@ -693,7 +761,7 @@ async fn an_interrupt_before_the_rest_arrives_keeps_the_text() {
 async fn an_interrupt_while_the_rest_streams_keeps_the_text() {
     let provider = Arc::new(ScriptedDualProvider::new(vec![
         cut_reply("Part one"),
-        text_response("part two", 10, 5),
+        text_response(" part two", 10, 5),
     ]));
     let (agent, _tmp) = make_agent(provider.clone(), false);
     let interrupt = agent.interrupt.clone();
@@ -702,7 +770,7 @@ async fn an_interrupt_while_the_rest_streams_keeps_the_text() {
             vec![Message::user("hi")],
             None,
             Some(Box::new(move |chunk: StreamChunk| {
-                if chunk.delta.and_then(|d| d.content).as_deref() == Some("part two") {
+                if chunk.delta.and_then(|d| d.content).as_deref() == Some(" part two") {
                     interrupt.interrupt(None);
                 }
             })),
@@ -710,7 +778,7 @@ async fn an_interrupt_while_the_rest_streams_keeps_the_text() {
         .await
         .expect("run");
     assert!(result.interrupted);
-    assert_one_reply(&result, "Part one\npart two");
+    assert_one_reply(&result, "Part one part two");
     assert_eq!(total_tokens(&result), Some(15));
     assert_eq!(checked_requests(&provider), 2);
 }
@@ -718,7 +786,7 @@ async fn an_interrupt_while_the_rest_streams_keeps_the_text() {
 #[tokio::test]
 async fn the_spend_cap_ends_the_requests_for_the_rest() {
     for streaming in [false, true] {
-        let script = ["Part one", "part two", "never asked for"].map(|text| {
+        let script = ["Part one", " part two", "never asked for"].map(|text| {
             let mut reply = cut_reply(text);
             reply.usage.as_mut().expect("usage").estimated_cost = Some(0.006);
             reply
@@ -732,7 +800,7 @@ async fn the_spend_cap_ends_the_requests_for_the_rest() {
         let result = run_in_mode(&agent, streaming).await;
         assert!(!result.finished_naturally);
         assert_eq!(checked_requests(&provider), 2);
-        assert_one_reply(&result, "Part one\npart two");
+        assert_one_reply(&result, "Part one part two");
         assert!(result
             .messages
             .last()

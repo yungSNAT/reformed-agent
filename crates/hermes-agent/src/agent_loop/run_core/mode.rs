@@ -228,10 +228,12 @@ async fn call_streaming_attempt(
     let seen = Mutex::new(String::new());
     let on_chunk = |chunk: StreamChunk| {
         if let Some(text) = chunk.delta.as_ref().and_then(|d| d.content.as_deref()) {
-            if text != STREAM_RECONNECT_MARKER {
-                seen.lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .push_str(text);
+            let mut seen = seen.lock().unwrap_or_else(|e| e.into_inner());
+            if text == STREAM_RECONNECT_MARKER {
+                // The next attempt sends the text again from its start.
+                seen.clear();
+            } else {
+                seen.push_str(text);
             }
         }
         (driver.on_chunk)(chunk);

@@ -1139,7 +1139,7 @@ async fn e2e_cli_max_cost_on_an_unpriced_model_says_so_and_exits_1() {
 /// [`oneshot_reply`] cut at the output limit.
 fn cut_oneshot_reply() -> serde_json::Value {
     let mut cut = oneshot_reply();
-    cut["choices"][0]["message"]["content"] = "the heron nested".into();
+    cut["choices"][0]["message"]["content"] = "the heron nested ".into();
     cut["choices"][0]["finish_reason"] = "length".into();
     cut
 }
@@ -1158,7 +1158,7 @@ async fn e2e_cli_a_cut_reply_is_finished_and_exits_0() {
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
-        "the heron nested\nunder the willow bridge\n"
+        "the heron nested under the willow bridge\n"
     );
 }
 
@@ -1187,7 +1187,7 @@ async fn e2e_cli_a_reply_still_cut_off_exits_3_unless_max_cost_was_not_enforced(
         assert!(last_stderr_line(&output).starts_with(line), "{output:?}");
         assert_eq!(
             String::from_utf8_lossy(&output.stdout),
-            "the heron nested\n".repeat(4)
+            "the heron nested ".repeat(4) + "\n"
         );
     }
 }

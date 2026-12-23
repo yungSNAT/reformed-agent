@@ -2,8 +2,9 @@
 
 use super::*;
 
-/// The user row that asks for the rest of a cut reply. It never stays in the history.
-pub(super) const CONTINUE_CUT_REPLY: &str = "[System: Your previous response was cut off before it finished. Continue exactly where you left off. Do not restart or repeat prior text.]";
+/// The user row that asks for the rest of a cut reply. It never stays in the history. The rest is
+/// joined with nothing added, so it must bring any space or line break the cut lost.
+pub(super) const CONTINUE_CUT_REPLY: &str = "[System: Your previous response was cut off before it finished. Continue exactly where you left off, starting with the very next character, even if it is a space or line break. Do not restart or repeat prior text.]";
 
 /// Whether more text can be added to a cut reply: not inside open reasoning, and not when it
 /// holds a tool call written as text, whose arguments a join could change.

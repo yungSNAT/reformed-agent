@@ -425,14 +425,21 @@ impl CodexProvider {
             .unwrap_or("unknown")
             .to_string();
 
+        let incomplete_reason = json
+            .pointer("/incomplete_details/reason")
+            .and_then(Value::as_str)
+            .unwrap_or("max_output_tokens");
         let stop_reason = json
             .get("status")
             .and_then(|s| s.as_str())
             .map(|s| match s {
-                "completed" => "stop".to_string(),
-                "incomplete" => "length".to_string(),
-                other => other.to_string(),
-            });
+                "completed" => "stop",
+                "incomplete" if incomplete_reason == "max_output_tokens" => "length",
+                // Such as `content_filter`, which asking for the rest would not lift.
+                "incomplete" => incomplete_reason,
+                other => other,
+            })
+            .map(str::to_string);
 
         let message = Message {
             role: MessageRole::Assistant,
@@ -1046,6 +1053,27 @@ mod tests {
         let resp = CodexProvider::parse_response(&json).unwrap();
         assert_eq!(resp.message.content.as_deref(), Some("Hello!"));
         assert_eq!(resp.finish_reason.as_deref(), Some("stop"));
+    }
+
+    #[test]
+    fn an_incomplete_response_is_cut_only_at_the_output_limit() {
+        for (details, finish_reason) in [
+            (Value::Null, "length"),
+            (serde_json::json!({"reason": "max_output_tokens"}), "length"),
+            (
+                serde_json::json!({"reason": "content_filter"}),
+                "content_filter",
+            ),
+            (serde_json::json!({"reason": "other"}), "other"),
+        ] {
+            let resp = CodexProvider::parse_response(&serde_json::json!({
+                "output": [],
+                "status": "incomplete",
+                "incomplete_details": details
+            }))
+            .unwrap();
+            assert_eq!(resp.finish_reason.as_deref(), Some(finish_reason));
+        }
     }
 
     #[test]
