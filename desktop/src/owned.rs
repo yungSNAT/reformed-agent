@@ -214,18 +214,25 @@ pub(crate) fn start_private_or_join<R: Runtime>(
     let clock = clock.unwrap_or_else(|| Arc::new(SystemClock(std::time::Instant::now())));
     let attach = (Arc::clone(&resolve), Arc::clone(&clock));
     let handle = app.clone();
-    let joined = Box::new(move || {
-        let owned = handle.state::<OwnedGateway>();
-        let mut slot = owned
-            .inner
-            .lock()
-            .expect("owned gateway lock should not be poisoned");
-        slot.attach = Some(attach);
-        handle.state::<AppState>().join_shared();
-    });
+    let joined = Box::new(move || record_join(&handle, attach));
     start_supervised(app, None, |on_change| {
         Supervisor::private_or_join(config, resolve, clock, on_change, joined)
     });
+}
+
+/// Records that this window joined a running gateway, unless the person connected elsewhere or
+/// closed the app during the look-up.
+fn record_join<R: Runtime>(app: &AppHandle<R>, attach: (Resolve, Arc<dyn Clock>)) {
+    let owned = app.state::<OwnedGateway>();
+    let mut slot = owned
+        .inner
+        .lock()
+        .expect("owned gateway lock should not be poisoned");
+    if slot.stopped {
+        return;
+    }
+    slot.attach = Some(attach);
+    app.state::<AppState>().join_shared();
 }
 
 fn start_supervised<R: Runtime>(

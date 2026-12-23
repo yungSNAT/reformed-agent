@@ -36,8 +36,10 @@ use crate::rpc::mock_server::MockFaults;
 use crate::rpc::mock_server::SetupMode;
 use crate::state::AppState;
 
+use super::OwnedGateway;
 use super::attach_loop_takes_connect;
 use super::joinable;
+use super::record_join;
 use super::shutdown;
 use super::start_attached_with_clock;
 use super::start_owned_with_discovery;
@@ -202,6 +204,20 @@ fn a_chosen_gateway_that_answers_late_is_tried_again_and_not_replaced() {
     assert_eq!(state().mode, GatewayMode::Attached);
     assert_eq!(state().background_error, None);
     shutdown(app.handle());
+}
+
+#[test]
+fn a_window_that_was_retired_during_the_look_up_does_not_join() {
+    let app = build_app(AppState::with_home(false, false, None, None));
+    let resolve: Resolve = Arc::new(|| Err("not looked for".to_owned()));
+    assert!(
+        app.state::<OwnedGateway>()
+            .retire_supervisor_slot()
+            .is_none()
+    );
+    record_join(app.handle(), (resolve, Arc::new(FastClock::default())));
+    assert!(with_owned_slot(&app, |slot| slot.attach.is_none()));
+    assert!(app.state::<AppState>().is_owned_mode());
 }
 
 #[test]
