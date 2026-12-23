@@ -6,21 +6,17 @@ use std::path::PathBuf;
 #[cfg(test)]
 pub(crate) const TEST_PROFILE_HOME: &str = "HERMES_TEST_PROFILE_HOME";
 
-/// The homes to look in, the selected one first.
-#[cfg(not(test))]
+/// The homes to look in, the selected one first. Only a test sets the second home here, so that
+/// the profile folder is read only when `HOME` or `USERPROFILE` names it.
 pub(crate) fn homes() -> Vec<PathBuf> {
-    hermes_config::paths::account_home_dirs()
-}
-
-/// Only a test sets the second home here, so the profile folder is read only when `HOME` or
-/// `USERPROFILE` names it.
-#[cfg(test)]
-pub(crate) fn homes() -> Vec<PathBuf> {
-    let profile = std::env::var_os(TEST_PROFILE_HOME).map(PathBuf::from);
-    hermes_config::paths::env_home_dir()
+    #[cfg(not(test))]
+    let homes = hermes_config::paths::account_home_dirs();
+    #[cfg(test)]
+    let homes = hermes_config::paths::env_home_dir()
         .into_iter()
-        .chain(profile)
-        .collect()
+        .chain(std::env::var_os(TEST_PROFILE_HOME).map(PathBuf::from))
+        .collect();
+    homes
 }
 
 /// The file as `hermes_config::paths::account_file` finds it.
