@@ -280,7 +280,7 @@ hermes skills check                               # Check installed hub skills f
 hermes skills update                              # List hub skills with upstream changes
 hermes skills update --apply                      # Install those changes, keeping skills you have edited
 hermes skills audit                               # Re-scan all hub skills for security
-hermes skills uninstall k8s                       # Remove a hub skill
+hermes skills uninstall k8s                       # Remove a hub skill (asks first; --yes skips the question)
 hermes skills reset google-workspace              # Un-stick a bundled skill from "user-modified" (see below)
 hermes skills reset google-workspace --restore    # Also restore the bundled version, deleting your local edits
 hermes skills publish skills/my-skill --to github --repo owner/repo
@@ -430,7 +430,7 @@ All hub-installed skills go through a **security scanner** that checks for data 
 - well-known index/endpoint URLs
 
 Important behavior:
-- No flag skips the scan. `--force` works only with `skills update`.
+- No flag skips the scan. `--yes` answers only the question asked before a removal, and `--force` works only with `skills update`.
 - `install` does not replace a skill that you wrote or edited. Uninstall that skill first.
 - Official optional skills (`official/...`) are treated as built-in trust and do not show the third-party warning panel.
 

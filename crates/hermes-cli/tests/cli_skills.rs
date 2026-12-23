@@ -109,8 +109,12 @@ fn skills_cli_resets_only_the_named_local_skill() {
         .contains("Missing skill name. Usage: hermes skills reset <name>"));
     assert!(original.join("notes.md").exists());
 
+    let unanswered = skills(root, &["reset", "heron-notes"]).assert().failure();
+    assert!(String::from_utf8_lossy(&unanswered.get_output().stderr).contains("Add --yes"));
+    assert!(original.join("notes.md").exists());
+
     for name in ["heron-notes", "plover-notes"] {
-        let output = success_text(skills(root, &["reset", name]).assert());
+        let output = success_text(skills(root, &["reset", name, "--yes"]).assert());
         assert!(
             output.contains(&format!("Skill '{name}' reset at ")),
             "{output}"
@@ -174,7 +178,7 @@ fn skills_cli_sync_and_opt_out_preserve_local_edits() {
             .assert(),
     );
     assert!(
-        declined.contains("Marker kept; no skills deleted"),
+        declined.contains("Marker kept; no skills deleted") && declined.contains("Add --yes"),
         "{declined}"
     );
     assert!(marker.exists() && heron.exists());
@@ -244,7 +248,7 @@ fn skills_cli_snapshot_round_trip_restores_uninstalled_content() {
         .assert()
         .success();
     assert!(root.join("survey.tar.gz").is_file());
-    skills(root, &["uninstall", "heron-notes"])
+    skills(root, &["uninstall", "heron-notes", "--yes"])
         .assert()
         .success();
     assert!(!installed.exists());
@@ -288,7 +292,30 @@ fn skills_cli_uninstall_updates_only_the_matching_lock_and_audit_records() {
     .unwrap();
     let read_lock = || serde_json::from_str::<Value>(&fs::read_to_string(&lock).unwrap()).unwrap();
 
-    let removed = success_text(skills(root, &["uninstall", "heron-notes"]).assert());
+    let original = fs::read_to_string(&lock).unwrap();
+    let mut waiting = std::process::Command::new(cargo_bin!("reformed"))
+        .args(["skills", "uninstall", "heron-notes"])
+        .env("HERMES_HOME", root)
+        .env("HOME", root)
+        .env("HERMES_SKILLS_EXECUTION_TIER", "open")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The input stays open and silent, and closes late only so that a regression cannot hang.
+    let input = waiting.stdin.take();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(10));
+        drop(input);
+    });
+    let refused = waiting.wait_with_output().unwrap();
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("Add --yes"));
+    assert!(installed.join("heron-notes/SKILL.md").exists());
+    assert_eq!(fs::read_to_string(&lock).unwrap(), original);
+
+    let removed = success_text(skills(root, &["uninstall", "heron-notes", "--yes"]).assert());
     assert!(removed
         .contains("Skill 'heron-notes' uninstalled (source=tap, id=field/notes/heron-notes)"));
     assert!(!installed.join("heron-notes").exists());

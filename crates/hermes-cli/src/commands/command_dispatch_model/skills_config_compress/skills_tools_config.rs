@@ -121,6 +121,10 @@ async fn run_skills_subcommand_via_cli(
             cmd.arg("--extra").arg(extra);
         }
     }
+    if matches!(invocation.action.as_deref(), Some("uninstall" | "reset")) {
+        // The runner has no terminal to ask on. Typing the command in the chat is the consent.
+        cmd.arg("--yes");
+    }
     skills_cli_runner::run_skills_cli(cmd, invocation.action.as_deref()).await
 }
 

@@ -163,9 +163,11 @@ async fn skills_cli_passes_extra_arguments_and_combines_output() {
 }
 
 #[tokio::test]
-async fn skills_cli_passes_update_flags() {
+async fn skills_cli_answers_the_removal_question_and_passes_update_flags() {
     // libtest names the first option it does not know, which shows what was passed.
     for (args, flag) in [
+        (&["uninstall", "notes"][..], "yes"),
+        (&["reset", "notes"][..], "yes"),
         (&["update", "notes", "--force"][..], "force"),
         (&["update", "notes", "--apply"][..], "apply"),
     ] {
