@@ -121,6 +121,14 @@ const config: Config = {
         routeBasePath: '/',  // Docs at the root of baseUrl
         sidebarPath: './sidebars.ts',
         editUrl: 'https://github.com/yungSNAT/reformed-agent/edit/main/website/',
+        // Folders such as mlops exist under both bundled and optional. With an
+        // i18n/en folder, Docusaurus asks for a key of its own for each.
+        async sidebarItemsGenerator({defaultSidebarItemsGenerator, ...args}) {
+          const items = await defaultSidebarItemsGenerator(args);
+          return items.map((item) =>
+            item.type === 'category' ? {...item, key: `${args.item.dirName}/${item.label}`} : item,
+          );
+        },
         exclude: [
           // Docusaurus's default exclusions.
           '**/_*.{js,jsx,ts,tsx,md,mdx}',

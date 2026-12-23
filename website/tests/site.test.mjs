@@ -175,3 +175,9 @@ test('the build holds the keyboard fixes for the side menu', () => {
     assert.ok(script.includes(text), text);
   }
 });
+
+test('a search without a match offers a next step', () => {
+  const pages = readdirSync('build/assets/js').filter((name) => name.endsWith('.js'));
+  const holds = (text) => pages.some((name) => readFileSync(`build/assets/js/${name}`, 'utf8').includes(text));
+  assert.ok(holds('No pages match. Try fewer words.'));
+});

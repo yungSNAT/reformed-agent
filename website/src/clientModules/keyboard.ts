@@ -85,3 +85,12 @@ if (ExecutionEnvironment.canUseDOM) {
     );
   });
 }
+
+// The search page has no main landmark.
+export function onRouteDidUpdate({location}: {location: {pathname: string}}): void {
+  if (/\/search\/?$/.test(location.pathname)) {
+    document
+      .querySelector('#__docusaurus_skipToContent_fallback > .container')
+      ?.setAttribute('role', 'main');
+  }
+}
