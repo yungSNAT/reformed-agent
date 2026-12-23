@@ -688,6 +688,37 @@ llm_providers:
     }
 
     #[tokio::test]
+    async fn model_switch_command_accepts_and_saves_an_unlisted_codex_model() {
+        let _lock = test_env_lock::lock_async().await;
+        let tmp = tempdir().expect("tempdir");
+        let _home_guard = TempHomeGuard::new(tmp.path());
+        let _catalog_guard = EnvVarGuard::remove("HERMES_MODEL_CATALOG_GUARD");
+        let mut app = build_test_app_with_stream(tmp.path()).await;
+        app.current_model = "openai-codex:gpt-5.4".to_string();
+
+        handle_model_command(&mut app, &["gpt-5.3-codex-spark"])
+            .await
+            .expect("model switch");
+
+        let out = latest_ui_assistant_text(&app);
+        assert!(
+            out.contains("Model switched to: openai-codex:gpt-5.3-codex-spark"),
+            "{out}"
+        );
+        assert!(
+            out.contains("soft-accepted unlisted Codex model `gpt-5.3-codex-spark`"),
+            "{out}"
+        );
+        assert_eq!(app.current_model, "openai-codex:gpt-5.3-codex-spark");
+        let saved = hermes_config::load_user_config_file(&app.state_root.join("config.yaml"))
+            .expect("load saved config");
+        assert_eq!(
+            saved.model.as_deref(),
+            Some("openai-codex:gpt-5.3-codex-spark")
+        );
+    }
+
+    #[tokio::test]
     async fn model_switch_command_failure_does_not_commit_or_claim_success() {
         let _lock = test_env_lock::lock_async().await;
         let tmp = tempdir().expect("tempdir");
