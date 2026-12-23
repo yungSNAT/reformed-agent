@@ -171,3 +171,59 @@ fn an_auxiliary_task_of_another_file_keeps_its_endpoint() {
     ]);
     assert_eq!(config.auxiliary["vision"].api_key, "made-up-key-41");
 }
+
+/// Everybody a bot lets in by name: it joins the lists under all of these names.
+fn listed_users(config: &GatewayConfig) -> Vec<String> {
+    let telegram = &config.platforms["telegram"];
+    let mut users = telegram.allowed_users.clone();
+    for name in [
+        "allow_from",
+        "allowed_user_ids",
+        "allowed_senders",
+        "allowed_accounts",
+    ] {
+        let nested = telegram
+            .extra
+            .get("extra")
+            .and_then(|extra| extra.get(name));
+        for list in [telegram.extra.get(name), nested].into_iter().flatten() {
+            users.extend(json_value_to_string_list(list).unwrap_or_default());
+        }
+    }
+    users
+}
+
+#[test]
+fn a_user_list_in_a_higher_file_replaces_the_one_below_it_under_any_name() {
+    let names = [
+        "allowed_users: [NAME]",
+        "allow_from: [NAME]",
+        "allowed_user_ids: NAME",
+        "allowed_senders: [NAME]",
+        "allowed_accounts: [NAME]",
+        "extra: {allow_from: [NAME]}",
+    ];
+    let load_both = |below: &str, above: &str| {
+        let file = |block: &str| format!("platforms: {{telegram: {{{block}}}}}");
+        load(&[
+            (
+                "config.yaml",
+                &file(&format!("admin_users: [root], {below}")),
+            ),
+            ("cli-config.yaml", &file(above)),
+        ])
+    };
+    for below in names.map(|name| name.replace("NAME", "low")) {
+        for above in names.map(|name| name.replace("NAME", "high")) {
+            let config = load_both(&below, &above);
+            assert_eq!(listed_users(&config), ["high"], "{below}, then {above}");
+            assert_eq!(config.platforms["telegram"].admin_users, ["root"]);
+        }
+        for above in ["enabled: true", "group_allow_from: [high]"] {
+            let config = load_both(&below, above);
+            assert_eq!(listed_users(&config), ["low"], "{below}, then {above}");
+        }
+    }
+    let config = load_both("allowed_users: [low]", "allow_from: []");
+    assert_eq!(listed_users(&config), ["low"], "an empty list names nobody");
+}

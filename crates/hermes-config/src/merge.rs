@@ -11,8 +11,10 @@ use serde_json::Value;
 use serde_yaml::{Mapping, Value as Yaml};
 
 use crate::config::GatewayConfig;
-use crate::loader::{discord_allow_from, json_value_to_string_list};
-use crate::PlatformConfig;
+
+mod users;
+
+use users::{leave_old_users, use_one_user_list};
 
 // ---------------------------------------------------------------------------
 // deep_merge
@@ -90,26 +92,6 @@ fn rename(section: &mut Mapping, old: &str, new: &str) {
     if !section.contains_key(new) {
         let value = section.remove(old);
         section.extend(value.map(|value| (new.into(), value)));
-    }
-}
-
-/// Puts the users a Discord block names under `allow_from` in `allowed_users`, as the bot lets in
-/// both. An empty list says nothing: over the list of another file it would let everybody in.
-fn use_one_user_list(discord: &mut Mapping) {
-    drop_null(discord, "allowed_users");
-    // The types refuse a block that does not read.
-    let Ok(read) = serde_yaml::from_value::<PlatformConfig>(Yaml::Mapping(discord.clone())) else {
-        return;
-    };
-    let named = discord_allow_from(&read).or_else(|| {
-        let direct = read.extra.get("allow_from")?;
-        json_value_to_string_list(direct)
-    });
-    let users = [read.allowed_users, named.unwrap_or_default()].concat();
-    discord.remove("allow_from");
-    discord.remove("allowed_users");
-    if !users.is_empty() {
-        discord.insert("allowed_users".into(), users.into());
     }
 }
 
@@ -268,6 +250,7 @@ pub(crate) fn merge_configs(files: &[FileSettings]) -> Result<GatewayConfig, ser
     let mut said = Mapping::new();
     for file in files {
         leave_old_endpoints(&mut said, &file.said);
+        leave_old_users(&mut said, &file.said);
         lay_over(&mut said, &file.said);
     }
     let mut merged: GatewayConfig = serde_yaml::from_value(Yaml::Mapping(said))?;
