@@ -115,3 +115,42 @@ async fn a_retained_reply_obeys_the_snapshot_input_and_omit_flag() {
     assert_eq!(restored["messages"], json!([]));
     assert_eq!(rows(home.path()).len(), 1);
 }
+
+/// A chat's conversation, moved to a UUID by a reset, opens on neither wire and has no history.
+#[tokio::test]
+async fn a_chat_platforms_conversation_does_not_open() {
+    let home = tempfile::tempdir().unwrap();
+    let id = uuid::Uuid::new_v4().to_string();
+    let store = SessionPersistence::new(home.path());
+    let result = hermes_core::AgentResult {
+        messages: vec![Message::user("earlier")],
+        ..Default::default()
+    };
+    store
+        .persist_agent_result(&id, &result, None, Some("telegram"))
+        .unwrap();
+    // As v0.25.4 and later 0.25 releases store it.
+    rusqlite::Connection::open(store.db_path())
+        .unwrap()
+        .execute(
+            "UPDATE sessions SET end_reason = 'session_reset',
+                 model_config = json_object('_conversation', id) WHERE id = ?1",
+            [&id],
+        )
+        .unwrap();
+    assert_eq!(store.load_session(&id).unwrap(), [Message::user("earlier")]);
+    let chat = gateway(home.path(), CLOSED);
+    let (desktop, _events) = canonical(1);
+    let (outbox, _more) = tokio::sync::mpsc::unbounded_channel();
+    for (conn, code) in [(desktop, 4001), (Conn::new(2, outbox, false), 4007)] {
+        let refused = chat
+            .call(&conn, "session.resume", json!({"session_id": id}))
+            .await
+            .unwrap_err();
+        assert_eq!(refused.0, code, "{refused:?}");
+        let page = chat.call(&conn, "session.list", json!({})).await.unwrap();
+        assert_eq!(page, json!({"sessions": [], "next_offset": null}));
+    }
+    assert!(chat.history(&id).is_none());
+    assert!(!chat.lock_sessions().contains_key(&id));
+}

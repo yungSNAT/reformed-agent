@@ -16,6 +16,16 @@ pub struct SessionListing {
 /// How much of a session's first user message a listing keeps.
 pub const PREVIEW_CHARS: i64 = 120;
 
+/// Selects a `sessions` row that holds a conversation from a chat platform or the HTTP API, whose
+/// messages can be other people's, whatever id and platform the row has now. Each such save names
+/// its conversation in `model_config`. A row an older version saved names none, so a reset gave
+/// it a new UUID and an end reason; the end reason alone is not enough, as an imported terminal
+/// or desktop session can carry it, under an id of another form.
+const CHAT_PLATFORM_ROW: &str = "(CASE WHEN json_valid(model_config)
+           THEN json_extract(model_config, '$._conversation') END IS NOT NULL
+     OR (COALESCE(end_reason, '') = 'session_reset'
+         AND id GLOB '????????-????-????-????-????????????'))";
+
 /// One page of [`SessionPersistence::list_session_page`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionPage {
@@ -27,7 +37,8 @@ pub struct SessionPage {
 impl SessionPersistence {
     /// Most recently active local conversation the caller can resume. Use
     /// update instants, unlike the sidebar's creation order. Scan only IDs
-    /// and timestamps and never return an empty or superseded conversation.
+    /// and timestamps and never return an empty or superseded conversation, or
+    /// one from a chat platform.
     pub fn most_recent_interactive_session(
         &self,
         eligible: impl Fn(&str) -> bool,
@@ -38,13 +49,14 @@ impl SessionPersistence {
         self.ensure_db()?;
         let failed = |e: rusqlite::Error| AgentError::Io(format!("Failed to find recent session: {e}"));
         let conn = Self::connect(&self.db_path).map_err(failed)?;
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare(&format!(
             "SELECT s.id, s.updated_at FROM sessions s
              WHERE s.platform IN ('cli', 'tui', 'desktop')
                AND COALESCE(s.end_reason, '') <> 'compression'
+               AND NOT {CHAT_PLATFORM_ROW}
                AND EXISTS (SELECT 1 FROM messages m WHERE m.session_id = s.id
                            AND m.role = 'user' AND m.active = 1)"
-        ).map_err(failed)?;
+        )).map_err(failed)?;
         let mut rows = stmt.query([]).map_err(failed)?;
         let mut latest = None;
         while let Some(row) = rows.next().map_err(failed)? {
@@ -66,7 +78,8 @@ impl SessionPersistence {
     /// session up to its first user message, never every transcript), so a page costs a sort of
     /// the session rows and `offset + limit` of them read. Tool-run sessions are left out, as
     /// are the rows that hold the turns a compression replaced (`end_reason = 'compression'`),
-    /// so a compressed conversation is listed once, as its live session. A row whose fields
+    /// so a compressed conversation is listed once, as its live session. The rows that hold a
+    /// chat platform's or the HTTP API's conversation are left out too. A row whose fields
     /// cannot be decoded is skipped but still counted in `next_offset`, so a page can hold fewer
     /// than `limit`; a first message that cannot be decoded loses only its preview. A read that
     /// fails is an error, not a shorter page. A store an older build made is brought up to date
@@ -92,7 +105,7 @@ impl SessionPersistence {
             .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
         let failed = |e: rusqlite::Error| AgentError::Io(format!("Failed to list sessions: {e}"));
         let mut stmt = conn
-            .prepare(
+            .prepare(&format!(
                 "SELECT p.id, p.title, p.platform, p.created_at, p.updated_at, p.message_count,
                         (SELECT substr(ltrim(m.content, ' ' || char(9, 10, 13)), 1, ?3)
                          FROM messages m
@@ -100,9 +113,10 @@ impl SessionPersistence {
                          ORDER BY m.id LIMIT 1)
                  FROM (SELECT * FROM sessions WHERE COALESCE(platform, '') <> 'tool'
                          AND COALESCE(end_reason, '') <> 'compression'
+                         AND NOT {CHAT_PLATFORM_ROW}
                        ORDER BY created_at DESC, id DESC LIMIT ?1 OFFSET ?2) p
-                 ORDER BY p.created_at DESC, p.id DESC",
-            )
+                 ORDER BY p.created_at DESC, p.id DESC"
+            ))
             .map_err(failed)?;
         let count = |n: usize| i64::try_from(n).unwrap_or(i64::MAX);
         // A row that cannot be decoded is `None`; a read that fails whilst stepping is an error.
@@ -119,6 +133,28 @@ impl SessionPersistence {
             sessions: rows.into_iter().take(limit).flatten().collect(),
             next_offset: more.then(|| offset.saturating_add(limit)),
         })
+    }
+
+    /// The messages [`Self::load_session`] reads, or `None` when the session holds a conversation
+    /// that [`Self::list_session_page`] leaves out as a chat platform's or the HTTP API's.
+    pub fn load_local_session(&self, id: &str) -> Result<Option<Vec<Message>>, AgentError> {
+        let messages = self.load_session(id)?;
+        Ok((!self.holds_chat_conversation(id)?).then_some(messages))
+    }
+
+    /// The count [`Self::chat_message_count`] reads, or `None` where [`Self::load_local_session`]
+    /// gives none.
+    pub fn local_message_count(&self, id: &str) -> Result<Option<usize>, AgentError> {
+        let count = self.chat_message_count(id)?;
+        Ok((!self.holds_chat_conversation(id)?).then_some(count))
+    }
+
+    fn holds_chat_conversation(&self, id: &str) -> Result<bool, AgentError> {
+        let sql =
+            format!("SELECT EXISTS (SELECT 1 FROM sessions WHERE id = ?1 AND {CHAT_PLATFORM_ROW})");
+        Self::connect(&self.db_path)
+            .and_then(|conn| conn.query_row(&sql, [id], |row| row.get(0)))
+            .map_err(|e| AgentError::Io(format!("Failed to look up the session: {e}")))
     }
 }
 
