@@ -1279,11 +1279,17 @@ async fn gateway_steer_and_stop_use_attached_busy_control() {
     }))
     .await;
 
+    let session = gw
+        .session_manager
+        .compose_session_key("test", "chat1", "user1");
     let running = gw
         .background_tasks
-        .submit("fetch timetable".into())
+        .submit(&session, "fetch timetable".into())
         .unwrap();
-    let completed = gw.background_tasks.submit("read timetable".into()).unwrap();
+    let completed = gw
+        .background_tasks
+        .submit(&session, "read timetable".into())
+        .unwrap();
     gw.background_tasks.complete(&completed, "9:15".into());
 
     let first = test_incoming("first");
@@ -1305,11 +1311,11 @@ async fn gateway_steer_and_stop_use_attached_busy_control() {
     first_result.expect("first route result");
 
     assert_eq!(
-        gw.background_tasks.get_status(&running),
+        gw.background_tasks.get_status(&session, &running),
         Some(TaskStatus::Cancelled)
     );
     assert_eq!(
-        gw.background_tasks.get_status(&completed),
+        gw.background_tasks.get_status(&session, &completed),
         Some(TaskStatus::Completed)
     );
     assert_eq!(
