@@ -115,6 +115,117 @@ async fn a_one_shot_of_a_session_asks_the_configured_local_model() {
     assert_eq!([asked(&cloud), asked(&local)], ["", "local"], "{reply}");
 }
 
+/// `/profile` moves a chat to a home of its own, whose rule then counts as well.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_moved_to_another_profile_keeps_to_the_stricter_rule() {
+    let _turn = ENVIRONMENT.lock().await;
+    let home = tempfile::tempdir().unwrap();
+    isolate(home.path());
+    let ((cloud_port, cloud), (local_port, local)) = (model_server().await, model_server().await);
+    let ports = [cloud_port, local_port];
+    std::env::set_var("OPENAI_BASE_URL", format!("http://127.1:{cloud_port}"));
+    std::env::set_var("HERMES_OPENAI_API_KEY", "made-up");
+    std::env::set_var("OPENAI_AUXILIARY_MODEL", "helper");
+    let work = home.path().join("work");
+    for folder in [&work, &home.path().join("profiles")] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    let profile = json!({"name": "work", "home_dir": work});
+    std::fs::write(home.path().join("profiles/work.yaml"), profile.to_string()).unwrap();
+
+    let chat = "/v1/sessions/s/messages";
+    let oneshot =
+        json!({"id": 1, "method": "llm.oneshot", "params": {"input": "hi", "session_id": "s"}});
+    let allow = "safety: {cloud_escalation: allow}\n";
+    let mut failures = Vec::new();
+    for (model, launch, file, rule, chat_asks, oneshot_asks) in [
+        (
+            "mock:main",
+            "",
+            "config.yaml",
+            "",
+            ["main", ""],
+            ["helper", ""],
+        ),
+        (
+            "mock:main",
+            "",
+            "config.yaml",
+            allow,
+            ["main", ""],
+            ["helper", ""],
+        ),
+        ("mock:main", "", "config.yaml", NEVER, ["", ""], ["", ""]),
+        (
+            "mock:main",
+            "",
+            "cli-config.yaml",
+            NEVER,
+            ["", ""],
+            ["", ""],
+        ),
+        (
+            "mock:main",
+            "",
+            "gateway.json",
+            r#"{"safety": {"cloud_escalation": "never"}}"#,
+            ["", ""],
+            ["", ""],
+        ),
+        (
+            "mock:main",
+            "",
+            "config.yaml",
+            "safety: {",
+            ["", ""],
+            ["", ""],
+        ),
+        ("mock:main", NEVER, "config.yaml", allow, ["", ""], ["", ""]),
+        (
+            "ollama:local",
+            "",
+            "config.yaml",
+            NEVER,
+            ["", "local"],
+            ["", "local"],
+        ),
+        // A launch rule that cannot be read still refuses every model.
+        (
+            "ollama:local",
+            "safety: {cloud_escalation: sometimes}\n",
+            "config.yaml",
+            NEVER,
+            ["", ""],
+            ["", ""],
+        ),
+    ] {
+        std::fs::write(
+            home.path().join("config.yaml"),
+            settings(model, ports, launch),
+        )
+        .unwrap();
+        std::fs::write(work.join(file), rule).unwrap();
+        let server = server(home.path()).await;
+        let moved = send(&server, chat, &json!({"text": "/profile work"})).await;
+        assert!(moved.contains("Profile switched to: work"), "{moved}");
+        for (uri, body, expected) in [
+            (chat, &json!({"text": "hi"}), chat_asks),
+            ("/v1/rpc", &oneshot, oneshot_asks),
+        ] {
+            let reply = send(&server, uri, body).await;
+            let asked = [asked(&cloud), asked(&local)];
+            let told = expected != ["", ""] || reply.contains("cloud_escalation");
+            if asked != expected || !told {
+                failures.push(format!(
+                    "{launch:?}, {file}, {rule:?}, {uri}: {asked:?}, want {expected:?}: {reply}"
+                ));
+            }
+        }
+        std::fs::remove_file(work.join(file)).unwrap();
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_server_sends_nothing_to_a_cloud_provider() {
     let _turn = ENVIRONMENT.lock().await;

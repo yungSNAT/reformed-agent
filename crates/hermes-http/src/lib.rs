@@ -32,7 +32,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures::StreamExt;
 use hermes_agent::agent_loop::ToolRegistry as AgentToolRegistry;
-use hermes_agent::local_policy::CloudEscalationPolicy;
+use hermes_agent::local_policy::{config_for_home, CloudEscalationPolicy};
 use hermes_agent::session_persistence::{persist_gateway_result, SessionPersistence};
 use hermes_agent::smart_model_routing::ApiMode;
 use hermes_agent::{
@@ -758,16 +758,18 @@ async fn exec_rpc(
             let session_id = rpc_param_str(&params, "session_id")
                 .or_else(|| rpc_param_str(&params, "session_key"));
             let user_id = http_user_id(rpc_param_str(&params, "user_id"));
-            let model = match session_id.as_deref() {
-                Some(session_id) => {
-                    state
-                        .gateway
-                        .effective_model_for_session(HTTP_PLATFORM, session_id, &user_id)
-                        .await
-                }
-                None => state.config.model.clone(),
+            let gateway = &state.gateway;
+            let (model, home) = match session_id.as_deref() {
+                Some(id) => (
+                    gateway
+                        .effective_model_for_session(HTTP_PLATFORM, id, &user_id)
+                        .await,
+                    gateway.home_for_session(HTTP_PLATFORM, id, &user_id).await,
+                ),
+                None => (state.config.model.clone(), None),
             };
-            let client = oneshot_client(&state.config, model);
+            let config = config_for_home(&state.config, home.as_deref());
+            let client = oneshot_client(&config, model);
             let request = OneShotRequest {
                 instructions,
                 user_input,
@@ -1045,6 +1047,7 @@ fn build_agent_for_gateway_context(
     ctx: &GatewayRuntimeContext,
     agent_tools: Arc<hermes_agent::agent_loop::ToolRegistry>,
 ) -> AgentLoop {
+    let config = &*config_for_home(config, ctx.home.as_deref());
     let effective_model =
         resolve_model_for_gateway(config.model.as_deref().unwrap_or("dynamic"), ctx);
     let effective_model =

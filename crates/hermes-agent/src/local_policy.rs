@@ -1,14 +1,18 @@
 //! Local-first cloud escalation policy and strict loopback endpoint validation.
 
+use std::borrow::Cow;
 use std::env::VarError;
 use std::net::{Ipv4Addr, Ipv6Addr};
+use std::path::Path;
 
 use futures::StreamExt;
-use hermes_config::GatewayConfig;
+use hermes_config::safety::SafetyConfig;
+use hermes_config::{user_config_ignored, GatewayConfig};
 use hermes_core::{AgentError, LlmProvider};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::context_references::expand_user_path;
 use crate::local_backends;
 use crate::provider_profiles::{normalize_runtime_provider_name, provider_default_base_url};
 use crate::vertex::VERTEX_PROVIDER_ID;
@@ -87,6 +91,62 @@ impl CloudEscalationPolicy {
     pub fn is_never(self) -> bool {
         matches!(self, Self::Never)
     }
+}
+
+/// The settings for a chat that was moved to `home`: `config`, with the cloud forbidden when the
+/// settings files of `home` forbid it or cannot be read.
+pub fn config_for_home<'a>(
+    config: &'a GatewayConfig,
+    home: Option<&str>,
+) -> Cow<'a, GatewayConfig> {
+    let Some(home) = home.map(str::trim).filter(|home| !home.is_empty()) else {
+        return Cow::Borrowed(config);
+    };
+    // A rule that is as strict already, or cannot be read, stays as it is.
+    if CloudEscalationPolicy::from_config(config) != Ok(CloudEscalationPolicy::Allow) {
+        return Cow::Borrowed(config);
+    }
+    let rule = home_rule(&expand_user_path(home)).unwrap_or_else(|err| {
+        tracing::warn!("cloud escalation blocked for a chat of another profile: {err}");
+        CloudEscalationPolicy::Never
+    });
+    if !rule.is_never() {
+        return Cow::Borrowed(config);
+    }
+    let mut config = config.clone();
+    config.safety = serde_json::from_value(serde_json::json!({ "cloud_escalation": "never" }))
+        .expect("a mapping is a safety section");
+    Cow::Owned(config)
+}
+
+/// The strictest cloud rule of the settings files in `home`. The managed settings are left out, as
+/// they count for every profile.
+fn home_rule(home: &Path) -> Result<CloudEscalationPolicy, String> {
+    #[derive(Default, Deserialize)]
+    struct Settings {
+        #[serde(default)]
+        safety: SafetyConfig,
+    }
+    let mut rule = CloudEscalationPolicy::Allow;
+    if user_config_ignored() {
+        return Ok(rule);
+    }
+    // JSON is read as YAML.
+    for path in ["gateway.json", "config.yaml", "cli-config.yaml"].map(|name| home.join(name)) {
+        let unreadable = |err: &dyn std::fmt::Display| format!("{}: {err}", path.display());
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => return Err(unreadable(&err)),
+        };
+        let settings: Option<Settings> =
+            serde_yaml::from_str(&text).map_err(|err| unreadable(&err))?;
+        let safety = settings.unwrap_or_default().safety;
+        if !safety.allows_cloud().map_err(|err| unreadable(&err))? {
+            rule = CloudEscalationPolicy::Never;
+        }
+    }
+    Ok(rule)
 }
 
 /// Endpoint capability classification.

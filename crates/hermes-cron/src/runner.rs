@@ -533,7 +533,7 @@ impl CronRunner {
     /// # Errors
     ///
     /// Fails when the settings cannot be read, or forbid the cloud to a provider that was built
-    /// while it was allowed.
+    /// whilst it was allowed.
     fn run_settings(&self) -> Result<(GatewayConfig, CloudEscalationPolicy), CronError> {
         let refuse = |why: String| {
             let text = format!("{why}. The job sent nothing to a model.");
