@@ -36,19 +36,15 @@ any|ENABLE_OLLAMA_API|Setting of Open WebUI.
 any|ENABLE_TAGS_GENERATION|Setting of Open WebUI.
 any|ENABLE_TITLE_GENERATION|Setting of Open WebUI.
 any|ENABLE_VNC|Setting of the Camofox browser container.
-any|INVALID_CLIENT|Error code from Spotify, not a setting.
 any|LIMIT_TRAIN|Value of the eval_handling option in Atropos.
 any|MAIL_PASSWORD|Example name for a variable the reader chooses.
 any|MAX_OLD_SPACE_SIZE|Setting of the Camofox browser container.
 any|MCP_REMOTE_API_KEY|Example of a ${NAME} reference in the Nix module.
-any|MY_API_KEY|Example key in the model provider plugin guide.
 any|MY_BACKEND_API_KEY|Example key in the image plugin guide.
-any|MY_PLATFORM_TOKEN|Example token in the platform adapter guide.
 any|MY_VAR|Example of a shell variable.
 any|NEWPLAT_*|The made-up platform in the platform adapter guide.
 any|NEWPLAT_ALLOWED_USERS|The made-up platform in the platform adapter guide.
 any|NEWPLAT_ALLOW_ALL_USERS|The made-up platform in the platform adapter guide.
-any|NEWPLAT_HOME_CHANNEL|The made-up platform in the platform adapter guide.
 any|NEWPLAT_TOKEN|The made-up platform in the platform adapter guide.
 any|OLLAMA_CONTEXT_LENGTH|Setting of the Ollama server.
 any|OLLAMA_HOST|Setting of the Ollama server.
