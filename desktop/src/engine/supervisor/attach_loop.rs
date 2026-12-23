@@ -106,10 +106,6 @@ impl Supervisor {
                 super::supervise(&config, &*clock, inbox, events, shared);
                 return;
             };
-            // Stop can arrive whilst the running gateway is being verified.
-            if matches!(inbox.try_recv(), Ok(Event::Stop)) {
-                return;
-            }
             joined();
             attach_loop(&resolve, &*clock, inbox, shared, Some(first));
         })
