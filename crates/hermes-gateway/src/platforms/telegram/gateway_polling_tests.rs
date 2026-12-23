@@ -110,6 +110,7 @@ fn telegram_gateway_message_preserves_group_topic_in_chat_id() {
     let incoming = IncomingMessage {
         chat_id: -1001,
         user_id: Some(42),
+        sender_chat_id: None,
         username: Some("alice".to_string()),
         text: Some("topic hello".to_string()),
         message_id: 77,
@@ -148,6 +149,7 @@ fn telegram_gateway_message_preserves_private_topic_in_chat_id() {
     let incoming = IncomingMessage {
         chat_id: 208214988,
         user_id: Some(42),
+        sender_chat_id: None,
         username: Some("alice".to_string()),
         text: Some("topic hello".to_string()),
         message_id: 77,
@@ -186,6 +188,7 @@ fn telegram_gateway_message_treats_general_topic_as_root_lobby() {
     let incoming = IncomingMessage {
         chat_id: 208214988,
         user_id: Some(42),
+        sender_chat_id: None,
         username: Some("alice".to_string()),
         text: Some("root lobby".to_string()),
         message_id: 77,
