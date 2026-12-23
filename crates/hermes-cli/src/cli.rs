@@ -1299,6 +1299,28 @@ pub struct Cli {
 
     #[command(flatten)]
     pub run_limits: RunLimitArgs,
+
+    /// Format query output as text (default), json or ndjson.
+    #[arg(
+        long,
+        global = true,
+        value_name = "FORMAT",
+        value_enum,
+        default_value = "text",
+        hide_possible_values = true,
+        hide_default_value = true
+    )]
+    pub output_format: QueryOutput,
+}
+
+/// Output for a single query, including its tool activity.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
+pub enum QueryOutput {
+    #[default]
+    Text,
+    Json,
+    #[value(alias = "jsonl")]
+    Ndjson,
 }
 
 /// Limits on one query run (`-z` / `chat --query`). A run one of them stops exits 3.
@@ -1332,9 +1354,7 @@ static RUN_LIMITS: std::sync::OnceLock<RunLimitArgs> = std::sync::OnceLock::new(
 
 impl RunLimitArgs {
     /// Make these the limits for query runs in this process, as `--ignore-rules` sets its
-    /// environment variable for the whole process. The first call wins. A process-wide value
-    /// rather than a parameter: one of `handle_cli_chat`'s 5 callers is an OAuth retry no test
-    /// can reach, and a new argument there would be an untested line.
+    /// environment variable for the whole process. The first call wins.
     pub fn install(self) {
         let _ = RUN_LIMITS.set(self);
     }

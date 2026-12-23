@@ -838,8 +838,13 @@ async fn cdp_client_and_browser_edge_paths() {
     let mut bb_cfg = BrowserbaseConfig::new("k".into(), "p".into());
     let mut bu_cfg = BrowserUseConfig::new_direct("k".into());
     let mut fc_cfg = FirecrawlBrowserConfig::new("k".into());
-    let closed_tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let closed_tcp = tokio::net::TcpSocket::new_v4().expect("socket");
+    closed_tcp
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("bind");
     let closed_addr = closed_tcp.local_addr().unwrap();
+    // macOS drops, not refuses, a connection to a port that is not listening.
+    #[cfg(target_os = "macos")]
     drop(closed_tcp);
     bu_cfg.base_url = format!("http://{closed_addr}");
     fc_cfg.base_url = format!("http://{closed_addr}");

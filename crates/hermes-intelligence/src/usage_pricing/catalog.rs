@@ -153,7 +153,7 @@ pub(crate) fn lookup_official_pricing(provider: &str, model: &str) -> Option<Pri
 }
 
 // Anthropic pricing in USD per 1M tokens. Source and access date:
-// https://platform.claude.com/docs/en/about-claude/pricing (20 November 2026).
+// https://platform.claude.com/docs/en/about-claude/pricing (21 December 2026).
 // The four columns are base input, output, cache reads and 5-minute writes.
 const ANTHROPIC_PRICES: &[(&str, [f64; 4])] = &[
     ("claude-fable-5-2", [8.0, 40.0, 0.20, 10.0]),
@@ -162,6 +162,7 @@ const ANTHROPIC_PRICES: &[(&str, [f64; 4])] = &[
     ("claude-mythos-5-1", [10.0, 50.0, 0.25, 12.50]),
     ("claude-fable-5", [10.0, 50.0, 1.00, 12.50]),
     ("claude-mythos-5", [10.0, 50.0, 1.00, 12.50]),
+    ("claude-opus-5-6", [4.0, 20.0, 0.20, 5.0]),
     ("claude-opus-5-5", [4.0, 20.0, 0.20, 5.0]),
     ("claude-opus-5", [5.0, 25.0, 0.50, 6.25]),
     ("claude-opus-4-8", [5.0, 25.0, 0.50, 6.25]),
@@ -170,6 +171,7 @@ const ANTHROPIC_PRICES: &[(&str, [f64; 4])] = &[
     ("claude-opus-4-5", [5.0, 25.0, 0.50, 6.25]),
     ("claude-opus-4-1", [15.0, 75.0, 1.50, 18.75]),
     ("claude-opus-4", [15.0, 75.0, 1.50, 18.75]),
+    ("claude-sonnet-5-6", [2.0, 10.0, 0.10, 2.50]),
     ("claude-sonnet-5-5", [2.0, 10.0, 0.10, 2.50]),
     ("claude-sonnet-5", [2.0, 10.0, 0.20, 2.50]),
     ("claude-sonnet-4-6", [3.0, 15.0, 0.30, 3.75]),

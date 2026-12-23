@@ -181,14 +181,48 @@ fn malformed_and_oversized_replies_are_errors_not_panics() {
 
 #[tokio::test]
 async fn a_peer_that_closes_before_reading_cannot_accept_a_request() {
+    assert_disconnected_request(false).await;
+}
+
+#[tokio::test]
+async fn a_peer_that_closes_during_the_write_cannot_accept_a_request() {
+    assert_disconnected_request(true).await;
+}
+
+async fn assert_disconnected_request(read_first_byte: bool) {
+    use tokio::io::AsyncReadExt;
+
     let (_temp, home, listener) = home_with_socket(0o600);
-    let server = thread::spawn(move || drop(listener.accept().expect("accept")));
+    listener
+        .set_nonblocking(true)
+        .expect("nonblocking listener");
+    let listener = tokio::net::UnixListener::from_std(listener).expect("listener");
     let payload = json!({"data": "x".repeat(1 << 20)});
     let uid = current_uid().expect("user ID");
-    let err = query(&home.join("gateway.sock"), uid, &payload)
-        .await
-        .expect_err("closed socket");
-    server.join().expect("server");
+    let socket = home.join("gateway.sock");
+    let sent = tokio::time::timeout(Duration::from_secs(5), async {
+        // Complete peer verification before choosing when to disconnect.
+        let mut stream = super::verified_connection(&socket, uid)
+            .await
+            .expect("verified peer");
+        let (mut peer, _) = listener.accept().await.expect("accept");
+        if !read_first_byte {
+            drop(peer);
+            return super::write_request(&mut stream, &payload).await;
+        }
+        // Keep the request larger than the send buffer even on a tuned host.
+        let socket = socket2::SockRef::from(&stream);
+        socket.set_send_buffer_size(16 * 1024).expect("send buffer");
+        assert!(socket.send_buffer_size().expect("send buffer") < 1 << 20);
+        let close = async move {
+            assert_eq!(peer.read_u8().await.expect("first request byte"), b'{');
+        };
+        let (result, ()) = tokio::join!(super::write_request(&mut stream, &payload), close);
+        result
+    })
+    .await
+    .expect("request did not finish");
+    let err = sent.expect_err("wrote a full request to a closed socket");
     assert!(
         err.starts_with("the local gateway did not answer: "),
         "{err}"
