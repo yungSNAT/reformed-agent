@@ -60,16 +60,26 @@ pub async fn offer_key_check(
             }
             _ => writeln!(output, "  ! Could not confirm the key. {}", result.message)?,
         }
-        let retry = "Type a different key, or press Enter to keep this one: ";
-        match ask(input, output, retry)? {
-            Some(retyped) if !retyped.is_empty() && !is_no(&retyped) => api_key = retyped,
-            _ => return Ok((api_key, request.base_url)),
+        match ask_again(input, output, "key")? {
+            Some(retyped) => api_key = retyped,
+            None => return Ok((api_key, request.base_url)),
         }
     }
 }
 
+/// Asks for a replacement, or returns `None` to keep the `secret` that was typed.
+pub(crate) fn ask_again(
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+    secret: &str,
+) -> io::Result<Option<String>> {
+    let question = format!("Type a different {secret}, or press Enter to keep this one: ");
+    let answer = ask(input, output, &question)?;
+    Ok(answer.filter(|retyped| !retyped.is_empty() && !is_no(retyped)))
+}
+
 /// Asks and returns the trimmed answer, or `None` when the input has ended or cannot be read.
-fn ask(
+pub(crate) fn ask(
     input: &mut impl BufRead,
     output: &mut impl Write,
     question: &str,
@@ -81,7 +91,7 @@ fn ask(
     Ok((read > 0).then(|| answer.trim().to_string()))
 }
 
-fn is_no(answer: &str) -> bool {
+pub(crate) fn is_no(answer: &str) -> bool {
     matches!(answer.to_ascii_lowercase().as_str(), "n" | "no")
 }
 

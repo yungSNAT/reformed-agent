@@ -17,6 +17,7 @@ pub mod auth;
 pub mod banner;
 pub mod battery;
 pub mod billing;
+pub mod bot_token_check;
 pub mod checklist;
 pub mod claw_migrate;
 pub mod cli;
