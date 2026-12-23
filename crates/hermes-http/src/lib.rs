@@ -39,7 +39,7 @@ use hermes_agent::{
     build_auxiliary_client_with_main_runtime, run_oneshot_with_client, AgentConfig, AgentLoop,
     AuxiliaryConfig, AuxiliaryMainRuntime, OneShotError, OneShotRequest,
 };
-use hermes_config::managed_policy::load_managed_policy;
+use hermes_config::managed_policy::{load_managed_policy, ManagedPolicy, ManagedPolicyError};
 use hermes_config::GatewayConfig;
 use hermes_core::errors::GatewayError;
 use hermes_core::traits::{ParseMode, PlatformAdapter};
@@ -672,9 +672,13 @@ fn rpc_harness_autonomy_payload(params: &Value) -> Value {
     .expect("autonomy is a built-in cockpit action")
 }
 
-/// Whether the cloud and data retention limits let a turn use `target`.
-fn turn_limits_allow(target: &ProviderRuntimeDiagnostic) -> bool {
-    let Ok(managed) = load_managed_policy() else {
+/// Whether the cloud and data retention limits, with those of the `managed` policy, let a turn use
+/// `target`. A policy that cannot be read allows nothing.
+fn turn_limits_allow(
+    managed: Result<Option<ManagedPolicy>, ManagedPolicyError>,
+    target: &ProviderRuntimeDiagnostic,
+) -> bool {
+    let Ok(managed) = managed else {
         return false;
     };
     let provider = target.requested_provider.as_str();
@@ -701,7 +705,7 @@ fn main_runtime_from_model(
         return None;
     }
     let target = provider_runtime_diagnostic(config, &model);
-    let entry = if is_minimax(provider) && turn_limits_allow(&target) {
+    let entry = if is_minimax(provider) && turn_limits_allow(load_managed_policy(), &target) {
         active_llm_provider_config(config, provider, &target.runtime_provider)
     } else {
         None
@@ -1253,6 +1257,16 @@ mod tests {
             let passed = String::from_utf8_lossy(&run.stdout).contains("1 passed");
             assert!(run.status.success() && passed, "{limit}: {run:?}");
         }
+    }
+
+    #[test]
+    fn a_policy_that_cannot_be_read_keeps_a_saved_key_from_helper_calls() {
+        let config = config_with_saved_keys(&["minimax"]);
+        let target = provider_runtime_diagnostic(&config, "minimax:MiniMax-M3");
+        let broken = ManagedPolicyError::InvalidJson("broken".into());
+
+        assert!(turn_limits_allow(Ok(None), &target));
+        assert!(!turn_limits_allow(Err(broken), &target));
     }
 
     #[test]
