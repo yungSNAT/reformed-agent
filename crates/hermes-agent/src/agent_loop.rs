@@ -61,7 +61,7 @@ use crate::providers_extra::{
 use crate::python_alignment::{
     budget_pressure_text, inject_budget_pressure_into_last_tool_result,
     looks_like_codex_intermediate_ack, sanitize_surrogates, strip_budget_warnings_from_messages,
-    strip_think_blocks_for_ack, CODEX_CONTINUE_USER_MESSAGE,
+    strip_think_blocks_for_ack, CODEX_CONTINUE_USER_MESSAGE, COMPLETION_REMINDER,
 };
 use crate::skill_orchestrator::SkillOrchestrator;
 use crate::smart_model_routing::{

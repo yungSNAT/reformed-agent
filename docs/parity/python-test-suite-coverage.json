@@ -716,7 +716,7 @@
         "rust_contracts",
         "tests_agent"
       ],
-      "rationale": "The agent-stream StreamingThinkScrubber (all 10 reasoning tag variants including Chinese tags and mm:think, split open/close tags across deltas, orphan closing tags, unterminated stream-start tags, and reset/flush boundaries for agent stream callbacks) is not ported to hermes-agent; Rust currently has only TTS-scoped <think> streaming stripping (crates/hermes-tools/src/tts_streaming/sanitizer.rs) and non-streaming closed-block stripping in hermes-desktop-gateway oneshot.",
+      "rationale": "crates/hermes-agent/src/provider/think_scrubber.rs hides all 10 reasoning tag variants at the start of a reply in streamed and whole OpenAI-style replies, including tags split across deltas and unterminated blocks. The upstream cases are not mapped one to one: orphan closing tags and blocks after the first visible text stay visible here, and there is no reset method because each stream has its own scrubber.",
       "rust_tests": [],
       "ticket": 924,
       "ledger": "docs/upstream-sync.md#subsystem-refresh-for-v0236",

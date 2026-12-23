@@ -148,6 +148,8 @@ struct LlmAttemptParams<'a> {
     active_model: &'a str,
     max_tokens: Option<u32>,
     inner_attempt: u32,
+    /// The last reply held only reasoning, so this request asks for the answer.
+    remind_to_answer: bool,
     api_start: Instant,
 }
 
@@ -209,6 +211,7 @@ impl RunMode {
         llm_span: &mut otel_genai::LlmSpanRecorder,
     ) -> LlmAttemptOutcome {
         if let Self::Streaming(driver) = self {
+            // Retries, and so every completion reminder, take the blocking path.
             if params.inner_attempt == 0 {
                 return call_streaming_attempt(agent, state, driver, params, llm_span).await;
             }
@@ -303,9 +306,15 @@ async fn call_blocking_attempt(
     state: &mut RunLoopState,
     params: &LlmAttemptParams<'_>,
 ) -> LlmAttemptOutcome {
+    // The reminder goes in a copy, so stored history never holds it.
+    let reminded = params.remind_to_answer.then(|| {
+        let mut ctx = state.ctx.clone();
+        AgentLoop::add_completion_reminder(ctx.get_messages_mut());
+        ctx
+    });
     match agent
         .call_llm_with_retry(
-            &state.ctx,
+            reminded.as_ref().unwrap_or(&state.ctx),
             &state.tool_schemas,
             params.turn_runtime_route,
             params.max_tokens,
