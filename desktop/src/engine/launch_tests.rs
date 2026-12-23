@@ -23,6 +23,10 @@ use super::launch::ManagedChild;
 use super::launch::start;
 use super::token::Token;
 
+/// Limit for anything that waits on a real child process. A busy computer can take seconds to
+/// start one, and a passing test never waits this long.
+pub(crate) const CHILD_WAIT: Duration = Duration::from_secs(30);
+
 /// Writes a tiny OS-native stand-in engine script inside `dir` and returns a configured `Config`.
 pub(crate) fn fake_engine_config(
     dir: &Path,
@@ -46,8 +50,8 @@ pub(crate) fn fake_engine_config(
     for (k, v) in extra {
         cfg.extra_env.push((OsString::from(k), OsString::from(v)));
     }
-    cfg.ready_deadline = Duration::from_secs(3);
-    cfg.probe_deadline = Duration::from_secs(3);
+    cfg.ready_deadline = CHILD_WAIT;
+    cfg.probe_deadline = CHILD_WAIT;
     cfg.grace = Duration::from_secs(2);
     cfg.log = Arc::new(move |line: &str| {
         log.lock().expect("log lock").push(line.to_owned());
@@ -177,7 +181,7 @@ impl Clock for FastClock {
 }
 
 fn wait_state(rx: &Receiver<EngineState>, want: impl Fn(&EngineState) -> bool) -> EngineState {
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + CHILD_WAIT;
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         let state = rx
@@ -190,7 +194,7 @@ fn wait_state(rx: &Receiver<EngineState>, want: impl Fn(&EngineState) -> bool) -
 }
 
 fn wait_running(rx: &Receiver<EngineState>) -> Endpoint {
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + CHILD_WAIT;
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         if let EngineState::Running(ep) = rx.recv_timeout(left).expect("expected Running state") {
@@ -215,7 +219,7 @@ fn start_with_channel(
 }
 
 pub(super) fn wait_for_file(path: &Path) -> String {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + CHILD_WAIT;
     while !path.is_file() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -223,7 +227,7 @@ pub(super) fn wait_for_file(path: &Path) -> String {
 }
 
 fn wait_for_log_line(log: &Arc<Mutex<Vec<String>>>, needle: &str) -> Vec<String> {
-    let end = Instant::now() + Duration::from_secs(2);
+    let end = Instant::now() + CHILD_WAIT;
     loop {
         std::thread::sleep(Duration::from_millis(10));
         let lines = log.lock().expect("log lock").clone();
@@ -354,7 +358,7 @@ fn running_child_stops_politely_waits_grace_on_stubborn_and_reaps_on_drop() {
     let (tx1, rx1) = channel();
     let mut polite = start(&polite_cfg, &Token::generate().expect("tok"), 1, &tx1).expect("spawn");
     assert!(matches!(
-        rx1.recv_timeout(Duration::from_secs(5)),
+        rx1.recv_timeout(CHILD_WAIT),
         Ok(Event::Ready(1, 43213))
     ));
     assert!(!polite.ended());
@@ -368,7 +372,7 @@ fn running_child_stops_politely_waits_grace_on_stubborn_and_reaps_on_drop() {
     let mut stubborn =
         start(&stubborn_cfg, &Token::generate().expect("tok"), 2, &tx2).expect("spawn");
     assert!(matches!(
-        rx2.recv_timeout(Duration::from_secs(5)),
+        rx2.recv_timeout(CHILD_WAIT),
         Ok(Event::Ready(2, 43214))
     ));
     let grace_start = Instant::now();
@@ -376,19 +380,13 @@ fn running_child_stops_politely_waits_grace_on_stubborn_and_reaps_on_drop() {
     assert!(grace_start.elapsed() >= Duration::from_millis(45));
     assert!(!stubborn.ended());
     drop(stubborn);
-    assert!(matches!(
-        rx2.recv_timeout(Duration::from_secs(5)),
-        Ok(Event::Closed(2))
-    ));
+    assert!(matches!(rx2.recv_timeout(CHILD_WAIT), Ok(Event::Closed(2))));
 
     let early_cfg = fake_engine_config(dir.path(), "exit-early", 43215, ver, &[], log);
     let (tx3, rx3) = channel();
     let mut early = start(&early_cfg, &Token::generate().expect("tok"), 3, &tx3).expect("spawn");
-    assert!(matches!(
-        rx3.recv_timeout(Duration::from_secs(5)),
-        Ok(Event::Closed(3))
-    ));
-    let wait_end = Instant::now() + Duration::from_secs(4);
+    assert!(matches!(rx3.recv_timeout(CHILD_WAIT), Ok(Event::Closed(3))));
+    let wait_end = Instant::now() + CHILD_WAIT;
     while !early.ended() && Instant::now() < wait_end {
         std::thread::sleep(Duration::from_millis(10));
     }

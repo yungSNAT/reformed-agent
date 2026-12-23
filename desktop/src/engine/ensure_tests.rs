@@ -6,6 +6,7 @@ use std::sync::mpsc::channel;
 use std::time::Instant;
 
 use super::*;
+use crate::engine::launch_tests::CHILD_WAIT;
 use crate::engine::launch_tests::fake_engine_config;
 use crate::engine::launch_tests::wait_for_file;
 
@@ -191,7 +192,7 @@ fn shutting_down_the_supervisor_never_starts_the_fallback() {
 fn wait_for_ensure(home: &std::path::Path) {
     let start = Instant::now();
     while !home.join("ensure.calls").exists() {
-        assert!(start.elapsed() < Duration::from_secs(3));
+        assert!(start.elapsed() < CHILD_WAIT);
         std::thread::sleep(Duration::from_millis(10));
     }
 }

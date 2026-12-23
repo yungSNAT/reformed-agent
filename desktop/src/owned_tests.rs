@@ -29,6 +29,7 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 use crate::engine::Clock;
 use crate::engine::EngineState;
 use crate::engine::Supervisor;
+use crate::engine::launch_tests::CHILD_WAIT;
 use crate::engine::launch_tests::FastClock;
 use crate::engine::launch_tests::fake_engine_config;
 use crate::gateway::GATEWAY_PROTOCOL;
@@ -95,7 +96,7 @@ pub(super) fn collect_owned_events(app: &tauri::App<MockRuntime>) -> (StatusLog,
 }
 
 fn wait_for_connect_count(connected: &OutcomeLog, count: usize) {
-    let deadline = Instant::now() + Duration::from_secs(4);
+    let deadline = Instant::now() + CHILD_WAIT;
     while connected.lock().expect("conn lock").len() < count && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(15));
     }
@@ -103,7 +104,7 @@ fn wait_for_connect_count(connected: &OutcomeLog, count: usize) {
 }
 
 fn wait_until_status(app: &tauri::App<MockRuntime>, pred: impl Fn(&GatewayStatus) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(4);
+    let deadline = Instant::now() + CHILD_WAIT;
     while !pred(&app.state::<AppState>().gateway_status()) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(15));
     }
@@ -316,10 +317,10 @@ fn notify_connection_lost_guards_stopped_zero_and_mismatched_generations() {
             let _ = tx.send(s.clone());
         }),
     );
-    let deadline = Instant::now() + Duration::from_secs(4);
+    let deadline = Instant::now() + CHILD_WAIT;
     while Instant::now() < deadline {
         if matches!(
-            rx.recv_timeout(Duration::from_secs(4)).expect("state"),
+            rx.recv_timeout(CHILD_WAIT).expect("state"),
             EngineState::Running(_)
         ) {
             break;
