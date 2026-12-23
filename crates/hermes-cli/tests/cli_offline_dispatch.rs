@@ -1925,3 +1925,41 @@ async fn update_names_the_installed_version_before_an_unreachable_check_fails() 
     );
     assert!(stderr.contains("Update check HTTP error"), "{stderr}");
 }
+
+/// The WhatsApp hints name the command that a default build installs.
+#[tokio::test]
+async fn whatsapp_hints_name_the_installed_command() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let home = sandbox.path().join("hermes");
+    std::fs::create_dir_all(&home).unwrap();
+    let answers = sandbox.path().join("answers");
+    std::fs::write(&answers, "fixture-phone\nfixture-business\nfixture-token\n").unwrap();
+
+    let setup = "Run `reformed whatsapp setup` to configure.";
+    let status = "Run `reformed whatsapp status` to verify.";
+    for (config, action, hint) in [
+        (None, "status", setup),
+        (Some("platforms: {}\n"), "status", setup),
+        (Some("platforms: {}\n"), "setup", status),
+    ] {
+        let path = home.join("config.yaml");
+        match config {
+            Some(text) => std::fs::write(&path, text).unwrap(),
+            None => assert!(!path.exists()),
+        }
+        let output = tokio::time::timeout(
+            QUERY_TIMEOUT,
+            isolated_hermes(sandbox.path())
+                .env("HTTPS_PROXY", "http://127.0.0.1:0")
+                .args(["whatsapp", action])
+                .stdin(std::fs::File::open(&answers).unwrap())
+                .output(),
+        )
+        .await
+        .expect("whatsapp command timed out")
+        .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{output:?}");
+        assert!(stdout.contains(hint), "{config:?} {action}: {stdout}");
+    }
+}

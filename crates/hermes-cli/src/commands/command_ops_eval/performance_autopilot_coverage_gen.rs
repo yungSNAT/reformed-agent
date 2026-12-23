@@ -213,7 +213,7 @@ async fn contextlattice_preflight_against_mock_servers() {
     // Healthy server.
     let server = MockServer::start().await;
     Mock::given(method("GET"))
-        .and(wiremock::matchers::path("/health"))
+        .and(wiremock::matchers::path("/secret-token/health"))
         .respond_with(
             ResponseTemplate::new(200)
                 .set_body_json(serde_json::json!({"ok": true, "telemetry": {"queueDepth": 3}})),
@@ -221,7 +221,7 @@ async fn contextlattice_preflight_against_mock_servers() {
         .mount(&server)
         .await;
     Mock::given(method("POST"))
-        .and(wiremock::matchers::path("/memory/search"))
+        .and(wiremock::matchers::path("/secret-token/memory/search"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "degraded": false,
             "retrieval_debug": {"route_owner_class": "rust", "source_counts": {"topic": 1}},
@@ -231,12 +231,13 @@ async fn contextlattice_preflight_against_mock_servers() {
         .await;
     let uri = server.uri();
     {
-        let _guard = EnvGuard::set("CONTEXTLATTICE_ORCHESTRATOR_URL", &format!("{uri}/"));
-        assert_eq!(contextlattice_orchestrator_url(), uri);
+        let base = format!("{uri}/secret-token");
+        let _guard = EnvGuard::set("CONTEXTLATTICE_ORCHESTRATOR_URL", &format!("{base}/"));
+        assert_eq!(contextlattice_orchestrator_url(), base);
         let sec = contextlattice_preflight_section().await;
         assert_eq!(
             sec["command"],
-            format!("GET {uri}/health + POST {uri}/memory/search")
+            format!("GET {uri}/<redacted>/health + POST {uri}/<redacted>/memory/search")
         );
         assert_eq!(sec["ok"], true);
         assert_eq!(sec["exit_code"], 0);
@@ -285,6 +286,7 @@ async fn contextlattice_preflight_against_mock_servers() {
             .as_str()
             .unwrap()
             .starts_with("search_json_parse_failed"));
+        assert!(!payload["warnings"].to_string().contains("http://"));
     }
 
     // Server returning HTTP errors.
@@ -315,19 +317,23 @@ async fn contextlattice_preflight_against_mock_servers() {
             .as_str()
             .unwrap()
             .starts_with("search_request_failed"));
+        assert!(!payload["warnings"].to_string().contains("http://"));
         assert_eq!(payload["status"]["queue"]["pendingTotal"], 0);
     }
 
     // HTTP client construction failure preserves failed-preflight error report.
     {
-        let _guard = EnvGuard::set("CONTEXTLATTICE_ORCHESTRATOR_URL", "http://127.0.0.1:8075");
+        let _guard = EnvGuard::set(
+            "CONTEXTLATTICE_ORCHESTRATOR_URL",
+            "http://127.0.0.1:8075/secret-token",
+        );
         let sec = contextlattice_preflight_section_with_client::<&str>(Err(
             "simulated client init failure",
         ))
         .await;
         assert_eq!(
             sec["command"],
-            "GET http://127.0.0.1:8075/health + POST http://127.0.0.1:8075/memory/search"
+            "GET http://127.0.0.1:8075/<redacted>/health + POST http://127.0.0.1:8075/<redacted>/memory/search"
         );
         assert_eq!(sec["exit_code"], -1);
         assert_eq!(sec["ok"], false);
