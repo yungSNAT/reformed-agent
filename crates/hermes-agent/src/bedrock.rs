@@ -18,6 +18,8 @@ use hermes_core::{
     StreamChunk, StreamDelta, ToolCall, ToolCallDelta, ToolSchema, UsageStats,
 };
 
+use crate::sse_buffer::{read_bounded_error_body, MAX_ERROR_BODY_BYTES};
+
 mod tool_id_repair;
 use tool_id_repair::BedrockStreamState;
 pub use tool_id_repair::{
@@ -192,10 +194,7 @@ impl BedrockProvider {
         })?;
         let status = response.status();
         if !status.is_success() {
-            let payload = response
-                .text()
-                .await
-                .unwrap_or_else(|err| format!("<body read failed: {err}>"));
+            let payload = read_bounded_error_body(response, MAX_ERROR_BODY_BYTES).await;
             return Err(map_bedrock_error(status.as_u16(), &payload));
         }
         Ok(response)
