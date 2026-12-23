@@ -30,6 +30,8 @@ Run the setup wizard:
 reformed setup
 ```
 
+For most providers, setup at a terminal offers to test a key you type with one short request. If the test fails, you can type another key or keep the one you entered.
+
 Or set the model directly as `<provider>:<model>`:
 
 ```bash

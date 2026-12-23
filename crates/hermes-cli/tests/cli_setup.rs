@@ -5,14 +5,14 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines};
-use tokio::process::{ChildStdin, ChildStdout};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, Lines};
+use tokio::process::ChildStdout;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 async fn select(
     menu: &mut Lines<BufReader<ChildStdout>>,
-    input: &mut ChildStdin,
+    input: &mut (impl AsyncWrite + Unpin),
     label_prefix: &str,
 ) -> String {
     let mut observed = String::new();
@@ -658,6 +658,142 @@ async fn run_authenticated_setup(
     })
     .await
     .expect("authenticated setup timed out")
+}
+
+/// Opens a terminal for a child's input and returns the end the test types into.
+#[cfg(unix)]
+fn terminal_input() -> (std::fs::File, Stdio) {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    use std::ptr::null_mut;
+
+    let (mut typing, mut terminal) = (-1, -1);
+    // SAFETY: both descriptors are valid for writes, and null asks for the defaults.
+    let opened = unsafe {
+        libc::openpty(
+            &mut typing,
+            &mut terminal,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+        )
+    };
+    assert_eq!(opened, 0, "{}", std::io::Error::last_os_error());
+    // SAFETY: openpty succeeded, so both descriptors are open and owned only here.
+    let (typing, terminal) =
+        unsafe { (OwnedFd::from_raw_fd(typing), OwnedFd::from_raw_fd(terminal)) };
+    (typing.into(), terminal.into())
+}
+
+/// Runs quick setup with a terminal for input. Nothing can reach a real provider.
+#[cfg(unix)]
+async fn setup_at_a_terminal(
+    home: &std::path::Path,
+    provider: &str,
+    before_model: &[u8],
+    after_model: &[u8],
+) -> String {
+    let proxy = MockServer::start().await;
+    let (typing, terminal) = terminal_input();
+    let mut typing = tokio::fs::File::from_std(typing);
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let mut child = isolated_hermes::isolated_hermes(home)
+            .env("HTTP_PROXY", proxy.uri())
+            .env("HTTPS_PROXY", proxy.uri())
+            .env("NO_PROXY", "127.0.0.1")
+            // Refuses every address that is not on this computer.
+            .env("HERMES_CLOUD_ESCALATION", "never")
+            .arg("setup")
+            .stdin(terminal)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut menu = BufReader::new(child.stdout.take().unwrap()).lines();
+        select(&mut menu, &mut typing, "Quick setup").await;
+        select(&mut menu, &mut typing, provider).await;
+        typing.write_all(before_model).await.unwrap();
+        let mut stdout = select(&mut menu, &mut typing, "Custom model ID").await;
+        typing.write_all(after_model).await.unwrap();
+        menu.into_inner().read_to_string(&mut stdout).await.unwrap();
+        assert!(child.wait().await.unwrap().success(), "{stdout}");
+        stdout
+    })
+    .await
+    .expect("setup timed out")
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_accepted_key_keeps_its_address_when_config_is_overwritten() {
+    let gateway = MockServer::start().await;
+    let reply = serde_json::json!({
+        "id": "1",
+        "object": "chat.completion",
+        "model": "fixture-model",
+        "choices": [{
+            "index": 0,
+            "message": {"role": "assistant", "content": "ok"},
+            "finish_reason": "stop"
+        }]
+    });
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(reply))
+        .expect(1)
+        .mount(&gateway)
+        .await;
+    let sandbox = tempfile::tempdir().unwrap();
+    let config_path = sandbox.path().join("hermes/config.yaml");
+    let saved = format!("{}/v1", gateway.uri());
+    std::fs::create_dir_all(config_path.parent().unwrap()).unwrap();
+    let config = format!("llm_providers:\n  deepseek:\n    base_url: {saved}\n");
+    std::fs::write(&config_path, config).unwrap();
+
+    // Test the key, no vault, then overwrite config.yaml.
+    let answers = b"fixture-key\ny\nn\n";
+    let stdout =
+        setup_at_a_terminal(sandbox.path(), "DeepSeek", answers, b"fixture-model\ny\n").await;
+
+    assert!(
+        stdout.contains("DeepSeek at 127.0.0.1 accepted the key."),
+        "{stdout}"
+    );
+    let config = hermes_config::load_user_config_file(&config_path).unwrap();
+    let deepseek = &config.llm_providers["deepseek"];
+    assert_eq!(deepseek.api_key.as_deref(), Some("fixture-key"));
+    assert_eq!(deepseek.base_url.as_deref(), Some(saved.as_str()));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn setup_at_a_terminal_offers_to_test_the_key_before_saving_it() {
+    let sandbox = tempfile::tempdir().unwrap();
+    // No sign-in, first key, test it, second key, keep it, no vault.
+    let answers = b"n\nfixture-first-key\ny\nfixture-second-key\n\nn\n";
+    let stdout = setup_at_a_terminal(
+        sandbox.path(),
+        "OpenAI (OAuth/API key)",
+        answers,
+        b"fixture-model\n",
+    )
+    .await;
+
+    assert!(
+        stdout.contains("Test this key with OpenAI now?"),
+        "{stdout}"
+    );
+    assert_eq!(
+        stdout.matches("Could not confirm the key.").count(),
+        2,
+        "{stdout}"
+    );
+    assert!(stdout.contains("cloud_escalation=never"), "{stdout}");
+    assert!(!stdout.contains("fixture-first-key"), "{stdout}");
+    let config =
+        hermes_config::load_user_config_file(&sandbox.path().join("hermes/config.yaml")).unwrap();
+    assert_eq!(
+        config.llm_providers["openai"].api_key.as_deref(),
+        Some("fixture-second-key")
+    );
 }
 
 #[tokio::test]

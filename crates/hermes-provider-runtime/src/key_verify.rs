@@ -248,7 +248,8 @@ pub(crate) async fn verify_built_provider(
     let deadline = Duration::from_secs(timeout_secs);
     match tokio::time::timeout(
         deadline,
-        provider.chat_completion(&probe, &[], Some(1), Some(0.0), Some(&model), None),
+        // Some APIs refuse fewer than 16 output tokens, and newer models refuse a temperature.
+        provider.chat_completion(&probe, &[], Some(16), None, Some(&model), None),
     )
     .await
     {
