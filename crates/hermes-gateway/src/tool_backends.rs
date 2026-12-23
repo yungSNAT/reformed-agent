@@ -78,7 +78,7 @@ const DEFAULT_CLARIFY_TIMEOUT_SECS: u64 = 300;
 /// receiver, letting the TUI / gateway respond asynchronously.
 ///
 /// The caller side owns a cloned [`ClarifyDispatcher`] which it uses to
-/// fulfil the pending request (see [`ClarifyDispatcher::respond`]). If no
+/// fulfil the pending request (see [`PendingClarify::respond`]). If no
 /// response arrives within the configured timeout, the tool returns an
 /// `ExecutionFailed` error so the agent loop can retry or abandon.
 pub struct ChannelClarifyBackend {
