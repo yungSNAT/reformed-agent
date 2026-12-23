@@ -44,9 +44,12 @@ use crate::chat::{ready, Chat, Conn, Origin, Outgoing, Reply, RpcError};
 use crate::{ATTACH_MAX_MESSAGE_BYTES, CANONICAL_PROTOCOL, TOKEN_ENV};
 
 /// Environment variables a child inherits; `LC_` and `XDG_` names too. Nothing else, so no
-/// provider key or Hermes setting of this process reaches a child unless the child's own `.env`
-/// sets it.
-const ALLOWED_ENV: [&str; 25] = [
+/// provider key or other Hermes setting of this process reaches a child unless the child's own
+/// `.env` sets it. The 2 Hermes names carry the cloud limit and the managed settings, which hold
+/// for every profile.
+const ALLOWED_ENV: [&str; 27] = [
+    "HERMES_CLOUD_ESCALATION",
+    "HERMES_MANAGED_DIR",
     "PATH",
     "HOME",
     "USER",
@@ -860,6 +863,21 @@ mod tests {
             axum::http::HeaderValue::from_static("Local"),
         );
         assert_eq!(child_origin(&headers), Origin::Remote);
+    }
+
+    /// The parent's cloud limit and managed settings hold for a named profile too, and nothing
+    /// else of Hermes reaches it.
+    #[test]
+    fn a_child_inherits_the_cloud_limit_and_the_managed_folder() {
+        assert!(allowed_env("HERMES_CLOUD_ESCALATION"));
+        assert!(allowed_env("HERMES_MANAGED_DIR"));
+        for name in ["HERMES_HOME", "HERMES_MODEL", "OPENAI_API_KEY"] {
+            assert!(!allowed_env(name), "{name}");
+        }
+        // Windows takes a name in any case, and programs there change it.
+        for name in ["SYSTEMROOT", "Path", "hermes_cloud_escalation"] {
+            assert_eq!(allowed_env(name), cfg!(windows), "{name}");
+        }
     }
 
     /// A child admits host reads only when its parent's dial says exactly `1`.
