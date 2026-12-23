@@ -396,6 +396,7 @@ mod non_anthropic_cache_pricing_tests {
             "deepseek:deepseek-flash",
             "deepseek:deepseek-v4-flash",
             "deepseek:deepseek-v4-flash-vision-exp",
+            "deepseek:DeepSeek-V4.1-Flash-1214",
             "deepseek:deepseek-chat",
             "deepseek:deepseek-reasoner",
             "deepseek:deepseek-v4-pro",

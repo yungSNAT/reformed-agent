@@ -101,7 +101,8 @@ const OFFICIAL_PRICING_ROWS: &[SnapshotRateRow] = &[
     // hours cost half as much.
     ("deepseek", "deepseek-flash", 0.30, 1.20, Some(0.006), None),
     ("deepseek", "deepseek-v4-pro", 1.32, 3.96, Some(0.044), None),
-    // Older names, all billed as `deepseek-flash`. DeepSeek still accepts the first 2.
+    // Other names for `deepseek-flash`, billed the same: the version it serves, 1 older name that
+    // still works, and 2 retired ones. A row also covers longer names that contain it.
     (
         "deepseek",
         "deepseek-v4-flash",
@@ -112,7 +113,7 @@ const OFFICIAL_PRICING_ROWS: &[SnapshotRateRow] = &[
     ),
     (
         "deepseek",
-        "deepseek-v4-flash-vision-exp",
+        "deepseek-v4.1-flash",
         0.30,
         1.20,
         Some(0.006),
