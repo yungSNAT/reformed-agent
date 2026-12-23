@@ -39,17 +39,19 @@ pub fn minimax_entry<'a>(
 
 /// Moves the person's reasoning setting into the fields MiniMax documents for
 /// its Anthropic format. With no setting, M3 is asked to think, as it does by
-/// default on chat completions; the other models always think.
+/// default on chat completions; the other models think by default.
 pub(crate) fn apply_minimax_messages_reasoning(
     body: &mut Value,
     model: &str,
     extra_body: Option<&Value>,
 ) {
     let m3 = is_minimax_m3(model);
-    let takes_effort = matches!(
-        minimax_model_name(model).as_str(),
-        "minimax-m4" | "minimax-m4-highspeed" | "minimax-m3.1-flash"
-    );
+    let deepseek_flash = minimax_model_name(model) == "deepseek-flash";
+    let takes_effort = deepseek_flash
+        || matches!(
+            minimax_model_name(model).as_str(),
+            "minimax-m4" | "minimax-m4-highspeed" | "minimax-m3.1-flash"
+        );
     if !m3 && !takes_effort {
         return;
     }
@@ -63,10 +65,11 @@ pub(crate) fn apply_minimax_messages_reasoning(
         return;
     }
     let off = enabled == Some(false) || effort.as_deref() == Some("none");
-    // Only M3 can stop thinking. The others reject `disabled`, so for them
-    // `off` becomes the lowest effort.
-    body["thinking"] = json!({"type": if off && m3 { "disabled" } else { "adaptive" }});
-    if !takes_effort {
+    // Only M3 and DeepSeek-Flash can stop thinking. The others reject
+    // `disabled`, so for them `off` becomes the lowest effort.
+    let disabled = off && (m3 || deepseek_flash);
+    body["thinking"] = json!({"type": if disabled { "disabled" } else { "adaptive" }});
+    if disabled || !takes_effort {
         return;
     }
     let wanted = if off { Some("none") } else { effort.as_deref() };
@@ -132,6 +135,16 @@ mod tests {
                 "MiniMax-M4",
                 json!({"reasoning_effort": "sideways"}),
                 json!({"thinking": adaptive}),
+            ),
+            (
+                "DeepSeek-Flash",
+                json!({"reasoning": {"enabled": false}}),
+                json!({"thinking": {"type": "disabled"}}),
+            ),
+            (
+                "DeepSeek-Flash",
+                json!({"reasoning_effort": "low"}),
+                json!({"thinking": adaptive, "output_config": {"effort": "low"}}),
             ),
             ("MiniMax-M3", json!({}), json!({"thinking": adaptive})),
             (
