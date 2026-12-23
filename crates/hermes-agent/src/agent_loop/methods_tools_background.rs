@@ -1223,7 +1223,15 @@ impl AgentLoop {
             ("skill_manage", skills),
         ] {
             if let Some(entry) = self.tool_registry.get(name).filter(|_| enabled) {
-                tools.register(name, entry.schema.clone(), entry.handler.clone());
+                let handler = entry.handler.clone();
+                tools.register(
+                    name,
+                    entry.schema.clone(),
+                    Arc::new(move |args| {
+                        refuse_review_loss(name, &args)?;
+                        handler(args)
+                    }),
+                );
             }
         }
         tools
@@ -1272,6 +1280,18 @@ impl AgentLoop {
         if todo_markers > 0 {
             tracing::debug!(todo_markers, "Hydrated todo markers from prior context");
         }
+    }
+}
+
+/// The review runs with nobody watching, so it may add a memory and create or update a
+/// skill, but not rewrite or remove a memory or delete a skill.
+fn refuse_review_loss(tool: &str, args: &Value) -> Result<(), ToolError> {
+    match (tool, args["action"].as_str()) {
+        ("memory", Some(action @ ("replace" | "remove")))
+        | ("skill_manage", Some(action @ "delete")) => Err(ToolError::ExecutionFailed(format!(
+            "A background review may not use {tool} action '{action}'. Nothing was changed."
+        ))),
+        _ => Ok(()),
     }
 }
 
