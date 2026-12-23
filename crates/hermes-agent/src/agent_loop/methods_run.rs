@@ -79,6 +79,17 @@ impl AgentLoop {
     /// of this session already spent `max_cost_usd`; `None` when it may start.
     fn session_cap_refusal(&self, messages: &[Message]) -> Option<AgentResult> {
         let limit = self.config.max_cost_usd?;
+        if self.session_spend_unconfirmed.load(Ordering::Relaxed) {
+            let mut messages = messages.to_vec();
+            messages.push(Message::system(
+                "Summary spend is unconfirmed. Check provider usage before continuing.",
+            ));
+            return Some(AgentResult {
+                messages,
+                session_cost_usd: None,
+                ..AgentResult::default()
+            });
+        }
         let spent = self.session_spent_usd();
         (spent >= limit).then(|| {
             let mut messages = messages.to_vec();

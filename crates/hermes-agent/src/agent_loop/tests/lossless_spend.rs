@@ -101,7 +101,10 @@ fn a_summary_keeps_the_configured_provider_when_the_reply_echoes_the_wire_model(
     let store = crate::SessionPersistence::new(home.path());
     assert_eq!(store.session_spend_usd(session).unwrap(), 0.0);
     let mut state = block_on(compacted_run(&agent, &home));
-    assert_eq!(agent.summary_pricing_model(&state, "substitute"), "substitute");
+    assert_eq!(
+        agent.summary_pricing_model(&state, "substitute"),
+        "substitute"
+    );
     block_on(agent.finish_lossless_compaction(&mut state));
     assert_eq!(provider.requests(true).len(), 1);
     assert_eq!(state.reported_cost(), Some(expected));
@@ -399,4 +402,67 @@ async fn cancelled_capped_summaries_keep_the_archive_and_unconfirmed_spend() {
             .to_string()
             .contains("unconfirmed spend"));
     }
+}
+
+#[tokio::test]
+async fn summary_spend_and_unconfirmed_flag_survive_an_error_turn() {
+    struct FailMainProvider(Arc<SummaryScript>);
+
+    #[async_trait::async_trait]
+    impl LlmProvider for FailMainProvider {
+        async fn chat_completion(
+            &self,
+            messages: &[Message],
+            tools: &[ToolSchema],
+            max_tokens: Option<u32>,
+            temperature: Option<f64>,
+            model: Option<&str>,
+            extra_body: Option<&serde_json::Value>,
+        ) -> Result<hermes_core::LlmResponse, AgentError> {
+            if max_tokens == Some(2048) {
+                self.0
+                    .chat_completion(messages, tools, max_tokens, temperature, model, extra_body)
+                    .await
+            } else {
+                Err(AgentError::LlmApi("provider down".into()))
+            }
+        }
+
+        fn chat_completion_stream(
+            &self,
+            _messages: &[Message],
+            _tools: &[ToolSchema],
+            _max_tokens: Option<u32>,
+            _temperature: Option<f64>,
+            _model: Option<&str>,
+            _extra_body: Option<&serde_json::Value>,
+        ) -> BoxStream<'static, Result<StreamChunk, AgentError>> {
+            futures::stream::once(async { Err(AgentError::LlmApi("provider down".into())) }).boxed()
+        }
+    }
+
+    let session = "summary-err-turn";
+    let script =
+        SummaryScript::with_summary_usage(good_summary, None, Some(summary_usage(Some(0.2))));
+    let provider = Arc::new(FailMainProvider(script.clone()));
+    let (agent, home) = summary_agent(summary_budget(session), ToolRegistry::new(), provider);
+    let mut state = compacted_run(&agent, &home).await;
+    state.record_usage(&summary_usage(Some(0.2)));
+    state.session_cost_usd = 0.2;
+    agent.finish_lossless_compaction(&mut state).await;
+    let res = agent.run_unified_loop(&mut state, &RunMode::Blocking).await;
+    assert!(matches!(res, Err(AgentError::LlmApi(_))), "{res:?}");
+    assert_eq!(agent.last_run_known_cost_usd(), 0.2);
+    assert!(agent.last_run_spend_unconfirmed());
+    let refused = agent
+        .run(vec![Message::user("continue")], None)
+        .await
+        .unwrap();
+    assert!(!refused.finished_naturally);
+    assert_eq!(refused.session_cost_usd, None);
+    assert!(refused
+        .messages
+        .last()
+        .and_then(|m| m.content.as_deref())
+        .is_some_and(|text| text.contains("unconfirmed")));
 }

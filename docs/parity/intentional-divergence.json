@@ -619,7 +619,8 @@
       "rationale": "Reformed Agent does not load Python context-engine plugins; `context.engine` selects built-in `lossless` (or aliases `lcm` and `lcm-x`), and any other value logs a warning and falls back to built-in `compressor`.",
       "path_prefixes": [
         "crates/hermes-agent/src/context/lossless.rs",
-        "crates/hermes-agent/src/context_engine.rs"
+        "crates/hermes-agent/src/context/lossless/",
+        "crates/hermes-config/src/config/context_engine.rs"
       ]
     }
   ]

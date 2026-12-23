@@ -218,6 +218,23 @@ fn a_rewrite_keeps_the_header_line_and_the_archive_list() {
         messages[0].content.as_deref(),
         Some(format!("{HEADER}\n> Updated summary.\nHeuristic.").as_str())
     );
+
+    // Trailing blockquote with no heuristic line leaves no stray old line or blank newline.
+    let mut trailing = vec![summary_message(&format!("{HEADER}\n> Old only."))];
+    assert!(rewrite(&mut trailing, 0, "New only."));
+    assert_eq!(
+        trailing[0].content.as_deref(),
+        Some(format!("{HEADER}\n> New only.").as_str())
+    );
+    // An oversized previous summary never starves new messages out of the prompt.
+    let huge = vec![
+        Message {
+            name: Some(SUMMARY_NAME.into()),
+            ..summary_message(&"x".repeat(TOTAL_CHARS + 500))
+        },
+        Message::user("newest turn"),
+    ];
+    assert!(transcript(&huge).contains("newest turn"));
 }
 
 /// A model summary written as the sections and archive list the heuristic

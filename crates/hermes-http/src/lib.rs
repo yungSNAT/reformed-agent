@@ -1070,16 +1070,18 @@ fn finish_gateway_run(
     agent: &AgentLoop,
     result: Result<hermes_core::AgentResult, AgentError>,
 ) -> Result<String, GatewayError> {
+    ctx.record_session_spend(
+        result
+            .as_ref()
+            .ok()
+            .and_then(|r| r.session_cost_usd)
+            .or_else(|| Some(agent.last_run_known_cost_usd())),
+        agent.last_run_spend_unconfirmed(),
+    );
     let result = result.map_err(|e| {
         hermes_telemetry::record_error();
         GatewayError::Platform(e.to_string())
     })?;
-    ctx.record_session_spend(
-        result
-            .session_cost_usd
-            .or_else(|| Some(agent.last_run_known_cost_usd())),
-        agent.last_run_spend_unconfirmed(),
-    );
     persist_gateway_result(
         ctx.home.as_deref().or(config.home_dir.as_deref()),
         &ctx.session_key,

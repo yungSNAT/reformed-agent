@@ -16,28 +16,41 @@ impl AgentLoop {
         state: &mut RunLoopState,
         mode: &RunMode,
     ) -> Result<AgentResult, AgentError> {
-        let mut result = loop {
-            if let Some(early) = self.prepare_turn_or_stop(state, mode).await? {
-                break early;
+        self.last_run_known_cost_usd
+            .store(0.0_f64.to_bits(), Ordering::Relaxed);
+        self.last_run_spend_unconfirmed
+            .store(false, Ordering::Relaxed);
+        let outcome: Result<AgentResult, AgentError> = async {
+            loop {
+                if let Some(early) = self.prepare_turn_or_stop(state, mode).await? {
+                    break Ok(early);
+                }
+                let (response, turn_governor_runtime) =
+                    match self.execute_llm_turn(state, mode).await {
+                        LlmTurnOutcome::Response {
+                            response,
+                            turn_governor_runtime,
+                        } => (response, turn_governor_runtime),
+                        LlmTurnOutcome::EarlyReturn(res) => break res,
+                    };
+                if let Some(res) = self
+                    .dispatch_turn_response(state, mode, response, turn_governor_runtime)
+                    .await
+                {
+                    break res;
+                }
             }
-            let (response, turn_governor_runtime) = match self.execute_llm_turn(state, mode).await {
-                LlmTurnOutcome::Response {
-                    response,
-                    turn_governor_runtime,
-                } => (response, turn_governor_runtime),
-                LlmTurnOutcome::EarlyReturn(res) => break res?,
-            };
-            if let Some(res) = self
-                .dispatch_turn_response(state, mode, response, turn_governor_runtime)
-                .await
-            {
-                break res?;
-            }
-        };
+        }
+        .await;
         self.last_run_known_cost_usd
             .store(state.session_cost_usd.to_bits(), Ordering::Relaxed);
         self.last_run_spend_unconfirmed
             .store(state.summary_spend_unconfirmed, Ordering::Relaxed);
+        if state.summary_spend_unconfirmed {
+            self.session_spend_unconfirmed
+                .store(true, Ordering::Relaxed);
+        }
+        let mut result = outcome?;
         if state.summary_spend_unconfirmed {
             result.session_cost_usd = None;
             if let Some(usage) = &mut result.usage {

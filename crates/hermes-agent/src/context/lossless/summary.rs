@@ -68,11 +68,14 @@ fn transcript(replaced: &[Message]) -> String {
     let (summaries, messages): (Vec<&Message>, Vec<&Message>) = replaced
         .iter()
         .partition(|m| m.name.as_deref() == Some(SUMMARY_NAME));
-    let previous = summaries
+    let previous: String = summaries
         .iter()
         .filter_map(|m| m.content.as_deref())
         .collect::<Vec<_>>()
-        .join("\n\n");
+        .join("\n\n")
+        .chars()
+        .take(TOTAL_CHARS / 2)
+        .collect();
     let mut room = TOTAL_CHARS.saturating_sub(previous.chars().count());
     let mut kept = Vec::new();
     for message in messages.iter().rev() {
@@ -161,16 +164,21 @@ pub(crate) fn rewrite(messages: &mut [Message], at: usize, body: &str) -> bool {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    // Replace any prior model-summary blockquote so successive compactions
-    // never crowd out newly replaced messages past `TOTAL_CHARS`.
+    // Replace any prior model-summary blockquote so repeated rewrites of the
+    // same summary message never stack old model lines ahead of the heuristic body.
     let mut remainder = rest;
-    while let Some((first, tail)) = remainder.split_once('\n') {
+    while !remainder.is_empty() {
+        let (first, tail) = remainder.split_once('\n').unwrap_or((remainder, ""));
         if !first.starts_with("> ") {
             break;
         }
         remainder = tail;
     }
-    let text = format!("{header}\n{body}\n{remainder}");
+    let text = if remainder.is_empty() {
+        format!("{header}\n{body}")
+    } else {
+        format!("{header}\n{body}\n{remainder}")
+    };
     summary.content = Some(text);
     true
 }

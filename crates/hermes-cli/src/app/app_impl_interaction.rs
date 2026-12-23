@@ -684,8 +684,26 @@ impl App {
             .await;
         // Counted here, not when a result is applied: objective continuations
         // and quorum voters never apply theirs.
-        if let Ok(result) = &result {
-            self.count_run_cost(result);
+        match &result {
+            Ok(result) => {
+                if result.session_cost_usd.is_some() {
+                    self.count_run_cost(result);
+                } else {
+                    let known = self.agent.last_run_known_cost_usd();
+                    if known.is_finite() && known > 0.0 {
+                        self.session_cost_usd += known;
+                    }
+                }
+            }
+            Err(_) => {
+                let known = self.agent.last_run_known_cost_usd();
+                if known.is_finite() && known > 0.0 {
+                    self.session_cost_usd += known;
+                }
+            }
+        }
+        if self.agent.last_run_spend_unconfirmed() {
+            self.agent.set_session_spend_unconfirmed(true);
         }
         result
     }
