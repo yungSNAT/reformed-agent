@@ -126,8 +126,8 @@ async fn debug_share_without_a_terminal_refuses_unless_told_yes() {
     for expected in [
         report.as_str(),
         "last 37 log lines",
-        "paste.rs, a public page that anyone with the link can read",
-        "cannot take it down",
+        "paste.rs, a public page that anyone with the link can read or delete",
+        "does not delete it for you",
     ] {
         assert!(stdout.contains(expected), "{expected}: {stdout}");
     }
@@ -176,6 +176,8 @@ async fn an_old_share_link_is_forgotten_without_claiming_the_page_is_gone() {
     let expected =
         "Removed 1 old share link(s) from this computer. This does not delete the shared pages.";
     assert!(stdout.contains(expected), "{stdout}");
+    let command = " -X DELETE https://paste.example.invalid/old";
+    assert!(stdout.contains(command), "{stdout}");
     assert!(!links.exists());
     assert_eq!(proxy.requests(), Vec::<String>::new());
 }

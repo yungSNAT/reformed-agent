@@ -623,7 +623,7 @@ pub struct DashboardArgs {
 
 #[derive(Debug, Clone, Args)]
 pub struct DebugArgs {
-    /// Action: "share" (asks, then uploads to a public page that `reformed` cannot take down),
+    /// Action: "share" (asks, then uploads to a public page that `reformed` does not delete),
     /// "delete" or "list" (reports on this computer). Omit it to save a report and upload nothing.
     pub action: Option<String>,
     /// Report file on this computer to remove with "delete".
