@@ -847,13 +847,13 @@ jobs:
           - runner: macos-latest
             target: x86_64-apple-darwin
     # Hosted Macs are scarce, so a pull request takes one here only when it needs it. One
-    # with no Rust change does not, and macos-test builds the Apple silicon program unless
-    # the change is release sensitive.
+    # with no Rust change does not. Nor does an Apple silicon build that is not release
+    # sensitive, because macos-test's linked-home test builds and starts that program.
     runs-on: >-
-      ${{ github.event_name == 'pull_request' && needs.changes.result == 'success' &&
-      (needs.changes.outputs.rust_changed == 'false' ||
-      (matrix.target == 'aarch64-apple-darwin' && needs.changes.outputs.release_sensitive == 'false')) &&
-      'ubuntu-latest' || matrix.runner }}
+      ${{ (github.event_name != 'pull_request' || needs.changes.result != 'success' ||
+      (needs.changes.outputs.rust_changed != 'false' &&
+      (matrix.target != 'aarch64-apple-darwin' || needs.changes.outputs.release_sensitive != 'false'))) &&
+      matrix.runner || 'ubuntu-latest' }}
     timeout-minutes: 60
     env:
       CARGO_INCREMENTAL: 0
@@ -960,11 +960,6 @@ jobs:
           cargo test --locked --no-fail-fast --lib -p hermes-tools -p hermes-cli -p hermes-config \
             -p hermes-http -p hermes-eval --test linked_home \
             --config "target.$host.runner=['bash','$runner']"
-      # macos-build leaves this build to here on most pull requests. The same packages as
-      # above keep their features, so the compiled dependencies are reused.
-      - name: Build the reformed program
-        if: ${{ !cancelled() }}
-        run: cargo build --locked -p hermes-tools -p hermes-cli -p hermes-config
       - name: Reply recovery and media cache tests with line coverage
         if: ${{ !cancelled() }}
         run: >-
