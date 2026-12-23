@@ -197,14 +197,21 @@ fn a_destination_replaced_after_the_final_check_is_preserved() {
     assert_eq!(std::fs::read_dir(root).unwrap().count(), 2);
 }
 
+fn set_read_only(path: &Path) {
+    let mut permissions = path.metadata().unwrap().permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(path, permissions).unwrap();
+}
+
 #[test]
-fn failed_publication_restores_the_original_name_when_free() {
+fn failed_publication_restores_the_original_name_and_read_only_attribute() {
     let tmp = tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
     let parent = ensure_confined_dir(&root, Path::new("")).unwrap();
     let leaf = OsStr::new("old.txt");
     let target = root.join(leaf);
     std::fs::write(&target, b"original").unwrap();
+    set_read_only(&target);
     let original = inspect_existing_leaf(&parent, leaf, false)
         .unwrap()
         .unwrap();
@@ -218,6 +225,7 @@ fn failed_publication_restores_the_original_name_when_free() {
         matches!(err, ConfinedFsError::Extract(err) if err.to_string().contains("rename temp file failed"))
     );
     drop(saved);
+    assert!(target.metadata().unwrap().permissions().readonly());
     assert_eq!(std::fs::read(target).unwrap(), b"original");
     assert_eq!(std::fs::read_dir(root).unwrap().count(), 1);
 }
@@ -300,20 +308,18 @@ fn staging_respects_permissions_tightened_during_the_read() {
 }
 
 #[test]
-fn read_only_destination_stays_in_place() {
+fn read_only_destination_is_replaced_without_changing_its_other_hard_link() {
     let tmp = tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
-    let target = root.join("old.txt");
+    let (target, linked) = (root.join("old.txt"), root.join("linked.txt"));
     std::fs::write(&target, b"original").unwrap();
-    let original = target.metadata().unwrap().permissions();
-    let mut protected = original.clone();
-    protected.set_readonly(true);
-    std::fs::set_permissions(&target, protected).unwrap();
-    let result = write(&root, "old.txt");
-    std::fs::set_permissions(&target, original).unwrap();
-    assert!(matches!(result, Err(ConfinedFsError::Extract(_))));
-    assert_eq!(std::fs::read(target).unwrap(), b"original");
-    assert_eq!(std::fs::read_dir(root).unwrap().count(), 1);
+    std::fs::hard_link(&target, &linked).unwrap();
+    set_read_only(&target);
+    write(&root, "old.txt").unwrap();
+    assert_eq!(std::fs::read(target).unwrap(), b"data");
+    assert!(linked.metadata().unwrap().permissions().readonly());
+    assert_eq!(std::fs::read(linked).unwrap(), b"original");
+    assert_eq!(std::fs::read_dir(root).unwrap().count(), 2);
 }
 
 #[test]

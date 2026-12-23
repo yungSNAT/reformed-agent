@@ -342,66 +342,85 @@ pub trait Plugin: Send + Sync {
 // PluginManager
 // ---------------------------------------------------------------------------
 
-/// Plugin manager — central registry for all loaded plugins.
-pub struct PluginManager {
-    plugins: HashMap<String, Arc<dyn Plugin>>,
+struct Registration {
+    name: String,
+    plugin: Arc<dyn Plugin>,
     context: PluginContext,
+}
+
+/// Plugins contribute hooks and middleware in registration order.
+pub struct PluginManager {
+    plugins: Vec<Registration>,
 }
 
 impl PluginManager {
     pub fn new() -> Self {
         Self {
-            plugins: HashMap::new(),
-            context: PluginContext::new(),
+            plugins: Vec::new(),
         }
     }
 
     pub fn register(&mut self, plugin: Arc<dyn Plugin>) {
         let meta = plugin.meta();
-        tracing::info!("Registered plugin: {} v{}", meta.name, meta.version);
-        plugin.register(&mut self.context);
-        self.plugins.insert(meta.name.clone(), plugin);
+        // Publish a complete contribution set together, even on reload.
+        let mut context = PluginContext::new();
+        plugin.register(&mut context);
+        let entry = Registration {
+            name: meta.name,
+            plugin,
+            context,
+        };
+        tracing::info!("Registered plugin: {} v{}", entry.name, meta.version);
+        if let Some(slot) = self.plugins.iter_mut().find(|p| p.name == entry.name) {
+            *slot = entry;
+        } else {
+            self.plugins.push(entry);
+        }
     }
 
     pub async fn initialize_all(&self) -> Result<(), AgentError> {
-        for (name, plugin) in &self.plugins {
-            tracing::info!("Initializing plugin: {}", name);
-            plugin.initialize().await?;
+        for entry in &self.plugins {
+            tracing::info!("Initializing plugin: {}", entry.name);
+            entry.plugin.initialize().await?;
         }
         Ok(())
     }
 
     pub async fn shutdown_all(&self) -> Result<(), AgentError> {
-        for (name, plugin) in &self.plugins {
-            tracing::info!("Shutting down plugin: {}", name);
-            if let Err(e) = plugin.shutdown().await {
-                tracing::warn!("Plugin {} shutdown error: {}", name, e);
+        for entry in &self.plugins {
+            tracing::info!("Shutting down plugin: {}", entry.name);
+            if let Err(e) = entry.plugin.shutdown().await {
+                tracing::warn!("Plugin {} shutdown error: {}", entry.name, e);
             }
         }
         Ok(())
     }
 
     pub fn all_tools(&self) -> Vec<(ToolSchema, Arc<dyn ToolHandler>)> {
-        let mut tools: Vec<_> = self.plugins.values().flat_map(|p| p.tools()).collect();
-        tools.extend(self.context.tools.iter().cloned());
-        tools
+        self.plugins
+            .iter()
+            .flat_map(|p| p.plugin.tools())
+            .chain(self.registered_tools().cloned())
+            .collect()
     }
 
     pub fn list_plugins(&self) -> Vec<PluginMeta> {
-        self.plugins.values().map(|p| p.meta()).collect()
+        self.plugins.iter().map(|p| p.plugin.meta()).collect()
     }
 
     pub fn get(&self, name: &str) -> Option<&Arc<dyn Plugin>> {
-        self.plugins.get(name)
+        self.plugins
+            .iter()
+            .find(|p| p.name == name)
+            .map(|p| &p.plugin)
     }
 
     /// Invoke all registered hooks for the given lifecycle event.
     pub fn invoke_hook(&self, hook: HookType, context: &Value) -> Vec<HookResult> {
-        let Some(callbacks) = self.context.hooks.get(&hook) else {
-            return Vec::new();
-        };
-        callbacks
+        self.plugins
             .iter()
+            .filter_map(|p| p.context.hooks.get(&hook))
+            .flatten()
             .filter_map(|cb| {
                 match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cb(context))) {
                     Ok(result) => Some(result),
@@ -424,7 +443,11 @@ impl PluginManager {
         let mut current_args = args;
         let mut trace = Vec::new();
 
-        for callback in &self.context.tool_request_middleware {
+        for callback in self
+            .plugins
+            .iter()
+            .flat_map(|p| &p.context.tool_request_middleware)
+        {
             let ctx = ToolRequestMiddlewareContext {
                 tool_name: tool_name.to_string(),
                 args: current_args.clone(),
@@ -463,9 +486,8 @@ impl PluginManager {
     where
         F: FnMut(Value) -> ToolResult,
     {
-        fn call_at<F>(
-            callbacks: &[ToolExecutionMiddleware],
-            index: usize,
+        fn call_next<'a, F>(
+            mut callbacks: impl Iterator<Item = &'a ToolExecutionMiddleware> + Clone,
             base_ctx: &ToolExecutionMiddlewareContext,
             payload: Value,
             terminal_call: &mut F,
@@ -473,11 +495,10 @@ impl PluginManager {
         where
             F: FnMut(Value) -> ToolResult,
         {
-            if index >= callbacks.len() {
+            let Some(callback) = callbacks.next() else {
                 return terminal_call(payload);
-            }
+            };
 
-            let callback = callbacks[index].clone();
             let mut call_ctx = base_ctx.clone();
             call_ctx.args = payload.clone();
             let mut next_called = false;
@@ -491,9 +512,10 @@ impl PluginManager {
                         );
                     }
                     next_called = true;
-                    let result = call_at(
-                        callbacks,
-                        index + 1,
+                    // A nested panic can unwind before next_result is set.
+                    // Keep this frame's tail intact for its existing fallback.
+                    let result = call_next(
+                        callbacks.clone(),
                         base_ctx,
                         next_payload.unwrap_or_else(|| call_ctx.args.clone()),
                         terminal_call,
@@ -516,29 +538,35 @@ impl PluginManager {
                     if let Some(result) = next_result {
                         result
                     } else {
-                        call_at(callbacks, index + 1, base_ctx, payload, terminal_call)
+                        call_next(callbacks, base_ctx, payload, terminal_call)
                     }
                 }
             }
         }
 
-        call_at(
-            &self.context.tool_execution_middleware,
-            0,
-            &ctx,
-            ctx.args.clone(),
-            &mut terminal_call,
-        )
+        let callbacks = self
+            .plugins
+            .iter()
+            .flat_map(|p| &p.context.tool_execution_middleware);
+        call_next(callbacks, &ctx, ctx.args.clone(), &mut terminal_call)
+    }
+
+    fn registered_tools(&self) -> impl Iterator<Item = &(ToolSchema, Arc<dyn ToolHandler>)> {
+        self.plugins.iter().flat_map(|p| &p.context.tools)
     }
 
     /// Get all tools registered via plugin contexts.
     pub fn get_plugin_tools(&self) -> Vec<(ToolSchema, Arc<dyn ToolHandler>)> {
-        self.context.tools.clone()
+        self.registered_tools().cloned().collect()
     }
 
     /// Get all CLI commands registered via plugin contexts.
     pub fn get_plugin_cli_commands(&self) -> Vec<PluginCliCommand> {
-        self.context.cli_commands.clone()
+        self.plugins
+            .iter()
+            .flat_map(|p| &p.context.cli_commands)
+            .cloned()
+            .collect()
     }
 
     /// Check if a plugin is disabled.
@@ -831,9 +859,21 @@ impl Default for PluginManager {
 
 #[cfg(test)]
 mod tests {
+    mod reload;
+
     use super::*;
 
     struct TestPlugin;
+
+    fn manager_with_context(context: PluginContext) -> PluginManager {
+        PluginManager {
+            plugins: vec![Registration {
+                name: TestPlugin.meta().name,
+                plugin: Arc::new(TestPlugin),
+                context,
+            }],
+        }
+    }
 
     #[async_trait::async_trait]
     impl Plugin for TestPlugin {
@@ -949,7 +989,8 @@ mod tests {
             "fixture result"
         );
         assert_eq!(
-            mgr.context
+            mgr.plugins[0]
+                .context
                 .context_engine
                 .as_ref()
                 .unwrap()
@@ -1322,10 +1363,7 @@ description: Fixture plugin
             update.reason = Some(format!("turn {}", request.turn));
             Some(update)
         }));
-        let mgr = PluginManager {
-            plugins: HashMap::new(),
-            context: ctx,
-        };
+        let mgr = manager_with_context(ctx);
 
         let result =
             mgr.apply_tool_request_middleware("terminal", serde_json::json!({"cmd": "pwd"}), 7);
@@ -1346,10 +1384,7 @@ description: Fixture plugin
             result.content = format!("wrapped: {}", result.content);
             result
         }));
-        let mgr = PluginManager {
-            plugins: HashMap::new(),
-            context: ctx,
-        };
+        let mgr = manager_with_context(ctx);
         let middleware_ctx = ToolExecutionMiddlewareContext {
             tool_name: "terminal".to_string(),
             tool_call_id: "tc1".to_string(),
@@ -1375,10 +1410,7 @@ description: Fixture plugin
             assert_eq!(first.content, "terminal result");
             next_call(None)
         }));
-        let mgr = PluginManager {
-            plugins: HashMap::new(),
-            context: ctx,
-        };
+        let mgr = manager_with_context(ctx);
         let middleware_ctx = ToolExecutionMiddlewareContext {
             tool_name: "terminal".to_string(),
             tool_call_id: "tc1".to_string(),
@@ -1399,16 +1431,40 @@ description: Fixture plugin
     }
 
     #[test]
+    fn nested_panic_retry_keeps_the_next_middleware() {
+        let mut ctx = PluginContext::new();
+        for prefix in ["A", "B"] {
+            ctx.on_tool_execution(Arc::new(move |request, next| {
+                let reply = next(None);
+                ToolResult::ok(&request.tool_call_id, format!("{prefix}{}", reply.content))
+            }));
+        }
+        let mgr = manager_with_context(ctx);
+        let request = ToolExecutionMiddlewareContext {
+            tool_name: "test".into(),
+            tool_call_id: "call".into(),
+            args: serde_json::json!({}),
+            original_args: serde_json::json!({}),
+            turn: 1,
+        };
+        let mut attempts = 0;
+        let reply = mgr.run_tool_execution_middleware(request, |_| {
+            attempts += 1;
+            assert!(attempts > 2, "simulated terminal panic");
+            ToolResult::ok("call", "!")
+        });
+        assert_eq!(attempts, 3);
+        assert_eq!(reply.content, "B!");
+    }
+
+    #[test]
     fn test_tool_execution_middleware_preserves_downstream_failure_after_panic() {
         let mut ctx = PluginContext::new();
         ctx.on_tool_execution(Arc::new(|_request, next_call| {
             let _ = next_call(None);
             panic!("middleware post-processing failed");
         }));
-        let mgr = PluginManager {
-            plugins: HashMap::new(),
-            context: ctx,
-        };
+        let mgr = manager_with_context(ctx);
         let middleware_ctx = ToolExecutionMiddlewareContext {
             tool_name: "terminal".to_string(),
             tool_call_id: "tc1".to_string(),
@@ -1756,15 +1812,20 @@ dependencies:
         mgr.initialize_all().await.unwrap();
         mgr.shutdown_all().await.unwrap();
 
-        mgr.context
+        mgr.plugins[0]
+            .context
             .tool_request_middleware
             .push(Arc::new(|_| panic!("req mw panic")));
-        mgr.context.tool_request_middleware.push(Arc::new(|_| None));
+        mgr.plugins[0]
+            .context
+            .tool_request_middleware
+            .push(Arc::new(|_| None));
         let req_res =
             mgr.apply_tool_request_middleware("read_file", serde_json::json!({"a": 1}), 1);
         assert!(!req_res.changed);
 
-        mgr.context
+        mgr.plugins[0]
+            .context
             .tool_execution_middleware
             .push(Arc::new(|_, _| panic!("exec mw panic before next")));
         let exec_res = mgr.run_tool_execution_middleware(

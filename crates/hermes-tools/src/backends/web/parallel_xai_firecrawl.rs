@@ -532,7 +532,10 @@ pub struct XaiWebSearchBackend {
 impl XaiWebSearchBackend {
     pub fn new(api_key: String) -> Self {
         Self {
-            client: Client::new(),
+            client: Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .expect("build xAI HTTP client"),
             api_key,
             base_url: XAI_BASE_URL_DEFAULT.to_string(),
             model: XAI_WEB_MODEL_DEFAULT.to_string(),
@@ -550,7 +553,8 @@ impl XaiWebSearchBackend {
         })?;
         let mut backend = Self::new(api_key);
         if let Some(base_url) = env_optional_nonempty("XAI_BASE_URL") {
-            backend.base_url = base_url.trim_end_matches('/').to_string();
+            backend.base_url = pinned_xai_base_url(&base_url, "XAI_BASE_URL")
+                .map_err(ToolError::ExecutionFailed)?;
         }
         if let Some(model) = env_optional_nonempty("HERMES_WEB_XAI_MODEL") {
             backend.model = model;
@@ -668,7 +672,10 @@ impl WebSearchBackend for XaiWebSearchBackend {
             .send()
             .await
             .map_err(|e| {
-                ToolError::ExecutionFailed(format!("xAI web search request failed: {e}"))
+                ToolError::ExecutionFailed(format!(
+                    "xAI web search request failed: {}",
+                    e.without_url()
+                ))
             })?;
 
         let text = read_success_body(resp, "xAI web search").await?;
@@ -692,6 +699,46 @@ impl WebSearchBackend for XaiWebSearchBackend {
         });
         Ok(format!("{out:#}"))
     }
+}
+
+/// Validates an xAI base URL override before an API key is sent to it.
+///
+/// Allows only `https://` on `x.ai` or a `*.x.ai` host on the default port
+/// (443), with no userinfo, backslash, query, fragment, whitespace or control
+/// characters. Errors name `setting` without echoing the URL or falling back
+/// to the default host.
+fn pinned_xai_base_url(candidate: &str, setting: &str) -> Result<String, String> {
+    let candidate = candidate.trim().trim_end_matches('/');
+    let rest = candidate
+        .get(..8)
+        .filter(|prefix| prefix.eq_ignore_ascii_case("https://"))
+        .and_then(|_| candidate.get(8..));
+    let safe = rest.is_some_and(|rest| {
+        let authority = rest.split_once('/').map_or(rest, |(a, _)| a);
+        !authority.is_empty()
+            && authority.is_ascii()
+            && !authority.contains(['@', '%'])
+            && !candidate.contains(['\\', '?', '#'])
+            && !candidate
+                .chars()
+                .any(|c| c.is_control() || c.is_whitespace())
+    });
+    let on_origin = safe
+        && Url::parse(candidate).is_ok_and(|url| {
+            url.port_or_known_default() == Some(443) && url.host_str().is_some_and(is_xai_host)
+        });
+    if on_origin {
+        return Ok(candidate.to_string());
+    }
+    Err(format!(
+        "{setting} is not an allowed xAI base URL: it must be https on x.ai or a *.x.ai host \
+         on port 443 with no userinfo, query, fragment or backslash. Nothing was sent; correct \
+         or remove it."
+    ))
+}
+
+fn is_xai_host(host: &str) -> bool {
+    (host == "x.ai" || host.ends_with(".x.ai")) && host.split('.').all(|label| !label.is_empty())
 }
 
 fn parse_domain_filter_env(name: &str) -> Vec<String> {
@@ -1168,3 +1215,7 @@ impl WebExtractBackend for FirecrawlExtractBackend {
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "parallel_xai_firecrawl_coverage_gen.rs"]
 mod coverage_gen_backends_web_parallel_xai_firecrawl;
+
+#[cfg(test)]
+#[path = "parallel_xai_firecrawl_xai_url_tests.rs"]
+mod xai_url_tests;
