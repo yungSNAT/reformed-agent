@@ -11,6 +11,7 @@ on:
     paths:
       - .github/workflows/docs.yml
       - website/**
+      - docs/architecture/documented-settings-exceptions.txt
       - plugins/platforms/photon/sidecar/domutils-compat/**
       - scripts/install.sh
       - scripts/install.ps1
@@ -21,6 +22,7 @@ on:
     paths:
       - .github/workflows/docs.yml
       - website/**
+      - docs/architecture/documented-settings-exceptions.txt
       - plugins/platforms/photon/sidecar/domutils-compat/**
       - scripts/install.sh
       - scripts/install.ps1
@@ -72,6 +74,24 @@ jobs:
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: website/build
+
+  # CI skips the Rust tests when only a guide changed, so this runs the one that
+  # reads the guides.
+  settings:
+    name: Settings named in the guides
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - name: Check that the code has each setting
+        run: cargo test --locked -p hermes-source-parity-tests --test documented_settings_contract
 
   deploy:
     if: github.ref == 'refs/heads/main'
