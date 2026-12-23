@@ -146,8 +146,6 @@ wrong|website/docs/user-guide/features/tools.md|VERCEL_PROJECT_ID
 wrong|website/docs/user-guide/features/tools.md|VERCEL_TEAM_ID
 wrong|website/docs/user-guide/features/tools.md|VERCEL_TOKEN
 wrong|website/docs/user-guide/features/tts.md|HERMES_LOCAL_STT_COMMAND
-wrong|website/docs/user-guide/features/web-dashboard.md|API_SERVER_ENABLED
-wrong|website/docs/user-guide/features/web-dashboard.md|HERMES_DASHBOARD_TUI
 wrong|website/docs/user-guide/messaging/bluebubbles.md|BLUEBUBBLES_ALLOWED_USERS
 wrong|website/docs/user-guide/messaging/bluebubbles.md|BLUEBUBBLES_ALLOW_ALL_USERS
 wrong|website/docs/user-guide/messaging/bluebubbles.md|BLUEBUBBLES_PASSWORD
