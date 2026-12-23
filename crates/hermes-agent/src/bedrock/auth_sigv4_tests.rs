@@ -79,6 +79,8 @@ fn bedrock_auth_prefers_bearer_then_environment_then_selected_profile() {
          aws_secret_access_key = profile-secret\naws_session_token = profile-session\n",
     )
     .unwrap();
+    // A region from the other home would send this account's key to the wrong place.
+    assert_eq!(resolve_bedrock_region(), BEDROCK_DEFAULT_REGION);
     let config = home.path().join("regional-config");
     std::fs::write(
         &config,

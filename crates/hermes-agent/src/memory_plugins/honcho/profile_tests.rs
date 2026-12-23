@@ -440,6 +440,17 @@ mod tests {
             assert_eq!(cfg.api_key, "hch-at-old");
             assert_eq!(cfg.config_path, file);
         }
+
+        // The other file of the pair must not add the profile folder's server or key.
+        std::fs::create_dir_all(homes[1].join(".hermes")).expect("older folder");
+        std::fs::write(
+            homes[1].join(".hermes/honcho.json"),
+            r#"{"hosts":{"hermes":{"apiKey":"other-key","baseUrl":"https://other.invalid"}}}"#,
+        )
+        .expect("older file");
+        let cfg = HonchoConfig::from_config_file_in(&state.to_string_lossy(), &homes);
+        assert_eq!(cfg.api_key, "hch-at-old");
+        assert_eq!(cfg.base_url, DEFAULT_BASE_URL);
     }
 
     #[test]
