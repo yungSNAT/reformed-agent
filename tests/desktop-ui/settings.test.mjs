@@ -252,6 +252,27 @@ test("quick choices in one list save the first and the newest, in one new chat",
   assert.equal(document.activeElement, model);
 });
 
+test("the Effort list stays on during its own save and saves the newest choice", async (t) => {
+  const saves = [];
+  const { calls, choose, effort, model } = await open(t, {
+    update_session_settings() {
+      saves.push(Promise.withResolvers());
+      return saves.at(-1).promise;
+    },
+  });
+  choose("chat-effort", "low");
+  assert.equal(effort.disabled, false);
+  assert.equal(model.disabled, true);
+  choose("chat-effort", "high");
+  saves[0].resolve(applied(chat("current", null, "low")));
+  await settle();
+  saves[1].resolve(applied(chat("current", null, "high")));
+  await settle();
+  assert.deepEqual(calls("update_session_settings").map(({ value }) => value), ["low", "high"]);
+  assert.equal(effort.value, "high");
+  assert.equal(model.disabled, false);
+});
+
 for (const [name, slow] of [["list", "list_sessions"], ["history", "load_session_history"]]) {
   test(`a choice made whilst the saved chat's ${name} loads keeps its new chat`, async (t) => {
     const waiting = Promise.withResolvers();

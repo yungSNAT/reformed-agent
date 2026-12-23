@@ -263,6 +263,26 @@ test("a key check during another setting's save leaves the model alone and gives
   assert.equal(calls("update_session_settings").length, 2);
 });
 
+test("a key check that ends during a model save leaves that choice alone", async (t) => {
+  const saving = Promise.withResolvers();
+  const { assertResult, calls, choose, get, submit, window } = await open(t, {
+    session_settings: () => settings({
+      providers: [{ ...custom, models: ["one"] }], session: chat("current"),
+    }),
+    update_session_settings: () => saving.promise,
+  });
+  get("chat-model").value = "custom:one";
+  get("chat-model").dispatchEvent(new window.Event("change", { bubbles: true }));
+  choose("openai");
+  submit("gpt-5");
+  await settle();
+  assertResult("Key checked and saved. The chat's model did not change.", "is-invalid");
+  saving.resolve({ session: chat("current", "custom:one"), error: null });
+  await settle();
+  assert.deepEqual(calls("update_session_settings").map(({ value }) => value), ["custom:one"]);
+  assert.equal(get("chat-model").value, "custom:one");
+});
+
 for (const [name, answer] of [
   ["succeeds", (pending) => pending.resolve({ session: chat("current", "openai:gpt-5"), error: null })],
   ["fails", (pending) => pending.reject("late")],
