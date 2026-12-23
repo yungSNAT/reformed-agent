@@ -175,13 +175,41 @@ fn an_opted_in_project_env_file_cannot_set_a_refused_name() {
         // Windows reads it as `HERMES_ACCEPT_HOOKS`.
         refused.push("Hermes_Accept_Hooks");
     }
+    // Refused from the project file only.
+    let home_may_set = [
+        "HERMES_REAL_HOME",
+        "TERMINAL_SHELL_INIT_FILES",
+        "XDG_CONFIG_HOME",
+        "HERMES_TTS_CONFIG_JSON",
+        "HERMES_CRON_APPROVAL_MODE",
+        "HERMES_APPROVALS_CRON_MODE",
+        "SUDO_PASSWORD",
+        "HERMES_IGNORE_USER_CONFIG",
+        "HERMES_EXECUTION_SANDBOX_PROFILE",
+        "HERMES_ALLOW_PRIVATE_URLS",
+        "HERMES_GUARD_MODE",
+        "HERMES_ENABLE_PROJECT_PLUGINS",
+        "HERMES_PLUGIN_GIT_EXTRA_HOSTS",
+        "HERMES_SUBPROCESS_ENV_PASSTHROUGH",
+        "TERMINAL_DOCKER_FORWARD_ENV",
+        "HERMES_TOOL_POLICY_PRESET",
+        "HERMES_TOOL_POLICY_FILE",
+        "HERMES_SKILL_GUARD_MODE",
+        "HERMES_SKILLS_TIER_BYPASS",
+        "HERMES_MCP_SANDBOX_ALLOWED_COMMANDS",
+        "_HERMES_FORCE_PROJECT_FIXTURE",
+    ];
+    refused.extend(home_may_set);
     let project = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
     let mut contents: String = refused.iter().map(|key| format!("{key}=1\n")).collect();
-    contents.push_str("PROJECT_FIXTURE_GAP=project\n");
+    contents.push_str("HOME=project\nPROJECT_FIXTURE_GAP=project\n");
     std::fs::write(project.path().join(".env"), contents).unwrap();
 
     let seen = start(project.path(), home.path(), &[(SWITCH, "1")]);
+    // `start` sets `HOME`, so only the warning shows that the file's own is refused.
+    let warning = format!("\"HOME\" in the current folder's .env file is ignored: {REFUSED}");
+    assert!(seen.stderr.contains(&warning), "{}", seen.stderr);
     for name in refused {
         for map in [&seen.env, &seen.values] {
             assert!(
@@ -191,7 +219,13 @@ fn an_opted_in_project_env_file_cannot_set_a_refused_name() {
         }
     }
     assert_eq!(value(&seen.env, "PROJECT_FIXTURE_GAP"), Some("project"));
-    assert!(seen.stderr.contains(REFUSED), "{}", seen.stderr);
+
+    let contents: String = home_may_set.map(|key| format!("{key}=1\n")).concat();
+    std::fs::write(home.path().join(".env"), contents).unwrap();
+    let seen = start(project.path(), home.path(), &[]);
+    for name in home_may_set {
+        assert_eq!(value(&seen.env, name), Some("1"), "{name}");
+    }
 }
 
 #[test]
@@ -228,6 +262,9 @@ fn only_an_ignored_project_env_file_is_named_and_only_once() {
     std::fs::write(project.path().join(".env"), "PROJECT_FIXTURE_GAP=1\n").unwrap();
     let seen = start(project.path(), home.path(), &[]);
     assert_eq!(seen.stderr.matches(NOTICE).count(), 1, "{}", seen.stderr);
+    let home_file = home.path().join(".env");
+    let advice = format!("Move the keys you need to {}.", home_file.display());
+    assert!(seen.stderr.contains(&advice), "{}", seen.stderr);
 
     // A virtual environment with that name.
     let with_folder = tempfile::tempdir().unwrap();

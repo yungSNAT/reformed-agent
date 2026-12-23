@@ -1285,12 +1285,13 @@ mod tests {
             ("GH_TOKEN", "ghp-should-not-leak"),
             ("HOOK_WITHHELD_TOKEN", "should-not-leak"),
             ("HOOK_PASSED_TOKEN", "passed"),
-            (
-                "HERMES_SUBPROCESS_ENV_PASSTHROUGH",
-                "HOOK_PASSED_TOKEN GH_TOKEN",
-            ),
+            ("HERMES_SUBPROCESS_ENV_PASSTHROUGH", "GH_TOKEN"),
             ("SAFE_HOOK_VAR", "keep-me"),
         ]);
+        // Registering also writes the name to the variable. Without it there, the name can arrive
+        // only through the list, as one from `terminal.env_passthrough` does.
+        hermes_tools::tools::env_passthrough::register_env_passthrough(["HOOK_PASSED_TOKEN"]);
+        std::env::set_var("HERMES_SUBPROCESS_ENV_PASSTHROUGH", "GH_TOKEN");
         let tmp = TempDir::new().unwrap();
         let out = tmp.path().join("env_out.txt");
         let h = CommandHookHandler::new(
@@ -1305,6 +1306,7 @@ mod tests {
         ))
         .await
         .unwrap();
+        hermes_tools::tools::env_passthrough::clear_env_passthrough();
         let written = std::fs::read_to_string(&out).unwrap();
         assert_eq!(written, "checked");
     }

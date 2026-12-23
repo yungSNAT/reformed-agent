@@ -366,9 +366,11 @@ fn credential_shaped_names_are_stripped_by_default() {
         "SUDO_PASSWORD",
         "PGPASSWORD",
         "MADE_UP_CLIENT_SECRET",
-        // The pattern misses these two, so they are listed by name.
+        // The pattern misses these 4, so they are listed by name.
         "HERMES_CUSTOM_STT_AUTH_HEADER",
         "HERMES_CUSTOM_TTS_AUTH_HEADER",
+        "HERMES_OTLP_HEADERS",
+        "OTEL_EXPORTER_OTLP_HEADERS",
     ];
     let vars = names.map(|name| (name, "fixture"));
     let withheld = build(&vars, false);
@@ -446,6 +448,8 @@ fn passthrough_and_force_restore_a_pattern_name_and_the_rest_are_logged_once() {
                 ("FORCED_PROBE_TOKEN".into(), "fixture".into()),
                 ("_HERMES_FORCE_FORCED_PROBE_TOKEN".into(), "fixture".into()),
                 ("GH_TOKEN".into(), "fixture".into()),
+                ("OPENAI_API_KEY".into(), "fixture".into()),
+                ("ORDINARY_PROBE".into(), "fixture".into()),
                 (
                     SUBPROCESS_ENV_PASSTHROUGH_VAR.into(),
                     "LISTED_PROBE_TOKEN GH_TOKEN".into()
@@ -484,6 +488,10 @@ fn passthrough_and_force_restore_a_pattern_name_and_the_rest_are_logged_once() {
         "LISTED_PROBE",
         "FORCED_PROBE",
         "GH_TOKEN",
+        // On the exact list, so no advice to pass it.
+        "OPENAI_API_KEY",
+        // Not shaped like a credential.
+        "ORDINARY_PROBE",
     ] {
         assert_eq!(about(quiet), 0, "{messages:?}");
     }

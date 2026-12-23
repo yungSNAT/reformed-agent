@@ -1538,6 +1538,49 @@ fn passes_in_child(test: &str, envs: &[(std::ffi::OsString, std::ffi::OsString)]
     child_passed(child_test_command(test, envs))
 }
 
+/// Collects the message of every event.
+struct Messages(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+impl tracing::field::Visit for Messages {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" {
+            self.0.lock().unwrap().push(format!("{value:?}"));
+        }
+    }
+}
+
+impl tracing::Subscriber for Messages {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        event.record(&mut Messages(self.0.clone()));
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+#[test]
+fn a_name_withheld_from_the_terminal_by_pattern_is_logged() {
+    let _lock = lock_env();
+    let _probe = EnvGuard::set("SCRUB_PROBE_TOKEN", "fixture");
+    let messages = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    tracing::subscriber::with_default(Messages(messages.clone()), || {
+        scrub_subprocess_env(&mut TokioCommand::new("true"), &[]);
+    });
+    let messages = messages.lock().unwrap();
+    let about = messages
+        .iter()
+        .filter(|line| line.contains("SCRUB_PROBE_TOKEN is not passed"))
+        .count();
+    assert_eq!(about, 1, "{messages:?}");
+}
+
 #[test]
 fn scrubbing_survives_a_variable_that_is_not_utf8() {
     if std::env::var_os("REFORMED_TEST_CHILD").is_some() {

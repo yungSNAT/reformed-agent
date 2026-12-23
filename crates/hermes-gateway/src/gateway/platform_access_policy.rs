@@ -28,8 +28,8 @@ impl PlatformAccessPolicy {
              configured. In config.yaml, in the block that already holds your {platform} settings \
              (or platforms.{platform} if there is none), list user IDs in allow_from, or set \
              group_policy to open to let every group member use the agent. A platforms.{platform} \
-             entry replaces a root-level {platform} block instead of merging with it. Then \
-             restart the gateway."
+             entry replaces a root-level {platform} block instead of merging with it. Keys under \
+             a nested extra or under gateway.platforms are not read. Then restart the gateway."
         ))
     }
 

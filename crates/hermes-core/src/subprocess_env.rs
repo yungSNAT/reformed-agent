@@ -237,6 +237,8 @@ pub const SUBPROCESS_ENV_BLOCKLIST_EXACT: &[&str] = &[
     "HERMES_DASHBOARD_SESSION_TOKEN",
     "HERMES_ENABLE_NOUS_MANAGED_TOOLS",
     "HERMES_OPENAI_API_KEY",
+    // As the headers above, for a trace collector: usually `Authorization=Bearer ...`.
+    "HERMES_OTLP_HEADERS",
     "HERMES_POLICY_ADMIN_TOKEN",
     "KIMI_API_KEY",
     "LLM_MODEL",
@@ -253,6 +255,7 @@ pub const SUBPROCESS_ENV_BLOCKLIST_EXACT: &[&str] = &[
     "OP_CONNECT_TOKEN",
     "OP_SERVICE_ACCOUNT_TOKEN",
     "OP_SESSION",
+    "OTEL_EXPORTER_OTLP_HEADERS",
     "PERPLEXITY_API_KEY",
     "REKA_API_KEY",
     "SIGNAL_ACCOUNT",

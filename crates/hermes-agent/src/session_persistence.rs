@@ -1415,8 +1415,10 @@ impl SessionPersistence {
     /// session that names it as parent is kept and loses the link. Returns
     /// whether the store held the session.
     pub fn delete_session(&self, session_id: &str) -> Result<bool, AgentError> {
-        // The id names a file below, so it must be a plain file name.
-        if Path::new(session_id).file_name() != Some(std::ffi::OsStr::new(session_id)) {
+        // The id names a file below, so only a plain file name reaches that step. A chat's id
+        // can hold a `/`, and is accepted when the store holds it.
+        let plain = Path::new(session_id).file_name() == Some(std::ffi::OsStr::new(session_id));
+        if !plain && !self.has_session(session_id)? {
             return Err(AgentError::Config(format!(
                 "Invalid session id '{session_id}'"
             )));
@@ -1458,12 +1460,23 @@ impl SessionPersistence {
             let archives = home.join(crate::context::tool_result_prune::PRUNED_SUBDIR);
             crate::context::tool_result_prune::remove_session_archives(&archives, session_id);
         }
+        if !plain {
+            return Ok(deleted);
+        }
         let transcript = self.sessions_dir.join(format!("{session_id}.jsonl"));
         match std::fs::remove_file(&transcript) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(AgentError::Io(format!(
-                "Failed to remove session transcript {}: {e}",
-                transcript.display()
-            ))),
+            // No file has a name the system refuses, as Windows does `slack:C1:U1.jsonl`.
+            Err(e)
+                if !matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidFilename
+                ) =>
+            {
+                Err(AgentError::Io(format!(
+                    "Failed to remove session transcript {}: {e}",
+                    transcript.display()
+                )))
+            }
             _ => Ok(deleted),
         }
     }

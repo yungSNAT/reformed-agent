@@ -19,13 +19,11 @@ fn is_loopback_url(raw: &str) -> bool {
     if !matches!(url.scheme(), "http" | "https") {
         return false;
     }
-    let ip = match url.host() {
-        Some(Host::Domain(name)) => return name == "localhost",
-        Some(Host::Ipv4(ip)) => IpAddr::V4(ip),
-        Some(Host::Ipv6(ip)) => IpAddr::V6(ip),
-        None => return false,
-    };
-    !ip_is_network_accessible(ip)
+    url.host().is_some_and(|host| match host {
+        Host::Domain(name) => name == "localhost",
+        Host::Ipv4(ip) => !ip_is_network_accessible(IpAddr::V4(ip)),
+        Host::Ipv6(ip) => !ip_is_network_accessible(IpAddr::V6(ip)),
+    })
 }
 
 /// Returns the name of the header that makes a tokenless request unacceptable.

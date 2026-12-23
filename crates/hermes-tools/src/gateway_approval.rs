@@ -746,6 +746,8 @@ mod tests {
     fn each_generation_names_one_conversation() {
         let generation = SessionGeneration::default();
         let turn = generation.clone();
+        assert_eq!(turn, generation);
+        assert_ne!(SessionGeneration::default(), generation);
         assert_eq!(turn.conversation_id(), generation.conversation_id());
         assert_ne!(
             SessionGeneration::default().conversation_id(),

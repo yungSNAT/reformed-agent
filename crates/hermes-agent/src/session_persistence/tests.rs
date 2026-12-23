@@ -969,6 +969,62 @@ fn a_new_conversation_keeps_the_chats_earlier_rows() {
 }
 
 #[test]
+fn a_moved_conversation_never_takes_the_id_of_another_session() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sp = SessionPersistence::new(tmp.path());
+    let first = tool_run("where did the heron nest", "under the willow bridge");
+    let other = [Message::user("and the kingfisher")];
+    let second = tool_run("and the otter", "beside the old mill");
+    save_chat_run(&sp, Some("c1"), &first);
+    sp.persist_session("c1", &other, None, None, None, None)
+        .unwrap();
+    save_chat_run(&sp, Some("c2"), &second);
+
+    assert_eq!(stored_session_count(&sp), 3);
+    assert_eq!(sp.load_session("c1").unwrap(), other);
+    let moved = fts_hit_sessions(&sp, "willow").remove(0);
+    assert_eq!(sp.load_session(&moved).unwrap(), first.messages);
+    assert_eq!(sp.load_session(CHAT).unwrap(), second.messages);
+    assert_store_is_consistent(&sp);
+}
+
+#[test]
+fn a_conversation_that_cannot_be_moved_is_kept_and_logged() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sp = SessionPersistence::new(tmp.path());
+    let first = tool_run("where did the heron nest", "under the willow bridge");
+    let second = tool_run("and the otter", "beside the old mill");
+    save_chat_run(&sp, Some("c1"), &first);
+    open_db(&sp)
+        .execute_batch(
+            "CREATE TRIGGER refuse_move BEFORE UPDATE OF id ON sessions
+             BEGIN SELECT RAISE(ABORT, 'forced failure'); END",
+        )
+        .unwrap();
+
+    let (_, logged) = capture_storage_logs(|| save_chat_run(&sp, Some("c2"), &second));
+
+    assert!(
+        logged.contains("Failed to keep the earlier conversation"),
+        "{logged:?}"
+    );
+    assert_eq!(sp.load_session(CHAT).unwrap(), first.messages);
+    assert_eq!(stored_session_count(&sp), 1);
+}
+
+#[test]
+fn has_session_looks_up_the_exact_id_and_creates_no_database() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sp = SessionPersistence::new(tmp.path());
+    assert!(!sp.has_session(CHAT).unwrap());
+    assert!(!sp.db_path.exists());
+
+    save_chat_run(&sp, Some("c1"), &tool_run("and the otter", "by the mill"));
+    assert!(sp.has_session(CHAT).unwrap());
+    assert!(!sp.has_session("missing").unwrap());
+}
+
+#[test]
 fn later_turns_of_one_conversation_replace_the_live_row() {
     for compressed in [
         Vec::new(),
@@ -1598,6 +1654,26 @@ fn pruning_old_sessions_removes_their_tool_result_archives() {
     let left = archive_names(&archives);
     assert_eq!(left.len(), 1);
     assert!(left[0].starts_with("recent."), "{left:?}");
+}
+
+/// `dingtalk:a/b` is a path, and Windows refuses `slack:C1:U1` as a file name.
+#[test]
+fn delete_session_removes_chats_whose_id_is_no_file_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sp = SessionPersistence::new(tmp.path());
+    let ids = ["dingtalk:a/b", "slack:C1:U1"];
+    for id in ids {
+        let messages = [Message::user("remember the falcon")];
+        sp.persist_session(id, &messages, None, None, None, None)
+            .unwrap();
+    }
+    for id in ids {
+        assert!(sp.delete_session(id).unwrap(), "{id}");
+        assert!(!sp.has_session(id).unwrap(), "{id}");
+    }
+    assert_eq!(fts_hit_sessions(&sp, "falcon"), Vec::<String>::new());
+    // Not in the store any more, so refused as any other path is.
+    assert!(sp.delete_session("dingtalk:a/b").is_err());
 }
 
 #[test]
