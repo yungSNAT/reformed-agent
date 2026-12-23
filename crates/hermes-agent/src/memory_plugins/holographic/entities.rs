@@ -11,6 +11,8 @@ use rusqlite::{
 };
 use serde_json::{json, Value};
 
+use super::fts::with_fts_repair;
+
 const HELPFUL_DELTA: f64 = 0.05;
 const UNHELPFUL_DELTA: f64 = -0.10;
 
@@ -175,7 +177,10 @@ pub(super) fn add_fact_tx(
     if content.is_empty() {
         return Err("content must not be empty".into());
     }
-    add_fact_tx_inner(conn, content, category, tags, default_trust).map_err(|e| e.to_string())
+    with_fts_repair(conn, |conn| {
+        add_fact_tx_inner(conn, content, category, tags, default_trust)
+    })
+    .map_err(|e| e.to_string())
 }
 
 fn push_update_param(
@@ -258,7 +263,8 @@ pub(super) fn update_fact_tx(
     fact_id: i64,
     update: &FactUpdate<'_>,
 ) -> Result<bool, String> {
-    update_fact_tx_inner(conn, fact_id, update).map_err(|e| e.to_string())
+    with_fts_repair(conn, |conn| update_fact_tx_inner(conn, fact_id, update))
+        .map_err(|e| e.to_string())
 }
 
 fn remove_fact_tx_inner(conn: &mut Connection, fact_id: i64) -> rusqlite::Result<bool> {
@@ -273,7 +279,7 @@ fn remove_fact_tx_inner(conn: &mut Connection, fact_id: i64) -> rusqlite::Result
 }
 
 pub(super) fn remove_fact_tx(conn: &mut Connection, fact_id: i64) -> Result<bool, String> {
-    remove_fact_tx_inner(conn, fact_id).map_err(|e| e.to_string())
+    with_fts_repair(conn, |conn| remove_fact_tx_inner(conn, fact_id)).map_err(|e| e.to_string())
 }
 
 fn fetch_fact_trust(conn: &Connection, fact_id: i64) -> rusqlite::Result<Option<(f64, i64)>> {
@@ -319,9 +325,11 @@ pub(super) fn record_feedback_tx(
     fact_id: i64,
     helpful: bool,
 ) -> Result<Value, String> {
-    record_feedback_tx_inner(conn, fact_id, helpful)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("fact_id {fact_id} not found"))
+    with_fts_repair(conn, |conn| {
+        record_feedback_tx_inner(conn, fact_id, helpful)
+    })
+    .map_err(|e| e.to_string())?
+    .ok_or_else(|| format!("fact_id {fact_id} not found"))
 }
 
 fn increment_retrieval_counts_inner(
@@ -342,7 +350,9 @@ pub(super) fn increment_retrieval_counts(conn: &mut Connection, fact_ids: &[i64]
     if fact_ids.is_empty() {
         return;
     }
-    if let Err(e) = increment_retrieval_counts_inner(conn, fact_ids) {
+    if let Err(e) = with_fts_repair(conn, |conn| {
+        increment_retrieval_counts_inner(conn, fact_ids)
+    }) {
         tracing::warn!("Holographic memory retrieval count update skipped: {}", e);
     }
 }

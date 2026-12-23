@@ -345,16 +345,17 @@ fn media_placeholder(msg: &IncomingMessage) -> Option<&'static str> {
 }
 
 /// Attaches formatted quoted context to an incoming Telegram message while
-/// leaving slash commands untouched.
+/// leaving typed slash commands untouched.
 #[must_use]
 pub(in crate::platforms::telegram) fn attach_quoted_context(
     text: Option<String>,
     msg: &IncomingMessage,
     context: &TelegramQuotedContext,
 ) -> Option<String> {
-    if text
-        .as_deref()
-        .is_some_and(|raw| raw.trim_start().starts_with('/'))
+    if !msg.is_forwarded
+        && text
+            .as_deref()
+            .is_some_and(|raw| raw.trim_start().starts_with('/'))
     {
         return text;
     }
