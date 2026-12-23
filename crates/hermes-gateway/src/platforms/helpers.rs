@@ -299,7 +299,7 @@ pub async fn download_media_url_with_limit(
 /// - HTML images: `<img src="https://...">`
 ///
 /// Returns `(cleaned_text, images)` where matched image tags are removed from
-/// the text and captured in `images`.
+/// the text and captured in `images`. Punctuation left alone by a removed image is dropped.
 pub fn extract_inline_images(text: &str) -> (String, Vec<InlineImageRef>) {
     let md_re = Regex::new(r"!\[([^\]]*)\]\((https?://[^\s)]+)\)").expect("valid regex");
     let html_re =
@@ -346,12 +346,15 @@ pub fn extract_inline_images(text: &str) -> (String, Vec<InlineImageRef>) {
         })
         .to_string();
 
-    let cleaned = without_html
+    let mut cleaned = without_html
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
         .trim()
         .to_string();
+    if !images.is_empty() && cleaned.chars().all(media_markers::is_marker_residue) {
+        cleaned.clear();
+    }
 
     (cleaned, images)
 }
@@ -563,6 +566,18 @@ mod tests {
         assert_eq!(images[0].alt_text.as_deref(), Some("chart"));
         assert_eq!(images[1].url, "https://fal.media/b/c");
         assert_eq!(images[1].alt_text, None);
+    }
+
+    #[test]
+    fn test_extract_inline_images_drops_punctuation_left_alone() {
+        for (text, expected) in [
+            ("(![a](https://example.com/a.png)).", ""),
+            ("- <img src=\"https://example.com/a.png\">", ""),
+            (":) ![a](https://example.com/a.png)", ":)"),
+            ("...", "..."),
+        ] {
+            assert_eq!(extract_inline_images(text).0, expected, "{text}");
+        }
     }
 
     #[test]

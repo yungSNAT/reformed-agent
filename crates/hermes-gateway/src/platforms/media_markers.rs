@@ -34,8 +34,8 @@ fn is_quote_byte(b: u8) -> bool {
     matches!(b, b'`' | b'"' | b'\'')
 }
 
-/// Punctuation that means nothing once the marker it surrounded is gone.
-fn is_marker_residue(c: char) -> bool {
+/// Punctuation that means nothing once the marker or image it surrounded is gone.
+pub(super) fn is_marker_residue(c: char) -> bool {
     c.is_whitespace() || "`\"'*_,.;-()[]{}".contains(c)
 }
 
@@ -109,9 +109,28 @@ fn is_underscore_close_boundary(tail: &str) -> bool {
     }
 }
 
-/// An apostrophe inside a word, as in `Ryan's file.png`, closes nothing.
-fn is_apostrophe_close_boundary(tail: &str) -> bool {
-    tail.starts_with(MEDIA_PREFIX) || !tail.chars().next().is_some_and(char::is_alphanumeric)
+/// Finds the apostrophe that closes a single-quoted path. One inside a word (`Ryan's file.png`)
+/// closes nothing. One after a word (`The Smiths' photo.png`) closes only if no later one follows
+/// a whole filename, or if another quotation opens first (`'/tmp/LICENSE' and 'b.png'`).
+fn find_closing_apostrophe(slice: &str) -> Option<usize> {
+    let path_start = slice.len() - slice.trim_start_matches(['\'', ' ', '\t']).len();
+    let mut fallback = None;
+    for (pos, _) in slice.match_indices('\'').filter(|&(pos, _)| pos > 0) {
+        let next = slice[pos + 1..].chars().next();
+        let closes = !next.is_some_and(char::is_alphanumeric);
+        if closes && slice.get(path_start..pos).is_none_or(is_path_end) {
+            return Some(pos);
+        }
+        let opens = next.is_some_and(|c| !c.is_whitespace())
+            && slice[..pos].ends_with([' ', '\t', '(', '[', '{', ',', ':', '=']);
+        if opens && fallback.is_some() {
+            return fallback;
+        }
+        if closes && fallback.is_none() {
+            fallback = Some(pos);
+        }
+    }
+    fallback
 }
 
 fn find_closing_wrapper(slice: &str, closing: &str) -> Option<usize> {
@@ -119,10 +138,11 @@ fn find_closing_wrapper(slice: &str, closing: &str) -> Option<usize> {
     if target.is_empty() {
         return None;
     }
+    if closing == "'" {
+        return find_closing_apostrophe(slice);
+    }
     let is_boundary: fn(&str) -> bool = if target.iter().all(|&b| b == b'_') {
         is_underscore_close_boundary
-    } else if target == b"'" {
-        is_apostrophe_close_boundary
     } else {
         |_| true
     };
@@ -179,7 +199,12 @@ fn parse_quoted_payload(
         return DelimitedPayload::NotDelimited;
     }
     let closing_quote = &s[payload_start..=payload_start];
-    let Some(rel_close) = find_closing_wrapper(&s[payload_start..line_end], closing_quote) else {
+    // Stopping at the next marker keeps repeated unclosed quotes from rescanning the line.
+    let rest = &s[payload_start..line_end];
+    let span = rest
+        .split_once(MEDIA_PREFIX)
+        .map_or(rest, |(before, _)| before);
+    let Some(rel_close) = find_closing_wrapper(span, closing_quote) else {
         return DelimitedPayload::NotDelimited;
     };
     let close_pos = payload_start + rel_close;

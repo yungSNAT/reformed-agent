@@ -187,6 +187,17 @@ fn delivers_filenames_that_hold_closing_punctuation() {
     for (marker, path) in [
         ("MEDIA:'/tmp/Ryan's file.png'", "/tmp/Ryan's file.png"),
         ("'MEDIA:/tmp/Ryan's file.png'", "/tmp/Ryan's file.png"),
+        (
+            "MEDIA:'/tmp/The Smiths' photo.png'",
+            "/tmp/The Smiths' photo.png",
+        ),
+        (
+            "'MEDIA:/tmp/The Smiths' photo.png'",
+            "/tmp/The Smiths' photo.png",
+        ),
+        ("MEDIA:'/tmp/Rock 'n' Roll.mp3'", "/tmp/Rock 'n' Roll.mp3"),
+        ("MEDIA:/tmp/1.2) Intro.pdf", "/tmp/1.2) Intro.pdf"),
+        ("_MEDIA:C:\\Users\\me_\\a.png_", "C:\\Users\\me_\\a.png"),
         ("MEDIA:/home/u/1) Intro.pdf", "/home/u/1) Intro.pdf"),
         ("(first) MEDIA:/home/u/1) Intro.pdf", "/home/u/1) Intro.pdf"),
         ("MEDIA:/home/u/Smith; Jones.pdf", "/home/u/Smith; Jones.pdf"),
@@ -225,6 +236,55 @@ fn separates_adjacent_single_quoted_markers() {
     let (cleaned, media) = extract_media_markers("MEDIA:'/tmp/a.png'MEDIA:'/tmp/b.png'");
     assert_eq!(cleaned, "");
     assert_eq!(paths(&media), ["/tmp/a.png", "/tmp/b.png"]);
+}
+
+#[test]
+fn closes_a_single_quoted_path_before_later_text() {
+    for (text, path, rest) in [
+        ("MEDIA:'/tmp/LICENSE' attached", "/tmp/LICENSE", "attached"),
+        (
+            "MEDIA:'/tmp/LICENSE' and 'b.png'",
+            "/tmp/LICENSE",
+            "and 'b.png'",
+        ),
+        (
+            "['MEDIA:/tmp/LICENSE','b.png']",
+            "/tmp/LICENSE",
+            "[,'b.png']",
+        ),
+        (
+            "MEDIA:'/tmp/a.png' and 'b.png'",
+            "/tmp/a.png",
+            "and 'b.png'",
+        ),
+        (
+            "MEDIA:'/tmp/The Smiths' photo.png' and 'b.png'",
+            "/tmp/The Smiths' photo.png",
+            "and 'b.png'",
+        ),
+    ] {
+        let (cleaned, media) = extract_media_markers(text);
+        assert_eq!(paths(&media), [path], "{text}");
+        assert_eq!(cleaned, rest, "{text}");
+    }
+    let empty = "MEDIA:'' see b.png'";
+    assert_eq!(
+        extract_media_markers(empty),
+        (empty.to_string(), Vec::new())
+    );
+}
+
+/// The search for a closing quote must not run past the next marker: that swallows the marker and
+/// makes repeated unclosed quotes quadratic.
+#[test]
+fn an_unclosed_quote_stops_at_the_next_marker() {
+    let (cleaned, media) = extract_media_markers("MEDIA:\"/tmp/a.png MEDIA:\"/tmp/b.png\"");
+    assert_eq!(cleaned, "");
+    assert_eq!(paths(&media), ["/tmp/a.png", "/tmp/b.png"]);
+
+    let (cleaned, media) = extract_media_markers(&"MEDIA:\"/tmp/a.png ".repeat(1000));
+    assert_eq!(cleaned, "");
+    assert_eq!(paths(&media), ["/tmp/a.png"; 1000]);
 }
 
 #[test]
