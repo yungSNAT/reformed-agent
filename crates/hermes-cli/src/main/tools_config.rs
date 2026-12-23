@@ -289,6 +289,23 @@ fn stale_platform_toolset_diagnostics(
     diagnostics
 }
 
+/// Prints the settings as JSON. The note about masked values goes to stderr, so stdout parses.
+fn print_config(config: &GatewayConfig) -> Result<(), AgentError> {
+    let (json, masked) = if secret_stdout_allowed() {
+        serde_json::to_string_pretty(config).map(|json| (json, false))
+    } else {
+        hermes_cli::config_view::masked_json(config)
+    }
+    .map_err(|e| AgentError::Config(e.to_string()))?;
+    if masked {
+        eprintln!(
+            "Secret values, and values that Reformed does not recognise, show as ***. To see them, set HERMES_ALLOW_SECRET_STDOUT=1 and run this again. Do not share that output."
+        );
+    }
+    println!("{json}");
+    Ok(())
+}
+
 /// Handle `reformed config [action] [key] [value]`.
 fn run_config(
     cli: Cli,
@@ -300,12 +317,7 @@ fn run_config(
         load_config(cli.config_dir.as_deref()).map_err(|e| AgentError::Config(e.to_string()))?;
 
     match action.as_deref() {
-        None => {
-            // Show full config as JSON
-            let json = serde_json::to_string_pretty(&config)
-                .map_err(|e| AgentError::Config(e.to_string()))?;
-            println!("{}", json);
-        }
+        None | Some("show") => print_config(&config)?,
         Some("get") => {
             let key = key.ok_or_else(|| {
                 AgentError::Config("Missing key. Usage: reformed config get <key>".into())
@@ -349,11 +361,6 @@ fn run_config(
             {
                 println!("Saved {} -> {}", env_key, env_path.display());
             }
-        }
-        Some("show") => {
-            let json = serde_json::to_string_pretty(&config)
-                .map_err(|e| AgentError::Config(e.to_string()))?;
-            println!("{}", json);
         }
         Some("path") => {
             let base: PathBuf = cli

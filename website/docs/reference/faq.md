@@ -262,7 +262,7 @@ After adding a new provider via `hermes model`, start a new chat session — `/m
 
 **Solution:**
 ```bash
-# Check your configuration
+# Check your configuration. Secret values show as ***
 hermes config show
 
 # Re-configure your provider
@@ -440,7 +440,7 @@ reformed doctor
 # Check for port conflicts
 lsof -i :8080
 
-# Verify configuration
+# Verify configuration. Secret values show as ***
 reformed config show
 ```
 
@@ -588,7 +588,7 @@ mcp_servers:
 
 ```bash
 # Verify MCP servers are configured
-hermes config show | grep -A 12 mcp_servers
+hermes config show | grep -A 12 mcp_servers  # addresses and commands show as ***
 
 # Restart Hermes or reload MCP after config changes
 hermes chat
@@ -838,7 +838,7 @@ echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc
 **Solution:**
 ```bash
 # Check what model and provider are configured
-hermes config show | head -20
+hermes config get model
 
 # Re-run model selection
 hermes model

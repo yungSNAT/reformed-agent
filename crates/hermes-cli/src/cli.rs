@@ -42,7 +42,7 @@ pub enum CliCommand {
     /// Configuration management.
     ///
     /// Examples:
-    ///   reformed config                   — show full configuration
+    ///   reformed config                   — show the configuration, with secret values as ***
     ///   reformed config get model         — get a specific config key
     ///   reformed config set model gpt-4o  — set a config key
     Config(ConfigArgs),
@@ -307,7 +307,8 @@ pub struct ComputerUseArgs {
 
 #[derive(Debug, Clone, Args)]
 pub struct ConfigArgs {
-    /// Action: "get", "set", or omitted to show all.
+    /// Action: "get", "set", "show", or omitted to show all. Showing all prints secret values as
+    /// *** unless `HERMES_ALLOW_SECRET_STDOUT=1` is set.
     pub action: Option<String>,
     /// Configuration key (e.g. "model", "max_turns").
     pub key: Option<String>,
