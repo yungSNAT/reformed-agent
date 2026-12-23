@@ -1031,7 +1031,7 @@ fn a_reasoning_reply_that_calls_a_tool_is_still_sent() {
     for base_url in [LOCAL_SERVER_URL, "https://api.mistral.ai/v1"] {
         let sent = sent_messages(base_url, &messages);
         assert_eq!(
-            sent[1]["tool_calls"][0]["function"]["name"], "skills_list",
+            sent[1]["tool_calls"][0]["id"], "call_1",
             "{base_url}: {sent}"
         );
         assert_eq!(sent[2]["role"], "tool", "{base_url}: {sent}");
