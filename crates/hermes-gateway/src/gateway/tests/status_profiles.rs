@@ -1106,10 +1106,15 @@ async fn gateway_background_task_lifecycle_commands_work() {
     };
     let wait_finished = |id: String| {
         let tasks = gw.background_tasks.clone();
+        let session = gw
+            .session_manager
+            .compose_session_key("test", "chat1", "user1");
         async move {
             tokio::time::timeout(std::time::Duration::from_secs(5), async {
                 loop {
-                    let status = tasks.get_status(&id).expect("known background task");
+                    let status = tasks
+                        .get_status(&session, &id)
+                        .expect("known background task");
                     if status != TaskStatus::Running {
                         break status;
                     }

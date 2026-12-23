@@ -134,7 +134,7 @@ fn command_uses_current_thread_runtime(command: &CliCommand) -> bool {
     ) || matches!(
         command,
         CliCommand::Cron(args)
-            if matches!(args.action.as_deref(), None | Some("list" | "status" | "history"))
+            if matches!(args.action.as_deref(), None | Some("list" | "status" | "history" | "inbox"))
     )
 }
 

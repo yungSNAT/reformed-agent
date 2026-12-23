@@ -350,12 +350,21 @@ impl Gateway {
             Self::gateway_error_variant_name(original_error),
             detail
         );
+        self.send_error_notice(incoming, &notice, original_error)
+            .await
+    }
 
+    pub(super) async fn send_error_notice(
+        &self,
+        incoming: &IncomingMessage,
+        notice: &str,
+        original_error: &GatewayError,
+    ) -> bool {
         match self
             .send_message_threaded(
                 &incoming.platform,
                 &incoming.chat_id,
-                &notice,
+                notice,
                 Some(ParseMode::Plain),
                 Self::reply_thread_id(incoming),
             )
@@ -500,8 +509,7 @@ impl Gateway {
                     }
                     GatewayCommandResult::SwitchFast { reply, .. }
                     | GatewayCommandResult::SwitchPersonality { reply, .. }
-                    | GatewayCommandResult::SetTitle { reply, .. }
-                    | GatewayCommandResult::SetHome { reply, .. } => Some(reply),
+                    | GatewayCommandResult::SetTitle { reply, .. } => Some(reply),
                     _ => Some(format!("Quick command `{key}` routed to `{rewritten}`.")),
                 })
             }

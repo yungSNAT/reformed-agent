@@ -194,6 +194,8 @@ include!("main/status_debug_profile.rs");
 include!("main/desktop_gateway.rs");
 #[path = "main/config_cmd.rs"]
 mod config_cmd;
+#[path = "main/cron_inbox.rs"]
+mod cron_inbox;
 #[cfg(test)]
 mod isolated_test_profile;
 
