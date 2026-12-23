@@ -139,12 +139,15 @@ fn format_run_events_sse(record: &RunRecord, last_event_id: Option<u64>) -> Stri
         if last_event_id.is_some_and(|after| seq <= after) {
             continue;
         }
-        let event_type = event["type"].as_str().unwrap_or("run.event");
+        let event_type = event["type"]
+            .as_str()
+            .unwrap_or("run.event")
+            .replace(['\r', '\n'], "");
         out.push_str("id: ");
         out.push_str(&seq.to_string());
         out.push('\n');
         out.push_str("event: ");
-        out.push_str(event_type);
+        out.push_str(&event_type);
         out.push('\n');
         out.push_str("data: ");
         out.push_str(&event.to_string());
@@ -285,28 +288,29 @@ impl RunStore {
         recovered_active
     }
 
-    pub(super) fn evict_if_needed(&mut self) {
-        while self.order.len() > self.max_runs {
-            let victim_idx = self
-                .order
-                .iter()
-                .position(|id| self.records.get(id).is_some_and(RunRecord::is_terminal))
-                .unwrap_or(0);
-            let evicted_id = self
-                .order
-                .remove(victim_idx)
-                .expect("order length exceeds max_runs");
-            self.records.remove(&evicted_id);
-            if let Some(notifier) = self.notifiers.remove(&evicted_id) {
-                notifier.notify_waiters();
-            }
+    fn evict_one(&mut self) {
+        let victim_idx = self
+            .order
+            .iter()
+            .position(|id| self.records.get(id).is_some_and(RunRecord::is_terminal))
+            .unwrap_or(0);
+        let evicted_id = self
+            .order
+            .remove(victim_idx)
+            .expect("order non-empty during eviction");
+        self.records.remove(&evicted_id);
+        if let Some(notifier) = self.notifiers.remove(&evicted_id) {
+            notifier.notify_waiters();
         }
     }
 
-    pub(super) fn persist_if_configured(&self) {
-        let Some(path) = self.storage_path.as_deref() else {
-            return;
-        };
+    pub(super) fn evict_if_needed(&mut self) {
+        for _ in 0..self.order.len().saturating_sub(self.max_runs) {
+            self.evict_one();
+        }
+    }
+
+    fn encode_snapshot(&self) -> std::io::Result<Vec<u8>> {
         let runs: Vec<RunRecord> = self
             .order
             .iter()
@@ -316,11 +320,36 @@ impl RunStore {
             version: RUN_STORE_SCHEMA_VERSION,
             runs,
         };
-        let result = serde_json::to_vec(&payload)
-            .map_err(std::io::Error::other)
-            .and_then(|bytes| {
-                hermes_config::atomic_write_owner_only(path, &bytes).map_err(std::io::Error::other)
-            });
+        serde_json::to_vec(&payload).map_err(std::io::Error::other)
+    }
+
+    fn encode_bounded_snapshot(&mut self, max_bytes: u64) -> std::io::Result<Option<Vec<u8>>> {
+        for _ in 0..self.order.len().saturating_sub(1) {
+            let bytes = self.encode_snapshot()?;
+            if bytes.len() as u64 <= max_bytes {
+                return Ok(Some(bytes));
+            }
+            self.evict_one();
+        }
+        let bytes = self.encode_snapshot()?;
+        Ok((bytes.len() as u64 <= max_bytes).then_some(bytes))
+    }
+
+    pub(super) fn persist_if_configured(&mut self) {
+        self.persist_with_cap(MAX_RUN_STORE_BYTES);
+    }
+
+    fn persist_with_cap(&mut self, max_bytes: u64) {
+        let Some(path) = self.storage_path.clone() else {
+            return;
+        };
+        let result = self.encode_bounded_snapshot(max_bytes).and_then(|maybe| {
+            if let Some(bytes) = maybe {
+                hermes_config::atomic_write_owner_only(&path, &bytes)
+                    .map_err(std::io::Error::other)?;
+            }
+            Ok(())
+        });
         if let Err(err) = result {
             warn!(path = %path.display(), error = %err, "Failed to persist API run store");
         }

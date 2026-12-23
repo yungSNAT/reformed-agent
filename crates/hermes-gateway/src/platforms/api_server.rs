@@ -350,6 +350,7 @@ pub struct ApiServerAdapter {
     response_store: Arc<RwLock<ResponseStore>>,
     run_cancels: Arc<RwLock<RunCancelRegistry>>,
     run_store: Arc<RwLock<RunStore>>,
+    run_store_path: std::path::PathBuf,
     cron_scheduler: Arc<CronScheduler>,
     inbound_tx: Arc<RwLock<Option<mpsc::Sender<ApiInboundRequest>>>>,
 }
@@ -370,15 +371,20 @@ impl ApiServerAdapter {
             mailbox: Arc::new(RwLock::new(ResponseMailbox::default())),
             response_store: Arc::new(RwLock::new(ResponseStore::default())),
             run_cancels: Arc::new(RwLock::new(RunCancelRegistry::default())),
-            run_store: Arc::new(RwLock::new(RunStore::load_from_path(
-                default_run_store_path(),
-                DEFAULT_MAX_PERSISTED_RUNS,
-            ))),
+            run_store: Arc::new(RwLock::new(RunStore::default())),
+            run_store_path: default_run_store_path(),
             cron_scheduler: Arc::new(hermes_cron::cron_scheduler_for_data_dir(
                 hermes_config::paths::cron_dir(),
             )),
             inbound_tx: Arc::new(RwLock::new(None)),
         }
+    }
+
+    #[cfg(test)]
+    fn with_run_store_path(config: ApiServerConfig, run_store_path: std::path::PathBuf) -> Self {
+        let mut adapter = Self::new(config);
+        adapter.run_store_path = run_store_path;
+        adapter
     }
 
     pub fn config(&self) -> &ApiServerConfig {
@@ -455,6 +461,35 @@ impl ApiServerAdapter {
     }
 }
 
+async fn serve_listener(
+    addr: SocketAddr,
+    run_store_path: std::path::PathBuf,
+    runtime: ApiServerRuntime,
+    mut shutdown_rx: tokio::sync::oneshot::Receiver<()>,
+) {
+    let listener = match tokio::net::TcpListener::bind(addr).await {
+        Ok(l) => l,
+        Err(e) => {
+            error!("API server failed to bind: {e}");
+            return;
+        }
+    };
+    *runtime.run_store.write().await =
+        RunStore::load_from_path(run_store_path, DEFAULT_MAX_PERSISTED_RUNS);
+    info!("API server listening on {addr}");
+    loop {
+        tokio::select! {
+            accept = listener.accept() => {
+                handle_api_accept_result(accept, &runtime);
+            }
+            _ = &mut shutdown_rx => {
+                info!("API server shutting down");
+                break;
+            }
+        }
+    }
+}
+
 #[async_trait]
 impl PlatformAdapter for ApiServerAdapter {
     async fn start(&self) -> Result<(), GatewayError> {
@@ -492,32 +527,9 @@ impl PlatformAdapter for ApiServerAdapter {
 
         let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
         *self.shutdown_tx.write().await = Some(shutdown_tx);
+        let run_store_path = self.run_store_path.clone();
 
-        tokio::spawn(async move {
-            let listener = match tokio::net::TcpListener::bind(addr).await {
-                Ok(l) => l,
-                Err(e) => {
-                    error!("API server failed to bind: {e}");
-                    return;
-                }
-            };
-
-            info!("API server listening on {addr}");
-
-            let mut shutdown_rx = shutdown_rx;
-
-            loop {
-                tokio::select! {
-                    accept = listener.accept() => {
-                        handle_api_accept_result(accept, &runtime);
-                    }
-                    _ = &mut shutdown_rx => {
-                        info!("API server shutting down");
-                        break;
-                    }
-                }
-            }
-        });
+        tokio::spawn(serve_listener(addr, run_store_path, runtime, shutdown_rx));
 
         self.base.mark_running();
         Ok(())

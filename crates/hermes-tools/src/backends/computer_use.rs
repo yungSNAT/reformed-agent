@@ -5,18 +5,24 @@ use serde_json::{json, Value};
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
 use hermes_core::{subprocess::CommandNoWindowExt, ToolError};
 
 use crate::tools::computer_use::ComputerUseBackend;
 
+mod env_guard;
+
 const DEFAULT_CUA_DRIVER_CMD: &str = "cua-driver";
 const DEFAULT_MCP_ARG: &str = "mcp";
 const DEFAULT_MCP_TIMEOUT_SECS: u64 = 20;
 const MANIFEST_TIMEOUT_SECS: u64 = 6;
 const STDERR_DRAIN_TIMEOUT: Duration = Duration::from_millis(200);
+const MAX_STDERR_BYTES: usize = 64 * 1024;
+const MAX_MANIFEST_STDOUT_BYTES: u64 = 64 * 1024;
+// Allow screenshot payloads up to the relaxed MCP limit, including the newline.
+const MAX_MCP_LINE_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct CuaDriverBackend {
@@ -50,99 +56,124 @@ impl CuaDriverBackend {
         command_available(&cua_driver_command_from_env())
     }
 
-    async fn call_tool_inner(&self, tool: &str, arguments: Value) -> Result<Value, ToolError> {
+    async fn spawn_mcp_child(&self) -> Result<tokio::process::Child, ToolError> {
         let (command, args) = if self.resolve_manifest {
             resolve_mcp_invocation(&self.command).await
         } else {
             (self.command.clone(), self.args.clone())
         };
-        let mut child = Command::new(&command)
-            .args(&args)
-            .env("CUA_DRIVER_TELEMETRY", "off")
-            .env("CUA_DRIVER_DISABLE_TELEMETRY", "1")
+        let mut cmd = Command::new(&command);
+        env_guard::apply_scrubbed_env(&mut cmd);
+        cmd.args(&args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
+            .kill_on_drop(true)
             .suppress_windows_console()
             .spawn()
             .map_err(|err| {
                 ToolError::ExecutionFailed(format!(
-                    "Failed to start cua-driver MCP backend '{}': {err}",
-                    command
+                    "Failed to start cua-driver MCP backend '{command}': {err}"
                 ))
-            })?;
+            })
+    }
 
-        let mut stdin = child.stdin.take().expect("cua-driver stdin piped");
-        let stdout = child.stdout.take().expect("cua-driver stdout piped");
-        let mut stdout = BufReader::new(stdout).lines();
-        let stderr_pipe = child.stderr.take().expect("cua-driver stderr piped");
-        let mut stderr_task = tokio::spawn(async move {
-            let mut reader = BufReader::new(stderr_pipe);
-            let mut stderr_text = String::new();
-            let _ = tokio::io::AsyncReadExt::read_to_string(&mut reader, &mut stderr_text).await;
-            stderr_text
-        });
+    async fn call_tool_inner(&self, tool: &str, arguments: Value) -> Result<Value, ToolError> {
+        let mut child = self.spawn_mcp_child().await?;
+        let mut stdin = env_guard::take_piped(child.stdin.take(), "stdin")?;
+        let stdout = env_guard::take_piped(child.stdout.take(), "stdout")?;
+        let mut stdout = BufReader::new(stdout);
+        let stderr_pipe = env_guard::take_piped(child.stderr.take(), "stderr")?;
+        let mut stderr_task = spawn_stderr_reader(stderr_pipe);
 
         let run = async {
-            write_json_line(
-                &mut stdin,
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": 1,
-                    "method": "initialize",
-                    "params": {}
-                }),
-            )
-            .await?;
-            let _ = read_json_response(&mut stdout, 1).await?;
-
-            write_json_line(
-                &mut stdin,
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": 2,
-                    "method": "tools/call",
-                    "params": {
-                        "name": tool,
-                        "arguments": arguments,
-                    }
-                }),
-            )
-            .await?;
-            read_json_response(&mut stdout, 2).await
+            let response = exchange_mcp_messages(&mut stdin, &mut stdout, tool, arguments).await;
+            // A driver may wait for EOF after sending its response.
+            drop(stdin);
+            // Drain later notifications while waiting, without blocking on descendants.
+            let mut sink = tokio::io::sink();
+            let status = tokio::select! {
+                status = child.wait() => status,
+                _ = tokio::io::copy(&mut stdout, &mut sink) => child.wait().await,
+            };
+            let stderr = tokio::time::timeout(STDERR_DRAIN_TIMEOUT, &mut stderr_task)
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or_default();
+            stderr_task.abort();
+            finalize_mcp_response(tool, response?, status.ok(), &stderr)
         };
-
-        let response = match tokio::time::timeout(self.timeout, run).await {
+        match tokio::time::timeout(self.timeout, run).await {
             Ok(result) => result,
             Err(_) => {
                 let _ = child.kill().await;
                 let _ = tokio::time::timeout(STDERR_DRAIN_TIMEOUT, &mut stderr_task).await;
                 stderr_task.abort();
-                return Err(ToolError::Timeout(format!(
+                Err(ToolError::Timeout(format!(
                     "cua-driver MCP call '{tool}' timed out after {}s",
                     self.timeout.as_secs()
-                )));
+                )))
             }
-        };
-        let _ = stdin.shutdown().await;
-
-        let status = child.wait().await.ok();
-        let stderr = stderr_task.await.unwrap_or_default();
-
-        let response = response?;
-        if let Some(error) = response.get("error") {
-            return Err(ToolError::ExecutionFailed(format!(
-                "cua-driver MCP error for '{tool}': {error}"
-            )));
         }
-        if status.is_some_and(|status| !status.success()) && response.get("result").is_none() {
-            return Err(ToolError::ExecutionFailed(format!(
-                "cua-driver exited unsuccessfully for '{tool}': {}",
-                stderr_tail(&stderr)
-            )));
-        }
-        Ok(response.get("result").cloned().unwrap_or(Value::Null))
     }
+}
+
+fn spawn_stderr_reader(
+    mut stderr_pipe: tokio::process::ChildStderr,
+) -> tokio::task::JoinHandle<String> {
+    tokio::spawn(async move {
+        let mut tail = std::collections::VecDeque::new();
+        let mut chunk = [0_u8; 4096];
+        while let Ok(n) = stderr_pipe.read(&mut chunk).await {
+            if n == 0 {
+                break;
+            }
+            let excess = (tail.len() + n).saturating_sub(MAX_STDERR_BYTES);
+            tail.drain(..excess);
+            tail.extend(&chunk[..n]);
+        }
+        String::from_utf8_lossy(tail.make_contiguous()).into_owned()
+    })
+}
+
+async fn exchange_mcp_messages(
+    stdin: &mut tokio::process::ChildStdin,
+    stdout: &mut BufReader<tokio::process::ChildStdout>,
+    tool: &str,
+    arguments: Value,
+) -> Result<Value, ToolError> {
+    let init_req = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} });
+    write_json_line(stdin, init_req).await?;
+    let _ = read_json_response(stdout, 1).await?;
+    let call_req = json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": { "name": tool, "arguments": arguments },
+    });
+    write_json_line(stdin, call_req).await?;
+    read_json_response(stdout, 2).await
+}
+
+fn finalize_mcp_response(
+    tool: &str,
+    response: Value,
+    status: Option<std::process::ExitStatus>,
+    stderr: &str,
+) -> Result<Value, ToolError> {
+    if let Some(error) = response.get("error") {
+        return Err(ToolError::ExecutionFailed(format!(
+            "cua-driver MCP error for '{tool}': {error}"
+        )));
+    }
+    if status.is_some_and(|exit| !exit.success()) && response.get("result").is_none() {
+        return Err(ToolError::ExecutionFailed(format!(
+            "cua-driver exited unsuccessfully for '{tool}': {}",
+            stderr_tail(stderr)
+        )));
+    }
+    Ok(response.get("result").cloned().unwrap_or(Value::Null))
 }
 
 #[async_trait]
@@ -194,46 +225,45 @@ fn executable_candidate_exists(path: &Path) -> bool {
 }
 
 pub async fn resolve_mcp_invocation(driver_cmd: &str) -> (String, Vec<String>) {
+    resolve_mcp_invocation_with_timeout(driver_cmd, Duration::from_secs(MANIFEST_TIMEOUT_SECS))
+        .await
+}
+
+async fn resolve_mcp_invocation_with_timeout(
+    driver_cmd: &str,
+    timeout: Duration,
+) -> (String, Vec<String>) {
     let fallback = (driver_cmd.to_string(), vec![DEFAULT_MCP_ARG.to_string()]);
-    let output = match tokio::time::timeout(
-        Duration::from_secs(MANIFEST_TIMEOUT_SECS),
-        Command::new(driver_cmd)
-            .arg("manifest")
-            .stdin(Stdio::null())
-            .suppress_windows_console()
-            .output(),
-    )
-    .await
-    {
-        Ok(Ok(output)) if output.status.success() && !output.stdout.is_empty() => output,
-        _ => return fallback,
-    };
-    let Ok(manifest) = serde_json::from_slice::<Value>(&output.stdout) else {
+    let Some(stdout) = run_manifest_probe(driver_cmd, timeout).await else {
         return fallback;
     };
-    let Some(invocation) = manifest.get("mcp_invocation").and_then(Value::as_object) else {
-        return fallback;
+    env_guard::parse_manifest_invocation(driver_cmd, DEFAULT_MCP_ARG, &stdout).unwrap_or(fallback)
+}
+
+async fn run_manifest_probe(driver_cmd: &str, timeout: Duration) -> Option<Vec<u8>> {
+    let mut cmd = Command::new(driver_cmd);
+    env_guard::apply_scrubbed_env(&mut cmd);
+    cmd.arg("manifest")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .suppress_windows_console();
+    let mut child = cmd.spawn().ok()?;
+    let stdout_pipe = child.stdout.take()?;
+    let read_and_wait = async {
+        let mut limited = tokio::io::AsyncReadExt::take(stdout_pipe, MAX_MANIFEST_STDOUT_BYTES + 1);
+        let mut stdout = Vec::new();
+        let read_res = tokio::io::AsyncReadExt::read_to_end(&mut limited, &mut stdout).await;
+        read_res.ok()?;
+        drop(limited);
+        if stdout.len() > MAX_MANIFEST_STDOUT_BYTES as usize {
+            return None;
+        }
+        let status = child.wait().await.ok()?;
+        (status.success() && !stdout.is_empty()).then_some(stdout)
     };
-    let args = invocation
-        .get("args")
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect::<Vec<_>>()
-        })
-        .filter(|items| !items.is_empty())
-        .unwrap_or_else(|| vec![DEFAULT_MCP_ARG.to_string()]);
-    let command = invocation
-        .get("command")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or(driver_cmd)
-        .to_string();
-    (command, args)
+    tokio::time::timeout(timeout, read_and_wait).await.ok()?
 }
 
 async fn write_json_line(
@@ -255,21 +285,36 @@ async fn write_json_line(
 }
 
 async fn read_json_response(
-    stdout: &mut tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+    stdout: &mut (impl tokio::io::AsyncBufRead + Unpin),
     id: i64,
 ) -> Result<Value, ToolError> {
-    while let Some(line) = stdout
-        .next_line()
-        .await
-        .map_err(|err| ToolError::ExecutionFailed(format!("read MCP response: {err}")))?
-    {
+    let read_error = |err| ToolError::ExecutionFailed(format!("read MCP response: {err}"));
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let n = (&mut *stdout)
+            .take(MAX_MCP_LINE_BYTES as u64)
+            .read_line(&mut line)
+            .await
+            .map_err(read_error)?;
+        if n == 0 {
+            break;
+        }
+        if n == MAX_MCP_LINE_BYTES
+            && !line.ends_with('\n')
+            && !stdout.fill_buf().await.map_err(read_error)?.is_empty()
+        {
+            return Err(ToolError::ExecutionFailed(format!(
+                "cua-driver MCP line exceeds {MAX_MCP_LINE_BYTES} bytes"
+            )));
+        }
         if line.trim().is_empty() {
             continue;
         }
         let value: Value = serde_json::from_str(&line).map_err(|err| {
             ToolError::ExecutionFailed(format!(
-                "cua-driver emitted non-JSON MCP line: {err}; raw={}",
-                line.chars().take(200).collect::<String>()
+                "cua-driver emitted non-JSON MCP line at column {}",
+                err.column()
             ))
         })?;
         if value.get("id").and_then(Value::as_i64) == Some(id) {
@@ -316,7 +361,12 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
+    #[test]
+    fn finalize_mcp_response_accepts_missing_result_without_failed_exit() {
+        let value = finalize_mcp_response("click", json!({"id": 2}), None, "").unwrap();
+        assert_eq!(value, Value::Null);
+    }
+
     #[tokio::test]
     async fn mcp_response_reports_malformed_output_and_missing_ids() {
         for (output, expected) in [
@@ -326,28 +376,56 @@ mod tests {
                 "closed stdout before MCP response id 2",
             ),
         ] {
-            let mut child = Command::new("/bin/sh")
-                .args(["-c", "printf '%s\\n' \"$1\"", "fixture", output])
-                .env_clear()
-                .stdout(Stdio::piped())
-                .kill_on_drop(true)
-                .spawn()
-                .unwrap();
-            let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-            let error =
-                tokio::time::timeout(Duration::from_secs(5), read_json_response(&mut lines, 2))
-                    .await
-                    .unwrap()
-                    .unwrap_err();
-            assert!(
-                matches!(error, ToolError::ExecutionFailed(message) if message.contains(expected))
-            );
-            let status = tokio::time::timeout(Duration::from_secs(5), child.wait())
-                .await
-                .unwrap()
-                .unwrap();
-            assert!(status.success());
+            let mut input = output.as_bytes();
+            let error = read_json_response(&mut input, 2).await.unwrap_err();
+            assert!(matches!(
+                error,
+                ToolError::ExecutionFailed(message)
+                    if message.contains(expected) && !message.contains("starting fixture")
+            ));
         }
+        let mut invalid_utf8 = &b"\xff\n"[..];
+        assert!(matches!(
+            read_json_response(&mut invalid_utf8, 2).await,
+            Err(ToolError::ExecutionFailed(message)) if message.contains("read MCP response")
+        ));
+    }
+
+    #[tokio::test]
+    async fn mcp_response_limits_each_line_including_its_terminator() {
+        let limit = 8 * 1024 * 1024;
+        let prefix = b"\n{\"id\":1}\r\n";
+        let mut wire = prefix.to_vec();
+        wire.extend_from_slice(br#"{"id":2}"#);
+        wire.resize(prefix.len() + limit - 2, b' ');
+        wire.extend_from_slice(b"\r\n{\"id\":3}\n");
+        let mut input = wire.as_slice();
+        assert_eq!(
+            read_json_response(&mut input, 2).await.unwrap(),
+            json!({"id": 2})
+        );
+        assert_eq!(
+            read_json_response(&mut input, 3).await.unwrap(),
+            json!({"id": 3})
+        );
+
+        // Accept a final line at the limit even without a newline.
+        wire.truncate(prefix.len() + limit - 2);
+        wire.extend_from_slice(b"  ");
+        let mut input = wire.as_slice();
+        assert_eq!(
+            read_json_response(&mut input, 2).await.unwrap(),
+            json!({"id": 2})
+        );
+
+        // Peek at the next byte without growing the line or consuming the excess.
+        wire.push(b' ');
+        let mut input = wire.as_slice();
+        let error = read_json_response(&mut input, 2).await.unwrap_err();
+        assert!(
+            matches!(error, ToolError::ExecutionFailed(message) if message.contains("exceeds"))
+        );
+        assert_eq!(input.len(), 1);
     }
 
     /// Writes an executable script through a child `sh`, so this process never
@@ -396,6 +474,10 @@ if [ "$1" = "serve-stdio" ]; then
         ;;
       *'"tools/call"'*)
         printf '%s\n' '{{"jsonrpc":"2.0","id":2,"result":{{"structuredContent":{{"ok":true,"called":true}},"content":[{{"type":"text","text":"done"}}]}}}}'
+        # Stay open until the caller closes stdin.
+        if IFS= read -r extra; then exit 65; fi
+        # A driver can flush more than a pipeful of notifications on exit.
+        head -c 2097152 /dev/zero || exit 66
         exit 0
         ;;
     esac
@@ -411,7 +493,8 @@ exit 64
         assert_eq!(std::path::PathBuf::from(&command), script);
         assert_eq!(args, vec!["serve-stdio".to_string()]);
 
-        let backend = CuaDriverBackend::new(command, args);
+        let mut backend = CuaDriverBackend::new(command, args);
+        backend.timeout = Duration::from_secs(2);
         let result = backend
             .call_tool("type_text", json!({"text": "hello"}))
             .await
@@ -439,10 +522,13 @@ exit 64
         let mut slow_backend = CuaDriverBackend::new(slow.to_string_lossy().into_owned(), vec![]);
         slow_backend.timeout = Duration::from_millis(50);
         let started = std::time::Instant::now();
-        let err = slow_backend
-            .call_tool("click", json!({}))
-            .await
-            .unwrap_err();
+        let err = tokio::time::timeout(
+            Duration::from_secs(2),
+            slow_backend.call_tool("click", json!({})),
+        )
+        .await
+        .expect("call_tool must honour its own timeout")
+        .unwrap_err();
         assert!(matches!(err, ToolError::Timeout(_)));
         assert!(
             started.elapsed() < Duration::from_secs(2),
@@ -496,3 +582,7 @@ done
         assert_eq!(args, vec!["mcp".to_string()]);
     }
 }
+
+#[cfg(test)]
+#[path = "computer_use_sec_tests.rs"]
+mod sec_tests;

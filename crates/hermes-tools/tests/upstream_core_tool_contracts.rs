@@ -466,6 +466,7 @@ async fn messaging_contract_accepts_all_gateway_platform_schema_names() {
         "discord",
         "slack",
         "whatsapp",
+        "whatsapp_cloud",
         "signal",
         "email",
         "sms",

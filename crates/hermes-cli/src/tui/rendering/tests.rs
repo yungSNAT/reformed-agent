@@ -20,6 +20,185 @@ fn build_test_app(home: &std::path::Path) -> App {
 }
 
 #[test]
+fn palette_markdown_keeps_the_label_fill_off_the_reply_body() {
+    let theme = crate::theme::reformation_theme();
+    let styles = theme.resolved_styles();
+    let colors = theme.colors.to_ratatui_colors();
+    let (_, _, label, _) = role_visuals(hermes_core::MessageRole::Assistant, &styles, &colors);
+    assert_ne!(label.bg, Some(colors.background));
+    let mut state = TuiState {
+        stream_buffer: "Partial reply".into(),
+        ..TuiState::default()
+    };
+    let streamed = build_transcript_lines(&[], &mut state, &styles, &colors, 80);
+    assert_eq!(streamed[0].spans.len(), 2);
+    for span in &streamed[0].spans {
+        assert_eq!(span.style, label.add_modifier(Modifier::BOLD));
+    }
+    let reply = streamed[1]
+        .spans
+        .iter()
+        .find(|span| span.content.contains("Partial reply"))
+        .unwrap();
+    assert_eq!(reply.style.bg, Some(colors.background));
+    let lines = render_assistant_markdown_lines(
+        "Overview\n# Heading\n- Item\n1. Next\n> Quote\nMore `code`",
+        &styles,
+        &colors,
+    );
+    assert_eq!(lines.len(), 6);
+    for span in lines.iter().flat_map(|line| &line.spans) {
+        if !span.content.trim().is_empty() {
+            assert_eq!(span.style.bg, Some(colors.background), "{}", span.content);
+        }
+    }
+}
+
+#[test]
+fn palette_custom_text_keeps_its_explicit_backdrop() {
+    use hermes_core::MessageRole;
+
+    let mut theme = crate::theme::default_theme();
+    for style in [
+        &mut theme.styles.user_input,
+        &mut theme.styles.assistant_response,
+        &mut theme.styles.system_message,
+    ] {
+        style.fg = Some("#000000".into());
+        style.bg = Some("#E5E4E2".into());
+    }
+    let styles = theme.resolved_styles();
+    let colors = theme.colors.to_ratatui_colors();
+    let check = |style: Style| {
+        assert_eq!(style.fg, Some(colors.background));
+        assert_eq!(style.bg, Some(colors.foreground));
+    };
+    let lines = render_assistant_markdown_lines("Intro\n- Item\n1. Next", &styles, &colors);
+    assert_eq!(lines.len(), 3);
+    for (line, text) in lines.iter().zip(["Intro", "Item", "Next"]) {
+        let span = line
+            .spans
+            .iter()
+            .find(|s| s.content.contains(text))
+            .unwrap();
+        check(span.style);
+    }
+    for role in [
+        MessageRole::Assistant,
+        MessageRole::User,
+        MessageRole::System,
+    ] {
+        let (_, _, label, body) = role_visuals(role, &styles, &colors);
+        check(label);
+        check(body);
+    }
+}
+
+#[test]
+fn palette_status_errors_stand_out_on_every_skin() {
+    for &(name, _) in crate::skin_engine::BUILTIN_SKINS {
+        let colors = crate::skin_engine::resolve_theme(name)
+            .colors
+            .to_ratatui_colors();
+        let error = status_message_style("Error: failed", &colors);
+        assert_ne!(error, status_message_style("Ready", &colors), "{name}");
+        assert_ne!(
+            error,
+            status_message_style("Warning: retry", &colors),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn palette_selected_commands_contrast_even_when_the_canvas_matches_the_fill() {
+    let black = Color::Rgb(0, 0, 0);
+    let platinum = Color::Rgb(229, 228, 226);
+    for (fill, text) in [
+        (platinum, black),
+        (black, platinum),
+        (Color::Rgb(0, 94, 184), platinum),
+        (Color::Rgb(255, 211, 42), black),
+        (Color::Indexed(16), platinum),
+        (Color::Indexed(21), platinum),
+        (Color::Indexed(46), black),
+        (Color::Indexed(196), black),
+        (Color::Indexed(231), black),
+        (Color::Indexed(232), platinum),
+        (Color::Indexed(240), platinum),
+        (Color::Indexed(241), platinum),
+        (Color::Indexed(243), black),
+        (Color::Indexed(255), black),
+    ] {
+        assert_eq!(selected_command_colours(fill), (text, fill));
+    }
+}
+
+/// Text and background colours of the selected command drawn over `fill`.
+fn selected_command_colours(fill: Color) -> (Color, Color) {
+    let mut colors = crate::theme::light_theme().colors.to_ratatui_colors();
+    colors.background = fill;
+    colors.status_bar_strong = fill;
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(92, 23)).unwrap();
+    terminal
+        .draw(|frame| {
+            render_completions_popup(
+                frame,
+                &["/help".into()],
+                Some(0),
+                Rect::new(0, 0, 92, 20),
+                Rect::new(0, 19, 92, 3),
+                &colors,
+            );
+        })
+        .unwrap();
+    let command = terminal
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .find(|cell| cell.symbol() == "/")
+        .expect("selected command");
+    (command.fg, command.bg)
+}
+
+#[test]
+fn palette_selection_uses_a_readable_fill_when_neither_ink_is_legible() {
+    for fill in [
+        Color::Reset,
+        Color::Black,
+        Color::DarkGray,
+        Color::Red,
+        Color::Blue,
+        Color::Magenta,
+        Color::Yellow,
+        Color::LightBlue,
+        Color::Cyan,
+        Color::Green,
+        Color::Gray,
+        Color::LightCyan,
+        Color::LightGreen,
+        Color::LightMagenta,
+        Color::LightRed,
+        Color::LightYellow,
+        Color::White,
+        Color::Indexed(242),
+        Color::Rgb(85, 85, 255),
+        Color::Rgb(103, 103, 103),
+        Color::Rgb(116, 116, 116),
+    ]
+    .into_iter()
+    .chain((0..16).map(Color::Indexed))
+    {
+        assert_eq!(
+            selected_command_colours(fill),
+            (Color::Rgb(229, 228, 226), Color::Rgb(102, 2, 60)),
+            "{fill:?}"
+        );
+    }
+}
+
+#[test]
 fn assistant_markdown_closes_unlabelled_fence_before_following_text() {
     if !crate::isolated_test_profile::enter(
         "tui::rendering_tests::assistant_markdown_closes_unlabelled_fence_before_following_text",

@@ -4,6 +4,8 @@
 //! `data.audio`, plus a `base_resp.status_code` field that is zero on
 //! success. We mirror Python's handling byte-for-byte.
 
+use std::sync::OnceLock;
+
 use async_trait::async_trait;
 use reqwest::{Client, Response};
 use serde_json::{json, Value};
@@ -58,14 +60,60 @@ impl Default for MiniMaxVoiceSettings {
 // Backend
 // ---------------------------------------------------------------------------
 
-/// MiniMax TTS backend. Stateless except for the shared reqwest client.
+/// MiniMax TTS backend. Stateless except for the lazily initialised reqwest client.
 pub struct MiniMaxTtsBackend {
-    transport: Result<(Client, String), String>,
+    transport: MiniMaxTransport,
     api_key: Option<String>,
     model: String,
     settings: MiniMaxVoiceSettings,
     max_response_bytes: usize,
     max_error_bytes: usize,
+}
+
+enum MiniMaxTransport {
+    Invalid(String),
+    Ready {
+        client: OnceLock<Result<Client, String>>,
+        url: String,
+        is_loopback: bool,
+    },
+}
+
+fn has_proxy_env() -> bool {
+    [
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ]
+    .iter()
+    .any(|key| std::env::var_os(key).is_some_and(|v| !v.is_empty()))
+}
+
+fn init_transport(
+    raw_url: &str,
+    custom_builder: Option<reqwest::ClientBuilder>,
+) -> MiniMaxTransport {
+    let endpoint = match http_guard::validate_minimax_base_url(raw_url) {
+        Ok(endpoint) => endpoint,
+        Err(err) => return MiniMaxTransport::Invalid(err),
+    };
+    let client = match custom_builder
+        .or_else(|| (!endpoint.is_loopback && has_proxy_env()).then(Client::builder))
+    {
+        Some(builder) => OnceLock::from(http_guard::build_minimax_client(
+            builder,
+            endpoint.is_loopback,
+        )),
+        None => OnceLock::new(),
+    };
+    MiniMaxTransport::Ready {
+        client,
+        url: endpoint.url,
+        is_loopback: endpoint.is_loopback,
+    }
 }
 
 impl MiniMaxTtsBackend {
@@ -83,10 +131,7 @@ impl MiniMaxTtsBackend {
         let model =
             std::env::var("MINIMAX_MODEL").unwrap_or_else(|_| DEFAULT_MINIMAX_MODEL.to_string());
         let api_key = std::env::var("MINIMAX_API_KEY").ok();
-        let transport = http_guard::validate_minimax_base_url(&base_url).and_then(|endpoint| {
-            http_guard::build_minimax_client(Client::builder(), endpoint.is_loopback)
-                .map(|client| (client, endpoint.url))
-        });
+        let transport = init_transport(&base_url, None);
         Self {
             transport,
             api_key,
@@ -106,10 +151,7 @@ impl MiniMaxTtsBackend {
         settings: MiniMaxVoiceSettings,
     ) -> Self {
         let raw_url = base_url.into();
-        let transport = http_guard::validate_minimax_base_url(&raw_url).and_then(|endpoint| {
-            http_guard::build_minimax_client(builder, endpoint.is_loopback)
-                .map(|client| (client, endpoint.url))
-        });
+        let transport = init_transport(&raw_url, Some(builder));
         Self {
             transport,
             api_key: Some(api_key.into()),
@@ -157,10 +199,20 @@ impl MiniMaxTtsBackend {
     }
 
     fn require_transport(&self) -> Result<(&Client, &str), ToolError> {
-        self.transport
-            .as_ref()
-            .map(|(client, url)| (client, url.as_str()))
-            .map_err(|err| ToolError::ExecutionFailed(err.clone()))
+        match &self.transport {
+            MiniMaxTransport::Invalid(err) => Err(ToolError::ExecutionFailed(err.clone())),
+            MiniMaxTransport::Ready {
+                client,
+                url,
+                is_loopback,
+            } => client
+                .get_or_init(|| {
+                    http_guard::build_minimax_client(Client::builder().no_proxy(), *is_loopback)
+                })
+                .as_ref()
+                .map(|http| (http, url.as_str()))
+                .map_err(|err| ToolError::ExecutionFailed(err.clone())),
+        }
     }
 
     async fn synthesize_to_bytes(

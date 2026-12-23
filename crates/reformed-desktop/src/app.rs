@@ -679,7 +679,9 @@ impl eframe::App for DesktopApp {
             }
         }
         if self.close_blocked {
-            egui::Modal::new(ui.scope_id().with("interrupted_turn")).show(ui.ctx(), |ui| {
+            let modal = egui::Modal::new(ui.scope_id().with("interrupted_turn"))
+                .backdrop_color(egui::Color32::TRANSPARENT);
+            modal.show(ui.ctx(), |ui| {
                 ui.heading("Could not save this session for reopening");
                 ui.label("A tool may already have run. Keep this window open to check the result or try closing again.");
                 if ui.button("Keep open").clicked() {

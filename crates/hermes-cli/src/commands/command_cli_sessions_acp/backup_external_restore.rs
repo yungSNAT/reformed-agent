@@ -31,7 +31,8 @@ use confined_fs::{
 pub(super) struct RestoreReport {
     pub(super) restored: usize,
     pub(super) restored_external: usize,
-    pub(super) skipped_external: Vec<String>,
+    /// Undeclared `external/` files, and `hermes/` files left out because of a link.
+    pub(super) skipped: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -456,18 +457,19 @@ fn archive_io_err(err: std::io::Error) -> hermes_core::AgentError {
     hermes_core::AgentError::Io(format!("Archive entry error: {err}"))
 }
 
-fn record_skipped_external(
+/// The admissions file is left out on purpose, so it is not reported.
+fn record_skipped(
     parsed: &ParsedArchiveMember,
     is_dir: bool,
     skipped_seen: &mut HashSet<PathBuf>,
     report: &mut RestoreReport,
 ) {
     if !is_dir
-        && parsed.scope == ArchiveScope::External
+        && (parsed.scope == ArchiveScope::External || !is_admissions_member(&parsed.rel))
         && skipped_seen.insert(parsed.normalized.clone())
     {
         report
-            .skipped_external
+            .skipped
             .push(format_archive_path_for_display(&parsed.normalized));
     }
 }

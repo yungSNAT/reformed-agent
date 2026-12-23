@@ -90,8 +90,12 @@ async fn assert_expired_deadlines_fail(addr: std::net::SocketAddr) {
 
 #[tokio::test]
 async fn refused_port_classifies_as_connection_failed() {
-    let dead = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let dead = tokio::net::TcpSocket::new_v4().expect("socket");
+    dead.bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("bind");
     let dead_addr = dead.local_addr().unwrap();
+    // macOS drops, not refuses, a connection to a port that is not listening.
+    #[cfg(target_os = "macos")]
     drop(dead);
     let err = decoding_key_for_token(&Some("k1".into()), &format!("http://{dead_addr}/jwks"))
         .await
