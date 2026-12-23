@@ -125,3 +125,49 @@ fn access_token_goes_only_to_meta_or_a_local_server() {
         assert!(validate_graph_base_url(bad).is_err(), "{bad:?}");
     }
 }
+
+#[test]
+fn webhook_message_parsing_filters_waba_phone_and_meta_shapes() {
+    let payload = json!({
+        "entry": [
+            {"id": "waba-other", "changes": [{"value": {
+                "metadata": {"phone_number_id": "100200"},
+                "messages": [
+                    {"id": "w0", "from": "1555000", "type": "text", "text": {"body": "skip"}}
+                ]
+            }}]},
+            {"id": "waba-1"},
+            {"id": "waba-1", "changes": [
+                {},
+                {"value": {"metadata": {"phone_number_id": "100200"}, "statuses": []}}
+            ]},
+            {"id": "waba-1", "changes": [{"value": {
+                "metadata": {"phone_number_id": "999999"},
+                "messages": [
+                    {"id": "w9", "from": "1555001", "type": "text", "text": {"body": "other-num"}}
+                ]
+            }}]},
+            {"id": "waba-1", "changes": [{"value": {
+                "messages": [
+                    {"id": "w8", "from": "1555001", "type": "text", "text": {"body": "no-meta"}}
+                ]
+            }}]},
+            {"id": "waba-1", "changes": [{"value": {
+                "metadata": {"phone_number_id": "100200"},
+                "messages": [
+                    {"id": "w1", "from": "1555001", "type": "text", "text": {"body": "hello"}},
+                    {"id": "w2", "from": "1555001", "type": "button", "button": {"text": "Ok"}},
+                    {"id": "w3", "from": "1555001", "type": "interactive",
+                     "interactive": {"button_reply": null, "list_reply": {"title": "Opt A"}}},
+                    {"id": "w4", "from": "1555001", "type": "image", "image": {"caption": "Cap"}},
+                    {"id": "w5", "from": "1555001", "type": "reaction"},
+                    {"id": "w6", "from": "", "type": "text", "text": {"body": "no sender"}}
+                ]
+            }}]}
+        ]
+    });
+    let msgs = parse_webhook_messages(&payload, Some("waba-1"), Some("100200"));
+    let texts: Vec<_> = msgs.iter().map(|msg| msg.text.as_str()).collect();
+    assert_eq!(texts, ["hello", "Ok", "Opt A", "Cap"]);
+    assert!(parse_webhook_messages(&json!({}), None, None).is_empty());
+}
