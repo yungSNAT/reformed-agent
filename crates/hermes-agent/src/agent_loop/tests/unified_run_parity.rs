@@ -370,6 +370,28 @@ async fn hidden_only_final_answer_uses_the_reasoning_retry_limit() {
             }
         }
     }
+
+    // With prior tool text present, reasoning_content-only falls back without retrying.
+    let mut tool_reply = text_response("Prior tool summary.", 4, 2);
+    tool_reply.message.tool_calls = Some(vec![ToolCall {
+        id: "call_r".into(),
+        function: hermes_core::FunctionCall {
+            name: "echo_tool".into(),
+            arguments: "{}".into(),
+        },
+        extra_content: None,
+    }]);
+    let mut reasoning_only = text_response("", 3, 2);
+    reasoning_only.message.reasoning_content = Some("Internal.".into());
+    let provider = Arc::new(ScriptedDualProvider::new(vec![tool_reply, reasoning_only]));
+    let (mut agent, _dir) = make_agent(provider.clone(), true);
+    agent.config.thinking_prefill_max_retries = 2;
+    let res = agent
+        .run(vec![Message::user("Use echo_ok.")], None)
+        .await
+        .unwrap();
+    assert!(provider.responses.lock().unwrap().is_empty());
+    assert_eq!(res.total_turns, 2);
 }
 
 #[tokio::test]

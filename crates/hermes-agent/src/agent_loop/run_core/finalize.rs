@@ -1,43 +1,68 @@
 fn claims_verification(reply: &str) -> bool {
-    reply.split(['.', ';', '\n']).any(|clause| {
-        let lower = clause.to_ascii_lowercase();
-        let negated = [
-            "no ",
-            "not ",
-            "did not",
-            "didn't",
-            "without",
-            "never",
-            "unable to",
-            "skipped",
-            "untested",
-            "unverified",
-        ]
-        .iter()
-        .any(|needle| lower.contains(needle));
-        !negated
-            && lower
-                .split(|c: char| c.is_whitespace() || c == '/')
-                .any(|word| {
-                    matches!(
-                        word.trim_matches([
-                            '`', ',', ':', ';', '.', '!', '?', '(', ')', '*', '"', '\'', '[', ']'
-                        ]),
-                        "pass"
-                            | "passes"
-                            | "passed"
-                            | "passing"
-                            | "compiles"
-                            | "compiled"
-                            | "green"
-                            | "succeeds"
-                            | "succeeded"
-                            | "verified"
-                            | "validated"
-                            | "checked"
-                            | "tested"
-                    )
-                })
+    const NEGATIONS: &[&str] = &[
+        "no",
+        "not",
+        "none",
+        "nothing",
+        "zero",
+        "never",
+        "without",
+        "unable",
+        "skipped",
+        "untested",
+        "unverified",
+        "didn't",
+        "haven't",
+        "hasn't",
+        "isn't",
+        "aren't",
+        "doesn't",
+        "don't",
+        "wasn't",
+        "couldn't",
+        "won't",
+    ];
+    const CONTEXT: &[&str] = &[
+        "test", "tests", "spec", "specs", "suite", "ci", "check", "checks", "build", "lint",
+        "clippy", "status",
+    ];
+    const TRIMS: &[char] = &[
+        '`', ',', ':', ';', '.', '!', '?', '(', ')', '*', '"', '\'', '[', ']',
+    ];
+    reply.split(['.', ';', '!', '\n', ',']).any(|clause| {
+        let normalized = clause.to_ascii_lowercase().replace('’', "'");
+        let tokens: Vec<&str> = normalized
+            .split(|c: char| c.is_whitespace() || matches!(c, '/' | ':' | '='))
+            .map(|w| w.trim_matches(TRIMS))
+            .filter(|w| !w.is_empty())
+            .collect();
+        let has_context = tokens.iter().any(|w| CONTEXT.contains(w));
+        let clippy_clean = tokens
+            .windows(2)
+            .any(|pair| pair == ["clippy", "clean"] || pair == ["0", "failures"]);
+        if clippy_clean {
+            return true;
+        }
+        tokens.iter().enumerate().any(|(idx, word)| {
+            let strong_claim = matches!(
+                *word,
+                "passes"
+                    | "compiles"
+                    | "compiled"
+                    | "succeeds"
+                    | "succeeded"
+                    | "verified"
+                    | "validated"
+                    | "tested"
+            );
+            let context_claim =
+                has_context && matches!(*word, "pass" | "passed" | "passing" | "green" | "checked");
+            if !(strong_claim || context_claim) {
+                return false;
+            }
+            let negated_before = tokens[..idx].iter().any(|prev| NEGATIONS.contains(prev));
+            !negated_before
+        })
     })
 }
 

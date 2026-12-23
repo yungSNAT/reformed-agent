@@ -60,23 +60,32 @@ impl AgentLoop {
                 .is_none_or(Vec::is_empty)
             && Self::is_reasoning_only(&response.message)
         {
-            self.memory_on_session_end(state.ctx.get_messages());
-            state.replay.record(
-                "session_end",
-                serde_json::json!({
-                    "reason": "reasoning_only_exhausted",
-                    "total_turns": state.total_turns,
-                    "session_cost_usd": state.session_cost_usd,
-                }),
-            );
-            return LlmTurnOutcome::EarlyReturn(Err(AgentError::LlmApi(
-                "The provider returned reasoning without a visible answer.".into(),
-            )));
+            return LlmTurnOutcome::EarlyReturn(Err(self.finish_reasoning_only_exhausted(state)));
         }
         LlmTurnOutcome::Response {
             response,
             turn_governor_runtime,
         }
+    }
+
+    fn finish_reasoning_only_exhausted(&self, state: &mut RunLoopState) -> AgentError {
+        let mut history = state.ctx.get_messages().to_vec();
+        while history
+            .last()
+            .is_some_and(|msg| msg.role == MessageRole::Assistant && Self::is_reasoning_only(msg))
+        {
+            history.pop();
+        }
+        self.memory_on_session_end(&history);
+        state.replay.record(
+            "session_end",
+            serde_json::json!({
+                "reason": "reasoning_only_exhausted",
+                "total_turns": state.total_turns,
+                "session_cost_usd": state.session_cost_usd,
+            }),
+        );
+        AgentError::LlmApi("The provider returned reasoning without a visible answer.".into())
     }
 
     fn prepare_turn_route_and_governor(
@@ -304,6 +313,7 @@ impl AgentLoop {
             || has_tools
             || (Self::assistant_visible_text(&r.message)
                 && (!hidden || state.last_content_with_tools.is_some()))
+            || (state.last_content_with_tools.is_some() && Self::is_reasoning_only(&r.message))
         {
             return false;
         }

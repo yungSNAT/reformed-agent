@@ -457,6 +457,8 @@ fn trusted_read_results_and_prose_tokens_match_real_requests() {
         claims_verification, completed_files_with_status, completed_requested_edit, CompletedFile,
     };
     let mut messages = turn();
+    // Helper-level check: production `execute_tool_call_terminal` marks JSON objects
+    // with non-null `error` as `is_error = true` before `record_completed_files` runs.
     for raw in [
         r#"{"name":"app"}"#,
         "[1, 2, 3]",
@@ -496,6 +498,14 @@ fn trusted_read_results_and_prose_tokens_match_real_requests() {
         "Fixed src/lib.rs. CI is green.",
         "Fixed src/lib.rs (verified).",
         "Fixed src/lib.rs **tested**.",
+        "No issues found, all tests passed.",
+        "No errors, cargo test passed.",
+        "Verified the fix, no regressions.",
+        "All tests passed, skipped 2 ignored tests.",
+        "Tests passed without errors.",
+        "Not tested in prod! Build succeeded!",
+        "Previously it never passed, now CI is green.",
+        "Fixed src/a.rs, status:passed",
     ] {
         assert!(claims_verification(reply), "{reply}");
     }
@@ -503,6 +513,44 @@ fn trusted_read_results_and_prose_tokens_match_real_requests() {
         "Fixed src/lib.rs. No tests run.",
         "Fixed src/lib.rs; not verified.",
         "Fixed src/lib.rs. Did not run checks.",
+        "Tests don't pass.",
+        "Tests didn\u{2019}t pass.",
+        "Nothing was tested.",
+        "The patch isn't verified.",
+        "Fixed the green button in src/ui.rs.",
+        "Passed the flag through in src/a.rs.",
+    ] {
+        assert!(!claims_verification(reply), "{reply}");
+    }
+    // Check updated requested_edit and has_unfinished_path edge cases.
+    assert_eq!(
+        super::requested_edit("Fix src/a.rs (e.g. read "),
+        Some(super::RequestedAction::Read)
+    );
+    assert_eq!(
+        super::requested_edit("Fix src/a.rs, then e.g. open "),
+        Some(super::RequestedAction::Read)
+    );
+    assert_eq!(
+        super::requested_edit("Fix the bug (read src/a.rs) in "),
+        Some(super::RequestedAction::Edit)
+    );
+    assert_eq!(
+        super::requested_edit("Fix the bug, where read fails, in "),
+        Some(super::RequestedAction::Edit)
+    );
+    assert!(super::has_unfinished_path(
+        "in https://example.com scripts/deploy"
+    ));
+    assert!(super::has_unfinished_path("in src/Makefile"));
+    assert!(!super::has_unfinished_path("Fix it for 1.2.3 instead."));
+    assert!(!super::has_unfinished_path(
+        "See [guide](https://example.com/guide)."
+    ));
+    assert!(!completed_requested_edit(
+        &[Message::user("Fix src/a.rs in src/Makefile.")],
+        &[CompletedFile::Patch("src/a.rs".into())]
+    ));
         "Fixed the test file src/lib.rs.",
     ] {
         assert!(!claims_verification(reply), "{reply}");
