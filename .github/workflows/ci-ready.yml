@@ -408,7 +408,9 @@ jobs:
                 'tools::auth_snapshot::tests::discovery_follows_userprofile_when_home_is_empty',
                 'backends::spotify::tests::auth_stores_follow_userprofile_when_home_is_empty',
                 'backends::video_gen::coverage_gen::the_home_follows_userprofile_when_home_is_empty',
-                'tools::ultra_features::tests::codex_memories_resolve_under_userprofile_when_home_is_unset'
+                'tools::ultra_features::tests::codex_memories_resolve_under_userprofile_when_home_is_unset',
+                'tools::skill_commands::tests::default_roots_follow_userprofile_when_home_is_empty',
+                'the_real_home_follows_userprofile_when_home_is_empty'
               )
             },
             @{
@@ -437,7 +439,9 @@ jobs:
                 'hooks::exec_guard_tests::run_bounded_command_captures_stdin_stdout_and_stderr',
                 'hooks::exec_guard_tests::run_bounded_command_kills_child_on_timeout_and_on_spawn_error',
                 'hooks::exec_guard_tests::run_bounded_command_returns_when_leader_exits_with_detached_background_descendant',
-                'hooks::exec_guard_tests::run_bounded_command_kills_child_when_future_is_dropped'
+                'hooks::exec_guard_tests::run_bounded_command_kills_child_when_future_is_dropped',
+                'media::tests::media_delivery_blocks_credentials_in_both_homes',
+                'media::coverage_gen::environment_overrides_are_parsed_in_an_isolated_process'
               )
             },
             @{
@@ -451,6 +455,7 @@ jobs:
                 'windows_local_mode_off_',
                 'isolated_test_profile',
                 'discover_setup_env_sources_orders_the_isolated_legacy_profiles',
+                'legacy_history_is_found_under_userprofile_when_home_is_empty',
                 'debug_redaction'
               )
             },
@@ -466,6 +471,7 @@ jobs:
                 'cli_backup_import_round_trips_openviking_external_state',
                 'backup_external_restore::',
                 'claw_reports_legacy_files_and_only_cleans_after_confirmation',
+                'attachments_root_honors_env_override_with_tilde',
                 'windows_profiles_reject_invalid_names_and_existing_destinations',
                 'windows_migration_resolves_local_app_data_and_fallback',
                 'windows_prompt_uses_notepad_without_editor_overrides',
