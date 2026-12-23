@@ -104,6 +104,8 @@ const SEND_ONLY: &[&str] = &[
     "discord",
     "email",
     "feishu",
+    "google_chat",
+    "line",
     "matrix",
     "mattermost",
     "qq",
@@ -113,6 +115,7 @@ const SEND_ONLY: &[&str] = &[
     "sms",
     "wecom",
     "whatsapp",
+    "whatsapp_cloud",
 ];
 
 /// Whether `platform` (a `config.yaml` key) sends messages but receives none.
