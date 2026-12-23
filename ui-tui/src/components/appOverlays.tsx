@@ -5,6 +5,7 @@ import { useGateway } from '../app/gatewayContext.js'
 import type { AppOverlaysProps } from '../app/interfaces.js'
 import { $overlayState, patchOverlayState } from '../app/overlayStore.js'
 import { $uiSessionId, $uiTheme } from '../app/uiStore.js'
+import { highlightInk } from '../theme.js'
 
 import { FloatBox } from './appChrome.js'
 import { MaskedPrompt } from './maskedPrompt.js'
@@ -179,22 +180,24 @@ export function FloatingOverlays({
           <Box flexDirection="column" width={Math.max(28, cols - 6)}>
             {completions.slice(start, start + viewportSize).map((item, i) => {
               const active = start + i === compIdx
+              const fill = active ? theme.color.completionCurrentBg : theme.color.completionBg
+              const metaFill = active ? theme.color.completionMetaCurrentBg : theme.color.completionMetaBg
 
               return (
                 <Box
-                  backgroundColor={active ? theme.color.completionCurrentBg : theme.color.completionBg}
+                  backgroundColor={fill}
                   flexDirection="row"
                   key={`${start + i}:${item.text}:${item.display}:${item.meta ?? ''}`}
                   width="100%"
                 >
-                  <Text bold color={theme.color.label}>
+                  <Text bold color={active ? highlightInk(fill, theme.color.label) : theme.color.label}>
                     {' '}
                     {item.display}
                   </Text>
                   {item.meta ? (
                     <Text
-                      backgroundColor={active ? theme.color.completionMetaCurrentBg : theme.color.completionMetaBg}
-                      color={theme.color.muted}
+                      backgroundColor={metaFill}
+                      color={active ? highlightInk(metaFill, theme.color.muted) : theme.color.muted}
                     >
                       {' '}
                       {item.meta}

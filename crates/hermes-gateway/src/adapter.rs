@@ -79,6 +79,8 @@ pub fn describe_secret(secret: &str) -> String {
 
 pub const DEFAULT_PLATFORM_HTTP_KEEPALIVE_EXPIRY_SECS: f64 = 2.0;
 pub const DEFAULT_PLATFORM_HTTP_MAX_KEEPALIVE: usize = 10;
+pub const DEFAULT_PROBE_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+pub const DEFAULT_PROBE_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PlatformHttpClientLimits {
@@ -133,10 +135,81 @@ pub fn platform_http_client_builder() -> ClientBuilder {
         .pool_max_idle_per_host(limits.max_keepalive_connections)
 }
 
+/// Maximum hops for platform API requests and individually checked media downloads.
+pub(crate) const MAX_PLATFORM_REDIRECTS: usize = 10;
+
+/// Compare every redirect with the initial request, including its effective port.
+fn allows_redirect(previous: &[url::Url], target: &url::Url) -> bool {
+    let Some(origin) = previous.first() else {
+        return false;
+    };
+    if !target.username().is_empty() || target.password().is_some() {
+        return false;
+    }
+    let origin = origin.origin();
+    origin.is_tuple() && origin == target.origin()
+}
+
+fn same_origin_redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if !allows_redirect(attempt.previous(), attempt.url()) {
+            return attempt.error("cross-origin redirect refused");
+        }
+        // `previous` includes the initial URL, so `Policy::limited` allows
+        // `MAX_PLATFORM_REDIRECTS` hops and rejects the 11th.
+        reqwest::redirect::Policy::limited(MAX_PLATFORM_REDIRECTS).redirect(attempt)
+    })
+}
+
 pub(crate) fn build(builder: ClientBuilder) -> Result<Client, GatewayError> {
     builder
         .build()
         .map_err(|e| GatewayError::ConnectionFailed(format!("Failed to build HTTP client: {}", e)))
+}
+
+fn is_localhost_subdomain(domain: &str) -> bool {
+    let bare = domain.strip_suffix('.').unwrap_or(domain);
+    // A bare ".localhost" ends with the suffix but is refused by the leading-dot check.
+    bare.to_ascii_lowercase().ends_with(".localhost")
+        && !bare.starts_with('.')
+        && !bare.contains("..")
+}
+
+/// Return `true` when `raw_url` targets a loopback host (`localhost`,
+/// `*.localhost`, `127.0.0.0/8`, `::1`, or IPv4-mapped loopback).
+#[must_use]
+pub fn is_loopback_probe_url(raw_url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(raw_url) else {
+        return false;
+    };
+    let Some(host) = parsed.host() else {
+        return false;
+    };
+    if crate::relay::is_loopback_relay_host(&host) {
+        return true;
+    }
+    matches!(host, url::Host::Domain(domain) if is_localhost_subdomain(domain))
+}
+
+/// Build a `reqwest::Client` for credentialed platform or health probes.
+///
+/// Refuses HTTP redirects (`Policy::none()`), disables `Referer` headers,
+/// enforces explicit connect and request timeouts, and bypasses ambient
+/// proxies when `target_url` targets a loopback host.
+pub fn build_no_redirect_probe_client(
+    target_url: &str,
+    connect_timeout: Duration,
+    request_timeout: Duration,
+) -> Result<Client, GatewayError> {
+    let mut builder = platform_http_client_builder()
+        .connect_timeout(connect_timeout)
+        .timeout(request_timeout)
+        .redirect(reqwest::redirect::Policy::none())
+        .referer(false);
+    if is_loopback_probe_url(target_url) {
+        builder = builder.no_proxy();
+    }
+    build(builder)
 }
 
 impl BasePlatformAdapter {
@@ -171,15 +244,57 @@ impl BasePlatformAdapter {
         Ok(())
     }
 
-    /// Build a `reqwest::Client` configured with proxy settings if any.
+    /// Build a `reqwest::Client` configured with proxy settings if any,
+    /// following same-origin redirects only (up to 10 hops).
     pub fn build_client(&self) -> Result<Client, GatewayError> {
         build(self.proxied_client_builder()?)
     }
 
+    /// Build a redirect-disabled `reqwest::Client` with default probe connect
+    /// and request timeouts while honouring the adapter's proxy settings.
+    pub fn build_no_redirect_client(&self) -> Result<Client, GatewayError> {
+        self.build_no_redirect_client_with_timeouts(
+            DEFAULT_PROBE_CONNECT_TIMEOUT,
+            DEFAULT_PROBE_REQUEST_TIMEOUT,
+        )
+    }
+
+    /// Build a redirect-disabled `reqwest::Client` with explicit connect and
+    /// request timeouts while honouring the adapter's proxy settings.
+    pub fn build_no_redirect_client_with_timeouts(
+        &self,
+        connect_timeout: Duration,
+        request_timeout: Duration,
+    ) -> Result<Client, GatewayError> {
+        let builder = self
+            .proxied_client_builder()?
+            .connect_timeout(connect_timeout)
+            .timeout(request_timeout)
+            .redirect(reqwest::redirect::Policy::none())
+            .referer(false);
+        build(builder)
+    }
+
+    /// Build a redirect-disabled `reqwest::Client` for probing `target_url`.
+    ///
+    /// Loopback targets bypass proxies (`no_proxy()`); remote targets keep the
+    /// adapter's configured proxy settings.
+    pub fn build_probe_client_for_url(
+        &self,
+        target_url: &str,
+        connect_timeout: Duration,
+        request_timeout: Duration,
+    ) -> Result<Client, GatewayError> {
+        if is_loopback_probe_url(target_url) {
+            return build_no_redirect_probe_client(target_url, connect_timeout, request_timeout);
+        }
+        self.build_no_redirect_client_with_timeouts(connect_timeout, request_timeout)
+    }
+
     /// The client for downloading media URLs from the agent: the adapter's
     /// proxy settings, and a redirect followed only to a URL that passes the
-    /// shared `url_safety` check. The platform API client follows any
-    /// redirect, so it must not fetch these URLs.
+    /// shared `url_safety` check. The platform API client follows same-origin
+    /// redirects only, so it must not fetch these URLs.
     pub fn media_client(&self) -> Result<&Client, GatewayError> {
         self.media_client_with(build)
     }
@@ -199,7 +314,7 @@ impl BasePlatformAdapter {
     }
 
     pub(crate) fn proxied_client_builder(&self) -> Result<ClientBuilder, GatewayError> {
-        let mut builder = platform_http_client_builder();
+        let mut builder = platform_http_client_builder().redirect(same_origin_redirect_policy());
 
         if let Some(ref http_proxy) = self.proxy.http_proxy {
             let proxy = reqwest::Proxy::all(http_proxy).map_err(|e| {
@@ -370,3 +485,11 @@ mod tests {
         assert!(good_socks.proxied_client_builder().is_ok());
     }
 }
+
+#[cfg(test)]
+#[path = "adapter_probe_tests.rs"]
+mod probe_tests;
+
+#[cfg(test)]
+#[path = "adapter_redirect_tests.rs"]
+mod adapter_redirect_tests;

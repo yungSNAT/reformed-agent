@@ -1,4 +1,4 @@
-//! Real web tool backends: Exa/Tavily/Firecrawl/xAI/SearXNG/Brave/DDG/Keenable search,
+//! Real web tool backends: Exa/Tavily/Firecrawl/xAI/SearXNG/Brave/DDG/Keenable/Perplexity search,
 //! Firecrawl/Tavily extract, Tavily crawl, and local fallbacks.
 
 use async_trait::async_trait;
@@ -17,9 +17,13 @@ use hermes_config::managed_gateway::{
 };
 use hermes_core::ToolError;
 
+use super::web_search_guard::{extract_search_result_objects, read_success_body};
+
 mod keenable;
+mod perplexity;
 
 use self::keenable::KeenableSearchBackend;
+use self::perplexity::PerplexitySearchBackend;
 
 // ---------------------------------------------------------------------------
 // FallbackSearchBackend (no API key needed)
@@ -61,6 +65,7 @@ impl WebSearchBackend for FallbackSearchBackend {
                  - SEARXNG_BASE_URL or SEARXNG_URL (https://docs.searxng.org/dev/search_api.html)\n\
                  - BRAVE_SEARCH_API_KEY with HERMES_WEB_SEARCH_BACKEND=brave-free\n\
                  - HERMES_WEB_SEARCH_BACKEND=keenable with optional KEENABLE_API_KEY\n\
+                 - HERMES_WEB_SEARCH_BACKEND=perplexity with PERPLEXITY_API_KEY\n\
                  - HERMES_WEB_SEARCH_BACKEND=ddgs for keyless DuckDuckGo Instant Answer search\n\n\
                  Query was: {}", query
             ),
@@ -388,7 +393,7 @@ fn redact_web_content(input: &str) -> String {
 
 /// A web extraction backend that fetches HTML via reqwest with no external API dependency.
 pub struct SimpleExtractBackend {
-    client: Client,
+    client: OnceLock<Client>,
 }
 
 /// Extract backend for search-only providers selected via legacy `web.backend`.
@@ -423,15 +428,21 @@ impl WebExtractBackend for SearchOnlyExtractBackend {
 impl SimpleExtractBackend {
     pub fn new() -> Self {
         Self {
-            client: Client::builder()
+            client: OnceLock::new(),
+        }
+    }
+
+    fn http_client(&self) -> &Client {
+        self.client.get_or_init(|| {
+            Client::builder()
                 .timeout(std::time::Duration::from_secs(30))
                 .user_agent("hermes-agent/1.0")
                 // Redirects are followed by `get_with_checked_redirects`, which
                 // checks every hop before connecting to it.
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
-                .expect("default reqwest client"),
-        }
+                .expect("default reqwest client")
+        })
     }
 }
 
@@ -504,10 +515,11 @@ impl WebExtractBackend for SimpleExtractBackend {
     async fn extract(&self, url: &str, _include_links: bool) -> Result<String, ToolError> {
         validate_url_does_not_exfiltrate_secret(url)?;
         let deadline = tokio::time::Instant::now() + EXTRACT_TIMEOUT;
-        let resp = get_with_checked_redirects(&self.client, url, deadline, |hop| async move {
-            crate::tools::url_safety::ensure_url_fetch_allowed(&hop).await
-        })
-        .await?;
+        let resp =
+            get_with_checked_redirects(self.http_client(), url, deadline, |hop| async move {
+                crate::tools::url_safety::ensure_url_fetch_allowed(&hop).await
+            })
+            .await?;
 
         read_extract_response(resp, url, deadline).await
     }
@@ -573,63 +585,9 @@ async fn read_extract_response(
     Ok(format!("{result:#}"))
 }
 
-/// Minimal HTML tag stripper for producing readable text from HTML.
+/// HTML tag stripper for producing readable text from HTML.
 fn strip_html_tags(html: &str) -> String {
-    let mut result = String::with_capacity(html.len());
-    let mut in_tag = false;
-    let mut in_script = false;
-    let mut in_style = false;
-    let mut last_was_space = false;
-
-    let lower = html.to_lowercase();
-    let chars: Vec<char> = html.chars().collect();
-    let lower_chars: Vec<char> = lower.chars().collect();
-
-    let mut i = 0;
-    while i < chars.len() {
-        if !in_tag && chars[i] == '<' {
-            in_tag = true;
-            let remaining: String = lower_chars[i..].iter().take(20).collect();
-            if remaining.starts_with("<script") {
-                in_script = true;
-            } else if remaining.starts_with("</script") {
-                in_script = false;
-            } else if remaining.starts_with("<style") {
-                in_style = true;
-            } else if remaining.starts_with("</style") {
-                in_style = false;
-            }
-            i += 1;
-            continue;
-        }
-
-        if in_tag {
-            if chars[i] == '>' {
-                in_tag = false;
-            }
-            i += 1;
-            continue;
-        }
-
-        if in_script || in_style {
-            i += 1;
-            continue;
-        }
-
-        let ch = chars[i];
-        if ch.is_whitespace() {
-            if !last_was_space && !result.is_empty() {
-                result.push(' ');
-                last_was_space = true;
-            }
-        } else {
-            result.push(ch);
-            last_was_space = false;
-        }
-        i += 1;
-    }
-
-    result.trim().to_string()
+    hermes_core::html_strip::strip_html_to_normalized_text(html)
 }
 
 // ---------------------------------------------------------------------------
@@ -714,17 +672,7 @@ impl WebSearchBackend for ExaSearchBackend {
             .await
             .map_err(|e| ToolError::ExecutionFailed(format!("Exa API request failed: {}", e)))?;
 
-        let status = resp.status();
-        let text = resp.text().await.map_err(|e| {
-            ToolError::ExecutionFailed(format!("Failed to read Exa response: {}", e))
-        })?;
-
-        if !status.is_success() {
-            return Err(ToolError::ExecutionFailed(format!(
-                "Exa API error ({}): {}",
-                status, text
-            )));
-        }
+        let text = read_success_body(resp, "Exa").await?;
 
         // Parse and reformat the response
         let data: Value = serde_json::from_str(&text).map_err(|e| {
@@ -825,16 +773,7 @@ impl WebExtractBackend for ExaExtractBackend {
             .await
             .map_err(|e| ToolError::ExecutionFailed(format!("Exa extract request failed: {e}")))?;
 
-        let status = resp.status();
-        let text = resp.text().await.map_err(|e| {
-            ToolError::ExecutionFailed(format!("Failed to read Exa extract response: {e}"))
-        })?;
-
-        if !status.is_success() {
-            return Err(ToolError::ExecutionFailed(format!(
-                "Exa extract API error ({status}): {text}"
-            )));
-        }
+        let text = read_success_body(resp, "Exa extract").await?;
 
         let data: Value = serde_json::from_str(&text).map_err(|e| {
             ToolError::ExecutionFailed(format!("Failed to parse Exa extract response: {e}"))
@@ -995,17 +934,7 @@ impl WebSearchBackend for TavilySearchBackend {
             .await
             .map_err(|e| ToolError::ExecutionFailed(format!("Tavily API request failed: {}", e)))?;
 
-        let status = resp.status();
-        let text = resp.text().await.map_err(|e| {
-            ToolError::ExecutionFailed(format!("Failed to read Tavily response: {}", e))
-        })?;
-
-        if !status.is_success() {
-            return Err(ToolError::ExecutionFailed(format!(
-                "Tavily API error ({}): {}",
-                status, text
-            )));
-        }
+        let text = read_success_body(resp, "Tavily").await?;
 
         let data: Value = serde_json::from_str(&text).map_err(|e| {
             ToolError::ExecutionFailed(format!("Failed to parse Tavily response: {}", e))
@@ -1119,17 +1048,7 @@ impl WebExtractBackend for TavilyExtractBackend {
                 ToolError::ExecutionFailed(format!("Tavily extract request failed: {}", e))
             })?;
 
-        let status = resp.status();
-        let text = resp.text().await.map_err(|e| {
-            ToolError::ExecutionFailed(format!("Failed to read Tavily extract response: {}", e))
-        })?;
-
-        if !status.is_success() {
-            return Err(ToolError::ExecutionFailed(format!(
-                "Tavily extract API error ({}): {}",
-                status, text
-            )));
-        }
+        let text = read_success_body(resp, "Tavily extract").await?;
 
         let data: Value = serde_json::from_str(&text).map_err(|e| {
             ToolError::ExecutionFailed(format!("Failed to parse Tavily extract response: {}", e))
@@ -1217,17 +1136,7 @@ impl WebCrawlBackend for TavilyCrawlBackend {
                 ToolError::ExecutionFailed(format!("Tavily crawl request failed: {}", e))
             })?;
 
-        let status = resp.status();
-        let text = resp.text().await.map_err(|e| {
-            ToolError::ExecutionFailed(format!("Failed to read Tavily crawl response: {}", e))
-        })?;
-
-        if !status.is_success() {
-            return Err(ToolError::ExecutionFailed(format!(
-                "Tavily crawl API error ({}): {}",
-                status, text
-            )));
-        }
+        let text = read_success_body(resp, "Tavily crawl").await?;
 
         let data: Value = serde_json::from_str(&text).map_err(|e| {
             ToolError::ExecutionFailed(format!("Failed to parse Tavily crawl response: {}", e))
@@ -1430,17 +1339,7 @@ impl WebSearchBackend for SearxngSearchBackend {
         let resp = req.send().await.map_err(|e| {
             ToolError::ExecutionFailed(format!("SearXNG API request failed: {}", e))
         })?;
-        let status = resp.status();
-        let text = resp.text().await.map_err(|e| {
-            ToolError::ExecutionFailed(format!("Failed to read SearXNG response: {}", e))
-        })?;
-
-        if !status.is_success() {
-            return Err(ToolError::ExecutionFailed(format!(
-                "SearXNG API error ({}): {}",
-                status, text
-            )));
-        }
+        let text = read_success_body(resp, "SearXNG").await?;
 
         let data: Value = serde_json::from_str(&text).map_err(|e| {
             ToolError::ExecutionFailed(format!("Failed to parse SearXNG response: {}", e))
@@ -1538,15 +1437,7 @@ impl WebSearchBackend for BraveFreeSearchBackend {
             .send()
             .await
             .map_err(|e| ToolError::ExecutionFailed(format!("Brave Search request failed: {e}")))?;
-        let status = resp.status();
-        let text = resp.text().await.map_err(|e| {
-            ToolError::ExecutionFailed(format!("Failed to read Brave Search response: {e}"))
-        })?;
-        if !status.is_success() {
-            return Err(ToolError::ExecutionFailed(format!(
-                "Brave Search API error ({status}): {text}"
-            )));
-        }
+        let text = read_success_body(resp, "Brave Search").await?;
         let data: Value = serde_json::from_str(&text).map_err(|e| {
             ToolError::ExecutionFailed(format!("Failed to parse Brave Search response: {e}"))
         })?;
@@ -1660,15 +1551,7 @@ impl WebSearchBackend for DuckDuckGoSearchBackend {
             .map_err(|e| {
                 ToolError::ExecutionFailed(format!("DuckDuckGo search request failed: {e}"))
             })?;
-        let status = resp.status();
-        let text = resp.text().await.map_err(|e| {
-            ToolError::ExecutionFailed(format!("Failed to read DuckDuckGo response: {e}"))
-        })?;
-        if !status.is_success() {
-            return Err(ToolError::ExecutionFailed(format!(
-                "DuckDuckGo API error ({status}): {text}"
-            )));
-        }
+        let text = read_success_body(resp, "DuckDuckGo").await?;
         let data: Value = serde_json::from_str(&text).map_err(|e| {
             ToolError::ExecutionFailed(format!("Failed to parse DuckDuckGo response: {e}"))
         })?;
@@ -1767,13 +1650,15 @@ mod redirect_tests {
             .mount(&server)
             .await;
         let backend = SimpleExtractBackend::new();
+        assert!(backend.client.get().is_none());
         let resp = backend
-            .client
+            .http_client()
             .get(format!("{}/start", server.uri()))
             .send()
             .await
             .unwrap();
         assert_eq!(resp.status().as_u16(), 302);
+        assert!(backend.client.get().is_some());
     }
 
     #[tokio::test]
@@ -1794,7 +1679,7 @@ mod redirect_tests {
             .expect(0)
             .mount(&server)
             .await;
-        let client = SimpleExtractBackend::new().client;
+        let client = SimpleExtractBackend::new().http_client().clone();
         let err = get_with_checked_redirects(
             &client,
             &format!("{}/start", server.uri()),
@@ -1821,7 +1706,7 @@ mod redirect_tests {
             .expect(1)
             .mount(&server)
             .await;
-        let client = SimpleExtractBackend::new().client;
+        let client = SimpleExtractBackend::new().http_client().clone();
         let seen = std::sync::Mutex::new(Vec::new());
         let resp = get_with_checked_redirects(
             &client,
@@ -1848,7 +1733,7 @@ mod redirect_tests {
             .respond_with(ResponseTemplate::new(302).insert_header("location", "/loop"))
             .mount(&server)
             .await;
-        let client = SimpleExtractBackend::new().client;
+        let client = SimpleExtractBackend::new().http_client().clone();
         let err = get_with_checked_redirects(
             &client,
             &format!("{}/loop", server.uri()),
@@ -1875,7 +1760,7 @@ mod redirect_tests {
             .expect(1)
             .mount(&server)
             .await;
-        let client = SimpleExtractBackend::new().client;
+        let client = SimpleExtractBackend::new().http_client().clone();
         let resp = get_with_checked_redirects(
             &client,
             &format!("{}/start", server.uri()),
@@ -1903,7 +1788,7 @@ mod redirect_tests {
             .expect(0)
             .mount(&server)
             .await;
-        let client = SimpleExtractBackend::new().client;
+        let client = SimpleExtractBackend::new().http_client().clone();
         for status in [300, 304] {
             let resp = get_with_checked_redirects(
                 &client,
@@ -1929,7 +1814,7 @@ mod redirect_tests {
             )
             .mount(&server)
             .await;
-        let client = SimpleExtractBackend::new().client;
+        let client = SimpleExtractBackend::new().http_client().clone();
         let deadline = tokio::time::Instant::now() + Duration::from_millis(400);
         let err = get_with_checked_redirects(
             &client,
@@ -1946,3 +1831,7 @@ mod redirect_tests {
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "web_coverage_gen.rs"]
 mod coverage_gen;
+
+#[cfg(test)]
+#[path = "web_http_error_tests.rs"]
+mod http_error_tests;

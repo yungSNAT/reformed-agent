@@ -674,25 +674,136 @@ impl SessionPersistence {
         Ok(restored)
     }
 
-    /// Batch insert messages into the database for FTS5 indexing.
+    /// Incrementally sync active session messages, preserving any matching prefix.
     fn flush_messages_to_session_db(
         conn: &rusqlite::Connection,
         session_id: &str,
         messages: &[Message],
     ) -> Result<(), AgentError> {
-        // Replace the live transcript while preserving inactive rewind audit rows.
-        conn.execute(
-            "DELETE FROM messages WHERE session_id = ?1 AND active = 1",
-            rusqlite::params![session_id],
-        )
-        .map_err(|e| AgentError::Io(format!("Failed to clear old messages: {e}")))?;
+        // Replace only the diverged active tail while preserving inactive rewind audit rows.
+        let matched = Self::trim_diverged_active_messages(conn, session_id, messages)
+            .map_err(|e| AgentError::Io(format!("Failed to sync session messages: {e}")))?;
+        if matched == messages.len() {
+            return Ok(());
+        }
 
         let now = hermes_core::time::now_rfc3339();
         Self::insert_messages(
             conn,
             session_id,
-            messages.iter().map(|msg| (msg, now.as_str())),
+            messages[matched..].iter().map(|msg| (msg, now.as_str())),
         )
+    }
+
+    fn trim_diverged_active_messages(
+        conn: &rusqlite::Connection,
+        session_id: &str,
+        messages: &[Message],
+    ) -> rusqlite::Result<usize> {
+        let (matched, delete_from_id) = Self::active_message_prefix(conn, session_id, messages)?;
+        if let Some(first_diverged_id) = delete_from_id {
+            conn.execute(
+                "DELETE FROM messages WHERE session_id = ?1 AND active = 1 AND id >= ?2",
+                rusqlite::params![session_id, first_diverged_id],
+            )?;
+        }
+        Ok(matched)
+    }
+
+    fn stored_role(role: MessageRole) -> &'static str {
+        match role {
+            MessageRole::System => "system",
+            MessageRole::User => "user",
+            MessageRole::Assistant => "assistant",
+            MessageRole::Tool => "tool",
+        }
+    }
+
+    fn serialize_tool_calls(message: &Message) -> serde_json::Result<Option<String>> {
+        message
+            .tool_calls
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+    }
+
+    fn row_matches_message(
+        row: &rusqlite::Row<'_>,
+        message: Option<&Message>,
+    ) -> rusqlite::Result<bool> {
+        // Validate every field before replacing a row, even after the first mismatch.
+        let mut stored = [None; 7];
+        for (offset, value) in stored.iter_mut().enumerate() {
+            let index = offset + 1;
+            let cell = row.get_ref(index)?;
+            let text = match index {
+                1 | 7 => cell.as_str().map(Some), // role and created_at are required
+                _ => cell.as_str_or_null(),
+            };
+            *value = match text {
+                Ok(text) => text,
+                Err(error) => {
+                    // Report where to repair the record without exposing its contents.
+                    let id = row.get::<_, i64>(0)?;
+                    let column = row.as_ref().column_name(index)?;
+                    return Err(rusqlite::Error::FromSqlConversionFailure(
+                        index,
+                        cell.data_type(),
+                        format!("message {id}, column {column}: {error}").into(),
+                    ));
+                }
+            };
+        }
+        let Some(message) = message else {
+            return Ok(false);
+        };
+        let calls = Self::serialize_tool_calls(message)
+            .map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))?;
+        let expected = [
+            Some(Self::stored_role(message.role)),
+            message.content.as_deref(),
+            message.tool_call_id.as_deref(),
+            message.name.as_deref(),
+            calls.as_deref(),
+            message.reasoning_content.as_deref(),
+        ];
+        // Paging needs a readable timestamp, but the caller supplies no replacement time.
+        let [fields @ .., _created_at] = stored;
+        Ok(fields == expected)
+    }
+
+    /// Return `(matched_prefix_len, first_diverged_active_row_id)` in `id` order.
+    fn active_message_prefix(
+        conn: &rusqlite::Connection,
+        session_id: &str,
+        messages: &[Message],
+    ) -> rusqlite::Result<(usize, Option<i64>)> {
+        let mut stmt = conn.prepare(
+            "SELECT id, role, content, tool_call_id, name, tool_calls, reasoning_content, created_at
+             FROM messages WHERE session_id = ?1 AND active = 1 ORDER BY id",
+        )?;
+        let mut rows = stmt.query([session_id])?;
+        let mut matched = 0;
+        let mut diverged = None;
+        while let Some(row) = rows.next()? {
+            let message = messages.get(matched).filter(|_| diverged.is_none());
+            if Self::row_matches_message(row, message)? {
+                matched += 1;
+            } else if diverged.is_none() {
+                diverged = Some(row.get(0)?);
+            }
+        }
+        Ok((matched, diverged))
+    }
+
+    /// Compare every persisted field in the same transaction that archives the rows.
+    pub fn active_history_matches(
+        tx: &rusqlite::Transaction<'_>,
+        session_id: &str,
+        messages: &[Message],
+    ) -> rusqlite::Result<bool> {
+        let (matched, diverged_id) = Self::active_message_prefix(tx, session_id, messages)?;
+        Ok(matched == messages.len() && diverged_id.is_none())
     }
 
     /// Insert active messages, each with the time it was recorded.
@@ -709,17 +820,8 @@ impl SessionPersistence {
             .map_err(|e| AgentError::Io(format!("Failed to prepare insert: {e}")))?;
 
         for (msg, created_at) in messages {
-            let role = match msg.role {
-                MessageRole::System => "system",
-                MessageRole::User => "user",
-                MessageRole::Assistant => "assistant",
-                MessageRole::Tool => "tool",
-            };
-
-            let tool_calls_json = msg
-                .tool_calls
-                .as_ref()
-                .map(|tc| serde_json::to_string(tc).unwrap_or_default());
+            let role = Self::stored_role(msg.role);
+            let tool_calls_json = Self::serialize_tool_calls(msg)?;
 
             stmt.execute(rusqlite::params![
                 session_id,

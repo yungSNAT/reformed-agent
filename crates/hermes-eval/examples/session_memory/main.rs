@@ -17,8 +17,18 @@
 //! ```
 
 #[cfg(target_os = "linux")]
-fn main() -> Result<std::process::ExitCode, linux::Failure> {
-    let proc_root = std::path::Path::new("/proc");
+fn run_main(
+    parsed: clap::error::Result<linux::Args>,
+    proc_root: &std::path::Path,
+) -> Result<std::process::ExitCode, linux::Failure> {
+    let args = match parsed {
+        Ok(args) => args,
+        Err(error) if !error.use_stderr() => {
+            error.print()?;
+            return Ok(std::process::ExitCode::SUCCESS);
+        }
+        Err(error) => return Err(linux::Failure::from(error)),
+    };
     // In another pid namespace's `/proc` the sessions' pids would name other processes.
     if !linux::same_pid_namespace(
         std::fs::read(proc_root.join("self/status")),
@@ -28,13 +38,18 @@ fn main() -> Result<std::process::ExitCode, linux::Failure> {
             "/proc/self/status does not give this process's pid as its only one, so /proc is not mounted, is from another pid namespace or does not report NSpid",
         ));
     }
-    let report = linux::run_cli(clap::Parser::try_parse(), proc_root)?;
+    let report = linux::run_cli(Ok(args), proc_root)?;
     println!("{report}");
     Ok(if report["valid"] == true {
         std::process::ExitCode::SUCCESS
     } else {
         std::process::ExitCode::FAILURE
     })
+}
+
+#[cfg(target_os = "linux")]
+fn main() -> Result<std::process::ExitCode, linux::Failure> {
+    run_main(clap::Parser::try_parse(), std::path::Path::new("/proc"))
 }
 
 #[cfg(not(target_os = "linux"))]

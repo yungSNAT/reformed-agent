@@ -10,7 +10,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use chat_helpers::{ready_with_epoch, rpc_error, rpc_reply, token, wait_until};
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
 use fake::{Behaviour, Fake, Log, Ws};
 use futures::{SinkExt, StreamExt};
@@ -78,6 +78,7 @@ fn model_and_effort_pills_stay_interactive_while_streaming_without_clearing_draf
 
     // Streaming badge is visible, pills are interactive even while streaming.
     assert!(harness.query_by_label("Applies next turn").is_some());
+    assert!(harness.get_by_label("Send").accesskit_node().is_disabled());
     harness.get_by_label("Model: openai:gpt-5.4").click();
     harness.run();
     harness.get_by_label("anthropic:claude-opus-4-6").click();
@@ -144,6 +145,9 @@ fn pills_render_saving_and_error_states_and_disable_when_disconnected() {
     harness.run();
 
     assert!(harness.query_by_label("Saving...").is_some());
+    for label in ["Model: openai:gpt-5.4", "Effort: low"] {
+        assert!(harness.get_by_label(label).accesskit_node().is_disabled());
+    }
     assert!(harness
         .query_by_label("Settings error: revision conflict")
         .is_some());

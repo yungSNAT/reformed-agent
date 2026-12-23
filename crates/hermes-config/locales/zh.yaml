@@ -3692,7 +3692,6 @@ tips:
   t094: "设置 file_read_max_chars: 200000，提高每次 read_file 调用的最大内容量。"
   t095: "设置 approvals.mode: smart，让 LLM 自动批准安全命令并自动拒绝危险命令。"
   t096: "在 config.yaml 中设置 fallback_model，可自动故障转移到备用提供方。"
-  t097: "设置 privacy.redact_pii: true，在发送给 LLM 之前对用户 ID 和电话号码做哈希处理。"
   t098: "设置 browser.headed: true，可在代理浏览时看到本地 Chromium 窗口。"
   t099: "在 config.yaml 中设置 worktree: true，可始终创建 git worktree（等同于 hermes -w）。"
   t100: "设置 security.website_blocklist.enabled: true，阻止网页工具访问特定域名。"

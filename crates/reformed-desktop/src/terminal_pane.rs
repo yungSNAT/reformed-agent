@@ -126,9 +126,7 @@ pub fn show_terminal_pane(
         let lbl = ui.label("Command");
         ui.text_edit_singleline(&mut state.input_line)
             .labelled_by(lbl.id);
-        let send_btn = egui::Button::new(RichText::new("Send").color(palette::PLATINUM))
-            .fill(palette::TYRIAN_PURPLE);
-        if ui.add(send_btn).clicked() && !state.input_line.is_empty() {
+        if palette::button(ui, true, "Send").clicked() && !state.input_line.is_empty() {
             let line = std::mem::take(&mut state.input_line);
             action = Some(TerminalPaneAction::SendInput(format!("{line}\n")));
         }

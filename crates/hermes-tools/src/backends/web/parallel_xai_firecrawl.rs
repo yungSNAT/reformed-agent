@@ -59,7 +59,7 @@ impl ParallelWebBackend {
                 &body,
             )
             .await?;
-        let formatted = normalize_parallel_search_results(&data, limit);
+        let formatted = normalize_parallel_search_results(&data, limit)?;
         let source_summary = source_quality_summary(&formatted);
         serde_json::to_string_pretty(&json!({
             "results": formatted,
@@ -105,15 +105,7 @@ impl ParallelWebBackend {
             .send()
             .await
             .map_err(|e| ToolError::ExecutionFailed(format!("Parallel request failed: {e}")))?;
-        let status = resp.status();
-        let text = resp.text().await.map_err(|e| {
-            ToolError::ExecutionFailed(format!("Failed to read Parallel response: {e}"))
-        })?;
-        if !status.is_success() {
-            return Err(ToolError::ExecutionFailed(format!(
-                "Parallel API error ({status}): {text}"
-            )));
-        }
+        let text = read_success_body(resp, "Parallel").await?;
         serde_json::from_str(&text).map_err(|e| {
             ToolError::ExecutionFailed(format!("Failed to parse Parallel response: {e}"))
         })
@@ -165,50 +157,45 @@ fn parallel_search_mode_from_env() -> String {
     }
 }
 
-fn normalize_parallel_search_results(response: &Value, limit: usize) -> Vec<Value> {
-    let rows = response
-        .get("results")
-        .and_then(Value::as_array)
-        .or_else(|| response.pointer("/data/web").and_then(Value::as_array));
+fn normalize_parallel_search_results(
+    response: &Value,
+    limit: usize,
+) -> Result<Vec<Value>, ToolError> {
+    let rows = extract_search_result_objects("Parallel", response, &["/results", "/data/web"])?;
     let normalized: Vec<Value> = rows
-        .map(|rows| {
-            rows.iter()
-                .enumerate()
-                .map(|(idx, row)| {
-                    let description = row
-                        .get("excerpts")
-                        .and_then(Value::as_array)
-                        .map(|items| {
-                            items
-                                .iter()
-                                .filter_map(Value::as_str)
-                                .collect::<Vec<_>>()
-                                .join(" ")
-                        })
-                        .filter(|v| !v.trim().is_empty())
-                        .or_else(|| {
-                            ["description", "snippet", "text", "content"]
-                                .iter()
-                                .find_map(|key| {
-                                    row.get(*key).and_then(Value::as_str).map(str::to_string)
-                                })
-                        })
-                        .unwrap_or_default();
-                    search_result(
-                        row.get("title").and_then(Value::as_str).unwrap_or(""),
-                        row.get("url").and_then(Value::as_str).unwrap_or(""),
-                        description,
-                        row.get("score").and_then(Value::as_f64),
-                        idx + 1,
-                    )
+        .iter()
+        .enumerate()
+        .map(|(idx, row)| {
+            let description = row
+                .get("excerpts")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(" ")
                 })
-                .collect()
+                .filter(|v| !v.trim().is_empty())
+                .or_else(|| {
+                    ["description", "snippet", "text", "content"]
+                        .iter()
+                        .find_map(|key| row.get(*key).and_then(Value::as_str).map(str::to_string))
+                })
+                .unwrap_or_default();
+            search_result(
+                row.get("title").and_then(Value::as_str).unwrap_or(""),
+                row.get("url").and_then(Value::as_str).unwrap_or(""),
+                description,
+                row.get("score").and_then(Value::as_f64),
+                idx + 1,
+            )
         })
-        .unwrap_or_default();
-    ranked_search_results(normalized)
+        .collect();
+    Ok(ranked_search_results(normalized)
         .into_iter()
         .take(limit)
-        .collect()
+        .collect())
 }
 
 fn normalize_parallel_extract_documents(response: &Value, requested_urls: &[&str]) -> Vec<Value> {
@@ -313,7 +300,7 @@ fn parallel_extract_response(url: &str, documents: Vec<Value>) -> Result<String,
 /// Priority:
 /// 1. Explicit `HERMES_WEB_SEARCH_BACKEND` override, then legacy `HERMES_WEB_BACKEND`
 ///    - `exa`, `tavily`, `parallel`, `firecrawl`, `xai`, `searxng`, `brave-free`, `ddgs`, `fallback`
-///    - `keenable` is supported only in `HERMES_WEB_SEARCH_BACKEND`.
+///    - `keenable` and `perplexity` are supported only in `HERMES_WEB_SEARCH_BACKEND`.
 /// 2. Exa (`EXA_API_KEY`)
 /// 3. Tavily (`TAVILY_API_KEY`, optional `TAVILY_BASE_URL`)
 /// 4. Parallel REST (`PARALLEL_API_KEY`)
@@ -345,6 +332,9 @@ pub fn search_backend_from_env_or_fallback() -> Box<dyn WebSearchBackend> {
         "ddgs" => DuckDuckGoSearchBackend::from_env()
             .map(|b| Box::new(b) as Box<dyn WebSearchBackend>)
             .unwrap_or_else(|_| Box::new(FallbackSearchBackend::new())),
+        "perplexity" => PerplexitySearchBackend::from_env()
+            .map(|b| Box::new(b) as Box<dyn WebSearchBackend>)
+            .unwrap_or_else(|_| Box::new(FallbackSearchBackend::new())),
         "keenable" => KeenableSearchBackend::from_env()
             .map(|b| Box::new(b) as Box<dyn WebSearchBackend>)
             .unwrap_or_else(|_| Box::new(FallbackSearchBackend::new())),
@@ -355,6 +345,7 @@ pub fn search_backend_from_env_or_fallback() -> Box<dyn WebSearchBackend> {
 fn search_backend_choice_from_env() -> &'static str {
     let explicit_choice = match env_optional_nonempty("HERMES_WEB_SEARCH_BACKEND") {
         Some(choice) if choice.eq_ignore_ascii_case("keenable") => Some("keenable"),
+        Some(choice) if choice.eq_ignore_ascii_case("perplexity") => Some("perplexity"),
         Some(choice) => normalize_search_backend_choice(&choice),
         None => env_optional_nonempty("HERMES_WEB_BACKEND")
             .as_deref()
@@ -541,7 +532,10 @@ pub struct XaiWebSearchBackend {
 impl XaiWebSearchBackend {
     pub fn new(api_key: String) -> Self {
         Self {
-            client: Client::new(),
+            client: Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .expect("build xAI HTTP client"),
             api_key,
             base_url: XAI_BASE_URL_DEFAULT.to_string(),
             model: XAI_WEB_MODEL_DEFAULT.to_string(),
@@ -559,7 +553,8 @@ impl XaiWebSearchBackend {
         })?;
         let mut backend = Self::new(api_key);
         if let Some(base_url) = env_optional_nonempty("XAI_BASE_URL") {
-            backend.base_url = base_url.trim_end_matches('/').to_string();
+            backend.base_url = pinned_xai_base_url(&base_url, "XAI_BASE_URL")
+                .map_err(ToolError::ExecutionFailed)?;
         }
         if let Some(model) = env_optional_nonempty("HERMES_WEB_XAI_MODEL") {
             backend.model = model;
@@ -677,31 +672,21 @@ impl WebSearchBackend for XaiWebSearchBackend {
             .send()
             .await
             .map_err(|e| {
-                ToolError::ExecutionFailed(format!("xAI web search request failed: {e}"))
+                ToolError::ExecutionFailed(format!(
+                    "xAI web search request failed: {}",
+                    e.without_url()
+                ))
             })?;
 
-        let status = resp.status();
-        let text = resp.text().await.map_err(|e| {
-            ToolError::ExecutionFailed(format!("Failed to read xAI web search response: {e}"))
-        })?;
-        if !status.is_success() {
-            return Err(ToolError::ExecutionFailed(format!(
-                "xAI web search API error ({status}): {text}"
-            )));
-        }
+        let text = read_success_body(resp, "xAI web search").await?;
 
         let data: Value = serde_json::from_str(&text).map_err(|e| {
             ToolError::ExecutionFailed(format!("Failed to parse xAI web search response: {e}"))
         })?;
-        if let Some(api_error) = data.get("error").and_then(|v| v.as_object()) {
-            let message = api_error
-                .get("message")
-                .or_else(|| api_error.get("code"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("unknown error");
-            return Err(ToolError::ExecutionFailed(format!(
-                "xAI returned an error: {message}"
-            )));
+        if data.get("error").is_some_and(|error| !error.is_null()) {
+            return Err(ToolError::ExecutionFailed(
+                "xAI web search returned an error".into(),
+            ));
         }
 
         let formatted = Self::parse_results(&data, limit);
@@ -714,6 +699,46 @@ impl WebSearchBackend for XaiWebSearchBackend {
         });
         Ok(format!("{out:#}"))
     }
+}
+
+/// Validates an xAI base URL override before an API key is sent to it.
+///
+/// Allows only `https://` on `x.ai` or a `*.x.ai` host on the default port
+/// (443), with no userinfo, backslash, query, fragment, whitespace or control
+/// characters. Errors name `setting` without echoing the URL or falling back
+/// to the default host.
+fn pinned_xai_base_url(candidate: &str, setting: &str) -> Result<String, String> {
+    let candidate = candidate.trim().trim_end_matches('/');
+    let rest = candidate
+        .get(..8)
+        .filter(|prefix| prefix.eq_ignore_ascii_case("https://"))
+        .and_then(|_| candidate.get(8..));
+    let safe = rest.is_some_and(|rest| {
+        let authority = rest.split_once('/').map_or(rest, |(a, _)| a);
+        !authority.is_empty()
+            && authority.is_ascii()
+            && !authority.contains(['@', '%'])
+            && !candidate.contains(['\\', '?', '#'])
+            && !candidate
+                .chars()
+                .any(|c| c.is_control() || c.is_whitespace())
+    });
+    let on_origin = safe
+        && Url::parse(candidate).is_ok_and(|url| {
+            url.port_or_known_default() == Some(443) && url.host_str().is_some_and(is_xai_host)
+        });
+    if on_origin {
+        return Ok(candidate.to_string());
+    }
+    Err(format!(
+        "{setting} is not an allowed xAI base URL: it must be https on x.ai or a *.x.ai host \
+         on port 443 with no userinfo, query, fragment or backslash. Nothing was sent; correct \
+         or remove it."
+    ))
+}
+
+fn is_xai_host(host: &str) -> bool {
+    (host == "x.ai" || host.ends_with(".x.ai")) && host.split('.').all(|label| !label.is_empty())
 }
 
 fn parse_domain_filter_env(name: &str) -> Vec<String> {
@@ -1017,22 +1042,12 @@ impl WebSearchBackend for FirecrawlSearchBackend {
         let resp = req.send().await.map_err(|e| {
             ToolError::ExecutionFailed(format!("Firecrawl search request failed: {}", e))
         })?;
-        let status = resp.status();
-        let text = resp.text().await.map_err(|e| {
-            ToolError::ExecutionFailed(format!("Failed to read Firecrawl search response: {}", e))
-        })?;
-
-        if !status.is_success() {
-            return Err(ToolError::ExecutionFailed(format!(
-                "Firecrawl search API error ({}): {}",
-                status, text
-            )));
-        }
+        let text = read_success_body(resp, "Firecrawl search").await?;
 
         let data: Value = serde_json::from_str(&text).map_err(|e| {
             ToolError::ExecutionFailed(format!("Failed to parse Firecrawl search response: {}", e))
         })?;
-        let formatted = normalize_firecrawl_search_results(&data);
+        let formatted = normalize_firecrawl_search_results(&data)?;
         let source_summary = source_quality_summary(&formatted);
         let out = json!({
             "results": formatted,
@@ -1043,45 +1058,35 @@ impl WebSearchBackend for FirecrawlSearchBackend {
     }
 }
 
-fn normalize_firecrawl_search_results(response: &Value) -> Vec<Value> {
-    let candidates = [
-        response.get("data"),
-        response.get("data").and_then(|d| d.get("web")),
-        response.get("data").and_then(|d| d.get("results")),
-        response.get("web"),
-        response.get("results"),
-    ];
-
-    let rows: Vec<Value> = candidates
-        .into_iter()
-        .flatten()
-        .find_map(|v| v.as_array())
-        .map(|results| {
-            results
-                .iter()
-                .enumerate()
-                .map(|(idx, result)| {
-                    let title = result.get("title").and_then(|v| v.as_str()).unwrap_or("");
-                    let url = result.get("url").and_then(|v| v.as_str()).unwrap_or("");
-                    let text = result
-                        .get("description")
-                        .or_else(|| result.get("content"))
-                        .or_else(|| result.get("markdown"))
-                        .or_else(|| result.get("text"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("");
-                    search_result(
-                        title,
-                        url,
-                        text,
-                        result.get("score").and_then(|v| v.as_f64()),
-                        idx + 1,
-                    )
-                })
-                .collect()
+fn normalize_firecrawl_search_results(response: &Value) -> Result<Vec<Value>, ToolError> {
+    let results = extract_search_result_objects(
+        "Firecrawl search",
+        response,
+        &["/data", "/data/web", "/data/results", "/web", "/results"],
+    )?;
+    let rows: Vec<Value> = results
+        .iter()
+        .enumerate()
+        .map(|(idx, result)| {
+            let title = result.get("title").and_then(|v| v.as_str()).unwrap_or("");
+            let url = result.get("url").and_then(|v| v.as_str()).unwrap_or("");
+            let text = result
+                .get("description")
+                .or_else(|| result.get("content"))
+                .or_else(|| result.get("markdown"))
+                .or_else(|| result.get("text"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            search_result(
+                title,
+                url,
+                text,
+                result.get("score").and_then(|v| v.as_f64()),
+                idx + 1,
+            )
         })
-        .unwrap_or_default();
-    ranked_search_results(rows)
+        .collect();
+    Ok(ranked_search_results(rows))
 }
 
 /// Real Firecrawl API extract backend.
@@ -1172,17 +1177,7 @@ impl WebExtractBackend for FirecrawlExtractBackend {
         .await
         .map_err(|e| ToolError::ExecutionFailed(format!("Firecrawl API request failed: {}", e)))?;
 
-        let status = resp.status();
-        let text = resp.text().await.map_err(|e| {
-            ToolError::ExecutionFailed(format!("Failed to read Firecrawl response: {}", e))
-        })?;
-
-        if !status.is_success() {
-            return Err(ToolError::ExecutionFailed(format!(
-                "Firecrawl API error ({}): {}",
-                status, text
-            )));
-        }
+        let text = read_success_body(resp, "Firecrawl").await?;
 
         let data: Value = serde_json::from_str(&text).map_err(|e| {
             ToolError::ExecutionFailed(format!("Failed to parse Firecrawl response: {}", e))
@@ -1220,3 +1215,7 @@ impl WebExtractBackend for FirecrawlExtractBackend {
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "parallel_xai_firecrawl_coverage_gen.rs"]
 mod coverage_gen_backends_web_parallel_xai_firecrawl;
+
+#[cfg(test)]
+#[path = "parallel_xai_firecrawl_xai_url_tests.rs"]
+mod xai_url_tests;
