@@ -226,8 +226,11 @@ fn read_apis_and_hot_path_dispatch_succeed_while_read_guard_is_held() {
     drop(reader_guard);
 }
 
-/// A tool that never returns and counts the calls dropped before they end.
-struct NeverHandler(Arc<std::sync::atomic::AtomicUsize>);
+/// A tool that never returns, says when it starts and counts the calls dropped before they end.
+struct NeverHandler {
+    started: Arc<tokio::sync::Notify>,
+    dropped: Arc<std::sync::atomic::AtomicUsize>,
+}
 
 #[async_trait]
 impl ToolHandler for NeverHandler {
@@ -238,7 +241,8 @@ impl ToolHandler for NeverHandler {
                 self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             }
         }
-        let _dropped = Dropped(&self.0);
+        let _dropped = Dropped(&self.dropped);
+        self.started.notify_one();
         std::future::pending().await
     }
 
@@ -251,7 +255,11 @@ impl ToolHandler for NeverHandler {
 async fn dispatch_until_drops_a_stopped_call_without_counting_a_failure() {
     let registry = ToolRegistry::new();
     let dropped = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let never = Arc::new(NeverHandler(Arc::clone(&dropped)));
+    let started = Arc::new(tokio::sync::Notify::new());
+    let never = Arc::new(NeverHandler {
+        started: Arc::clone(&started),
+        dropped: Arc::clone(&dropped),
+    });
     registry.register(
         "never",
         "core",
@@ -266,11 +274,14 @@ async fn dispatch_until_drops_a_stopped_call_without_counting_a_failure() {
     );
     // More stops than the circuit breaker allows a tool failures.
     for stops in 1..=20 {
-        let stop = tokio::time::sleep(std::time::Duration::from_millis(1));
-        let result = registry.dispatch_until("never", json!({"call": stops}), stop);
+        let result = registry.dispatch_until("never", json!({"call": stops}), started.notified());
         assert_eq!(result, "[stopped by the user before it finished]");
         assert_eq!(dropped.load(std::sync::atomic::Ordering::SeqCst), stops);
     }
+    // A stop that comes first never starts the tool.
+    let result = registry.dispatch_until("never", json!({}), std::future::ready(()));
+    assert_eq!(result, "[stopped by the user before it finished]");
+    assert_eq!(dropped.load(std::sync::atomic::Ordering::SeqCst), 20);
 
     register_text(&registry, "steady", "core", "done", true, None);
     let result = registry.dispatch_until("steady", json!({}), std::future::pending());
