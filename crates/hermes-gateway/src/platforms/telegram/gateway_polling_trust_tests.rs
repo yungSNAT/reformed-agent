@@ -142,6 +142,85 @@ async fn dispatch_drains_the_text_batch_before_returning_for_acknowledgement() {
 }
 
 #[tokio::test]
+async fn dispatch_routes_each_sender_chat_separately_in_arrival_order() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/sendMessage"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"ok":true,"result":{"message_id":99}})),
+        )
+        .expect(2)
+        .mount(&server)
+        .await;
+    let (adapter, gateway, captured) = setup_gateway_with_capture(&server.uri()).await;
+    let updates = [(1, -100222, "b1"), (2, -100111, "a1"), (3, -100222, "b2")]
+        .into_iter()
+        .map(|(id, sender_chat, text)| {
+            serde_json::from_value(json!({"update_id":id, "message":{
+                "message_id":id, "chat":{"id":-1001, "type":"supergroup"},
+                "from":{"id":42, "is_bot":false},
+                "sender_chat":{"id":sender_chat, "type":"channel"}, "text":text
+            }}))
+            .expect("sender chat fixture")
+        })
+        .collect();
+    let delay = Duration::from_nanos(1);
+    let mut batcher = TelegramTextBatcher::new(delay);
+    adapter
+        .dispatch_polled_batch(&gateway, updates, delay, &mut batcher)
+        .await;
+    assert_eq!(*captured.lock().expect("capture lock"), ["b1\nb2", "a1"]);
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn a_command_is_not_joined_to_its_senders_earlier_text() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/sendMessage"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"ok":true,"result":{"message_id":99}})),
+        )
+        .mount(&server)
+        .await;
+    let (adapter, gateway, captured) = setup_gateway_with_capture(&server.uri()).await;
+    let delay = Duration::from_secs(60);
+    let mut batcher = TelegramTextBatcher::new(delay);
+    let update = |id: i64, sender_chat: Option<i64>, text: &str| -> Update {
+        serde_json::from_value(json!({"update_id":id, "message":{
+            "message_id":id, "chat":{"id":-1001, "type":"supergroup"},
+            "from":{"id":42, "is_bot":false},
+            "sender_chat":sender_chat.map(|id| json!({"id":id, "type":"channel"})),
+            "text":text
+        }}))
+        .expect("command fixture")
+    };
+    for update in [
+        update(1, Some(-100111), "from a channel"),
+        update(2, None, "hello"),
+        update(3, None, "/help"),
+    ] {
+        adapter
+            .handle_polled_update(&gateway, update, delay, &mut batcher)
+            .await;
+    }
+    assert_eq!(*captured.lock().expect("capture lock"), ["hello"]);
+    assert_eq!(batcher.pending_len(), 1, "the channel's text still waits");
+    let replies = server.received_requests().await.expect("record requests");
+    assert!(replies.len() > 1, "the command gets its own reply");
+
+    adapter
+        .handle_polled_update(&gateway, update(4, None, "/help"), delay, &mut batcher)
+        .await;
+    assert_eq!(batcher.pending_len(), 1, "the channel's text still waits");
+    let later = server.received_requests().await.expect("record requests");
+    assert!(
+        later.len() > replies.len(),
+        "a command with no earlier text is answered at once"
+    );
+}
+
+#[tokio::test]
 async fn handle_polled_update_routes_unverified_quote_context_to_gateway() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))

@@ -47,6 +47,8 @@ MSGRAPH_CLIENT_ID=...
 MSGRAPH_CLIENT_SECRET=...
 ```
 
+Commands that the agent runs do not inherit these credentials. `hermes teams-pipeline` reads them from that file, so if they are set only in the agent's environment, add their names to `terminal.env_passthrough` in `config.yaml`.
+
 If any are missing, direct the user to the Azure app registration guide at `/docs/guides/microsoft-graph-app-registration` — they need an Azure AD app registration with admin-consented Graph application permissions before the pipeline will work.
 
 ## Command reference
