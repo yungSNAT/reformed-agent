@@ -124,10 +124,15 @@ fn find_closing_apostrophe(slice: &str) -> Option<usize> {
         if closes && path.is_none() {
             return Some(pos); // An empty quotation.
         }
-        let opens = next.is_some_and(|c| !c.is_whitespace())
-            && slice[..pos]
-                .ends_with([' ', '\t', '(', '[', '{', ',', ':', '=', '"', '`', '*', '_']);
-        if opens && after_file.or(after_word).is_some() {
+        let before = &slice[..pos];
+        // After a whole filename, any punctuation before the quote opens another quotation.
+        let follows_opener = if after_file.is_some() {
+            !before.ends_with(char::is_alphanumeric)
+        } else {
+            after_word.is_some()
+                && before.ends_with([' ', '\t', '(', '[', '{', ',', ':', '=', '"', '`', '*'])
+        };
+        if follows_opener && next.is_some_and(|c| !c.is_whitespace()) {
             break;
         }
         if closes && path.is_some_and(is_path_end) {
