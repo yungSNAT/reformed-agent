@@ -319,6 +319,22 @@ fn backup_takes_files_from_both_homes_and_the_selected_copy_of_a_shared_one() {
 }
 
 #[test]
+fn backup_of_a_home_inside_the_selected_one_leaves_its_name_out_of_the_archive() {
+    let tmp = tempdir().unwrap();
+    let homes = [tmp.path().to_path_buf(), tmp.path().join("profile")];
+    let declared: Vec<_> = homes.iter().map(|home| home.join(".honcho")).collect();
+    std::fs::create_dir_all(&declared[1]).unwrap();
+    std::fs::write(declared[1].join("config.json"), "profile").unwrap();
+
+    let hermes = homes[0].join(".hermes");
+    let members: Vec<_> = collect_external_backup_files_from_homes(&declared, &hermes, &homes)
+        .into_iter()
+        .map(|(_, member)| member)
+        .collect();
+    assert_eq!(members, [PathBuf::from("external/.honcho/config.json")]);
+}
+
+#[test]
 fn restore_updates_a_file_that_only_the_profile_folder_has() {
     let tmp = tempdir().unwrap();
     let (homes, declared) = two_homes(tmp.path());
