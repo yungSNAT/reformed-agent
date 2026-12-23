@@ -1161,6 +1161,8 @@ providers:
         effort: high       # or, to turn reasoning off, `enabled: false` instead
 ```
 
+An effort chosen for a desktop session replaces the level or off setting kept there.
+
 `agent.reasoning_effort` doesn't change any request. The desktop reads it only to report a level.
 
 ## Tool-Use Enforcement

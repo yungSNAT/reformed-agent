@@ -160,6 +160,18 @@ pub fn build_agent_config_with_reasoning(
     let mut extra_body =
         merge_service_tier_extra_body(provider_extra_body, config.agent.normalized_service_tier());
     if let Some(effort) = reasoning_effort.map(str::trim).filter(|v| !v.is_empty()) {
+        // Providers read a configured `reasoning` object before `reasoning_effort`, so the
+        // turn's level replaces the level, token budget or off switch kept there.
+        for key in ["reasoning", "reasoning_config"] {
+            let configured = extra_body.as_mut().and_then(|body| body.get_mut(key));
+            if let Some(reasoning) = configured.and_then(Value::as_object_mut) {
+                if reasoning.get("enabled") == Some(&Value::Bool(false)) {
+                    reasoning.remove("enabled");
+                }
+                reasoning.remove("max_tokens");
+                reasoning.insert("effort".to_string(), Value::String(effort.to_string()));
+            }
+        }
         extra_body = Some(with_extra_body_field(
             extra_body,
             "reasoning_effort",
