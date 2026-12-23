@@ -72,6 +72,16 @@ async fn only_a_message_without_a_usable_reply_may_have_been_delivered() {
             "weixin JSON",
             true,
         ),
+        (
+            "HTTP/1.1 413 Too Large\r\nContent-Length: 20\r\n\r\n<html>",
+            "weixin read",
+            true,
+        ),
+        (
+            "HTTP/1.1 302 Found\r\nLocation: http://other.invalid/\r\nContent-Length: 0\r\n\r\n",
+            "weixin POST",
+            true,
+        ),
     ] {
         for endpoint in [EP_SEND_MESSAGE, EP_GET_UPLOAD_URL] {
             let serve = async {
@@ -126,7 +136,9 @@ async fn a_message_that_never_left_was_not_delivered() {
 /// Returns the result and the messages that iLink received.
 async fn send_image(caption: Option<&str>) -> (Result<(), GatewayError>, Vec<Value>) {
     let server = MockServer::start().await;
-    let accepted = ResponseTemplate::new(200).set_body_json(json!({"upload_param": "fixture"}));
+    let accepted = ResponseTemplate::new(200)
+        .insert_header("x-encrypted-param", "fixture")
+        .set_body_json(json!({"upload_param": "fixture"}));
     let send_path = format!("/{EP_SEND_MESSAGE}");
     Mock::given(method("GET"))
         .respond_with(ResponseTemplate::new(200).set_body_raw("fixture", "image/png"))

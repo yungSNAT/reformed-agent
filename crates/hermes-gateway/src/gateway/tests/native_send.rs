@@ -8,12 +8,17 @@ use super::*;
 const TEXT: &str = "Here are the charts.";
 const FIRST_IMAGE: &str = "https://example.invalid/first.png";
 const SECOND_IMAGE: &str = "https://example.invalid/second.png";
+const LOST_REPLY: &str = "Lost reply";
 
-/// Accepts a number of texts, then refuses the rest. `media` answers each image and file.
+/// Answers one image or file.
+type Media = fn(&str) -> Result<(), GatewayError>;
+
+/// Accepts a number of texts, then refuses the rest, or loses the reply to one that starts with
+/// `LOST_REPLY`. `media` answers each image and file.
 struct FakeMediaAdapter {
     calls: Mutex<Vec<String>>,
     accepted_texts: usize,
-    media: fn(&str) -> Result<(), GatewayError>,
+    media: Media,
 }
 
 impl FakeMediaAdapter {
@@ -45,7 +50,11 @@ impl PlatformAdapter for FakeMediaAdapter {
         let calls = self.calls.lock().unwrap();
         let texts = calls.iter().filter(|call| call.starts_with("text: "));
         if texts.count() > self.accepted_texts {
-            return Err(GatewayError::ConnectionFailed("text refused".into()));
+            return Err(if text.starts_with(LOST_REPLY) {
+                GatewayError::SendFailed("the message may have been delivered".into())
+            } else {
+                GatewayError::ConnectionFailed("text refused".into())
+            });
         }
         Ok(())
     }
@@ -122,11 +131,7 @@ struct Outcome {
 }
 
 /// Send `text`, 2 images and a file.
-async fn send_media(
-    text: &str,
-    accepted_texts: usize,
-    media: fn(&str) -> Result<(), GatewayError>,
-) -> Outcome {
+async fn send_media(text: &str, accepted_texts: usize, media: Media) -> Outcome {
     let adapter = Arc::new(FakeMediaAdapter {
         calls: Mutex::default(),
         accepted_texts,
@@ -167,7 +172,7 @@ async fn send_media(
 
 #[tokio::test]
 async fn media_that_may_have_arrived_is_not_repeated_as_text() {
-    let failures: [fn(&str) -> Result<(), GatewayError>; 2] = [
+    let failures: [Media; 2] = [
         |_| {
             Err(GatewayError::SendFailed(
                 "LINE send: no reply before the deadline; the message may have been delivered"
@@ -202,7 +207,7 @@ async fn media_that_may_have_arrived_is_not_repeated_as_text() {
 
 #[tokio::test]
 async fn media_that_was_not_sent_falls_back_to_text() {
-    let failures: [fn(&str) -> Result<(), GatewayError>; 5] = [
+    let failures: [Media; 5] = [
         |_| {
             Err(GatewayError::SendFailed(
                 "LINE send: HTTP 400 Bad Request".into(),
@@ -272,8 +277,33 @@ fn leave_the_first_image_unconfirmed(content: &str) -> Result<(), GatewayError> 
 }
 
 #[tokio::test]
+async fn a_fallback_that_may_have_arrived_counts_as_delivered() {
+    let adapter = Arc::new(FakeMediaAdapter {
+        calls: Mutex::default(),
+        accepted_texts: 0,
+        media: refuse,
+    });
+    let sessions = Arc::new(SessionManager::new(SessionConfig::default()));
+    let gateway = Gateway::with_defaults(sessions, GatewayConfig::default());
+    gateway
+        .register_adapter("fake-media", adapter.clone())
+        .await;
+    let message = format!("![{LOST_REPLY}]({FIRST_IMAGE})\n![]({SECOND_IMAGE})");
+    gateway
+        .send_message("fake-media", "chat1", &message, None)
+        .await
+        .expect("an error would make callers send the first text again");
+    let expected = [
+        format!("image: {FIRST_IMAGE}"),
+        format!("text: {LOST_REPLY}\n{FIRST_IMAGE}"),
+        format!("image: {SECOND_IMAGE}"),
+        format!("text: {SECOND_IMAGE}"),
+    ];
+    assert_eq!(*adapter.calls.lock().unwrap(), expected);
+}
+
+#[tokio::test]
 async fn a_failed_fallback_does_not_hold_back_the_rest_once_anything_arrived() {
-    type Media = fn(&str) -> Result<(), GatewayError>;
     // The leading text, the text for the first image or the first image itself arrives.
     let cases: [(&str, usize, Media, usize); 4] = [
         (TEXT, 1, refuse, 3),

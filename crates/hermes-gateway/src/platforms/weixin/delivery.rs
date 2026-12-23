@@ -28,34 +28,38 @@ fn after_connecting(endpoint: &str, reason: String) -> GatewayError {
     }
 }
 
-/// Map a request that got no reply.
+/// Map a request that got no reply. A redirect to another host is not followed, so nothing arrived.
 pub(super) fn request_error(endpoint: &str, error: &reqwest::Error) -> GatewayError {
     let reason = format!("weixin POST {endpoint}: {error}");
-    if error.is_connect() || error.is_builder() {
+    if error.is_connect() || error.is_builder() || error.is_redirect() {
         GatewayError::ConnectionFailed(reason)
     } else {
         after_connecting(endpoint, reason)
     }
 }
 
-/// Read the JSON reply to a request. An error page with a failure status is a refusal.
+/// Read the JSON reply to a request.
+///
+/// An unusable reply with a failure status is a refusal. That includes a proxy's gateway timeout,
+/// after which the message may still arrive, because a lost message is worse than a repeated one.
 pub(super) async fn read_reply(
     endpoint: &str,
     reply: reqwest::Response,
 ) -> Result<Value, GatewayError> {
     let accepted = reply.status().is_success();
-    let text = reply
-        .text()
-        .await
-        .map_err(|e| after_connecting(endpoint, format!("weixin read: {e}")))?;
-    serde_json::from_str(&text).map_err(|e| {
-        let reason = format!("weixin JSON {endpoint}: {e} [{text}]");
+    let unusable = |reason| {
         if accepted {
             after_connecting(endpoint, reason)
         } else {
             GatewayError::ConnectionFailed(reason)
         }
-    })
+    };
+    let text = reply
+        .text()
+        .await
+        .map_err(|e| unusable(format!("weixin read: {e}")))?;
+    serde_json::from_str(&text)
+        .map_err(|e| unusable(format!("weixin JSON {endpoint}: {e} [{text}]")))
 }
 
 /// Map a failed caption, which goes out before its file.

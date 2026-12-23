@@ -33,8 +33,9 @@ impl Gateway {
 
     /// Send plain text in place of an attachment.
     ///
-    /// `delivered` says whether an earlier part of the message has arrived. If so, a failure is
-    /// only logged, because an error would make callers send that part again.
+    /// `delivered` says whether an earlier part of the message has arrived. If so, or if this text
+    /// itself may have arrived, a failure is only logged, because an error would make callers send
+    /// what arrived again.
     pub(super) async fn send_fallback(
         adapter: &Arc<dyn PlatformAdapter>,
         chat_id: &str,
@@ -52,7 +53,7 @@ impl Gateway {
         .await;
         let platform = adapter.platform_name();
         match sent {
-            Err(error) if *delivered => {
+            Err(error) if *delivered || may_have_arrived(&error) => {
                 warn!(platform, chat_id, %error, "text fallback failed; sending the rest");
             }
             sent => sent?,
