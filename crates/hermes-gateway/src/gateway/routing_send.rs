@@ -1081,37 +1081,27 @@ impl Gateway {
             .await?;
         }
 
+        let mut delivered = !cleaned.is_empty();
         for image in images {
-            if let Err(err) = adapter
+            let sent = adapter
                 .send_image_url_threaded(
                     chat_id,
                     &image.url,
                     image.alt_text.as_deref(),
                     options.thread_id.as_deref(),
                 )
-                .await
-            {
-                warn!(
-                    platform = platform,
-                    chat_id = chat_id,
-                    image_url = %image.url,
-                    error = %err,
-                    "native image send failed; falling back to plain URL message"
-                );
-
-                let fallback = match image.alt_text.as_deref().map(str::trim) {
-                    Some(caption) if !caption.is_empty() => format!("{caption}\n{}", image.url),
-                    _ => image.url.clone(),
-                };
-                Self::send_adapter_text_with_options(
-                    &adapter,
-                    chat_id,
-                    &fallback,
-                    Some(ParseMode::Plain),
-                    options.clone(),
-                )
-                .await?;
-            }
+                .await;
+            let fallback = image_fallback_text(&image.url, image.alt_text.as_deref());
+            Self::finish_native_send(
+                &adapter,
+                chat_id,
+                sent,
+                &image.url,
+                &fallback,
+                &options,
+                &mut delivered,
+            )
+            .await?;
         }
 
         for media in media_files {
@@ -1123,14 +1113,8 @@ impl Gateway {
                     as_voice = media.as_voice,
                     "refusing to deliver unsafe MEDIA marker path"
                 );
-                Self::send_adapter_text_with_options(
-                    &adapter,
-                    chat_id,
-                    "[media attachment blocked: unsafe local file path]",
-                    Some(ParseMode::Plain),
-                    options.clone(),
-                )
-                .await?;
+                let notice = "[media attachment blocked: unsafe local file path]";
+                Self::send_fallback(&adapter, chat_id, notice, &options, &mut delivered).await?;
                 continue;
             };
             let Some(validated_path) = validated_path.to_str() else {
@@ -1141,38 +1125,25 @@ impl Gateway {
                     as_voice = media.as_voice,
                     "refusing to deliver non-UTF-8 MEDIA marker path"
                 );
-                Self::send_adapter_text_with_options(
-                    &adapter,
-                    chat_id,
-                    "[media attachment blocked: non-UTF-8 local file path]",
-                    Some(ParseMode::Plain),
-                    options.clone(),
-                )
-                .await?;
+                let notice = "[media attachment blocked: non-UTF-8 local file path]";
+                Self::send_fallback(&adapter, chat_id, notice, &options, &mut delivered).await?;
                 continue;
             };
 
-            if let Err(err) = adapter
+            let sent = adapter
                 .send_file_with_options(chat_id, validated_path, None, options.clone())
-                .await
-            {
-                warn!(
-                    platform = platform,
-                    chat_id = chat_id,
-                    media_path = %validated_path,
-                    as_voice = media.as_voice,
-                    error = %err,
-                    "native media file send failed; falling back to plain file marker"
-                );
-                Self::send_adapter_text_with_options(
-                    &adapter,
-                    chat_id,
-                    &format!("[media attachment] {validated_path}"),
-                    Some(ParseMode::Plain),
-                    options.clone(),
-                )
-                .await?;
-            }
+                .await;
+            let fallback = format!("[media attachment] {validated_path}");
+            Self::finish_native_send(
+                &adapter,
+                chat_id,
+                sent,
+                validated_path,
+                &fallback,
+                &options,
+                &mut delivered,
+            )
+            .await?;
         }
 
         Ok(())

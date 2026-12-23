@@ -21,7 +21,7 @@ use tracing::{debug, error, info, warn};
 use hermes_config::{normalize_service_tier, DisplayConfig, QuickCommandConfig};
 use hermes_core::errors::GatewayError;
 use hermes_core::subprocess::CommandNoWindowExt;
-use hermes_core::traits::{ParseMode, PlatformAdapter, SendMessageOptions};
+use hermes_core::traits::{image_fallback_text, ParseMode, PlatformAdapter, SendMessageOptions};
 use hermes_core::types::{Message, MessageRole};
 use hermes_intelligence::{
     build_model_switch_preflight_warning as format_model_switch_preflight_warning,
@@ -561,6 +561,7 @@ include!("gateway/slash_command_methods.rs");
 
 include!("gateway/routing_send.rs");
 mod agent_turn;
+mod native_send;
 mod reply_recovery_methods;
 #[cfg(test)]
 use reply_recovery_methods::*;
