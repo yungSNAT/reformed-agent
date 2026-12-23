@@ -291,10 +291,19 @@ mod unix {
             .lines()
             .filter_map(|line| {
                 let (number, label) = line.trim().strip_prefix("[ ]")?.split_once('.')?;
-                let label = label.trim().strip_suffix("disabled")?.trim_end();
+                let label = label.trim();
+                let label = label.strip_suffix(" (send only)").unwrap_or(label);
+                let label = label.strip_suffix("disabled")?.trim_end();
                 Some((label, number.trim()))
             })
             .collect();
+        let send_only = |platform: &str| {
+            stdout
+                .lines()
+                .any(|line| line.contains(platform) && line.ends_with("disabled (send only)"))
+        };
+        assert!(send_only("Discord"));
+        assert!(!send_only("Telegram"));
         let mut selections = [
             "BlueBubbles",
             "DingTalk",

@@ -80,7 +80,7 @@ Speech-to-text supports six providers: local faster-whisper (free, runs on-devic
 
 ## Messaging Platforms
 
-All messaging platforms are configured through the same `gateway` subsystem. The agent can receive messages from Telegram, DingTalk, WeCom Callback, Weixin, Home Assistant, ntfy and Webhooks. The other platforms listed here only send for now:
+All messaging platforms are configured through the same `gateway` subsystem. The agent can receive messages from Telegram, DingTalk, WeCom Callback, Weixin, ntfy and Webhooks, and the device changes you choose from Home Assistant. The other platforms listed here only send for now:
 
 - **[Telegram](/user-guide/messaging/telegram)**, **[Discord](/user-guide/messaging/discord)**, **[Slack](/user-guide/messaging/slack)**, **[WhatsApp](/user-guide/messaging/whatsapp)**, **[Signal](/user-guide/messaging/signal)**, **[Matrix](/user-guide/messaging/matrix)**, **[Mattermost](/user-guide/messaging/mattermost)**, **[Email](/user-guide/messaging/email)**, **[SMS](/user-guide/messaging/sms)**, **[DingTalk](/user-guide/messaging/dingtalk)**, **[Feishu/Lark](/user-guide/messaging/feishu)**, **[WeCom](/user-guide/messaging/wecom)**, **[WeCom Callback](/user-guide/messaging/wecom-callback)**, **[Weixin](/user-guide/messaging/weixin)**, **[BlueBubbles](/user-guide/messaging/bluebubbles)**, **[QQ Bot](/user-guide/messaging/qqbot)**, **[Home Assistant](/user-guide/messaging/homeassistant)**, **[Webhooks](/user-guide/messaging/webhooks)**
 

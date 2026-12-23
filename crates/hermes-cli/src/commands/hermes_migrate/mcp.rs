@@ -30,7 +30,6 @@ impl Run<'_> {
         } else {
             format!("config.yaml: {action}")
         });
-        self.line("config.yaml: some chat platforms can only send for now; `reformed status` marks them '(send only)'".into());
         Ok(())
     }
 

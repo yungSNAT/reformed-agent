@@ -7,7 +7,7 @@ description: "Send messages from Reformed Agent to WhatsApp (send only for now)"
 # WhatsApp Setup
 
 :::warning Send only for now
-Reformed Agent can send messages to WhatsApp, such as cron results, but does not receive them: the agent never sees or answers a message. What this page says about chatting, self-chat, sessions and incoming voice messages describes upstream Hermes Agent.
+Reformed Agent can send messages to WhatsApp, such as cron results, but does not receive them: the agent never sees or answers a message. It sends through the WhatsApp Business Cloud API and needs an access token and a `phone_number_id`. The Baileys bridge, QR pairing and chat behaviour on this page describe upstream Hermes Agent.
 :::
 
 Hermes connects to WhatsApp through a built-in bridge based on **Baileys**. This works by emulating a WhatsApp Web session — **not** through the official WhatsApp Business API. No Meta developer account or Business verification is required.

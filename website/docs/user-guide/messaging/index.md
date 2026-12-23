@@ -1,12 +1,12 @@
 ---
 sidebar_position: 1
 title: "Messaging Gateway"
-description: "Chat with Reformed Agent from DingTalk, Home Assistant, ntfy, Telegram, WeCom Callback, Weixin, webhooks or any OpenAI-compatible frontend via the API server, and send messages to 11 more platforms — architecture and setup overview"
+description: "Chat with Reformed Agent from DingTalk, ntfy, Telegram, WeCom Callback, Weixin, webhooks or any OpenAI-compatible frontend via the API server, and send messages to 11 more platforms — architecture and setup overview"
 ---
 
 # Messaging Gateway
 
-Chat with Reformed Agent from DingTalk, Home Assistant, ntfy, Telegram, Weixin, WeCom (through [WeCom Callback](./wecom-callback.md)) or your browser. BlueBubbles (iMessage), Discord, Email, Feishu/Lark, Matrix, Mattermost, QQ, Signal, Slack, SMS and WhatsApp only send for now: the agent can post there but does not see or answer messages. Reformed Agent has no Google Chat, Microsoft Teams or Yuanbao adapter. The gateway is a single background process that connects to all your configured platforms, handles sessions, runs cron jobs, and delivers voice messages.
+Chat with Reformed Agent from DingTalk, ntfy, Telegram, Weixin, WeCom (through [WeCom Callback](./wecom-callback.md)) or your browser. It also reacts to the Home Assistant device changes you choose. BlueBubbles (iMessage), Discord, Email, Feishu, Matrix, Mattermost, QQ, Signal, Slack, SMS and WhatsApp only send for now: the agent can post there but does not see or answer messages. Reformed Agent has no Google Chat, Microsoft Teams or Yuanbao adapter. The gateway is a single background process that connects to all your configured platforms, handles sessions, runs cron jobs, and delivers voice messages.
 
 For the full voice feature set — including CLI microphone mode, spoken replies in messaging, and Discord voice-channel conversations — see [Voice Mode](/user-guide/features/voice-mode) and [Use Voice Mode with Hermes](/guides/use-voice-mode-with-hermes).
 
@@ -70,22 +70,22 @@ flowchart TB
     end
 
     tg --> store
-    dc --> store
-    wa --> store
-    sl --> store
-    sig --> store
-    sms --> store
-    em --> store
+    agent --> dc
+    agent --> wa
+    agent --> sl
+    agent --> sig
+    agent --> sms
+    agent --> em
     ha --> store
-    mm --> store
-    mx --> store
+    agent --> mm
+    agent --> mx
     dt --> store
-    fs --> store
-    wc --> store
+    agent --> fs
+    agent --> wc
     wcb --> store
     wx --> store
-    bb --> store
-    qq --> store
+    agent --> bb
+    agent --> qq
     api --> store
     wh --> store
     store --> agent

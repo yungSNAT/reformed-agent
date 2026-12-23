@@ -116,3 +116,18 @@ pub fn send_only_mark(platform: &str) -> &'static str {
         ""
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::send_only_mark;
+
+    #[test]
+    fn marks_only_platforms_that_receive_nothing() {
+        for platform in ["matrix", "qq", "wecom"] {
+            assert_eq!(send_only_mark(platform), " (send only)", "{platform}");
+        }
+        for platform in ["telegram", "wecom_callback"] {
+            assert_eq!(send_only_mark(platform), "", "{platform}");
+        }
+    }
+}

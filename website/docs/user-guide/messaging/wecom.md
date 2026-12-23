@@ -7,7 +7,7 @@ description: "Send messages from Reformed Agent to WeCom (use WeCom Callback to 
 # WeCom (Enterprise WeChat)
 
 :::warning Send only for now
-Reformed Agent's `wecom` platform can send messages, such as cron results, but does not receive them. To talk to the agent in WeCom, set up [WeCom Callback](./wecom-callback.md) instead. What this page says about the AI Bot WebSocket and incoming messages describes upstream Hermes Agent.
+Reformed Agent's `wecom` platform can send messages, such as cron results, but does not receive them. To talk to the agent in WeCom, set up [WeCom Callback](./wecom-callback.md) instead. Sending needs the `corp_id`, `agent_id` and `secret` of a WeCom app. The AI Bot ID, its WebSocket and incoming messages on this page describe upstream Hermes Agent.
 :::
 
 Connect Hermes to [WeCom](https://work.weixin.qq.com/) (企业微信), Tencent's enterprise messaging platform. The adapter uses WeCom's AI Bot WebSocket gateway for real-time bidirectional communication — no public endpoint or webhook needed.
