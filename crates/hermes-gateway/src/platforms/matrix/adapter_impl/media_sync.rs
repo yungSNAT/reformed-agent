@@ -133,7 +133,7 @@ impl MatrixAdapter {
             )));
         }
 
-        read_bounded_json(resp, MATRIX_JSON_BODY_MAX_BYTES)
+        read_bounded_json(resp, MATRIX_SYNC_BODY_MAX_BYTES)
             .await
             .map_err(|e| GatewayError::ConnectionFailed(format!("Matrix sync parse failed: {e}")))
     }
@@ -253,6 +253,8 @@ impl MatrixAdapter {
 const MATRIX_ERROR_BODY_MAX_BYTES: usize = 64 * 1024;
 const MATRIX_JSON_BODY_MAX_BYTES: usize = 16 * 1024 * 1024;
 const MATRIX_RPC_BODY_MAX_BYTES: usize = 32 * 1024 * 1024;
+/// The first sync holds the state of every joined room, and the adapter cannot start without it.
+const MATRIX_SYNC_BODY_MAX_BYTES: usize = 256 * 1024 * 1024;
 const MATRIX_INITIAL_CAPACITY_MAX_BYTES: usize = 64 * 1024;
 
 async fn read_bounded_bytes(

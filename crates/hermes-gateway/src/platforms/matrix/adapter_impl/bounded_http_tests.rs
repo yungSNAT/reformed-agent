@@ -261,7 +261,7 @@ async fn matrix_rpc_and_sync_fast_fail_oversized_content_length() {
 
     let over_sync = format!(
         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        MATRIX_JSON_BODY_MAX_BYTES + 1
+        MATRIX_SYNC_BODY_MAX_BYTES + 1
     );
     let (sync_url, sync_handle) = serve_raw_http_once(over_sync.into_bytes()).await;
     let sync_adapter = bounded_test_adapter(sync_url);
@@ -278,6 +278,22 @@ async fn matrix_rpc_and_sync_fast_fail_oversized_content_length() {
         "unexpected sync error: {sync_err:?}"
     );
     sync_handle.await.expect("sync server task");
+}
+
+#[tokio::test]
+async fn a_first_sync_can_be_larger_than_other_replies() {
+    let padding = "x".repeat(MATRIX_JSON_BODY_MAX_BYTES);
+    let body = format!(r#"{{"next_batch":"s1","padding":"{padding}"}}"#);
+    let reply = format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let (url, handle) = serve_raw_http_once(reply.into_bytes()).await;
+    bounded_test_adapter(url)
+        .sync_once(None)
+        .await
+        .expect("a large first sync");
+    handle.await.expect("sync server task");
 }
 
 #[cfg(windows)]
