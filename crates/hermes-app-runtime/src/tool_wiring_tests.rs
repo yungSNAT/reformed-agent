@@ -185,7 +185,7 @@ fn bridge_offered_schemas_skips_availability_checks_for_unoffered_tools() {
     assert!(opt_in.get("computer_use").is_some());
     assert_eq!(unoffered_checks.load(Ordering::SeqCst), 1);
 
-    let all_bridged = bridge_tool_schemas(&tools, &[], |_, _| Ok("ok".into()));
+    let all_bridged = bridge_tool_registry_with(&tools, ToolOverrides::new());
     assert!(all_bridged.get("terminal").is_some());
     assert!(all_bridged.get("computer_use").is_some());
     assert_eq!(unoffered_checks.load(Ordering::SeqCst), 2);

@@ -112,13 +112,13 @@ fn candidate_toolset_tokens<'a>(canonical: &'a str, original: &'a str) -> Vec<&'
 }
 
 fn platform_bundle_non_core_tools(manager: &ToolsetManager, name: &str) -> Option<Vec<String>> {
-    let resolved = manager.resolve_toolset(name).ok()?;
+    let resolved = manager.resolve_toolset_unfiltered(name).ok()?;
     if !name.starts_with("hermes-") {
         return Some(resolved);
     }
 
     let core: HashSet<String> = manager
-        .resolve_toolset("hermes-cli")
+        .resolve_toolset_unfiltered("hermes-cli")
         .unwrap_or_default()
         .into_iter()
         .collect();
@@ -1292,6 +1292,11 @@ mod tests {
                 .collect()
         };
         assert_eq!(names(&GatewayConfig::default(), "cron"), ["terminal"]);
+        assert_eq!(cua_checks.load(Ordering::SeqCst), 0);
+
+        let mut disabled = GatewayConfig::default();
+        disabled.agent.disabled_toolsets = vec!["computer_use".into()];
+        assert_eq!(names(&disabled, "cron"), ["terminal"]);
         assert_eq!(cua_checks.load(Ordering::SeqCst), 0);
 
         let mut cfg = GatewayConfig::default();

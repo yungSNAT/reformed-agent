@@ -20,7 +20,7 @@ pub fn bridge_tool_registry_with(
 ) -> AgentToolRegistry {
     let tools_clone = tools.clone();
     let overrides = Arc::new(overrides);
-    bridge_tool_schemas(tools, &[], move |name, params| {
+    bridge_schemas_from_defs(tools, tools.get_definitions(), move |name, params| {
         Ok(tools_clone.dispatch_with(name, params, &overrides))
     })
 }
@@ -42,9 +42,9 @@ pub fn bridge_offered_tools_with(
 }
 
 /// The agent's registry over the tools in `offered` that are registered and
-/// available in `tools`, each call going to `dispatch`. Avoids evaluating
-/// availability checks for unoffered tools.
-fn bridge_offered_schemas(
+/// available in `tools`, each call going to `dispatch`. No other tool's
+/// availability check runs.
+pub fn bridge_offered_schemas(
     tools: &ToolRegistry,
     offered: &[ToolSchema],
     dispatch: impl Fn(&str, Value) -> Result<String, hermes_core::ToolError>
@@ -54,32 +54,12 @@ fn bridge_offered_schemas(
         + 'static,
 ) -> AgentToolRegistry {
     let wanted: HashSet<String> = offered.iter().map(|schema| schema.name.clone()).collect();
-    bridge_schemas_from_defs(
-        tools,
-        tools.get_definitions_for_names(&wanted),
-        &[],
-        dispatch,
-    )
-}
-
-/// The agent's registry over the tools in `tools` not named in `excluded`,
-/// each call going to `dispatch`.
-pub fn bridge_tool_schemas(
-    tools: &ToolRegistry,
-    excluded: &[&str],
-    dispatch: impl Fn(&str, Value) -> Result<String, hermes_core::ToolError>
-        + Clone
-        + Send
-        + Sync
-        + 'static,
-) -> AgentToolRegistry {
-    bridge_schemas_from_defs(tools, tools.get_definitions(), excluded, dispatch)
+    bridge_schemas_from_defs(tools, tools.get_definitions_for_names(&wanted), dispatch)
 }
 
 fn bridge_schemas_from_defs(
     tools: &ToolRegistry,
     defs: Vec<ToolSchema>,
-    excluded: &[&str],
     dispatch: impl Fn(&str, Value) -> Result<String, hermes_core::ToolError>
         + Clone
         + Send
@@ -91,9 +71,7 @@ fn bridge_schemas_from_defs(
     // which holds each call to the session's MCP scope.
     let gateway = hermes_tools::mcp_gateway::is_mcp_gateway_registered(tools);
     for schema in defs {
-        if excluded.iter().any(|name| schema.name == *name)
-            || (gateway && hermes_tools::mcp_gateway::is_mcp_server_tool(tools, &schema.name))
-        {
+        if gateway && hermes_tools::mcp_gateway::is_mcp_server_tool(tools, &schema.name) {
             continue;
         }
         let name = schema.name.clone();
