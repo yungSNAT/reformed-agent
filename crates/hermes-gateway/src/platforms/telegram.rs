@@ -354,12 +354,16 @@ pub struct TelegramMessage {
     /// send this and no `forward_origin`.
     #[serde(default)]
     pub forward_date: Option<i64>,
+    /// The inline bot that supplied the text the user sent.
+    #[serde(default)]
+    pub via_bot: Option<User>,
 }
 
 impl TelegramMessage {
-    /// Whether the sender forwarded this message rather than writing it.
+    /// Whether the sender passed this message on rather than writing it: a forward,
+    /// or text from an inline bot.
     pub fn is_forwarded(&self) -> bool {
-        self.forward_origin.is_some() || self.forward_date.is_some()
+        self.forward_origin.is_some() || self.forward_date.is_some() || self.via_bot.is_some()
     }
 }
 
@@ -547,7 +551,7 @@ pub struct IncomingMessage {
     pub message_thread_id: Option<i64>,
     pub chat_type: ChatKind,
     pub is_group: bool,
-    /// Whether the text was forwarded, so it is never a command.
+    /// Whether the text was forwarded or came from an inline bot, so it is never a command.
     pub is_forwarded: bool,
     /// If this is a callback query, its ID (needed for `answerCallbackQuery`).
     pub callback_query_id: Option<String>,

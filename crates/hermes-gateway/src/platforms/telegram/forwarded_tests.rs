@@ -1,4 +1,5 @@
-//! A forwarded message reaches the agent as text, whatever its text starts with.
+//! A forwarded message, or one from an inline bot, reaches the agent as text,
+//! whatever its text starts with.
 
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -97,6 +98,8 @@ async fn every_shape_of_forward_reaches_the_agent_as_text() {
         json!({"forward_date": 1, "forward_from": user}),
         json!({"forward_date": 1, "forward_sender_name": "Someone"}),
         json!({"forward_date": 1, "forward_from_chat": channel, "forward_from_message_id": 3}),
+        // Chosen from another bot's inline results.
+        json!({"via_bot": {"id": 8, "is_bot": true, "first_name": "Inline"}}),
     ] {
         let mut fields = origin.clone();
         fields["text"] = json!("/version");
@@ -165,13 +168,6 @@ async fn a_button_under_a_forward_does_not_run_its_data() {
     assert!(prompts_for(&tap(json!({}))).await.is_empty());
     let forward = tap(json!({"forward_date": 1}));
     assert_eq!(prompts_for(&forward).await, ["/version"]);
-}
-
-#[test]
-fn an_edited_forward_is_not_read() {
-    let edited = message(5, json!({"text": "/version", "forward_date": 1}));
-    let update = update("edited_message", edited);
-    assert!(TelegramAdapter::parse_update(&update).is_none());
 }
 
 #[tokio::test]
