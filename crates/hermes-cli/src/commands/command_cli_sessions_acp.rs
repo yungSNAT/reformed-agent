@@ -2122,16 +2122,16 @@ fn claw_status_cmd() {
     println!("OpenClaw Legacy Status");
     println!("======================\n");
 
-    let home = crate::account_home();
+    let homes = crate::account_homes();
 
-    report_openclaw_dir_status(find_openclaw_dir(None), home.as_deref());
+    report_openclaw_dir_status(find_openclaw_dir(None), &homes);
 
     // Also check for PATH entries in shell configs
-    let found_refs = find_openclaw_shell_refs(home.as_deref());
+    let found_refs = find_openclaw_shell_refs(&homes);
     if !found_refs.is_empty() {
         println!("\n  Shell config references found:");
         for f in &found_refs {
-            println!("    ~/{}", f);
+            println!("    {}", f.display());
         }
     }
 }
@@ -2183,10 +2183,12 @@ fn claw_cleanup_cmd() -> Result<(), hermes_core::AgentError> {
     println!("  Contains:  ~{} file(s)\n", file_count);
 
     // Check shell configs
-    let home = crate::account_home();
-    let affected_shells = find_openclaw_shell_refs(home.as_deref());
+    let affected_shells = find_openclaw_shell_refs(&crate::account_homes());
     for f in &affected_shells {
-        println!("  Shell config: ~/{} (contains openclaw references)", f);
+        println!(
+            "  Shell config: {} (contains openclaw references)",
+            f.display()
+        );
     }
 
     print!("\nProceed with cleanup? [y/N]: ");
@@ -2207,7 +2209,7 @@ fn claw_cleanup_cmd() -> Result<(), hermes_core::AgentError> {
     remove_openclaw_dir(&source_dir);
 
     // Clean shell configs
-    clean_openclaw_shell_refs(home.as_deref(), &affected_shells);
+    clean_openclaw_shell_refs(&affected_shells);
 
     println!("\nCleanup complete.");
     Ok(())
@@ -2305,7 +2307,7 @@ fn print_approved_device_secret(shared_secret: Option<&str>, allow_plaintext: bo
     }
 }
 
-fn report_openclaw_dir_status(found: Result<Option<PathBuf>, String>, home: Option<&Path>) {
+fn report_openclaw_dir_status(found: Result<Option<PathBuf>, String>, homes: &[PathBuf]) {
     match found {
         Err(err) => println!("  OpenClaw directory: {err}"),
         Ok(Some(dir)) => {
@@ -2355,7 +2357,7 @@ fn report_openclaw_dir_status(found: Result<Option<PathBuf>, String>, home: Opti
         }
         Ok(None) => {
             println!("  No OpenClaw directory found.");
-            if let Some(h) = home {
+            for h in homes {
                 println!(
                     "  Checked: ~/.openclaw, ~/.clawdbot, ~/.moldbot under {}",
                     h.display()
@@ -2366,17 +2368,17 @@ fn report_openclaw_dir_status(found: Result<Option<PathBuf>, String>, home: Opti
     }
 }
 
-fn find_openclaw_shell_refs(home: Option<&Path>) -> Vec<String> {
-    let Some(h) = home else {
-        return Vec::new();
-    };
+/// The shell configs in `homes` that name OpenClaw.
+fn find_openclaw_shell_refs(homes: &[PathBuf]) -> Vec<PathBuf> {
     let shell_files = [".bashrc", ".zshrc", ".profile", ".bash_profile"];
     let mut found_refs = Vec::new();
-    for f in &shell_files {
-        let path = h.join(f);
+    for path in homes
+        .iter()
+        .flat_map(|home| shell_files.map(|f| home.join(f)))
+    {
         if let Ok(content) = std::fs::read_to_string(&path) {
             if content.contains("openclaw") || content.contains("clawdbot") {
-                found_refs.push(f.to_string());
+                found_refs.push(path);
             }
         }
     }
@@ -2433,13 +2435,9 @@ fn remove_openclaw_dir(source_dir: &Path) {
     }
 }
 
-fn clean_openclaw_shell_refs(home: Option<&Path>, affected_shells: &[String]) {
-    let Some(h) = home else {
-        return;
-    };
-    for f in affected_shells {
-        let path = h.join(f);
-        if let Ok(content) = std::fs::read_to_string(&path) {
+fn clean_openclaw_shell_refs(affected_shells: &[PathBuf]) {
+    for path in affected_shells {
+        if let Ok(content) = std::fs::read_to_string(path) {
             let cleaned: Vec<&str> = content
                 .lines()
                 .filter(|line| {
@@ -2448,9 +2446,9 @@ fn clean_openclaw_shell_refs(home: Option<&Path>, affected_shells: &[String]) {
                 })
                 .collect();
             let new_content = cleaned.join("\n") + "\n";
-            match std::fs::write(&path, new_content) {
-                Ok(_) => println!("  ✓ Cleaned ~/{}", f),
-                Err(e) => println!("  ✗ Failed to clean ~/{}: {}", f, e),
+            match std::fs::write(path, new_content) {
+                Ok(_) => println!("  ✓ Cleaned {}", path.display()),
+                Err(e) => println!("  ✗ Failed to clean {}: {}", path.display(), e),
             }
         }
     }

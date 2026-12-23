@@ -45,6 +45,22 @@ fn discover_setup_env_sources_orders_the_isolated_legacy_profiles() {
 }
 
 #[test]
+fn older_env_files_are_sought_in_both_homes() {
+    let homes = ["selected", "profile"].map(PathBuf::from);
+    let expected: Vec<PathBuf> = [
+        "selected/Documents/Projects/hermes-agent/.env",
+        "selected/Projects/hermes-agent/.env",
+        "selected/Documents/Projects/hermes-agent-python/.env",
+        "profile/Documents/Projects/hermes-agent/.env",
+        "profile/Projects/hermes-agent/.env",
+        "profile/Documents/Projects/hermes-agent-python/.env",
+    ]
+    .map(PathBuf::from)
+    .to_vec();
+    assert_eq!(older_env_files(&homes), expected);
+}
+
+#[test]
 fn read_env_key_skips_other_keys_and_returns_none_when_missing() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(".env");
