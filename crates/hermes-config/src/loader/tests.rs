@@ -3,7 +3,7 @@ use std::collections::HashMap;
 // The crate's one lock for tests that change environment variables.
 use crate::managed_gateway::test_lock::ENV_LOCK;
 
-mod settings_files;
+pub(crate) mod settings_files;
 mod settings_layers;
 mod terminal_bridge_contract;
 

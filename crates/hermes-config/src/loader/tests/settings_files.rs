@@ -3,7 +3,8 @@
 use super::*;
 use serde_json::{json, Value};
 
-fn clear_env() {
+/// Hold [`ENV_LOCK`] to call this.
+pub(crate) fn clear_env() {
     clear_managed_scope_test_env();
     clear_terminal_env_bridge_vars();
     clear_web_env_bridge_vars();
