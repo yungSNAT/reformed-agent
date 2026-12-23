@@ -21,7 +21,8 @@ pub const CLOUD_ESCALATION_ENV: &str = "HERMES_CLOUD_ESCALATION";
 /// validation and configures provider HTTP clients with `no_proxy`, disabled HTTP redirects,
 /// and `localhost` pinned to `127.0.0.1`. Note that an intentional user-run loopback proxy or
 /// gateway service can still forward requests externally; this policy guarantees that
-/// `reformed-agent` itself initiates no non-loopback connections.
+/// `reformed-agent` itself initiates no non-loopback connections. A model that a local Ollama would
+/// run in its cloud is refused by its name, so one copied under another name is not noticed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CloudEscalationPolicy {
