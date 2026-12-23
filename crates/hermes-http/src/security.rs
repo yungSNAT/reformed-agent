@@ -27,6 +27,7 @@ use axum::response::IntoResponse;
 use subtle::ConstantTimeEq;
 use tokio::sync::Mutex;
 
+use crate::dashboard_basic;
 use crate::dashboard_oidc::{self, DashboardAuthConfig};
 
 #[derive(Clone)]
@@ -423,7 +424,15 @@ fn request_auth_rejection(
         }
     }
 
-    if security.api_key.is_some() && !bearer_ok && !security.dashboard_auth.oidc_enabled() {
+    if security.dashboard_auth.basic_enabled() && !bearer_ok {
+        if let Some(rejection) =
+            dashboard_basic::guard_rejection(&security.dashboard_auth, path, headers)
+        {
+            return Some(rejection);
+        }
+    }
+
+    if security.api_key.is_some() && !bearer_ok && !security.dashboard_auth.interactive_enabled() {
         return Some((
             StatusCode::UNAUTHORIZED,
             "missing or invalid Authorization: Bearer token".to_string(),
@@ -486,6 +495,7 @@ mod tests {
             dashboard_auth: DashboardAuthConfig {
                 mode: DashboardAuthMode::Oidc,
                 oidc: None,
+                basic: None,
                 config_error: Some("HERMES_DASHBOARD_OIDC_ISSUER is required".to_string()),
             },
         };
@@ -514,6 +524,7 @@ mod tests {
             dashboard_auth: DashboardAuthConfig {
                 mode: DashboardAuthMode::Bearer,
                 oidc: None,
+                basic: None,
                 config_error: None,
             },
         };
@@ -534,6 +545,13 @@ mod tests {
             assert!(!with(wrong), "{wrong:?} must be refused");
         }
         assert!(!bearer_authorized(&security, &HeaderMap::new()));
+        assert!(request_auth_rejection(&security, "/v1/rpc", &HeaderMap::new()).is_some());
+        let mut ok_headers = HeaderMap::new();
+        ok_headers.insert(
+            AUTHORIZATION,
+            HeaderValue::from_static("Bearer machine-secret"),
+        );
+        assert!(request_auth_rejection(&security, "/v1/rpc", &ok_headers).is_none());
     }
 }
 

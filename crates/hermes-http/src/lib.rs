@@ -6,6 +6,7 @@
 //! Policy HTTP routes are intentionally omitted (Hermes Python does not expose them).
 
 use hermes_core::sync::MutexExt;
+pub mod dashboard_basic;
 pub mod dashboard_oidc;
 mod security;
 
@@ -365,8 +366,19 @@ pub fn router(state: HttpServerState) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/metrics", get(metrics_prometheus))
-        .route("/auth/status", get(dashboard_oidc::auth_status))
-        .route("/auth/logout", get(dashboard_oidc::auth_logout))
+        .route("/auth/status", get(dashboard_basic::router_auth_status))
+        .route(
+            "/auth/logout",
+            get(dashboard_basic::router_auth_logout).post(dashboard_basic::router_auth_logout),
+        )
+        .route(
+            "/auth/password-login",
+            post(dashboard_basic::password_login),
+        )
+        .route(
+            "/auth/refresh",
+            post(dashboard_basic::refresh_session_handler),
+        )
         .route("/auth/oidc/login", get(dashboard_oidc::oidc_login))
         .route("/auth/oidc/callback", get(dashboard_oidc::oidc_callback))
         .route("/v1/sessions/{session_id}/messages", post(send_message))
@@ -374,6 +386,7 @@ pub fn router(state: HttpServerState) -> Router {
         .route("/v1/rpc", post(exec_rpc))
         .route("/v1/ws/{session_id}", get(ws_upgrade))
         .with_state(state)
+        .layer(axum::Extension(security))
         .layer(middleware::from_fn(move |req, next| {
             let sec = sec_guard.clone();
             let rl = rate_guard.clone();

@@ -327,8 +327,13 @@ mod tests {
         assert!(unconf.contains("\"unconfigured\""));
 
         // Exercises default args + req.send() error against a closed local port.
-        let closed = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let closed = tokio::net::TcpSocket::new_v4().expect("socket");
+        closed
+            .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+            .expect("bind");
         let closed_port = closed.local_addr().expect("addr").port();
+        // macOS drops, not refuses, a connection to a port that is not listening.
+        #[cfg(target_os = "macos")]
         drop(closed);
         std::env::set_var(GATEWAY_URL_ENV, format!("http://127.0.0.1:{closed_port}"));
         let send_err = h.execute(json!({"tool": "ping"})).await.unwrap_err();
