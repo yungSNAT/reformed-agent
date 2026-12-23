@@ -72,7 +72,7 @@
         </div>
         <div class="action-row">
           <button type="button" id="onboarding-gateway-btn" class="btn-primary">
-            Open Gateway
+            Set up provider
           </button>
           <button type="button" id="onboarding-about-btn" class="btn-secondary">
             Open About
@@ -263,6 +263,63 @@
       </section>
 
       <section id="view-gateway" class="view-panel" aria-labelledby="gateway-heading" hidden>
+        <div class="card">
+          <h2>Model provider</h2>
+          <form id="provider-form">
+            <div class="field-group">
+              <label for="provider-select">Provider</label>
+              <select id="provider-select" aria-describedby="provider-hint">
+                <option value="ollama">Ollama on this computer</option>
+                <option value="openai">OpenAI</option>
+                <option value="anthropic">Anthropic</option>
+                <option value="openrouter">OpenRouter</option>
+              </select>
+              <p id="provider-hint" class="field-hint">
+                To add your own endpoint, run these in a terminal, then reopen the app:
+                <code>reformed config set llm_providers.custom.base_url ADDRESS</code> and
+                <code>reformed config set llm_providers.custom.api_key_env CUSTOM_API_KEY</code>.
+              </p>
+            </div>
+            <div class="field-group">
+              <label for="provider-key">API key</label>
+              <input
+                id="provider-key"
+                type="password"
+                autocomplete="off"
+                spellcheck="false"
+                aria-describedby="provider-key-hint"
+                required
+                disabled
+              />
+              <p id="provider-key-hint" class="field-hint">
+                Saved in this profile on this computer. The check sends one short message to the
+                provider.
+              </p>
+            </div>
+            <div class="field-group">
+              <label for="provider-model">Model (optional)</label>
+              <input
+                id="provider-model"
+                type="text"
+                autocomplete="off"
+                spellcheck="false"
+                aria-describedby="provider-model-hint"
+              />
+              <p id="provider-model-hint" class="field-hint">
+                Used for the check and for the current chat.
+              </p>
+            </div>
+
+            <div class="action-row">
+              <button type="submit" id="provider-check-btn" class="btn-primary">
+                Check and save
+              </button>
+            </div>
+
+            <div id="provider-result" class="validation-result" role="status" hidden></div>
+          </form>
+        </div>
+
         <div class="card">
           <h2 id="gateway-heading">Loopback gateway status</h2>
           <p class="lead">

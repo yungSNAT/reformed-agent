@@ -23,7 +23,7 @@ pub(super) async fn handle_rpc_call(
     params: &Value,
 ) -> bool {
     match method {
-        "setup.status" => reply_setup_status(ws, state.setup_mode, id).await,
+        "setup.status" => reply_setup_status(ws, state, id).await,
         "session.list" => reply_session_list(ws, state, id, params).await,
         "session.create" => reply_session_create(ws, state, id).await,
         "session.resume" => return reply_session_resume(ws, state, id, params).await,
@@ -33,12 +33,26 @@ pub(super) async fn handle_rpc_call(
         "session.defaults.get" | "session.defaults.update" => {
             reply_session_defaults(ws, state, id, method, params).await;
         }
+        "provider.verify_key" | "model.save_key" => {
+            reply_provider_key(ws, state, id, method, params).await;
+        }
         _ => return handle_special_test_method(ws, id, method).await,
     }
     false
 }
 
-async fn reply_setup_status(ws: &mut WebSocketStream<TcpStream>, mode: SetupMode, id: u64) {
+async fn reply_setup_status(ws: &mut WebSocketStream<TcpStream>, state: &ServerState, id: u64) {
+    let key_saved = state
+        .key_calls
+        .lock()
+        .expect("key calls should lock")
+        .iter()
+        .any(|(method, _)| method == "model.save_key");
+    let mode = if key_saved {
+        SetupMode::Ready
+    } else {
+        state.setup_mode
+    };
     let reply = match mode {
         SetupMode::Ready => json!({
             "jsonrpc": "2.0", "id": id,
@@ -493,4 +507,40 @@ fn change_defaults(defaults: &mut Value, params: &Value) -> Result<Value, (i64, 
     }
     *defaults = next.clone();
     Ok(next)
+}
+
+/// Answers and records both provider key methods. As on the gateway, a check without a key passes
+/// only for Ollama, and a provider that the gateway does not know passes the check but not the
+/// save.
+async fn reply_provider_key(
+    ws: &mut WebSocketStream<TcpStream>,
+    state: &ServerState,
+    id: u64,
+    method: &str,
+    params: &Value,
+) {
+    state
+        .key_calls
+        .lock()
+        .expect("key calls should lock")
+        .push((method.to_owned(), params.clone()));
+    let outcome = if method == "model.save_key" {
+        if params["slug"] == "mylab" {
+            Err((4002, "unknown provider: mylab"))
+        } else {
+            Ok(json!({ "provider": { "slug": params["slug"], "authenticated": true } }))
+        }
+    } else if params["api_key"] == "" && params["provider"] != "ollama" {
+        Err((4000, "api_key is required for this provider"))
+    } else {
+        Ok(json!({ "valid": params["api_key"] != "refused-test-key" }))
+    };
+    let reply = match outcome {
+        Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+        Err((code, message)) => json!({
+            "jsonrpc": "2.0", "id": id,
+            "error": { "code": code, "message": message }
+        }),
+    };
+    let _ = ws.send(Message::text(reply.to_string())).await;
 }

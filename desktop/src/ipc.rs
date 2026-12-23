@@ -471,6 +471,7 @@ pub fn configure_builder<R: Runtime>(builder: Builder<R>, state: AppState) -> Bu
                 "update_session_settings" => {
                     dispatch_async(invoke, settings::update_session_settings);
                 }
+                "save_provider_key" => dispatch_async(invoke, settings::save_provider_key),
                 _ => return dispatch_sync_command(invoke),
             }
             true

@@ -1,4 +1,4 @@
-//! IPC tests for the model and effort settings against the loopback mock gateway.
+//! IPC tests for the model, effort and provider key settings against the loopback mock gateway.
 
 use serde_json::Value;
 use serde_json::json;
@@ -23,6 +23,26 @@ fn connect(faults: MockFaults) -> (BlockingMockGateway, WebviewWindow<MockRuntim
     let webview = build_mock_webview(AppState::new(false, false, Some(server.url.clone())));
     let _: ConnectOutcome = invoke_ok(&webview, "connect_gateway", json!({}));
     (server, webview)
+}
+
+/// Checks `api_key` and returns the outcome, which must never carry a key.
+fn check_key(
+    webview: &WebviewWindow<MockRuntime>,
+    provider: &str,
+    api_key: &str,
+) -> Result<Value, Value> {
+    let outcome = invoke_raw(
+        webview,
+        "save_provider_key",
+        json!({ "provider": provider, "apiKey": api_key, "model": "test-model" }),
+    )
+    .map(|body| body.deserialize().expect("the reply should be JSON"));
+    let (Ok(shown) | Err(shown)) = &outcome;
+    assert!(
+        !shown.to_string().contains("test-key"),
+        "the outcome holds the key"
+    );
+    outcome
 }
 
 fn update(
@@ -163,9 +183,76 @@ fn settings_need_a_connected_gateway() {
             "update_session_settings",
             json!({ "setting": "model", "value": "openai:gpt-5" }),
         ),
+        (
+            "save_provider_key",
+            json!({ "provider": "openai", "apiKey": "good-test-key" }),
+        ),
     ];
     for (cmd, body) in calls {
         let err = invoke_raw(&webview, cmd, body).expect_err("the command should fail");
         assert!(err.to_string().contains("not connected"), "{cmd}: {err}");
     }
+}
+
+#[test]
+fn an_accepted_key_is_saved_once_and_clears_the_notice() {
+    let server =
+        BlockingMockGateway::start(None, SetupMode::Unconfigured, MockFaults::default(), false);
+    let webview = build_mock_webview(AppState::new(false, false, Some(server.url.clone())));
+    let opened: ConnectOutcome = invoke_ok(&webview, "connect_gateway", json!({}));
+    assert!(opened.onboarding.visible);
+
+    let outcome = check_key(&webview, "openai", " good-test-key ").expect("the key should save");
+
+    assert_eq!(outcome["valid"], true);
+    assert_eq!(outcome["onboarding"]["visible"], false);
+    assert_eq!(outcome["onboarding"]["reason"], "ready");
+    assert_eq!(
+        server.key_calls(),
+        [
+            (
+                "provider.verify_key".to_owned(),
+                json!({ "provider": "openai", "api_key": "good-test-key", "model": "test-model" })
+            ),
+            (
+                "model.save_key".to_owned(),
+                json!({ "slug": "openai", "api_key": "good-test-key" })
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_refused_failed_or_absent_key_is_only_checked() {
+    let (server, webview) = connect(MockFaults::default());
+
+    let refused = check_key(&webview, "openai", "refused-test-key").expect("the check should run");
+    assert_eq!(refused["valid"], false);
+    let ollama = check_key(&webview, "ollama", "").expect("Ollama needs no key");
+    assert_eq!(ollama["valid"], true);
+    let failed = check_key(&webview, "openai", " ").expect_err("OpenAI needs a key");
+    assert_eq!(
+        failed,
+        "Could not check the key: Gateway RPC error (4000): api_key is required for this provider"
+    );
+
+    let methods: Vec<String> = server
+        .key_calls()
+        .into_iter()
+        .map(|(method, _)| method)
+        .collect();
+    assert_eq!(methods, ["provider.verify_key"; 3]);
+}
+
+#[test]
+fn a_key_that_works_but_does_not_save_says_so() {
+    let (_server, webview) = connect(MockFaults::default());
+
+    let err = check_key(&webview, "mylab", "good-test-key").expect_err("the save should fail");
+
+    assert_eq!(
+        err,
+        "The key works, but saving it did not finish: Gateway RPC error (4002): unknown provider: \
+         mylab"
+    );
 }

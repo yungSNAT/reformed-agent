@@ -1,4 +1,4 @@
-//! Model and reasoning-effort settings for a chat, read from and written to the gateway.
+//! Model and reasoning-effort settings for a chat, and provider keys, held by the gateway.
 
 use serde::Deserialize;
 use serde::Serialize;
@@ -8,9 +8,11 @@ use tauri::AppHandle;
 use tauri::Manager;
 use tauri::Runtime;
 
+use crate::onboarding::OnboardingStatus;
 use crate::rpc::RpcClient;
 use crate::state::AppState;
 
+use super::connect::query_setup_status;
 use super::resolve_or_create_session;
 
 #[derive(Deserialize)]
@@ -36,6 +38,16 @@ pub(super) struct UpdateSessionSettingsArgs {
 enum Setting {
     Model,
     ReasoningEffort,
+}
+
+/// Has no `Debug`, so the key cannot reach a log line.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct SaveProviderKeyArgs {
+    provider: String,
+    /// Empty for a provider that needs no key.
+    api_key: String,
+    model: Option<String>,
 }
 
 /// The `model.options` reply, with the chat's own settings when there is a chat.
@@ -75,6 +87,19 @@ struct OwnSettings {
 pub(super) struct SettingsUpdate {
     session: SessionDefaults,
     error: Option<String>,
+}
+
+/// The `provider.verify_key` reply.
+#[derive(Deserialize)]
+struct KeyCheck {
+    valid: bool,
+}
+
+/// Whether the provider accepted the key, and the setup notice as the gateway now reports it.
+#[derive(Serialize)]
+pub(super) struct ProviderKeyOutcome {
+    valid: bool,
+    onboarding: OnboardingStatus,
 }
 
 /// Lists the gateway's models and default, and the settings of `session_id` when given.
@@ -117,6 +142,41 @@ pub(super) async fn update_session_settings<R: Runtime>(
     Ok(SettingsUpdate {
         session: session_defaults(&client, &sid).await?,
         error: changed.err().map(|err| err.to_string()),
+    })
+}
+
+/// Checks a key with its provider and saves it in the profile once the provider accepts it.
+pub(super) async fn save_provider_key<R: Runtime>(
+    app: AppHandle<R>,
+    args: SaveProviderKeyArgs,
+) -> Result<ProviderKeyOutcome, String> {
+    let state = app.state::<AppState>();
+    let client = state.active_client().await?;
+    let provider = args.provider;
+    // The check ignores spaces around a key, so save the same text that it checked.
+    let api_key = args.api_key.trim();
+    let check: KeyCheck = client
+        .request(
+            "provider.verify_key",
+            json!({ "provider": provider, "api_key": api_key, "model": args.model }),
+        )
+        .await
+        .map_err(|err| format!("Could not check the key: {err}"))?;
+    if check.valid && !api_key.is_empty() {
+        let _: Value = client
+            .request(
+                "model.save_key",
+                json!({ "slug": provider, "api_key": api_key }),
+            )
+            .await
+            .map_err(|err| format!("The key works, but saving it did not finish: {err}"))?;
+    }
+    if let Some((ready, reason, configured)) = query_setup_status(&client).await {
+        state.apply_gateway_setup(ready, &reason, configured);
+    }
+    Ok(ProviderKeyOutcome {
+        valid: check.valid,
+        onboarding: state.onboarding_status(),
     })
 }
 

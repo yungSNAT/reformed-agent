@@ -5,6 +5,7 @@ mod replies;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::Mutex as StdMutex;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -69,7 +70,11 @@ pub(super) struct ServerState {
     pub(super) setup_mode: SetupMode,
     pub(super) faults: MockFaults,
     pub(super) sessions: Arc<Mutex<Vec<MockSession>>>,
+    pub(super) key_calls: KeyCalls,
 }
+
+/// The method and parameters of each provider key request, in order.
+pub(super) type KeyCalls = Arc<StdMutex<Vec<(String, Value)>>>;
 
 #[derive(Clone)]
 pub(super) struct MockSession {
@@ -122,6 +127,7 @@ impl Drop for MockGateway {
 /// Thread-isolated loopback mock gateway for synchronous `tauri::test` IPC tests.
 pub(crate) struct BlockingMockGateway {
     pub(crate) url: String,
+    key_calls: KeyCalls,
     shutdown: Arc<Notify>,
     thread: Option<JoinHandle<()>>,
 }
@@ -153,6 +159,7 @@ impl BlockingMockGateway {
         let shutdown = Arc::new(Notify::new());
         let stop_signal = Arc::clone(&shutdown);
         let state = build_state(behavior, expected_token, setup_mode, faults, seed_imported);
+        let key_calls = Arc::clone(&state.key_calls);
         let thread = std::thread::spawn(move || {
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -170,9 +177,18 @@ impl BlockingMockGateway {
         let url = ready_rx.recv().expect("mock gateway should announce url");
         Self {
             url,
+            key_calls,
             shutdown,
             thread: Some(thread),
         }
+    }
+
+    /// Returns the provider key requests received so far.
+    pub(crate) fn key_calls(&self) -> Vec<(String, Value)> {
+        self.key_calls
+            .lock()
+            .expect("key calls should lock")
+            .clone()
     }
 }
 
@@ -212,6 +228,7 @@ fn build_state(
         setup_mode,
         faults,
         sessions: Arc::new(Mutex::new(sessions)),
+        key_calls: KeyCalls::default(),
     }
 }
 

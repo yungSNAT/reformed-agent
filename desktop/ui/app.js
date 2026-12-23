@@ -360,7 +360,7 @@ function formatOnboardingReason(reason) {
     case "key_removed":
       return "The configured provider key was removed. Update your provider or inspect Gateway and About without interruption.";
     case "no_model":
-      return "Select or configure a default model before sending live prompts. Navigation remains unlocked.";
+      return "No default model is set. Set up a provider with a model in Gateway, or run reformed model in a terminal.";
     default:
       return "Complete provider setup before starting a live chat. Navigation, About and saved sessions remain accessible.";
   }
@@ -566,6 +566,16 @@ function renderChatSettings(error = "") {
   const errorEl = document.getElementById("chat-settings-error");
   errorEl.textContent = error;
   errorEl.hidden = !error;
+  const providerEl = document.getElementById("provider-select");
+  const listed = new Set(Array.from(providerEl.options, ({ value }) => value));
+  for (const { slug, source } of providers) {
+    if (source === "configured" && !listed.has(slug)) {
+      const option = document.createElement("option");
+      option.value = slug;
+      option.textContent = slug;
+      providerEl.append(option);
+    }
+  }
 }
 
 function syncChatSettings() {
@@ -1349,6 +1359,82 @@ async function handleGatewayValidate(event) {
   }
 }
 
+function showProviderResult(text, variant) {
+  const resultEl = document.getElementById("provider-result");
+  resultEl.classList.remove("is-valid", "is-invalid");
+  if (variant) resultEl.classList.add(variant);
+  resultEl.textContent = text;
+  resultEl.hidden = !text;
+}
+
+function handleProviderChange(event) {
+  const keyEl = document.getElementById("provider-key");
+  keyEl.value = "";
+  keyEl.disabled = event.target.value === "ollama";
+  showProviderResult("");
+}
+
+async function handleProviderCheck(event) {
+  event.preventDefault();
+  const providerEl = document.getElementById("provider-select");
+  const keyEl = document.getElementById("provider-key");
+  const checkBtn = document.getElementById("provider-check-btn");
+  const provider = providerEl.value;
+  const keyless = keyEl.disabled;
+  const typed = document.getElementById("provider-model").value.trim();
+  const model = typed && qualifiedModel(provider, typed);
+  const sessionId = appState.activeSessionId;
+  // Disabling the button for the check drops its focus.
+  const focused = document.activeElement;
+  // The key goes straight into the call, so nothing here holds it during the check.
+  const check = invokeCommand("save_provider_key", {
+    provider,
+    apiKey: keyEl.value,
+    model: model.slice(provider.length + 1) || null,
+  });
+  keyEl.value = "";
+  providerEl.disabled = checkBtn.disabled = true;
+  showProviderResult("Checking...");
+  try {
+    const { valid, onboarding } = await check;
+    renderOnboardingBanner(onboarding);
+    if (!valid) {
+      showProviderResult(
+        keyless
+          ? "Ollama refused the check. Nothing was saved."
+          : "The provider refused this key. Nothing was saved.",
+        "is-invalid"
+      );
+      return;
+    }
+    const checked = keyless ? "Ollama answered. No key is needed." : "Key checked and saved.";
+    if (!model) {
+      showProviderResult(checked, "is-valid");
+      return;
+    }
+    if (!appState.chatSettings) await loadChatSettings();
+    // The list is off whilst the chat cannot take a change, such as before its first reply.
+    const applied =
+      appState.activeSessionId === sessionId &&
+      !document.getElementById("chat-model").disabled &&
+      (await changeChatSetting("model", model));
+    if (applied) {
+      showProviderResult(`${checked} This chat now uses ${model}.`, "is-valid");
+    } else {
+      const reason = document.getElementById("chat-settings-error").textContent;
+      showProviderResult(
+        `${checked} The chat's model did not change. ${reason}`.trim(),
+        "is-invalid"
+      );
+    }
+  } catch (err) {
+    showProviderResult(String(err), "is-invalid");
+  } finally {
+    providerEl.disabled = checkBtn.disabled = false;
+    if (document.activeElement === document.body) focused.focus();
+  }
+}
+
 function setupBackgroundChoice(choice) {
   if (!choice) return;
   const panel = document.getElementById("background-choice");
@@ -1474,7 +1560,10 @@ function wireEvents() {
 
   const obGatewayBtn = document.getElementById("onboarding-gateway-btn");
   if (obGatewayBtn) {
-    obGatewayBtn.addEventListener("click", () => switchView("gateway"));
+    obGatewayBtn.addEventListener("click", () => {
+      switchView("gateway");
+      document.getElementById("provider-select").focus();
+    });
   }
   const obAboutBtn = document.getElementById("onboarding-about-btn");
   if (obAboutBtn) {
@@ -1564,6 +1653,11 @@ function wireEvents() {
       void handleRenderMarkdown();
     });
   }
+
+  document.getElementById("provider-select").addEventListener("change", handleProviderChange);
+  document.getElementById("provider-form").addEventListener("submit", (event) => {
+    void handleProviderCheck(event);
+  });
 
   document.getElementById("gateway-url-input")?.addEventListener("input", () => {
     appState.gatewayResultGeneration += 1;

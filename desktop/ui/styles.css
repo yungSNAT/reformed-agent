@@ -197,6 +197,7 @@ button {
 }
 
 button:disabled,
+input:disabled,
 select:disabled {
   background-color: var(--neutral-fill);
   color: var(--neutral-text);
@@ -498,6 +499,8 @@ label {
   font-weight: 600;
 }
 
+input[type="password"],
+input[type="text"],
 input[type="url"],
 select,
 textarea {
@@ -523,6 +526,7 @@ textarea {
   font-size: 0.875rem;
   color: var(--neutral-text);
   max-width: 65ch;
+  overflow-wrap: anywhere;
 }
 
 .field-error {
