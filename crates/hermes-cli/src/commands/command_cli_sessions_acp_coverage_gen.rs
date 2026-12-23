@@ -300,6 +300,7 @@ fn session_export_renderers_preserve_format_specific_content() {
     assert!(!prompts.contains("<answer>"));
 
     let html = render_session_exports(&sessions, SessionExportFormat::Html, None).unwrap();
+    assert!(html.contains(":focus-visible { outline:2px solid currentColor;"));
     assert!(html.contains("href=\"#session-run&amp;one\""));
     assert!(html.contains("<pre>&lt;answer&gt;</pre>"));
     assert!(html

@@ -537,34 +537,36 @@ fn escape_html_text(value: &str) -> String {
         .replace('>', "&gt;")
 }
 
-/// HTML success page shown after authorization.
-fn success_page(username: &str) -> String {
-    let user_line = if username.is_empty() {
-        String::new()
-    } else {
+pub(crate) fn success_page(username: &str) -> String {
+    let mut body = String::from("<p>Done! You can close this page and return to the terminal.</p>");
+    if !username.is_empty() {
         let username = escape_html_text(username);
-        format!(r#"<p style="color:#6c63ff;margin-top:12px">User: {username}</p>"#)
-    };
-    format!(
-        r#"<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Authorization Successful</title>
-<style>body{{font-family:-apple-system,sans-serif;display:flex;align-items:center;
-justify-content:center;min-height:100vh;background:#0f0c29;color:#fff}}
-.c{{text-align:center}}.c .i{{font-size:64px;margin-bottom:16px}}</style></head>
-<body><div class="c"><div class="i">✅</div><h2>Authorization Successful</h2>
-<p style="color:#888">Done! You can close this page and return to the terminal.</p>{user_line}</div></body></html>"#
+        body.push_str(&format!("<p>User: {username}</p>"));
+    }
+    authorization_page("Authorization Successful", "#0f4b32", &body)
+}
+
+pub(crate) fn error_page(message: &str) -> String {
+    let message = escape_html_text(message);
+    authorization_page(
+        "Authorization Failed",
+        "#990024",
+        &format!("<p>{message}</p>"),
     )
 }
 
-/// HTML error page shown on authorization failure.
-fn error_page(message: &str) -> String {
-    let message = escape_html_text(message);
+fn authorization_page(title: &str, heading: &str, body: &str) -> String {
     format!(
-        r#"<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Authorization Failed</title>
-<style>body{{font-family:-apple-system,sans-serif;display:flex;align-items:center;
-justify-content:center;min-height:100vh;background:#0f0c29;color:#fff}}
-.c{{text-align:center}}.c .i{{font-size:64px;margin-bottom:16px}}</style></head>
-<body><div class="c"><div class="i">❌</div><h2>Authorization Failed</h2>
-<p style="color:#ff6b6b">{message}</p></div></body></html>"#
+        r#"<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>{title}</title>
+<style>:root{{--bg:#000000;--fg:#e5e4e2}}
+@media (prefers-color-scheme:light){{:root{{--bg:#e5e4e2;--fg:#000000}}}}
+body{{font-family:-apple-system,sans-serif;display:flex;align-items:center;
+justify-content:center;min-height:100vh;margin:0;background:var(--bg);color:var(--fg)}}
+main{{text-align:center;padding:1rem;border:1px solid #9b7735;overflow-wrap:anywhere}}
+h1{{background:{heading};color:#e5e4e2;padding:.5rem}}
+::selection{{background:var(--fg);color:var(--bg)}}</style></head>
+<body><main><h1>{title}</h1>{body}</main></body></html>"#
     )
 }
 
@@ -600,6 +602,7 @@ mod tests {
         let html = success_page("Arts & Crafts <team>");
         assert!(html.contains("Arts &amp; Crafts &lt;team&gt;"));
         assert!(html.contains("Authorization Successful"));
+        assert!(html.contains("h1{background:#0f4b32;color:#e5e4e2"));
     }
 
     #[test]
@@ -613,6 +616,7 @@ mod tests {
         let html = error_page("Connection <paused> & retried");
         assert!(html.contains("Connection &lt;paused&gt; &amp; retried"));
         assert!(html.contains("Authorization Failed"));
+        assert!(html.contains("h1{background:#990024;color:#e5e4e2"));
     }
 
     #[tokio::test]

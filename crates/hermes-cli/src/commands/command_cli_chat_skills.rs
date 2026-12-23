@@ -146,6 +146,29 @@ pub async fn handle_cli_chat(
     provider_override: Option<String>,
     allow_tools_flag: bool,
 ) -> Result<Option<(i32, String)>, hermes_core::AgentError> {
+    handle_cli_chat_with_output(
+        query,
+        preload_skill,
+        yolo,
+        model_override,
+        provider_override,
+        allow_tools_flag,
+        crate::cli::QueryOutput::Text,
+    )
+    .await
+}
+
+/// Run a query with the selected stdout format and the usual exit codes.
+pub async fn handle_cli_chat_with_output(
+    query: Option<String>,
+    preload_skill: Option<String>,
+    yolo: bool,
+    model_override: Option<String>,
+    provider_override: Option<String>,
+    allow_tools_flag: bool,
+    format: crate::cli::QueryOutput,
+) -> Result<Option<(i32, String)>, hermes_core::AgentError> {
+    use crate::cli::QueryOutput;
     use crate::runtime_tool_wiring::{
         connect_configured_mcp_servers, register_cronjob_tool, wire_stdio_clarify_backend,
     };
@@ -155,11 +178,18 @@ pub async fn handle_cli_chat(
     use hermes_skills::{FileSkillStore, SkillManager};
     use hermes_tools::ToolRegistry;
 
+    let notice = |message: std::fmt::Arguments<'_>| {
+        if format == QueryOutput::Text {
+            println!("{message}");
+        } else {
+            eprintln!("{message}");
+        }
+    };
     if let Some(skill) = &preload_skill {
-        println!("[Preloading skill: {}]", skill);
+        notice(format_args!("[Preloading skill: {skill}]"));
     }
     if yolo {
-        println!("[YOLO mode: tool confirmations disabled]");
+        notice(format_args!("[YOLO mode: tool confirmations disabled]"));
     }
 
     let mut config =
@@ -178,10 +208,10 @@ pub async fn handle_cli_chat(
     let query_mode = query.is_some();
     let tools_enabled = query_mode_tools_enabled(query_mode, allow_tools_flag);
     if query_mode && !tools_enabled {
-        println!(
+        notice(format_args!(
             "[Query mode tools are disabled by {}=1. Unset it or pass --allow-tools to re-enable.]",
             QUERY_DISABLE_TOOLS_ENV_KEY
-        );
+        ));
     }
 
     let current_model = resolve_cli_chat_provider_model(
@@ -231,8 +261,11 @@ pub async fn handle_cli_chat(
             cron_backend
         };
         register_cronjob_tool(&tool_registry, cron_backend);
-        let mut schemas =
-            hermes_tool_planning::resolve_platform_tool_schemas(&config, "cli", &tool_registry);
+        let mut schemas = hermes_tool_planning::resolve_query_tool_schemas(
+            &config,
+            &tool_registry,
+            query.as_deref(),
+        );
         crate::kanban::offer_kanban_worker_tools(&mut schemas, kanban_binding.as_ref());
         schemas
     } else {
@@ -277,22 +310,28 @@ pub async fn handle_cli_chat(
                     .ends_with(":dynamic");
             if !active_dynamic_selector {
                 if let Some(remediation) = query_mode_remediation_target(&active_model).await {
-                    println!(
+                    notice(format_args!(
                         "[Model remediation: {} -> {}. Close matches: {}]",
                         active_model,
                         remediation.next_model,
                         format_remediation_matches(&remediation.close_matches),
-                    );
+                    ));
                     active_model = remediation.next_model;
                 }
             }
+            let failure = Arc::new(std::sync::OnceLock::new());
+            let callbacks = match format {
+                QueryOutput::Text => build_query_callbacks(),
+                QueryOutput::Json => Default::default(),
+                QueryOutput::Ndjson => query_output::tool_events(Arc::clone(&failure)),
+            };
             let outcome = match run_noninteractive_query(
                 &config,
                 &active_model,
                 &q,
                 Arc::clone(&agent_tool_registry),
                 tool_schemas,
-                build_query_callbacks(),
+                callbacks,
                 crate::app::build_provider,
             )
             .await
@@ -311,7 +350,15 @@ pub async fn handle_cli_chat(
                     ));
                 }
             };
-            println!("{}", outcome.reply);
+            let stop = run_limit_stop(run_limits, &outcome.result);
+            let written = if format == QueryOutput::Text {
+                println!("{}", outcome.reply);
+                Ok(())
+            } else if let Some(err) = failure.get() {
+                Err(std::io::Error::new(err.kind(), err.to_string()))
+            } else {
+                query_output::write_result(&outcome, stop.as_ref().map_or(0, |s| s.0))
+            };
             // Scripts parse one-shot stdout and exit codes, so a failed save
             // only warns on stderr, and a failed warning is ignored.
             let warning = match crate::app::save_oneshot_session(
@@ -332,7 +379,8 @@ pub async fn handle_cli_chat(
                 use std::io::Write as _;
                 let _ = writeln!(std::io::stderr(), "{warning}");
             }
-            return Ok(run_limit_stop(run_limits, &outcome.result));
+            written?;
+            return Ok(stop);
         }
         None => {
             println!("Starting interactive chat session...");
@@ -1138,8 +1186,13 @@ mod cli_chat_skills_extra_tests {
         )
         .await
         .is_err());
-        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed = tokio::net::TcpSocket::new_v4().expect("socket");
+        closed
+            .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+            .expect("bind");
         let proxy = format!("http://{}", closed.local_addr().unwrap());
+        // macOS drops, not refuses, a connection to a port that is not listening.
+        #[cfg(target_os = "macos")]
         drop(closed);
         std::env::set_var("HTTPS_PROXY", &proxy);
         std::env::remove_var("NO_PROXY");

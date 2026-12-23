@@ -916,6 +916,7 @@ fn test_apply_cli_runtime_overrides_applies_provider_to_prefixed_model() {
         ignore_user_config: false,
         ignore_rules: false,
         run_limits: Default::default(),
+        output_format: Default::default(),
     };
 
     apply_cli_runtime_overrides(&mut cfg, &cli);
@@ -941,6 +942,7 @@ fn test_apply_cli_runtime_overrides_applies_provider_to_bare_model() {
         ignore_user_config: false,
         ignore_rules: false,
         run_limits: Default::default(),
+        output_format: Default::default(),
     };
 
     apply_cli_runtime_overrides(&mut cfg, &cli);

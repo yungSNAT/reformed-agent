@@ -179,6 +179,59 @@ pub struct RatatuiColors {
     pub status_bar_critical: Color,
 }
 
+impl RatatuiColors {
+    /// Keep a known fill when either ink reaches 4.5:1 on it.
+    pub(crate) fn selection_style(&self) -> Style {
+        let ink = match self.status_bar_strong {
+            Color::Rgb(r, g, b) => selection_ink(luminance(r, g, b)),
+            Color::Indexed(index @ 16..=231) => {
+                let levels = [0, 95, 135, 175, 215, 255];
+                let cube = usize::from(index - 16);
+                selection_ink(luminance(
+                    levels[cube / 36],
+                    levels[cube / 6 % 6],
+                    levels[cube % 6],
+                ))
+            }
+            Color::Indexed(index @ 232..=255) => {
+                let grey = 8 + 10 * (index - 232);
+                selection_ink(luminance(grey, grey, grey))
+            }
+            // The terminal controls named colours, the first 16 slots and Reset.
+            _ => None,
+        };
+        match ink {
+            Some(text) => Style::default().fg(text).bg(self.status_bar_strong),
+            None => Style::default().fg(PLATINUM).bg(Color::Rgb(102, 2, 60)),
+        }
+    }
+}
+
+const BLACK: Color = Color::Rgb(0, 0, 0);
+const PLATINUM: Color = Color::Rgb(229, 228, 226);
+
+fn selection_ink(fill: f64) -> Option<Color> {
+    if fill >= 4.5 * 0.05 - 0.05 {
+        Some(BLACK)
+    } else if fill <= (luminance(229, 228, 226) + 0.05) / 4.5 - 0.05 {
+        Some(PLATINUM)
+    } else {
+        None
+    }
+}
+
+fn luminance(r: u8, g: u8, b: u8) -> f64 {
+    let linear = |channel: u8| {
+        let c = f64::from(channel) / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+}
+
 // ---------------------------------------------------------------------------
 // ThemeStyles
 // ---------------------------------------------------------------------------
@@ -188,6 +241,9 @@ pub struct RatatuiColors {
 pub struct ThemeStyles {
     pub user_input: StyleDef,
     pub assistant_response: StyleDef,
+    /// Optional label fill. The reply itself keeps the configured colour pair.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assistant_label_bg: Option<String>,
     pub system_message: StyleDef,
     pub tool_call: StyleDef,
     pub tool_result: StyleDef,
@@ -288,10 +344,17 @@ impl Theme {
 
     /// Resolve all style definitions to ratatui Styles.
     pub fn resolved_styles(&self) -> ResolvedStyles {
+        let canvas = Style::default().bg(ThemeColors::parse_color(&self.colors.background));
+        let assistant_response = canvas.patch(self.styles.assistant_response.to_style());
+        let mut assistant_label = assistant_response;
+        if let Some(fill) = &self.styles.assistant_label_bg {
+            assistant_label = assistant_label.bg(ThemeColors::parse_color(fill));
+        }
         ResolvedStyles {
-            user_input: self.styles.user_input.to_style(),
-            assistant_response: self.styles.assistant_response.to_style(),
-            system_message: self.styles.system_message.to_style(),
+            user_input: canvas.patch(self.styles.user_input.to_style()),
+            assistant_response,
+            assistant_label,
+            system_message: canvas.patch(self.styles.system_message.to_style()),
             tool_call: self.styles.tool_call.to_style(),
             tool_result: self.styles.tool_result.to_style(),
             error: self.styles.error.to_style(),
@@ -304,6 +367,7 @@ impl Theme {
 pub struct ResolvedStyles {
     pub user_input: Style,
     pub assistant_response: Style,
+    pub assistant_label: Style,
     pub system_message: Style,
     pub tool_call: Style,
     pub tool_result: Style,
@@ -314,450 +378,14 @@ pub struct ResolvedStyles {
 // Built-in themes
 // ---------------------------------------------------------------------------
 
-/// Reformation palette for a pure-black canvas.
-pub fn reformation_theme() -> Theme {
-    const BLACK: &str = "#000000";
-    const PLATINUM: &str = "#E5E4E2";
-    const GOLD: &str = "#FFD32A";
-    const FRAME: &str = "#9B7735";
-    const RED: &str = "#E7162F";
-    const ST_PATRICKS_BLUE: &str = "#23297A";
+mod builtins;
 
-    let mut theme = default_theme();
-    theme.name = "reformation".into();
-    theme.colors = ThemeColors {
-        primary: BLACK.into(),
-        secondary: FRAME.into(),
-        accent: GOLD.into(),
-        background: BLACK.into(),
-        foreground: PLATINUM.into(),
-        error: RED.into(),
-        warning: GOLD.into(),
-        success: PLATINUM.into(),
-        status_bar_bg: None,
-        status_bar_text: Some(PLATINUM.into()),
-        status_bar_strong: None,
-        status_bar_dim: None,
-        status_bar_good: None,
-        status_bar_warn: None,
-        status_bar_bad: None,
-        status_bar_critical: None,
-    };
-    theme.styles.user_input.fg = Some(PLATINUM.into());
-    theme.styles.assistant_response.fg = Some(PLATINUM.into());
-    theme.styles.assistant_response.bg = Some("#66023C".into());
-    theme.styles.system_message.fg = Some(PLATINUM.into());
-    theme.styles.tool_call.fg = Some(PLATINUM.into());
-    theme.styles.tool_call.bg = Some(ST_PATRICKS_BLUE.into());
-    theme.styles.tool_result.fg = Some(PLATINUM.into());
-    theme.styles.error.fg = Some(RED.into());
-    theme
-}
-
-/// Default dark theme.
-pub fn default_theme() -> Theme {
-    Theme {
-        name: "dark".to_string(),
-        colors: ThemeColors {
-            primary: "#160f2f".to_string(),
-            secondary: "#6f7a94".to_string(),
-            accent: "#ff4fd8".to_string(),
-            background: "#070b14".to_string(),
-            foreground: "#e6ecff".to_string(),
-            error: "#ff4d7d".to_string(),
-            warning: "#ffbf47".to_string(),
-            success: "#3df2a4".to_string(),
-            status_bar_bg: Some("#140d2d".to_string()),
-            status_bar_text: Some("#e8ecff".to_string()),
-            status_bar_strong: Some("#ff5adf".to_string()),
-            status_bar_dim: Some("#7d88a8".to_string()),
-            status_bar_good: Some("#37e8a1".to_string()),
-            status_bar_warn: Some("#ffbf47".to_string()),
-            status_bar_bad: Some("#ff4d7d".to_string()),
-            status_bar_critical: Some("#ff2366".to_string()),
-        },
-        styles: ThemeStyles {
-            user_input: StyleDef {
-                fg: Some("#79b8ff".to_string()),
-                bg: None,
-                bold: true,
-                italic: false,
-                underline: false,
-            },
-            assistant_response: StyleDef {
-                fg: Some("#e6ecff".to_string()),
-                bg: None,
-                bold: false,
-                italic: false,
-                underline: false,
-            },
-            system_message: StyleDef {
-                fg: Some("#7f8cb2".to_string()),
-                bg: None,
-                bold: false,
-                italic: true,
-                underline: false,
-            },
-            tool_call: StyleDef {
-                fg: Some("#ff9d4d".to_string()),
-                bg: None,
-                bold: false,
-                italic: false,
-                underline: false,
-            },
-            tool_result: StyleDef {
-                fg: Some("#33e8a0".to_string()),
-                bg: None,
-                bold: false,
-                italic: false,
-                underline: false,
-            },
-            error: StyleDef {
-                fg: Some("#ff4d7d".to_string()),
-                bg: None,
-                bold: true,
-                italic: false,
-                underline: false,
-            },
-        },
-    }
-}
-
-/// Built-in hyper-saturated theme used by Reformed Agent.
-pub fn ultra_neon_theme() -> Theme {
-    let mut theme = default_theme();
-    theme.name = "ultra-neon".to_string();
-    theme.colors.accent = "#ff2be3".to_string();
-    theme.colors.status_bar_strong = Some("#ff2be3".to_string());
-    theme.colors.primary = "#1a0b39".to_string();
-    theme.styles.user_input.fg = Some("#8dc5ff".to_string());
-    theme.styles.tool_call.fg = Some("#ffab5a".to_string());
-    theme.styles.tool_result.fg = Some("#2effb3".to_string());
-    theme
-}
-
-/// Built-in sunburst profile: saturated yellow/red on midnight black.
-pub fn ultra_sunburst_theme() -> Theme {
-    let mut theme = default_theme();
-    theme.name = "ultra-sunburst".to_string();
-    theme.colors.primary = "#2b0700".to_string();
-    theme.colors.secondary = "#d07025".to_string();
-    theme.colors.accent = "#ff3b12".to_string();
-    theme.colors.background = "#050300".to_string();
-    theme.colors.foreground = "#fff0c2".to_string();
-    theme.colors.warning = "#ffd21a".to_string();
-    theme.colors.success = "#45ff9a".to_string();
-    theme.colors.status_bar_bg = Some("#210600".to_string());
-    theme.colors.status_bar_text = Some("#ffe7a6".to_string());
-    theme.colors.status_bar_strong = Some("#ffd21a".to_string());
-    theme.colors.status_bar_dim = Some("#b66d36".to_string());
-    theme.colors.status_bar_good = Some("#45ff9a".to_string());
-    theme.colors.status_bar_warn = Some("#ffd21a".to_string());
-    theme.colors.status_bar_bad = Some("#ff5a2f".to_string());
-    theme.colors.status_bar_critical = Some("#ff1f12".to_string());
-    theme.styles.user_input.fg = Some("#ffd66b".to_string());
-    theme.styles.assistant_response.fg = Some("#fff0c2".to_string());
-    theme.styles.system_message.fg = Some("#c87941".to_string());
-    theme.styles.tool_call.fg = Some("#ff8b2e".to_string());
-    theme.styles.tool_result.fg = Some("#48ffa0".to_string());
-    theme.styles.error.fg = Some("#ff3b12".to_string());
-    theme
-}
-
-/// Built-in cyberpunk profile: toxic yellow, hot red, electric cyan, dead black.
-pub fn ultra_cyberpunk_theme() -> Theme {
-    let mut theme = default_theme();
-    theme.name = "ultra-cyberpunk".to_string();
-    theme.colors.primary = "#190019".to_string();
-    theme.colors.secondary = "#00d7ff".to_string();
-    theme.colors.accent = "#ff174f".to_string();
-    theme.colors.background = "#020004".to_string();
-    theme.colors.foreground = "#fff7bf".to_string();
-    theme.colors.error = "#ff174f".to_string();
-    theme.colors.warning = "#fff200".to_string();
-    theme.colors.success = "#00ff9d".to_string();
-    theme.colors.status_bar_bg = Some("#24001f".to_string());
-    theme.colors.status_bar_text = Some("#fff7bf".to_string());
-    theme.colors.status_bar_strong = Some("#fff200".to_string());
-    theme.colors.status_bar_dim = Some("#00a6c7".to_string());
-    theme.colors.status_bar_good = Some("#00ff9d".to_string());
-    theme.colors.status_bar_warn = Some("#fff200".to_string());
-    theme.colors.status_bar_bad = Some("#ff174f".to_string());
-    theme.colors.status_bar_critical = Some("#ff0033".to_string());
-    theme.styles.user_input.fg = Some("#fff200".to_string());
-    theme.styles.assistant_response.fg = Some("#fff7bf".to_string());
-    theme.styles.system_message.fg = Some("#00d7ff".to_string());
-    theme.styles.tool_call.fg = Some("#ff7a18".to_string());
-    theme.styles.tool_result.fg = Some("#00ff9d".to_string());
-    theme.styles.error.fg = Some("#ff174f".to_string());
-    theme
-}
-
-/// Built-in 32-bit profile: crunchy indexed-color console energy.
-pub fn ultra_32bit_theme() -> Theme {
-    let mut theme = default_theme();
-    theme.name = "ultra-32bit".to_string();
-    theme.colors.primary = "#001b2e".to_string();
-    theme.colors.secondary = "#6b8cff".to_string();
-    theme.colors.accent = "#ffcc00".to_string();
-    theme.colors.background = "#000814".to_string();
-    theme.colors.foreground = "#d7f8ff".to_string();
-    theme.colors.error = "#ff4d4d".to_string();
-    theme.colors.warning = "#ffcc00".to_string();
-    theme.colors.success = "#3dff73".to_string();
-    theme.colors.status_bar_bg = Some("#00172b".to_string());
-    theme.colors.status_bar_text = Some("#d7f8ff".to_string());
-    theme.colors.status_bar_strong = Some("#ffcc00".to_string());
-    theme.colors.status_bar_dim = Some("#7897ff".to_string());
-    theme.colors.status_bar_good = Some("#3dff73".to_string());
-    theme.colors.status_bar_warn = Some("#ffcc00".to_string());
-    theme.colors.status_bar_bad = Some("#ff4d4d".to_string());
-    theme.colors.status_bar_critical = Some("#ff1f1f".to_string());
-    theme.styles.user_input.fg = Some("#7ddfff".to_string());
-    theme.styles.assistant_response.fg = Some("#d7f8ff".to_string());
-    theme.styles.system_message.fg = Some("#7f92c7".to_string());
-    theme.styles.tool_call.fg = Some("#ffcc00".to_string());
-    theme.styles.tool_result.fg = Some("#3dff73".to_string());
-    theme
-}
-
-/// Built-in 64-bit profile: wider color depth, sharper chrome, calmer contrast.
-pub fn ultra_64bit_theme() -> Theme {
-    let mut theme = default_theme();
-    theme.name = "ultra-64bit".to_string();
-    theme.colors.primary = "#08142c".to_string();
-    theme.colors.secondary = "#86a6c7".to_string();
-    theme.colors.accent = "#ff6a00".to_string();
-    theme.colors.background = "#020712".to_string();
-    theme.colors.foreground = "#edf6ff".to_string();
-    theme.colors.error = "#ff3155".to_string();
-    theme.colors.warning = "#ffb84d".to_string();
-    theme.colors.success = "#66ffd1".to_string();
-    theme.colors.status_bar_bg = Some("#07142a".to_string());
-    theme.colors.status_bar_text = Some("#edf6ff".to_string());
-    theme.colors.status_bar_strong = Some("#ff6a00".to_string());
-    theme.colors.status_bar_dim = Some("#88a8c8".to_string());
-    theme.colors.status_bar_good = Some("#66ffd1".to_string());
-    theme.colors.status_bar_warn = Some("#ffb84d".to_string());
-    theme.colors.status_bar_bad = Some("#ff3155".to_string());
-    theme.colors.status_bar_critical = Some("#ff193f".to_string());
-    theme.styles.user_input.fg = Some("#92d8ff".to_string());
-    theme.styles.assistant_response.fg = Some("#edf6ff".to_string());
-    theme.styles.system_message.fg = Some("#9fb9d4".to_string());
-    theme.styles.tool_call.fg = Some("#ff9d4d".to_string());
-    theme.styles.tool_result.fg = Some("#66ffd1".to_string());
-    theme
-}
-
-/// Built-in amber neon variant (high warmth, high contrast).
-pub fn ultra_amber_theme() -> Theme {
-    let mut theme = default_theme();
-    theme.name = "ultra-amber".to_string();
-    theme.colors.accent = "#ffb347".to_string();
-    theme.colors.primary = "#2b1200".to_string();
-    theme.colors.secondary = "#a58662".to_string();
-    theme.colors.background = "#090704".to_string();
-    theme.colors.status_bar_bg = Some("#1f1003".to_string());
-    theme.colors.status_bar_strong = Some("#ffb347".to_string());
-    theme.styles.user_input.fg = Some("#ffd08a".to_string());
-    theme.styles.tool_call.fg = Some("#ffcf73".to_string());
-    theme.styles.tool_result.fg = Some("#56f4b5".to_string());
-    theme
-}
-
-/// Built-in ice neon variant (cool tones, high clarity).
-pub fn ultra_ice_theme() -> Theme {
-    let mut theme = default_theme();
-    theme.name = "ultra-ice".to_string();
-    theme.colors.accent = "#00d5ff".to_string();
-    theme.colors.primary = "#081b2b".to_string();
-    theme.colors.secondary = "#7ea7c1".to_string();
-    theme.colors.background = "#040b10".to_string();
-    theme.colors.status_bar_bg = Some("#071623".to_string());
-    theme.colors.status_bar_strong = Some("#00d5ff".to_string());
-    theme.styles.user_input.fg = Some("#8ee7ff".to_string());
-    theme.styles.tool_call.fg = Some("#54c7ff".to_string());
-    theme.styles.tool_result.fg = Some("#39f4ba".to_string());
-    theme
-}
-
-/// Built-in high-contrast accessibility-first variant.
-pub fn ultra_hc_theme() -> Theme {
-    let mut theme = default_theme();
-    theme.name = "ultra-hc".to_string();
-    theme.colors.accent = "#ffd400".to_string();
-    theme.colors.primary = "#000000".to_string();
-    theme.colors.secondary = "#a9a9a9".to_string();
-    theme.colors.background = "#000000".to_string();
-    theme.colors.foreground = "#ffffff".to_string();
-    theme.colors.status_bar_bg = Some("#111111".to_string());
-    theme.colors.status_bar_text = Some("#ffffff".to_string());
-    theme.colors.status_bar_strong = Some("#ffd400".to_string());
-    theme.colors.status_bar_dim = Some("#b3b3b3".to_string());
-    theme.styles.user_input.fg = Some("#8ad7ff".to_string());
-    theme.styles.assistant_response.fg = Some("#ffffff".to_string());
-    theme.styles.system_message.fg = Some("#c3c3c3".to_string());
-    theme.styles.tool_call.fg = Some("#ffd400".to_string());
-    theme.styles.tool_result.fg = Some("#52ffa8".to_string());
-    theme
-}
-
-/// Built-in neon glow variant (extra bloom contrast for low-light terminals).
-pub fn neon_glow_theme() -> Theme {
-    let mut theme = ultra_neon_theme();
-    theme.name = "neon-glow".to_string();
-    theme.colors.accent = "#ff6dff".to_string();
-    theme.colors.primary = "#22064b".to_string();
-    theme.colors.secondary = "#9d8bd7".to_string();
-    theme.colors.background = "#05010f".to_string();
-    theme.colors.status_bar_bg = Some("#1a0434".to_string());
-    theme.colors.status_bar_strong = Some("#ff6dff".to_string());
-    theme.styles.user_input.fg = Some("#a5d7ff".to_string());
-    theme.styles.tool_call.fg = Some("#ffd275".to_string());
-    theme.styles.tool_result.fg = Some("#3dffcb".to_string());
-    theme
-}
-
-/// Built-in ultra-saturated magenta/cyan blast profile.
-pub fn hyper_ultra_hyper_saturated_theme() -> Theme {
-    let mut theme = ultra_neon_theme();
-    theme.name = "hyper-ultra-hyper-saturated".to_string();
-    theme.colors.accent = "#ff00ff".to_string();
-    theme.colors.primary = "#2a005f".to_string();
-    theme.colors.secondary = "#b28dff".to_string();
-    theme.colors.background = "#03000a".to_string();
-    theme.colors.foreground = "#f4f0ff".to_string();
-    theme.colors.status_bar_bg = Some("#250050".to_string());
-    theme.colors.status_bar_strong = Some("#ff00ff".to_string());
-    theme.colors.status_bar_dim = Some("#a680ff".to_string());
-    theme.styles.user_input.fg = Some("#00f5ff".to_string());
-    theme.styles.assistant_response.fg = Some("#f4f0ff".to_string());
-    theme.styles.tool_call.fg = Some("#ff8a00".to_string());
-    theme.styles.tool_result.fg = Some("#00ff9d".to_string());
-    theme
-}
-
-/// Built-in bleeding-edge profile (acid lime + hot magenta + midnight slate).
-pub fn bleeding_edges_theme() -> Theme {
-    let mut theme = default_theme();
-    theme.name = "bleeding-edges".to_string();
-    theme.colors.accent = "#ff2f92".to_string();
-    theme.colors.primary = "#162414".to_string();
-    theme.colors.secondary = "#8ec18a".to_string();
-    theme.colors.background = "#040807".to_string();
-    theme.colors.foreground = "#e8ffe8".to_string();
-    theme.colors.warning = "#f6ff4d".to_string();
-    theme.colors.success = "#3dff7a".to_string();
-    theme.colors.status_bar_bg = Some("#101f0f".to_string());
-    theme.colors.status_bar_strong = Some("#f8ff5a".to_string());
-    theme.colors.status_bar_dim = Some("#86a88a".to_string());
-    theme.styles.user_input.fg = Some("#7dffda".to_string());
-    theme.styles.assistant_response.fg = Some("#e8ffe8".to_string());
-    theme.styles.tool_call.fg = Some("#ff6ab0".to_string());
-    theme.styles.tool_result.fg = Some("#73ff8a".to_string());
-    theme
-}
-
-/// Built-in laserwave profile (synthwave pink + electric blue).
-pub fn ultra_laserwave_theme() -> Theme {
-    let mut theme = ultra_neon_theme();
-    theme.name = "ultra-laserwave".to_string();
-    theme.colors.accent = "#ff3fe4".to_string();
-    theme.colors.primary = "#1f0d4d".to_string();
-    theme.colors.secondary = "#9a8ef0".to_string();
-    theme.colors.background = "#06041a".to_string();
-    theme.colors.status_bar_bg = Some("#190b40".to_string());
-    theme.colors.status_bar_strong = Some("#46c8ff".to_string());
-    theme.styles.user_input.fg = Some("#8fe5ff".to_string());
-    theme.styles.tool_call.fg = Some("#ffb269".to_string());
-    theme.styles.tool_result.fg = Some("#58ffcf".to_string());
-    theme
-}
-
-/// Built-in voltage profile (electric cyan with amber highlights).
-pub fn ultra_voltage_theme() -> Theme {
-    let mut theme = ultra_ice_theme();
-    theme.name = "ultra-voltage".to_string();
-    theme.colors.accent = "#00f0ff".to_string();
-    theme.colors.primary = "#03253a".to_string();
-    theme.colors.secondary = "#8dc8dc".to_string();
-    theme.colors.background = "#020a10".to_string();
-    theme.colors.status_bar_bg = Some("#05334c".to_string());
-    theme.colors.status_bar_strong = Some("#00f0ff".to_string());
-    theme.styles.user_input.fg = Some("#a6f4ff".to_string());
-    theme.styles.tool_call.fg = Some("#ffc166".to_string());
-    theme.styles.tool_result.fg = Some("#4effbc".to_string());
-    theme
-}
-
-/// Built-in light theme.
-pub fn light_theme() -> Theme {
-    Theme {
-        name: "light".to_string(),
-        colors: ThemeColors {
-            primary: "#2e5cb8".to_string(),    // Deep blue
-            secondary: "#5a5a8a".to_string(),  // Muted purple
-            accent: "#c0509a".to_string(),     // Dark pink
-            background: "#f5f5f5".to_string(), // Off-white
-            foreground: "#333333".to_string(), // Dark gray
-            error: "#cc3333".to_string(),      // Red
-            warning: "#b8860b".to_string(),    // Dark goldenrod
-            success: "#2e8b57".to_string(),    // Sea green
-            status_bar_bg: None,
-            status_bar_text: None,
-            status_bar_strong: None,
-            status_bar_dim: None,
-            status_bar_good: None,
-            status_bar_warn: None,
-            status_bar_bad: None,
-            status_bar_critical: None,
-        },
-        styles: ThemeStyles {
-            user_input: StyleDef {
-                fg: Some("#2e5cb8".to_string()), // Blue
-                bg: None,
-                bold: true,
-                italic: false,
-                underline: false,
-            },
-            assistant_response: StyleDef {
-                fg: Some("#333333".to_string()), // Foreground
-                bg: None,
-                bold: false,
-                italic: false,
-                underline: false,
-            },
-            system_message: StyleDef {
-                fg: Some("#888888".to_string()), // Gray
-                bg: None,
-                bold: false,
-                italic: true,
-                underline: false,
-            },
-            tool_call: StyleDef {
-                fg: Some("#b8600a".to_string()), // Dark orange
-                bg: None,
-                bold: false,
-                italic: false,
-                underline: false,
-            },
-            tool_result: StyleDef {
-                fg: Some("#2e8b57".to_string()), // Green
-                bg: None,
-                bold: false,
-                italic: false,
-                underline: false,
-            },
-            error: StyleDef {
-                fg: Some("#cc3333".to_string()), // Red
-                bg: None,
-                bold: true,
-                italic: false,
-                underline: false,
-            },
-        },
-    }
-}
+pub use builtins::{
+    bleeding_edges_theme, default_theme, hyper_ultra_hyper_saturated_theme, light_theme,
+    neon_glow_theme, reformation_theme, ultra_32bit_theme, ultra_64bit_theme, ultra_amber_theme,
+    ultra_cyberpunk_theme, ultra_hc_theme, ultra_ice_theme, ultra_laserwave_theme,
+    ultra_neon_theme, ultra_sunburst_theme, ultra_voltage_theme,
+};
 
 /// Apply this theme's colors and styles to a Tui instance.
 ///
@@ -797,6 +425,9 @@ fn parse_hex(hex: &str) -> Result<(u8, u8, u8), ()> {
 }
 
 #[cfg(test)]
+mod builtin_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -818,7 +449,7 @@ mod tests {
     fn test_ultra_neon_theme() {
         let theme = ultra_neon_theme();
         assert_eq!(theme.name, "ultra-neon");
-        assert_eq!(theme.colors.accent, "#ff2be3");
+        assert_eq!(theme.colors.accent, "#FFD32A");
     }
 
     #[test]
@@ -913,10 +544,10 @@ mod tests {
     #[test]
     fn test_status_bar_color_fields_set_for_default_theme() {
         let colors = default_theme().colors.to_ratatui_colors();
-        assert_eq!(colors.status_bar_bg, Color::Rgb(0x14, 0x0d, 0x2d));
-        assert_eq!(colors.status_bar_text, Color::Rgb(0xe8, 0xec, 0xff));
-        assert_eq!(colors.status_bar_warn, Color::Rgb(0xff, 0xbf, 0x47));
-        assert_eq!(colors.status_bar_critical, Color::Rgb(0xff, 0x23, 0x66));
+        assert_eq!(colors.status_bar_bg, Color::Rgb(0x2a, 0x27, 0x27));
+        assert_eq!(colors.status_bar_text, Color::Rgb(0xe5, 0xe4, 0xe2));
+        assert_eq!(colors.status_bar_warn, Color::Rgb(0xff, 0xd3, 0x2a));
+        assert_eq!(colors.status_bar_critical, Color::Rgb(0xe5, 0xe4, 0xe2));
     }
 
     #[test]

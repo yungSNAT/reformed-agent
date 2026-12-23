@@ -163,20 +163,20 @@ Certain toolsets are blocked for subagents regardless of what you specify:
 
 ## Max Iterations
 
-Each child gets **50 counted turns** by default, up from at most 12 in earlier releases. The parent's `max_turns` no longer limits its children. A turn spent only on `execute_code` does not count unless you enable `agent.count_execute_code_turns`. **A child can make more than 50 model calls and cost more than before.**
+Each child has **no turn cap** by default, matching upstream v1.0. The parent's `max_turns` does not limit its children. A turn spent only on `execute_code` does not count towards a configured cap unless you enable `agent.count_execute_code_turns`. **An uncapped child can make many model calls and incur unbounded spend unless capped.**
 
-Set `delegation.max_iterations` in `config.yaml` to change the cap for every child. Passing `max_iterations` to `delegate_task` has no effect.
+Set `delegation.max_iterations` in `config.yaml` to restore a turn cap for every child. Passing `max_iterations` to `delegate_task` has no effect.
 
 ```yaml
 delegation:
   max_iterations: 30
 ```
 
-Values of 1 or more round down to whole turns. Invalid values, including positive fractions below 1, floating-point zero (`0.0`) and non-finite numbers, trigger a warning and keep the default of 50.
+Values of 1 or more round down to whole turns. Invalid values, including positive fractions below 1, floating-point zero (`0.0`) and non-finite numbers, log a warning and fall back to the uncapped default.
 
 There is no cost cap by default. If you set `agent.max_session_cost_usd`, the child also respects the parent's remaining budget when known. Missing usage counts as zero, so a budget cannot stop spending the provider does not report. The timeout and parent interrupts are cooperative.
 
-To remove the turn cap, set `max_iterations` to `null`, the integer `0`, a finite negative number or `"unlimited"`. Outside isolated sessions, `HERMES_MAX_TURNS_UNLIMITED=1` removes both parent and child turn caps.
+Setting `max_iterations` to `null`, the integer `0`, a finite negative number or `"unlimited"` also leaves child turns uncapped. Outside isolated sessions, `HERMES_MAX_TURNS_UNLIMITED=1` removes both parent and child turn caps.
 
 ## Child Timeout
 
@@ -256,7 +256,7 @@ For **durable long-running work** that must survive interrupts or outlive the cu
 ```yaml
 # In ~/.hermes/config.yaml
 delegation:
-  max_iterations: 50                        # Counted turns per child (default 50)
+  # max_iterations: 50                      # Optional counted turn cap per child (uncapped by default)
   # max_concurrent_children: 3              # Parallel children per batch (default: 3)
   # max_spawn_depth: 1                      # Tree depth (1-3, default 1 = flat). Raise to 2 to allow orchestrator children to spawn leaves; 3 for three levels.
   # orchestrator_enabled: true              # Disable to force all children to leaf role.
