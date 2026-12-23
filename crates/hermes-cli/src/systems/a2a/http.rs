@@ -1,7 +1,7 @@
 //! Strict HTTP/1.x framing, monotonic request deadlines and listener serving.
 
 use std::io::{self, ErrorKind, Read, Write};
-use std::net::{Shutdown, TcpListener, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -13,6 +13,10 @@ use super::{dispatch_a2a_jsonrpc, A2aServerState, A2A_PATH, MAX_A2A_REQUEST_BYTE
 
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const REQUEST_IO_TIMEOUT: Duration = Duration::from_secs(10);
+/// Most unread input discarded after an early error reply (2 MiB).
+const MAX_DISCARDED_BYTES: usize = 2 * MAX_A2A_REQUEST_BYTES;
+/// Longest time spent on discarding that input.
+const DISCARD_TIMEOUT: Duration = Duration::from_secs(2);
 /// Connections served at once, so one stalled client cannot block the others.
 const MAX_CONNECTIONS: usize = 16;
 /// Wait after a failed accept, so a lasting fault cannot keep every thread busy.
@@ -155,10 +159,15 @@ pub(super) fn handle_stream_with_timeout(
     state: &A2aServerState,
     timeout: Duration,
 ) -> Result<(), AgentError> {
-    let reply = match read_http_request(stream, timeout) {
+    let (reply, input_left) = match read_http_request(stream, timeout) {
         Ok(None) => return Ok(()),
-        Ok(Some(request)) => route_request(&request, state),
-        Err(ReadErr::Reply(reply)) => reply,
+        Ok(Some(request)) => {
+            let addr = stream
+                .local_addr()
+                .map_err(|err| AgentError::Io(format!("read agent-card server addr: {err}")))?;
+            (route_request(&request, state, addr), false)
+        }
+        Err(ReadErr::Reply(reply)) => (reply, true),
         Err(ReadErr::Io(err)) => return Err(err),
     };
     let extra = reply.extra_header.unwrap_or("");
@@ -171,13 +180,30 @@ pub(super) fn handle_stream_with_timeout(
         reply.body.len(),
         reply.body
     );
-    write_with_deadline(stream, raw.as_bytes(), Instant::now() + timeout)
+    let deadline = Instant::now() + timeout;
+    write_with_deadline(stream, raw.as_bytes(), deadline)
         .map_err(|err| AgentError::Io(format!("write agent-card response: {err}")))?;
     let _ = stream.shutdown(Shutdown::Write);
+    if input_left {
+        discard_input(stream, deadline.min(Instant::now() + DISCARD_TIMEOUT));
+    }
     Ok(())
 }
 
-fn route_request(request: &ParsedRequest, state: &A2aServerState) -> HttpReply {
+/// Reads and drops what the client still sends, because closing a socket with
+/// unread input resets the connection and can lose the reply.
+fn discard_input(stream: &mut TcpStream, deadline: Instant) {
+    let mut chunk = [0_u8; 8192];
+    let mut discarded = 0_usize;
+    while discarded < MAX_DISCARDED_BYTES {
+        match read_with_deadline(stream, &mut chunk, deadline) {
+            Ok(read_len) if read_len > 0 => discarded += read_len,
+            _ => break,
+        }
+    }
+}
+
+fn route_request(request: &ParsedRequest, state: &A2aServerState, addr: SocketAddr) -> HttpReply {
     match (request.method.as_str(), request.path.as_str()) {
         ("POST", A2A_PATH) => match authorize_a2a_request(&request.headers, state.auth_token()) {
             Err(reply) => reply,
@@ -190,7 +216,8 @@ fn route_request(request: &ParsedRequest, state: &A2aServerState) -> HttpReply {
             },
         },
         ("GET", path) if path != A2A_PATH => {
-            let (status, content_type, body) = super::super::agent_card_response_for_path(path);
+            let (status, content_type, body) =
+                super::super::agent_card_response_for_path(path, addr);
             HttpReply {
                 status,
                 reason: if status == 200 { "OK" } else { "Not Found" },

@@ -27,7 +27,7 @@ pub const MAX_A2A_TASKS: usize = 256;
 /// Maximum JSON size of all retained task inputs together (8 MiB).
 const MAX_A2A_STORED_INPUT_BYTES: usize = 8_388_608;
 /// Status text of a new task, which this server stores but never works on.
-const STORED_ONLY_MESSAGE: &str = "message stored; no agent is attached to this server";
+const STORED_ONLY_MESSAGE: &str = "message stored in memory; older tasks are dropped when the store is full; no agent is attached to this server";
 
 /// Lifecycle state of an A2A task record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -215,7 +215,9 @@ pub(super) fn dispatch_a2a_jsonrpc(body: &[u8], state: &A2aServerState) -> Value
         Err(_) => return rpc_err(Value::Null, -32700, "parse error"),
     };
     let id = match parsed.get("id") {
-        None | Some(Value::Null) => Value::Null,
+        // Every method answers with a task, so a notification is refused.
+        None => return rpc_err(Value::Null, -32600, "missing request id"),
+        Some(Value::Null) => Value::Null,
         Some(value @ (Value::String(_) | Value::Number(_))) => value.clone(),
         Some(_) => return rpc_err(Value::Null, -32600, "invalid request id"),
     };

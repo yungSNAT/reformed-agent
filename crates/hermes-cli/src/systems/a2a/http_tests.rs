@@ -10,7 +10,7 @@ use super::super::{A2aServerState, A2A_PATH, MAX_A2A_REQUEST_BYTES};
 use super::{
     handle_stream, handle_stream_with_timeout, io_before, parse_http_head, read_http_request,
     serve_incoming, serve_listener, serve_listener_with_policy, ACCEPT_RETRY_PAUSE,
-    MAX_CONNECTIONS, REQUEST_IO_TIMEOUT,
+    MAX_CONNECTIONS, MAX_DISCARDED_BYTES, REQUEST_IO_TIMEOUT,
 };
 
 fn spawn_server(
@@ -205,6 +205,55 @@ fn read_http_request_handles_413_and_multichunk_body() {
     assert_eq!(body_multi["result"]["state"], "submitted");
 
     server.join().expect("join server").expect("server ok");
+}
+
+/// Serves one request and returns the client's reply and the count of unread bytes
+/// (0 or 1) that the server would leave behind on closing.
+fn reply_and_unread_input(request: Vec<u8>) -> (String, usize) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind discard listener");
+    let addr = listener.local_addr().expect("discard addr");
+    let client = thread::spawn(move || {
+        let mut stream = TcpStream::connect(addr).expect("connect discard client");
+        // The server may stop reading first, so the caller judges the reply instead.
+        let _ = stream.write_all(&request);
+        let _ = stream.shutdown(Shutdown::Write);
+        let mut response = String::new();
+        let _ = stream.read_to_string(&mut response);
+        response
+    });
+    let (mut stream, _) = listener.accept().expect("accept discard client");
+    handle_stream(&mut stream, &A2aServerState::default()).expect("handle discard client");
+    let unread = stream.read(&mut [0_u8; 1]).expect("look for unread input");
+    drop(stream);
+    (client.join().expect("join discard client"), unread)
+}
+
+#[test]
+fn an_early_error_reply_survives_the_input_that_follows_it() {
+    let over = MAX_A2A_REQUEST_BYTES + 1;
+    let body = "b".repeat(over);
+    for (head, status) in [
+        (
+            format!("POST /a2a HTTP/1.1\r\nContent-Length: {over}\r\n\r\n"),
+            413,
+        ),
+        (padded_head(16_388), 431),
+        (
+            "POST /a2a HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n".to_string(),
+            400,
+        ),
+    ] {
+        let (reply, unread) = reply_and_unread_input(format!("{head}{body}").into_bytes());
+        assert_eq!(unread, 0, "unread input resets the {status} reply");
+        assert!(reply.starts_with(&format!("HTTP/1.1 {status} ")), "{reply}");
+    }
+}
+
+#[test]
+fn discarding_input_stops_at_its_byte_limit() {
+    let request = padded_head(MAX_DISCARDED_BYTES + 1024 * 1024);
+    let (_, unread) = reply_and_unread_input(request.into_bytes());
+    assert_eq!(unread, 1, "input past the limit must stay unread");
 }
 
 #[test]

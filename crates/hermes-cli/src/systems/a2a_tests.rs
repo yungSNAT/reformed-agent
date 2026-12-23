@@ -55,7 +55,7 @@ fn assert_stored_only(task: &Value) {
     assert_eq!(task["status"]["state"], "submitted");
     assert_eq!(
         task["status"]["message"],
-        "message stored; no agent is attached to this server"
+        "message stored in memory; older tasks are dropped when the store is full; no agent is attached to this server"
     );
     assert_eq!(task["history"], json!([task["status"]]));
 }
@@ -73,6 +73,7 @@ fn agent_card_and_healthz_routes_remain_intact() {
     assert_eq!(card["wellKnown"]["agentCard"], "/.well-known/agent.json");
     assert_eq!(card["wellKnown"]["a2a"], A2A_PATH);
     assert_eq!(card["interfaces"]["a2a"]["endpoint"], A2A_PATH);
+    assert_eq!(card["url"], format!("http://{addr}{A2A_PATH}"));
 
     let health_raw = raw_http(addr, "GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
     let (health_head, health) = split_http_json(&health_raw);
@@ -236,14 +237,17 @@ fn dispatch_jsonrpc_validates_envelope_and_method_errors() {
         let resp = dispatch_a2a_jsonrpc(raw, &state);
         assert_eq!(resp["error"]["code"], *expected_code);
     }
-    for raw in [
-        br#"{"jsonrpc":"2.0","method":"tasks/get","params":{"id":"missing"}}"#.as_slice(),
-        br#"{"jsonrpc":"2.0","id":null,"method":"tasks/get","params":{"id":"missing"}}"#.as_slice(),
-    ] {
-        let resp = dispatch_a2a_jsonrpc(raw, &state);
-        assert!(resp["id"].is_null());
-        assert_eq!(resp["error"]["code"], -32001);
-    }
+    let null_id = br#"{"jsonrpc":"2.0","id":null,"method":"tasks/get","params":{"id":"missing"}}"#;
+    let resp = dispatch_a2a_jsonrpc(null_id, &state);
+    assert!(resp["id"].is_null());
+    assert_eq!(resp["error"]["code"], -32001);
+
+    let no_id = br#"{"jsonrpc":"2.0","method":"message/send","params":{"message":"hi"}}"#;
+    let resp = dispatch_a2a_jsonrpc(no_id, &state);
+    assert!(resp["id"].is_null());
+    assert_eq!(resp["error"]["code"], -32600);
+    let store = state.tasks.lock().expect("lock task store");
+    assert!(store.is_empty(), "a refused message must not be stored");
 }
 
 #[test]

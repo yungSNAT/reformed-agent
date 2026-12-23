@@ -3,9 +3,9 @@
 use std::fs;
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 use std::io::{Read, Write};
-use std::net::TcpListener;
 #[cfg(test)]
 use std::net::TcpStream;
+use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -725,12 +725,12 @@ pub fn build_agent_card() -> Value {
         "name": "Reformed Agent",
         "description": "Rust-native autonomous agent runtime with CLI/TUI, MCP bridge, ACP bridge, provider routing, gateway integrations, replay traces, and local release gates.",
         "version": env!("CARGO_PKG_VERSION"),
-        "url": "http://127.0.0.1:9127",
+        "url": "http://127.0.0.1:9127/a2a",
         "documentationUrl": "https://github.com/yungSNAT/reformed-agent",
         "defaultInputModes": ["text/plain", "application/json"],
         "defaultOutputModes": ["text/plain", "application/json", "application/jsonl"],
         "capabilities": {
-            "streaming": true,
+            "streaming": false,
             "stateTransitionHistory": true,
             "pushNotifications": false,
             "toolUse": true,
@@ -798,13 +798,19 @@ fn handle_agent_card_stream(stream: &mut TcpStream) -> Result<(), AgentError> {
     a2a::handle_stream(stream, &state)
 }
 
-fn agent_card_response_for_path(path: &str) -> (u16, &'static str, String) {
+/// Answers a `GET`; `addr` is the server address that the client connected to.
+fn agent_card_response_for_path(path: &str, addr: SocketAddr) -> (u16, &'static str, String) {
     match path {
-        AGENT_CARD_PATH | AGENT_CARD_ALT_PATH => (
-            200,
-            "application/json",
-            serde_json::to_string_pretty(&build_agent_card()).unwrap_or_else(|_| "{}".to_string()),
-        ),
+        AGENT_CARD_PATH | AGENT_CARD_ALT_PATH => {
+            let addr = SocketAddr::new(addr.ip().to_canonical(), addr.port());
+            let mut card = build_agent_card();
+            card["url"] = json!(format!("http://{addr}{}", a2a::A2A_PATH));
+            (
+                200,
+                "application/json",
+                serde_json::to_string_pretty(&card).unwrap_or_else(|_| "{}".to_string()),
+            )
+        }
         "/healthz" => (
             200,
             "application/json",
@@ -1348,10 +1354,19 @@ mod tests {
                 .and_then(Value::as_str),
             Some("reformed acp start")
         );
-        let (status, content_type, body) = agent_card_response_for_path(AGENT_CARD_PATH);
+        assert_eq!(card["url"], "http://127.0.0.1:9127/a2a");
+        assert_eq!(card["capabilities"]["streaming"], false);
+
+        // An IPv4 client of a server bound to `::` arrives on a mapped address.
+        let addr = "[::ffff:192.0.2.7]:9200".parse().expect("mapped address");
+        let (status, content_type, body) = agent_card_response_for_path(AGENT_CARD_PATH, addr);
         assert_eq!(status, 200);
         assert_eq!(content_type, "application/json");
         assert!(body.contains("Reformed Agent"));
+        assert!(
+            body.contains(r#""url": "http://192.0.2.7:9200/a2a""#),
+            "{body}"
+        );
     }
 
     #[tokio::test]

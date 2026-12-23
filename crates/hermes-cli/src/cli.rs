@@ -445,7 +445,8 @@ pub struct EliteCheckArgs {
 #[derive(Debug, Clone, Args)]
 pub struct SystemsArgs {
     /// Action: status/release/replay/mcp/acp/providers/handoff/provenance/agent-card.
-    /// `agent-card serve` also stores A2A messages, but no agent works on them.
+    /// `agent-card serve` also stores A2A messages in memory, but no agent works on them;
+    /// older tasks are dropped when the store is full.
     pub action: Option<String>,
     /// Optional action topic (e.g. mcp conformance, acp conformance, handoff template).
     pub topic: Option<String>,
