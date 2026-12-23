@@ -38,11 +38,11 @@ pub fn format_steer_marker(steer_text: &str) -> String {
 }
 
 /// One run's steer state: the user message that opened the turn, which bounds
-/// where a steer may land, and the steer text delivered since the last
-/// checkpoint, which a rollback to that checkpoint must deliver again.
+/// where a steer may land, and the direct guidance delivered in this turn.
 pub(crate) struct TurnSteers {
     pub(crate) turn_user: Option<Message>,
-    since_checkpoint: Vec<String>,
+    pub(crate) guidance: Vec<String>,
+    checkpoint: usize,
 }
 
 impl TurnSteers {
@@ -53,25 +53,26 @@ impl TurnSteers {
                 .iter()
                 .rfind(|m| m.role == MessageRole::User)
                 .cloned(),
-            since_checkpoint: Vec::new(),
+            guidance: Vec::new(),
+            checkpoint: 0,
         }
     }
 
     pub(crate) fn delivered(&mut self, text: String) {
-        self.since_checkpoint.push(text);
+        self.guidance.push(text);
     }
 
     /// A checkpoint was taken: it holds every steer delivered so far.
     pub(crate) fn checkpoint(&mut self) {
-        self.since_checkpoint.clear();
+        self.checkpoint = self.guidance.len();
     }
 
     /// The history was restored to the last checkpoint, which predates the
     /// steers delivered since: queue their text again.
     pub(crate) fn rolled_back(&mut self, interrupt: &InterruptController) {
-        if !self.since_checkpoint.is_empty() {
-            interrupt.restore_steer(self.since_checkpoint.join("\n"));
-            self.since_checkpoint.clear();
+        if self.guidance.len() > self.checkpoint {
+            interrupt.restore_steer(self.guidance[self.checkpoint..].join("\n"));
+            self.guidance.truncate(self.checkpoint);
         }
     }
 }

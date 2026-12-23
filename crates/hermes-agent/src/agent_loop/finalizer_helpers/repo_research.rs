@@ -43,16 +43,45 @@ fn explicit_task_anchors(messages: &[Message]) -> Vec<String> {
     anchors
 }
 
-// Retain the original request through a rewrite. Only the session objective
-// can contribute additional work, never a prior turn or a retry instruction.
-fn finalizer_task<'a>(turn: &'a [Message], history: &[Message]) -> std::borrow::Cow<'a, [Message]> {
-    let Some(objective) = extract_session_objective(history) else {
-        return std::borrow::Cow::Borrowed(turn);
-    };
-    let mut task = vec![Message::system(format!(
-        "{SESSION_OBJECTIVE_PREFIX}{objective}"
-    ))];
-    task.extend_from_slice(turn);
+// Use only delivered guidance. A tool can print the same marker, and the
+// loop can add a synthetic user message when it requests a rewrite.
+fn finalizer_task<'a>(
+    turn: &'a TurnSteers,
+    history: &[Message],
+) -> std::borrow::Cow<'a, [Message]> {
+    let opening = turn.turn_user.as_slice();
+    let objective = extract_session_objective(history);
+    if turn.guidance.is_empty() && objective.is_none() {
+        return std::borrow::Cow::Borrowed(opening);
+    }
+    let mut task = Vec::new();
+    if let Some(goal) = objective {
+        task.push(Message::system(format!("{SESSION_OBJECTIVE_PREFIX}{goal}")));
+    }
+    if turn.guidance.is_empty() {
+        task.extend_from_slice(opening);
+    } else {
+        let mut request = latest_user_content(opening)
+            .unwrap_or_default()
+            .into_owned();
+        for line in turn.guidance.iter().flat_map(|text| text.lines()) {
+            // A redirected edit can supersede the old path. Do not erase a
+            // request for separate verification when the edit target changes.
+            if has_unfinished_path(line)
+                && !requests_verification(&request)
+                && !detect_research_evidence_intent(opening)
+                && line.split_whitespace().any(|word| {
+                    word.trim_matches([',', '.', '!'])
+                        .eq_ignore_ascii_case("instead")
+                })
+            {
+                request.clear();
+            }
+            request.push('\n');
+            request.push_str(line);
+        }
+        task.push(Message::user(request));
+    }
     std::borrow::Cow::Owned(task)
 }
 
@@ -134,18 +163,17 @@ fn file_aliases(file: &str, action: fn(String) -> CompletedFile) -> Vec<Complete
 }
 
 fn patched_paths(body: &Value) -> Option<Vec<CompletedFile>> {
-    // V4A returns the actual absolute paths, including both ends of a move.
+    // Never split a display name. A literal file name can contain " -> ".
+    let keys: &[&str] = if body.get("files_written").is_some() {
+        &["files_written"]
+    } else {
+        &["files_modified", "files_created", "files_deleted"]
+    };
     let mut files = Vec::new();
-    for key in ["files_modified", "files_created", "files_deleted"] {
+    for &key in keys {
         for item in body[key].as_array()? {
-            let name = item.as_str()?;
-            let parts = if key == "files_modified" { 2 } else { 1 };
-            for file in name.splitn(parts, " -> ") {
-                if file.trim().is_empty() {
-                    return None;
-                }
-                files.extend(file_aliases(file, CompletedFile::Patch));
-            }
+            let file = item.as_str().filter(|file| !file.trim().is_empty())?;
+            files.extend(file_aliases(file, CompletedFile::Patch));
         }
     }
     Some(files)
@@ -325,7 +353,9 @@ fn finalizer_task_focus_requires_retry(
         CompletedFile::Patch(_) => true,
     });
     if !requests_verification(&user)
-        && objective.as_deref().is_none_or(|goal| objective_files_complete(goal, files))
+        && objective
+            .as_deref()
+            .is_none_or(|goal| objective_files_complete(goal, files))
         && all_named_files_completed(&user, completed, false)
     {
         return false;

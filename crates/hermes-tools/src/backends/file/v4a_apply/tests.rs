@@ -32,6 +32,18 @@ fn header(kind: &str, path: &Path) -> String {
 }
 
 #[test]
+#[cfg(unix)]
+fn a_literal_arrow_in_a_filename_is_one_written_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("a -> b.rs");
+    std::fs::write(&file, "old\n").unwrap();
+    let reply = v4a(&[&header("Update", &file), "-old", "+new"]).unwrap();
+    let result: Value = serde_json::from_str(&reply).unwrap();
+    assert_eq!(read(&file), "new\n");
+    assert_eq!(result["files_written"], json!([file]));
+}
+
+#[test]
 fn a_v4a_patch_updates_adds_deletes_and_moves_files() {
     let tmp = tempfile::tempdir().unwrap();
     let (a, b, c) = (
@@ -79,6 +91,11 @@ fn a_v4a_patch_updates_adds_deletes_and_moves_files() {
     assert_eq!(reply["files_created"], json!([b.to_str().unwrap()]));
     assert_eq!(reply["files_deleted"], json!([c.to_str().unwrap()]));
     let moved = format!("{} -> {}", from.display(), to.display());
+    let paths = reply["files_written"].as_array().unwrap();
+    assert_eq!(paths.len(), 5);
+    for path in [&a, &b, &c, &from, &to] {
+        assert!(paths.contains(&json!(path)));
+    }
     assert_eq!(
         reply["files_modified"],
         json!([a.to_str().unwrap(), moved, to.to_str().unwrap()])

@@ -263,13 +263,18 @@ fn apply_planned_with_commit(
             })
             .collect()
     };
-    Ok(json!({
+    let modified = names(&[OperationType::Update, OperationType::Move]);
+    let mut reply = json!({
         "status": "ok",
-        "files_modified": names(&[OperationType::Update, OperationType::Move]),
+        "files_modified": modified,
         "files_created": names(&[OperationType::Add]),
         "files_deleted": names(&[OperationType::Delete]),
-    })
-    .to_string())
+    });
+    // Keep the human-readable move notation and disambiguate literal arrows.
+    if modified.iter().any(|name| name.contains(" -> ")) {
+        reply["files_written"] = json!(written);
+    }
+    Ok(reply.to_string())
 }
 
 fn plan_move(

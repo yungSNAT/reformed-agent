@@ -268,6 +268,60 @@ fn patch_evidence_survives_a_warning_but_not_a_failed_or_malformed_reply() {
 }
 
 #[test]
+fn a_literal_arrow_in_a_filename_never_grants_credit_for_another_path() {
+    let mut messages = turn();
+    messages[0] = Message::user("Fix b.rs.");
+    let call = &mut messages[1].tool_calls.as_mut().unwrap()[0];
+    call.function.name = "patch".into();
+    call.function.arguments =
+        json!({"patch":"*** Begin Patch\n*** Update File: a -> b.rs\n*** End Patch"}).to_string();
+    let result = json!({
+        "status":"ok",
+        "files_modified":["a -> b.rs"],
+        "files_created":[],
+        "files_deleted":[],
+        "files_written":["a -> b.rs"],
+    });
+    messages[2] = Message::tool_result_with_name("read1", "patch", result.to_string());
+    assert!(retry(&messages, "Done."));
+    messages[0] = Message::user("Fix `a -> b.rs`.");
+    assert!(!retry(&messages, "Done."));
+}
+
+#[test]
+fn direct_steering_updates_the_task_and_rollback_restores_it() {
+    use super::{completed_requested_edit, finalizer_task, CompletedFile};
+    let mut turn = crate::steer::TurnSteers::new(&[Message::user("Fix first.rs.")]);
+    let history = [Message::user("Retry the final answer.")];
+    let complete = |turn: &crate::steer::TurnSteers, path: &str| {
+        completed_requested_edit(
+            &finalizer_task(turn, &history),
+            &[CompletedFile::Patch(path.into())],
+        )
+    };
+    turn.delivered("Fix second.rs instead.".into());
+    assert!(!complete(&turn, "first.rs"));
+    assert!(complete(&turn, "second.rs"));
+    turn.checkpoint();
+    turn.delivered("Also fix third.rs.".into());
+    assert!(!complete(&turn, "second.rs"));
+    assert!(!complete(&turn, "third.rs"));
+    let interrupt = crate::interrupt::InterruptController::new();
+    turn.rolled_back(&interrupt);
+    assert!(complete(&turn, "second.rs"));
+    assert_eq!(
+        interrupt.take_steer().as_deref(),
+        Some("Also fix third.rs.")
+    );
+    let mut checked =
+        crate::steer::TurnSteers::new(&[Message::user("Fix first.rs and run tests.")]);
+    checked.delivered("Fix second.rs instead.".into());
+    assert!(!complete(&checked, "second.rs"));
+    turn.delivered("Keep the reply short.".into());
+    assert!(complete(&turn, "second.rs"));
+}
+
+#[test]
 fn a_multifile_patch_tracks_every_reported_path_and_move() {
     let mut messages = turn();
     messages[0] = Message::user("Fix /src/a.rs, /src/b.rs, /src/c.rs and /src/d.rs.");
@@ -278,12 +332,14 @@ fn a_multifile_patch_tracks_every_reported_path_and_move() {
     let mut result = json!({
         "status":"ok",
         "files_modified":["/src/a.rs -> /src/b.rs"],
+        "files_written":["/src/a.rs", "/src/b.rs", "/src/c.rs", "/src/d.rs"],
         "files_created":["/src/c.rs"],
         "files_deleted":["/src/d.rs"],
     });
     messages[2] = Message::tool_result_with_name("read1", "patch", result.to_string());
     assert!(!retry(&messages, "Applied."));
     result["files_deleted"] = json!([]);
+    result["files_written"].as_array_mut().unwrap().pop();
     messages[2] = Message::tool_result_with_name("read1", "patch", result.to_string());
     assert!(retry(&messages, "Applied."));
 }
@@ -504,13 +560,13 @@ fn opening_request_keeps_its_objective_across_a_rewrite() {
         )),
         Message::user("Reissue the answer."),
     ];
-    let read = [Message::user("Read src/a.rs")];
+    let read = crate::steer::TurnSteers::new(&[Message::user("Read src/a.rs")]);
     let task = finalizer_task(&read, &context);
     let files = [CompletedFile::Read("src/a.rs".into())];
     assert!(finalizer_task_focus_requires_retry(
         &task, &files, "Done.", 0
     ));
-    let edit = [Message::user("Fix src/a.rs")];
+    let edit = crate::steer::TurnSteers::new(&[Message::user("Fix src/a.rs")]);
     let patch = [CompletedFile::Patch("src/a.rs".into())];
     assert!(!completed_requested_edit(
         &finalizer_task(&edit, &context),
