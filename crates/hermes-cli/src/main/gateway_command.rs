@@ -196,10 +196,10 @@ async fn run_gateway_with_config(
                 );
             } else if gateway_allowlist_startup_would_warn(&config) {
                 tracing::warn!(
-                    "No gateway user allowlist or allow-all override configured; set platform *_ALLOWED_USERS or explicit *_ALLOW_ALL_USERS to silence this warning"
+                    "No gateway user allowlist or allow-all override configured. Group messages are denied on platforms with no allowed users or chats, unless group_policy is open. Set allow_from in config.yaml, platform *_ALLOWED_USERS or explicit *_ALLOW_ALL_USERS to silence this warning"
                 );
                 println!(
-                    "Warning: no gateway user allowlist configured. Set platform *_ALLOWED_USERS or explicit *_ALLOW_ALL_USERS=true if this is intentional."
+                    "Warning: no gateway user allowlist configured. Group messages are denied on platforms with no allowed users or chats, unless group_policy is open. Set allow_from in config.yaml, platform *_ALLOWED_USERS or explicit *_ALLOW_ALL_USERS=true if this is intentional."
                 );
             }
             let requirement_issues = gateway_requirement_issues(&config);
