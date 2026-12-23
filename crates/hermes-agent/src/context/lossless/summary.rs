@@ -68,14 +68,11 @@ fn transcript(replaced: &[Message]) -> String {
     let (summaries, messages): (Vec<&Message>, Vec<&Message>) = replaced
         .iter()
         .partition(|m| m.name.as_deref() == Some(SUMMARY_NAME));
-    let previous: String = summaries
+    let previous = summaries
         .iter()
         .filter_map(|m| m.content.as_deref())
         .collect::<Vec<_>>()
-        .join("\n\n")
-        .chars()
-        .take(TOTAL_CHARS / 2)
-        .collect();
+        .join("\n\n");
     let mut room = TOTAL_CHARS.saturating_sub(previous.chars().count());
     let mut kept = Vec::new();
     for message in messages.iter().rev() {
