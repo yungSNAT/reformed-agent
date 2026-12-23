@@ -43,6 +43,19 @@ fn explicit_task_anchors(messages: &[Message]) -> Vec<String> {
     anchors
 }
 
+// Retain the original request through a rewrite. Only the session objective
+// can contribute additional work, never a prior turn or a retry instruction.
+fn finalizer_task<'a>(turn: &'a [Message], history: &[Message]) -> std::borrow::Cow<'a, [Message]> {
+    let Some(objective) = extract_session_objective(history) else {
+        return std::borrow::Cow::Borrowed(turn);
+    };
+    let mut task = vec![Message::system(format!(
+        "{SESSION_OBJECTIVE_PREFIX}{objective}"
+    ))];
+    task.extend_from_slice(turn);
+    std::borrow::Cow::Owned(task)
+}
+
 // Record completed work when it runs. A rewrite or compaction can remove or repeat messages.
 enum CompletedFile {
     Read(String),
@@ -72,7 +85,10 @@ fn completed_files(calls: &[ToolCall], result: &Message) -> Option<Vec<Completed
     }
     let args: Value = serde_json::from_str(&call.function.arguments).ok()?;
     let path = args["path"].as_str().filter(|s| !s.trim().is_empty());
-    if name == "read_file" && body["result"].is_string() {
+    let hashline = body["addressing"] == "hashline";
+    if name == "read_file"
+        && (body["result"].is_string() || (hashline && body["content"].is_string()))
+    {
         return Some(vec![CompletedFile::Read(path?.to_owned())]);
     }
     if name != "patch" || body["status"] != "ok" {
@@ -80,12 +96,16 @@ fn completed_files(calls: &[ToolCall], result: &Message) -> Option<Vec<Completed
     }
     if body.get("files_modified").is_none() {
         let edited = body["replacements"].as_u64().is_some_and(|n| n > 0)
-            || body["addressing"] == "hashline";
+            || hashline
+            || body["message"] == "Content appended";
         let file = path?;
         return edited.then(|| vec![CompletedFile::Patch(file.to_owned())]);
     }
     args["patch"].as_str().filter(|s| !s.trim().is_empty())?;
+    patched_paths(&body)
+}
 
+fn patched_paths(body: &Value) -> Option<Vec<CompletedFile>> {
     // V4A returns the actual absolute paths, including both ends of a move.
     let mut files = Vec::new();
     let base = std::env::var_os("TERMINAL_CWD")
@@ -131,24 +151,81 @@ fn file_mentions<'a>(
     })
 }
 
-fn all_named_files_completed<'a>(user: &str, paths: impl Iterator<Item = &'a str>) -> bool {
+fn requested_edit(prefix: &str) -> Option<bool> {
+    prefix.split_whitespace().rev().find_map(|word| {
+        match word
+            .trim_matches(['`', ',', ':'])
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "read" | "read_file" | "open" | "inspect" | "summarise" | "summarize" => Some(false),
+            "edit" | "patch" | "update" | "fix" | "change" | "write" | "append" | "replace"
+            | "create" | "delete" | "rename" | "move" => Some(true),
+            _ => None,
+        }
+    })
+}
+
+fn requests_verification(user: &str) -> bool {
+    user.split_whitespace().any(|word| {
+        matches!(
+            word.trim_matches(['`', ',', ':', ';', '.', '!', '?'])
+                .to_ascii_lowercase()
+                .as_str(),
+            "run"
+                | "test"
+                | "tests"
+                | "verify"
+                | "check"
+                | "validate"
+                | "lint"
+                | "build"
+                | "clippy"
+        )
+    })
+}
+
+fn looks_like_file(word: &str) -> bool {
+    word.contains(['/', '\\'])
+        || word.starts_with('.')
+        || (std::path::Path::new(word).extension().is_some() && word.parse::<f64>().is_err())
+        || matches!(
+            word.to_ascii_lowercase().as_str(),
+            "readme" | "makefile" | "dockerfile" | "licence" | "license" | "justfile"
+        )
+}
+
+fn all_named_files_completed<'a>(
+    user: &str,
+    files: impl Iterator<Item = &'a CompletedFile>,
+    require_edit: bool,
+) -> bool {
     // Mask exact mentions at their original byte offsets. A word in a quoted path
     // cannot account for a second file with that name elsewhere in the request.
     let mut remaining = user.to_owned();
     let mut matched = false;
-    for path in paths {
+    let mut edited = false;
+    for file in files {
+        let (path, patch) = match file {
+            CompletedFile::Read(path) => (path, false),
+            CompletedFile::Patch(path) => (path, true),
+        };
         for span in file_mentions(user, path) {
+            if requested_edit(&user[..span.start]).is_some_and(|edit| edit != patch) {
+                continue;
+            }
             remaining.replace_range(span, &" ".repeat(path.len()));
             matched = true;
+            edited |= patch;
         }
     }
     matched
+        && (!require_edit || edited)
         && remaining.split_whitespace().all(|raw| {
             let word = raw
                 .trim_start_matches(['`', '\'', '"', '(', '[', '*'])
                 .trim_end_matches(['`', '\'', '"', ')', ']', ',', ';', ':', '.', '?', '!', '*']);
-            !word.contains(['/', '\\'])
-                && (std::path::Path::new(word).extension().is_none() || word.parse::<f64>().is_ok())
+            !looks_like_file(word)
         })
 }
 
@@ -156,13 +233,10 @@ fn completed_requested_edit(messages: &[Message], files: &[CompletedFile]) -> bo
     let Some(user) = latest_user_content(messages) else {
         return false;
     };
-    all_named_files_completed(
-        &user,
-        files.iter().filter_map(|file| match file {
-            CompletedFile::Patch(path) => Some(path.as_str()),
-            CompletedFile::Read(_) => None,
-        }),
-    ) && !detect_research_evidence_intent(messages)
+    !requests_verification(&user)
+        && !detect_research_evidence_intent(messages)
+        && !extract_session_objective(messages).is_some_and(|goal| requests_verification(&goal))
+        && all_named_files_completed(&user, files.iter(), true)
 }
 
 fn finalizer_task_focus_requires_retry(
@@ -184,17 +258,21 @@ fn finalizer_task_focus_requires_retry(
     let user = latest_user_content(task).unwrap_or_default();
     // The action itself ties a reply to the requested file. A concise answer need not
     // repeat the path. Reading a file alone is insufficient evidence of an edit.
-    let completed = files.iter().filter_map(|file| match file {
+    let objective = extract_session_objective(task);
+    let needs_action = detect_execution_required_intent(task);
+    let completed = files.iter().filter(|file| match file {
         CompletedFile::Read(path) => {
             let named = anchors.as_slice() == ["read_file"]
                 && file_mentions(assistant_text, path).next().is_some();
-            let read_only = anchors.contains(&path.to_ascii_lowercase())
-                && !detect_execution_required_intent(task);
-            (named || read_only).then_some(path.as_str())
+            let explicit_read = file_mentions(&user, path)
+                .any(|span| requested_edit(&user[..span.start]) == Some(false));
+            let direct =
+                anchors.contains(&path.to_ascii_lowercase()) && (!needs_action || explicit_read);
+            (named || direct) && !(needs_action && objective.is_some())
         }
-        CompletedFile::Patch(path) => Some(path.as_str()),
+        CompletedFile::Patch(_) => true,
     });
-    if all_named_files_completed(&user, completed) {
+    if !requests_verification(&user) && all_named_files_completed(&user, completed, false) {
         return false;
     }
     let lower = assistant_text.to_ascii_lowercase();

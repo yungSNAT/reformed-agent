@@ -133,7 +133,7 @@ impl AgentLoop {
         let task_focus_retries = &mut state.finalizer_task_focus_retries;
         let repo_research_plan_retries = &mut state.finalizer_repo_research_plan_retries;
         if finalizer_task_focus_requires_retry(
-            state.steers.turn_user.as_slice(),
+            &finalizer_task(state.steers.turn_user.as_slice(), ctx.get_messages()),
             &state.completed_files,
             assistant_content,
             *task_focus_retries,

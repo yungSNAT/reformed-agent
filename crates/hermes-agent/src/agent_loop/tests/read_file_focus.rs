@@ -290,10 +290,12 @@ fn a_multifile_patch_tracks_every_reported_path_and_move() {
 
 #[test]
 fn multifile_patch_uses_workspace_relative_paths_without_guessing_a_basename() {
-    let base = std::env::var_os("TERMINAL_CWD")
-        .filter(|cwd| !cwd.is_empty())
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::env::current_dir().unwrap());
+    if super::tests::run_isolated_agent_test(
+        "agent_loop::read_file_focus::multifile_patch_uses_workspace_relative_paths_without_guessing_a_basename",
+    ) {
+        return;
+    }
+    let base = std::env::current_dir().unwrap();
     let mut messages = turn();
     messages[0] = Message::user("Fix `score.rs` using 3.14.");
     let call = &mut messages[1].tool_calls.as_mut().unwrap()[0];
@@ -321,4 +323,107 @@ fn multifile_patch_uses_workspace_relative_paths_without_guessing_a_basename() {
         messages[2] = Message::tool_result_with_name("read1", "patch", body.to_string());
         assert!(retry(&messages, "Done."), "{key}");
     }
+}
+
+#[test]
+fn typed_read_and_append_replies_count_only_for_their_own_actions() {
+    let mut messages = turn();
+    messages[0] = Message::user("Read src/a.rs");
+    let function = &mut messages[1].tool_calls.as_mut().unwrap()[0].function;
+    function.arguments = json!({"path": "src/a.rs"}).to_string();
+    for (reply, expected) in [
+        (
+            json!({"addressing": "hashline", "content": "1:abc|sample"}),
+            false,
+        ),
+        (json!({"addressing": "hashline", "content": false}), true),
+        (json!({"content": "irrelevant"}), true),
+    ] {
+        messages[2] = Message::tool_result_with_name("read1", "read_file", reply.to_string());
+        assert_eq!(retry(&messages, "Sample."), expected, "{reply}");
+    }
+    let function = &mut messages[1].tool_calls.as_mut().unwrap()[0].function;
+    function.name = "patch".into();
+    function.arguments =
+        json!({"path":"src/a.rs","old_string":"","new_string":"append"}).to_string();
+    messages[2] = Message::tool_result_with_name(
+        "read1",
+        "patch",
+        r#"{"status":"ok","message":"Content appended"}"#,
+    );
+    assert!(retry(&messages, "Done."));
+    messages[0] = Message::user("Append the line to src/a.rs");
+    assert!(!retry(&messages, "Done."));
+}
+
+#[test]
+fn read_and_edit_requests_keep_each_files_role() {
+    use super::CompletedFile::{Patch, Read};
+    let retry = |prompt: &str, files: &[super::CompletedFile]| {
+        finalizer_task_focus_requires_retry(&[Message::user(prompt)], files, "Done.", 0)
+    };
+    let mixed = "Read src/a.rs and update src/b.rs";
+    assert!(!retry(
+        mixed,
+        &[Read("src/a.rs".into()), Patch("src/b.rs".into())]
+    ));
+    assert!(retry(
+        mixed,
+        &[Patch("src/a.rs".into()), Read("src/b.rs".into())]
+    ));
+    assert!(retry("Read src/a.rs", &[Patch("src/a.rs".into())]));
+    assert!(retry("Update src/a.rs", &[Read("src/a.rs".into())]));
+    assert!(retry(
+        "Read src/a.rs then fix src/a.rs",
+        &[Read("src/a.rs".into())]
+    ));
+}
+
+#[test]
+fn an_edit_cannot_satisfy_another_file_or_a_test_run() {
+    use super::{completed_requested_edit, CompletedFile::Patch};
+    let edit = [Patch("src/a.rs".into())];
+    for tail in [
+        "and run tests",
+        "then verify it",
+        "and README",
+        "and Makefile",
+        "and .gitignore",
+    ] {
+        let user = [Message::user(format!("Fix src/a.rs {tail}."))];
+        assert!(!completed_requested_edit(&user, &edit), "{tail}");
+    }
+    let files = [Patch("README".into()), Patch("Makefile".into())];
+    let task = [Message::user("Edit README and Makefile.")];
+    assert!(completed_requested_edit(&task, &files));
+    assert!(!completed_requested_edit(&task, &files[..1]));
+}
+
+#[test]
+fn opening_request_keeps_its_objective_across_a_rewrite() {
+    use super::{
+        completed_requested_edit, finalizer_task, CompletedFile, SESSION_OBJECTIVE_PREFIX,
+    };
+    let context = [
+        Message::system(format!(
+            "{SESSION_OBJECTIVE_PREFIX}Fix the repository and run tests."
+        )),
+        Message::user("Reissue the answer."),
+    ];
+    let read = [Message::user("Read src/a.rs")];
+    let task = finalizer_task(&read, &context);
+    let files = [CompletedFile::Read("src/a.rs".into())];
+    assert!(finalizer_task_focus_requires_retry(
+        &task, &files, "Done.", 0
+    ));
+    let edit = [Message::user("Fix src/a.rs")];
+    let patch = [CompletedFile::Patch("src/a.rs".into())];
+    assert!(!completed_requested_edit(
+        &finalizer_task(&edit, &context),
+        &patch
+    ));
+    assert!(completed_requested_edit(
+        &finalizer_task(&edit, &context[1..]),
+        &patch
+    ));
 }
