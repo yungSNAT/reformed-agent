@@ -519,6 +519,7 @@ fn trusted_read_results_and_prose_tokens_match_real_requests() {
         "The patch isn't verified.",
         "Fixed the green button in src/ui.rs.",
         "Passed the flag through in src/a.rs.",
+        "Fixed the test file src/lib.rs.",
     ] {
         assert!(!claims_verification(reply), "{reply}");
     }
@@ -551,10 +552,6 @@ fn trusted_read_results_and_prose_tokens_match_real_requests() {
         &[Message::user("Fix src/a.rs in src/Makefile.")],
         &[CompletedFile::Patch("src/a.rs".into())]
     ));
-        "Fixed the test file src/lib.rs.",
-    ] {
-        assert!(!claims_verification(reply), "{reply}");
-    }
     let patch = [CompletedFile::Patch("src/a.rs".into())];
     for tail in [
         "for Node.js",
