@@ -2,7 +2,7 @@
   "generated_at_utc": "2026-07-02T18:14:12Z",
   "source_backlog": "docs/parity/shared-diff-backlog.json",
   "summary": {
-    "covered_paths": 10,
+    "covered_paths": 15,
     "required_backlog_classification_paths": [
       "tests",
       "tests/agent",
@@ -20,7 +20,7 @@
     "guard_test": "crates/hermes-source-parity-tests/tests/python_test_suite_coverage_contract.rs",
     "coverage_kind": "rust_test_suite_contract_or_documented_divergence",
     "rust_only_runtime": true,
-    "deferred_paths": 154,
+    "deferred_paths": 149,
     "not_rechecked_paths": 0
   },
   "entries": [
@@ -306,17 +306,32 @@
     {
       "path": "tests/agent/test_direct_provider_url_detection.py",
       "classification_path": "tests/agent",
-      "status": "deferred_not_covered",
-      "coverage_kind": "none",
+      "status": "covered_by_rust_test_suite_contracts",
+      "coverage_kind": "rust_contract_or_documented_divergence",
       "coverage_tags": [
         "test_direct_provider_url_detection",
-        "repin_v0_23_2"
+        "provider_url_host_guard"
       ],
-      "rationale": "Whilst smart_model_routing.rs::detect_api_mode_for_url checks exact host api.openai.com and rejects api.openai.com.example, the agent provider helper crates/hermes-agent/src/provider.rs::is_native_openai_base_url still uses substring matching (base_url.contains(\"api.openai.com\")) which falsely accepts api.openai.com.example, and AIAgent._is_direct_openai_url() max_completion_tokens selection is unported.",
-      "rust_tests": [],
-      "ticket": 3524,
-      "ledger": "R2338",
-      "review_date": "2027-02-18"
+      "rationale": "is_native_openai_base_url and is_chatgpt_codex_base_url parse URLs and match exact hosts and paths, accepting api.openai.com and chatgpt.com/backend-api/codex whilst rejecting lookalike hosts such as api.openai.com.example. Dynamic wire model rewriting honours the same exact-host check.",
+      "rust_tests": [
+        {
+          "file": "crates/hermes-agent/src/provider/native_url_tests.rs",
+          "name": "native_openai_base_url_accepts_exact_openai_and_codex_hosts"
+        },
+        {
+          "file": "crates/hermes-agent/src/provider/native_url_tests.rs",
+          "name": "native_openai_base_url_rejects_lookalike_hosts_and_invalid_urls"
+        },
+        {
+          "file": "crates/hermes-agent/src/provider/native_url_tests.rs",
+          "name": "chatgpt_codex_base_url_rejects_lookalike_hosts_and_invalid_urls"
+        },
+        {
+          "file": "crates/hermes-agent/src/provider/native_url_tests.rs",
+          "name": "dynamic_wire_model_does_not_rewrite_for_lookalike_openai_host"
+        }
+      ],
+      "cited_upstream_blob": "8b82378d3c41f70e088010c4a9da01200b3e1d18"
     },
     {
       "path": "tests/agent/test_display_emoji.py",
@@ -459,19 +474,26 @@
     {
       "path": "tests/agent/test_local_stream_timeout.py",
       "classification_path": "tests/agent",
-      "status": "deferred_not_covered",
-      "coverage_kind": "none",
+      "status": "covered_by_rust_test_suite_contracts",
+      "coverage_kind": "rust_contract_or_documented_divergence",
       "coverage_tags": [
         "test_local_stream_timeout",
         "python_test_suite",
         "rust_contracts",
         "tests_agent"
       ],
-      "rationale": "crates/hermes-intelligence/src/model_metadata.rs implements is_local_endpoint for localhost, loopback, private/CGNAT IPv4, .docker.internal and .containers.internal, but omits .lima.internal and its unit tests do not cover .docker.internal, .containers.internal, .lima.internal, 0.0.0.0, [::1] or https://evil.docker.internal.example.com.",
-      "rust_tests": [],
-      "ticket": 924,
-      "ledger": "docs/upstream-sync.md#subsystem-refresh-for-v0236",
-      "review_date": "2027-03-22"
+      "rationale": "is_local_endpoint matches all 10 upstream local addresses (including 0.0.0.0, [::1], .docker.internal, .containers.internal and .lima.internal) and rejects all 4 upstream remote addresses plus .lima.internal lookalikes and public bracketed IPv6.",
+      "rust_tests": [
+        {
+          "file": "crates/hermes-intelligence/tests/local_endpoint_parity.rs",
+          "name": "classic_local_addresses_and_container_hosts_are_local"
+        },
+        {
+          "file": "crates/hermes-intelligence/tests/local_endpoint_parity.rs",
+          "name": "remote_domains_and_public_ipv6_addresses_are_not_local"
+        }
+      ],
+      "cited_upstream_blob": "d40471239c6fe10506edb6e694ca4422abffa592"
     },
     {
       "path": "tests/agent/test_memory_provider.py",
@@ -1153,8 +1175,8 @@
     {
       "path": "tests/skills/test_google_workspace_credential_files.py",
       "classification_path": "tests/skills",
-      "status": "deferred_not_covered",
-      "coverage_kind": "none",
+      "status": "covered_by_rust_test_suite_contracts",
+      "coverage_kind": "rust_contract_or_documented_divergence",
       "coverage_tags": [
         "file_tools",
         "google_workspace_credential_files",
@@ -1163,11 +1185,14 @@
         "skills",
         "tests_skills"
       ],
-      "rationale": "Both pieces exist locally: skills/productivity/google-workspace/SKILL.md declares required_credential_files (google_token.json and google_client_secret.json), and crates/hermes-tools/src/tools/credential_files.rs implements credential_file_mounts (tested with synthetic entries including google_token.json). However, no Rust test parses skills/productivity/google-workspace/SKILL.md frontmatter to guard against regressions dropping required_credential_files.",
-      "rust_tests": [],
-      "ticket": 924,
-      "ledger": "docs/upstream-sync.md#subsystem-refresh-for-v0236",
-      "review_date": "2027-03-22"
+      "rationale": "Parses skills/productivity/google-workspace/SKILL.md YAML frontmatter, verifies required_credential_files is declared and non-empty, passes the entries to credential_file_mounts with temporary google_token.json and google_client_secret.json files and asserts both mount at /root/.hermes/... with no missing or rejected entries.",
+      "rust_tests": [
+        {
+          "file": "crates/hermes-tools/tests/terminal_and_credential_parity.rs",
+          "name": "google_workspace_skill_frontmatter_registers_required_credential_files"
+        }
+      ],
+      "cited_upstream_blob": "5c2e848b2a07b32002df3e9833be6c34fcd7ddd9"
     },
     {
       "path": "tests/skills/test_memento_cards.py",
@@ -2490,17 +2515,24 @@
     {
       "path": "tests/tools/test_parse_env_var.py",
       "classification_path": "tests/tools",
-      "status": "deferred_not_covered",
-      "coverage_kind": "none",
+      "status": "covered_by_rust_test_suite_contracts",
+      "coverage_kind": "rust_contract_or_documented_divergence",
       "coverage_tags": [
         "test_parse_env_var",
-        "repin_v0_23_2"
+        "terminal_env_parsing"
       ],
-      "rationale": "2 of 3 upstream tests (TERMINAL_TIMEOUT integer parsing and TERMINAL_DOCKER_FORWARD_ENV JSON list parsing) are covered by crates/hermes-config/src/loader/tests/terminal_bridge_contract.rs::terminal_and_display_settings_round_trip. The 3rd test's production logic (TERMINAL_MAX_FOREGROUND_TIMEOUT falling back to default 600s when set to an invalid value such as '5m') is implemented in crates/hermes-tools/src/tools/terminal.rs::foreground_max_timeout_secs(), but existing tests (test_terminal_handler_rejects_foreground_timeout_above_cap) only unset the variable rather than testing an invalid string value.",
-      "rust_tests": [],
-      "ticket": 3524,
-      "ledger": "R2338",
-      "review_date": "2027-02-18"
+      "rationale": "Covers all 3 upstream cases: valid integer TERMINAL_TIMEOUT=300 parsing and TERMINAL_DOCKER_FORWARD_ENV JSON list parsing in terminal_and_display_settings_round_trip, plus invalid TERMINAL_MAX_FOREGROUND_TIMEOUT=5m falling back to the 600s default in invalid_foreground_max_timeout_env_falls_back_to_default_600s.",
+      "rust_tests": [
+        {
+          "file": "crates/hermes-config/src/loader/tests/terminal_bridge_contract.rs",
+          "name": "terminal_and_display_settings_round_trip"
+        },
+        {
+          "file": "crates/hermes-tools/tests/terminal_invalid_timeout_env.rs",
+          "name": "invalid_foreground_max_timeout_env_falls_back_to_default_600s"
+        }
+      ],
+      "cited_upstream_blob": "427c62930c6be387bace64f7d173d1f2c068b112"
     },
     {
       "path": "tests/tools/test_patch_parser.py",
@@ -2571,17 +2603,20 @@
     {
       "path": "tests/tools/test_terminal_none_command_guard.py",
       "classification_path": "tests/tools",
-      "status": "deferred_not_covered",
-      "coverage_kind": "none",
+      "status": "covered_by_rust_test_suite_contracts",
+      "coverage_kind": "rust_contract_or_documented_divergence",
       "coverage_tags": [
         "test_terminal_none_command_guard",
-        "repin_v0_23_2"
+        "terminal_guard"
       ],
-      "rationale": "crates/hermes-tools/src/tools/terminal.rs::TerminalHandler::execute rejects both missing and null 'command' parameters cleanly via params.get(\"command\").and_then(|v| v.as_str()).ok_or_else(|| ToolError::InvalidParams(...)). Existing test edge_cases_for_bg_operator_task_cwd_coercion_env_guard_and_mock_backends asserts json!({}) returns ToolError::InvalidParams, but does not explicitly test json!({\"command\": null}).",
-      "rust_tests": [],
-      "ticket": 3524,
-      "ledger": "R2338",
-      "review_date": "2027-02-18"
+      "rationale": "TerminalHandler::execute rejects both {command: null} and {} with a non-empty ToolError::InvalidParams error.",
+      "rust_tests": [
+        {
+          "file": "crates/hermes-tools/tests/terminal_and_credential_parity.rs",
+          "name": "terminal_tool_null_and_missing_command_return_clean_invalid_params_error"
+        }
+      ],
+      "cited_upstream_blob": "9e86a85f130adc1eaa9f62bc2eaaa558e838e2b3"
     },
     {
       "path": "tests/tools/test_terminal_output_transform_hook.py",
