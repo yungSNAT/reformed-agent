@@ -1,4 +1,4 @@
-//! The profile's cloud rule, `safety.cloud_escalation`, is read again for each scheduled job, while
+//! The profile's cloud rule, `safety.cloud_escalation`, is read again for each scheduled job, whilst
 //! the provider was built when the program started. One test, as it sets the environment of this
 //! process.
 
