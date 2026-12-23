@@ -1136,6 +1136,62 @@ async fn e2e_cli_max_cost_on_an_unpriced_model_says_so_and_exits_1() {
     );
 }
 
+/// [`oneshot_reply`] cut at the output limit.
+fn cut_oneshot_reply() -> serde_json::Value {
+    let mut cut = oneshot_reply();
+    cut["choices"][0]["message"]["content"] = "the heron nested".into();
+    cut["choices"][0]["finish_reason"] = "length".into();
+    cut
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_cli_a_cut_reply_is_finished_and_exits_0() {
+    let (_dir, output) = run_oneshot_with(
+        tempfile::tempdir().expect("tempdir"),
+        &[],
+        &[],
+        "",
+        vec![(200, cut_oneshot_reply()), (200, oneshot_reply())],
+        std::process::Stdio::piped(),
+    )
+    .await;
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "the heron nested\nunder the willow bridge\n"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_cli_a_reply_still_cut_off_exits_3_unless_max_cost_was_not_enforced() {
+    // The model has no known price, so --max-cost reports its own failure (1) first.
+    let cases: [(&'static [&'static str], i32, &str); 2] = [
+        (&[], 3, hermes_core::AgentResult::CUT_REPLY_NOTICE),
+        (
+            &["--max-cost", "5"],
+            1,
+            "Error: --max-cost 5 was not enforced",
+        ),
+    ];
+    for (args, code, line) in cases {
+        let (_dir, output) = run_oneshot_with(
+            tempfile::tempdir().expect("tempdir"),
+            &[],
+            args,
+            "",
+            vec![(200, cut_oneshot_reply())],
+            std::process::Stdio::piped(),
+        )
+        .await;
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+        assert!(last_stderr_line(&output).starts_with(line), "{output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "the heron nested\n".repeat(4)
+        );
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn e2e_cli_max_turns_0_lifts_the_turn_limit() {
     // Without the lift the configured limit (1) would end the run after one turn at exit 0;

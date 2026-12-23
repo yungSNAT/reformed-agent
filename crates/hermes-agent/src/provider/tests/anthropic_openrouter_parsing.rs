@@ -581,7 +581,7 @@ async fn anthropic_provider_covers_rate_limit_stale_refresh_messages_and_parse_e
     .unwrap();
     assert_eq!(multi.message.content.as_deref(), Some("line1\nline2"));
     assert_eq!(multi.message.reasoning_content.as_deref(), Some("t1\nt2"));
-    assert_eq!(multi.finish_reason.as_deref(), Some("max_tokens"));
+    assert_eq!(multi.finish_reason.as_deref(), Some("length"));
     let empty_resp = AnthropicProvider::parse_response(&serde_json::json!({"model": "m"})).unwrap();
     assert_eq!(empty_resp.message.content.as_deref(), Some(""));
 

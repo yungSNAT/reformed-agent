@@ -9,8 +9,12 @@ use hermes_core::JsonSchema;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
+/// The finish reason of a scripted reply whose request fails, once its text has streamed.
+const SCRIPTED_FAILURE: &str = "scripted_failure";
+
 struct ScriptedDualProvider {
     responses: Mutex<VecDeque<LlmResponse>>,
+    requests: Mutex<Vec<Vec<Message>>>,
     stream_calls: std::sync::atomic::AtomicUsize,
     chat_calls: std::sync::atomic::AtomicUsize,
 }
@@ -19,12 +23,17 @@ impl ScriptedDualProvider {
     fn new(responses: Vec<LlmResponse>) -> Self {
         Self {
             responses: Mutex::new(responses.into()),
+            requests: Mutex::new(Vec::new()),
             stream_calls: std::sync::atomic::AtomicUsize::new(0),
             chat_calls: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
-    fn next_response(&self) -> LlmResponse {
+    fn next_response(&self, messages: &[Message]) -> LlmResponse {
+        self.requests
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(messages.to_vec());
         self.responses
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -37,7 +46,7 @@ impl ScriptedDualProvider {
 impl LlmProvider for ScriptedDualProvider {
     async fn chat_completion(
         &self,
-        _messages: &[Message],
+        messages: &[Message],
         _tools: &[ToolSchema],
         _max_tokens: Option<u32>,
         _temperature: Option<f64>,
@@ -45,12 +54,16 @@ impl LlmProvider for ScriptedDualProvider {
         _extra_body: Option<&serde_json::Value>,
     ) -> Result<LlmResponse, AgentError> {
         self.chat_calls.fetch_add(1, Ordering::Relaxed);
-        Ok(self.next_response())
+        let resp = self.next_response(messages);
+        if resp.finish_reason.as_deref() == Some(SCRIPTED_FAILURE) {
+            return Err(scripted_failure());
+        }
+        Ok(resp)
     }
 
     fn chat_completion_stream(
         &self,
-        _messages: &[Message],
+        messages: &[Message],
         _tools: &[ToolSchema],
         _max_tokens: Option<u32>,
         _temperature: Option<f64>,
@@ -58,7 +71,7 @@ impl LlmProvider for ScriptedDualProvider {
         _extra_body: Option<&serde_json::Value>,
     ) -> BoxStream<'static, Result<StreamChunk, AgentError>> {
         self.stream_calls.fetch_add(1, Ordering::Relaxed);
-        let resp = self.next_response();
+        let resp = self.next_response(messages);
         let mut chunks = Vec::new();
         let has_content = resp.message.content.as_ref().is_some_and(|c| !c.is_empty());
         let has_tools = resp
@@ -91,6 +104,10 @@ impl LlmProvider for ScriptedDualProvider {
                 usage: None,
             }));
         }
+        if resp.finish_reason.as_deref() == Some(SCRIPTED_FAILURE) {
+            chunks.push(Err(scripted_failure()));
+            return stream::iter(chunks).boxed();
+        }
         chunks.push(Ok(StreamChunk {
             delta: None,
             finish_reason: resp.finish_reason.clone(),
@@ -98,6 +115,10 @@ impl LlmProvider for ScriptedDualProvider {
         }));
         stream::iter(chunks).boxed()
     }
+}
+
+fn scripted_failure() -> AgentError {
+    AgentError::LlmApi("API error 400: fixture request rejected".into())
 }
 
 fn text_response(content: &str, prompt_tokens: u64, completion_tokens: u64) -> LlmResponse {
@@ -400,4 +421,325 @@ async fn streaming_unmutes_on_max_turns_exit_after_housekeeping_mute() {
         vec![true, false],
         "must emit mute=false on max-turn exit"
     );
+}
+
+/// A text reply that stopped for `reason`; each reports 15 tokens.
+fn reply_ending(content: &str, reason: &str) -> LlmResponse {
+    LlmResponse {
+        finish_reason: Some(reason.into()),
+        ..text_response(content, 10, 5)
+    }
+}
+
+fn cut_reply(content: &str) -> LlmResponse {
+    reply_ending(content, "length")
+}
+
+/// Run `script` in one mode, with `echo_tool` available.
+async fn run_script(
+    script: Vec<LlmResponse>,
+    streaming: bool,
+) -> (AgentResult, Arc<ScriptedDualProvider>) {
+    let provider = Arc::new(ScriptedDualProvider::new(script));
+    let (agent, _tmp) = make_agent(provider.clone(), true);
+    (run_in_mode(&agent, streaming).await, provider)
+}
+
+async fn run_in_mode(agent: &AgentLoop, streaming: bool) -> AgentResult {
+    let messages = vec![Message::user("hi")];
+    let result = if streaming {
+        agent
+            .run_stream(messages, None, Some(Box::new(|_| {})))
+            .await
+    } else {
+        agent.run(messages, None).await
+    };
+    result.expect("run")
+}
+
+/// The role and text of every row but the system ones.
+fn conversation(messages: &[Message]) -> Vec<(MessageRole, &str)> {
+    messages
+        .iter()
+        .filter(|m| m.role != MessageRole::System)
+        .map(|m| (m.role, m.content.as_deref().unwrap_or_default()))
+        .collect()
+}
+
+/// The result keeps `reply` as its one assistant row, with no request for the rest beside it.
+fn assert_one_reply(result: &AgentResult, reply: &str) {
+    assert_eq!(
+        conversation(&result.messages),
+        [(MessageRole::User, "hi"), (MessageRole::Assistant, reply)]
+    );
+}
+
+fn assert_marked_cut(result: &AgentResult) {
+    assert!(!result.finished_naturally && !result.interrupted);
+    assert!(result.cut_reply_notice().is_some());
+    // The notice would reach the model on the next turn if it were saved.
+    assert_eq!(result.messages.last().unwrap().role, MessageRole::Assistant);
+}
+
+fn total_tokens(result: &AgentResult) -> Option<u64> {
+    result.usage.as_ref().map(|usage| usage.total_tokens)
+}
+
+/// Checks that every request alternated its roles and ended with a row for the model to answer.
+/// Returns how many there were.
+fn checked_requests(provider: &ScriptedDualProvider) -> usize {
+    let requests = provider.requests.lock().unwrap_or_else(|e| e.into_inner());
+    for request in requests.iter() {
+        let rows = conversation(request);
+        assert!(
+            rows.windows(2).all(|pair| pair[0].0 != pair[1].0),
+            "{rows:?}"
+        );
+        assert_ne!(rows.last().expect("rows").0, MessageRole::Assistant);
+    }
+    requests.len()
+}
+
+#[tokio::test]
+async fn a_cut_reply_is_finished_as_one_message() {
+    for streaming in [false, true] {
+        let script = vec![cut_reply("Part one"), text_response("part two", 10, 5)];
+        let (result, provider) = run_script(script, streaming).await;
+        assert!(result.finished_naturally);
+        assert_one_reply(&result, "Part one\npart two");
+        assert_eq!(total_tokens(&result), Some(30));
+        assert_eq!(checked_requests(&provider), 2);
+        let streamed = provider.stream_calls.load(Ordering::Relaxed);
+        assert_eq!(streamed, if streaming { 2 } else { 0 });
+        let requests = provider.requests.lock().unwrap();
+        assert_eq!(
+            conversation(&requests[1])[1..],
+            [
+                (MessageRole::Assistant, "Part one"),
+                (MessageRole::User, CONTINUE_CUT_REPLY)
+            ]
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_reply_still_cut_after_3_more_requests_is_kept_and_marked() {
+    for streaming in [false, true] {
+        let script = ["One, ", "two, ", "three, ", "four, ", "never asked for"];
+        let provider = Arc::new(ScriptedDualProvider::new(script.map(cut_reply).into()));
+        let (agent, _tmp) = make_agent(provider.clone(), false);
+        let statuses = Arc::new(Mutex::new(Vec::new()));
+        let seen = statuses.clone();
+        let agent = agent.with_callbacks(AgentCallbacks {
+            status_callback: Some(Arc::new(move |_, message| {
+                seen.lock().unwrap().push(message.to_string());
+            })),
+            ..AgentCallbacks::default()
+        });
+        let result = run_in_mode(&agent, streaming).await;
+        assert_marked_cut(&result);
+        assert_one_reply(&result, "One, two, three, four, ");
+        assert_eq!(total_tokens(&result), Some(60));
+        assert_eq!(checked_requests(&provider), 4);
+        let statuses = statuses.lock().unwrap();
+        for status in [
+            "Reply cut off, asking for the rest (3/3)",
+            AgentResult::CUT_REPLY_NOTICE,
+        ] {
+            assert!(statuses.iter().any(|s| s == status), "{statuses:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_continuation_that_adds_no_text_ends_the_requests() {
+    for streaming in [false, true] {
+        let script = vec![
+            cut_reply("Part one"),
+            cut_reply(""),
+            text_response("never asked for", 10, 5),
+        ];
+        let (result, provider) = run_script(script, streaming).await;
+        assert_marked_cut(&result);
+        assert_one_reply(&result, "Part one");
+        assert_eq!(total_tokens(&result), Some(30));
+        assert_eq!(checked_requests(&provider), 2);
+    }
+}
+
+#[tokio::test]
+async fn open_reasoning_or_a_written_tool_call_is_not_continued() {
+    for text in [
+        "<think>still weighing",
+        "<redacted_thinking>still weighing",
+        "Done so far.\n<REASONING>still weighing",
+        "Running it.\n<tool_call>{\"name\":\"echo_tool\"",
+        "Running it.\n<tool_use>\n<name>echo_tool</name>",
+        "Running it.\n<function_calls>",
+        "Running it.\n```tool_call\n{\"name\":\"echo_tool\"",
+    ] {
+        for streaming in [false, true] {
+            let script = vec![cut_reply(text), text_response("never asked for", 10, 5)];
+            let (result, provider) = run_script(script, streaming).await;
+            assert_marked_cut(&result);
+            assert_one_reply(&result, text);
+            assert_eq!(checked_requests(&provider), 1, "{text}");
+        }
+    }
+    assert!(can_continue_text("<think>weighed</think>The answer is"));
+}
+
+#[tokio::test]
+async fn a_tool_call_in_the_rest_of_a_cut_reply_runs() {
+    for streaming in [false, true] {
+        let mut cut = cut_reply("Part one");
+        cut.message.reasoning_content = Some("First thought".into());
+        let mut call = tool_call_response("call-1", "echo_tool", r#"{"x":1}"#);
+        call.message.reasoning_content = Some("Second thought".into());
+        call.message.anthropic_content_blocks = Some(vec![
+            serde_json::json!({"type": "thinking", "thinking": "Second thought", "signature": "s"}),
+            serde_json::json!({"type": "tool_use", "id": "call-1", "name": "echo_tool", "input": {"x": 1}}),
+        ]);
+        let script = vec![cut, call, text_response("Final answer", 10, 5)];
+        let (result, provider) = run_script(script, streaming).await;
+        assert!(result.finished_naturally);
+        let rows = conversation(&result.messages);
+        assert_eq!(rows.len(), 4, "{rows:?}");
+        assert_eq!(rows[1], (MessageRole::Assistant, "Part one"));
+        assert!(rows[2].0 == MessageRole::Tool && rows[2].1.contains("echo:"));
+        assert_eq!(rows[3], (MessageRole::Assistant, "Final answer"));
+        assert_eq!(total_tokens(&result), Some(45));
+        assert_eq!(checked_requests(&provider), 3);
+        if !streaming {
+            // The scripted stream carries neither reasoning nor Anthropic's own blocks.
+            let reply = result
+                .messages
+                .iter()
+                .find(|m| m.tool_calls.is_some())
+                .expect("tool call row");
+            assert_eq!(
+                reply.reasoning_content.as_deref(),
+                Some("First thought\nSecond thought")
+            );
+            // Its signed thinking followed the 2 rows the join removed.
+            assert!(reply.anthropic_content_blocks.is_none());
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_tool_call_cut_in_the_rest_of_a_reply_is_dropped_and_the_text_kept() {
+    for streaming in [false, true] {
+        let mut call = tool_call_response("call-1", "echo_tool", r#"{"x":1}"#);
+        call.finish_reason = Some("length".into());
+        let (result, provider) = run_script(vec![cut_reply("Part one"), call], streaming).await;
+        assert_marked_cut(&result);
+        assert_one_reply(&result, "Part one");
+        assert!(result.messages.iter().all(|m| m.tool_calls.is_none()));
+        assert_eq!(checked_requests(&provider), 2);
+
+        let script = vec![
+            cut_reply("Part one"),
+            cut_reply(r#"<tool_call>{"name":"echo_tool","arguments":{"x":1}}</tool_call>"#),
+            text_response("part two", 10, 5),
+        ];
+        let (result, provider) = run_script(script, streaming).await;
+        assert!(result.finished_naturally);
+        assert_one_reply(&result, "Part one\npart two");
+        assert_eq!(checked_requests(&provider), 3);
+    }
+}
+
+#[tokio::test]
+async fn a_failed_request_for_the_rest_keeps_the_text() {
+    for (streaming, kept) in [(false, "Part one"), (true, "Part one\npart two")] {
+        let script = vec![
+            cut_reply("Part one"),
+            reply_ending("part two", SCRIPTED_FAILURE),
+        ];
+        let (result, provider) = run_script(script, streaming).await;
+        assert_marked_cut(&result);
+        assert_one_reply(&result, kept);
+        assert_eq!(total_tokens(&result), Some(15));
+        assert_eq!(checked_requests(&provider), 2);
+    }
+}
+
+#[tokio::test]
+async fn an_interrupt_before_the_rest_arrives_keeps_the_text() {
+    for streaming in [false, true] {
+        let provider = Arc::new(ScriptedDualProvider::new(vec![cut_reply("Part one")]));
+        let (agent, _tmp) = make_agent(provider.clone(), false);
+        let interrupt = agent.interrupt.clone();
+        let agent = agent.with_callbacks(AgentCallbacks {
+            status_callback: Some(Arc::new(move |_, message| {
+                if message.starts_with("Reply cut off, asking") {
+                    interrupt.interrupt(None);
+                }
+            })),
+            ..AgentCallbacks::default()
+        });
+        let result = run_in_mode(&agent, streaming).await;
+        assert!(result.interrupted);
+        assert_one_reply(&result, "Part one");
+        assert_eq!(total_tokens(&result), Some(15));
+        assert_eq!(checked_requests(&provider), 1);
+    }
+}
+
+#[tokio::test]
+async fn an_interrupt_while_the_rest_streams_keeps_the_text() {
+    let provider = Arc::new(ScriptedDualProvider::new(vec![
+        cut_reply("Part one"),
+        text_response("part two", 10, 5),
+    ]));
+    let (agent, _tmp) = make_agent(provider.clone(), false);
+    let interrupt = agent.interrupt.clone();
+    let result = agent
+        .run_stream(
+            vec![Message::user("hi")],
+            None,
+            Some(Box::new(move |chunk: StreamChunk| {
+                if chunk.delta.and_then(|d| d.content).as_deref() == Some("part two") {
+                    interrupt.interrupt(None);
+                }
+            })),
+        )
+        .await
+        .expect("run");
+    assert!(result.interrupted);
+    assert_one_reply(&result, "Part one\npart two");
+    assert_eq!(total_tokens(&result), Some(15));
+    assert_eq!(checked_requests(&provider), 2);
+}
+
+#[tokio::test]
+async fn the_spend_cap_ends_the_requests_for_the_rest() {
+    for streaming in [false, true] {
+        let script = ["Part one", "part two", "never asked for"].map(|text| {
+            let mut reply = cut_reply(text);
+            reply.usage.as_mut().expect("usage").estimated_cost = Some(0.006);
+            reply
+        });
+        let provider = Arc::new(ScriptedDualProvider::new(script.into()));
+        let (mut agent, _tmp) = make_agent(provider.clone(), false);
+        agent.config.max_cost_usd = Some(0.01);
+        agent.config.session_id = Some("fixture".into());
+        let budget = tempfile::tempdir().expect("tempdir");
+        let agent = agent.with_session_budget_root(budget.path().into());
+        let result = run_in_mode(&agent, streaming).await;
+        assert!(!result.finished_naturally);
+        assert_eq!(checked_requests(&provider), 2);
+        assert_one_reply(&result, "Part one\npart two");
+        assert!(result
+            .messages
+            .last()
+            .and_then(|m| m.content.as_deref())
+            .is_some_and(|note| note.starts_with("Cost guard tripped")));
+        assert!((result.session_cost_usd.expect("priced") - 0.012).abs() < 1e-9);
+        let stored = crate::SessionPersistence::new(budget.path())
+            .session_spend_usd("fixture")
+            .expect("stored spend");
+        assert!((stored - 0.012).abs() < 1e-9, "{stored}");
+    }
 }

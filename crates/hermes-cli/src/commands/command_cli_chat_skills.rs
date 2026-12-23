@@ -393,7 +393,7 @@ pub async fn handle_cli_chat_with_output(
 /// The exit code and stderr line when a limit set by `--max-turns` or `--max-cost` stopped the
 /// run (3), when `--max-cost` could not stop it because the run was priced at $0 (1), or when a
 /// cost cap set only in config stopped it (0, with the guard's note, as the reply printed may be
-/// partial). The
+/// partial). A reply still cut off at the output limit is also a limit stop (3). The
 /// loop's own checks stop it; this reads which one did. A flag replaces the config value, so a
 /// set flag is the limit the loop enforced. The turn stop is known by the notice it adds, so a
 /// run another guard ended on the same turn count (invalid tools, the tool-loop guard) keeps
@@ -429,6 +429,9 @@ fn run_limit_stop(
             3,
             format!("Stopped: --max-cost {usd} reached (estimated spend ${spent:.4})."),
         ));
+    }
+    if let Some(notice) = result.cut_reply_notice() {
+        return Some((3, notice.to_string()));
     }
     result
         .messages

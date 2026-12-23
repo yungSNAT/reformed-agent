@@ -570,6 +570,7 @@ pub struct AgentConfig {
     pub invalid_tool_json_max_retries: u32,
 
     /// Max retries when streaming assembles truncated tool arguments (`finish_reason=length` parity).
+    /// Also the most extra requests for the rest of a text reply cut at the output limit.
     #[serde(default = "default_truncated_tool_call_max_retries")]
     pub truncated_tool_call_max_retries: u32,
 

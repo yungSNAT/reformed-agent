@@ -148,6 +148,32 @@ fn assistant_result(body: &str) -> AgentResult {
     }
 }
 
+#[tokio::test]
+async fn a_delivered_reply_says_when_it_is_cut_off() {
+    let dir = tempdir().unwrap();
+    let cfg = inbox_config_in(dir.path(), "prof-a", InboxLimits::default());
+    let (runner, _) = counted_inbox_runner(&cfg);
+    let owner = tg_owner("chat-1", "user-1");
+    let job = CronJob::new("0 9 * * *", "check status").with_owner(owner.clone());
+    let cut = AgentResult {
+        reply_cut_off: true,
+        ..assistant_result("part one")
+    };
+    runner
+        .deliver_result(&job, "run-cut", &cut, &inbox_deliver(), Some(&owner))
+        .await
+        .unwrap();
+
+    let store = CronInboxStore::open(&cfg.db_path, cfg.limits).unwrap();
+    let scope = InboxOwnerScope::from_validated_owner("prof-a", &owner).unwrap();
+    let items = store.list_for_owner(&scope, 10).unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(
+        items[0].output,
+        format!("part one\n\n[{}]", AgentResult::CUT_REPLY_NOTICE)
+    );
+}
+
 fn counted_inbox_runner(cfg: &InboxDeliveryConfig) -> (CronRunner, Arc<AtomicUsize>) {
     let ack_calls = Arc::new(AtomicUsize::new(0));
     let ack_counter = Arc::clone(&ack_calls);

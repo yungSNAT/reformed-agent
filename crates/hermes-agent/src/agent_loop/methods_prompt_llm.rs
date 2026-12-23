@@ -1,3 +1,6 @@
+/// Shown in the stream when a dropped connection is retried. It is not part of the reply.
+const STREAM_RECONNECT_MARKER: &str = "\n\n[connection dropped mid tool-call; reconnecting...]\n\n";
+
 impl AgentLoop {
     fn credential_pool_for_route<'a>(
         &'a self,
@@ -1145,10 +1148,7 @@ impl AgentLoop {
                             if should_retry_for_partial_tool {
                                 on_chunk(StreamChunk {
                                     delta: Some(hermes_core::StreamDelta {
-                                        content: Some(
-                                            "\n\n[connection dropped mid tool-call; reconnecting...]\n\n"
-                                                .to_string(),
-                                        ),
+                                        content: Some(STREAM_RECONNECT_MARKER.to_string()),
                                         tool_calls: None,
                                         extra: None,
                                     }),

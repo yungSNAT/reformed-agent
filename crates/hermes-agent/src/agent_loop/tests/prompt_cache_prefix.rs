@@ -252,3 +252,132 @@ async fn one_hour_tier_puts_its_ttl_on_every_breakpoint_and_never_sends_the_sett
         }
     }
 }
+
+fn anthropic_text_reply(text: &str, stop: &str, streaming: bool) -> wiremock::ResponseTemplate {
+    let ok = wiremock::ResponseTemplate::new(200);
+    if !streaming {
+        return ok.set_body_json(serde_json::json!({
+            "id": "msg_text", "type": "message", "role": "assistant", "model": "claude-test",
+            "content": [{"type": "text", "text": text}], "stop_reason": stop,
+            "usage": {"input_tokens": 10, "output_tokens": 5}
+        }));
+    }
+    let body: String = [
+        (
+            "content_block_delta",
+            serde_json::json!({"index": 0, "delta": {"type": "text_delta", "text": text}}),
+        ),
+        (
+            "message_delta",
+            serde_json::json!({"delta": {"stop_reason": stop}, "usage": {"output_tokens": 5}}),
+        ),
+        ("message_stop", serde_json::json!({})),
+    ]
+    .iter()
+    .map(|(kind, value)| format!("event: {kind}\ndata: {value}\n\n"))
+    .collect();
+    ok.set_body_raw(body, "text/event-stream")
+}
+
+/// One turn against a mock Anthropic server that cuts its first reply at `max_tokens`, then
+/// answers with `second`. Returns the result and the request bodies.
+async fn cut_anthropic_run(
+    streaming: bool,
+    second: wiremock::ResponseTemplate,
+) -> (AgentResult, Vec<serde_json::Value>) {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer};
+
+    let server = MockServer::start().await;
+    let post = || Mock::given(method("POST")).and(path("/v1/messages"));
+    // An exhausted mock stops matching, so the next one mounted answers.
+    post()
+        .respond_with(anthropic_text_reply("Part one", "max_tokens", streaming))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    post().respond_with(second).mount(&server).await;
+    let mut config = AgentConfig {
+        model: "anthropic:claude-test".to_string(),
+        api_mode: ApiMode::AnthropicMessages,
+        skip_memory: true,
+        skip_context_files: true,
+        ..AgentConfig::default()
+    };
+    let _home = isolate_route_learning_home(&mut config);
+    let provider = Arc::new(
+        crate::provider::AnthropicProvider::new("sk-ant-test")
+            .with_model("claude-test")
+            .with_base_url(server.uri()),
+    );
+    let agent = AgentLoop::new(config, Arc::new(ToolRegistry::new()), provider);
+    let messages = vec![Message::user("hi")];
+    let result = if streaming {
+        agent
+            .run_stream(messages, None, Some(Box::new(|_| {})))
+            .await
+    } else {
+        agent.run(messages, None).await
+    }
+    .expect("the text already received is kept");
+    let requests = server
+        .received_requests()
+        .await
+        .expect("recorded requests")
+        .iter()
+        .map(|request| serde_json::from_slice(&request.body).expect("request json"))
+        .collect();
+    (result, requests)
+}
+
+fn only_assistant_text(result: &AgentResult) -> &str {
+    let replies: Vec<&Message> = result
+        .messages
+        .iter()
+        .filter(|m| m.role == MessageRole::Assistant)
+        .collect();
+    assert_eq!(replies.len(), 1, "{replies:?}");
+    replies[0].content.as_deref().expect("text")
+}
+
+#[tokio::test]
+async fn a_cut_anthropic_reply_is_asked_for_the_rest_with_a_user_message_last() {
+    for streaming in [false, true] {
+        let second = anthropic_text_reply("part two", "end_turn", streaming);
+        let (result, requests) = cut_anthropic_run(streaming, second).await;
+        assert!(result.finished_naturally);
+        assert_eq!(only_assistant_text(&result), "Part one\npart two");
+        assert_eq!(requests.len(), 2);
+        let rows: Vec<_> = requests[1]["messages"]
+            .as_array()
+            .expect("messages")
+            .iter()
+            .map(|row| (&row["role"], &row["content"][0]["text"]))
+            .collect();
+        assert_eq!(rows.len(), 3, "{rows:?}");
+        assert_eq!(rows[0].0, "user");
+        assert!(
+            rows[1].0 == "assistant" && rows[1].1 == "Part one",
+            "{rows:?}"
+        );
+        assert!(
+            rows[2].0 == "user" && rows[2].1 == CONTINUE_CUT_REPLY,
+            "{rows:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_rejected_request_for_the_rest_keeps_the_cut_anthropic_reply() {
+    for streaming in [false, true] {
+        let second = wiremock::ResponseTemplate::new(400).set_body_json(serde_json::json!({
+            "type": "error",
+            "error": {"type": "invalid_request_error", "message": "fixture rejected"}
+        }));
+        let (result, requests) = cut_anthropic_run(streaming, second).await;
+        assert!(!result.finished_naturally);
+        assert_eq!(only_assistant_text(&result), "Part one");
+        assert!(result.reply_cut_off);
+        assert_eq!(requests.len(), 2);
+    }
+}

@@ -224,14 +224,26 @@ async fn call_streaming_attempt(
     params: &LlmAttemptParams<'_>,
     llm_span: &mut otel_genai::LlmSpanRecorder,
 ) -> LlmAttemptOutcome {
-    match agent
+    // A failed stream returns no text, but the user has already seen some of it.
+    let seen = Mutex::new(String::new());
+    let on_chunk = |chunk: StreamChunk| {
+        if let Some(text) = chunk.delta.as_ref().and_then(|d| d.content.as_deref()) {
+            if text != STREAM_RECONNECT_MARKER {
+                seen.lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push_str(text);
+            }
+        }
+        (driver.on_chunk)(chunk);
+    };
+    let outcome = match agent
         .collect_stream_llm_response(
             &state.ctx,
             &state.tool_schemas,
             params.turn_runtime_route,
             params.active_model,
             params.max_tokens,
-            &*driver.on_chunk,
+            &on_chunk,
         )
         .await
     {
@@ -256,13 +268,17 @@ async fn call_streaming_attempt(
             );
             LlmAttemptOutcome::EarlyReturn(Err(e))
         }
+    };
+    if matches!(outcome, LlmAttemptOutcome::EarlyReturn(Err(_))) {
+        state.extend_cut_reply(&seen.lock().unwrap_or_else(|e| e.into_inner()));
     }
+    outcome
 }
 
 fn handle_stream_interrupt(
     agent: &AgentLoop,
     state: &mut RunLoopState,
-    partial: LlmResponse,
+    mut partial: LlmResponse,
     llm_span: &mut otel_genai::LlmSpanRecorder,
 ) -> LlmAttemptOutcome {
     if let Some(ref u) = partial.usage {
@@ -275,6 +291,7 @@ fn handle_stream_interrupt(
             }
         }
     }
+    state.join_cut_reply(&mut partial.message);
     state.ctx.add_message(partial.message);
     LlmAttemptOutcome::EarlyReturn(Ok(state.graceful_interrupt(agent)))
 }
