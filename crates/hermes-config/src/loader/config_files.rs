@@ -29,11 +29,26 @@ pub(super) fn read_config_files(
     expand_env_refs: bool,
     mut skip: impl FnMut(&Path, ConfigError) -> Result<(), ConfigError>,
 ) -> Result<GatewayConfig, ConfigError> {
-    let mut files = Vec::new();
+    let (mut paths, mut files) = (vec![], vec![]);
     for path in CONFIG_FILES.map(|name| home.join(name)) {
         match read_config_file(&path, expand_env_refs) {
-            Ok(file) => files.extend(file),
+            Ok(file) => {
+                paths.extend(file.is_some().then_some(path));
+                files.extend(file);
+            }
             Err(err) => skip(&path, err)?,
+        }
+    }
+    // Only the highest file is refused for a limit of 0. One further down was hidden until each
+    // file came to count for what it names, so it must not stop start-up.
+    if let Some((_, below)) = files.split_last_mut() {
+        for (path, file) in paths.iter().zip(below) {
+            for name in file.drop_zero_limits() {
+                tracing::warn!(
+                    "Ignoring {name} in {}: it must be greater than 0",
+                    path.display()
+                );
+            }
         }
     }
     merge_configs(&files).map_err(yaml_to_config_error)
