@@ -718,6 +718,73 @@ llm_providers:
         );
     }
 
+    #[test]
+    fn hermes_warning_covers_only_the_nous_hermes_3_and_4_models() {
+        for model in [
+            "NousResearch/Hermes-3-Llama-3.1-70B",
+            "NousResearch/Hermes-3-Llama-3.1-405B",
+            "hermes-3",
+            "Hermes-3",
+            "hermes-4",
+            "hermes-4-405b",
+            "hermes_4_70b",
+            "openrouter/hermes3:70b",
+            "openrouter/nousresearch/hermes-4-405b",
+            "NousResearch/Hermes3",
+            "hermes-3.1",
+        ] {
+            assert_eq!(
+                hermes_model_warning(model),
+                Some(HERMES_MODEL_WARNING),
+                "{model}"
+            );
+        }
+        for model in [
+            "hermes-brain:qwen3-14b-ctx16k",
+            "hermes-30b",
+            "qwen3:14b",
+            "claude-opus-4-6",
+            "",
+        ] {
+            assert_eq!(hermes_model_warning(model), None, "{model}");
+        }
+    }
+
+    #[tokio::test]
+    async fn model_switch_command_warns_about_a_nous_hermes_chat_model() {
+        let _lock = test_env_lock::lock_async().await;
+        let tmp = tempdir().expect("tempdir");
+        let _home_guard = TempHomeGuard::new(tmp.path());
+        let mut app = build_test_app_with_stream(tmp.path()).await;
+        // The provider's own name must not trigger the warning.
+        Arc::make_mut(&mut app.config).llm_providers.insert(
+            "hermes-4".to_string(),
+            LlmProviderConfig {
+                models: vec![
+                    "NousResearch/Hermes-4-405B".to_string(),
+                    "deepseek-chat".to_string(),
+                ],
+                discover_models: false,
+                ..LlmProviderConfig::default()
+            },
+        );
+
+        for (model, warns) in [
+            ("NousResearch/Hermes-4-405B", true),
+            ("deepseek-chat", false),
+        ] {
+            handle_model_command(&mut app, &[model, "--provider", "hermes-4"])
+                .await
+                .expect("model switch");
+            let out = latest_ui_assistant_text(&app);
+            assert!(
+                out.contains(&format!("Model switched to: hermes-4:{model}")),
+                "{out}"
+            );
+            assert_eq!(out.contains(HERMES_MODEL_WARNING), warns, "{out}");
+        }
+    }
+
     #[tokio::test]
     async fn model_switch_command_failure_does_not_commit_or_claim_success() {
         let _lock = test_env_lock::lock_async().await;

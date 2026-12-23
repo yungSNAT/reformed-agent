@@ -701,6 +701,20 @@ async fn pick_model_for_provider(
     Ok(finalize_model_switch(app, &guarded, note, None, warning))
 }
 
+const HERMES_MODEL_WARNING: &str = "Nous Research Hermes 3 & 4 models are NOT agentic and are not designed for use with Reformed Agent. They lack the tool-calling capabilities required for agent workflows. Consider using an agentic model instead (Claude, GPT, Gemini, DeepSeek, etc.).";
+
+// Only the Nous Research chat families: a bare "hermes" also names local models
+// that can call tools, such as `hermes-brain:qwen3-14b-ctx16k`.
+static NOUS_HERMES_CHAT_MODEL: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+    Regex::new(r"(?i)(?:^|[/:])hermes[-_ ]?[34](?:[-_.:]|$)").expect("valid Hermes model pattern")
+});
+
+fn hermes_model_warning(model_id: &str) -> Option<&'static str> {
+    NOUS_HERMES_CHAT_MODEL
+        .is_match(model_id)
+        .then_some(HERMES_MODEL_WARNING)
+}
+
 fn finalize_model_switch(
     app: &mut App,
     guarded: &str,
@@ -715,6 +729,10 @@ fn finalize_model_switch(
     if let Some(n) = note {
         msg.push('\n');
         msg.push_str(&n);
+    }
+    if let Some(warning) = hermes_model_warning(split_provider_model(guarded).1) {
+        msg.push('\n');
+        msg.push_str(warning);
     }
     if let Some(req) = requirements {
         msg.push('\n');
