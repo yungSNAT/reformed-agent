@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use super::EP_SEND_MESSAGE;
 use crate::adapter::{build, BasePlatformAdapter};
-use crate::platforms::unconfirmed::{may_have_arrived, unconfirmed_send};
+use crate::platforms::unconfirmed::{may_have_arrived, never_arrived, unconfirmed_send};
 
 /// Shorter than the 15 s send deadline. That deadline alone would not show whether a request
 /// that ran out of time had connected.
@@ -28,10 +28,10 @@ fn after_connecting(endpoint: &str, reason: String) -> GatewayError {
     }
 }
 
-/// Map a request that got no reply. A redirect to another host is not followed, so nothing arrived.
+/// Map a request that got no reply.
 pub(super) fn request_error(endpoint: &str, error: &reqwest::Error) -> GatewayError {
     let reason = format!("weixin POST {endpoint}: {error}");
-    if error.is_connect() || error.is_builder() || error.is_redirect() {
+    if never_arrived(error) {
         GatewayError::ConnectionFailed(reason)
     } else {
         after_connecting(endpoint, reason)

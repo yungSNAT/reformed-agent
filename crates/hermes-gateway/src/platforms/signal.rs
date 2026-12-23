@@ -17,6 +17,7 @@ use crate::adapter::{AdapterProxyConfig, BasePlatformAdapter};
 use crate::platforms::helpers::download_media_url;
 use crate::platforms::send_limit::platform_wait;
 use crate::platforms::signal_rate_limit;
+use crate::platforms::unconfirmed::{describe_lost_reply, may_have_arrived};
 
 // ---------------------------------------------------------------------------
 // Incoming message types
@@ -209,7 +210,9 @@ impl SignalAdapter {
             .json(&body)
             .send()
             .await
-            .map_err(|e| GatewayError::SendFailed(format!("Signal attachment send failed: {e}")))?;
+            .map_err(|e| {
+                GatewayError::SendFailed(describe_lost_reply("Signal attachment send failed", e))
+            })?;
 
         if !resp.status().is_success() {
             let text = resp.text().await.unwrap_or_default();
@@ -557,6 +560,7 @@ impl PlatformAdapter for SignalAdapter {
             .await
         {
             Ok(()) => Ok(()),
+            Err(err) if may_have_arrived(&err) => Err(err),
             Err(err) => {
                 warn!(
                     image_url = %image_url,
@@ -581,6 +585,7 @@ impl PlatformAdapter for SignalAdapter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::link_fallback_tests::check_link_fallback;
     use crate::platforms::send_limit::{counted_from, limit_send};
     use serde_json::json;
     use wiremock::matchers::{body_partial_json, method, path};
@@ -865,6 +870,19 @@ mod tests {
             ("a**b".into(), vec!["0:4:ITALIC".into()])
         );
         assert_eq!(markdown_to_signal("_a__").0, "_a__");
+    }
+
+    #[tokio::test]
+    async fn an_image_that_may_have_arrived_is_not_repeated_as_a_link() {
+        check_link_fallback("/v2/send", "/v2/send", |api_url, proxy| {
+            SignalAdapter::new(SignalConfig {
+                phone_number: "+15551234567".into(),
+                api_url,
+                proxy,
+            })
+            .unwrap()
+        })
+        .await;
     }
 
     #[tokio::test]

@@ -14,6 +14,7 @@ use hermes_core::traits::{image_fallback_text, ParseMode, PlatformAdapter};
 use crate::adapter::{AdapterProxyConfig, BasePlatformAdapter};
 use crate::platforms::helpers::download_media_url;
 use crate::platforms::remote_image::*;
+use crate::platforms::unconfirmed::{describe_lost_reply, may_have_arrived};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BlueBubblesConfig {
@@ -164,7 +165,10 @@ impl PlatformAdapter for BlueBubblesAdapter {
             .send()
             .await
             .map_err(|e| {
-                GatewayError::SendFailed(format!("BlueBubbles attachment send failed: {e}"))
+                GatewayError::SendFailed(describe_lost_reply(
+                    "BlueBubbles attachment send failed",
+                    e,
+                ))
             })?;
 
         if !resp.status().is_success() {
@@ -230,6 +234,7 @@ impl PlatformAdapter for BlueBubblesAdapter {
 
         match send_result {
             Ok(()) => Ok(()),
+            Err(err) if may_have_arrived(&err) => Err(err),
             Err(err) => {
                 warn!(
                     image_url = %image_url,
@@ -254,6 +259,7 @@ impl PlatformAdapter for BlueBubblesAdapter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::link_fallback_tests::check_link_fallback;
 
     #[tokio::test]
     async fn local_bridge_sends_attachments_and_reports_rejected_messages() {
@@ -336,6 +342,20 @@ mod tests {
         );
         adapter.stop().await.unwrap();
         assert!(!adapter.is_running());
+    }
+
+    #[tokio::test]
+    async fn an_image_that_may_have_arrived_is_not_repeated_as_a_link() {
+        let paths = ("/api/v1/message/attachment", "/api/v1/message/text");
+        check_link_fallback(paths.0, paths.1, |server_url, proxy| {
+            BlueBubblesAdapter::new(BlueBubblesConfig {
+                server_url,
+                password: "fixture".into(),
+                proxy,
+            })
+            .unwrap()
+        })
+        .await;
     }
 
     #[test]

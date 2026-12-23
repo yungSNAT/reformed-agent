@@ -44,6 +44,19 @@ pub mod voice_mixer;
     reason = "adapter suites that use it sit behind platform features"
 )]
 mod conformance;
+#[cfg(all(
+    test,
+    any(
+        feature = "bluebubbles",
+        feature = "mattermost",
+        feature = "qqbot",
+        feature = "signal",
+        feature = "wecom",
+        feature = "wecom-callback",
+    )
+))]
+#[path = "tests/link_fallback.rs"]
+mod link_fallback_tests;
 #[cfg(test)]
 #[path = "tests/support.rs"]
 mod test_support;
