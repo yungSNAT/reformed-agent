@@ -206,16 +206,18 @@ fn parse_openai_message(message_obj: &Value) -> Message {
     let content = message_obj
         .get("content")
         .and_then(|c| c.as_str())
-        .unwrap_or("")
-        .to_string();
+        .unwrap_or("");
+    let (content, hidden) = think_scrubber::split_reasoning(content);
     let role = message_obj
         .get("role")
         .and_then(|r| r.as_str())
         .unwrap_or("assistant");
-    let reasoning_content = message_obj
+    let native = message_obj
         .get("reasoning_content")
         .and_then(|r| r.as_str())
+        .filter(|text| hidden.is_empty() || !text.trim().is_empty())
         .map(str::to_string);
+    let reasoning_content = native.or_else(|| (!hidden.is_empty()).then_some(hidden));
     Message {
         role: parse_openai_message_role(role),
         content: Some(content),

@@ -399,3 +399,35 @@ async fn loopback_provider_limits_chunked_completion_without_content_length() {
     assert!(matches!(error, AgentError::LlmApi(message) if message == "Completion response exceeded its size limit."));
     server.await.unwrap();
 }
+
+#[test]
+fn inline_reasoning_moves_out_of_whole_replies() {
+    for (content, native, visible, reasoning) in [
+        ("<think>plan</think>\n\nDone", None, "Done", Some("plan")),
+        ("<think>plan", None, "", Some("plan")),
+        (
+            "<think>plan</think>Done",
+            Some("server plan"),
+            "Done",
+            Some("server plan"),
+        ),
+        ("<think>plan</think>Done", Some(""), "Done", Some("plan")),
+        ("<think>\n</think>Done", None, "Done", None),
+        // Guards: a reply without inline reasoning is unchanged.
+        ("a < b", Some(""), "a < b", Some("")),
+        ("reasoning</think>Done", None, "reasoning</think>Done", None),
+    ] {
+        let mut message = serde_json::json!({ "role": "assistant", "content": content });
+        if let Some(native) = native {
+            message["reasoning_content"] = native.into();
+        }
+        let json = serde_json::json!({ "choices": [{ "message": message }] });
+        let parsed = parse_openai_response(&json).unwrap().message;
+        assert_eq!(parsed.content.as_deref(), Some(visible), "{content:?}");
+        assert_eq!(
+            parsed.reasoning_content.as_deref(),
+            reasoning,
+            "{content:?}"
+        );
+    }
+}

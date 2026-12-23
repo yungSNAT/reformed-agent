@@ -951,3 +951,91 @@ fn opencode_go_kimi_falls_back_to_the_thinking_switch_without_a_known_effort() {
         assert_eq!(body, serde_json::json!({"thinking": {"type": state}}));
     }
 }
+
+fn sent_messages(base_url: &str, messages: &[Message]) -> Value {
+    let provider = GenericProvider::new(base_url, "key", "fixture-model");
+    let mut body = provider.chat_request_body(ChatRequestParams {
+        messages,
+        tools: &[],
+        max_tokens: None,
+        temperature: None,
+        effective_model: "fixture-model",
+        extra_body: None,
+        stream: false,
+    });
+    body["messages"].take()
+}
+
+fn reply_with_reasoning(content: &str, reasoning: &str) -> Message {
+    let mut message = Message::assistant(content);
+    message.reasoning_content = Some(reasoning.to_string());
+    message
+}
+
+const LOCAL_SERVER_URL: &str = "http://127.0.0.1:8080/v1";
+
+#[test]
+fn reasoning_only_replies_never_sit_beside_another_assistant_message() {
+    let user = || Message::user("hello");
+    let first = || reply_with_reasoning("", "first plan");
+    let second = || reply_with_reasoning("", "second plan");
+    let user_sent = serde_json::json!({ "role": "user", "content": "hello" });
+    let answer_sent = serde_json::json!({ "role": "assistant", "content": "Answer" });
+    let second_sent = serde_json::json!({
+        "role": "assistant", "content": "", "reasoning_content": "second plan"
+    });
+
+    assert_eq!(
+        sent_messages(LOCAL_SERVER_URL, &[user(), first(), second()]),
+        serde_json::json!([user_sent, second_sent])
+    );
+    assert_eq!(
+        sent_messages(
+            LOCAL_SERVER_URL,
+            &[user(), first(), Message::assistant("Answer"), user()]
+        ),
+        serde_json::json!([user_sent, answer_sent, user_sent])
+    );
+    assert_eq!(
+        sent_messages(
+            LOCAL_SERVER_URL,
+            &[user(), Message::assistant("Answer"), second()]
+        ),
+        serde_json::json!([user_sent, answer_sent])
+    );
+}
+
+#[test]
+fn hosts_without_a_reasoning_field_are_sent_no_reasoning() {
+    let messages = [
+        Message::user("hello"),
+        reply_with_reasoning("", "plan"),
+        Message::user("again"),
+        reply_with_reasoning("Answer", "plan"),
+        Message::user("thanks"),
+    ];
+    for base_url in [
+        "https://api.mistral.ai/v1",
+        "https://api.groq.com/openai/v1",
+        "https://api.cerebras.ai/v1",
+        "https://api.sambanova.ai/v1",
+        "https://api.hunyuan.cloud.tencent.com/v1",
+    ] {
+        assert_eq!(
+            sent_messages(base_url, &messages),
+            serde_json::json!([
+                { "role": "user", "content": "hello\n\nagain" },
+                { "role": "assistant", "content": "Answer" },
+                { "role": "user", "content": "thanks" },
+            ]),
+            "{base_url}"
+        );
+    }
+    // Guard: every other host keeps the field.
+    for base_url in [LOCAL_SERVER_URL, "https://notgroq.com/v1"] {
+        let sent = sent_messages(base_url, &messages);
+        assert_eq!(sent.as_array().unwrap().len(), messages.len(), "{base_url}");
+        assert_eq!(sent[1]["reasoning_content"], "plan", "{base_url}");
+        assert_eq!(sent[3]["reasoning_content"], "plan", "{base_url}");
+    }
+}

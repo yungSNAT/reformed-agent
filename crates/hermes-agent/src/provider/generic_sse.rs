@@ -11,6 +11,7 @@ use hermes_core::{
     UsageStats,
 };
 
+use super::think_scrubber::ThinkScrubber;
 use super::{
     mark_if_rate_limited, resolve_openai_compatible_dynamic_wire_model, ChatRequestParams,
     GenericProvider, SseEvents,
@@ -342,6 +343,7 @@ pub(super) fn stream_chat_completion(
             }
         };
 
+        let mut scrubber = ThinkScrubber::default();
         while let Some(event_block) = events.next().await {
             let event_block = match event_block {
                 Ok(block) => block,
@@ -352,15 +354,21 @@ pub(super) fn stream_chat_completion(
             };
             let parsed = parse_openai_sse_block(&event_block);
             for chunk in parsed.chunks {
-                yield Ok(chunk);
+                yield Ok(scrubber.scrub(chunk));
             }
             if parsed.done {
+                if let Some(chunk) = scrubber.tail_chunk() {
+                    yield Ok(chunk);
+                }
                 return;
             }
         }
 
         let parsed = parse_openai_sse_block(&events.rest());
         for chunk in parsed.chunks {
+            yield Ok(scrubber.scrub(chunk));
+        }
+        if let Some(chunk) = scrubber.tail_chunk() {
             yield Ok(chunk);
         }
     }
