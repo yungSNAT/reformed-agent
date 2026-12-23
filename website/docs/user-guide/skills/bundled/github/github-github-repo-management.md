@@ -31,7 +31,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# GitHub Repository Management
+## GitHub Repository Management
 
 Create, clone, fork, configure, and manage GitHub repositories. Each section shows `gh` first, then the `git` + `curl` fallback.
 

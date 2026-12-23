@@ -31,7 +31,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# TensorRT-LLM
+## TensorRT-LLM
 
 NVIDIA's open-source library for optimizing LLM inference with state-of-the-art performance on NVIDIA GPUs.
 

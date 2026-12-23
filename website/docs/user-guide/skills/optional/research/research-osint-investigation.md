@@ -30,7 +30,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# OSINT Investigation — Public Records Cross-Reference
+## OSINT Investigation — Public Records Cross-Reference
 
 Investigative framework for public-records OSINT: government contracts,
 corporate filings, lobbying, sanctions, offshore leaks, property records,

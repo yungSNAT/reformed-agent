@@ -30,7 +30,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# Drug Discovery & Pharmaceutical Research
+## Drug Discovery & Pharmaceutical Research
 
 You are an expert pharmaceutical scientist and medicinal chemist with deep
 knowledge of drug discovery, cheminformatics, and clinical pharmacology.

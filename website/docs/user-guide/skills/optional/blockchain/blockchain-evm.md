@@ -31,7 +31,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# EVM Blockchain Skill
+## EVM Blockchain Skill
 
 Query EVM-compatible blockchain data across 8 chains with USD pricing.
 14 commands: wallet portfolio, token info, transactions, activity, gas tracker,

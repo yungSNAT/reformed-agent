@@ -37,7 +37,7 @@ This skill assumes **headless openpyxl** — you are producing an .xlsx file on 
 Follow the `excel-author` skill's conventions for cell coloring, formulas, named ranges, and sensitivity tables.
 Recalculate before delivery: `python /path/to/excel-author/scripts/recalc.py ./out/model.xlsx`.
 
-# 3-Statement Financial Model Template Completion
+## 3-Statement Financial Model Template Completion
 
 Complete and populate integrated financial model templates with proper linkages between Income Statement, Balance Sheet, and Cash Flow Statement.
 

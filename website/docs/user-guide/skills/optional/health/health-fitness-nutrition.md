@@ -29,7 +29,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# Fitness & Nutrition
+## Fitness & Nutrition
 
 Expert fitness coach and sports nutritionist skill. Two data sources
 plus offline calculators — everything a gym-goer needs in one place.

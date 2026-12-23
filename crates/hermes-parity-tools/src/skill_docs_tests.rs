@@ -99,6 +99,14 @@ fn relative_links_and_catalog_rows_match_source_layout() {
 }
 
 #[test]
+fn body_h1_is_lowered_outside_code_blocks() {
+    assert_eq!(
+        mdx_escape_body("# A\n\n```sh\n# note\n```\n# B\n#C\n## D", &tag()),
+        "## A\n\n```sh\n# note\n```\n## B\n#C\n## D"
+    );
+}
+
+#[test]
 fn body_h1_is_dropped_only_when_it_repeats_the_page_title() {
     assert_eq!(
         drop_title_h1("#  notion \n\nText\n# Notion", "Notion"),

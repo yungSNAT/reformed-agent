@@ -29,7 +29,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# embedding-atlas
+## embedding-atlas
 
 Apple's `embedding-atlas` provides interactive visualizations for large embedding
 datasets with metadata filtering, nearest-neighbor lookup, and fast WebGPU-first

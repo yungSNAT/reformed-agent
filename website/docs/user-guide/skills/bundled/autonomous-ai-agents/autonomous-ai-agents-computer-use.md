@@ -30,7 +30,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# Computer Use (universal, any-model, cross-platform)
+## Computer Use (universal, any-model, cross-platform)
 
 You have a `computer_use` tool that drives the user's desktop in the
 **background** — your actions do NOT move the user's cursor, steal

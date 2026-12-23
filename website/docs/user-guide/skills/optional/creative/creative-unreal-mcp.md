@@ -31,7 +31,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# Unreal Engine MCP Skill
+## Unreal Engine MCP Skill
 
 Companion skill for the `unreal-engine` entry in the Hermes MCP catalog. The
 MCP server (Epic's official, experimental "Unreal MCP" plugin, internal id

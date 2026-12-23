@@ -31,7 +31,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# Qdrant - Vector Similarity Search Engine
+## Qdrant - Vector Similarity Search Engine
 
 High-performance vector database written in Rust for production RAG and semantic search.
 

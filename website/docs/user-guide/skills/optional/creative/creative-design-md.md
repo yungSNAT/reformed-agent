@@ -29,7 +29,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# DESIGN.md
+## DESIGN.md
 
 `DESIGN.md` is an open format from Google (`google-labs-code/design.md`) that
 combines machine-readable design tokens with human-readable guidance in one

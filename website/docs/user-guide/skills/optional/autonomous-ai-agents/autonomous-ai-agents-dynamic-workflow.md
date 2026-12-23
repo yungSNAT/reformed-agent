@@ -31,7 +31,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# Dynamic Workflow Skill
+## Dynamic Workflow Skill
 
 Runs large fan-out work as a workflow: the plan, the loop and every intermediate
 result live in a script and on disk, so the parent's context holds only verified

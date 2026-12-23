@@ -31,7 +31,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# QMD — Query Markup Documents
+## QMD — Query Markup Documents
 
 Local, on-device search engine for personal knowledge bases. Indexes markdown
 notes, meeting transcripts, documentation, and any text-based files, then

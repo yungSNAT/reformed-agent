@@ -26,7 +26,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# Domain Intelligence — Passive OSINT
+## Domain Intelligence — Passive OSINT
 
 Passive domain reconnaissance using only Python stdlib.
 **Zero dependencies. Zero API keys. Works on Linux, macOS, and Windows.**

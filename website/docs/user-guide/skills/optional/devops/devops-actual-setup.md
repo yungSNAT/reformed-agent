@@ -30,7 +30,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# Actual Computer Setup Skill
+## Actual Computer Setup Skill
 
 Sets up [actual.inc](https://actual.inc) (Actual Computer) as a Hermes inference
 provider. Actual turns the user's own hardware into a private inference cluster

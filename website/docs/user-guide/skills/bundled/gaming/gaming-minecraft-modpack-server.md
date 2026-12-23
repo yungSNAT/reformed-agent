@@ -26,7 +26,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# Minecraft Modpack Server Setup
+## Minecraft Modpack Server Setup
 
 ## When to use
 - User wants to set up a modded Minecraft server from a server pack zip

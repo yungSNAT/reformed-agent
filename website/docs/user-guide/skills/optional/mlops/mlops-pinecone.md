@@ -31,7 +31,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# Pinecone - Managed Vector Database
+## Pinecone - Managed Vector Database
 
 The vector database for production AI applications.
 

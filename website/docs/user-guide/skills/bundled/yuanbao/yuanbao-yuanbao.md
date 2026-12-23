@@ -28,7 +28,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# Yuanbao Group Interaction
+## Yuanbao Group Interaction
 
 ## CRITICAL: How Messaging Works
 

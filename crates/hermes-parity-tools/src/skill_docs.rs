@@ -206,8 +206,14 @@ fn escape_text(text: &str, tag: &Regex) -> String {
     out
 }
 
-/// Escapes MDX metacharacters outside fenced code blocks and wraps fenced
-/// blocks holding box-drawing characters in ascii-guard ignore markers.
+/// The page title is the only H1, so an H1 in the text becomes an H2.
+fn lower_h1(text: &str) -> String {
+    format!("\n{text}").replace("\n# ", "\n## ")[1..].to_string()
+}
+
+/// Escapes MDX metacharacters and lowers H1 headings outside fenced code
+/// blocks, and wraps fenced blocks holding box-drawing characters in
+/// ascii-guard ignore markers.
 fn mdx_escape_body(body: &str, tag: &Regex) -> String {
     let mut segments: Vec<(bool, String)> = Vec::new();
     let mut buf: Vec<&str> = Vec::new();
@@ -245,7 +251,7 @@ fn mdx_escape_body(body: &str, tag: &Regex) -> String {
             if *code {
                 wrap_ascii_art(text)
             } else {
-                escape_text(text, tag)
+                lower_h1(&escape_text(text, tag))
             }
         })
         .collect::<Vec<_>>()

@@ -30,7 +30,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# Solana Blockchain Skill
+## Solana Blockchain Skill
 
 Query Solana on-chain data enriched with USD pricing via CoinGecko.
 8 commands: wallet portfolio, token info, transactions, activity, NFTs,

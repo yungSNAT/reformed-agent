@@ -37,7 +37,7 @@ This skill assumes **headless openpyxl** — you are producing an .xlsx file on 
 Follow the `excel-author` skill's conventions for cell coloring, formulas, named ranges, and sensitivity tables.
 Recalculate before delivery: `python /path/to/excel-author/scripts/recalc.py ./out/model.xlsx`.
 
-# Comparable Company Analysis
+## Comparable Company Analysis
 
 ## ⚠️ CRITICAL: Data Source Priority (READ FIRST)
 

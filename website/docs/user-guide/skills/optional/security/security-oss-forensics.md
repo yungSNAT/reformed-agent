@@ -29,7 +29,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# OSS Security Forensics Skill
+## OSS Security Forensics Skill
 
 A 7-phase multi-agent investigation framework for researching open-source supply chain attacks.
 Adapted from RAPTOR's forensics system. Covers GitHub Archive, Wayback Machine, GitHub API,

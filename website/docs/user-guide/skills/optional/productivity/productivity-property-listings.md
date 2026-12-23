@@ -30,7 +30,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# Property Listings Skill
+## Property Listings Skill
 
 Present researched properties as browsable cards in the Hermes desktop transcript.
 This is a presentation recipe, not a listing search service or an investment valuation.
