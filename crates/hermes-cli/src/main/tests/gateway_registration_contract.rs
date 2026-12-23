@@ -67,6 +67,7 @@ async fn gateway_registration_skips_incomplete_configs_and_keeps_configured_adap
             "email",
             "sms",
             "homeassistant",
+            "line",
             "ntfy",
             "webhook",
         ]
@@ -80,6 +81,14 @@ async fn gateway_registration_skips_incomplete_configs_and_keeps_configured_adap
         .expect("skip incomplete adapters");
     assert!(gateway.adapter_names().await.is_empty());
     assert!(sidecars.is_empty());
+    register_gateway_adapters(
+        &hermes_config::GatewayConfig::default(),
+        gateway.clone(),
+        &mut sidecars,
+    )
+    .await
+    .expect("skip empty config");
+    assert!(gateway.adapter_names().await.is_empty());
 
     let value = "plain-local-fixture";
     let loopback = "http://127.0.0.1:1";
@@ -205,6 +214,18 @@ async fn gateway_registration_skips_incomplete_configs_and_keeps_configured_adap
             }),
         ),
         (
+            "line",
+            "line",
+            cfg!(feature = "gateway-line"),
+            serde_json::json!({
+                "token": value,
+                "extra": {
+                    "channel_secret": "fixture-line-secret",
+                    "api_base_url": loopback,
+                },
+            }),
+        ),
+        (
             "ntfy",
             "ntfy",
             cfg!(feature = "gateway-ntfy"),
@@ -321,6 +342,22 @@ async fn gateway_registration_skips_incomplete_configs_and_keeps_configured_adap
             expected.push(registered_name.to_string());
         }
     }
+    let mut disabled = config.clone();
+    for platform in disabled.platforms.values_mut() {
+        platform.enabled = false;
+    }
+    register_gateway_adapters(&disabled, gateway.clone(), &mut sidecars)
+        .await
+        .expect("skip explicitly disabled adapters");
+    assert!(
+        gateway.adapter_names().await.is_empty(),
+        "registered a disabled adapter"
+    );
+    assert!(
+        sidecars.is_empty(),
+        "spawned a sidecar for a disabled adapter"
+    );
+
     // Registration must leave every adapter unstarted.
     register_gateway_adapters(&config, gateway.clone(), &mut sidecars)
         .await
