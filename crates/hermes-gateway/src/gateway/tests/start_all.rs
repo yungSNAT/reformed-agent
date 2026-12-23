@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::{capture_logs, test_adapter, Messages};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// Fails its first `failures` starts, then runs.
@@ -10,8 +11,7 @@ struct StartAdapter {
     sent: Mutex<Vec<String>>,
 }
 
-#[async_trait]
-impl PlatformAdapter for StartAdapter {
+test_adapter!(StartAdapter {
     async fn start(&self) -> Result<(), GatewayError> {
         if self.starts.fetch_add(1, Ordering::SeqCst) < self.failures {
             return Err(GatewayError::ConnectionFailed("start refused".into()));
@@ -35,24 +35,6 @@ impl PlatformAdapter for StartAdapter {
         Ok(())
     }
 
-    async fn edit_message(
-        &self,
-        _chat_id: &str,
-        _message_id: &str,
-        _text: &str,
-    ) -> Result<(), GatewayError> {
-        Ok(())
-    }
-
-    async fn send_file(
-        &self,
-        _chat_id: &str,
-        _file_path: &str,
-        _caption: Option<&str>,
-    ) -> Result<(), GatewayError> {
-        Ok(())
-    }
-
     fn is_running(&self) -> bool {
         self.running.load(Ordering::SeqCst)
     }
@@ -60,7 +42,7 @@ impl PlatformAdapter for StartAdapter {
     fn platform_name(&self) -> &str {
         "start-test"
     }
-}
+});
 
 /// Registers one adapter per entry, named `p0`, `p1` and so on, with that many failing starts.
 async fn gateway_with(failures: &[usize]) -> (Gateway, Vec<Arc<StartAdapter>>) {
@@ -126,41 +108,6 @@ async fn start_all_fails_when_no_platform_starts() {
 async fn start_all_accepts_a_gateway_without_platforms() {
     let (gw, _) = gateway_with(&[]).await;
     gw.start_all().await.expect("cron and webhooks still run");
-}
-
-/// Collects the message of every event logged on the current thread.
-struct LogMessages(Arc<Mutex<Vec<String>>>);
-
-impl tracing::Subscriber for LogMessages {
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        event.record(
-            &mut |field: &tracing::field::Field, value: &dyn std::fmt::Debug| {
-                if field.name() == "message" {
-                    self.0.lock().unwrap().push(format!("{value:?}"));
-                }
-            },
-        );
-    }
-}
-
-type Messages = Arc<Mutex<Vec<String>>>;
-
-fn capture_logs() -> (Messages, tracing::subscriber::DefaultGuard) {
-    let messages = Messages::default();
-    let guard = tracing::subscriber::set_default(LogMessages(messages.clone()));
-    // Another test may already have logged from the same place with no subscriber.
-    tracing::callsite::rebuild_interest_cache();
-    (messages, guard)
 }
 
 fn starting_with(messages: &Messages, prefix: &str) -> Vec<String> {
