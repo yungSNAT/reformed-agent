@@ -763,35 +763,40 @@ async fn an_accepted_key_keeps_its_address_when_config_is_overwritten() {
     assert_eq!(deepseek.base_url.as_deref(), Some(saved.as_str()));
 }
 
+/// Runs `auth login` with a terminal for input and returns what it printed.
+#[cfg(unix)]
+async fn sign_in_at_a_terminal(home: &Path, platform: &str, answers: &[u8]) -> String {
+    // Refuses every tunnel, so no platform is reached.
+    let proxy = MockServer::start().await;
+    let (typing, terminal) = terminal_input();
+    let mut typing = tokio::fs::File::from_std(typing);
+    typing.write_all(answers).await.unwrap();
+    let run = isolated_hermes::isolated_hermes(home)
+        .env("HTTPS_PROXY", proxy.uri())
+        .args(["auth", "login", platform])
+        .stdin(terminal)
+        .output();
+    let output = tokio::time::timeout(Duration::from_secs(30), run)
+        .await
+        .expect("sign-in timed out")
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(output.status.success(), "{stdout}");
+    stdout
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn a_bot_token_typed_at_a_terminal_can_be_tested_before_it_is_saved() {
-    // Refuses every tunnel, so no platform is reached.
-    let proxy = MockServer::start().await;
     for (platform, label) in [
         ("telegram", "Telegram"),
         ("discord", "Discord"),
         ("slack", "Slack"),
     ] {
         let sandbox = tempfile::tempdir().unwrap();
-        let (typing, terminal) = terminal_input();
-        let mut typing = tokio::fs::File::from_std(typing);
         // Test the first token, type a second and keep it, then skip the other questions.
-        typing
-            .write_all(b"fixture-first-token\ny\nfixture-second-token\n\n\n\n\n")
-            .await
-            .unwrap();
-        let run = isolated_hermes::isolated_hermes(sandbox.path())
-            .env("HTTPS_PROXY", proxy.uri())
-            .args(["auth", "login", platform])
-            .stdin(terminal)
-            .output();
-        let output = tokio::time::timeout(Duration::from_secs(30), run)
-            .await
-            .expect("sign-in timed out")
-            .unwrap();
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(output.status.success(), "{stdout}");
+        let answers = b"fixture-first-token\ny\nfixture-second-token\n\n\n\n\n";
+        let stdout = sign_in_at_a_terminal(sandbox.path(), platform, answers).await;
         let question = format!("Test this token with {label} now?");
         assert!(stdout.contains(&question), "{stdout}");
         let failed = format!("Could not confirm the token. {label} could not be reached.");
@@ -805,6 +810,27 @@ async fn a_bot_token_typed_at_a_terminal_can_be_tested_before_it_is_saved() {
             Some("fixture-second-token")
         );
     }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_token_for_another_discord_address_is_saved_without_a_test() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let config_path = sandbox.path().join("hermes/config.yaml");
+    std::fs::create_dir_all(config_path.parent().unwrap()).unwrap();
+    let config = "platforms:\n  discord:\n    api_base_url: https://relay.example/api\n";
+    std::fs::write(&config_path, config).unwrap();
+
+    // Skips the 3 other questions. The spare lines let a wrongly offered test finish too.
+    let answers = b"fixture-token\n\n\n\n\n\n";
+    let stdout = sign_in_at_a_terminal(sandbox.path(), "discord", answers).await;
+
+    assert!(!stdout.contains("Test this token"), "{stdout}");
+    let config = hermes_config::load_user_config_file(&config_path).unwrap();
+    assert_eq!(
+        config.platforms["discord"].token.as_deref(),
+        Some("fixture-token")
+    );
 }
 
 #[cfg(unix)]

@@ -299,6 +299,17 @@ mod tests {
         );
     }
 
+    // Paused time skips to the timeout as soon as the request can only wait.
+    #[tokio::test(start_paused = true)]
+    async fn a_platform_that_never_answers_is_named() {
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let api = format!("http://{}", silent.local_addr().unwrap());
+        let (kept, output) = check(&api, Telegram, "y\n\n").await;
+        assert_eq!(kept, FIRST);
+        let reason = "Could not confirm the token. Telegram did not answer in time.";
+        assert!(output.contains(reason), "{output}");
+    }
+
     #[tokio::test]
     async fn nothing_is_sent_without_a_yes() {
         let server = MockServer::start().await;
