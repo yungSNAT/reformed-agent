@@ -164,3 +164,8 @@ test('the build holds the keyboard fixes for the search box', () => {
   }
   assert.match(readFileSync('build/index.html', 'utf8'), /<footer.*href="\/reformed-agent\/search"/s);
 });
+
+test('the build keeps the keyboard in the open phone menu', () => {
+  assert.ok(script.includes('.navbar-sidebar__close'));
+  assert.match(css, /\.navbar-sidebar__close\{[^}]*padding:\.75rem/);
+});
