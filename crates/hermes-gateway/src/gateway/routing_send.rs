@@ -644,7 +644,7 @@ impl Gateway {
         let messages = self.session_manager.get_messages(session_key).await;
         let running_tasks = self
             .background_tasks
-            .list_tasks()
+            .list_tasks(session_key)
             .into_iter()
             .filter(|(_, status, _)| *status == TaskStatus::Running)
             .count();
@@ -700,7 +700,7 @@ impl Gateway {
     ) -> Result<bool, GatewayError> {
         let trimmed = prompt.trim();
         if trimmed.eq_ignore_ascii_case("list") {
-            let tasks = self.background_tasks.list_tasks();
+            let tasks = self.background_tasks.list_tasks(session_key);
             let summary = if tasks.is_empty() {
                 "No background tasks.".to_string()
             } else {
@@ -715,7 +715,7 @@ impl Gateway {
             return Ok(true);
         }
         if let Some(task_id) = trimmed.strip_prefix("cancel ").map(str::trim) {
-            let ok = self.background_tasks.cancel(task_id);
+            let ok = self.background_tasks.cancel(session_key, task_id);
             let msg = if ok {
                 format!("Cancelled background task {}", task_id)
             } else {
@@ -726,12 +726,12 @@ impl Gateway {
             return Ok(true);
         }
         if let Some(task_id) = trimmed.strip_prefix("status ").map(str::trim) {
-            let msg = match self.background_tasks.get_status(task_id) {
+            let msg = match self.background_tasks.get_status(session_key, task_id) {
                 Some(TaskStatus::Running) => format!("Task {} is running", task_id),
                 Some(TaskStatus::Completed) => {
                     let result = self
                         .background_tasks
-                        .get_result(task_id)
+                        .get_result(session_key, task_id)
                         .unwrap_or_default();
                     format!("Task {} completed.\n{}", task_id, result)
                 }
@@ -762,7 +762,7 @@ impl Gateway {
             Self::python_async_task_id("bg")
         };
         self.background_tasks
-            .submit_with_id(task_id.clone(), trimmed.to_string())
+            .submit_with_id(task_id.clone(), session_key, trimmed.to_string())
             .map_err(GatewayError::Platform)?;
 
         let preview = Self::gateway_command_preview(trimmed);
@@ -777,7 +777,7 @@ impl Gateway {
         self.send_message(&incoming.platform, &incoming.chat_id, &ack, None)
             .await
             .inspect_err(|_| {
-                self.background_tasks.cancel(&task_id);
+                self.background_tasks.cancel(session_key, &task_id);
             })?;
         let manager = self.background_tasks.clone();
         let task_id_for_task = task_id.clone();

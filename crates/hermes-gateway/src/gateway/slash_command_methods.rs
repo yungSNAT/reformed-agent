@@ -872,9 +872,9 @@ impl Gateway {
                 Ok(true)
             }
             GatewayCommandResult::StopAgent(mut reply) => {
-                for (task_id, status, _) in self.background_tasks.list_tasks() {
+                for (task_id, status, _) in self.background_tasks.list_tasks(session_key) {
                     if status == TaskStatus::Running {
-                        let _ = self.background_tasks.cancel(&task_id);
+                        let _ = self.background_tasks.cancel(session_key, &task_id);
                     }
                 }
                 {
