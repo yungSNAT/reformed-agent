@@ -109,6 +109,16 @@ dd p + p {
   border-radius: 6px;
 }
 
+/* 1 file name to a line, when there are several. */
+.line {
+  display: block;
+}
+
+/* A flag such as `--all` does not break after its hyphens. */
+.whole {
+  white-space: nowrap;
+}
+
 .note {
   color: var(--muted);
   font-size: 0.9rem;
