@@ -28,14 +28,18 @@ pub fn files_allow_cloud(home: &Path) -> Result<bool, String> {
     Ok(allowed)
 }
 
-/// Fails when `HERMES_MANAGED_DIR` names a folder that may exist but cannot be examined. The
-/// loader goes on without it, which would drop its rule without a word.
+/// Fails when `HERMES_MANAGED_DIR` names something other than a folder, or a folder that may exist
+/// but cannot be examined. The loader goes on without it, which would drop its rule without a word.
 fn check_managed_folder() -> Result<(), String> {
     let Some(dir) = std::env::var_os(MANAGED_SCOPE_ENV).filter(|dir| !dir.is_empty()) else {
         return Ok(());
     };
     let dir = PathBuf::from(dir);
     match std::fs::metadata(&dir) {
+        Ok(found) if !found.is_dir() => Err(format!(
+            "HERMES_MANAGED_DIR must name a folder, and {} is not one",
+            dir.display()
+        )),
         // Windows gives a server that cannot be reached the kind `NotFound` too, so this goes by
         // the codes: 2 is a missing file on every system, and 3 a missing folder on Windows.
         Err(err) if !matches!(err.raw_os_error(), Some(2 | 3)) => Err(format!(
