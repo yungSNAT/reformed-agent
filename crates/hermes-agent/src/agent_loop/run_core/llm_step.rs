@@ -52,39 +52,10 @@ impl AgentLoop {
         if let Some(capped) = self.check_cost_guard(state, &response.message) {
             return LlmTurnOutcome::EarlyReturn(Ok(capped));
         }
-        if Self::has_nothing_to_show(state, &response.message) {
-            return LlmTurnOutcome::EarlyReturn(Err(self.finish_reasoning_only_exhausted(state)));
-        }
         LlmTurnOutcome::Response {
             response,
             turn_governor_runtime,
         }
-    }
-
-    fn has_nothing_to_show(state: &RunLoopState, message: &Message) -> bool {
-        state.last_content_with_tools.is_none()
-            && message.tool_calls.as_ref().is_none_or(Vec::is_empty)
-            && Self::is_reasoning_only(message)
-    }
-
-    fn finish_reasoning_only_exhausted(&self, state: &mut RunLoopState) -> AgentError {
-        let mut history = state.ctx.get_messages().to_vec();
-        while history
-            .last()
-            .is_some_and(|msg| msg.role == MessageRole::Assistant && Self::is_reasoning_only(msg))
-        {
-            history.pop();
-        }
-        self.memory_on_session_end(&history);
-        state.replay.record(
-            "session_end",
-            serde_json::json!({
-                "reason": "reasoning_only_exhausted",
-                "total_turns": state.total_turns,
-                "session_cost_usd": state.session_cost_usd,
-            }),
-        );
-        AgentError::LlmApi("The provider returned reasoning without a visible answer.".into())
     }
 
     fn prepare_turn_route_and_governor(
@@ -220,7 +191,7 @@ impl AgentLoop {
     ) -> SemanticLoopOutcome {
         let mut inner_empty = 0u32;
         let mut inner_thinking = 0u32;
-        let mut stream_attempt = true;
+        let mut inner_attempt = 0u32;
         let mut turn_usage_acc: Option<UsageStats> = None;
         loop {
             if self.interrupt.take_interrupt_graceful().is_some() {
@@ -233,7 +204,7 @@ impl AgentLoop {
                 turn_runtime_route,
                 active_model,
                 max_tokens,
-                stream_attempt,
+                inner_attempt,
                 api_start,
             };
             let r = match mode.call_llm_attempt(self, state, &params, llm_span).await {
@@ -242,6 +213,7 @@ impl AgentLoop {
                     return SemanticLoopOutcome::EarlyReturn(Box::new(early));
                 }
             };
+            inner_attempt = inner_attempt.saturating_add(1);
             self.accumulate_attempt_usage(state, &r, llm_span, &mut turn_usage_acc);
             if !self.should_retry_semantic_response(
                 state,
@@ -252,9 +224,6 @@ impl AgentLoop {
             ) {
                 return SemanticLoopOutcome::Ready(Box::new(r), turn_usage_acc);
             }
-            // A hidden-only stream still owes the caller its first visible answer.
-            // Other semantic retries (including reasoning_content-only) keep the blocking fallback.
-            stream_attempt = Self::only_thinking_blocks(&r.message);
         }
     }
 
@@ -277,19 +246,6 @@ impl AgentLoop {
         }
     }
 
-    fn only_thinking_blocks(message: &Message) -> bool {
-        message
-            .content
-            .as_deref()
-            .is_some_and(|text| text.contains('<'))
-            && !Self::assistant_visible_text_after_think_blocks(message)
-    }
-
-    fn is_reasoning_only(message: &Message) -> bool {
-        Self::only_thinking_blocks(message)
-            || (!Self::assistant_visible_text(message) && Self::assistant_has_reasoning(message))
-    }
-
     fn should_retry_semantic_response(
         &self,
         state: &mut RunLoopState,
@@ -304,19 +260,16 @@ impl AgentLoop {
             .tool_calls
             .as_ref()
             .is_some_and(|tc| !tc.is_empty());
-        let hidden = !has_tools && Self::only_thinking_blocks(&r.message);
         if self
             .config
             .max_cost_usd
             .is_some_and(|limit| spent_usd >= limit)
             || has_tools
-            || (Self::assistant_visible_text(&r.message)
-                && (!hidden || state.last_content_with_tools.is_some()))
-            || (state.last_content_with_tools.is_some() && Self::is_reasoning_only(&r.message))
+            || Self::assistant_visible_text(&r.message)
         {
             return false;
         }
-        let has_reasoning = hidden || Self::assistant_has_reasoning(&r.message);
+        let has_reasoning = Self::assistant_has_reasoning(&r.message);
         if has_reasoning && *inner_thinking < self.config.thinking_prefill_max_retries {
             *inner_thinking += 1;
             self.emit_status(

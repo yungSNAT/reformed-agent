@@ -1,10 +1,3 @@
-/// What a rollback restores: the history and how many completed files it covered.
-#[derive(Clone)]
-struct RunCheckpoint {
-    messages: Vec<Message>,
-    completed_files: usize,
-}
-
 /// Mutable per-run state shared across all phases of the unified agent loop.
 struct RunLoopState {
     ctx: ContextManager,
@@ -33,8 +26,7 @@ struct RunLoopState {
     spent_before_run_usd: f64,
     cost_warned: bool,
     forced_runtime_route: Option<TurnRuntimeRoute>,
-    completed_files: Vec<CompletedFile>,
-    last_checkpoint: Option<RunCheckpoint>,
+    last_checkpoint_messages: Option<Vec<Message>>,
     invalid_tool_retries: u32,
     invalid_json_retries: u32,
     truncated_tool_call_retries: u32,
@@ -104,8 +96,7 @@ impl RunLoopState {
             spent_before_run_usd: init.spent_before_run_usd,
             cost_warned: false,
             forced_runtime_route: None,
-            completed_files: Vec::new(),
-            last_checkpoint: None,
+            last_checkpoint_messages: None,
             invalid_tool_retries: 0,
             invalid_json_retries: 0,
             truncated_tool_call_retries: 0,

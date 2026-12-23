@@ -930,13 +930,11 @@ fn test_task_focus_finalizer_retries_when_explicit_anchors_disappear() {
     )];
     assert!(finalizer_task_focus_requires_retry(
         &msgs,
-        &[],
         "Here is a generic repository analysis with no email evidence.",
         0
     ));
     assert!(!finalizer_task_focus_requires_retry(
         &msgs,
-        &[],
         "Gmail is blocked: not authenticated for sheawinkler@gmail.com.",
         0
     ));
@@ -958,7 +956,6 @@ fn test_finalizer_guards_read_the_words_of_an_acp_image_prompt() {
     // plain answer is not asked again.
     assert!(!finalizer_task_focus_requires_retry(
         &msgs,
-        &[],
         "Hello from the stub model.",
         0
     ));
@@ -970,7 +967,6 @@ fn test_finalizer_guards_read_the_words_of_an_acp_image_prompt() {
     let msgs = vec![Message::user(format!("__hermes_acp_parts_json__:{parts}"))];
     assert!(finalizer_task_focus_requires_retry(
         &msgs,
-        &[],
         "Hello from the stub model.",
         0
     ));
@@ -1411,7 +1407,7 @@ fn test_finalizer_retries_need_tools() {
     for stream in [false, true] {
         assert_eq!(calls_for("remote hello", Vec::new(), stream), 1);
         assert!(calls_for("remote hello", echo(), stream) > 1);
-        // Echoing a synthetic instruction still omits the real U1-abc anchor.
+        // An echoed rewrite request still omits `U1-abc`; the retry limit ends the run.
         assert_eq!(
             calls_for("Re-issue the old notes.", echo(), stream),
             1 + FINALIZER_TASK_FOCUS_MAX_RETRIES
@@ -1436,25 +1432,16 @@ async fn both_run_modes_reissue_final_answers_with_the_required_contract() {
             "WEB_SEARCH_USED: no\nBLOCKED: web search is unavailable.",
         ),
         (
-            "Conduct read-only repo research in src/agent_loop.rs and report on planning.",
-            "The planner uses src/agent_loop.rs.",
-            "Repo research planning contract failed",
-            "REPO_RESEARCH_PLAN: complete\nconfidence=medium\n\
-             - workstream=api status=complete file=Cargo.toml cmd=rg name Cargo.toml\n\
-             - workstream=loop status=complete file=src/agent_loop.rs cmd=rg AgentLoop src/agent_loop.rs\n\
-             - workstream=tests status=complete file=Cargo.toml cmd=cargo test --lib",
-        ),
-        (
-            "Re-issue the final response now, anchored to the explicit user task and verified evidence.",
-            "The shipment is on its way.",
-            "Task-focus contract",
-            "Re-issue complete.",
-        ),
-        (
             "Research the missing repo path /fixtures/missing-notes and report blockers.",
             "The repo path /fixtures/missing-notes needs further review.",
             "Repo research planning contract failed",
             "REPO_RESEARCH_PLAN: blocked\nblocker=path missing\ncmd=list /fixtures/missing-notes",
+        ),
+        (
+            "Summarise notes/today.txt.",
+            "The shipment is on its way.",
+            "Task-focus contract",
+            "notes/today.txt lists one shipment.",
         ),
     ];
     for stream in [false, true] {

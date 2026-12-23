@@ -1,8 +1,7 @@
 //! V4A patches for the `patch` tool: which shape a call carries, the write
 //! guard every named path meets, and an all-or-nothing local apply.
 
-use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{btree_map::Entry, BTreeMap};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
@@ -247,38 +246,24 @@ fn apply_planned_with_commit(
         }
         written.push(path);
     }
-    Ok(change_report(operations, written))
-}
 
-fn change_report(operations: &[PatchOperation], written: &[String]) -> String {
-    // A no-op update or an intermediate name in a move chain never reached disk.
-    let changed: BTreeSet<_> = written.iter().collect();
     let names = |kinds: &[OperationType]| -> Vec<String> {
         operations
             .iter()
             .filter(|op| kinds.contains(&op.operation))
-            .filter_map(|op| {
-                let to = op.new_path.as_ref().filter(|name| changed.contains(*name));
-                match (changed.contains(&op.file_path), to) {
-                    (true, Some(to)) => Some(format!("{} -> {to}", op.file_path)),
-                    (true, None) => Some(op.file_path.clone()),
-                    (false, to) => to.cloned(),
-                }
+            .map(|op| match &op.new_path {
+                Some(to) => format!("{} -> {to}", op.file_path),
+                None => op.file_path.clone(),
             })
             .collect()
     };
-    let modified = names(&[OperationType::Update, OperationType::Move]);
-    let mut reply = json!({
+    Ok(json!({
         "status": "ok",
-        "files_modified": modified,
+        "files_modified": names(&[OperationType::Update, OperationType::Move]),
         "files_created": names(&[OperationType::Add]),
         "files_deleted": names(&[OperationType::Delete]),
-    });
-    // Keep the human-readable move notation and disambiguate literal arrows.
-    if modified.iter().any(|name| name.contains(" -> ")) {
-        reply["files_written"] = json!(written);
-    }
-    reply.to_string()
+    })
+    .to_string())
 }
 
 fn plan_move(

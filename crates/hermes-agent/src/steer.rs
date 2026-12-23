@@ -38,11 +38,14 @@ pub fn format_steer_marker(steer_text: &str) -> String {
 }
 
 /// One run's steer state: the user message that opened the turn, which bounds
-/// where a steer may land, and the direct guidance delivered in this turn.
+/// where a steer may land, and the steer text delivered since the last
+/// checkpoint, which a rollback to that checkpoint must deliver again.
 pub(crate) struct TurnSteers {
     pub(crate) turn_user: Option<Message>,
-    pub(crate) guidance: Vec<String>,
-    checkpoint: usize,
+    /// Whether any steer was delivered. Compression can summarise away the
+    /// tool result that holds its marker.
+    steered: bool,
+    since_checkpoint: Vec<String>,
 }
 
 impl TurnSteers {
@@ -53,26 +56,46 @@ impl TurnSteers {
                 .iter()
                 .rfind(|m| m.role == MessageRole::User)
                 .cloned(),
-            guidance: Vec::new(),
-            checkpoint: 0,
+            steered: false,
+            since_checkpoint: Vec::new(),
         }
     }
 
+    /// The messages a final answer is judged against: `messages` from the one
+    /// that opened the turn, without the user messages the loop added later to
+    /// ask for a rewrite. If compression summarised the opening message away,
+    /// or the user steered the turn, this is all of `messages`: an answer that
+    /// follows a steer need not suit the opening request.
+    pub(crate) fn messages_to_judge(&self, messages: &[Message]) -> Vec<Message> {
+        let opened_at = self
+            .turn_user
+            .as_ref()
+            .filter(|_| !self.steered)
+            .and_then(|user| messages.iter().rposition(|message| message == user));
+        let Some(opened_at) = opened_at else {
+            return messages.to_vec();
+        };
+        let (opening, later) = messages[opened_at..].split_at(1);
+        let later = later.iter().filter(|m| m.role != MessageRole::User);
+        opening.iter().chain(later).cloned().collect()
+    }
+
     pub(crate) fn delivered(&mut self, text: String) {
-        self.guidance.push(text);
+        self.steered = true;
+        self.since_checkpoint.push(text);
     }
 
     /// A checkpoint was taken: it holds every steer delivered so far.
     pub(crate) fn checkpoint(&mut self) {
-        self.checkpoint = self.guidance.len();
+        self.since_checkpoint.clear();
     }
 
     /// The history was restored to the last checkpoint, which predates the
     /// steers delivered since: queue their text again.
     pub(crate) fn rolled_back(&mut self, interrupt: &InterruptController) {
-        if self.guidance.len() > self.checkpoint {
-            interrupt.restore_steer(self.guidance[self.checkpoint..].join("\n"));
-            self.guidance.truncate(self.checkpoint);
+        if !self.since_checkpoint.is_empty() {
+            interrupt.restore_steer(self.since_checkpoint.join("\n"));
+            self.since_checkpoint.clear();
         }
     }
 }

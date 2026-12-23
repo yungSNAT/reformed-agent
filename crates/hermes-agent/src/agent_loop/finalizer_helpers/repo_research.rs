@@ -43,140 +43,76 @@ fn explicit_task_anchors(messages: &[Message]) -> Vec<String> {
     anchors
 }
 
-// Use only delivered guidance. A tool can print the same marker, and the
-// loop can add a synthetic user message when it requests a rewrite.
-fn finalizer_task<'a>(turn: &'a TurnSteers, history: &[Message]) -> Cow<'a, [Message]> {
-    let opening = turn.turn_user.as_slice();
-    let objective = extract_session_objective(history);
-    if turn.guidance.is_empty() && objective.is_none() {
-        return Cow::Borrowed(opening);
-    }
-    let mut task = Vec::new();
-    if let Some(goal) = objective {
-        task.push(Message::system(format!("{SESSION_OBJECTIVE_PREFIX}{goal}")));
-    }
-    if turn.guidance.is_empty() {
-        task.extend_from_slice(opening);
-    } else {
-        let mut request = latest_user_content(opening)
-            .unwrap_or_default()
-            .into_owned();
-        for line in turn.guidance.iter().flat_map(|text| text.lines()) {
-            // A redirected edit can supersede the old path. Do not erase a
-            // request for separate verification when the edit target changes.
-            if has_unfinished_path(line)
-                && !requests_verification(&request)
-                && !detect_research_evidence_intent(opening)
-                && line.split_whitespace().any(|word| {
-                    word.trim_matches([',', ';', ':', '.', '!', '?', '(', ')'])
-                        .eq_ignore_ascii_case("instead")
-                })
-            {
-                request.clear();
-            }
-            request.push('\n');
-            request.push_str(line);
-        }
-        task.push(Message::user(request));
-    }
-    Cow::Owned(task)
-}
-
-// Record completed work when it runs. A rewrite or compaction can remove or repeat messages.
-enum CompletedFile {
-    Read(String),
-    /// Changed by `patch` or `write_file`.
-    Patch(String),
-}
-
-#[cfg(test)]
-fn completed_files(calls: &[ToolCall], result: &Message) -> Option<Vec<CompletedFile>> {
-    completed_files_with_status(calls, result, false, None)
-}
-
-fn completed_files_with_status(
-    calls: &[ToolCall],
-    result: &Message,
-    trusted_ok: bool,
-    workspace_dir: Option<&Path>,
-) -> Option<Vec<CompletedFile>> {
-    if result.role != MessageRole::Tool {
-        return None;
-    }
-    let name = result.name.as_deref()?;
-    if !matches!(name, "read_file" | "patch" | "write_file") {
-        return None;
-    }
-    let id = result.tool_call_id.as_ref()?;
-    let call = calls
-        .iter()
-        .find(|call| &call.id == id && call.function.name == name)?;
-    let args: Value = serde_json::from_str(&call.function.arguments).ok()?;
-    let path = args["path"].as_str().filter(|s| !s.trim().is_empty());
-    if trusted_ok && name == "read_file" {
-        return Some(file_aliases(path?, workspace_dir, CompletedFile::Read));
-    }
-    let mut text = result.content.as_deref()?;
-    if name == "write_file" {
-        // This tool replies with a sentence, not JSON.
-        let file = path.filter(|_| text.starts_with("Successfully wrote "))?;
-        return Some(file_aliases(file, workspace_dir, CompletedFile::Patch));
-    }
-    if name == "patch" {
-        // Both patch formats can append a stale-read warning after the JSON.
-        text = text.split("\n\nWarning: ").next()?;
-    }
-    let body: Value = serde_json::from_str(text).ok()?;
-    if body.get("error").is_some() {
-        return None;
-    }
-    if name == "patch" {
-        return patched_files(&args, path, &body, workspace_dir);
-    }
-    let hashline = body["addressing"] == "hashline" && body["content"].is_string();
-    if !(hashline || body["result"].is_string()) {
-        return None;
-    }
-    Some(file_aliases(path?, workspace_dir, CompletedFile::Read))
-}
-
-fn patched_files(
-    args: &Value,
-    path: Option<&str>,
-    body: &Value,
-    workspace_dir: Option<&Path>,
-) -> Option<Vec<CompletedFile>> {
-    if body["status"] != "ok" {
-        return None;
-    }
-    if body.get("files_modified").is_none() {
-        let edited = body["replacements"].as_u64().is_some_and(|n| n > 0)
-            || body["addressing"] == "hashline"
-            || body["message"] == "Content appended";
-        let file = path?;
-        return edited.then(|| file_aliases(file, workspace_dir, CompletedFile::Patch));
-    }
-    args["patch"].as_str().filter(|s| !s.trim().is_empty())?;
-    patched_paths(body, workspace_dir)
-}
-
 // With "Use read_file on sample.txt", the only lexical anchor is the tool
 // name. An answer can instead name the exact file the user asked us to read.
-fn answer_names_requested_read(task: &[Message], files: &[CompletedFile], answer: &str) -> bool {
-    let user = latest_user_content(task).unwrap_or_default();
-    files.iter().any(|file| {
-        matches!(file, CompletedFile::Read(path)
-            if names_file(&user, path) && names_file(answer, path))
-    })
+fn answer_names_requested_read(messages: &[Message], answer: &str) -> bool {
+    let user = latest_user_content(messages).unwrap_or_default();
+    let names_file = |text: &str, path: &str| {
+        text.match_indices(path).any(|(at, _)| {
+            // Keep leading dots and internal spaces, even inside quotes or
+            // asterisk emphasis. An underscore can begin or end a file name.
+            let before = text[..at].trim_end_matches(['`', '\'', '"', '(', '[', '*']);
+            let after = text[at + path.len()..]
+                .trim_start_matches(['`', '\'', '"', ')', ']', ',', ';', ':', '.', '?', '!', '*']);
+            before.chars().next_back().is_none_or(char::is_whitespace)
+                && after.chars().next().is_none_or(char::is_whitespace)
+        })
+    };
+    let mut completed = HashSet::new();
+    for msg in messages
+        .iter()
+        .rev()
+        .take_while(|m| m.role != MessageRole::User)
+    {
+        if msg.role == MessageRole::Tool && msg.name.as_deref() == Some("read_file") {
+            if let (Some(id), Some(body)) = (&msg.tool_call_id, &msg.content) {
+                if serde_json::from_str::<Value>(body)
+                    .is_ok_and(|v| v.get("error").is_none() && v["result"].is_string())
+                {
+                    completed.insert(id);
+                }
+            }
+        }
+        if msg.role != MessageRole::Assistant {
+            continue;
+        }
+        for call in msg.tool_calls.iter().flatten() {
+            if call.function.name != "read_file" || !completed.contains(&call.id) {
+                continue;
+            }
+            if let Ok(args) = serde_json::from_str::<Value>(&call.function.arguments) {
+                if let Some(path) = args["path"].as_str() {
+                    if !path.trim().is_empty()
+                        && names_file(&user, path)
+                        && names_file(answer, path)
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
 }
 
-fn answer_drops_task_anchors(task: &[Message], files: &[CompletedFile], answer: &str) -> bool {
-    let anchors = explicit_task_anchors(task);
+fn finalizer_task_focus_requires_retry(
+    messages: &[Message],
+    assistant_text: &str,
+    retry_count: u32,
+) -> bool {
+    if retry_count >= FINALIZER_TASK_FOCUS_MAX_RETRIES {
+        return false;
+    }
+    if assistant_text.trim().is_empty() {
+        return false;
+    }
+    let anchors = explicit_task_anchors(messages);
     if anchors.is_empty() {
         return false;
     }
-    let lower = answer.to_ascii_lowercase();
-    if (anchors.as_slice() == ["read_file"] && answer_names_requested_read(task, files, answer))
+    let lower = assistant_text.to_ascii_lowercase();
+    if (anchors.as_slice() == ["read_file"]
+        && answer_names_requested_read(messages, assistant_text))
         || lower.contains("blocked")
         || lower.contains("unproven")
         || lower.contains("cannot verify")
@@ -188,22 +124,6 @@ fn answer_drops_task_anchors(task: &[Message], files: &[CompletedFile], answer: 
         .iter()
         .take(8)
         .all(|anchor| !lower.contains(anchor.as_str()))
-}
-
-fn finalizer_task_focus_requires_retry(
-    task: &[Message],
-    files: &[CompletedFile],
-    assistant_text: &str,
-    retry_count: u32,
-) -> bool {
-    if retry_count >= FINALIZER_TASK_FOCUS_MAX_RETRIES {
-        return false;
-    }
-    if assistant_text.trim().is_empty() {
-        return false;
-    }
-    answer_drops_task_anchors(task, files, assistant_text)
-        && !recorded_work_covers(task, files, assistant_text)
 }
 
 fn repo_research_retry_prompt() -> &'static str {

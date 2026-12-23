@@ -66,19 +66,26 @@ impl LlmProvider for ScriptedDualProvider {
             .tool_calls
             .as_ref()
             .is_some_and(|t| !t.is_empty());
-        let has_reasoning = resp.message.reasoning_content.is_some();
-        if has_content || has_tools || has_reasoning {
-            let tool_deltas = resp.message.tool_calls.as_deref().map(tool_call_deltas);
-            let extra = resp
-                .message
-                .reasoning_content
-                .as_deref()
-                .map(|text| serde_json::json!({ "thinking": text }));
+        if has_content || has_tools {
+            let tool_deltas = resp.message.tool_calls.as_ref().map(|calls| {
+                calls
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, tc)| hermes_core::ToolCallDelta {
+                        index: idx as u32,
+                        id: Some(tc.id.clone()),
+                        function: Some(hermes_core::FunctionCallDelta {
+                            name: Some(tc.function.name.clone()),
+                            arguments: Some(tc.function.arguments.clone()),
+                        }),
+                    })
+                    .collect()
+            });
             chunks.push(Ok(StreamChunk {
                 delta: Some(hermes_core::StreamDelta {
                     content: resp.message.content.clone(),
                     tool_calls: tool_deltas,
-                    extra,
+                    extra: None,
                 }),
                 finish_reason: None,
                 usage: None,
@@ -131,21 +138,6 @@ fn tool_call_response(id: &str, name: &str, args: &str) -> LlmResponse {
     }
 }
 
-fn tool_call_deltas(calls: &[ToolCall]) -> Vec<hermes_core::ToolCallDelta> {
-    calls
-        .iter()
-        .enumerate()
-        .map(|(idx, tc)| hermes_core::ToolCallDelta {
-            index: idx as u32,
-            id: Some(tc.id.clone()),
-            function: Some(hermes_core::FunctionCallDelta {
-                name: Some(tc.function.name.clone()),
-                arguments: Some(tc.function.arguments.clone()),
-            }),
-        })
-        .collect()
-}
-
 fn make_agent(
     provider: Arc<dyn LlmProvider>,
     with_echo_tool: bool,
@@ -168,9 +160,6 @@ fn make_agent(
     let agent = AgentLoop::new(config, Arc::new(registry), provider);
     (agent, tmp)
 }
-
-#[path = "final_answers.rs"]
-mod final_answers;
 
 #[tokio::test]
 async fn unified_driver_matches_blocking_and_streaming_on_tool_and_final_answer() {
@@ -411,4 +400,21 @@ async fn streaming_unmutes_on_max_turns_exit_after_housekeeping_mute() {
         vec![true, false],
         "must emit mute=false on max-turn exit"
     );
+}
+
+#[tokio::test]
+async fn a_steered_turn_accepts_an_answer_about_the_new_target() {
+    let provider = Arc::new(ScriptedDualProvider::new(vec![
+        text_response("I'll inspect the project files.", 20, 10),
+        tool_call_response("call-1", "echo_tool", "{}"),
+        text_response("Fixed src/second.rs.", 20, 10),
+    ]));
+    let (agent, _dir) = make_agent(provider, true);
+    assert!(agent.interrupt.steer("Fix src/second.rs instead."));
+    let result = agent
+        .run(vec![Message::user("Fix src/first.rs.")], None)
+        .await
+        .expect("steered run");
+    assert!(result.finished_naturally);
+    assert_eq!(result.total_turns, 3);
 }

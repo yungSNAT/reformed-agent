@@ -6,7 +6,6 @@
 //! 3. Append results to conversation history
 //! 4. Repeat until the model finishes naturally or the turn budget is exceeded
 
-use std::borrow::Cow;
 use std::collections::btree_map::Entry as BTreeEntry;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::Write;
@@ -125,10 +124,6 @@ mod guard_contract_tests;
 #[cfg(test)]
 #[path = "agent_loop/tests/read_file_focus.rs"]
 mod read_file_focus;
-
-#[cfg(test)]
-#[path = "agent_loop/tests/requested_edits.rs"]
-mod requested_edits;
 
 #[cfg(test)]
 #[path = "agent_loop/tests/unified_run_parity.rs"]

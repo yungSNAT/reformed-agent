@@ -121,29 +121,22 @@ impl AgentLoop {
         false
     }
 
-    fn maybe_retry_focus_or_repo_finalizer(
+    pub(super) fn maybe_retry_focus_or_repo_finalizer(
         &self,
-        state: &mut RunLoopState,
+        ctx: &mut ContextManager,
+        steers: &TurnSteers,
         assistant_content: &str,
+        finalizers_apply: bool,
+        task_focus_retries: &mut u32,
+        repo_research_plan_retries: &mut u32,
     ) -> bool {
-        if !state.finalizers_apply {
-            return false;
-        }
-        let ctx = &mut state.ctx;
-        let task_focus_retries = &mut state.finalizer_task_focus_retries;
-        let repo_research_plan_retries = &mut state.finalizer_repo_research_plan_retries;
-        // Guidance can add names to look for, but an answer that suits the opening
-        // request on its own is still accepted.
-        if answer_drops_task_anchors(
-            state.steers.turn_user.as_slice(),
-            &state.completed_files,
-            assistant_content,
-        ) && finalizer_task_focus_requires_retry(
-            &finalizer_task(&state.steers, ctx.get_messages()),
-            &state.completed_files,
-            assistant_content,
-            *task_focus_retries,
-        ) {
+        if finalizers_apply
+            && finalizer_task_focus_requires_retry(
+                &steers.messages_to_judge(ctx.get_messages()),
+                assistant_content,
+                *task_focus_retries,
+            )
+        {
             *task_focus_retries = task_focus_retries.saturating_add(1);
             self.emit_status(
                 "lifecycle",
@@ -158,6 +151,7 @@ impl AgentLoop {
             return true;
         }
         if !self.config.isolated
+            && finalizers_apply
             && finalizer_repo_research_plan_requires_retry(
                 ctx.get_messages(),
                 assistant_content,

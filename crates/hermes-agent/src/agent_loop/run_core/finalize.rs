@@ -12,8 +12,8 @@ impl AgentLoop {
         if self.maybe_retry_codex_ack(state, assistant_msg, history_includes_tool) {
             return None;
         }
-        let visible = Self::finalizer_visible_text(state, assistant_msg);
-        if self.maybe_retry_finalizers(state, &visible) {
+        Self::restore_fallback_visible_text(state, assistant_msg);
+        if self.maybe_retry_finalizers(state, assistant_msg) {
             return None;
         }
         state.reset_finalizer_retries();
@@ -46,21 +46,18 @@ impl AgentLoop {
         false
     }
 
-    fn finalizer_visible_text(state: &mut RunLoopState, assistant_msg: &Message) -> String {
-        let visible =
-            strip_think_blocks_for_ack(assistant_msg.content.as_deref().unwrap_or_default());
-        if visible.trim().is_empty() {
+    fn restore_fallback_visible_text(state: &mut RunLoopState, assistant_msg: &Message) {
+        if !Self::assistant_visible_text_after_think_blocks(assistant_msg) {
             if let Some(fallback) = state.last_content_with_tools.take() {
                 if let Some(last) = state.ctx.get_messages_mut().last_mut() {
-                    last.content = Some(fallback.clone());
-                    return fallback;
+                    last.content = Some(fallback);
                 }
             }
         }
-        visible
     }
 
-    fn maybe_retry_finalizers(&self, state: &mut RunLoopState, content: &str) -> bool {
+    fn maybe_retry_finalizers(&self, state: &mut RunLoopState, assistant_msg: &Message) -> bool {
+        let content = assistant_msg.content.as_deref().unwrap_or_default();
         if self.maybe_retry_web_or_workspace_finalizer(
             &mut state.ctx,
             content,
@@ -70,8 +67,14 @@ impl AgentLoop {
         ) {
             return true;
         }
-        // A rewrite prompt must not replace the task that opened this turn.
-        if self.maybe_retry_focus_or_repo_finalizer(state, content) {
+        if self.maybe_retry_focus_or_repo_finalizer(
+            &mut state.ctx,
+            &state.steers,
+            content,
+            state.finalizers_apply,
+            &mut state.finalizer_task_focus_retries,
+            &mut state.finalizer_repo_research_plan_retries,
+        ) {
             return true;
         }
         if self.maybe_retry_evidence_finalizer(state, content) {
@@ -84,14 +87,7 @@ impl AgentLoop {
     }
 
     fn maybe_retry_evidence_finalizer(&self, state: &mut RunLoopState, content: &str) -> bool {
-        // Recorded edits that cover the whole request are enough, unless it also asked
-        // for a check or evidence. Otherwise the reply's wording still counts: on repo
-        // work, a claim such as "fixed" or "done" needs evidence and a confidence level.
         if self.config.isolated
-            || completed_requested_edit(
-                &finalizer_task(&state.steers, state.ctx.get_messages()),
-                &state.completed_files,
-            )
             || !finalizer_claim_requires_evidence_retry(
                 state.ctx.get_messages(),
                 content,
