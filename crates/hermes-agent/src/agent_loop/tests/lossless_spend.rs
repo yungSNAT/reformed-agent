@@ -442,10 +442,14 @@ async fn summary_spend_and_unconfirmed_flag_survive_an_error_turn() {
     }
 
     let session = "summary-err-turn";
-    let script =
-        SummaryScript::with_summary_usage(good_summary, None, Some(summary_usage(Some(0.2))));
+    let script = SummaryScript::with_summary_usage(good_summary, None, Some(summary_usage(None)));
     let provider = Arc::new(FailMainProvider(script.clone()));
-    let (agent, home) = summary_agent(summary_budget(session), ToolRegistry::new(), provider);
+    let config = AgentConfig {
+        max_cost_usd: None,
+        model: "unlisted-summary-model".into(),
+        ..summary_config(session, true)
+    };
+    let (agent, home) = summary_agent(config, ToolRegistry::new(), provider);
     let mut state = compacted_run(&agent, &home).await;
     state.record_usage(&summary_usage(Some(0.2)));
     state.session_cost_usd = 0.2;
@@ -454,7 +458,17 @@ async fn summary_spend_and_unconfirmed_flag_survive_an_error_turn() {
     assert!(matches!(res, Err(AgentError::LlmApi(_))), "{res:?}");
     assert_eq!(agent.last_run_known_cost_usd(), 0.2);
     assert!(agent.last_run_spend_unconfirmed());
-    let refused = agent
+
+    let follow_up_provider =
+        SummaryScript::with_summary_usage(good_summary, None, Some(summary_usage(Some(0.1))));
+    let (follow_up, _home2) = summary_agent(
+        summary_budget(session),
+        ToolRegistry::new(),
+        follow_up_provider.clone(),
+    );
+    follow_up.set_session_spent_usd(agent.last_run_known_cost_usd());
+    follow_up.set_session_spend_unconfirmed(agent.last_run_spend_unconfirmed());
+    let refused = follow_up
         .run(vec![Message::user("continue")], None)
         .await
         .unwrap();
@@ -465,4 +479,14 @@ async fn summary_spend_and_unconfirmed_flag_survive_an_error_turn() {
         .last()
         .and_then(|m| m.content.as_deref())
         .is_some_and(|text| text.contains("unconfirmed")));
+    assert_eq!(follow_up.last_run_known_cost_usd(), 0.0);
+    assert!(follow_up_provider.requests(false).is_empty());
+    // A second refused call never leaves or replays stale last_run spend.
+    let refused_again = follow_up
+        .run(vec![Message::user("continue again")], None)
+        .await
+        .unwrap();
+    assert!(!refused_again.finished_naturally);
+    assert_eq!(follow_up.last_run_known_cost_usd(), 0.0);
+    assert!(!follow_up.last_run_spend_unconfirmed());
 }

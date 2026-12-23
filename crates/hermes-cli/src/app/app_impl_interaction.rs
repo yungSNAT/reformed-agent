@@ -117,6 +117,7 @@ impl App {
         self.last_usage = None;
         self.session_usage = None;
         self.session_cost_usd = 0.0;
+        self.agent.set_session_spend_unconfirmed(false);
         self.pending_image_hint = None;
         self.session_objective = None;
         self.input_history.clear();
@@ -146,6 +147,7 @@ impl App {
         self.last_usage = None;
         self.session_usage = None;
         self.session_cost_usd = 0.0;
+        self.agent.set_session_spend_unconfirmed(false);
         self.pending_image_hint = None;
         self.session_objective = None;
         self.input_history.clear();

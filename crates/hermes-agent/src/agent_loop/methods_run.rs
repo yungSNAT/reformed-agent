@@ -55,11 +55,19 @@ impl AgentLoop {
     /// - Executes any tool calls the LLM makes
     /// - Feeds results back as tool messages
     /// - Stops when the LLM responds without tool calls, or max turns exceeded
+    pub(super) fn clear_last_run_spend(&self) {
+        self.last_run_known_cost_usd
+            .store(0.0_f64.to_bits(), Ordering::Relaxed);
+        self.last_run_spend_unconfirmed
+            .store(false, Ordering::Relaxed);
+    }
+
     pub async fn run(
         &self,
         messages: Vec<Message>,
         tools: Option<Vec<ToolSchema>>,
     ) -> Result<AgentResult, AgentError> {
+        self.clear_last_run_spend();
         let _cache_use = tool_result_prune::CacheUse::new(self.config.session_id.as_deref());
         self.cancel_cache_keep_alive();
         let _budget_lock = self.restore_session_budget()?;

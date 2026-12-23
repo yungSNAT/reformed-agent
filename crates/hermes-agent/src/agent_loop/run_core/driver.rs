@@ -16,10 +16,7 @@ impl AgentLoop {
         state: &mut RunLoopState,
         mode: &RunMode,
     ) -> Result<AgentResult, AgentError> {
-        self.last_run_known_cost_usd
-            .store(0.0_f64.to_bits(), Ordering::Relaxed);
-        self.last_run_spend_unconfirmed
-            .store(false, Ordering::Relaxed);
+        self.clear_last_run_spend();
         let outcome: Result<AgentResult, AgentError> = async {
             loop {
                 if let Some(early) = self.prepare_turn_or_stop(state, mode).await? {
