@@ -142,7 +142,8 @@ impl ThinkScrubber {
     /// Returns the text still held once the reply has ended.
     ///
     /// A block that never closed is an answer that starts with a tag name if the server sent
-    /// different reasoning in its own field, so it is returned with its opening tag.
+    /// different reasoning in its own field, so it is returned with its opening tag. One that
+    /// holds a tool call stays hidden, because a call in visible text runs.
     fn flush(&mut self) -> String {
         let held = std::mem::take(&mut self.held);
         if let Some(tag) = self.open {
@@ -156,7 +157,11 @@ impl ThinkScrubber {
             {
                 return String::new();
             }
-            return block + &held;
+            let text = block + &held;
+            if hermes_core::parse_tool_calls(&text).is_ok_and(|calls| !calls.is_empty()) {
+                return String::new();
+            }
+            return text;
         }
         let mut rest = self.show(&held);
         let lead = std::mem::take(&mut self.lead);
@@ -203,7 +208,9 @@ impl ThinkScrubber {
             if let Some(text) = native {
                 // The first source to send reasoning wins, as the other repeats it.
                 self.native |= self.hidden_text.is_empty();
-                self.native_text.push_str(text);
+                if self.native {
+                    self.native_text.push_str(text);
+                }
             }
             let (visible, hidden) = self.feed(delta.content.as_deref().unwrap_or_default());
             delta.content = (!visible.is_empty()).then_some(visible);
@@ -435,6 +442,8 @@ mod tests {
         assert_split_beside(" plan first\n", "<think>\nplan</thi", "", "plan");
         assert_split_beside("plan", "<think>other</think>Done", "Done", "other");
         assert_split_beside("plan", "<think>other</think><think>\n", "", "other");
+        let call = r#"try <tool_call name="echo"><argument name="text">a</argument></tool_call>"#;
+        assert_split_beside("plan", &format!("<think>{call}"), "", call);
     }
 
     #[test]

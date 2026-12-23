@@ -217,13 +217,9 @@ fn parse_openai_message(message_obj: &Value) -> Message {
         .get("role")
         .and_then(|r| r.as_str())
         .unwrap_or("assistant");
-    let native = message_obj
-        .get("reasoning_content")
-        .and_then(|r| r.as_str())
-        .filter(|text| hidden.is_empty() || !text.trim().is_empty())
-        .map(str::to_string);
-    let reasoning_content =
-        native.or_else(|| (!hidden.is_empty()).then(|| server_reasoning.unwrap_or(hidden)));
+    let reasoning_content = server_reasoning
+        .or_else(|| (!hidden.is_empty()).then_some(hidden))
+        .or_else(|| Some(message_obj.get("reasoning_content")?.as_str()?.to_string()));
     Message {
         role: parse_openai_message_role(role),
         content: Some(content),

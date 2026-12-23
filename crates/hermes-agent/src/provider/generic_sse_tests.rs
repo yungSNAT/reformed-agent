@@ -588,6 +588,20 @@ async fn generic_sse_stream_returns_an_answer_that_starts_with_a_tag_name() {
     }
 }
 
+#[tokio::test]
+async fn generic_sse_stream_shows_inline_reasoning_once_when_the_server_sends_its_own_later() {
+    let native = r#"{"choices":[{"delta":{"reasoning_content":"other"}}]}"#;
+    let events = vec![
+        content_event("<think>plan"),
+        format!("data: {native}\n\n"),
+        STOP_EVENT.into(),
+        DONE_EVENT.into(),
+    ];
+    let (summary, contents) = stream_events(events).await;
+    assert_eq!(contents, [""; 0]);
+    assert_eq!(summary.thinking, "plan");
+}
+
 /// Guard: text held as a possible tag is returned however the stream ends.
 #[tokio::test]
 async fn generic_sse_stream_returns_held_text_at_the_end() {

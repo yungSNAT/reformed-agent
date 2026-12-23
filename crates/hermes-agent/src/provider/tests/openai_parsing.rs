@@ -447,20 +447,17 @@ fn inline_reasoning_moves_out_of_whole_replies() {
     }
 
     for field in ["reasoning", "thinking"] {
-        let mut message =
-            serde_json::json!({ "role": "assistant", "content": "<thinking> opens it" });
-        message[field] = "server plan".into();
-        let json = serde_json::json!({ "choices": [{ "message": message }] });
-        let parsed = parse_openai_response(&json).unwrap().message;
-        assert_eq!(
-            parsed.content.as_deref(),
-            Some("<thinking> opens it"),
-            "{field}"
-        );
-        assert_eq!(
-            parsed.reasoning_content.as_deref(),
-            Some("server plan"),
-            "{field}"
-        );
+        for content in ["<thinking> opens it", ""] {
+            let mut message = serde_json::json!({ "role": "assistant", "content": content });
+            message[field] = "server plan".into();
+            let json = serde_json::json!({ "choices": [{ "message": message }] });
+            let parsed = parse_openai_response(&json).unwrap().message;
+            assert_eq!(parsed.content.as_deref(), Some(content), "{field}");
+            assert_eq!(
+                parsed.reasoning_content.as_deref(),
+                Some("server plan"),
+                "{field}"
+            );
+        }
     }
 }
