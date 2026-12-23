@@ -487,7 +487,7 @@ impl PluginManager {
         F: FnMut(Value) -> ToolResult,
     {
         fn call_next<'a, F>(
-            callbacks: &mut impl Iterator<Item = &'a ToolExecutionMiddleware>,
+            mut callbacks: impl Iterator<Item = &'a ToolExecutionMiddleware> + Clone,
             base_ctx: &ToolExecutionMiddlewareContext,
             payload: Value,
             terminal_call: &mut F,
@@ -512,8 +512,10 @@ impl PluginManager {
                         );
                     }
                     next_called = true;
+                    // A nested panic can unwind before next_result is set.
+                    // Keep this frame's tail intact for its existing fallback.
                     let result = call_next(
-                        callbacks,
+                        callbacks.clone(),
                         base_ctx,
                         next_payload.unwrap_or_else(|| call_ctx.args.clone()),
                         terminal_call,
@@ -542,11 +544,11 @@ impl PluginManager {
             }
         }
 
-        let mut callbacks = self
+        let callbacks = self
             .plugins
             .iter()
             .flat_map(|p| &p.context.tool_execution_middleware);
-        call_next(&mut callbacks, &ctx, ctx.args.clone(), &mut terminal_call)
+        call_next(callbacks, &ctx, ctx.args.clone(), &mut terminal_call)
     }
 
     fn registered_tools(&self) -> impl Iterator<Item = &(ToolSchema, Arc<dyn ToolHandler>)> {
@@ -1426,6 +1428,33 @@ description: Fixture plugin
         assert!(result.is_error);
         assert!(result.content.contains("next_call may only be called once"));
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn nested_panic_retry_keeps_the_next_middleware() {
+        let mut ctx = PluginContext::new();
+        for prefix in ["A", "B"] {
+            ctx.on_tool_execution(Arc::new(move |request, next| {
+                let reply = next(None);
+                ToolResult::ok(&request.tool_call_id, format!("{prefix}{}", reply.content))
+            }));
+        }
+        let mgr = manager_with_context(ctx);
+        let request = ToolExecutionMiddlewareContext {
+            tool_name: "test".into(),
+            tool_call_id: "call".into(),
+            args: serde_json::json!({}),
+            original_args: serde_json::json!({}),
+            turn: 1,
+        };
+        let mut attempts = 0;
+        let reply = mgr.run_tool_execution_middleware(request, |_| {
+            attempts += 1;
+            assert!(attempts > 2, "simulated terminal panic");
+            ToolResult::ok("call", "!")
+        });
+        assert_eq!(attempts, 3);
+        assert_eq!(reply.content, "B!");
     }
 
     #[test]
