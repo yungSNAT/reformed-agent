@@ -185,19 +185,47 @@ fn requests_verification(user: &str) -> bool {
     })
 }
 
-fn looks_like_file(word: &str) -> bool {
-    word.contains(['/', '\\'])
-        || word.starts_with('.')
-        || (std::path::Path::new(word).extension().is_some() && word.parse::<f64>().is_err())
-        || matches!(
+fn has_unfinished_path(text: &str) -> bool {
+    let mut location = false;
+    for raw in text.split_whitespace() {
+        let word = raw
+            .trim_start_matches(['`', '\'', '"', '(', '[', '*'])
+            .trim_end_matches(['`', '\'', '"', ')', ']', ',', ';', ':', '.', '?', '!', '*']);
+        if (!location && word.contains(['/', '\\']))
+            || word.starts_with('.')
+            || (std::path::Path::new(word).extension().is_some() && word.parse::<f64>().is_err())
+            || matches!(
+                word.to_ascii_lowercase().as_str(),
+                "readme" | "makefile" | "dockerfile" | "licence" | "license" | "justfile"
+            )
+        {
+            return true;
+        }
+        location = matches!(
             word.to_ascii_lowercase().as_str(),
-            "readme" | "makefile" | "dockerfile" | "licence" | "license" | "justfile"
-        )
+            "in" | "under" | "inside" | "within"
+        );
+    }
+    false
+}
+
+fn requests_edit_of_same_file(after: &str) -> bool {
+    let mut words = after
+        .split_whitespace()
+        .map(|s| {
+            s.trim_matches(['`', '\'', '"', ',', ';', ':', '.', '?', '!'])
+                .to_ascii_lowercase()
+        })
+        .skip_while(|s| matches!(s.as_str(), "" | "and" | "then"));
+    words
+        .next()
+        .is_some_and(|word| requested_edit(&word) == Some(true))
+        && matches!(words.next().as_deref(), Some("it" | "this" | "that"))
 }
 
 fn all_named_files_completed<'a>(
     user: &str,
-    files: impl Iterator<Item = &'a CompletedFile>,
+    files: impl Iterator<Item = &'a CompletedFile> + Clone,
     require_edit: bool,
 ) -> bool {
     // Mask exact mentions at their original byte offsets. A word in a quoted path
@@ -205,7 +233,7 @@ fn all_named_files_completed<'a>(
     let mut remaining = user.to_owned();
     let mut matched = false;
     let mut edited = false;
-    for file in files {
+    for file in files.clone() {
         let (path, patch) = match file {
             CompletedFile::Read(path) => (path, false),
             CompletedFile::Patch(path) => (path, true),
@@ -214,19 +242,21 @@ fn all_named_files_completed<'a>(
             if requested_edit(&user[..span.start]).is_some_and(|edit| edit != patch) {
                 continue;
             }
+            if !patch && requests_edit_of_same_file(&user[span.end..]) {
+                if !files
+                    .clone()
+                    .any(|f| matches!(f, CompletedFile::Patch(p) if p == path))
+                {
+                    return false;
+                }
+                edited = true;
+            }
             remaining.replace_range(span, &" ".repeat(path.len()));
             matched = true;
             edited |= patch;
         }
     }
-    matched
-        && (!require_edit || edited)
-        && remaining.split_whitespace().all(|raw| {
-            let word = raw
-                .trim_start_matches(['`', '\'', '"', '(', '[', '*'])
-                .trim_end_matches(['`', '\'', '"', ')', ']', ',', ';', ':', '.', '?', '!', '*']);
-            !looks_like_file(word)
-        })
+    matched && (!require_edit || edited) && !has_unfinished_path(&remaining)
 }
 
 fn completed_requested_edit(messages: &[Message], files: &[CompletedFile]) -> bool {

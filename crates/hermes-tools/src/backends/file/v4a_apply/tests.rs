@@ -86,6 +86,54 @@ fn a_v4a_patch_updates_adds_deletes_and_moves_files() {
 }
 
 #[test]
+fn a_v4a_reply_only_names_paths_whose_content_actually_changed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let same = tmp.path().join("same.txt");
+    let changed = tmp.path().join("changed.txt");
+    let transient = tmp.path().join("transient.txt");
+    std::fs::write(&same, "same\n").unwrap();
+    std::fs::write(&changed, "original\n").unwrap();
+    let reply = v4a(&[
+        &header("Update", &same),
+        "-same",
+        "+same",
+        &header("Update", &changed),
+        "-original",
+        "+different",
+        &header("Add", &transient),
+        "+temporary",
+        &header("Delete", &transient),
+    ])
+    .unwrap();
+    assert_eq!(read(&same), "same\n");
+    assert_eq!(read(&changed), "different\n");
+    assert!(!transient.exists());
+    let reply: Value = serde_json::from_str(&reply).unwrap();
+    assert_eq!(reply["files_modified"], json!([changed]));
+    assert_eq!(reply["files_created"], json!([]));
+    assert_eq!(reply["files_deleted"], json!([]));
+}
+
+#[test]
+fn a_v4a_move_chain_only_reports_the_original_and_final_paths() {
+    let tmp = tempfile::tempdir().unwrap();
+    let start = tmp.path().join("start.txt");
+    let step = tmp.path().join("tmp.txt");
+    let end = tmp.path().join("end.txt");
+    std::fs::write(&start, "data\n").unwrap();
+    let reply = v4a(&[
+        &format!("*** Move File: {} -> {}", start.display(), step.display()),
+        &format!("*** Move File: {} -> {}", step.display(), end.display()),
+    ])
+    .unwrap();
+    assert_eq!(read(&end), "data\n");
+    assert!(!start.exists());
+    assert!(!step.exists());
+    let reply: Value = serde_json::from_str(&reply).unwrap();
+    assert_eq!(reply["files_modified"], json!([start, end]));
+}
+
+#[test]
 fn a_hunk_that_does_not_apply_changes_no_file() {
     let tmp = tempfile::tempdir().unwrap();
     let (a, added, c) = (

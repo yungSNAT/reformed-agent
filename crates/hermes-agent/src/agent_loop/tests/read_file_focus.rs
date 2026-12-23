@@ -380,6 +380,48 @@ fn read_and_edit_requests_keep_each_files_role() {
 }
 
 #[test]
+fn reading_a_path_only_satisfies_the_read_part_of_a_request() {
+    use super::{completed_requested_edit, CompletedFile};
+    let files = [
+        CompletedFile::Read("src/a.rs".into()),
+        CompletedFile::Patch("src/a.rs".into()),
+    ];
+    for prompt in [
+        "Read src/a.rs and fix it",
+        "Inspect src/a.rs and update it.",
+    ] {
+        let task = [Message::user(prompt)];
+        let retry = |evidence| finalizer_task_focus_requires_retry(&task, evidence, "Done.", 0);
+        assert!(retry(&files[..1]), "{prompt}");
+        assert!(retry(&files[1..]), "{prompt}");
+        assert!(!retry(&files), "{prompt}");
+        assert!(!completed_requested_edit(&task, &files[..1]));
+        assert!(completed_requested_edit(&task, &files));
+    }
+}
+
+#[test]
+fn a_directory_can_locate_a_file_without_being_another_requested_edit() {
+    use super::{completed_requested_edit, CompletedFile};
+    let files = [CompletedFile::Patch("src/lib.rs".into())];
+    for tail in ["in `crates/hermes-agent`", "under modules/core/"] {
+        let task = [Message::user(format!("Fix `src/lib.rs` {tail}."))];
+        assert!(completed_requested_edit(&task, &files), "{tail}");
+        assert!(!finalizer_task_focus_requires_retry(
+            &task, &files, "Done.", 0
+        ));
+    }
+    for tail in [
+        "and scripts/deploy",
+        "and modules/core.rs",
+        "in src/other.rs",
+    ] {
+        let task = [Message::user(format!("Fix src/lib.rs {tail}."))];
+        assert!(!completed_requested_edit(&task, &files), "{tail}");
+    }
+}
+
+#[test]
 fn an_edit_cannot_satisfy_another_file_or_a_test_run() {
     use super::{completed_requested_edit, CompletedFile::Patch};
     let edit = [Patch("src/a.rs".into())];
