@@ -187,6 +187,9 @@ pub const SUBPROCESS_ALWAYS_STRIP_KEYS: &[&str] = &[
     "SLACK_BOT_TOKEN",
     "SLACK_SIGNING_SECRET",
     "TELEGRAM_BOT_TOKEN",
+    "WHATSAPP_CLOUD_ACCESS_TOKEN",
+    "WHATSAPP_CLOUD_APP_SECRET",
+    "WHATSAPP_CLOUD_VERIFY_TOKEN",
 ];
 
 /// Credential-like env vars stripped by default. Callers that legitimately

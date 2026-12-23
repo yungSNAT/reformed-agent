@@ -149,6 +149,7 @@ fn config_and_validators_reject_unsafe_inputs() {
     assert_eq!(cfg.allowed_users, ["1555001"]);
     let dbg = format!("{cfg:?}");
     assert!(dbg.contains("access_token") && dbg.contains("fp="));
+    assert!(!dbg.contains("1555001"), "{dbg}");
     assert!(!dbg.contains("wa-tok") && !dbg.contains("sec-1") && !dbg.contains("vt-1"));
     let adp = WhatsAppCloudAdapter::new(cfg.clone()).expect("adapter");
     assert_eq!(adp.config().phone_number_id, "123456789");
@@ -241,11 +242,11 @@ async fn recorded_fixture_send_file_media_validation_and_read_receipt() {
         .await
         .expect("typing receipt");
     adapter
-        .send_file("1555001", "https://files.example.test/a.pdf", Some("Doc"))
+        .send_file("+1555001", "https://files.example.test/a.pdf", Some("Doc"))
         .await
         .expect("url doc");
     assert!(adapter
-        .send_file("1555001", "/tmp/local.txt", Some("Local"))
+        .send_file("+1555001", "/tmp/local.txt", Some("Local"))
         .await
         .is_err());
     let reqs = server.received_requests().await.expect("reqs");
@@ -276,7 +277,7 @@ async fn graph_errors_preserve_retry_and_auth_classification() {
             .mount(&server)
             .await;
         let err = fixture_adapter(server.uri())
-            .send_message("1555001", "test", None)
+            .send_message("+1555001", "test", None)
             .await
             .expect_err("Graph error");
         match status {
@@ -302,10 +303,10 @@ async fn media_url_validator_rejects_insecure_and_userinfo_urls() {
         "not-a-url",
         "",
     ] {
-        assert!(adapter.send_image_url("1555001", bad, None).await.is_err());
+        assert!(adapter.send_image_url("+1555001", bad, None).await.is_err());
     }
     assert!(adapter
-        .send_file("1555001", "http://insecure.example.test/a.pdf", None)
+        .send_file("+1555001", "http://insecure.example.test/a.pdf", None)
         .await
         .is_err());
 }
@@ -528,7 +529,7 @@ async fn transport_errors_are_classified() {
         .to_string()
         .contains("request failed before replying"));
     let adapter = fixture_adapter("http://127.0.0.1:9".into());
-    assert!(adapter.send_message("1555001", "x", None).await.is_err());
+    assert!(adapter.send_message("+1555001", "x", None).await.is_err());
 }
 
 #[tokio::test]

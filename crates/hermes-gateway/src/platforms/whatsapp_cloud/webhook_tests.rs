@@ -69,6 +69,23 @@ fn group_messages_are_not_treated_as_direct_messages() {
 }
 
 #[test]
+fn history_webhooks_are_not_treated_as_new_messages() {
+    let payload = |field: &str| {
+        json!({"entry": [{"id": "waba-1", "changes": [{"field": field, "value": {
+            "messaging_product": "whatsapp",
+            "metadata": {"phone_number_id": "100200"},
+            "messages": [{
+                "from": "1555001", "id": "wamid.old", "type": "image",
+                "image": {"caption": "Old photo", "mime_type": "image/jpeg", "id": "24230790383178626"}
+            }]
+        }}]}]})
+    };
+    let count = |field| parse_webhook_messages(&payload(field), None, None).len();
+    assert_eq!(count("history"), 0);
+    assert_eq!(count("messages"), 1);
+}
+
+#[test]
 fn senders_are_identified_by_number_or_business_scoped_id() {
     let message = |mut ids: Value| {
         ids["type"] = json!("text");

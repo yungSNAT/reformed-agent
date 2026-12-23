@@ -12,6 +12,8 @@ use super::WhatsAppCloudAdapter;
 
 /// Meta error codes for its app, account, throughput, spam, pair and template limits.
 const RATE_LIMIT_CODES: [i64; 6] = [4, 80007, 130_429, 131_048, 131_056, 131_064];
+/// Maximum image or document caption length accepted by Meta.
+const MAX_CAPTION_CHARS: usize = 1024;
 
 /// Report whether `id` is a business-scoped user ID, such as `US.13491208655302741918`.
 ///
@@ -20,12 +22,39 @@ fn is_business_scoped_id(id: &str) -> bool {
     matches!(id.as_bytes(), [a, b, b'.', _, ..] if a.is_ascii_uppercase() && b.is_ascii_uppercase())
 }
 
+/// Build the link and optional caption of an image or document message.
+pub(super) fn media_content(link: &str, caption: Option<&str>) -> Result<Value, GatewayError> {
+    let mut content = json!({ "link": link.trim() });
+    if let Some(caption) = caption.map(str::trim).filter(|c| !c.is_empty()) {
+        if caption.chars().count() > MAX_CAPTION_CHARS {
+            return Err(GatewayError::SendFailed(format!(
+                "WhatsApp Cloud caption exceeds {MAX_CAPTION_CHARS} characters"
+            )));
+        }
+        content["caption"] = json!(caption);
+    }
+    Ok(content)
+}
+
 /// Build a message of type `kind` for a phone number or a business-scoped user ID.
-pub(super) fn message_body(chat_id: &str, kind: &str, content: Value) -> Value {
+///
+/// A number without its `+` is refused, because Meta would put the business number's own country
+/// code in front of it and could deliver the message to a stranger.
+pub(super) fn message_body(
+    chat_id: &str,
+    kind: &str,
+    content: Value,
+) -> Result<Value, GatewayError> {
     let recipient = if is_business_scoped_id(chat_id) {
         "recipient"
-    } else {
+    } else if chat_id.starts_with('+') {
         "to"
+    } else {
+        return Err(GatewayError::SendFailed(
+            "WhatsApp Cloud recipient must be a phone number starting with '+' and its country \
+             code, or a business-scoped user ID"
+                .into(),
+        ));
     };
     let mut body = json!({
         "messaging_product": "whatsapp",
@@ -34,7 +63,7 @@ pub(super) fn message_body(chat_id: &str, kind: &str, content: Value) -> Value {
     });
     body[recipient] = json!(chat_id);
     body[kind] = content;
-    body
+    Ok(body)
 }
 
 impl WhatsAppCloudAdapter {
@@ -132,9 +161,11 @@ async fn check_response(resp: Response, label: &str) -> Result<(), GatewayError>
     {
         return Err(GatewayError::RateLimited { retry_after_secs });
     }
+    // Meta's codes for a bad token or a missing permission.
+    let denied = matches!(code, Some(0 | 3 | 10 | 190 | 200..=299 | 131_005));
     let code = code.map_or_else(String::new, |code| format!(" (Meta error {code})"));
     let message = format!("{label}: HTTP {status}{code}");
-    if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
+    if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN || denied {
         return Err(GatewayError::Auth(message));
     }
     Err(GatewayError::SendFailed(message))

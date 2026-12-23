@@ -101,7 +101,7 @@ fn decode_hex_32(hex: &str) -> Option<[u8; 32]> {
     }
     let mut out = [0u8; 32];
     for (i, slot) in out.iter_mut().enumerate() {
-        *slot = (hex_nibble(bytes[i * 2])? << 4) | hex_nibble(bytes[i * 2 + 1])?;
+        *slot = hex_nibble(bytes[i * 2])? * 16 + hex_nibble(bytes[i * 2 + 1])?;
     }
     Some(out)
 }
@@ -253,6 +253,10 @@ pub fn parse_webhook_messages(
             continue;
         };
         for change in changes {
+            // The `history` field carries old messages in the same shape as new ones.
+            if change.get("field").is_some_and(|field| field != "messages") {
+                continue;
+            }
             let Some(value) = change.get("value") else {
                 continue;
             };

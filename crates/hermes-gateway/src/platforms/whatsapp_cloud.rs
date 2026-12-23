@@ -2,7 +2,8 @@
 //!
 //! Send-only for now: the CLI has no route that passes webhooks to
 //! [`WhatsAppCloudAdapter::handle_webhook_payload`]. Verified on recorded fixtures only (not
-//! live-tested against Meta's Graph API).
+//! live-tested against Meta's Graph API). Files are sent by HTTPS link only; local files are
+//! refused.
 //!
 //! Sends messages via Graph API `POST /{api_version}/{phone_number_id}/messages`
 //! and verifies inbound webhooks with constant-time `X-Hub-Signature-256`.
@@ -31,7 +32,7 @@ use crate::adapter::{
 use crate::gateway::IncomingMessage;
 use crate::platforms::helpers::split_long_message;
 
-use self::delivery::{after_partial_delivery, message_body};
+use self::delivery::{after_partial_delivery, media_content, message_body};
 use self::webhook::{
     parse_webhook_messages, validate_graph_base_url, validate_media_url, validate_segment,
     verify_hub_signature,
@@ -64,7 +65,8 @@ pub struct WhatsAppCloudConfig {
     #[serde(default)]
     pub waba_id: Option<String>,
     /// Phone numbers with their country code, or the business-scoped user IDs of people whose
-    /// phone number Meta does not share.
+    /// phone number Meta does not share. List a person's number as well as their ID: Meta includes
+    /// the number once it can share it, and the number is then the only one checked.
     #[serde(default)]
     pub allowed_users: Vec<String>,
     #[serde(default)]
@@ -89,10 +91,9 @@ impl fmt::Debug for WhatsAppCloudConfig {
                 &self.verify_token.as_deref().map(describe_secret),
             )
             .field("waba_id", &self.waba_id)
-            .field("allowed_users", &self.allowed_users)
+            .field("allowed_users", &self.allowed_users.len())
             .field("allow_all_users", &self.allow_all_users)
-            .field("proxy", &self.proxy)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -357,7 +358,7 @@ impl PlatformAdapter for WhatsAppCloudAdapter {
     ) -> Result<(), GatewayError> {
         let chunks = split_long_message(text, MAX_WHATSAPP_CLOUD_CHARS);
         for (delivered, chunk) in chunks.iter().enumerate() {
-            let body = message_body(chat_id, "text", json!({ "body": chunk }));
+            let body = message_body(chat_id, "text", json!({ "body": chunk }))?;
             self.post_graph_json(&body, "WhatsApp Cloud send")
                 .await
                 .map_err(|error| after_partial_delivery(error, delivered, chunks.len()))?;
@@ -381,11 +382,7 @@ impl PlatformAdapter for WhatsAppCloudAdapter {
         caption: Option<&str>,
     ) -> Result<(), GatewayError> {
         validate_media_url(image_url)?;
-        let mut image = json!({ "link": image_url.trim() });
-        if let Some(cap) = caption.map(str::trim).filter(|c| !c.is_empty()) {
-            image["caption"] = json!(cap);
-        }
-        let body = message_body(chat_id, "image", image);
+        let body = message_body(chat_id, "image", media_content(image_url, caption)?)?;
         self.post_graph_json(&body, "WhatsApp Cloud image send")
             .await
     }
@@ -397,11 +394,7 @@ impl PlatformAdapter for WhatsAppCloudAdapter {
         caption: Option<&str>,
     ) -> Result<(), GatewayError> {
         validate_media_url(file_path)?;
-        let mut doc = json!({ "link": file_path.trim() });
-        if let Some(cap) = caption.map(str::trim).filter(|c| !c.is_empty()) {
-            doc["caption"] = json!(cap);
-        }
-        let body = message_body(chat_id, "document", doc);
+        let body = message_body(chat_id, "document", media_content(file_path, caption)?)?;
         self.post_graph_json(&body, "WhatsApp Cloud document send")
             .await
     }

@@ -71,6 +71,24 @@ async fn rate_limit_codes_are_reported_as_rate_limits() {
 }
 
 #[tokio::test]
+async fn auth_codes_are_reported_as_auth_errors_whatever_the_status() {
+    for code in [0, 3, 10, 190, 200, 299, 131_005] {
+        let error = send_error(meta_error(400, code)).await;
+        assert!(
+            matches!(error, GatewayError::Auth(_)),
+            "code {code}: {error}"
+        );
+    }
+    for code in [199, 300] {
+        let error = send_error(meta_error(400, code)).await;
+        assert!(
+            matches!(error, GatewayError::SendFailed(_)),
+            "code {code}: {error}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn accepted_replies_without_a_readable_body_still_count_as_sent() {
     for response in [
         ResponseTemplate::new(200),
@@ -112,6 +130,60 @@ async fn failure_after_the_first_part_reports_what_was_delivered() {
         after_partial_delivery(refused, 1, 2),
         GatewayError::ConnectionFailed(reason) if reason.ends_with("1 of 2 messages already delivered")
     ));
+}
+
+#[tokio::test]
+async fn captions_are_limited_by_characters_before_sending() {
+    let server = MockServer::start().await;
+    mount(&server, 4, accepted()).await;
+    let adapter = fixture_adapter(server.uri());
+    let link = "https://files.example.test/a.pdf";
+    let longest = "é".repeat(1024);
+    let too_long = "é".repeat(1025);
+    let chat = "+15550001111";
+    adapter
+        .send_image_url(chat, link, Some(&longest))
+        .await
+        .expect("image");
+    adapter
+        .send_file(chat, link, Some(&longest))
+        .await
+        .expect("file");
+    for refused in [
+        adapter.send_image_url(chat, link, Some(&too_long)).await,
+        adapter.send_file(chat, link, Some(&too_long)).await,
+    ] {
+        assert!(
+            matches!(refused, Err(GatewayError::SendFailed(_))),
+            "{refused:?}"
+        );
+    }
+    let requests = server.received_requests().await.expect("requests");
+    assert_eq!(requests.len(), 2);
+    for (request, kind) in requests.iter().zip(["image", "document"]) {
+        let body: Value = serde_json::from_slice(&request.body).expect("JSON");
+        assert_eq!(body[kind]["caption"], longest);
+    }
+}
+
+#[tokio::test]
+async fn numbers_without_a_plus_are_refused_before_sending() {
+    let server = MockServer::start().await;
+    mount(&server, 3, accepted()).await;
+    let adapter = fixture_adapter(server.uri());
+    let link = "https://files.example.test/a.pdf";
+    let number = "15550001111";
+    for refused in [
+        adapter.send_message(number, "hi", None).await,
+        adapter.send_image_url(number, link, None).await,
+        adapter.send_file(number, link, None).await,
+    ] {
+        let error = refused.expect_err("no country code");
+        assert!(matches!(error, GatewayError::SendFailed(_)), "{error}");
+        assert!(!error.to_string().contains(number), "quoted the number");
+    }
+    let requests = server.received_requests().await.expect("requests");
+    assert!(requests.is_empty());
 }
 
 #[tokio::test]
