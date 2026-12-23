@@ -63,8 +63,9 @@ pub(super) async fn verify_key_with_env(
     env_policy: Result<String, VarError>,
 ) -> Result<Value, RpcError> {
     let parsed = parse_params(params)?;
+    let effective_policy =
+        resolve_effective_policy(hermes_config::files_allow_cloud(home), env_policy)?;
     let config = load_config_value(home)?;
-    let effective_policy = resolve_effective_policy(config.as_ref(), env_policy)?;
     let configured_url =
         configured_base_url(config.as_ref(), &parsed.provider, &parsed.runtime_provider);
 
@@ -140,12 +141,12 @@ fn optional_trimmed_string(
     }
 }
 
-pub(super) fn load_config_value(home: &Path) -> Result<Option<Value>, RpcError> {
+fn load_config_value(home: &Path) -> Result<Option<Value>, RpcError> {
     let path = home.join("config.yaml");
     hermes_config::try_load_effective_config_yaml_value(&path).map_err(|_| {
         (
             POLICY_ERROR,
-            "config.yaml could not be read to evaluate safety policy".into(),
+            "config.yaml could not be read to find the provider's address".into(),
         )
     })
 }
@@ -162,29 +163,17 @@ fn parse_strict_policy_value(raw: &str, source: &str) -> Result<CloudEscalationP
     }
 }
 
+/// The stricter of what the settings files say (`files_allow_cloud`) and the environment.
 pub(super) fn resolve_effective_policy(
-    config: Option<&Value>,
+    files: Result<bool, String>,
     env_policy: Result<String, VarError>,
 ) -> Result<CloudEscalationPolicy, RpcError> {
-    let configured = match config.and_then(|v| v.get("safety")) {
-        None => CloudEscalationPolicy::Allow,
-        Some(Value::Object(safety)) => match safety.get("cloud_escalation") {
-            None => CloudEscalationPolicy::Allow,
-            Some(Value::String(s)) => parse_strict_policy_value(s, "[safety].cloud_escalation")?,
-            Some(_) => {
-                return Err((
-                    POLICY_ERROR,
-                    "invalid [safety].cloud_escalation value".into(),
-                ))
-            }
-        },
-        Some(_) => {
-            return Err((
-                POLICY_ERROR,
-                "invalid [safety] section in config.yaml".into(),
-            ))
-        }
-    };
+    let allowed = files.map_err(|_| {
+        (
+            POLICY_ERROR,
+            "the settings files could not be read to evaluate safety policy".into(),
+        )
+    })?;
     let env = match env_policy {
         Err(VarError::NotPresent) => CloudEscalationPolicy::Allow,
         Err(VarError::NotUnicode(_)) => {
@@ -195,13 +184,10 @@ pub(super) fn resolve_effective_policy(
         }
         Ok(raw) => parse_strict_policy_value(&raw, CLOUD_ESCALATION_ENV)?,
     };
-    Ok(match (configured, env) {
-        (CloudEscalationPolicy::Never, _) | (_, CloudEscalationPolicy::Never) => {
-            CloudEscalationPolicy::Never
-        }
-        (CloudEscalationPolicy::Allow, CloudEscalationPolicy::Allow) => {
-            CloudEscalationPolicy::Allow
-        }
+    Ok(if allowed {
+        env
+    } else {
+        CloudEscalationPolicy::Never
     })
 }
 

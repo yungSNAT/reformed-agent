@@ -1979,7 +1979,7 @@ pub fn load_config_keeping_env(home_dir: Option<&str>) -> Result<GatewayConfig, 
 
     config
         .safety
-        .hold(cloud_rule::files_allow_cloud(Path::new(&effective_home)));
+        .hold(files_allow_cloud(Path::new(&effective_home)));
 
     // Record the effective home dir
     config.home_dir = Some(effective_home);
@@ -2578,6 +2578,7 @@ include!("loader/user_config_patch.rs");
 
 mod cloud_rule;
 mod config_files;
+pub use cloud_rule::files_allow_cloud;
 pub use config_files::load_config_files;
 mod config_path;
 mod config_update;

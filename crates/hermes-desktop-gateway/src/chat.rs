@@ -851,8 +851,7 @@ impl Chat {
     fn readiness(&self) -> Result<(String, String), Unready> {
         let model = self.model().ok_or(Unready::NoModel)?;
         let config = self.turn_config(model).map_err(Unready::KeyRemoved)?;
-        self.cloud_policy(&config, model)
-            .map_err(Unready::Refused)?;
+        cloud_policy::for_call(&config, model).map_err(Unready::Refused)?;
         let route = hermes_provider_runtime::provider_runtime_diagnostic(&config, model);
         if route.api_key_present || route.local_no_key_allowed {
             Ok((route.requested_provider, route.model))
@@ -1754,9 +1753,7 @@ impl Turn {
         let chat = &self.chat;
         // The gateway's configuration, with a key changed since start-up.
         let config = chat.turn_config(model)?;
-        let cloud = chat
-            .cloud_policy(&config, model)
-            .map_err(|(_, error)| error)?;
+        let cloud = cloud_policy::for_call(&config, model).map_err(|(_, error)| error)?;
         let mut agent_config = hermes_app_runtime::build_agent_config_with_reasoning(
             &config,
             model,
@@ -1764,12 +1761,6 @@ impl Turn {
         );
         agent_config.session_id = Some(self.id.clone());
         agent_config.background_review_enabled = false;
-        if cloud.is_never() {
-            // The agent loop builds the provider of each of these routes without the rule.
-            agent_config.retry.fallback_model = None;
-            agent_config.retry.fallback_models.clear();
-            agent_config.smart_model_routing.cheap_model = None;
-        }
         let allow_ctx =
             self.allow_workspace_instructions && session.allows_workspace_instructions();
         let agent_config = if allow_ctx {

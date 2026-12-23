@@ -5,8 +5,12 @@
 
 mod model_support;
 
+use axum::extract::State;
+use axum::response::IntoResponse;
+use axum::routing::post;
+use axum::{Json, Router};
 use model_support::*;
-use serde_json::json;
+use serde_json::{json, Value};
 
 const CLOUD_MODEL: &str = "model: 'mock:m'
 llm_providers:
@@ -91,4 +95,136 @@ smart_model_routing:
     let (reason, models, reply) = asked(&mut client, &seen).await;
     assert_eq!(reason, "ready");
     assert_eq!(models, ["local"], "{reply}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_corrected_file_counts_without_a_restart() {
+    for rule in ["never", "7"] {
+        let config = format!("{CLOUD_MODEL}safety:\n  cloud_escalation: {rule}\n");
+        let (home, mut client, seen) = start_home(&config, "").await;
+        let (_, models, reply) = asked(&mut client, &seen).await;
+        assert!(models.is_empty(), "{rule}: {models:?} {reply}");
+
+        let path = home.path().join("config.yaml");
+        let corrected = std::fs::read_to_string(&path).unwrap();
+        let corrected = corrected.replace(&format!("escalation: {rule}"), "escalation: allow");
+        std::fs::write(&path, corrected).unwrap();
+        let (reason, models, reply) = asked(&mut client, &seen).await;
+        assert_eq!(reason, "ready", "{rule}");
+        assert_eq!(models, ["m"], "{rule}: {reply}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rule_added_to_any_settings_file_counts_at_once() {
+    let (home, mut client, seen) = start_home(CLOUD_MODEL, "").await;
+    for (name, text) in [
+        ("cli-config.yaml", "safety: {cloud_escalation: never}\n"),
+        (
+            "gateway.json",
+            r#"{"safety": {"cloud_escalation": "never"}}"#,
+        ),
+    ] {
+        let path = home.path().join(name);
+        std::fs::write(&path, text).unwrap();
+        let (reason, models, reply) = asked(&mut client, &seen).await;
+        assert!(models.is_empty(), "{name}: {models:?} {reply}");
+        assert_eq!(reason, "cloud_blocked", "{name}");
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(asked(&mut client, &seen).await.1, ["m"], "{name}");
+    }
+}
+
+/// `ollama:big` as the main model, with the route `cheap` for short prompts.
+fn routed(cheap: &str) -> String {
+    format!(
+        "model: 'ollama:big'
+llm_providers:
+  ollama:
+    base_url: BASE_URL
+  mock:
+    base_url: BASE_URL
+    api_key: made-up
+smart_model_routing:
+  enabled: true
+  cheap_model: {cheap}
+"
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rule_added_later_keeps_local_routes_and_refuses_cloud_ones() {
+    for (cheap, chat_model) in [
+        ("{provider: ollama, model: small}", "small"),
+        ("{provider: mock, model: small}", "big"),
+    ] {
+        let (home, mut client, seen) = start_home(&routed(cheap), "").await;
+        assert_eq!(asked(&mut client, &seen).await.1, ["small", "big"]);
+        let path = home.path().join("config.yaml");
+        let config = std::fs::read_to_string(&path).unwrap();
+        let rule = "safety: {cloud_escalation: never}\n";
+        std::fs::write(&path, format!("{config}{rule}")).unwrap();
+        let session = client.create().await;
+        client.turn(&session).await;
+        let models: Vec<String> = seen.lock().unwrap().drain(..).map(|(m, _)| m).collect();
+        assert_eq!(models, [chat_model], "{cheap}");
+    }
+}
+
+/// Answers `big` with a read of a file that does not exist, 6 times, and all else with text.
+async fn failing_tools(State(seen): State<Seen>, Json(body): Json<Value>) -> impl IntoResponse {
+    let model = body["model"].as_str().unwrap_or_default().to_owned();
+    let calls = {
+        let mut seen = seen.lock().unwrap();
+        seen.push((model.clone(), String::new()));
+        seen.len()
+    };
+    let (delta, end) = if model == "big" && calls <= 6 {
+        let function = json!({"name": "read_file", "arguments": format!("{{\"path\": \"no-such-file-{calls}\"}}")});
+        let call = json!({"index": 0, "id": format!("c{calls}"), "type": "function", "function": function});
+        (json!({"tool_calls": [call]}), "tool_calls")
+    } else {
+        (json!({"content": "ok"}), "stop")
+    };
+    let chunk = |delta: Value, end: Value| {
+        json!({"id": "c", "object": "chat.completion.chunk", "model": "m",
+            "choices": [{"index": 0, "delta": delta, "finish_reason": end}]})
+    };
+    let (first, last) = (chunk(delta, Value::Null), chunk(json!({}), json!(end)));
+    let sse = format!("data: {first}\n\ndata: {last}\n\ndata: [DONE]\n\n");
+    ([("content-type", "text/event-stream")], sse)
+}
+
+/// The agent loop turns to the first fallback when a turn's tools keep failing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rule_added_later_keeps_a_local_fallback_and_refuses_a_cloud_one() {
+    let seen = Seen::default();
+    let app = Router::new()
+        .route("/v1/chat/completions", post(failing_tools))
+        .with_state(seen.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    for (fallback, name, taken) in [
+        ("ollama:small", "small", true),
+        ("mock:cloudy", "cloudy", false),
+    ] {
+        let config = format!(
+            "model: 'ollama:big'
+fallback_models: ['{fallback}']
+llm_providers:
+  ollama: {{base_url: '{url}'}}
+  mock: {{base_url: '{url}', api_key: made-up}}
+"
+        );
+        let (home, mut client, _) = start_home(&config, "").await;
+        for (rule, expected) in [("", true), ("safety: {cloud_escalation: never}\n", taken)] {
+            std::fs::write(home.path().join("config.yaml"), format!("{config}{rule}")).unwrap();
+            let session = client.create().await;
+            client.turn(&session).await;
+            let models: Vec<String> = seen.lock().unwrap().drain(..).map(|(m, _)| m).collect();
+            let fell_back = models.iter().any(|model| model == name);
+            assert_eq!(fell_back, expected, "{fallback} {rule:?}: {models:?}");
+        }
+    }
 }
