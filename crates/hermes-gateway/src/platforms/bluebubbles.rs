@@ -64,7 +64,9 @@ impl BlueBubblesAdapter {
             .json(&body)
             .send()
             .await
-            .map_err(|e| GatewayError::SendFailed(format!("BlueBubbles send failed: {}", e)))?;
+            .map_err(|e| {
+                GatewayError::SendFailed(describe_lost_reply("BlueBubbles send failed", e))
+            })?;
 
         if !resp.status().is_success() {
             let text = resp.text().await.unwrap_or_default();
@@ -427,6 +429,13 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, GatewayError::SendFailed(m) if m.contains("attachment send failed")));
+        let err = adapter
+            .send_message("chat", "text", None)
+            .await
+            .unwrap_err();
+        let shown = err.to_string();
+        assert!(shown.contains("BlueBubbles send failed"), "{shown}");
+        assert!(!shown.contains("fixture-only"), "{shown}");
 
         assert!(adapter
             .send_image_url("chat", "file:///nonexistent/%20a.png", None)
