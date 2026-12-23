@@ -194,7 +194,7 @@ impl HookRegistry {
     }
 
     /// Register hard-coded built-in hooks. Call this once before
-    /// [`discover_and_load`].
+    /// [`Self::discover_and_load`].
     pub fn register_builtins(&mut self) {
         // boot-md: run ~/.hermes/BOOT.md on gateway:startup.
         let boot = Arc::new(BootMdHook::with_default_path());
