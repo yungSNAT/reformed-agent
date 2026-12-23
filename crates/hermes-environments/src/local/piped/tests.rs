@@ -5,8 +5,9 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use rustix::process::{getsid, kill_process, Pid, Signal};
+use rustix::process::{getpid, getsid, kill_process, Pid, Signal};
 use tokio::process::Command;
+use tokio::signal::unix::{signal, SignalKind};
 
 use super::interrupt::{present_action, SIGNALS};
 use super::PipedChild;
@@ -14,10 +15,11 @@ use crate::local::tests::{child_passed, child_test_command};
 
 const SCRIPT_DIR: &str = "REFORMED_TEST_SCRIPT_DIR";
 
-/// Writes `marker` soon after `release` appears, unless it is killed first.
-const LATE_MARKER_SCRIPT: &str = "echo > started; n=0; \
+/// Writes `marker` soon after `release` appears, unless it is killed first. A
+/// background process writes it, so killing only the shell is not enough.
+const LATE_MARKER_SCRIPT: &str = "(echo > started; n=0; \
     until [ -e release ] || [ $n -ge 300 ]; do n=$((n+1)); sleep 0.1; done; \
-    echo > marker";
+    echo > marker) & wait";
 
 fn script(text: &str) -> PipedChild {
     PipedChild::spawn(Command::new("/bin/sh").args(["-c", text])).unwrap()
@@ -103,6 +105,30 @@ async fn the_default_actions_are_back_once_a_script_ends() {
     assert_eq!(getsid(pid).ok(), pid);
     drop(cancelled);
     assert_eq!(defaults(), SIGNALS.len());
+}
+
+#[tokio::test]
+async fn a_listener_added_during_a_script_gets_the_signal_once() {
+    if std::env::var_os("REFORMED_TEST_CHILD").is_none() {
+        assert!(child_passed(child_test_command(
+            "local::piped::tests::a_listener_added_during_a_script_gets_the_signal_once",
+            &[],
+        )));
+        return;
+    }
+    // A signal raised without end would hang this process, so SIGALRM ends it.
+    // SAFETY: alarm takes no pointer.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    unsafe { libc::alarm(20) };
+    set_action(libc::SIGINT, libc::SIG_DFL);
+    let guarded = script("sleep 30");
+    let mut interrupts = signal(SignalKind::interrupt()).unwrap();
+    kill_process(getpid(), Signal::INT).unwrap();
+    interrupts.recv().await.unwrap();
+    let status = guarded.wait().await.unwrap();
+    assert_eq!(status.signal(), Some(libc::SIGKILL), "{status}");
+    let again = tokio::time::timeout(Duration::from_millis(200), interrupts.recv()).await;
+    assert!(again.is_err(), "the signal came again");
 }
 
 #[tokio::test]

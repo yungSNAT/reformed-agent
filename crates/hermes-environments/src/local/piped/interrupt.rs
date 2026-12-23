@@ -41,17 +41,22 @@ impl Drop for InterruptGuard {
 }
 
 /// SA_RESETHAND has restored the default action by the time this runs, so the
-/// raised signal ends this process when the handler returns.
+/// raised signal ends this process when the handler returns. A listener added
+/// since the guard keeps this handler and calls it on every signal. The signal
+/// is then the listener's, and raising it would call both without end.
 extern "C" fn kill_group_then_self(signal: libc::c_int) {
     let group = GROUP.load(Ordering::SeqCst);
-    // SAFETY: kill and raise are async-signal-safe and touch no memory of ours.
-    // A negative group below -1 names one process group.
+    // SAFETY: kill, raise and sigaction, which `present_action` calls, are
+    // async-signal-safe and touch no memory of ours. `group` is a child's
+    // process ID, so it is above 1 and its negative names that one group.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     unsafe {
-        if group > 1 {
+        if group != 0 {
             libc::kill(-group, libc::SIGKILL);
         }
-        libc::raise(signal);
+        if present_action(signal) == Some(libc::SIG_DFL) {
+            libc::raise(signal);
+        }
     }
 }
 
