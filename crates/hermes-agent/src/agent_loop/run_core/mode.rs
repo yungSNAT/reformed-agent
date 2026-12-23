@@ -275,7 +275,17 @@ fn handle_stream_interrupt(
             }
         }
     }
-    state.ctx.add_message(partial.message);
+    // Providers refuse an empty reply and a tool call without a result, and none
+    // of these calls ran.
+    let mut message = partial.message;
+    message.tool_calls = None;
+    if message
+        .content
+        .as_deref()
+        .is_some_and(|text| !text.trim().is_empty())
+    {
+        state.ctx.add_message(message);
+    }
     LlmAttemptOutcome::EarlyReturn(Ok(state.graceful_interrupt(agent)))
 }
 
