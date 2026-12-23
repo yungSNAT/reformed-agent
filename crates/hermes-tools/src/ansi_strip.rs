@@ -43,6 +43,18 @@ pub fn strip_ansi(text: &str) -> Cow<'_, str> {
     escape_regex().replace_all(text, "")
 }
 
+/// `text` made safe to print to a terminal: no escape sequences and no control
+/// characters but tab and newline. A carriage return becomes a newline, so text
+/// after it cannot overwrite what came before.
+pub fn sanitize_display_text(text: &str) -> String {
+    strip_ansi(text)
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .chars()
+        .filter(|&c| !c.is_control() || c == '\t' || c == '\n')
+        .collect()
+}
+
 /// Strip escape sequences from every string in `value`, such as a process
 /// poll's output, before it is serialised: in JSON text they are escaped and
 /// [`strip_ansi`] would no longer see them.
@@ -61,7 +73,7 @@ pub fn strip_ansi_in_value(value: &mut Value) {
 
 #[cfg(test)]
 mod tests {
-    use super::{strip_ansi, strip_ansi_in_value};
+    use super::{sanitize_display_text, strip_ansi, strip_ansi_in_value};
 
     /// Cases from upstream `tests/tools/test_ansi_strip.py`.
     #[test]
@@ -70,9 +82,9 @@ mod tests {
             ("\x1b[0m", ""),
             ("\x1b[31;1m", ""),
             ("\x1b[38;2;255;0;0m", ""),
-            ("\x1b[38:2:255:0:0m", ""),
-            ("\x1b[?25h\x1b[?1049l\x1b[?2004h", ""),
-            ("\x1b[0 q\x1b[6 q", ""),
+            ("\x1b[38:2:255:0:0m\x1b[48:2:0:255:0m", ""),
+            ("\x1b[?25h\x1b[?25l\x1b[?1049l\x1b[?2004h", ""),
+            ("\x1b[0 q\x1b[2 q\x1b[6 q", ""),
             ("\x1b]0;title\x07", ""),
             ("\x1b]0;title\x1b\\", ""),
             (
@@ -97,6 +109,27 @@ mod tests {
         ];
         for (raw, expected) in cases {
             assert_eq!(strip_ansi(raw), expected, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn display_text_keeps_no_escape_or_control_but_tab_and_newline() {
+        let cases = [
+            ("", ""),
+            ("caf\u{e9}\tone\ntwo", "caf\u{e9}\tone\ntwo"),
+            (
+                "_count_r\x1b[13;2:3uows\tindent\n\x00two\x7f",
+                "_count_rows\tindent\ntwo",
+            ),
+            (
+                "hello \x1b[2J\x1b]0;pwned\x07 world \u{9b}31m red\x07",
+                "hello  world  red",
+            ),
+            ("one\r\ntwo\rthree", "one\ntwo\nthree"),
+            ("back\x08space \x1b", "backspace "),
+        ];
+        for (raw, expected) in cases {
+            assert_eq!(sanitize_display_text(raw), expected, "{raw:?}");
         }
     }
 
