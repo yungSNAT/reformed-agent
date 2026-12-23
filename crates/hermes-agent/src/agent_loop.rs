@@ -6,6 +6,7 @@
 //! 3. Append results to conversation history
 //! 4. Repeat until the model finishes naturally or the turn budget is exceeded
 
+use std::borrow::Cow;
 use std::collections::btree_map::Entry as BTreeEntry;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::Write;

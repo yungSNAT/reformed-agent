@@ -58,8 +58,17 @@ impl AgentLoop {
                 .tool_calls
                 .as_ref()
                 .is_none_or(Vec::is_empty)
-            && Self::only_thinking_blocks(&response.message)
+            && Self::is_reasoning_only(&response.message)
         {
+            self.memory_on_session_end(state.ctx.get_messages());
+            state.replay.record(
+                "session_end",
+                serde_json::json!({
+                    "reason": "reasoning_only_exhausted",
+                    "total_turns": state.total_turns,
+                    "session_cost_usd": state.session_cost_usd,
+                }),
+            );
             return LlmTurnOutcome::EarlyReturn(Err(AgentError::LlmApi(
                 "The provider returned reasoning without a visible answer.".into(),
             )));
@@ -235,9 +244,9 @@ impl AgentLoop {
             ) {
                 return SemanticLoopOutcome::Ready(Box::new(r), turn_usage_acc);
             }
-            // A hidden-only stream still owes the caller its first visible answer.
-            // Other semantic retries keep the existing blocking fallback.
-            stream_attempt = Self::only_thinking_blocks(&r.message);
+            // A hidden-only or reasoning-only stream still owes the caller its
+            // first visible answer. Other semantic retries keep the blocking fallback.
+            stream_attempt = Self::is_reasoning_only(&r.message);
         }
     }
 
@@ -266,6 +275,11 @@ impl AgentLoop {
             .as_deref()
             .is_some_and(|text| text.contains('<'))
             && !Self::assistant_visible_text_after_think_blocks(message)
+    }
+
+    fn is_reasoning_only(message: &Message) -> bool {
+        Self::only_thinking_blocks(message)
+            || (!Self::assistant_visible_text(message) && Self::assistant_has_reasoning(message))
     }
 
     fn should_retry_semantic_response(

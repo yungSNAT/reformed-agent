@@ -315,49 +315,58 @@ async fn unified_driver_matches_blocking_and_streaming_on_tool_and_final_answer(
 
 #[tokio::test]
 async fn hidden_only_final_answer_uses_the_reasoning_retry_limit() {
-    for streaming in [false, true] {
-        for limit in [0, 1] {
-            let provider = Arc::new(ScriptedDualProvider::new(vec![
-                text_response("<thinking>Done.</thinking>", 7, 2),
-                text_response("The answer is 4.", 11, 5),
-            ]));
-            let (mut agent, _dir) = make_agent(provider.clone(), false);
-            agent.config.thinking_prefill_max_retries = limit;
-            let input = vec![Message::user("Read src/a.rs.")];
-            let output = Arc::new(Mutex::new(String::new()));
-            let captured = output.clone();
-            let result = if streaming {
-                agent
-                    .run_stream(
-                        input,
-                        None,
-                        Some(Box::new(move |chunk: StreamChunk| {
-                            if let Some(text) = chunk.delta.and_then(|d| d.content) {
-                                captured.lock().unwrap().push_str(&text);
-                            }
-                        })),
-                    )
-                    .await
-            } else {
-                agent.run(input, None).await
-            };
-            if limit == 0 {
-                assert!(matches!(result, Err(AgentError::LlmApi(_))));
-                assert_eq!(provider.responses.lock().unwrap().len(), 1);
-            } else {
-                let result = result.unwrap();
-                assert_eq!(
-                    result.messages.last().unwrap().content.as_deref(),
-                    Some("The answer is 4.")
-                );
-                assert_eq!(result.usage.unwrap().total_tokens, 25);
-                if streaming {
+    for reasoning_only in [false, true] {
+        for streaming in [false, true] {
+            for limit in [0, 1] {
+                let first = if reasoning_only {
+                    let mut reply = text_response("", 7, 2);
+                    reply.message.reasoning_content = Some("Done.".into());
+                    reply
+                } else {
+                    text_response("<thinking>Done.</thinking>", 7, 2)
+                };
+                let provider = Arc::new(ScriptedDualProvider::new(vec![
+                    first,
+                    text_response("The answer is 4.", 11, 5),
+                ]));
+                let (mut agent, _dir) = make_agent(provider.clone(), false);
+                agent.config.thinking_prefill_max_retries = limit;
+                let input = vec![Message::user("Read src/a.rs.")];
+                let output = Arc::new(Mutex::new(String::new()));
+                let captured = output.clone();
+                let result = if streaming {
+                    agent
+                        .run_stream(
+                            input,
+                            None,
+                            Some(Box::new(move |chunk: StreamChunk| {
+                                if let Some(text) = chunk.delta.and_then(|d| d.content) {
+                                    captured.lock().unwrap().push_str(&text);
+                                }
+                            })),
+                        )
+                        .await
+                } else {
+                    agent.run(input, None).await
+                };
+                if limit == 0 {
+                    assert!(matches!(result, Err(AgentError::LlmApi(_))));
+                    assert_eq!(provider.responses.lock().unwrap().len(), 1);
+                } else {
+                    let result = result.unwrap();
                     assert_eq!(
-                        output.lock().unwrap().matches("The answer is 4.").count(),
-                        1
+                        result.messages.last().unwrap().content.as_deref(),
+                        Some("The answer is 4.")
                     );
+                    assert_eq!(result.usage.unwrap().total_tokens, 25);
+                    if streaming {
+                        assert_eq!(
+                            output.lock().unwrap().matches("The answer is 4.").count(),
+                            1
+                        );
+                    }
+                    assert!(provider.responses.lock().unwrap().is_empty());
                 }
-                assert!(provider.responses.lock().unwrap().is_empty());
             }
         }
     }

@@ -1,3 +1,46 @@
+fn claims_verification(reply: &str) -> bool {
+    reply.split(['.', ';', '\n']).any(|clause| {
+        let lower = clause.to_ascii_lowercase();
+        let negated = [
+            "no ",
+            "not ",
+            "did not",
+            "didn't",
+            "without",
+            "never",
+            "unable to",
+            "skipped",
+            "untested",
+            "unverified",
+        ]
+        .iter()
+        .any(|needle| lower.contains(needle));
+        !negated
+            && lower
+                .split(|c: char| c.is_whitespace() || c == '/')
+                .any(|word| {
+                    matches!(
+                        word.trim_matches([
+                            '`', ',', ':', ';', '.', '!', '?', '(', ')', '*', '"', '\'', '[', ']'
+                        ]),
+                        "pass"
+                            | "passes"
+                            | "passed"
+                            | "passing"
+                            | "compiles"
+                            | "compiled"
+                            | "green"
+                            | "succeeds"
+                            | "succeeded"
+                            | "verified"
+                            | "validated"
+                            | "checked"
+                            | "tested"
+                    )
+                })
+    })
+}
+
 impl AgentLoop {
     /// Handles a turn whose assistant response has no tool calls.
     /// Returns `Some(AgentResult)` when the loop finishes naturally, or `None`
@@ -85,7 +128,7 @@ impl AgentLoop {
 
     fn maybe_retry_evidence_finalizer(&self, state: &mut RunLoopState, content: &str) -> bool {
         if self.config.isolated
-            || (!requests_verification(content)
+            || (!claims_verification(content)
                 && completed_requested_edit(
                     &finalizer_task(&state.steers, state.ctx.get_messages()),
                     &state.completed_files,

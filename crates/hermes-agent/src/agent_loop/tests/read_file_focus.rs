@@ -432,14 +432,94 @@ fn read_and_edit_requests_keep_each_files_role() {
     for prompt in [
         "Fix the bug where read fails in src/a.rs",
         "Fix the bug in src/a.rs, e.g. on empty input",
+        "Fix the bug, e.g. read failure, in src/a.rs",
     ] {
         assert!(retry(prompt, &[Read("src/a.rs".into())]), "{prompt}");
         assert!(!retry(prompt, &[Patch("src/a.rs".into())]), "{prompt}");
     }
+    assert!(!retry(
+        "Fix src/a.rs after reading docs/readme.md",
+        &[Patch("src/a.rs".into()), Read("docs/readme.md".into())]
+    ));
+    assert!(!retry(
+        "Fix src/a.rs (read docs/b.md)",
+        &[Patch("src/a.rs".into()), Read("docs/b.md".into())]
+    ));
     assert!(retry(
         "Read src/a.rs then fix src/a.rs",
         &[Read("src/a.rs".into())]
     ));
+}
+
+#[test]
+fn trusted_read_results_and_prose_tokens_match_real_requests() {
+    use super::{
+        claims_verification, completed_files_with_status, completed_requested_edit, CompletedFile,
+    };
+    let mut messages = turn();
+    for raw in [
+        r#"{"name":"app"}"#,
+        "[1, 2, 3]",
+        "[package]\nname = \"demo\"",
+        r#"{"error":"schema fixture"}"#,
+    ] {
+        messages[2] = Message::tool_result_with_name("read1", "read_file", raw);
+        let files = completed_files_with_status(
+            messages[1].tool_calls.as_deref().unwrap(),
+            &messages[2],
+            true,
+            None,
+        )
+        .unwrap();
+        assert!(
+            matches!(&files[0], CompletedFile::Read(p) if p == "sample.txt"),
+            "{raw}"
+        );
+    }
+    let mut ws_call = turn();
+    ws_call[1].tool_calls.as_mut().unwrap()[0]
+        .function
+        .arguments = json!({"path": "/ws/src/a.rs"}).to_string();
+    ws_call[2] = Message::tool_result_with_name("read1", "read_file", r#"{"ok":true}"#);
+    let ws_files = completed_files_with_status(
+        ws_call[1].tool_calls.as_deref().unwrap(),
+        &ws_call[2],
+        true,
+        Some(std::path::Path::new("/ws")),
+    )
+    .unwrap();
+    assert!(ws_files
+        .iter()
+        .any(|f| matches!(f, CompletedFile::Read(p) if p == "src/a.rs")));
+    for reply in [
+        "Fixed src/lib.rs; all specs pass.",
+        "Fixed src/lib.rs. CI is green.",
+        "Fixed src/lib.rs (verified).",
+        "Fixed src/lib.rs **tested**.",
+    ] {
+        assert!(claims_verification(reply), "{reply}");
+    }
+    for reply in [
+        "Fixed src/lib.rs. No tests run.",
+        "Fixed src/lib.rs; not verified.",
+        "Fixed src/lib.rs. Did not run checks.",
+        "Fixed the test file src/lib.rs.",
+    ] {
+        assert!(!claims_verification(reply), "{reply}");
+    }
+    let patch = [CompletedFile::Patch("src/a.rs".into())];
+    for tail in [
+        "for Node.js",
+        "at example.com",
+        "using docs.rs",
+        "for v1.2",
+        "in CI/CD",
+        "with yes/no or read/write flags",
+        "see https://example.com/guide",
+    ] {
+        let task = [Message::user(format!("Fix src/a.rs {tail}."))];
+        assert!(completed_requested_edit(&task, &patch), "{tail}");
+    }
 }
 
 #[test]

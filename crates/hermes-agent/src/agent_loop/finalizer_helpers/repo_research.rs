@@ -45,14 +45,11 @@ fn explicit_task_anchors(messages: &[Message]) -> Vec<String> {
 
 // Use only delivered guidance. A tool can print the same marker, and the
 // loop can add a synthetic user message when it requests a rewrite.
-fn finalizer_task<'a>(
-    turn: &'a TurnSteers,
-    history: &[Message],
-) -> std::borrow::Cow<'a, [Message]> {
+fn finalizer_task<'a>(turn: &'a TurnSteers, history: &[Message]) -> Cow<'a, [Message]> {
     let opening = turn.turn_user.as_slice();
     let objective = extract_session_objective(history);
     if turn.guidance.is_empty() && objective.is_none() {
-        return std::borrow::Cow::Borrowed(opening);
+        return Cow::Borrowed(opening);
     }
     let mut task = Vec::new();
     if let Some(goal) = objective {
@@ -82,7 +79,7 @@ fn finalizer_task<'a>(
         }
         task.push(Message::user(request));
     }
-    std::borrow::Cow::Owned(task)
+    Cow::Owned(task)
 }
 
 // Record completed work when it runs. A rewrite or compaction can remove or repeat messages.
@@ -91,7 +88,23 @@ enum CompletedFile {
     Patch(String),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RequestedAction {
+    Read,
+    Edit,
+}
+
+#[cfg(test)]
 fn completed_files(calls: &[ToolCall], result: &Message) -> Option<Vec<CompletedFile>> {
+    completed_files_with_status(calls, result, false, None)
+}
+
+fn completed_files_with_status(
+    calls: &[ToolCall],
+    result: &Message,
+    trusted_ok: bool,
+    workspace_dir: Option<&Path>,
+) -> Option<Vec<CompletedFile>> {
     if result.role != MessageRole::Tool {
         return None;
     }
@@ -103,6 +116,11 @@ fn completed_files(calls: &[ToolCall], result: &Message) -> Option<Vec<Completed
     let call = calls
         .iter()
         .find(|call| &call.id == id && call.function.name == name)?;
+    if trusted_ok && name == "read_file" {
+        let args: Value = serde_json::from_str(&call.function.arguments).ok()?;
+        let path = args["path"].as_str().filter(|s| !s.trim().is_empty())?;
+        return Some(file_aliases(path, workspace_dir, CompletedFile::Read));
+    }
     let mut text = result.content.as_deref()?;
     if name == "patch" {
         // Both patch formats can append a stale-read warning after the JSON.
@@ -118,7 +136,7 @@ fn completed_files(calls: &[ToolCall], result: &Message) -> Option<Vec<Completed
     if name == "read_file"
         && (body["result"].is_string() || (hashline && body["content"].is_string()))
     {
-        return Some(file_aliases(path?, CompletedFile::Read));
+        return Some(file_aliases(path?, workspace_dir, CompletedFile::Read));
     }
     if name != "patch" || body["status"] != "ok" {
         return None;
@@ -128,20 +146,28 @@ fn completed_files(calls: &[ToolCall], result: &Message) -> Option<Vec<Completed
             || hashline
             || body["message"] == "Content appended";
         let file = path?;
-        return edited.then(|| file_aliases(file, CompletedFile::Patch));
+        return edited.then(|| file_aliases(file, workspace_dir, CompletedFile::Patch));
     }
     args["patch"].as_str().filter(|s| !s.trim().is_empty())?;
-    patched_paths(&body)
+    patched_paths(&body, workspace_dir)
 }
 
 // Resolve only a workspace prefix. Never match a basename in another directory.
-fn file_aliases(file: &str, action: fn(String) -> CompletedFile) -> Vec<CompletedFile> {
+fn file_aliases(
+    file: &str,
+    workspace_dir: Option<&Path>,
+    action: fn(String) -> CompletedFile,
+) -> Vec<CompletedFile> {
     let mut files = vec![action(file.into())];
-    let path = std::path::Path::new(file);
+    let path = Path::new(file);
     let relative = if path.is_absolute() {
-        std::env::var_os("TERMINAL_CWD")
-            .filter(|s| !s.is_empty())
-            .map(std::path::PathBuf::from)
+        workspace_dir
+            .map(Path::to_path_buf)
+            .or_else(|| {
+                std::env::var_os("TERMINAL_CWD")
+                    .filter(|s| !s.is_empty())
+                    .map(PathBuf::from)
+            })
             .or_else(|| std::env::current_dir().ok())
             .and_then(|base| path.strip_prefix(base).ok())
     } else {
@@ -162,7 +188,7 @@ fn file_aliases(file: &str, action: fn(String) -> CompletedFile) -> Vec<Complete
     files
 }
 
-fn patched_paths(body: &Value) -> Option<Vec<CompletedFile>> {
+fn patched_paths(body: &Value, workspace_dir: Option<&Path>) -> Option<Vec<CompletedFile>> {
     // Never split a display name. A literal file name can contain " -> ".
     let keys: &[&str] = if body.get("files_written").is_some() {
         &["files_written"]
@@ -173,16 +199,13 @@ fn patched_paths(body: &Value) -> Option<Vec<CompletedFile>> {
     for &key in keys {
         for item in body[key].as_array()? {
             let file = item.as_str().filter(|file| !file.trim().is_empty())?;
-            files.extend(file_aliases(file, CompletedFile::Patch));
+            files.extend(file_aliases(file, workspace_dir, CompletedFile::Patch));
         }
     }
     Some(files)
 }
 
-fn file_mentions<'a>(
-    text: &'a str,
-    path: &'a str,
-) -> impl Iterator<Item = std::ops::Range<usize>> + 'a {
+fn file_mentions<'a>(text: &'a str, path: &'a str) -> impl Iterator<Item = Range<usize>> + 'a {
     text.match_indices(path).filter_map(move |(at, file)| {
         // Keep leading dots and internal spaces. An underscore can be part of a file name.
         let before = text[..at].trim_end_matches(['`', '\'', '"', '(', '[', '*']);
@@ -195,29 +218,37 @@ fn file_mentions<'a>(
     })
 }
 
-fn requested_edit(prefix: &str) -> Option<bool> {
+fn requested_edit(prefix: &str) -> Option<RequestedAction> {
     // Use the first action within the latest clause. In “fix the bug where
     // read fails”, the word “read” describes the failure.
     let mut action = None;
     for word in prefix.split_whitespace().rev() {
-        if action.is_some()
-            && (word.ends_with([',', ';', '.'])
-                || ["and", "then", "but"]
-                    .iter()
-                    .any(|s| word.eq_ignore_ascii_case(s)))
-        {
-            break;
-        }
-        action = match word
-            .trim_matches(['`', ',', ':'])
-            .to_ascii_lowercase()
-            .as_str()
-        {
-            "read" | "read_file" | "open" | "inspect" | "summarise" | "summarize" => Some(false),
+        let lower = word.to_ascii_lowercase();
+        let trimmed = lower.trim_matches(['`', ',', ':', '(', ')', '"', '\'']);
+        action = match trimmed {
+            "read" | "reading" | "read_file" | "open" | "opening" | "inspect" | "inspecting"
+            | "summarise" | "summarize" => Some(RequestedAction::Read),
             "edit" | "patch" | "update" | "fix" | "change" | "write" | "append" | "replace"
-            | "create" | "delete" | "rename" | "move" => Some(true),
+            | "create" | "delete" | "rename" | "move" => Some(RequestedAction::Edit),
             _ => action,
         };
+        if action.is_some() {
+            if matches!(trimmed, "e.g." | "i.e.") {
+                // Words after "e.g."/"i.e." illustrate the clause rather than
+                // setting the action for a following path.
+                action = None;
+                continue;
+            }
+            if word.ends_with([',', ';', '.'])
+                || word.starts_with('(')
+                || matches!(
+                    trimmed,
+                    "and" | "then" | "but" | "after" | "before" | "using" | "while" | "whilst"
+                )
+            {
+                break;
+            }
+        }
     }
     action
 }
@@ -252,12 +283,34 @@ fn has_unfinished_path(text: &str) -> bool {
         let word = raw
             .trim_start_matches(['`', '\'', '"', '(', '[', '*'])
             .trim_end_matches(['`', '\'', '"', ')', ']', ',', ';', ':', '.', '?', '!', '*']);
-        if matches!(word.to_ascii_lowercase().as_str(), "e.g" | "i.e" | "and/or") {
+        let lower = word.to_ascii_lowercase();
+        let is_version = lower.strip_prefix('v').is_some_and(|rest| {
+            rest.contains('.') && rest.chars().all(|c| c.is_ascii_digit() || c == '.')
+        });
+        if lower.starts_with("http://")
+            || lower.starts_with("https://")
+            || is_version
+            || matches!(
+                lower.as_str(),
+                "e.g"
+                    | "i.e"
+                    | "and/or"
+                    | "yes/no"
+                    | "read/write"
+                    | "ci/cd"
+                    | "node.js"
+                    | "next.js"
+                    | "vue.js"
+                    | "react.js"
+                    | "example.com"
+                    | "docs.rs"
+            )
+        {
             continue;
         }
         if (!location && word.contains(['/', '\\']))
             || word.starts_with('.')
-            || (std::path::Path::new(word).extension().is_some() && word.parse::<f64>().is_err())
+            || (Path::new(word).extension().is_some() && word.parse::<f64>().is_err())
             || matches!(
                 word.to_ascii_lowercase().as_str(),
                 "readme" | "makefile" | "dockerfile" | "licence" | "license" | "justfile"
@@ -283,7 +336,7 @@ fn requests_edit_of_same_file(after: &str) -> bool {
         .skip_while(|s| matches!(s.as_str(), "" | "and" | "then"));
     words
         .next()
-        .is_some_and(|word| requested_edit(&word) == Some(true))
+        .is_some_and(|word| requested_edit(&word) == Some(RequestedAction::Edit))
         && matches!(words.next().as_deref(), Some("it" | "this" | "that"))
 }
 
@@ -303,7 +356,12 @@ fn all_named_files_completed<'a>(
             CompletedFile::Patch(path) => (path, true),
         };
         for span in file_mentions(user, path) {
-            if requested_edit(&user[..span.start]).is_some_and(|edit| edit != patch) {
+            let expected = if patch {
+                RequestedAction::Edit
+            } else {
+                RequestedAction::Read
+            };
+            if requested_edit(&user[..span.start]).is_some_and(|action| action != expected) {
                 continue;
             }
             if !patch && requests_edit_of_same_file(&user[span.end..]) {
@@ -365,7 +423,7 @@ fn finalizer_task_focus_requires_retry(
             let named = anchors.as_slice() == ["read_file"]
                 && file_mentions(assistant_text, path).next().is_some();
             let explicit_read = file_mentions(&user, path)
-                .any(|span| requested_edit(&user[..span.start]) == Some(false));
+                .any(|span| requested_edit(&user[..span.start]) == Some(RequestedAction::Read));
             let direct = anchors.contains(&path.trim_start_matches('.').to_ascii_lowercase())
                 && (!needs_action || explicit_read);
             (named || direct) && !(needs_action && objective.is_some())

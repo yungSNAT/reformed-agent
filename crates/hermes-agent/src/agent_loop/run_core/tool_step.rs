@@ -422,7 +422,12 @@ impl AgentLoop {
             );
             let message = Self::tool_result_message_from_execution(&result, tool_calls);
             if state.finalizers_apply && !result.is_error {
-                if let Some(files) = completed_files(tool_calls, &message) {
+                if let Some(files) = completed_files_with_status(
+                    tool_calls,
+                    &message,
+                    true,
+                    self.config.workspace_dir.as_deref(),
+                ) {
                     state.completed_files.extend(files);
                 }
             }
