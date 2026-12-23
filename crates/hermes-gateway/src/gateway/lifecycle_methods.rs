@@ -1,5 +1,9 @@
 use super::*;
 
+/// How long an adapter has to stop. A supervised gateway is killed 10 seconds after it is
+/// told to stop, so this leaves time for the rest of its shutdown.
+const ADAPTER_STOP_LIMIT: Duration = Duration::from_secs(5);
+
 impl Gateway {
     /// Create a new `Gateway` with the given session manager and config.
     pub fn new(
@@ -519,7 +523,22 @@ impl Gateway {
         }
     }
 
-    /// Stop all platform adapters gracefully.
+    /// Stop one adapter, and log its name if it fails or runs out of time.
+    async fn stop_adapter(name: &str, adapter: &dyn PlatformAdapter) {
+        info!("Stopping platform adapter: {}", name);
+        let stopped = tokio::time::timeout(ADAPTER_STOP_LIMIT, adapter.stop())
+            .await
+            .unwrap_or_else(|_| {
+                let reason = format!("gave no answer within {ADAPTER_STOP_LIMIT:?}");
+                Err(GatewayError::Platform(reason))
+            });
+        if let Err(e) = stopped {
+            warn!("Error stopping adapter '{}': {}", name, e);
+        }
+    }
+
+    /// Stop all platform adapters gracefully. They stop at the same time, so 1 time limit
+    /// covers them all, however many hang.
     pub async fn stop_all(&self) -> Result<(), GatewayError> {
         let finalized = self.finalize_active_sessions("shutdown").await;
         if finalized > 0 {
@@ -529,13 +548,11 @@ impl Gateway {
             );
         }
         let adapters = self.adapters.read().await;
-        for (name, adapter) in adapters.iter() {
-            info!("Stopping platform adapter: {}", name);
-            if let Err(e) = adapter.stop().await {
-                warn!("Error stopping adapter '{}': {}", name, e);
-            }
-        }
-        info!("All platform adapters stopped");
+        let stops = adapters
+            .iter()
+            .map(|(name, adapter)| Self::stop_adapter(name, adapter.as_ref()));
+        futures::future::join_all(stops).await;
+        info!("Finished stopping platform adapters");
         Ok(())
     }
 
