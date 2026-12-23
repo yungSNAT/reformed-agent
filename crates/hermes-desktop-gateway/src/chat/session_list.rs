@@ -20,8 +20,15 @@
 //! same as for the other session methods, wherever its client is (this machine, a Webapp
 //! browser or a remote one); there is no per-origin rule. A client can therefore list the id,
 //! title, source and preview of every session in the served home whose id this gateway can
-//! open (a messaging conversation's `platform:chat` key is not such an id), tool runs aside,
-//! where before it needed a session's id to read anything of it.
+//! open, tool runs aside, where before it needed a session's id to read anything of it. A
+//! conversation from a chat platform or the HTTP API can hold other people's messages. It is
+//! not listed, `session.most_recent` does not name it, and `session.resume` and the history
+//! route do not open it: not under its `platform:chat` key, not under the UUID it takes when
+//! the chat is reset, not as a background run the chat started and not after a client has
+//! continued it. The agent's `session_search` and `sessions delete` still reach it. A session
+//! imported from another install is listed whatever its source, unless a reset ended it there
+//! under a UUID. The rows that keep the turns a compression replaced open to a client that knows
+//! their UUID, but no listing names one.
 //!
 //! Differences from upstream at `ae2a81cc`, whose `limit` defaults to 20: a `limit` above 200
 //! is clamped to 200 (the picker asks for 200) and a `limit` or `offset` that is not a count

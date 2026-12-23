@@ -1270,13 +1270,14 @@ impl Chat {
     }
 
     /// The user and assistant messages saved for `id`, oldest first, each with its position
-    /// among the session's active rows as `id`. `None` when `id` is not a session id.
+    /// among the session's active rows as `id`. `None` when `id` is not a session id, or names
+    /// a conversation from a chat platform.
     pub(crate) fn history(&self, id: &str) -> Option<Result<Vec<Value>, String>> {
         if !valid_session_id(id) {
             return None;
         }
-        let rows = match SessionPersistence::new(&self.home).load_session(id) {
-            Ok(rows) => rows,
+        let rows = match SessionPersistence::new(&self.home).load_local_session(id) {
+            Ok(rows) => rows?,
             Err(err) => return Some(Err(err.to_string())),
         };
         let messages = rows
