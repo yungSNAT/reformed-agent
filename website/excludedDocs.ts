@@ -119,7 +119,6 @@ export const deferred = [
   'user-guide/features/tts',
   'user-guide/features/vision',
   'user-guide/features/voice-mode',
-  'user-guide/features/web-dashboard',
   'user-guide/features/web-search',
   'user-guide/git-worktrees',
   'user-guide/messaging/bluebubbles',

@@ -41,8 +41,8 @@ Commands:
   session-eval            Score recent sessions and write a session eval report
   status                  Show running status (active sessions, model, uptime)
   kanban                  Manage the local Kanban board without starting an interactive session
-  dashboard               Start the dashboard-compatible local HTTP UI/API helper
-  serve                   Start the headless dashboard-compatible HTTP API helper
+  dashboard               Serve the read-only web dashboard on this machine (127.0.0.1:9119 by default)
+  serve                   Alias of `dashboard`
   desktop-gateway         Serve the desktop gateway as the private child of a desktop app
   debug                   Debug diagnostics and support report helpers
   logs                    Show recent logs

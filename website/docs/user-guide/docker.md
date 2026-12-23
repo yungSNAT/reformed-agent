@@ -61,20 +61,25 @@ The example uses port 8642. The gateway defaults to port 8090 if you omit `port`
 
 ## Running the dashboard
 
-Run the dashboard with `reformed dashboard`. Keep the default loopback bind for local use:
+The read-only [web dashboard](./features/web-dashboard.md) binds to loopback, so use the host network. To see the status of the running `reformed-agent` container above, share its PID namespace too. This lets the dashboard see processes in that container.
 
 ```sh
 docker run -it --rm \
   --network host \
+  --pid=container:reformed-agent \
   -v ~/.reformed-agent:/data \
   -e HERMES_UID="$(id -u)" \
   -e HERMES_GID="$(id -g)" \
   reformed-agent reformed dashboard --host 127.0.0.1 --no-open
 ```
 
-The repository's `docker-compose.yml` starts one dashboard and gateway for the mounted profile. The dashboard writes its host and port to the API configuration. Its defaults are `127.0.0.1` and port 9119.
+With `--no-open` the dashboard prints a one-use sign-in link. Open it in a browser on the same machine within 60 seconds. If the gateway is stopped, omit `--pid=container:reformed-agent` to run the dashboard alone.
 
-For a network bind the dashboard requires `--insecure` and the API requires a token of 32 to 512 bytes. The flag leaves authentication in place. Prefer loopback and an SSH tunnel for remote access.
+The dashboard refuses any host other than `127.0.0.1`, `::1` or `localhost`, with or without `--insecure`. It does not start the gateway or turn on the API server. The repository's `docker-compose.yml` runs `reformed gateway run`, and the API server is on only when `config.yaml` turns it on. For a network bind the API requires a token of 32 to 512 bytes.
+
+:::note
+The API token does not open the dashboard to the network. To use the dashboard from another computer, run `ssh -L 9119:127.0.0.1:9119 <docker-host>` there and open the sign-in link in its browser. Use the same port at both ends. Do not put the dashboard behind a proxy that rewrites the `Host` or `Origin` header, because that removes its protection against other websites.
+:::
 
 ## Running interactively (CLI chat)
 
@@ -190,7 +195,7 @@ Direct `-e` flags override values from `.env`. This is useful for CI/CD or secre
 
 ## Docker Compose example
 
-For persistent deployment with both the gateway and dashboard, this repository's `docker-compose.yml` uses two services over the same image and data volume:
+The repository's `docker-compose.yml` runs the gateway alone. To run both services, use this example. The dashboard shares the gateway's data volume and PID namespace so it can check the recorded gateway PID.
 
 ```yaml
 services:
@@ -216,6 +221,7 @@ services:
     container_name: reformed-agent-dashboard
     restart: unless-stopped
     network_mode: host
+    pid: "service:gateway"
     depends_on:
       - gateway
     volumes: *profile-volume
@@ -226,6 +232,15 @@ services:
 ```
 
 Set `HERMES_HOME` to the existing host profile directory. Start with `HERMES_UID=$(id -u) HERMES_GID=$(id -g) docker compose up -d` and view logs with `docker compose logs -f`.
+
+The dashboard prints one sign-in link when its container starts, and the link works for 60 seconds. To sign in, or to sign in again after the session ends, restart the dashboard and read its new link:
+
+```sh
+docker compose restart dashboard
+docker compose logs --tail 5 dashboard
+```
+
+Open the last link shown. Restarting the dashboard signs out every browser and leaves the gateway running.
 
 ## Resource limits
 
