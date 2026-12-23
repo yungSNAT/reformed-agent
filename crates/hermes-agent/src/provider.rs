@@ -24,7 +24,7 @@ use hermes_intelligence::anthropic_adapter::{
 };
 use hermes_intelligence::supports_vision;
 
-use crate::sse_buffer::SseEvents;
+use crate::sse_buffer::{read_bounded_error_body, SseEvents, MAX_ERROR_BODY_BYTES};
 
 use hermes_core::{
     AgentError, FunctionCall, FunctionCallDelta, LlmProvider, LlmResponse, Message, MessageRole,

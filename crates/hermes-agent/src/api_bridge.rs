@@ -603,10 +603,11 @@ impl LlmProvider for CodexProvider {
 
         if !resp.status().is_success() {
             let status = resp.status();
-            let body_text = resp
-                .text()
-                .await
-                .unwrap_or_else(|_| "<no body>".to_string());
+            let body_text = crate::sse_buffer::read_bounded_error_body(
+                resp,
+                crate::sse_buffer::MAX_ERROR_BODY_BYTES,
+            )
+            .await;
             return Err(AgentError::LlmApi(format!(
                 "API error {status}: {body_text}"
             )));
@@ -1150,7 +1151,7 @@ mod tests {
             .chat_completion(&[Message::user("hi")], &[], None, None, None, None)
             .await
             .unwrap_err();
-        assert!(err.to_string().contains("<no body>"));
+        assert!(err.to_string().ends_with(": part...[truncated]"), "{err}");
         // After the 5ms retry-after elapses, check_rate_limit takes the no-wait path.
         provider.check_rate_limit().await;
 

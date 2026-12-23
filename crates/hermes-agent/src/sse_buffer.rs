@@ -66,7 +66,11 @@ async fn read_bounded_error_body_with_deadline(
     text
 }
 
-async fn read_bounded_error_body(response: reqwest::Response, max_bytes: usize) -> String {
+/// Reads up to `max_bytes` of an error response body within the default deadline.
+pub(crate) async fn read_bounded_error_body(
+    response: reqwest::Response,
+    max_bytes: usize,
+) -> String {
     read_bounded_error_body_with_deadline(response, max_bytes, DEFAULT_ERROR_BODY_READ_DEADLINE)
         .await
 }
