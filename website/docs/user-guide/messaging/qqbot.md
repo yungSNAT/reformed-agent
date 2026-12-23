@@ -1,5 +1,9 @@
 # QQ Bot
 
+:::warning Send only for now
+Reformed Agent can send messages to QQ, such as cron results, but does not receive them: the bot never sees or answers a message. What this page says about receiving messages, downloading files and transcribing voice messages describes upstream Hermes Agent.
+:::
+
 Connect Hermes to QQ via the **Official QQ Bot API (v2)** — supporting private (C2C), group @-mentions, guild, and direct messages with voice transcription.
 
 ## Overview

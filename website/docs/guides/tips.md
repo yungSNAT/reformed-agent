@@ -155,7 +155,7 @@ Run `/usage` periodically to see your token consumption. Run `/insights` for a b
 
 ### Set a Home Channel
 
-Use `/sethome` in your preferred Telegram or Discord chat to designate it as the home channel. Cron job results and scheduled task outputs are delivered here. Without it, the agent has nowhere to send proactive messages.
+Use `/sethome` in your preferred Telegram chat to designate it as the home channel. Cron job results and scheduled task outputs are delivered here. Without it, the agent has nowhere to send proactive messages.
 
 ### Use /title to Organize Sessions
 

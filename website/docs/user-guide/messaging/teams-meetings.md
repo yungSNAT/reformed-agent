@@ -6,6 +6,10 @@ description: "Set up the Microsoft Teams meeting summary pipeline with Microsoft
 
 # Microsoft Teams Meetings
 
+:::warning Not included
+Reformed Agent does not include a Microsoft Teams adapter yet. This page describes upstream Hermes Agent.
+:::
+
 Use the Teams meeting pipeline when you want Hermes to ingest Microsoft Graph meeting events, fetch transcripts first, fall back to recordings plus STT when needed, and deliver a structured summary to downstream sinks.
 
 This page focuses on setup and enablement:

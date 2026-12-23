@@ -6,6 +6,10 @@ description: "Set up Hermes Agent as a Google Chat bot using Cloud Pub/Sub"
 
 # Google Chat Setup
 
+:::warning Not included
+Reformed Agent does not include a Google Chat adapter yet. This page describes upstream Hermes Agent.
+:::
+
 Connect Hermes Agent to Google Chat as a bot. The integration uses Cloud Pub/Sub
 pull subscriptions for inbound events and the Chat REST API for outbound messages.
 Equivalent ergonomics to Slack Socket Mode or Telegram long-polling: your Hermes

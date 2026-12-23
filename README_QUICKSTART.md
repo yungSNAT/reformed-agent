@@ -105,7 +105,8 @@ Add `--bundle` to create a support bundle. Review it before sharing.
 
 ## Run the gateway (optional)
 
-`reformed gateway setup` configures chat platforms. To run the gateway in the
+`reformed gateway setup` configures chat platforms and marks those that can only
+send messages for now, such as Discord and Slack. To run the gateway in the
 foreground, use the following command.
 
 ```bash

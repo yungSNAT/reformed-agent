@@ -148,7 +148,7 @@ reformed chat --query "summarize this repository"
 
 `chat --query-file <path>` lee la instrucción de un archivo UTF-8 de 4 MiB como máximo, y `--query-file -` la lee de la entrada estándar. Una ejecución única puede limitarse solo para esa ejecución con `--max-turns <N>` y `--max-cost <USD>`, por ejemplo `reformed -z "fix the failing test" --max-turns 20 --max-cost 0.50`. Si uno de estos límites detiene la ejecución, el código de salida es 3. El límite de gasto es una estimación basada en el uso informado en cada respuesta y en el precio publicado del modelo, y se comprueba después de cada respuesta, así que el gasto puede superarlo como mucho en una respuesta. Las reglas completas y la tabla de códigos de salida están en la sección [Use](README.md#use) del README en inglés.
 
-Modo gateway, en primer plano. Sin plataformas de chat, el gateway solo atiende trabajos cron y webhooks HTTP; `reformed gateway setup` habilita las plataformas:
+Modo gateway, en primer plano. `reformed gateway setup` habilita las plataformas de chat; sin ninguna, el gateway solo atiende trabajos cron y webhooks HTTP. El agente puede recibir mensajes de DingTalk, Home Assistant, ntfy, Telegram, Weixin y WeCom (mediante su aplicación con callback). Las otras 11 plataformas por ahora solo envían, por ejemplo resultados de cron. Para iniciar el gateway:
 
 ```bash
 reformed gateway run
@@ -185,7 +185,7 @@ Importa la memoria, los servidores MCP y las habilidades. Nunca lee las credenci
 - Núcleo nativo en Rust: bucle del agente, herramientas, gateway, habilidades y CLI/TUI basada en Ratatui.
 - Enrutamiento de inferencia entre varios proveedores, con flujos de inicio de sesión OAuth.
 - Backends locales y autoalojados de primera clase: Ollama, llama.cpp/llamafile, vLLM, MLX, endpoint de Apple ANE, SGLang, TGI, LM Studio, LMDeploy, LocalAI, KoboldCpp, text-generation-webui y TabbyAPI.
-- 17 plataformas de chat integradas, además de servidor de API y webhooks.
+- 17 plataformas de chat integradas: 6 reciben y envían mensajes (DingTalk, Home Assistant, ntfy, Telegram, Weixin y WeCom mediante su aplicación con callback) y 11 por ahora solo envían (BlueBubbles, Discord, correo electrónico, Feishu, Matrix, Mattermost, QQ Bot, Signal, Slack, SMS y WhatsApp). También incluye servidor de API y webhooks.
 - Backends de terminal: local, Docker, SSH y Singularity en todas las compilaciones. Modal y Daytona no se incluyen; si configuras uno, los comandos y las operaciones de archivos se detienen con un error en lugar de ejecutarse localmente.
 - Trabajos cron, MCP, ACP, habilidades y subagentes.
 - Memoria: memoria integrada y fusión de ContextLattice con proveedores de memoria externos.

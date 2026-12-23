@@ -31,7 +31,7 @@ fn run_status(cli: Cli) -> Result<(), AgentError> {
             "Platforms: {}",
             enabled_platforms
                 .iter()
-                .map(|s| s.as_str())
+                .map(|s| format!("{s}{}", hermes_gateway::platforms::send_only_mark(s)))
                 .collect::<Vec<_>>()
                 .join(", ")
         );

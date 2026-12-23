@@ -11,6 +11,8 @@ Reformed Agent's current Rust runtime does not register this experimental relay
 adapter as a first-class platform. Supported messaging behavior is owned by
 Rust-native gateway adapters such as Telegram, Discord, Slack, Signal, Matrix,
 WeCom, WhatsApp, ntfy, Home Assistant, email, SMS, and API server surfaces.
+Of these, Discord, Slack, Signal, Matrix, WhatsApp, email and SMS only send for
+now, and WeCom receives only through its callback adapter.
 
 If the relay connector is ported, the Rust contract must preserve these
 upstream invariants:

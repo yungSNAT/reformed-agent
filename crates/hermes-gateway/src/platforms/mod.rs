@@ -84,3 +84,35 @@ mod remote_image;
 
 #[cfg(any(feature = "webhook", feature = "wecom-callback"))]
 mod listener;
+
+/// Platforms whose adapters only send: the gateway never sees a message sent
+/// to them. Drop a name once its adapter has an inbound loop.
+const SEND_ONLY: &[&str] = &[
+    "bluebubbles",
+    "discord",
+    "email",
+    "feishu",
+    "matrix",
+    "mattermost",
+    "qq",
+    "qqbot",
+    "signal",
+    "slack",
+    "sms",
+    "wecom",
+    "whatsapp",
+];
+
+/// Whether `platform` (a `config.yaml` key) sends messages but receives none.
+pub fn is_send_only(platform: &str) -> bool {
+    SEND_ONLY.contains(&platform)
+}
+
+/// What a list of platforms adds after a send-only name; empty for the rest.
+pub fn send_only_mark(platform: &str) -> &'static str {
+    if is_send_only(platform) {
+        " (send only)"
+    } else {
+        ""
+    }
+}

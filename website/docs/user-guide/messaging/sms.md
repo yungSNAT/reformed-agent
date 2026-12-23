@@ -2,10 +2,14 @@
 sidebar_position: 8
 sidebar_label: "SMS (Twilio)"
 title: "SMS (Twilio)"
-description: "Set up Hermes Agent as an SMS chatbot via Twilio"
+description: "Send SMS messages from Reformed Agent through Twilio (send only for now)"
 ---
 
 # SMS Setup (Twilio)
+
+:::warning Send only for now
+Reformed Agent can send SMS messages, such as cron results, but does not receive them: the agent never sees or answers a text. What this page says about incoming texts and the Twilio webhook describes upstream Hermes Agent.
+:::
 
 Hermes connects to SMS through the [Twilio](https://www.twilio.com/) API. People text your Twilio phone number and get AI responses back — same conversational experience as Telegram or Discord, but over standard text messages.
 

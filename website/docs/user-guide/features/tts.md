@@ -1,12 +1,12 @@
 ---
 sidebar_position: 9
 title: "Voice & TTS"
-description: "Text-to-speech and voice message transcription across all platforms"
+description: "Text-to-speech output and speech-to-text settings"
 ---
 
 # Voice & TTS
 
-Hermes Agent supports both text-to-speech output and voice message transcription across all messaging platforms.
+Reformed Agent supports text-to-speech output. It does not transcribe incoming voice messages from messaging platforms yet.
 
 :::tip Nous Subscribers
 If you have a paid [Nous Portal](https://portal.nousresearch.com) subscription, OpenAI TTS is available through the **[Tool Gateway](tool-gateway.md)** without a separate OpenAI API key. Run `hermes model` or `hermes tools` to enable it.
@@ -308,7 +308,7 @@ Command-type providers run with your user's permissions. Treat the template as t
 
 ## Voice Message Transcription (STT)
 
-Voice messages sent on Telegram, Discord, WhatsApp, Slack, or Signal are automatically transcribed and injected as text into the conversation. The agent sees the transcript as normal text.
+Reformed Agent does not transcribe incoming voice messages from any messaging platform yet. The rest of this section describes upstream Hermes Agent, which adds the transcript to the conversation as normal text.
 
 | Provider | Quality | Cost | API Key |
 |----------|---------|------|---------| 

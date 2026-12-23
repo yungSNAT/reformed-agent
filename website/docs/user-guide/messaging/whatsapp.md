@@ -1,10 +1,14 @@
 ---
 sidebar_position: 5
 title: "WhatsApp"
-description: "Set up Hermes Agent as a WhatsApp bot via the built-in Baileys bridge"
+description: "Send messages from Reformed Agent to WhatsApp (send only for now)"
 ---
 
 # WhatsApp Setup
+
+:::warning Send only for now
+Reformed Agent can send messages to WhatsApp, such as cron results, but does not receive them: the agent never sees or answers a message. What this page says about chatting, self-chat, sessions and incoming voice messages describes upstream Hermes Agent.
+:::
 
 Hermes connects to WhatsApp through a built-in bridge based on **Baileys**. This works by emulating a WhatsApp Web session — **not** through the official WhatsApp Business API. No Meta developer account or Business verification is required.
 

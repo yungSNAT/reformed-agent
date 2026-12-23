@@ -1,10 +1,14 @@
 ---
 sidebar_position: 8
 title: "Mattermost"
-description: "Set up Hermes Agent as a Mattermost bot"
+description: "Send messages from Reformed Agent to Mattermost (send only for now)"
 ---
 
 # Mattermost Setup
+
+:::warning Send only for now
+Reformed Agent can send messages to Mattermost, such as cron results, but does not receive them: the bot never sees or answers a message. What this page says about chatting, mentions, commands, sessions and incoming files describes upstream Hermes Agent.
+:::
 
 Hermes Agent integrates with Mattermost as a bot, letting you chat with your AI assistant through direct messages or team channels. Mattermost is a self-hosted, open-source Slack alternative — you run it on your own infrastructure, keeping full control of your data. The bot connects via Mattermost's REST API (v4) and WebSocket for real-time events, processes messages through the Hermes Agent pipeline (including tool use, memory, and reasoning), and responds in real time. It supports text, file attachments, images, and slash commands.
 

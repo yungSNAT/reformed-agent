@@ -84,7 +84,7 @@ reformed sessions list    # list saved sessions
 
 Only after the base chat works:
 
-- **Messaging bot**: `reformed gateway setup`, then `reformed gateway status`.
+- **Messaging bot**: `reformed gateway setup`, then `reformed gateway status`. Setup marks the platforms that can only send messages for now.
 - **Tools**: `reformed tools` lists them; `reformed tools enable <name>` and `reformed tools disable <name>` change them.
 - **Skills**: `reformed skills search <query>`, then `reformed skills install <name>`. Inside a chat, use `/skills`.
 - **Sandboxed terminal**: `reformed config set terminal.backend docker` or `ssh`. This build has 4 terminal backends: local, Docker, SSH and Singularity.
@@ -107,7 +107,7 @@ Run these in order:
 |---|---|---|
 | Empty or broken replies | Provider key or model is wrong | Run `reformed model` and `reformed doctor` |
 | Custom endpoint returns errors | Wrong base URL or model name, or the endpoint is not OpenAI-compatible | Check the endpoint with another client first |
-| Gateway starts but nobody can message it | Bot token, allowlist or platform setup is incomplete | Run `reformed gateway setup` again and check `reformed gateway status` |
+| Gateway starts but nobody can message it | The platform can only send for now, or its bot token, allowlist or setup is incomplete | Run `reformed status`: a platform marked '(send only)' cannot receive messages yet. Otherwise run `reformed gateway setup` again and check `reformed gateway status` |
 | `reformed resume` cannot find a session | A different profile, or the session never saved | Run `reformed sessions list` in the right profile |
 
 ## Quick reference

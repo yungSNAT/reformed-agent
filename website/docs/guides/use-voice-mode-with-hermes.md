@@ -6,6 +6,10 @@ description: "A practical guide to setting up and using Hermes voice mode across
 
 # Use Voice Mode with Hermes
 
+:::warning Not yet on chat platforms
+Reformed Agent does not transcribe incoming voice messages from any chat platform yet, and Discord only sends for now. The parts of this guide about talking to the agent in Telegram, Discord or a Discord voice channel describe upstream Hermes Agent.
+:::
+
 This guide is the practical companion to the [Voice Mode feature reference](/user-guide/features/voice-mode).
 
 If the feature page explains what voice mode can do, this guide shows how to actually use it well.

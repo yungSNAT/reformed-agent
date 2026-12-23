@@ -223,7 +223,7 @@ The migration resolves all three formats. For env templates and SecretRef object
 
 4. **Verify API keys** — run `hermes status` to check provider authentication.
 
-5. **Test messaging** — if you migrated platform tokens, restart the gateway: `systemctl --user restart hermes-gateway`
+5. **Test messaging** — Discord, Slack, WhatsApp, Signal, Matrix and Mattermost only send for now, so a migrated bot does not answer there; if you migrated platform tokens, restart the gateway: `systemctl --user restart hermes-gateway`
 
 6. **Check session policies** — verify `hermes config get session_reset` matches your expectations.
 

@@ -126,7 +126,7 @@ The doctor checks:
 
 ## Gateway (Messaging Platforms)
 
-Bedrock works with all Hermes gateway platforms (Telegram, Discord, Slack, Feishu, etc.). Configure Bedrock as your provider, then start the gateway normally:
+Bedrock works with all Hermes gateway platforms (Telegram, DingTalk, Weixin, etc.). Configure Bedrock as your provider, then start the gateway normally:
 
 ```bash
 hermes gateway setup

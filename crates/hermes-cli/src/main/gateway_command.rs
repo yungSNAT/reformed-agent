@@ -989,8 +989,13 @@ async fn run_gateway_setup(cli: &Cli) -> Result<(), AgentError> {
     println!("This wizard configures messaging platforms in config.yaml.");
     println!("Current platform status:");
     for (k, label) in platform_catalog {
-        println!("  - {:<13} {}", label, enabled_flag(disk.platforms.get(*k)));
+        println!(
+            "  - {label:<13} {}{}",
+            enabled_flag(disk.platforms.get(*k)),
+            hermes_gateway::platforms::send_only_mark(k)
+        );
     }
+    println!("The agent cannot receive messages from a platform marked '(send only)' yet.");
     println!();
     println!("Use SPACE to toggle platforms and ENTER to confirm.");
     let mut pre_selected: HashSet<usize> = HashSet::new();
@@ -1006,7 +1011,13 @@ async fn run_gateway_setup(cli: &Cli) -> Result<(), AgentError> {
     }
     let selection_items: Vec<String> = platform_catalog
         .iter()
-        .map(|(key, label)| format!("{:<13} {}", label, enabled_flag(disk.platforms.get(*key))))
+        .map(|(key, label)| {
+            format!(
+                "{label:<13} {}{}",
+                enabled_flag(disk.platforms.get(*key)),
+                hermes_gateway::platforms::send_only_mark(key)
+            )
+        })
         .collect();
     let selected_result = hermes_cli::curses_checklist(
         "Select platforms to configure",

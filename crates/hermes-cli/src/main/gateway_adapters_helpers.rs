@@ -75,5 +75,6 @@ async fn register_or_log_adapter<A, E>(
 {
     if let Some(adapter) = log_adapter_init_result(label, result) {
         gateway.register_adapter(name, Arc::new(adapter)).await;
+        println!("{label} can only send for now: the agent will not see or answer messages sent to it.");
     }
 }
