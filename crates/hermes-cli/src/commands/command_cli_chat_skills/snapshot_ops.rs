@@ -452,6 +452,7 @@ fn commit_staged_snapshot(
     stage_root: &Path,
     skills_dir: &Path,
     staged: &StagedSnapshot,
+    link: impl Fn(&Path, &Path) -> io::Result<()>,
 ) -> Result<(), AgentError> {
     verify_staged_destinations(skills_dir, staged)?;
     let backups =
@@ -469,19 +470,27 @@ fn commit_staged_snapshot(
                 ensure_real_dir_chain(skills_dir, parent, &mut record_dir)?;
             }
             let destination = skills_dir.join(rel_file);
+            let mut moved = false;
             // Preserve the relative name so a failed rollback leaves usable backups.
             let backup = if destination.try_exists()? {
                 if let Some(parent) = parent {
                     ensure_real_dir_chain(backups.path(), parent, |_| {})?;
                 }
                 let path = backups.path().join(rel_file);
-                fs::hard_link(&destination, &path)?;
+                if link(&destination, &path).is_err() {
+                    // A copy would lose the original file's identity on rollback.
+                    fs::rename(&destination, &path)?;
+                    moved = true;
+                }
                 Some(path)
             } else {
                 None
             };
-            fs::rename(stage_root.join(rel_file), &destination)?;
-            published.push((destination, backup));
+            let result = fs::rename(stage_root.join(rel_file), &destination);
+            if moved || result.is_ok() {
+                published.push((destination, backup));
+            }
+            result?;
         }
         Ok(())
     })();
@@ -496,7 +505,9 @@ pub(super) fn import_snapshot(skills_dir: &Path, input: &Path) -> Result<(), Age
         .map_err(extract_err)
         .and_then(|stage| {
             let staged = extract_into_stage(tar_gz, stage.path())?;
-            commit_staged_snapshot(stage.path(), skills_dir, &staged)
+            commit_staged_snapshot(stage.path(), skills_dir, &staged, |from, to| {
+                fs::hard_link(from, to)
+            })
         });
     if result.is_err() && created_root {
         let _ = fs::remove_dir(skills_dir);

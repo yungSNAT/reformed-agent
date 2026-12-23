@@ -564,7 +564,7 @@ const DEFERRED_SHARED_DIFF: u64 = 0;
 const DEFERRED_MANIFEST_ROWS: [(&str, u64); 3] = [
     ("python-test-suite-coverage.json", 154),
     ("hermes-cli-test-coverage.json", 139),
-    ("ui-tui-source-coverage.json", 162),
+    ("ui-tui-source-coverage.json", 161),
 ];
 
 #[test]

@@ -1,6 +1,6 @@
 # Workstream Status
 
-- Local HEAD: `5a6d394874a3c70de695d3af88260889cbd28b03`
+- Local HEAD: `b075498f9b8124d386b83e39502cbd64735e2e58`
 - Upstream: `upstream/parity-reference` (`a6d60eda2aa6d0bf59189a79647ca8e35600a141`)
 
 | Workstream | Title | State |
@@ -40,8 +40,8 @@
 - State: **in_progress**
 - Rust CLI/TUI runtime validated through e2e_cli and gateway e2e smoke tests.
 - Web/UI upstream trees classified as intentional divergence in Rust-first mode.
-- 162 rows are deferred or not rechecked, so not yet shown to match in Rust (docs/parity/shared-diff-backlog.md and the coverage manifests).
-- Metrics: `{"divergence_documented": true, "e2e_cli_tests": 24, "rows_not_shown_matching": 162}`
+- 161 rows are deferred or not rechecked, so not yet shown to match in Rust (docs/parity/shared-diff-backlog.md and the coverage manifests).
+- Metrics: `{"divergence_documented": true, "e2e_cli_tests": 24, "rows_not_shown_matching": 161}`
 
 ## WS6 — Tests and CI parity
 
