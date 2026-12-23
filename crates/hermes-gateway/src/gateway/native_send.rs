@@ -1,7 +1,6 @@
 //! What to do once an adapter has tried to send an image or a file natively.
 
 use super::*;
-use crate::platforms::unconfirmed::may_have_arrived;
 
 impl Gateway {
     /// Send `fallback` as text if `sent` failed, unless `attachment` may have arrived.

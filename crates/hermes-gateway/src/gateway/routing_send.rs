@@ -108,14 +108,22 @@ impl Gateway {
         if !streaming || !response.trim().is_empty() {
             self.reply_begin_send_fenced(pending_reply.as_ref(), &response, fence.clone())
                 .await?;
-            self.send_notify_message_threaded(
-                &incoming.platform,
-                &incoming.chat_id,
-                &response,
-                None,
-                reply_thread_id,
-            )
-            .await?;
+            let sent = self
+                .send_notify_message_threaded(
+                    &incoming.platform,
+                    &incoming.chat_id,
+                    &response,
+                    None,
+                    reply_thread_id,
+                )
+                .await;
+            if let Err(error) = sent {
+                // A restart sends a kept reply again.
+                if may_have_arrived(&error) {
+                    self.reply_finish(pending_reply, fence).await;
+                }
+                return Err(error);
+            }
         }
         self.reply_finish(pending_reply, fence).await;
         self.flush_post_delivery_messages(

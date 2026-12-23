@@ -345,10 +345,14 @@ impl Gateway {
         original_error: &GatewayError,
     ) -> bool {
         let detail: String = original_error.to_string().chars().take(300).collect();
+        let advice = if may_have_arrived(original_error) {
+            "Look for the reply above before you try again."
+        } else {
+            "Try again or use /reset to start a fresh session."
+        };
         let notice = format!(
-            "Sorry, I encountered an error ({}).\n{}\nTry again or use /reset to start a fresh session.",
-            Self::gateway_error_variant_name(original_error),
-            detail
+            "Sorry, I encountered an error ({}).\n{detail}\n{advice}",
+            Self::gateway_error_variant_name(original_error)
         );
 
         match self
