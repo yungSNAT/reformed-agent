@@ -201,11 +201,7 @@ mod tests {
 
     // On macOS the system temporary directory can sit behind a symlink.
     fn workspace() -> TempDir {
-        if cfg!(unix) {
-            tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap()
-        } else {
-            TempDir::new().unwrap()
-        }
+        tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap()
     }
 
     #[test]
@@ -396,6 +392,22 @@ mod tests {
             serde_json::json!({"patch":"*** Begin Patch\n*** Begin Patch\n*** Add File: new/c\n+x"})
         )
         .is_none());
+    }
+
+    #[test]
+    fn missing_root_can_be_retried_with_a_dot_relative_path() {
+        let tmp = workspace();
+        let root = tmp.path().join("work");
+        let mut tracker = SubfolderInstructionTracker::new();
+        let file = Path::new("src/mod.rs");
+        assert!(tracker.load_for_target(&root, file).is_none());
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/AGENTS.md"), "SOURCE_RULES").unwrap();
+        let note = tracker
+            .load_for_target(&root, Path::new("./src/mod.rs"))
+            .unwrap();
+        assert!(note.contains("SOURCE_RULES"));
+        assert!(tracker.load_for_target(&root, file).is_none());
     }
 
     #[test]
