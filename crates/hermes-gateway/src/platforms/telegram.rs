@@ -508,6 +508,8 @@ struct TelegramBotCommand {
 pub struct IncomingMessage {
     pub chat_id: i64,
     pub user_id: Option<i64>,
+    /// Sender chat ID (when present and non-zero) used to isolate text batches.
+    pub sender_chat_id: Option<i64>,
     pub username: Option<String>,
     pub text: Option<String>,
     pub message_id: i64,
@@ -579,14 +581,31 @@ struct PendingTextBatch {
 #[derive(Debug)]
 pub struct TelegramTextBatcher {
     delay: Duration,
-    pending: HashMap<String, PendingTextBatch>,
+    /// Kept in order of first arrival, so batches that are ready together are routed in that order.
+    pending: Vec<PendingTextBatch>,
+}
+
+impl PendingTextBatch {
+    fn into_message(mut self) -> IncomingMessage {
+        let joined = self
+            .parts
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if !joined.is_empty() {
+            self.message.text = Some(joined);
+        }
+        self.message
+    }
 }
 
 impl TelegramTextBatcher {
     pub fn new(delay: Duration) -> Self {
         Self {
             delay,
-            pending: HashMap::new(),
+            pending: Vec::new(),
         }
     }
 
@@ -602,24 +621,21 @@ impl TelegramTextBatcher {
         let key = Self::batch_key(&message);
         let ready_at = now + self.delay;
         let text = message.text.clone().unwrap_or_default();
-        self.pending
-            .entry(key)
-            .and_modify(|batch| {
-                if !text.is_empty() {
-                    batch.parts.push(text.clone());
-                }
-                batch.ready_at = ready_at;
-                batch.message = message.clone();
-            })
-            .or_insert_with(|| PendingTextBatch {
+        let pending = self
+            .pending
+            .iter_mut()
+            .find(|batch| Self::batch_key(&batch.message) == key);
+        if let Some(batch) = pending {
+            batch.parts.push(text);
+            batch.ready_at = ready_at;
+            batch.message = message;
+        } else {
+            self.pending.push(PendingTextBatch {
                 message,
-                parts: if text.is_empty() {
-                    Vec::new()
-                } else {
-                    vec![text]
-                },
+                parts: vec![text],
                 ready_at,
             });
+        }
     }
 
     pub fn drain_ready(&mut self) -> Vec<IncomingMessage> {
@@ -627,41 +643,33 @@ impl TelegramTextBatcher {
     }
 
     pub fn drain_ready_at(&mut self, now: Instant) -> Vec<IncomingMessage> {
-        let ready_keys = self
-            .pending
-            .iter()
-            .filter(|(_, batch)| batch.ready_at <= now)
-            .map(|(key, _)| key.clone())
-            .collect::<Vec<_>>();
-
-        ready_keys
+        let (ready, waiting) = std::mem::take(&mut self.pending)
             .into_iter()
-            .filter_map(|key| self.pending.remove(&key))
-            .map(|mut batch| {
-                let joined = batch
-                    .parts
-                    .iter()
-                    .map(|s| s.trim())
-                    .filter(|s| !s.is_empty())
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                if !joined.is_empty() {
-                    batch.message.text = Some(joined);
-                }
-                batch.message
-            })
+            .partition::<Vec<_>, _>(|batch| batch.ready_at <= now);
+        self.pending = waiting;
+
+        ready
+            .into_iter()
+            .map(PendingTextBatch::into_message)
             .collect()
     }
 
-    fn batch_key(message: &IncomingMessage) -> String {
-        format!(
-            "{}:{}:{}",
+    /// Takes the text that still waits from the sender of `message`.
+    pub fn take_from_sender_of(&mut self, message: &IncomingMessage) -> Option<IncomingMessage> {
+        let key = Self::batch_key(message);
+        let index = self
+            .pending
+            .iter()
+            .position(|batch| Self::batch_key(&batch.message) == key)?;
+        Some(self.pending.remove(index).into_message())
+    }
+
+    fn batch_key(message: &IncomingMessage) -> (i64, Option<i64>, Option<i64>, Option<i64>) {
+        (
             message.chat_id,
-            message.user_id.map(|id| id.to_string()).unwrap_or_default(),
-            message
-                .message_thread_id
-                .map(|id| id.to_string())
-                .unwrap_or_else(|| "root".to_string())
+            message.user_id,
+            message.sender_chat_id,
+            message.message_thread_id,
         )
     }
 }
