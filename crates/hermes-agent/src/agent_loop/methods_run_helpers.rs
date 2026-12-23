@@ -132,7 +132,13 @@ impl AgentLoop {
         let ctx = &mut state.ctx;
         let task_focus_retries = &mut state.finalizer_task_focus_retries;
         let repo_research_plan_retries = &mut state.finalizer_repo_research_plan_retries;
-        if finalizer_task_focus_requires_retry(
+        // Guidance can add names to look for, but an answer that suits the opening
+        // request on its own is still accepted.
+        if answer_drops_task_anchors(
+            state.steers.turn_user.as_slice(),
+            &state.completed_files,
+            assistant_content,
+        ) && finalizer_task_focus_requires_retry(
             &finalizer_task(&state.steers, ctx.get_messages()),
             &state.completed_files,
             assistant_content,

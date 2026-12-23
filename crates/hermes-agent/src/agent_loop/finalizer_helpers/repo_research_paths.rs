@@ -103,77 +103,8 @@ fn file_mentions<'a>(text: &'a str, path: &'a str) -> impl Iterator<Item = Range
     })
 }
 
-fn scope_prefix_for_action(prefix: &str) -> Cow<'_, str> {
-    let mut open_stack = Vec::new();
-    let mut balanced = Vec::new();
-    for (idx, ch) in prefix.char_indices() {
-        if ch == '(' {
-            open_stack.push(idx);
-        } else if ch == ')' {
-            if let Some(start) = open_stack.pop() {
-                if open_stack.is_empty() {
-                    balanced.push(start..idx + ch.len_utf8());
-                }
-            }
-        }
-    }
-    if let Some(start) = open_stack.last() {
-        return Cow::Borrowed(&prefix[*start + 1..]);
-    }
-    if balanced.is_empty() {
-        return Cow::Borrowed(prefix);
-    }
-    let mut out = String::with_capacity(prefix.len());
-    let mut cursor = 0;
-    for span in balanced {
-        out.push_str(&prefix[cursor..span.start]);
-        out.push(' ');
-        cursor = span.end;
-    }
-    out.push_str(&prefix[cursor..]);
-    Cow::Owned(out)
-}
-
-fn requested_edit(prefix: &str) -> Option<RequestedAction> {
-    let scoped = scope_prefix_for_action(prefix);
-    let mut action = None;
-    let mut saw_comma = false;
-    for word in scoped.split_whitespace().rev() {
-        let lower = word.to_ascii_lowercase();
-        let trimmed = lower.trim_matches(['`', ',', ':', '(', ')', '"', '\'']);
-        if action.is_some()
-            && (trimmed == "where" || (saw_comma && matches!(trimmed, "e.g." | "i.e.")))
-        {
-            // Relative "where read fails" and comma-closed "e.g. read failure,"
-            // describe the problem instead of setting the path's action.
-            action = None;
-            saw_comma = false;
-            continue;
-        }
-        if action.is_some() && word.ends_with([',', ';', '.']) {
-            break;
-        }
-        action = match trimmed {
-            "read" | "reading" | "read_file" | "open" | "opening" | "inspect" | "inspecting"
-            | "summarise" | "summarize" => Some(RequestedAction::Read),
-            "edit" | "patch" | "update" | "fix" | "change" | "write" | "append" | "replace"
-            | "create" | "delete" | "rename" | "move" => Some(RequestedAction::Edit),
-            _ => action,
-        };
-        if word.ends_with(',') {
-            saw_comma = true;
-        }
-        if action.is_some()
-            && (word.starts_with('(')
-                || matches!(
-                    trimmed,
-                    "and" | "then" | "but" | "after" | "before" | "using" | "while" | "whilst"
-                ))
-        {
-            break;
-        }
-    }
-    action
+fn names_file(text: &str, path: &str) -> bool {
+    file_mentions(text, path).next().is_some()
 }
 
 fn requests_verification(user: &str) -> bool {
@@ -229,20 +160,8 @@ fn is_non_path_token(lower: &str) -> bool {
 }
 
 fn has_unfinished_path(text: &str) -> bool {
-    first_path(text).is_some()
-}
-
-// Byte offset of the first word that looks like a file path.
-fn first_path(text: &str) -> Option<usize> {
     let mut location = false;
-    let mut next = 0;
-    for raw in text.split_inclusive(char::is_whitespace) {
-        let at = next;
-        next += raw.len();
-        let raw = raw.trim_end();
-        if raw.is_empty() {
-            continue;
-        }
+    for raw in text.split_whitespace() {
         let word = raw
             .trim_start_matches(['`', '\'', '"', '(', '[', '*'])
             .trim_end_matches(['`', '\'', '"', ')', ']', ',', ';', ':', '.', '?', '!', '*']);
@@ -262,106 +181,45 @@ fn first_path(text: &str) -> Option<usize> {
             || (Path::new(word).extension().is_some() && word.parse::<f64>().is_err())
             || special_file
         {
-            return Some(at);
+            return true;
         }
         location = matches!(lower.as_str(), "in" | "under" | "inside" | "within");
     }
-    None
+    false
 }
 
-fn bare_word(word: &str) -> String {
-    word.trim_matches(|c: char| !c.is_alphanumeric())
-        .to_ascii_lowercase()
-}
-
-// `after` follows a path. `next_path` is the offset in it of the next named path.
-fn requests_edit_of_same_file(after: &str, next_path: Option<usize>) -> bool {
-    let mut words = after[..next_path.unwrap_or(after.len())]
-        .split_whitespace()
-        .skip_while(|word| matches!(bare_word(word).as_str(), "" | "and" | "then"));
-    let verb = words.next().map(bare_word).unwrap_or_default();
-    if requested_edit(&verb) != Some(RequestedAction::Edit) {
-        return false;
-    }
-    let rest: Vec<&str> = words.collect();
-    match rest.first().copied().map(bare_word).as_deref() {
-        Some("it" | "this" | "that") => true,
-        // "Update me", "change nothing" and "write a summary" leave this file alone.
-        Some("me" | "us" | "no" | "nothing") => false,
-        _ if matches!(verb.as_str(), "write" | "create") => false,
-        // The verb applies to the next path unless another action comes between them.
-        _ => next_path.is_none() || requested_edit(&rest.join(" ")).is_some(),
-    }
-}
-
-fn all_named_files_completed<'a>(
-    user: &str,
-    files: impl Iterator<Item = &'a CompletedFile> + Clone,
-    require_edit: bool,
-) -> bool {
-    // Mask exact mentions at their original byte offsets. A word in a quoted path
-    // cannot account for a second file with that name elsewhere in the request.
-    let mut remaining = user.to_owned();
-    let mut matched = false;
-    let mut edited = false;
-    for file in files.clone() {
-        let (path, patch) = match file {
-            CompletedFile::Read(path) => (path, false),
-            CompletedFile::Patch(path) => (path, true),
-        };
-        for span in file_mentions(user, path) {
-            let expected = if patch {
-                RequestedAction::Edit
-            } else {
-                RequestedAction::Read
+// Whether recorded work accounts for every file that the request and the session
+// objective name. An edit counts as it stands, but a read counts only when the answer
+// names that file. Without an edit of a requested file, only the wording checks apply.
+fn recorded_work_covers(task: &[Message], files: &[CompletedFile], answer: &str) -> bool {
+    let user = latest_user_content(task).unwrap_or_default();
+    let goal = extract_session_objective(task).unwrap_or_default();
+    let covers = |text: &str| {
+        // Mask exact mentions at their original byte offsets. A word in a quoted path
+        // cannot account for a second file with that name elsewhere in the text.
+        let mut remaining = text.to_owned();
+        for file in files {
+            let path = match file {
+                CompletedFile::Patch(path) => path,
+                CompletedFile::Read(path) if names_file(answer, path) => path,
+                CompletedFile::Read(_) => continue,
             };
-            if requested_edit(&user[..span.start]).is_some_and(|action| action != expected) {
-                continue;
+            for span in file_mentions(text, path) {
+                let blank = " ".repeat(span.len());
+                remaining.replace_range(span, &blank);
             }
-            if !patch {
-                let after = &user[span.end..];
-                let next_path = files
-                    .clone()
-                    .filter_map(|f| {
-                        let (CompletedFile::Read(p) | CompletedFile::Patch(p)) = f;
-                        file_mentions(after, p).next()
-                    })
-                    .map(|next| next.start)
-                    .chain(first_path(after))
-                    .min();
-                if requests_edit_of_same_file(after, next_path) {
-                    if !files
-                        .clone()
-                        .any(|f| matches!(f, CompletedFile::Patch(p) if p == path))
-                    {
-                        return false;
-                    }
-                    edited = true;
-                }
-            }
-            let blank = " ".repeat(span.len());
-            remaining.replace_range(span, &blank);
-            matched = true;
-            edited |= patch;
         }
-    }
-    matched && (!require_edit || edited) && !has_unfinished_path(&remaining)
-}
-
-fn objective_files_complete(goal: &str, files: &[CompletedFile]) -> bool {
-    !requests_verification(goal)
-        && (!has_unfinished_path(goal) || all_named_files_completed(goal, files.iter(), false))
-}
-
-fn completed_requested_edit(messages: &[Message], files: &[CompletedFile]) -> bool {
-    let Some(user) = latest_user_content(messages) else {
-        return false;
+        !requests_verification(text) && !has_unfinished_path(&remaining)
     };
-    !requests_verification(&user)
-        && !detect_research_evidence_intent(messages)
-        && extract_session_objective(messages)
-            .is_none_or(|goal| objective_files_complete(&goal, files))
-        && all_named_files_completed(&user, files.iter(), true)
+    let edited = files
+        .iter()
+        .any(|file| matches!(file, CompletedFile::Patch(path) if names_file(&user, path)));
+    edited && covers(&user) && covers(&goal)
+}
+
+// The empty answer leaves out reads, as naming a file does not show that it was edited.
+fn completed_requested_edit(task: &[Message], files: &[CompletedFile]) -> bool {
+    !detect_research_evidence_intent(task) && recorded_work_covers(task, files, "")
 }
 
 fn record_completed_files(

@@ -65,76 +65,27 @@ fn direct_steering_updates_the_task_and_rollback_restores_it() {
 }
 
 #[test]
-fn reading_a_path_only_satisfies_the_read_part_of_a_request() {
-    use super::{completed_requested_edit, CompletedFile};
-    let files = [
-        CompletedFile::Read("src/a.rs".into()),
-        CompletedFile::Patch("src/a.rs".into()),
-    ];
-    for prompt in [
-        "Read src/a.rs and fix it",
-        "Inspect src/a.rs and update it.",
-    ] {
-        let task = [Message::user(prompt)];
-        let retry = |evidence| finalizer_task_focus_requires_retry(&task, evidence, "Done.", 0);
-        assert!(retry(&files[..1]), "{prompt}");
-        assert!(retry(&files[1..]), "{prompt}");
-        assert!(!retry(&files), "{prompt}");
-        assert!(!completed_requested_edit(&task, &files[..1]));
-        assert!(completed_requested_edit(&task, &files));
-    }
-}
-
-#[test]
 fn an_edit_after_a_read_needs_a_recorded_edit_of_the_same_file() {
     use super::{completed_requested_edit, CompletedFile};
     let files = [
-        CompletedFile::Read("src/lib.rs".into()),
+        CompletedFile::Read("src/a.rs".into()),
         CompletedFile::Read("src/b.rs".into()),
-        CompletedFile::Patch("src/lib.rs".into()),
+        CompletedFile::Patch("src/a.rs".into()),
+        CompletedFile::Patch("src/b.rs".into()),
     ];
     for prompt in [
-        "Read src/lib.rs and fix the off-by-one error.",
-        "Read `src/lib.rs`. Then update the loop bound.",
-        "Read src/lib.rs, fix the loop bound, then read src/b.rs.",
+        "Read src/a.rs and fix it",
+        "Read src/a.rs and remove the unused import.",
+        "Read `src/a.rs`, find the bug and fix it.",
+        "Read src/a.rs and src/b.rs, then fix the typo in both.",
     ] {
         let task = [Message::user(prompt)];
-        let retry = |evidence| {
-            finalizer_task_focus_requires_retry(&task, evidence, "Updated the loop bound.", 0)
-        };
+        let retry = |evidence| finalizer_task_focus_requires_retry(&task, evidence, "Done.", 0);
         assert!(retry(&files[..2]), "{prompt}");
         assert!(!completed_requested_edit(&task, &files[..2]), "{prompt}");
-        assert!(!retry(&files), "{prompt}");
-        assert!(completed_requested_edit(&task, &files), "{prompt}");
-    }
-}
-
-#[test]
-fn an_edit_of_the_next_file_is_not_an_edit_of_the_file_read_first() {
-    use super::{completed_requested_edit, CompletedFile};
-    for (tail, edited) in [
-        ("and update src/b.rs", "src/b.rs"),
-        ("and update the heading in src/b.rs", "src/b.rs"),
-        ("and update CHANGELOG", "CHANGELOG"),
-    ] {
-        let task = [Message::user(format!("Read src/a.rs {tail}."))];
-        let files = [
-            CompletedFile::Read("src/a.rs".into()),
-            CompletedFile::Patch(edited.into()),
-        ];
-        assert!(completed_requested_edit(&task, &files), "{tail}");
-    }
-    for tail in [
-        "and write a summary",
-        "and change nothing",
-        "and update me on the design",
-    ] {
-        let task = [Message::user(format!("Read src/a.rs {tail}."))];
-        let read = [CompletedFile::Read("src/a.rs".into())];
-        assert!(
-            !finalizer_task_focus_requires_retry(&task, &read, "Done.", 0),
-            "{tail}"
-        );
+        // An edit counts whether or not the file was read first.
+        assert!(!retry(&files[2..]), "{prompt}");
+        assert!(completed_requested_edit(&task, &files[2..]), "{prompt}");
     }
 }
 
@@ -325,24 +276,6 @@ fn a_request_with_backslashes_matches_the_path_the_tool_used() {
 }
 
 #[test]
-fn the_nearest_action_word_sets_the_role_of_a_path() {
-    use super::requested_edit;
-    use super::RequestedAction::{Edit, Read};
-    for (prefix, expected) in [
-        ("Fix src/a.rs (e.g. read ", Read),
-        ("Fix src/a.rs, then e.g. open ", Read),
-        ("Fix the bug (read src/a.rs) in ", Edit),
-        ("Fix the bug, where read fails, in ", Edit),
-        ("Fix the bug, where read, fails, in ", Edit),
-        ("Fix src/a.rs, e.g. read, in ", Edit),
-        ("Fix, read, ", Read),
-        ("Read, fix, ", Edit),
-    ] {
-        assert_eq!(requested_edit(prefix), Some(expected), "{prefix}");
-    }
-}
-
-#[test]
 fn versions_and_web_addresses_are_not_unfinished_paths() {
     use super::{completed_requested_edit, CompletedFile};
     assert!(super::has_unfinished_path(
@@ -358,6 +291,11 @@ fn versions_and_web_addresses_are_not_unfinished_paths() {
         &[CompletedFile::Patch("src/a.rs".into())]
     ));
     let patch = [CompletedFile::Patch("src/a.rs".into())];
+    // A dotted name can be a file, so the answer still has to name something requested.
+    let dotted = [Message::user("Fix src/a.rs to use config.timeout.")];
+    let retry = |answer| finalizer_task_focus_requires_retry(&dotted, &patch, answer, 0);
+    assert!(retry("Done."));
+    assert!(!retry("Fixed src/a.rs."));
     for tail in [
         "for Node.js",
         "at example.com",

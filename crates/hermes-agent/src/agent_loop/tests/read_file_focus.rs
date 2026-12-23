@@ -146,9 +146,13 @@ fn completed_work_must_belong_to_the_requested_file() {
     messages[1].tool_calls.as_mut().unwrap()[0]
         .function
         .arguments = args;
-    assert!(!retry(&messages, "The answer is 4."));
-    messages[0] = Message::user("Read /tmp/note.txt.bak and add 2 to the number.");
     assert!(retry(&messages, "The answer is 4."));
+    assert!(!retry(
+        &messages,
+        "The number in /tmp/note.txt plus 2 is 4."
+    ));
+    messages[0] = Message::user("Read /tmp/note.txt.bak and add 2 to the number.");
+    assert!(retry(&messages, "The number in /tmp/note.txt plus 2 is 4."));
     messages[0] = Message::user("Fix the heading in /tmp/note.txt.");
     assert!(retry(&messages, "Fixed the heading."));
     messages[1].tool_calls.as_mut().unwrap()[0].function.name = "patch".to_owned();
@@ -196,19 +200,13 @@ fn a_rewrite_keeps_only_reads_from_the_opening_request() {
 
 #[test]
 fn a_partial_result_cannot_stand_in_for_a_multifile_request() {
-    use super::{completed_requested_edit, CompletedFile};
-    for (verb, kind) in [
-        ("Read", CompletedFile::Read as fn(String) -> CompletedFile),
-        ("Fix", CompletedFile::Patch),
-    ] {
-        let user = [Message::user(format!("{verb} src/a.rs and src/b.rs."))];
-        let files = [kind("src/a.rs".into()), kind("src/b.rs".into())];
-        let retry =
-            |files: &[CompletedFile]| finalizer_task_focus_requires_retry(&user, files, "Done.", 0);
-        assert!(retry(&files[..1]));
-        assert!(!retry(&files));
-        assert!(!completed_requested_edit(&user, &files[..1]));
-        assert_eq!(completed_requested_edit(&user, &files), verb == "Fix");
+    use super::{completed_requested_edit, CompletedFile::Patch};
+    let user = [Message::user("Fix src/a.rs and src/b.rs.")];
+    let files = [Patch("src/a.rs".into()), Patch("src/b.rs".into())];
+    for (done, expected) in [(&files[..1], false), (&files[..], true)] {
+        let retry = finalizer_task_focus_requires_retry(&user, done, "Done.", 0);
+        assert_eq!(!retry, expected);
+        assert_eq!(completed_requested_edit(&user, done), expected);
     }
 }
 
@@ -335,11 +333,8 @@ fn multifile_patch_uses_workspace_relative_paths_without_guessing_a_basename() {
 }
 
 #[test]
-fn typed_read_and_append_replies_count_only_for_their_own_actions() {
+fn typed_read_and_append_replies_are_recorded() {
     let mut messages = turn();
-    messages[0] = Message::user("Read src/a.rs");
-    let function = &mut messages[1].tool_calls.as_mut().unwrap()[0].function;
-    function.arguments = json!({"path": "src/a.rs"}).to_string();
     for (reply, expected) in [
         (
             json!({"addressing": "hashline", "content": "1:abc|sample"}),
@@ -349,8 +344,9 @@ fn typed_read_and_append_replies_count_only_for_their_own_actions() {
         (json!({"content": "irrelevant"}), true),
     ] {
         messages[2] = Message::tool_result_with_name("read1", "read_file", reply.to_string());
-        assert_eq!(retry(&messages, "Sample."), expected, "{reply}");
+        assert_eq!(retry(&messages, ANSWER), expected, "{reply}");
     }
+    messages[0] = Message::user("Append the line to src/a.rs");
     let function = &mut messages[1].tool_calls.as_mut().unwrap()[0].function;
     function.name = "patch".into();
     function.arguments =
@@ -360,48 +356,64 @@ fn typed_read_and_append_replies_count_only_for_their_own_actions() {
         "patch",
         r#"{"status":"ok","message":"Content appended"}"#,
     );
-    assert!(retry(&messages, "Done."));
-    messages[0] = Message::user("Append the line to src/a.rs");
     assert!(!retry(&messages, "Done."));
 }
 
 #[test]
-fn read_and_edit_requests_keep_each_files_role() {
-    use super::CompletedFile::{Patch, Read};
-    let retry = |prompt: &str, files: &[super::CompletedFile]| {
-        finalizer_task_focus_requires_retry(&[Message::user(prompt)], files, "Done.", 0)
+fn a_short_answer_after_a_read_is_accepted_on_its_wording() {
+    use super::CompletedFile::Read;
+    let files = ["notes.txt", "src/a.rs", "src/b.rs", "sample.txt"].map(|p| Read(p.into()));
+    let retry = |prompt: &str, answer: &str, retries| {
+        finalizer_task_focus_requires_retry(&[Message::user(prompt)], &files, answer, retries)
     };
-    let mixed = "Read src/a.rs and update src/b.rs";
-    assert!(!retry(
-        mixed,
-        &[Read("src/a.rs".into()), Patch("src/b.rs".into())]
-    ));
-    assert!(retry(
-        mixed,
-        &[Patch("src/a.rs".into()), Read("src/b.rs".into())]
-    ));
-    assert!(retry("Read src/a.rs", &[Patch("src/a.rs".into())]));
-    assert!(retry("Update src/a.rs", &[Read("src/a.rs".into())]));
-    for prompt in [
-        "Fix the bug where read fails in src/a.rs",
-        "Fix the bug in src/a.rs, e.g. on empty input",
-        "Fix the bug, e.g. read failure, in src/a.rs",
+    for (prompt, answer) in [
+        // The request holds no name that the wording check looks for.
+        ("Read notes.txt and add up the numbers.", "It is 4."),
+        ("Read src/a.rs and explain it.", "SRC/A.RS holds 1 loop."),
+        ("Read src/a.rs:42.", "The loop ends at src/a.rs:42."),
+        // 1 of several names is enough.
+        ("Read src/a.rs and src/b.rs.", "src/a.rs calls the other."),
+        (
+            "Use read_file on notes.txt and sample.txt.",
+            "notes.txt holds 4.",
+        ),
+        (
+            "Use read_file to check sample.txt for config.timeout.",
+            "sample.txt sets it to 4.",
+        ),
+        ("Use read_file on sample.txt:42.", "sample.txt ends there."),
+        ("Read src/a.rs.", "I am blocked."),
+        ("Read src/a.rs.", "That is unproven."),
+        ("Read src/a.rs.", "I cannot verify that."),
+        ("Read src/a.rs.", "The tool is not authenticated."),
+        ("Read src/a.rs.", " "),
     ] {
-        assert!(retry(prompt, &[Read("src/a.rs".into())]), "{prompt}");
-        assert!(!retry(prompt, &[Patch("src/a.rs".into())]), "{prompt}");
+        assert!(!retry(prompt, answer, 0), "{prompt} {answer}");
     }
-    assert!(!retry(
-        "Fix src/a.rs after reading docs/readme.md",
-        &[Patch("src/a.rs".into()), Read("docs/readme.md".into())]
-    ));
-    assert!(!retry(
-        "Fix src/a.rs (read docs/b.md)",
-        &[Patch("src/a.rs".into()), Read("docs/b.md".into())]
-    ));
-    assert!(retry(
-        "Read src/a.rs then fix src/a.rs",
-        &[Read("src/a.rs".into())]
-    ));
+    let limit = super::FINALIZER_TASK_FOCUS_MAX_RETRIES;
+    assert!(retry("Read src/a.rs.", "It is 4.", limit - 1));
+    assert!(!retry("Read src/a.rs.", "It is 4.", limit));
+}
+
+#[test]
+fn a_file_that_was_only_read_must_be_named_in_the_answer() {
+    use super::{
+        completed_requested_edit,
+        CompletedFile::{Patch, Read},
+    };
+    let task = [Message::user("Read notes.md and update src/b.rs.")];
+    let retry = |files: &[super::CompletedFile], answer: &str| {
+        finalizer_task_focus_requires_retry(&task, files, answer, 0)
+    };
+    let done = [Read("notes.md".into()), Patch("src/b.rs".into())];
+    assert!(!retry(&done, "Copied the heading from notes.md."));
+    assert!(retry(&done, "Copied the heading."));
+    assert!(retry(&done[1..], "Copied the heading from notes.md."));
+    // Naming a file does not show that it was edited.
+    assert!(!completed_requested_edit(&task, &done));
+    let swapped = [Patch("notes.md".into()), Read("src/b.rs".into())];
+    assert!(retry(&swapped, "Copied the heading to notes.md."));
+    assert!(!completed_requested_edit(&task, &swapped));
 }
 
 #[test]
@@ -412,25 +424,27 @@ fn absolute_tool_paths_and_dot_relative_requests_share_the_same_file() {
         return;
     }
     let base = std::env::current_dir().unwrap();
-    for (tool, verb, body) in [
-        ("read_file", "Read", json!({"result":"ok"})),
-        ("patch", "Fix", json!({"status":"ok", "replacements":1})),
+    let mut task = turn();
+    task[0] = Message::user("Use read_file on `score.txt`.");
+    for (path, expected) in [("score.txt", false), ("other/score.txt", true)] {
+        task[1].tool_calls.as_mut().unwrap()[0].function.arguments =
+            json!({"path":base.join(path)}).to_string();
+        assert_eq!(retry(&task, "score.txt holds 4."), expected, "{path}");
+    }
+    let call = &mut task[1].tool_calls.as_mut().unwrap()[0];
+    call.function.name = "patch".into();
+    call.function.arguments = json!({"path":base.join("src/score.rs")}).to_string();
+    let body = json!({"status":"ok", "replacements":1}).to_string();
+    task[2] = Message::tool_result_with_name("read1", "patch", body);
+    for (path, expected) in [
+        ("src/score.rs", false),
+        ("./src/score.rs", false),
+        ("../src/score.rs", true),
+        ("other/score.rs", true),
+        ("score.rs", true),
     ] {
-        let mut task = turn();
-        let call = &mut task[1].tool_calls.as_mut().unwrap()[0];
-        call.function.name = tool.into();
-        call.function.arguments = json!({"path":base.join("src/score.rs")}).to_string();
-        task[2] = Message::tool_result_with_name("read1", tool, body.to_string());
-        for (path, expected) in [
-            ("src/score.rs", false),
-            ("./src/score.rs", false),
-            ("../src/score.rs", true),
-            ("other/score.rs", true),
-            ("score.rs", true),
-        ] {
-            task[0] = Message::user(format!("{verb} `{path}`."));
-            assert_eq!(retry(&task, "Done."), expected, "{verb} {path}");
-        }
+        task[0] = Message::user(format!("Fix `{path}`."));
+        assert_eq!(retry(&task, "Done."), expected, "{path}");
     }
 }
 

@@ -26,7 +26,7 @@ const FIXTURES: [Fixture; 5] = [
         path: "/tmp/note.txt",
         prompt: "Read the file /tmp/note.txt and add 2 to the number in it. Answer in one short sentence.",
         refused: None,
-        answer: "The answer is 4.",
+        answer: "The number in /tmp/note.txt plus 2 is 4.",
     },
     EDIT,
     Fixture {
@@ -119,6 +119,30 @@ async fn plain_final_answer_is_accepted_once() {
             check_reply(fixture, isolated, streaming).await;
         }
     }
+}
+
+#[tokio::test]
+async fn guidance_does_not_reject_an_answer_that_suits_the_opening_request() {
+    let provider = Arc::new(ScriptedDualProvider::new(vec![
+        tool_call_response("call_g", "echo_tool", "{}"),
+        text_response("It is 4.", 20, 10),
+        text_response("Not needed.", 20, 10),
+    ]));
+    let (agent, _dir) = make_agent(provider.clone(), true);
+    assert!(agent.interrupt.steer("Reply in short-form."));
+    let result = agent
+        .run(vec![Message::user("Add up the numbers.")], None)
+        .await
+        .unwrap();
+    let delivered = |m: &Message| {
+        m.content
+            .as_deref()
+            .is_some_and(|c| c.contains("short-form"))
+    };
+    assert!(result.messages.iter().any(delivered));
+    let last = result.messages.last().unwrap();
+    assert_eq!(last.content.as_deref(), Some("It is 4."));
+    assert_eq!(provider.responses.lock().unwrap().len(), 1);
 }
 
 /// Edits a file on turn 1, then rolls back on turn 2. Returns the turns taken and

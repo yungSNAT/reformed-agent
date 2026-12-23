@@ -89,12 +89,6 @@ enum CompletedFile {
     Patch(String),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RequestedAction {
-    Read,
-    Edit,
-}
-
 #[cfg(test)]
 fn completed_files(calls: &[ToolCall], result: &Message) -> Option<Vec<CompletedFile>> {
     completed_files_with_status(calls, result, false, None)
@@ -166,10 +160,34 @@ fn patched_files(
     patched_paths(body, workspace_dir)
 }
 
-fn states_a_blocker(lower: &str) -> bool {
-    ["blocked", "unproven", "cannot verify", "not authenticated"]
+// With "Use read_file on sample.txt", the only lexical anchor is the tool
+// name. An answer can instead name the exact file the user asked us to read.
+fn answer_names_requested_read(task: &[Message], files: &[CompletedFile], answer: &str) -> bool {
+    let user = latest_user_content(task).unwrap_or_default();
+    files.iter().any(|file| {
+        matches!(file, CompletedFile::Read(path)
+            if names_file(&user, path) && names_file(answer, path))
+    })
+}
+
+fn answer_drops_task_anchors(task: &[Message], files: &[CompletedFile], answer: &str) -> bool {
+    let anchors = explicit_task_anchors(task);
+    if anchors.is_empty() {
+        return false;
+    }
+    let lower = answer.to_ascii_lowercase();
+    if (anchors.as_slice() == ["read_file"] && answer_names_requested_read(task, files, answer))
+        || lower.contains("blocked")
+        || lower.contains("unproven")
+        || lower.contains("cannot verify")
+        || lower.contains("not authenticated")
+    {
+        return false;
+    }
+    anchors
         .iter()
-        .any(|marker| lower.contains(marker))
+        .take(8)
+        .all(|anchor| !lower.contains(anchor.as_str()))
 }
 
 fn finalizer_task_focus_requires_retry(
@@ -184,45 +202,8 @@ fn finalizer_task_focus_requires_retry(
     if assistant_text.trim().is_empty() {
         return false;
     }
-    let anchors = explicit_task_anchors(task);
-    if anchors.is_empty() {
-        return false;
-    }
-    let user = latest_user_content(task).unwrap_or_default();
-    // The action itself ties a reply to the requested file. A concise answer need not
-    // repeat the path. Reading a file alone is insufficient evidence of an edit.
-    let objective = extract_session_objective(task);
-    let needs_action = detect_execution_required_intent(task);
-    let completed = files.iter().filter(|file| match file {
-        CompletedFile::Read(path) => {
-            let named = anchors.as_slice() == ["read_file"]
-                && file_mentions(assistant_text, path).next().is_some();
-            let explicit_read = file_mentions(&user, path)
-                .any(|span| requested_edit(&user[..span.start]) == Some(RequestedAction::Read));
-            // An anchor keeps a position such as `:42`, and so does the mention.
-            let direct = file_mentions(&user, path).any(|span| {
-                anchors.contains(&user[span].trim_start_matches('.').to_ascii_lowercase())
-            }) && (!needs_action || explicit_read);
-            (named || direct) && !(needs_action && objective.is_some())
-        }
-        CompletedFile::Patch(_) => true,
-    });
-    if !requests_verification(&user)
-        && objective
-            .as_deref()
-            .is_none_or(|goal| objective_files_complete(goal, files))
-        && all_named_files_completed(&user, completed, false)
-    {
-        return false;
-    }
-    let lower = assistant_text.to_ascii_lowercase();
-    if states_a_blocker(&lower) {
-        return false;
-    }
-    anchors
-        .iter()
-        .take(8)
-        .all(|anchor| !lower.contains(anchor.as_str()))
+    answer_drops_task_anchors(task, files, assistant_text)
+        && !recorded_work_covers(task, files, assistant_text)
 }
 
 fn repo_research_retry_prompt() -> &'static str {
