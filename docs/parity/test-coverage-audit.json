@@ -11,7 +11,7 @@
       "message": "docs/parity/hermes-cli-test-coverage.json has rows deferred without Rust test coverage"
     },
     {
-      "count": 162,
+      "count": 161,
       "kind": "coverage_manifest_deferred",
       "message": "docs/parity/ui-tui-source-coverage.json has rows deferred without Rust test coverage"
     },
@@ -528,7 +528,6 @@
         "ui-tui/src/hooks/useQueue.ts",
         "ui-tui/src/hooks/useVirtualHistory.ts",
         "ui-tui/src/lib/clipboard.ts",
-        "ui-tui/src/lib/editor.test.ts",
         "ui-tui/src/lib/editor.ts",
         "ui-tui/src/lib/externalCli.ts",
         "ui-tui/src/lib/externalLink.ts",
@@ -563,12 +562,12 @@
       "missing_rust_tests_entries": [],
       "not_rechecked_entries": [],
       "path": "docs/parity/ui-tui-source-coverage.json",
-      "referenced_rust_tests": 22,
+      "referenced_rust_tests": 25,
       "status_counts": {
-        "covered_by_rust_primary_tui_contracts": 22,
-        "deferred_not_covered": 162
+        "covered_by_rust_primary_tui_contracts": 23,
+        "deferred_not_covered": 161
       },
-      "valid_entries_with_rust_tests": 22
+      "valid_entries_with_rust_tests": 23
     }
   ],
   "critical_gaps": [],
@@ -677,11 +676,11 @@
     "upstream_missing_queue": "docs/parity/upstream-missing-queue.json"
   },
   "summary": {
-    "coverage_manifest_deferred_entries": 455,
+    "coverage_manifest_deferred_entries": 454,
     "coverage_manifest_entries": 492,
-    "coverage_manifest_entries_with_valid_rust_tests": 37,
+    "coverage_manifest_entries_with_valid_rust_tests": 38,
     "coverage_manifest_not_rechecked_entries": 0,
-    "covered_behavior_rows": 47,
+    "covered_behavior_rows": 48,
     "divergence_errors": 0,
     "divergence_review_overdue": 0,
     "divergence_unowned": 0,
@@ -691,7 +690,7 @@
     "test_intent_mapping_ratio": 1.0,
     "test_intents_mapped": 10,
     "test_intents_total": 10,
-    "tracked_behavior_coverage_ratio": 0.0936,
+    "tracked_behavior_coverage_ratio": 0.0956,
     "tracked_behavior_rows": 502
   }
 }

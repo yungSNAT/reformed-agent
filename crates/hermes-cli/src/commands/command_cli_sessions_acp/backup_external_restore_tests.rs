@@ -48,7 +48,7 @@ fn an_obstructed_undeclared_member_does_not_stop_the_import() {
     );
     let result = restore_backup_archive_with_roots(open_tar_gz(&archive), &hermes, &roots).unwrap();
     assert_eq!(
-        result.skipped_external,
+        result.skipped,
         ["external/notes/item", "external/notes/sub/item"]
     );
     assert_eq!((result.restored, result.restored_external), (1, 0));
@@ -117,7 +117,7 @@ fn a_file_at_a_declared_directory_is_skipped_before_restoring_its_child() {
     );
     let report = restore_backup_archive_with_roots(open_tar_gz(&archive), &hermes, &roots).unwrap();
     assert_eq!(
-        report.skipped_external,
+        report.skipped,
         ["external/provider", "external/provider/nested"]
     );
     assert_eq!((report.restored, report.restored_external), (1, 1));
@@ -162,7 +162,7 @@ fn undeclared_external_members_are_refused_and_reported() {
     assert_eq!(report.restored, 2);
     assert_eq!(report.restored_external, 1);
     assert_eq!(
-        report.skipped_external,
+        report.skipped,
         vec![
             "external/.ssh/authorized_keys".to_string(),
             "external/.bashrc".to_string(),
@@ -258,7 +258,7 @@ fn duplicate_archive_entries_restore_last_copy_and_count_once() {
 
     assert_eq!(report.restored, 2);
     assert_eq!(report.restored_external, 1);
-    assert!(report.skipped_external.is_empty());
+    assert!(report.skipped.is_empty());
     assert_eq!(
         std::fs::read_to_string(hermes.join("config.yaml")).unwrap(),
         "v2"
@@ -371,13 +371,15 @@ fn declared_symlink_root_restores_while_escaping_dangling_and_leaf_links_fail_cl
 
     let archive = open_tar_gz(&archive_path);
     let report = restore_backup_archive_with_roots(archive, &hermes, &roots).unwrap();
+    assert_eq!((report.restored, report.restored_external), (1, 1));
     assert_eq!(
-        (
-            report.restored,
-            report.restored_external,
-            report.skipped_external.len()
-        ),
-        (1, 1, 3)
+        report.skipped,
+        [
+            "external/.openviking/escape_ssh/authorized_keys",
+            "external/.openviking/dangling/file.txt",
+            "external/.openviking/leaf_link.json",
+            "hermes/escape_out/pwned.txt",
+        ]
     );
     assert_eq!(
         std::fs::read_to_string(real_ov.join("auth.json")).unwrap(),
@@ -421,7 +423,7 @@ fn declared_single_file_allows_exact_match_only_even_when_absent() {
     let report = restore_backup_archive_with_roots(archive, &hermes, &roots).unwrap();
     assert_eq!((report.restored, report.restored_external), (1, 1));
     assert_eq!(
-        report.skipped_external,
+        report.skipped,
         vec!["external/.honcho.json/subdir/payload"]
     );
     assert_eq!(

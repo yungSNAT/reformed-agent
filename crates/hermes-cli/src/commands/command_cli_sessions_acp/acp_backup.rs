@@ -706,12 +706,12 @@ pub async fn handle_cli_import(path: String) -> Result<(), hermes_core::AgentErr
             report.restored_external
         );
     }
-    if !report.skipped_external.is_empty() {
+    if !report.skipped.is_empty() {
         println!(
-            "Skipped {} external archive file(s) outside installed memory providers' backup_paths():",
-            report.skipped_external.len()
+            "Skipped {} archive file(s): external files outside installed memory providers' backup_paths(), or home files that are links or sit behind a link leading outside the home:",
+            report.skipped.len()
         );
-        for skipped in &report.skipped_external {
+        for skipped in &report.skipped {
             println!("  - {}", skipped);
         }
     }

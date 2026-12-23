@@ -1711,6 +1711,10 @@ mod budget_lock_tests;
 mod fts_open_tests;
 
 #[cfg(test)]
+#[path = "session_persistence/incremental_flush_tests.rs"]
+mod incremental_flush_tests;
+
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
