@@ -619,7 +619,7 @@ impl Gateway {
         let messages = self.session_manager.get_messages(session_key).await;
         let running_tasks = self
             .background_tasks
-            .list_tasks()
+            .list_tasks(session_key)
             .into_iter()
             .filter(|(_, status, _)| *status == TaskStatus::Running)
             .count();
@@ -675,7 +675,7 @@ impl Gateway {
     ) -> Result<bool, GatewayError> {
         let trimmed = prompt.trim();
         if trimmed.eq_ignore_ascii_case("list") {
-            let tasks = self.background_tasks.list_tasks();
+            let tasks = self.background_tasks.list_tasks(session_key);
             let summary = if tasks.is_empty() {
                 "No background tasks.".to_string()
             } else {
@@ -690,7 +690,7 @@ impl Gateway {
             return Ok(true);
         }
         if let Some(task_id) = trimmed.strip_prefix("cancel ").map(str::trim) {
-            let ok = self.background_tasks.cancel(task_id);
+            let ok = self.background_tasks.cancel(session_key, task_id);
             let msg = if ok {
                 format!("Cancelled background task {}", task_id)
             } else {
@@ -701,12 +701,12 @@ impl Gateway {
             return Ok(true);
         }
         if let Some(task_id) = trimmed.strip_prefix("status ").map(str::trim) {
-            let msg = match self.background_tasks.get_status(task_id) {
+            let msg = match self.background_tasks.get_status(session_key, task_id) {
                 Some(TaskStatus::Running) => format!("Task {} is running", task_id),
                 Some(TaskStatus::Completed) => {
                     let result = self
                         .background_tasks
-                        .get_result(task_id)
+                        .get_result(session_key, task_id)
                         .unwrap_or_default();
                     format!("Task {} completed.\n{}", task_id, result)
                 }
@@ -736,9 +736,14 @@ impl Gateway {
         } else {
             Self::python_async_task_id("bg")
         };
-        self.background_tasks
-            .submit_with_id(task_id.clone(), trimmed.to_string())
-            .map_err(GatewayError::Platform)?;
+        if let Err(reply) =
+            self.background_tasks
+                .submit_with_id(task_id.clone(), session_key, trimmed.to_string())
+        {
+            self.send_message(&incoming.platform, &incoming.chat_id, &reply, None)
+                .await?;
+            return Ok(true);
+        }
 
         let preview = Self::gateway_command_preview(trimmed);
         let ack = if isolated_context {
@@ -752,7 +757,7 @@ impl Gateway {
         self.send_message(&incoming.platform, &incoming.chat_id, &ack, None)
             .await
             .inspect_err(|_| {
-                self.background_tasks.cancel(&task_id);
+                self.background_tasks.cancel(session_key, &task_id);
             })?;
         let manager = self.background_tasks.clone();
         let task_id_for_task = task_id.clone();
@@ -1083,7 +1088,12 @@ impl Gateway {
 
         for image in images {
             if let Err(err) = adapter
-                .send_image_url(chat_id, &image.url, image.alt_text.as_deref())
+                .send_image_url_threaded(
+                    chat_id,
+                    &image.url,
+                    image.alt_text.as_deref(),
+                    options.thread_id.as_deref(),
+                )
                 .await
             {
                 warn!(
@@ -1321,22 +1331,6 @@ impl Gateway {
         })
         .await;
         Self::collect_idle_expiry_join_result(join_result)
-    }
-
-    /// Monitors adapter health and attempts reconnect through stop/start.
-    pub async fn platform_reconnect_watcher(&self, interval_secs: u64) {
-        let mut ticker =
-            tokio::time::interval(std::time::Duration::from_secs(interval_secs.max(20)));
-        loop {
-            ticker.tick().await;
-            let snapshot = self.adapters.read().await.clone();
-            for (name, adapter) in snapshot {
-                if !adapter.is_running() {
-                    tracing::warn!(platform = %name, "Adapter appears offline, reconnecting");
-                    let _ = adapter.start().await;
-                }
-            }
-        }
     }
 
     /// Attach vision hint for image-bearing messages.

@@ -2760,7 +2760,6 @@ dependencies = [
  "directories",
  "flate2",
  "hermes-core",
- "indexmap",
  "jiff",
  "libc",
  "serde",
@@ -2825,7 +2824,6 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
- "yaml_serde",
 ]
 
 [[package]]
@@ -2849,6 +2847,7 @@ dependencies = [
  "hermes-tool-planning",
  "hermes-tools",
  "libc",
+ "minijinja",
  "percent-encoding",
  "reqwest",
  "rusqlite",
@@ -3015,7 +3014,6 @@ dependencies = [
  "hermes-config",
  "hermes-core",
  "jiff",
- "minijinja",
  "regex",
  "reqwest",
  "serde",
@@ -3025,7 +3023,6 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
- "uuid",
 ]
 
 [[package]]
@@ -3037,7 +3034,6 @@ dependencies = [
  "hermes-config",
  "hermes-core",
  "hermes-tools",
- "jsonwebtoken",
  "reqwest",
  "serde",
  "serde_json",
@@ -3133,7 +3129,6 @@ dependencies = [
  "jsonwebtoken",
  "libc",
  "md5",
- "minijinja",
  "regex",
  "reqwest",
  "serde",
@@ -3170,7 +3165,6 @@ dependencies = [
  "opentelemetry-otlp",
  "opentelemetry_sdk",
  "serde",
- "tokio",
  "tracing",
  "tracing-opentelemetry",
  "tracing-subscriber",

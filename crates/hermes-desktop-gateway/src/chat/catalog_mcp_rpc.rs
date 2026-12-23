@@ -99,6 +99,14 @@ const CONNECTOR_CATALOG: &[(&str, &str, &str)] = &[
     ("whatsapp", "WhatsApp", "messaging"),
 ];
 
+/// The product name of the platform `config.yaml` calls `id`, or `id` itself if it has none.
+pub(crate) fn platform_name(id: &str) -> &str {
+    CONNECTOR_CATALOG
+        .iter()
+        .find(|(known, ..)| *known == id)
+        .map_or(id, |(_, name, _)| name)
+}
+
 fn invalid(msg: impl Into<String>) -> RpcError {
     (INVALID_PARAMS, msg.into())
 }

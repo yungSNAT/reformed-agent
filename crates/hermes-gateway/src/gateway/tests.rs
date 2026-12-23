@@ -1619,6 +1619,9 @@ async fn w1j_routing_send_and_slash_hook_edge_cases() {
     let gw_holder = Arc::new(tokio::sync::RwLock::new(Some(gw.clone())));
 
     // 3) Background task Ok and Err when adapter has been removed from gw.adapters.
+    let session = gw
+        .session_manager
+        .compose_session_key("test", "chat1", "user1");
     for fail in [false, true] {
         gw.register_adapter(
             "test",
@@ -1638,14 +1641,14 @@ async fn w1j_routing_send_and_slash_hook_edge_cases() {
             })
         }))
         .await;
-        let previous = gw.background_tasks.list_tasks();
+        let previous = gw.background_tasks.list_tasks(&session);
         gw.route_message(&test_incoming("/background run task"))
             .await
             .unwrap();
         assert!(gw.get_adapter("test").await.is_none());
         let created: Vec<_> = gw
             .background_tasks
-            .list_tasks()
+            .list_tasks(&session)
             .into_iter()
             .filter(|(id, _, _)| !previous.iter().any(|t| &t.0 == id))
             .collect();
@@ -1653,7 +1656,10 @@ async fn w1j_routing_send_and_slash_hook_edge_cases() {
         let id = &created[0].0;
         let status = tokio::time::timeout(Duration::from_secs(2), async {
             loop {
-                let status = gw.background_tasks.get_status(id).expect("new task exists");
+                let status = gw
+                    .background_tasks
+                    .get_status(&session, id)
+                    .expect("new task exists");
                 if status != TaskStatus::Running {
                     break status;
                 }
@@ -1669,7 +1675,10 @@ async fn w1j_routing_send_and_slash_hook_edge_cases() {
             );
         } else {
             assert_eq!(status, TaskStatus::Completed);
-            assert_eq!(gw.background_tasks.get_result(id).as_deref(), Some("bg ok"));
+            assert_eq!(
+                gw.background_tasks.get_result(&session, id).as_deref(),
+                Some("bg ok")
+            );
         }
     }
 
@@ -1713,6 +1722,7 @@ async fn w1j_routing_send_and_slash_hook_edge_cases() {
 include!("tests/status_profiles.rs");
 include!("tests/reply_recovery.rs");
 
+mod background_tasks;
 mod compress_approval_fencing;
 mod compress_drain_fencing;
 mod compress_fencing;
@@ -1720,4 +1730,5 @@ mod compress_recovery_fencing;
 mod hook_lifecycle;
 mod routing_contract;
 mod runtime_controls;
+mod start_all;
 mod yolo_gate;

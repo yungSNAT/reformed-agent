@@ -214,7 +214,7 @@ mod cron_webhook {
             }
             assert_eq!(
                 cron_home_channel_env_vars("matrix"),
-                &["MATRIX_HOME_ROOM", "MATRIX_HOME_CHANNEL"]
+                &["MATRIX_HOME_ROOM", "MATRIX_HOME_CHANNEL", "MATRIX_ROOM_ID"]
             );
             assert!(cron_home_channel_env_vars("unknown").is_empty());
 

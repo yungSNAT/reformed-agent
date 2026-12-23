@@ -142,16 +142,20 @@ async fn run_doctor(
     }));
 
     let config_path = config_dir.join("config.yaml");
-    let config_yaml_ok = config_path.exists();
+    let config_yaml_exists = config_path.exists();
+    let config_problem = config_yaml_exists
+        .then(|| config_yaml_problem(&config_path))
+        .flatten();
     print!("config.yaml... ");
-    if config_yaml_ok {
-        println!("✓");
-    } else {
-        println!("✗ (run `reformed setup`)");
+    match &config_problem {
+        Some(problem) => println!("✗ ({problem})"),
+        None if config_yaml_exists => println!("✓"),
+        None => println!("✗ (run `reformed setup`)"),
     }
     checks.push(serde_json::json!({
         "name": "config_yaml",
-        "ok": config_yaml_ok,
+        "ok": config_yaml_exists && config_problem.is_none(),
+        "error": config_problem,
         "path": config_path.display().to_string()
     }));
 
@@ -303,36 +307,39 @@ async fn run_doctor(
     let mut loaded_config: Option<GatewayConfig> = None;
     println!("\nConfiguration:");
     print!("  Loading config... ");
-    match load_config(cli.config_dir.as_deref()) {
-        Ok(config) => {
-            println!("✓");
-            println!(
-                "  Model: {}",
-                config.model.as_deref().unwrap_or("(default)")
-            );
-            println!("  Max turns: {}", config.max_turns);
-            let platform_count = config.platforms.iter().filter(|(_, p)| p.enabled).count();
-            println!("  Enabled platforms: {}", platform_count);
-            loaded_config = Some(config.clone());
-            config_summary = serde_json::json!({
-                "loaded": true,
-                "model": config.model,
-                "max_turns": config.max_turns,
-                "enabled_platforms": platform_count,
-            });
-            checks.push(serde_json::json!({
-                "name": "config_load",
-                "ok": true
-            }));
+    let loaded = load_config(cli.config_dir.as_deref());
+    // The loader skips a broken config.yaml, or fails with an error that can quote it.
+    let load_error = match (&config_problem, &loaded) {
+        (Some(problem), _) if !hermes_config::loader::user_config_ignored() => {
+            Some(format!("config.yaml was not used: {problem}"))
         }
-        Err(e) => {
-            println!("✗ ({})", e);
-            checks.push(serde_json::json!({
-                "name": "config_load",
-                "ok": false,
-                "error": e.to_string()
-            }));
-        }
+        (_, Err(e)) => Some(e.to_string()),
+        (_, Ok(_)) => None,
+    };
+    match &load_error {
+        Some(error) => println!("✗ ({error})"),
+        None => println!("✓"),
+    }
+    checks.push(serde_json::json!({
+        "name": "config_load",
+        "ok": load_error.is_none(),
+        "error": load_error,
+    }));
+    if let Ok(config) = loaded {
+        println!(
+            "  Model: {}",
+            config.model.as_deref().unwrap_or("(default)")
+        );
+        println!("  Max turns: {}", config.max_turns);
+        let platform_count = config.platforms.iter().filter(|(_, p)| p.enabled).count();
+        println!("  Enabled platforms: {}", platform_count);
+        loaded_config = Some(config.clone());
+        config_summary = serde_json::json!({
+            "loaded": load_error.is_none(),
+            "model": config.model,
+            "max_turns": config.max_turns,
+            "enabled_platforms": platform_count,
+        });
     }
 
     println!("\nLocal backend endpoints:");
@@ -477,6 +484,34 @@ async fn run_doctor(
 
     println!("\nDone.");
     Ok(())
+}
+
+/// Why the loader cannot use the `config.yaml` at `path`, if it cannot. Parser messages can quote
+/// the file, which may hold secrets, so this gives only the kind of fault and its place.
+fn config_yaml_problem(path: &Path) -> Option<String> {
+    let error = hermes_config::loader::load_from_yaml(path).err()?;
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) => return Some(format!("cannot be read: {}", e.kind())),
+    };
+    let (kind, location) = match serde_yaml::from_str::<serde_yaml::Value>(&text) {
+        Err(e) => ("not valid YAML", e.location()),
+        // The loader's own error has no place: take it from the same fault in the raw text.
+        Ok(_) => (
+            "a setting is not valid",
+            serde_yaml::from_str::<GatewayConfig>(&text)
+                .err()
+                .filter(|raw| {
+                    matches!(&error, hermes_core::ConfigError::ParseError(message)
+                        if raw.to_string().contains(message))
+                })
+                .and_then(|raw| raw.location()),
+        ),
+    };
+    Some(match location {
+        Some(at) => format!("{kind}: line {}, column {}", at.line(), at.column()),
+        None => kind.to_string(),
+    })
 }
 
 async fn append_deep_doctor_checks(
