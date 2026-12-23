@@ -667,6 +667,28 @@ async fn a_tool_call_in_the_rest_of_a_cut_reply_runs() {
 }
 
 #[tokio::test]
+async fn a_tool_call_cut_in_the_first_reply_is_asked_for_again_not_continued() {
+    for streaming in [false, true] {
+        let mut call = tool_call_response("call-1", "echo_tool", r#"{"x":"#);
+        call.message.content = Some("Let me check.".into());
+        call.finish_reason = Some("length".into());
+        let (result, provider) =
+            run_script(vec![call, text_response("Done", 10, 5)], streaming).await;
+        assert!(result.finished_naturally);
+        assert_eq!(
+            result.messages.last().unwrap().content.as_deref(),
+            Some("Done")
+        );
+        let requests = provider.requests.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(requests.len(), 2);
+        assert!(!requests
+            .iter()
+            .flatten()
+            .any(|m| m.content.as_deref() == Some(cut_reply::CONTINUE_CUT_REPLY)));
+    }
+}
+
+#[tokio::test]
 async fn a_tool_call_cut_in_the_rest_of_a_reply_is_dropped_and_the_text_kept() {
     for streaming in [false, true] {
         let mut call = tool_call_response("call-1", "echo_tool", r#"{"x":1}"#);
