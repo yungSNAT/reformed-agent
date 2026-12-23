@@ -320,7 +320,6 @@ The registry of record is `hermes_cli/commands.py` — every consumer
 /approve             Approve a pending command (gateway)
 /deny                Deny a pending command (gateway)
 /restart             Restart gateway (gateway)
-/sethome             Set current chat as home channel (gateway)
 /update              Update Hermes to latest (gateway)
 /topic [sub]         Enable or inspect Telegram DM topic sessions (gateway)
 /platforms (/gateway) Show platform connection status (gateway)
