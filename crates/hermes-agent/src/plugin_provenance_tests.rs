@@ -184,6 +184,7 @@ fn record_file_is_valid_json_with_every_field() {
     assert_eq!(entry["name"], "p");
     assert_eq!(entry["source"], "git@github.com:example/p.git");
     assert_eq!(entry["commit"], COMMIT);
+    assert_eq!(entry["direct_git"], true);
     assert_eq!(entry["subfolder"], serde_json::Value::Null);
     assert_eq!(entry["fingerprint"], print(&dir));
     assert_eq!(entry["local"], false);
@@ -440,6 +441,7 @@ fn descriptions_name_the_state_source_and_next_command() {
         source: "https://github.com/example/p.git".into(),
         commit: Some(COMMIT.into()),
         git_ref: None,
+        direct_git: false,
         subfolder: None,
         recorded_at: "2026-12-04T00:00:00Z".into(),
         fingerprint: "0".repeat(64),

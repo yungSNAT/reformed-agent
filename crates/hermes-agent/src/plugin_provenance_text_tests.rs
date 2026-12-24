@@ -4,6 +4,43 @@
 use super::*;
 use std::ffi::OsString;
 
+#[test]
+fn only_a_recorded_direct_git_install_can_skip_catalogue_lookup() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let dir = plugin(home, "p", &[("plugin.json", b"{}")]);
+    let source = "https://github.com/example/p";
+    let direct = record(home, &dir, "p", Some(source), Some(COMMIT), None, false).unwrap();
+    assert!(is_direct_git_install(&load(home), &dir));
+    assert!(record_subfolder(home, &dir, "p", "not a source", COMMIT, None).is_err());
+    assert!(is_direct_git_install(&load(home), &dir));
+    assert!(!is_direct_git_install(&load(home), home));
+    let write = |entry: serde_json::Value| {
+        let doc = serde_json::json!({"version": 1, "plugins": {(key(&dir)): entry}});
+        fs::write(record_path(home), doc.to_string()).unwrap();
+        load(home)
+    };
+    for (field, value) in [
+        ("local", true.into()),
+        ("subfolder", "nested".into()),
+        ("commit", serde_json::Value::Null),
+        ("source", dir.to_string_lossy().as_ref().into()),
+    ] {
+        let mut entry = serde_json::to_value(&direct).unwrap();
+        entry[field] = value;
+        assert!(write(entry).is_err(), "{field}");
+    }
+    let mut legacy = serde_json::to_value(&direct).unwrap();
+    legacy.as_object_mut().unwrap().remove("direct_git");
+    let loaded = write(legacy);
+    assert!(loaded.is_ok());
+    assert!(!is_direct_git_install(&loaded, &dir));
+    for subfolder in [None, Some("nested")] {
+        record_subfolder(home, &dir, "p", source, COMMIT, subfolder).unwrap();
+        assert!(!is_direct_git_install(&load(home), &dir));
+    }
+}
+
 const HOSTILE: &[&str] = &[
     "a$(id)",
     "a`id`",
@@ -26,6 +63,7 @@ fn describe(state: PluginState, name: &str, folder: &str) -> String {
         source: "https://github.com/example/p.git".into(),
         commit: Some(COMMIT.into()),
         git_ref: None,
+        direct_git: false,
         subfolder: None,
         recorded_at: "2026-12-05T00:00:00Z".into(),
         fingerprint: "0".repeat(64),
