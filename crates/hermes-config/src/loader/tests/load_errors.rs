@@ -48,6 +48,14 @@ fn a_value_of_the_wrong_type_is_named_by_key_and_expected_type() {
         safe_parse_fault(&format!("custom error quoting {VALUE}")),
         "invalid value"
     );
+    assert_eq!(
+        safe_parse_fault("duplicate field `max_turns`"),
+        "duplicate field `max_turns`"
+    );
+    assert_eq!(
+        safe_parse_fault("trailing characters at line 1 column 18"),
+        "trailing characters at line 1 column 18"
+    );
 
     let json = dir.path().join("gateway.json");
     for (text, expected) in [

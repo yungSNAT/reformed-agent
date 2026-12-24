@@ -526,6 +526,35 @@ fn raw_error_matches_key_and_expected(raw: &str, message: &str) -> bool {
         .is_some_and(|(_, raw_expected)| raw_expected == expected)
 }
 
+#[cfg(test)]
+mod doctor_route_error_match_tests {
+    use super::raw_error_matches_key_and_expected;
+
+    #[test]
+    fn anchors_key_prefix_and_expected_type() {
+        assert!(raw_error_matches_key_and_expected(
+            "model: invalid type: integer `1`, expected u32 at line 2 column 12",
+            "model: expected u32",
+        ));
+        assert!(raw_error_matches_key_and_expected(
+            "model: invalid type: integer `1`, expected u32",
+            "model: expected u32",
+        ));
+        assert!(!raw_error_matches_key_and_expected(
+            "fallback_model: invalid type: string `model: expected u32`, expected string",
+            "model: expected u32",
+        ));
+        assert!(!raw_error_matches_key_and_expected(
+            "mcp_servers[0]: missing field `name`",
+            "mcp_servers[0]: missing field `name`",
+        ));
+        assert!(!raw_error_matches_key_and_expected(
+            "model: invalid type: integer `1`, expected string at line 2 column 12",
+            "model: expected u32",
+        ));
+    }
+}
+
 async fn append_deep_doctor_checks(
     cli: &Cli,
     checks: &mut Vec<serde_json::Value>,
