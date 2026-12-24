@@ -245,21 +245,26 @@ async fn read_bounded_bytes(
     Ok(body)
 }
 
+/// The first `max_bytes` of an error body. A longer one is cut, not refused, so
+/// that the caller can still report the HTTP status.
 async fn read_error_body_with_limit(
-    resp: Response,
+    mut resp: Response,
     operation: &str,
     max_bytes: usize,
 ) -> Result<String, AgentError> {
-    match read_bounded_bytes(resp, max_bytes).await {
-        Ok(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
-        Err(BoundedReadError::Oversized(limit)) => Err(AgentError::Io(format!(
-            "{operation} error body exceeded {limit} byte limit"
-        ))),
-        Err(BoundedReadError::Transport(err)) if err.is_timeout() => {
-            Err(map_http_error(operation, err))
+    let mut body = Vec::new();
+    while body.len() < max_bytes {
+        match resp.chunk().await {
+            Ok(Some(chunk)) => {
+                let keep = chunk.len().min(max_bytes - body.len());
+                body.extend_from_slice(&chunk[..keep]);
+            }
+            Ok(None) => break,
+            Err(err) if err.is_timeout() => return Err(map_http_error(operation, err)),
+            Err(_) => return Ok(String::new()),
         }
-        Err(BoundedReadError::Transport(_)) => Ok(String::new()),
     }
+    Ok(String::from_utf8_lossy(&body).into_owned())
 }
 
 pub(crate) async fn read_error_body(resp: Response, operation: &str) -> Result<String, AgentError> {
