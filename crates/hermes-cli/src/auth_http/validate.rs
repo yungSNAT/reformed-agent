@@ -166,14 +166,11 @@ fn local_catalog_host(raw: &str, host: &str) -> Option<bool> {
     let bare = host.trim_start_matches('[').trim_end_matches(']');
     if !raw.eq_ignore_ascii_case(host) {
         // URL serialisation rewrites IPv4-mapped IPv6 addresses in hexadecimal.
-        let ip = raw
-            .strip_prefix('[')?
+        raw.strip_prefix('[')?
             .strip_suffix(']')?
             .parse::<Ipv6Addr>()
-            .ok()?;
-        if bare.parse::<Ipv6Addr>().ok()? != ip {
-            return None;
-        }
+            .ok()
+            .filter(|ip| bare.parse::<Ipv6Addr>().ok() == Some(*ip))?;
     }
     match bare.parse::<std::net::IpAddr>() {
         Ok(std::net::IpAddr::V4(ip)) if ip.is_private() => Some(false),
