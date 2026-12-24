@@ -96,3 +96,7 @@ fn is_strict_loopback_url(raw: &str) -> bool {
 #[cfg(test)]
 #[path = "cloud_guard_tests.rs"]
 pub(crate) mod tests;
+
+#[cfg(test)]
+#[path = "cloud_guard_route_tests.rs"]
+mod route_tests;
