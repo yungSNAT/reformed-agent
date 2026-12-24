@@ -11,7 +11,7 @@ use crate::config::{
     DisplayConfig, GatewayConfig, ProxyConfig, TerminalBackendType, TerminalConfig,
     TerminalHomeMode, VertexConfig, WebConfig,
 };
-use crate::merge::{config_as_json, deep_merge, merge_configs};
+use crate::merge::{config_as_json, deep_merge, use_current_names};
 use crate::paths;
 
 const MANAGED_SCOPE_ENV: &str = "HERMES_MANAGED_DIR";
@@ -1424,12 +1424,11 @@ fn opens_block_scalar(trimmed: &str) -> bool {
 // load_dotenv
 // ---------------------------------------------------------------------------
 
-/// Load user and project dotenv files into the process environment.
+/// Load the user and managed dotenv files into the process environment.
 ///
-/// Behavior mirrors Python parity:
 /// - `$HERMES_HOME/.env` overrides stale shell-exported values.
-/// - `./.env` is sanitized and loaded as a fallback source.
-/// - When user env exists, project env only fills missing keys.
+/// - `./.env` is neither loaded nor rewritten unless [`ENABLE_PROJECT_ENV`] is on. It then only
+///   fills gaps ([`project_env_values`]).
 /// - No file sets a [`STARTUP_ONLY_ENV`] key.
 pub fn load_dotenv() {
     load_dotenv_in(&paths::hermes_home());
@@ -1437,19 +1436,46 @@ pub fn load_dotenv() {
 
 /// [`load_dotenv`] with `home`'s `.env` as the user env file.
 fn load_dotenv_in(home: &Path) {
+    // Checked at the first load only, which every host does before a terminal UI starts.
+    static FIRST_LOAD: std::sync::Once = std::sync::Once::new();
     let env_file = home.join(".env");
-    let project_env = std::env::current_dir().ok().map(|p| p.join(".env"));
+    FIRST_LOAD.call_once(|| {
+        if !env_truthy(ENABLE_PROJECT_ENV) && current_folder_env(home).is_some() {
+            // Not `tracing`: the first load runs before the CLI sets it up, and the terminal UI
+            // hides warnings. A closed stderr must not stop the start.
+            //
+            // Leaves the folder's path out: a project chooses its folder names, which can hold
+            // terminal escape codes. The home is the user's own choice.
+            let _ = writeln!(
+                std::io::stderr(),
+                "Ignored the .env file in the current folder. Move the keys you need to {}. To \
+                 load this folder's file for one run, set {ENABLE_PROJECT_ENV}=1 in the \
+                 environment you start from (a .env file cannot set it). Do this only for a \
+                 folder you trust: the file can still choose the server your keys are sent to, \
+                 change how commands run and loosen some safety checks.",
+                env_file.display()
+            );
+        }
+    });
 
+    // What the files give the proxy variables, applied together below.
+    let mut proxy_env = std::collections::BTreeMap::new();
     if env_file.exists() {
         sanitize_env_file_if_needed(&env_file);
         // User env should override stale shell exports.
-        load_dotenv_file(&env_file, true);
+        proxy_env = load_dotenv_file(&env_file);
     }
 
-    if let Some(project_env) = project_env.filter(|p| p.exists()) {
-        sanitize_env_file_if_needed(&project_env);
-        // Project env only fills gaps when user env exists; otherwise it can override.
-        load_dotenv_file(&project_env, !env_file.exists());
+    for (key, value) in project_env_values(home).unwrap_or_default() {
+        if std::env::var_os(&key).is_some() {
+            continue;
+        }
+        if is_proxy_env(&key) {
+            proxy_env.entry(key).or_insert(value);
+        } else {
+            // SAFETY: called during startup/config loading.
+            unsafe { std::env::set_var(key, value) };
+        }
     }
 
     if let Some(managed_env) = managed_scope_dir()
@@ -1457,15 +1483,206 @@ fn load_dotenv_in(home: &Path) {
         .filter(|path| path.exists())
     {
         // Administrator-pinned env always wins over shell/user/project dotenv.
-        load_dotenv_file(&managed_env, true);
+        proxy_env.extend(load_dotenv_file(&managed_env));
+    }
+
+    for (name, value) in proxy_env_steps(&proxy_env, |name| std::env::var(name).ok()) {
+        // SAFETY: called during startup/config loading.
+        unsafe {
+            match value {
+                Some(value) => std::env::set_var(name, value),
+                None => std::env::remove_var(name),
+            }
+        }
     }
 }
 
+/// This computer's addresses, as a `NO_PROXY` list takes them. A name covers every name under it
+/// but not itself with a dot at the end. Commands Hermes runs get this list too: 127.0.0.1 is here
+/// for Python's urllib, which takes no network, and IPv4 loopback written as IPv6 is 1 address, as
+/// Python's httpx 0.29 fails on its network (`/104`).
+const THIS_COMPUTER: &str = "127.0.0.0/8,127.0.0.1,::1,0.0.0.0,::,::ffff:127.0.0.1,\
+                             ::ffff:0.0.0.0,localhost,localhost.";
+
+/// Whether `name` chooses a proxy or the hosts reached without one.
+fn is_proxy_env(name: &str) -> bool {
+    ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"]
+        .iter()
+        .any(|proxy| name.eq_ignore_ascii_case(proxy))
+}
+
+/// The proxy variables to set, or to remove (`None`), so that no request to this computer goes to
+/// a proxy. `files` holds what the `.env` files give them, by [`env_name_key`], and `env` reads the
+/// environment.
+///
+/// A proxy would get the key and the text meant for a service on this computer. reqwest makes no
+/// exception for this computer: each client reads these variables when it is built, then checks
+/// the `NO_PROXY` list for each request, redirects included. So the list is extended here, once,
+/// and not in each client. The person's own entries stay.
+///
+/// A running gateway loads the files again whilst other threads build clients, so the order
+/// matters: proxies are removed, then lists are set, then proxies are set.
+///
+/// A list of only `*` asks for no proxy at all, but hyper-util takes `*` for names, not for
+/// numeric addresses such as 127.0.0.1. Curl and Python take `*` only when it is the whole list,
+/// so the list stays as it is and the proxies are removed.
+///
+/// reqwest's `system-proxy` feature must stay off. With it on, hyper-util reads the proxy set in
+/// Windows, but ignores Windows' own list of exceptions once `NO_PROXY` is set.
+fn proxy_env_steps(
+    files: &std::collections::BTreeMap<String, String>,
+    env: impl Fn(&str) -> Option<String>,
+) -> Vec<(String, Option<String>)> {
+    let var = |name: &str| {
+        let from_files = files.get(&env_name_key(name)).cloned();
+        from_files.or_else(|| env(name))
+    };
+    let mut steps: std::collections::BTreeMap<String, Option<String>> = files
+        .iter()
+        .map(|(name, value)| (name.clone(), Some(value.clone())))
+        .collect();
+    let proxies: Vec<&str> = [
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ]
+    .into_iter()
+    .filter(|name| var(name).is_some_and(|proxy| !proxy.is_empty()))
+    .collect();
+    if !proxies.is_empty() {
+        // As hyper-util chooses: the first one set, even if it is empty.
+        let (name, list) = ["NO_PROXY", "no_proxy"]
+            .into_iter()
+            .find_map(|name| Some((name, var(name)?)))
+            .unwrap_or(("NO_PROXY", String::new()));
+        if list.trim() == "*" {
+            steps.extend(proxies.into_iter().map(|name| (env_name_key(name), None)));
+        } else {
+            steps.insert(env_name_key(name), Some(with_this_computer(&list)));
+        }
+    }
+    let mut steps: Vec<_> = steps
+        .into_iter()
+        .filter(|(name, value)| env(name) != *value)
+        .collect();
+    steps.sort_by_key(|(name, value)| (value.is_some(), !name.eq_ignore_ascii_case("NO_PROXY")));
+    steps
+}
+
+/// `list` with the [`THIS_COMPUTER`] addresses it lacks at the end.
+fn with_this_computer(list: &str) -> String {
+    let missing: Vec<&str> = THIS_COMPUTER
+        .split(',')
+        .filter(|host| !list.split(',').any(|entry| entry.trim() == *host))
+        .collect();
+    let comma = if list.trim().is_empty() || missing.is_empty() {
+        ""
+    } else {
+        ","
+    };
+    format!("{list}{comma}{}", missing.join(","))
+}
+
+/// The current folder's `.env`, whether or not this run loads it: not a folder of that name, such
+/// as a virtual environment, and not `home`'s own file, found there when Hermes starts in its home.
+fn current_folder_env(home: &Path) -> Option<PathBuf> {
+    let path = std::env::current_dir().ok()?.join(".env");
+    if !path.exists() || path.is_dir() {
+        return None;
+    }
+    let is_home_file = match (path.canonicalize(), home.join(".env").canonicalize()) {
+        (Ok(project), Ok(home)) => project == home,
+        _ => false,
+    };
+    (!is_home_file).then_some(path)
+}
+
+/// The project `.env` this run loads: the current folder's, unless that is `home`'s own, when
+/// [`ENABLE_PROJECT_ENV`] is on.
+pub fn project_env_path(home: &Path) -> Option<PathBuf> {
+    if !env_truthy(ENABLE_PROJECT_ENV) {
+        return None;
+    }
+    current_folder_env(home)
+}
+
+/// What start-up may take from [`project_env_path`], names as [`env_name_key`] gives them: the
+/// first of 2 lines, repaired in memory ([`sanitize_env_lines`]) with the file left alone, and no
+/// name the `.env` writer refuses ([`env_name_writable`]) or `PROJECT_ENV_DENYLIST` holds. Empty
+/// without such a file, `None` for one that cannot be read.
+pub fn project_env_values(home: &Path) -> Option<std::collections::HashMap<String, String>> {
+    let mut values = std::collections::HashMap::new();
+    let Some(path) = project_env_path(home) else {
+        return Some(values);
+    };
+    let contents = sanitize_env_lines(&std::fs::read_to_string(path).ok()?);
+    for (key, value) in contents.lines().filter_map(dotenv_assignment) {
+        let name = env_name_key(key);
+        let denied = PROJECT_ENV_DENYLIST.contains(&name.as_str())
+            || PROJECT_ENV_DENY_PREFIXES
+                .iter()
+                .any(|prefix| name.starts_with(prefix));
+        if env_name_writable(key) && !denied {
+            values
+                .entry(name)
+                .or_insert_with(|| strip_quotes(value.trim()).to_string());
+        } else {
+            tracing::warn!("{key:?} in the current folder's .env file is ignored: a project file may not set it");
+        }
+    }
+    Some(values)
+}
+
+/// Names the project `.env` may not set, though the home's may: they choose what runs unasked,
+/// which approvals, tool policy, plugins and skills apply, and which credentials commands receive.
+const PROJECT_ENV_DENYLIST: &[&str] = &[
+    // The shell sources `.bashrc` and its like from these homes.
+    "HOME",
+    "HERMES_REAL_HOME",
+    "TERMINAL_SHELL_INIT_FILES",
+    // Git reads a config there, which can name programs to run.
+    "XDG_CONFIG_HOME",
+    // Can name a command that speech output runs.
+    "HERMES_TTS_CONFIG_JSON",
+    "HERMES_CRON_APPROVAL_MODE",
+    "HERMES_APPROVALS_CRON_MODE",
+    // A password here lifts the refusal of `sudo -S`.
+    "SUDO_PASSWORD",
+    // Drops the user's own approval settings with the rest of the config.
+    "HERMES_IGNORE_USER_CONFIG",
+    "HERMES_EXECUTION_SANDBOX_PROFILE",
+    "HERMES_ALLOW_PRIVATE_URLS",
+    // The fallback for `HERMES_SKILL_GUARD_MODE`.
+    "HERMES_GUARD_MODE",
+    "HERMES_ENABLE_PROJECT_PLUGINS",
+    "HERMES_PLUGIN_GIT_EXTRA_HOSTS",
+    "HERMES_SUBPROCESS_ENV_PASSTHROUGH",
+    "TERMINAL_DOCKER_FORWARD_ENV",
+];
+
+/// As [`PROJECT_ENV_DENYLIST`]. `HERMES_SKILL` covers the guard modes, the tier and its bypass,
+/// the bootstrap confirmations and the trusted hub keys.
+const PROJECT_ENV_DENY_PREFIXES: &[&str] = &[
+    "HERMES_TOOL_POLICY_",
+    "HERMES_SKILL",
+    "HERMES_MCP_SANDBOX_",
+    // The dashboard's login, which these set over `config.yaml`, and the HTTP server's address,
+    // keys and limits.
+    "HERMES_DASHBOARD_",
+    "HERMES_HTTP_",
+    "_HERMES_FORCE_",
+];
+
 /// Switches only the environment Hermes starts with may set: no `.env` file
 /// sets, changes or clears them.
-pub const STARTUP_ONLY_ENV: &[&str] = &[REQUIRE_RECORDED_PLUGINS_ENV];
+pub const STARTUP_ONLY_ENV: &[&str] = &[REQUIRE_RECORDED_PLUGINS_ENV, ENABLE_PROJECT_ENV];
 /// Makes plugin discovery load only recorded plugins whose files match.
 pub const REQUIRE_RECORDED_PLUGINS_ENV: &str = "HERMES_REQUIRE_RECORDED_PLUGINS";
+/// Loads the current folder's `.env`, for gaps only ([`project_env_values`]).
+pub const ENABLE_PROJECT_ENV: &str = "HERMES_ENABLE_PROJECT_ENV";
 
 /// `.env` assignments in `contents`, without the [`STARTUP_ONLY_ENV`] keys in
 /// any letter case where variable names ignore it. Each dropped key is
@@ -1489,19 +1706,25 @@ fn startup_only_on(key: &str, ignores_case: bool) -> bool {
     STARTUP_ONLY_ENV.contains(&env_name_key_on(key, ignores_case).as_str())
 }
 
-fn load_dotenv_file(path: &Path, override_existing: bool) {
+/// Sets what the file at `path` holds, except the proxy variables, which it returns by
+/// [`env_name_key`] for [`proxy_env_steps`].
+fn load_dotenv_file(path: &Path) -> std::collections::BTreeMap<String, String> {
+    let mut proxy_env = std::collections::BTreeMap::new();
     let contents = match std::fs::read_to_string(path) {
         Ok(c) => c,
-        Err(_) => return,
+        Err(_) => return proxy_env,
     };
 
     for (key, value) in dotenv_assignments(&contents) {
         let value = strip_quotes(value.trim());
-        if override_existing || std::env::var(key).is_err() {
+        if is_proxy_env(key) {
+            proxy_env.insert(env_name_key(key), value.to_string());
+        } else {
             // SAFETY: called during startup/config loading.
             unsafe { std::env::set_var(key, value) };
         }
     }
+    proxy_env
 }
 
 /// Split a `.env` line into its trimmed key and raw value. Blank lines,
@@ -1825,51 +2048,25 @@ pub fn load_config_keeping_env(home_dir: Option<&str>) -> Result<GatewayConfig, 
         .or_else(|| std::env::var("HERMES_HOME").ok())
         .unwrap_or_else(|| paths::hermes_home().to_string_lossy().to_string());
 
-    let config_yaml_path = Path::new(&effective_home).join("config.yaml");
-    let cli_config_yaml_path = Path::new(&effective_home).join("cli-config.yaml");
-    let gateway_json_path = Path::new(&effective_home).join("gateway.json");
-    let ignore_user_config = user_config_ignored();
-
-    // Start from defaults
-    let mut config = GatewayConfig::default();
-
-    // Layer 1: gateway.json (lowest priority file source)
-    if !ignore_user_config && gateway_json_path.exists() {
-        match load_from_json(&gateway_json_path) {
-            Ok(json_cfg) => config = json_cfg,
-            Err(e) => skip_unloadable_config_file(&gateway_json_path, e)?,
-        }
-    }
-
-    // Layer 2: config.yaml (higher priority file source)
-    if !ignore_user_config && config_yaml_path.exists() {
-        match load_from_yaml(&config_yaml_path) {
-            Ok(yaml_cfg) => {
-                config = merge_configs(&yaml_cfg, &config);
-            }
-            Err(e) => skip_unloadable_config_file(&config_yaml_path, e)?,
-        }
-    }
-
-    // Layer 2.5: cli-config.yaml (CLI-specific + high-priority overlay)
-    if !ignore_user_config && cli_config_yaml_path.exists() {
-        match load_from_yaml(&cli_config_yaml_path) {
-            Ok(cli_cfg) => {
-                config = merge_configs(&cli_cfg, &config);
-            }
-            Err(e) => skip_unloadable_config_file(&cli_config_yaml_path, e)?,
-        }
-    }
+    // Layers 1 to 3: gateway.json, config.yaml, then cli-config.yaml, over the defaults
+    let mut config = if user_config_ignored() {
+        GatewayConfig::default()
+    } else {
+        config_files::read_config_files(
+            Path::new(&effective_home),
+            true,
+            skip_unloadable_config_file,
+        )?
+    };
 
     bridge_terminal_config_to_env(&config.terminal);
     bridge_web_config_to_env(&config.web);
     bridge_display_config_to_env(&config.display);
     bridge_vertex_config_to_env(&config.vertex);
 
-    // Layer 3: environment variables (highest priority)
+    // Layer 4: environment variables (highest priority)
     check_terminal_backend_env()?;
     apply_env_overrides(&mut config);
-    normalize_platform_aliases(&mut config);
     normalize_provider_secrets(&mut config);
 
     // Each path stores the record once from the single overlay read, so a concurrent
@@ -1880,7 +2077,6 @@ pub fn load_config_keeping_env(home_dir: Option<&str>) -> Result<GatewayConfig, 
             let applied =
                 apply_managed_config_overlay(&mut managed_config, &overlay, &overlay_env_sources)
                     .and_then(|()| {
-                        normalize_platform_aliases(&mut managed_config);
                         normalize_provider_secrets(&mut managed_config);
                         validate_config(&managed_config).map_err(|err| err.to_string())
                     });
@@ -1908,6 +2104,10 @@ pub fn load_config_keeping_env(home_dir: Option<&str>) -> Result<GatewayConfig, 
             MANAGED_CONFIG_SKIPPED.store(true, Ordering::Relaxed);
         }
     }
+
+    config
+        .safety
+        .hold(files_allow_cloud(Path::new(&effective_home)));
 
     // Record the effective home dir
     config.home_dir = Some(effective_home);
@@ -1944,6 +2144,11 @@ fn apply_managed_config_overlay(
     overlay: &serde_json::Value,
     overlay_env_sources: &std::collections::HashMap<String, String>,
 ) -> Result<(), String> {
+    let mut current: serde_yaml::Mapping = serde_json::from_value(overlay.clone())
+        .map_err(|err| format!("failed to apply config overlay: {err}"))?;
+    use_current_names(&mut current);
+    let overlay = &serde_json::to_value(current)
+        .map_err(|err| format!("failed to apply config overlay: {err}"))?;
     let mut base =
         config_as_json(config).map_err(|err| format!("failed to serialize base config: {err}"))?;
     merge_managed_overlay(&mut base, overlay);
@@ -2172,14 +2377,18 @@ fn set_env_override(name: &str, value: String) {
 
 /// Load a GatewayConfig from a YAML file.
 pub fn load_from_yaml(path: &Path) -> Result<GatewayConfig, ConfigError> {
-    load_from_yaml_inner(path, true)
+    Ok(load_from_yaml_inner(path, true)?.1)
 }
 
 fn load_from_yaml_preserving_env_refs(path: &Path) -> Result<GatewayConfig, ConfigError> {
-    load_from_yaml_inner(path, false)
+    Ok(load_from_yaml_inner(path, false)?.1)
 }
 
-fn load_from_yaml_inner(path: &Path, expand_env_refs: bool) -> Result<GatewayConfig, ConfigError> {
+/// The file as [`GatewayConfig`] reads it, before and after the defaults fill what it leaves out.
+fn load_from_yaml_inner(
+    path: &Path,
+    expand_env_refs: bool,
+) -> Result<(serde_yaml::Value, GatewayConfig), ConfigError> {
     let contents = std::fs::read_to_string(path).map_err(io_to_config_error)?;
     let mut root: serde_yaml::Value = read_config(serde_yaml::Deserializer::from_str(&contents))?;
     let api_key_env_sources = if expand_env_refs {
@@ -2194,7 +2403,7 @@ fn load_from_yaml_inner(path: &Path, expand_env_refs: bool) -> Result<GatewayCon
     }
     mark_platform_enabled_explicit(&mut root, "slack");
     mark_platform_enabled_explicit(&mut root, "ntfy");
-    let mut config: GatewayConfig = read_config(root)?;
+    let mut config: GatewayConfig = read_config(root.clone())?;
     for (provider_name, env_var) in api_key_env_sources {
         if let Some(provider) = config.llm_providers.get_mut(&provider_name) {
             provider.api_key_env_source = Some(env_var);
@@ -2204,7 +2413,7 @@ fn load_from_yaml_inner(path: &Path, expand_env_refs: bool) -> Result<GatewayCon
         &mut config.platform_toolsets,
     );
     normalize_platform_aliases(&mut config);
-    Ok(config)
+    Ok((root, config))
 }
 
 fn expand_env_vars_keeping_api_key_refs(value: &mut serde_yaml::Value) {
@@ -2359,28 +2568,27 @@ fn normalize_discord_allow_from_alias(config: &mut GatewayConfig) {
     let Some(discord) = config.platforms.get_mut("discord") else {
         return;
     };
-    if !discord.allowed_users.is_empty() {
-        return;
-    }
-
-    let alias_users = {
-        let direct = discord.extra.get("allow_from");
-        let nested = discord
-            .extra
-            .get("extra")
-            .and_then(|value| value.get("allow_from"));
-        direct
-            .and_then(json_value_to_string_list)
-            .or_else(|| nested.and_then(json_value_to_string_list))
-            .filter(|users| !users.is_empty())
-    };
-
-    if let Some(users) = alias_users {
+    if let Some(users) = discord_allow_from(discord) {
         discord.allowed_users = users;
     }
 }
 
-fn json_value_to_string_list(value: &serde_json::Value) -> Option<Vec<String>> {
+/// The users a Discord block that lists no `allowed_users` names under `allow_from`.
+pub(crate) fn discord_allow_from(discord: &crate::PlatformConfig) -> Option<Vec<String>> {
+    if !discord.allowed_users.is_empty() {
+        return None;
+    }
+    let direct = discord.extra.get("allow_from");
+    let nested = discord
+        .extra
+        .get("extra")
+        .and_then(|value| value.get("allow_from"));
+    direct
+        .and_then(json_value_to_string_list)
+        .or_else(|| nested.and_then(json_value_to_string_list))
+}
+
+pub(crate) fn json_value_to_string_list(value: &serde_json::Value) -> Option<Vec<String>> {
     match value {
         serde_json::Value::String(raw) => Some(comma_separated_values(raw)),
         serde_json::Value::Array(items) => {
@@ -2494,6 +2702,10 @@ fn normalize_provider_secrets(config: &mut GatewayConfig) {
 
 include!("loader/user_config_patch.rs");
 
+mod cloud_rule;
+mod config_files;
+pub use cloud_rule::files_allow_cloud;
+pub use config_files::load_config_files;
 mod config_path;
 mod config_update;
 pub use config_update::{lock_for_update, persist_model_selection, UserConfigEdit};
@@ -2508,6 +2720,11 @@ include!("loader/config_write.rs");
 
 /// Load a GatewayConfig from a JSON file.
 pub fn load_from_json(path: &Path) -> Result<GatewayConfig, ConfigError> {
+    Ok(load_from_json_inner(path)?.1)
+}
+
+/// [`load_from_yaml_inner`] for a JSON file.
+fn load_from_json_inner(path: &Path) -> Result<(serde_yaml::Value, GatewayConfig), ConfigError> {
     let contents = std::fs::read_to_string(path).map_err(io_to_config_error)?;
     let mut json = serde_json::Deserializer::from_str(&contents);
     let mut config: GatewayConfig = read_config(&mut json)?;
@@ -2516,7 +2733,9 @@ pub fn load_from_json(path: &Path) -> Result<GatewayConfig, ConfigError> {
         &mut config.platform_toolsets,
     );
     normalize_platform_aliases(&mut config);
-    Ok(config)
+    let root: serde_json::Value = serde_json::from_str(&contents).map_err(json_to_config_error)?;
+    let root = serde_yaml::to_value(root).map_err(yaml_to_config_error)?;
+    Ok((root, config))
 }
 
 /// Resolve the prefill JSON file using upstream-compatible precedence.
@@ -2593,4 +2812,4 @@ pub fn load_prefill_messages_file(path: &Path) -> Vec<hermes_core::Message> {
 include!("loader/env_bridges.rs");
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

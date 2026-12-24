@@ -14,6 +14,7 @@ use serde_json::{json, Map, Value};
 use std::sync::Arc;
 
 use super::{Chat, Handler, RpcError};
+use crate::bounded_read::read_bounded_string;
 
 /// Files whose presence makes a folder under `profiles/` a profile (upstream
 /// hermes_constants.py `_PROFILE_IDENTITY_MARKERS`).
@@ -40,6 +41,9 @@ const MAX_SKILL_DIRS: usize = 10_000;
 
 /// Largest `profile.yaml` or `config.yaml` read; a larger one is treated as absent.
 const MAX_META_BYTES: u64 = 1 << 20;
+
+/// Largest `install_id` file read; valid ids are at most 128 ASCII graphic characters.
+const MAX_INSTALL_ID_BYTES: usize = 4 * 1024;
 
 const AVATAR_EXTENSIONS: [&str; 3] = ["png", "jpg", "webp"];
 
@@ -161,10 +165,9 @@ struct Meta {
 
 fn profile_meta(home: &Path) -> Meta {
     let path = home.join("profile.yaml");
-    let data: Map<String, Value> = std::fs::metadata(&path)
+    let max_meta = usize::try_from(MAX_META_BYTES).unwrap_or(usize::MAX);
+    let data: Map<String, Value> = read_bounded_string(&path, max_meta)
         .ok()
-        .filter(|m| m.is_file() && m.len() <= MAX_META_BYTES)
-        .and_then(|_| std::fs::read_to_string(&path).ok())
         .and_then(|text| serde_yaml::from_str::<Value>(&text).ok())
         .and_then(|value| match value {
             Value::Object(map) => Some(map),
@@ -256,7 +259,7 @@ fn has_avatar(home: &Path) -> bool {
 /// The install's id when one has been recorded (`<root>/install_id`, upstream
 /// hermes_cli/install_identity.py); empty otherwise. Never written here.
 fn install_id(root: &Path) -> String {
-    std::fs::read_to_string(root.join("install_id"))
+    read_bounded_string(&root.join("install_id"), MAX_INSTALL_ID_BYTES)
         .ok()
         .map(|id| id.trim().to_string())
         .filter(|id| id.len() <= 128 && id.chars().all(|c| c.is_ascii_graphic()))
@@ -426,5 +429,47 @@ mod tests {
         std::fs::write(deep.join("SKILL.md"), "").unwrap();
         std::fs::write(home.path().join("skills").join("SKILL.md"), "").unwrap();
         assert_eq!(skill_count(home.path()), 1);
+    }
+
+    #[test]
+    fn install_id_and_profile_meta_are_bounded_and_follow_links() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert_eq!(install_id(dir.path()), "");
+
+        let id_path = dir.path().join("install_id");
+        std::fs::write(&id_path, "valid-id-1\n").expect("write install_id");
+        assert_eq!(install_id(dir.path()), "valid-id-1");
+
+        let padded = format!("{:<4096}", "valid-id-1");
+        std::fs::write(&id_path, &padded).expect("write exact limit");
+        assert_eq!(install_id(dir.path()), "valid-id-1");
+        std::fs::write(&id_path, padded + "\n").expect("write past limit");
+        assert_eq!(install_id(dir.path()), "");
+
+        std::fs::write(
+            dir.path().join("profile.yaml"),
+            "description: '  Reads papers  '\ndisplay_name: Research\n",
+        )
+        .expect("write profile.yaml");
+        let meta = profile_meta(dir.path());
+        assert_eq!(meta.description, "Reads papers");
+        assert_eq!(meta.display_name, "Research");
+
+        #[cfg(unix)]
+        {
+            let target = dir.path().join("target_id");
+            std::fs::write(&target, "linked-id\n").expect("write target");
+            std::fs::remove_file(&id_path).expect("remove old install_id");
+            std::os::unix::fs::symlink(&target, &id_path).expect("symlink install_id");
+            assert_eq!(install_id(dir.path()), "linked-id");
+
+            let linked = tempfile::tempdir().expect("tempdir");
+            std::os::unix::fs::symlink(
+                dir.path().join("profile.yaml"),
+                linked.path().join("profile.yaml"),
+            )
+            .expect("symlink profile.yaml");
+            assert_eq!(profile_meta(linked.path()).display_name, "Research");
+        }
     }
 }

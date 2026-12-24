@@ -460,7 +460,7 @@ mod tests {
                 assert_eq!(messages[1].name.as_deref(), Some(SUMMARY_NAME));
                 let summary = messages[1].content.as_deref().unwrap();
                 assert!(summary.contains("Ship the design"));
-                assert!(summary.chars().count() <= 2051);
+                assert!(summary.chars().count() <= 4099);
                 assert_eq!(messages.iter().filter(|m| m.role == MessageRole::System).count(), 2);
             }
         }
@@ -489,21 +489,56 @@ mod tests {
     }
 
     #[test]
-    fn test_build_summary_truncates() {
-        let passage = "河".repeat(190);
-        let msgs: Vec<Message> = (0..5)
+    fn summary_items_keep_file_names_and_later_sentences() {
+        let request = "Fix src/main.rs for v1.2.3. Do not change the public API!";
+        let msgs = [Message::user(request), Message::assistant("Edited main.rs.")];
+        let summary = ContextCompressor::build_summary(&msgs, &[], "");
+        assert!(summary.contains(&format!("- {request}\n")), "{summary}");
+        assert!(summary.ends_with("- Edited main.rs."), "{summary}");
+    }
+
+    #[test]
+    fn a_pruned_result_is_listed_without_part_of_its_archive_path() {
+        let pointer = format!("[read_file] x (9 chars result) — full result: /{}", "p".repeat(200));
+        let msgs = [
+            Message::user(pointer.clone()),
+            Message::tool_result("call", pointer),
+        ];
+        let summary = ContextCompressor::build_summary(&msgs, &[], "");
+        assert!(summary.ends_with("- [read_file] x (9 chars result)"), "{summary}");
+        assert_eq!(summary.matches("full result: /ppp").count(), 1, "{summary}");
+    }
+
+    #[test]
+    fn a_full_summary_keeps_every_tool_result_it_lists() {
+        let detail = "x".repeat(200);
+        let msgs: Vec<Message> = (0..6)
             .flat_map(|i| {
                 [
-                    Message::user(format!("Question {i} {passage}")),
-                    Message::assistant(format!("Answer {i} {passage}")),
-                    Message::tool_result(format!("call-{i}"), format!("Result {i} {passage}")),
+                    Message::user(format!("needle question {i} {detail}")),
+                    Message::assistant(format!("needle answer {i} {detail}")),
+                    Message::tool_result(format!("call-{i}"), format!("needle result {i} {detail}")),
                 ]
             })
             .collect();
-        let summary = ContextCompressor::build_summary(&msgs, &[], "");
-        assert!(summary.contains("[Conversation summary]"));
-        assert!(summary.contains("Tool outputs and execution state:"));
-        assert_eq!(summary.chars().count(), 2048 + 3);
+        let summary = ContextCompressor::build_summary(&msgs, &[], "needle");
+        for i in 1..=5 {
+            for kept in ["question", "answer", "result"] {
+                let kept = format!("- needle {kept} {i}");
+                assert!(summary.contains(&kept), "{kept} is missing: {summary}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_build_summary_truncates() {
+        let previous = [Message::system(format!(
+            "[Conversation summary]\nUser goals and requests:\n- {}",
+            "河".repeat(5000)
+        ))];
+        let summary = ContextCompressor::build_summary(&[], &previous, "");
+        assert!(summary.starts_with("[Conversation summary]"));
+        assert_eq!(summary.chars().count(), 4096 + 3);
         assert!(summary.ends_with("..."));
     }
 

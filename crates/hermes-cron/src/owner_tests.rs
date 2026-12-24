@@ -245,6 +245,10 @@ fn legacy_cron_job_deserializes_with_none_owner_and_platform_names_cover_all_tar
         (DeliverTarget::Signal, "signal"),
         (DeliverTarget::Matrix, "matrix"),
         (DeliverTarget::Mattermost, "mattermost"),
+        (DeliverTarget::GoogleChat, "google_chat"),
+        (DeliverTarget::Line, "line"),
+        (DeliverTarget::Irc, "irc"),
+        (DeliverTarget::WhatsAppCloud, "whatsapp_cloud"),
         (DeliverTarget::DingTalk, "dingtalk"),
         (DeliverTarget::Feishu, "feishu"),
         (DeliverTarget::WeCom, "wecom"),
@@ -256,6 +260,35 @@ fn legacy_cron_job_deserializes_with_none_owner_and_platform_names_cover_all_tar
     ];
     for (target, expected) in targets {
         assert_eq!(deliver_target_platform_name(&target), expected);
+    }
+}
+
+#[test]
+fn new_chat_platform_owners_deliver_only_to_their_own_chat() {
+    for (target, platform, chat) in [
+        (DeliverTarget::GoogleChat, "google_chat", "spaces/AAAA"),
+        (DeliverTarget::Line, "line", "C1"),
+        (
+            DeliverTarget::WhatsAppCloud,
+            "whatsapp_cloud",
+            "+61400000000",
+        ),
+        (DeliverTarget::Irc, "irc", "#agents"),
+    ] {
+        let owner = CronJobOwner {
+            platform: platform.to_string(),
+            chat_id: Some(chat.to_string()),
+            user_id: Some("user-456".to_string()),
+            tool_scope: vec!["read_file".to_string()],
+        };
+        let mut deliver = DeliverConfig {
+            target,
+            platform: owner.chat_id.clone(),
+        };
+        validate_owner_for_delivery(Some(&owner), &deliver).unwrap();
+        deliver.target = DeliverTarget::WhatsApp;
+        let error = validate_owner_for_delivery(Some(&owner), &deliver).unwrap_err();
+        assert!(error.to_string().contains("exceeds owner platform"));
     }
 }
 

@@ -11,6 +11,7 @@ pub mod blueprints;
 pub mod chronos;
 pub mod cli_support;
 pub mod completion;
+mod deliver_target;
 pub mod inbox;
 pub mod job;
 mod lifecycle_guard;

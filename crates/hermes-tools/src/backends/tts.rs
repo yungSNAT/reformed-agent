@@ -17,6 +17,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use tokio::time::timeout;
 
+use crate::cloud_guard::client_for;
 use crate::tools::tts::TtsBackend;
 use crate::tts_streaming::minimax::MiniMaxTtsBackend;
 use hermes_config::managed_gateway::selection::is_truthy_str;
@@ -608,12 +609,10 @@ impl MultiTtsBackend {
             "model_id": "eleven_monolingual_v1",
         });
 
-        let resp = self
-            .http_client()
-            .post(format!(
-                "{}/text-to-speech/{voice}",
-                self.elevenlabs_base_url
-            ))
+        let url = format!("{}/text-to-speech/{voice}", self.elevenlabs_base_url);
+        let client = client_for("Speech", &url, &[], self.http_client(), None)?;
+        let resp = client
+            .post(url)
             .header("xi-api-key", api_key)
             .json(&body)
             .send()
@@ -672,6 +671,7 @@ impl MultiTtsBackend {
             }
         };
 
+        let client = client_for("Speech", &endpoint, &[], self.http_client(), None)?;
         let mut body = json!({
             "model": "tts-1",
             "input": text,
@@ -681,8 +681,7 @@ impl MultiTtsBackend {
             body["speed"] = json!(speed);
         }
 
-        let resp = self
-            .http_client()
+        let resp = client
             .post(&endpoint)
             .header("Authorization", format!("Bearer {}", bearer))
             .json(&body)
@@ -1038,6 +1037,25 @@ impl TtsBackend for MultiTtsBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn elevenlabs_speech_may_use_a_service_on_this_computer_when_the_cloud_is_forbidden() {
+        use crate::cloud_guard::tests::{stand_in, with_cloud_forbidden};
+        with_cloud_forbidden(&[("ELEVENLABS_API_KEY", "fixture")], async {
+            let server = stand_in(json!("audio")).await;
+            let backend = MultiTtsBackend {
+                elevenlabs_base_url: server.uri(),
+                ..MultiTtsBackend::new()
+            };
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("speech.mp3");
+            backend
+                .elevenlabs_tts("private", "voice", file.to_str())
+                .await
+                .unwrap();
+            assert!(file.exists());
+        });
+    }
 
     #[test]
     fn openai_audio_managed_endpoint_appends_audio_speech() {

@@ -15,18 +15,18 @@ fn sanitize_env_lines_preserves_unrecognised_lines() {
 }
 
 #[test]
-fn load_dotenv_file_sanitizes_project_env_before_loading() {
+fn load_dotenv_file_sanitizes_home_env_before_loading() {
     use tempfile::tempdir;
 
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let project = tempdir().expect("project tempdir");
-    let project_env = project.path().join(".env");
+    let home = tempdir().expect("home tempdir");
+    let home_env = home.path().join(".env");
 
     std::fs::write(
-        &project_env,
+        &home_env,
         "TELEGRAM_BOT_TOKEN=abc123ANTHROPIC_API_KEY=sk-ant-test\n",
     )
-    .expect("write project env");
+    .expect("write home env");
 
     // SAFETY: test process serializes env mutation via ENV_LOCK.
     unsafe {
@@ -34,8 +34,8 @@ fn load_dotenv_file_sanitizes_project_env_before_loading() {
         std::env::remove_var("ANTHROPIC_API_KEY");
     }
 
-    sanitize_env_file_if_needed(&project_env);
-    load_dotenv_file(&project_env, true);
+    sanitize_env_file_if_needed(&home_env);
+    load_dotenv_file(&home_env);
 
     assert_eq!(
         std::env::var("TELEGRAM_BOT_TOKEN").ok().as_deref(),
@@ -45,7 +45,7 @@ fn load_dotenv_file_sanitizes_project_env_before_loading() {
         std::env::var("ANTHROPIC_API_KEY").ok().as_deref(),
         Some("sk-ant-test")
     );
-    let rewritten = std::fs::read_to_string(&project_env).expect("read sanitized env");
+    let rewritten = std::fs::read_to_string(&home_env).expect("read sanitized env");
     assert!(rewritten.contains("\nANTHROPIC_API_KEY="));
 
     // SAFETY: test process serializes env mutation via ENV_LOCK.
@@ -71,7 +71,7 @@ fn load_dotenv_file_reads_export_lines() {
     // SAFETY: test process serializes env mutation via ENV_LOCK.
     unsafe { names.iter().for_each(|name| std::env::remove_var(name)) };
 
-    load_dotenv_file(&env, true);
+    load_dotenv_file(&env);
 
     let values = names.map(|name| std::env::var(name).ok());
     // SAFETY: test process serializes env mutation via ENV_LOCK.
@@ -111,46 +111,6 @@ fn save_env_key_value_refuses_a_link_whose_target_folder_is_missing() {
 
     assert!(save_env_key_value(&env, "GLM_API_KEY", "fake-new").is_err());
     assert!(!missing.exists(), "the link's target folder was created");
-}
-
-#[test]
-fn project_env_only_fills_missing_when_user_env_loaded() {
-    use tempfile::tempdir;
-
-    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let dir = tempdir().expect("tempdir");
-    let user_env = dir.path().join("user.env");
-    let project_env = dir.path().join("project.env");
-    std::fs::write(&user_env, "OPENAI_API_KEY=user-key\n").expect("write user env");
-    std::fs::write(
-        &project_env,
-        "OPENAI_API_KEY=project-key\nEXA_API_KEY=exa-key\n",
-    )
-    .expect("write project env");
-
-    // SAFETY: test process serializes env mutation via ENV_LOCK.
-    unsafe {
-        std::env::remove_var("OPENAI_API_KEY");
-        std::env::remove_var("EXA_API_KEY");
-    }
-
-    load_dotenv_file(&user_env, true);
-    load_dotenv_file(&project_env, false);
-
-    assert_eq!(
-        std::env::var("OPENAI_API_KEY").ok().as_deref(),
-        Some("user-key")
-    );
-    assert_eq!(
-        std::env::var("EXA_API_KEY").ok().as_deref(),
-        Some("exa-key")
-    );
-
-    // SAFETY: test process serializes env mutation via ENV_LOCK.
-    unsafe {
-        std::env::remove_var("OPENAI_API_KEY");
-        std::env::remove_var("EXA_API_KEY");
-    }
 }
 
 #[test]
@@ -727,9 +687,9 @@ fn dotenv_files_never_set_or_change_the_recorded_plugins_switch() {
                 std::env::remove_var(neighbour);
             }
         };
-        // Each loader path: the home `.env` (through `load_dotenv_in`), a file
-        // loaded over the environment (home and managed `.env`) and one that
-        // only fills gaps (project `.env`), in each direction.
+        // The home `.env` (through `load_dotenv_in`) and a file loaded over the
+        // environment (home and managed `.env`), in each direction. The project
+        // `.env` is covered in `tests/project_env.rs`.
         for (start, line) in [(Some("1"), "0"), (None, "1")] {
             std::fs::write(&env, format!("{spelling}={line}\n{neighbour}=set\n"))
                 .expect("write env");
@@ -737,15 +697,9 @@ fn dotenv_files_never_set_or_change_the_recorded_plugins_switch() {
             load_dotenv_in(home.path());
             assert_eq!(std::env::var(key).ok().as_deref(), start, "{spelling}");
             assert_eq!(std::env::var(neighbour).ok().as_deref(), Some("set"));
-            for override_existing in [true, false] {
-                reset(start);
-                load_dotenv_file(&env, override_existing);
-                assert_eq!(
-                    std::env::var(key).ok().as_deref(),
-                    start,
-                    "{spelling} {override_existing}"
-                );
-            }
+            reset(start);
+            load_dotenv_file(&env);
+            assert_eq!(std::env::var(key).ok().as_deref(), start, "{spelling}");
             reset(None);
             let values = dotenv_values_in(home.path());
             assert!(
@@ -787,4 +741,157 @@ fn load_config_keeping_env_reads_the_home_without_loading_its_env_file() {
         Ok("from-file")
     );
     remove_test_env("KEEPING_ENV_TEST_KEY");
+}
+
+/// [`proxy_env_steps`] for these `.env` values and an environment that holds only `vars`.
+fn proxy_steps(files: &[(&str, &str)], vars: &[(&str, &str)]) -> Vec<(String, Option<String>)> {
+    let files = files
+        .iter()
+        .map(|(name, value)| (env_name_key(name), value.to_string()))
+        .collect();
+    proxy_env_steps(&files, |name| {
+        vars.iter()
+            .find(|(var, _)| env_name_key(var) == env_name_key(name))
+            .map(|(_, value)| value.to_string())
+    })
+}
+
+/// The step that sets `name`.
+fn set(name: &str, value: &str) -> (String, Option<String>) {
+    (env_name_key(name), Some(value.to_string()))
+}
+
+/// The step that removes `name`.
+fn remove(name: &str) -> (String, Option<String>) {
+    (env_name_key(name), None)
+}
+
+#[test]
+fn each_proxy_variable_puts_this_computer_in_the_no_proxy_list_in_use() {
+    let hosts = THIS_COMPUTER;
+    let proxy = ("HTTP_PROXY", "http://proxy.invalid:3128");
+    for name in [
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ] {
+        let steps = proxy_steps(&[], &[(name, proxy.1)]);
+        assert_eq!(steps, [set("NO_PROXY", hosts)], "{name}");
+    }
+
+    let upper = ("NO_PROXY", "corp.invalid, 10.0.0.0/8");
+    let lower = ("no_proxy", "lower.invalid");
+    for (vars, name, kept) in [
+        (vec![proxy, upper], "NO_PROXY", "corp.invalid, 10.0.0.0/8,"),
+        (vec![proxy, lower], "no_proxy", "lower.invalid,"),
+        (
+            vec![proxy, upper, lower],
+            "NO_PROXY",
+            "corp.invalid, 10.0.0.0/8,",
+        ),
+        // Empty, it is still the list in use.
+        (vec![proxy, ("NO_PROXY", ""), lower], "NO_PROXY", ""),
+        (
+            vec![proxy, ("no_proxy", "corp.invalid, *")],
+            "no_proxy",
+            "corp.invalid, *,",
+        ),
+    ] {
+        let extended = format!("{kept}{hosts}");
+        assert_eq!(proxy_steps(&[], &vars), [set(name, &extended)]);
+
+        // The next load finds nothing to change.
+        let mut next = vec![(name, extended.as_str())];
+        next.extend(vars.into_iter().filter(|(var, _)| *var != name));
+        assert!(proxy_steps(&[], &next).is_empty(), "{next:?}");
+    }
+
+    assert_eq!(
+        proxy_steps(&[], &[proxy, ("NO_PROXY", "localhost, 127.0.0.0/8")]),
+        [set(
+            "NO_PROXY",
+            "localhost, 127.0.0.0/8,127.0.0.1,::1,0.0.0.0,::,::ffff:127.0.0.1,::ffff:0.0.0.0,\
+             localhost.",
+        )]
+    );
+}
+
+#[test]
+fn a_no_proxy_star_removes_the_proxies_and_stays_as_it_is() {
+    let star = ("NO_PROXY", " * ");
+    let http = ("HTTP_PROXY", "http://a.invalid");
+    let all = ("all_proxy", "http://b.invalid");
+    // Sorted by name, which on Windows is in capitals.
+    let mut removed = [remove("HTTP_PROXY"), remove("all_proxy")];
+    removed.sort();
+    assert_eq!(proxy_steps(&[], &[http, all, star]), removed);
+    assert!(proxy_steps(&[], &[star]).is_empty());
+}
+
+#[test]
+fn the_no_proxy_list_stays_as_it_is_without_a_proxy() {
+    for vars in [
+        vec![],
+        vec![("NO_PROXY", "")],
+        vec![("NO_PROXY", "corp.invalid")],
+        vec![("HTTP_PROXY", ""), ("NO_PROXY", "corp.invalid")],
+    ] {
+        assert!(proxy_steps(&[], &vars).is_empty(), "{vars:?}");
+    }
+    assert_eq!(proxy_steps(&[("NO_PROXY", "")], &[]), [set("NO_PROXY", "")]);
+}
+
+/// Another thread may build a client between 2 steps, so none may leave a proxy without its list.
+#[test]
+fn a_file_never_sets_a_proxy_before_its_no_proxy_list() {
+    let http = ("HTTP_PROXY", "http://a.invalid");
+    let https = ("HTTPS_PROXY", "http://b.invalid");
+    let extended = format!("corp.invalid,{THIS_COMPUTER}");
+    assert_eq!(
+        proxy_steps(&[http, ("NO_PROXY", "corp.invalid")], &[]),
+        [set("NO_PROXY", &extended), set("HTTP_PROXY", http.1)]
+    );
+    // The proxy in the file is never set, and the one in use goes before the list changes.
+    assert_eq!(
+        proxy_steps(
+            &[http, ("NO_PROXY", "*")],
+            &[https, ("NO_PROXY", &extended)]
+        ),
+        [remove("HTTPS_PROXY"), set("NO_PROXY", "*")]
+    );
+}
+
+#[test]
+fn a_dotenv_file_hands_back_its_proxies_and_no_proxy_list_without_setting_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join(".env");
+    let proxy = "http://held-back.invalid:3128";
+    std::fs::write(
+        &file,
+        format!("HTTP_PROXY={proxy}\nno_proxy='corp.invalid'\n"),
+    )
+    .unwrap();
+    let held = load_dotenv_file(&file);
+    assert_eq!(held.len(), 2, "{held:?}");
+    assert_eq!(held["HTTP_PROXY"], proxy);
+    assert_eq!(held[&env_name_key("no_proxy")], "corp.invalid");
+    assert_ne!(std::env::var("HTTP_PROXY").ok().as_deref(), Some(proxy));
+}
+
+/// [`proxy_env_steps`] says why. The lock file lists what any platform's build uses.
+#[test]
+fn reqwest_is_built_without_its_system_proxy_feature() {
+    let lock = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock");
+    let lock = std::fs::read_to_string(lock).expect("read Cargo.lock");
+    let hyper_util: Vec<&str> = lock
+        .split("[[package]]")
+        .filter(|package| package.contains("name = \"hyper-util\""))
+        .collect();
+    assert!(!hyper_util.is_empty(), "hyper-util is not in Cargo.lock");
+    for package in hyper_util {
+        assert!(!package.contains("windows-registry"), "{package}");
+    }
 }
