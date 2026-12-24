@@ -196,6 +196,7 @@ async fn serve_loop(
                 }
             }
             frame = stream.next() => {
+                let frame = frame.ok_or(RpcError::Closed)?;
                 handle_incoming(frame, sink, pending, events, config.write_timeout).await?;
             }
         }
@@ -234,21 +235,21 @@ async fn handle_command(
 }
 
 async fn handle_incoming(
-    frame: Option<Result<Message, WsError>>,
+    frame: Result<Message, WsError>,
     sink: &mut SplitSink<WsStream, Message>,
     pending: &mut HashMap<u64, ReplySender>,
     events: &mpsc::Sender<RpcEvent>,
     write_timeout: Duration,
 ) -> Result<(), RpcError> {
     match frame {
-        None | Some(Ok(Message::Close(_))) => Err(RpcError::Closed),
-        Some(Err(err)) => Err(connect::map_ws_error(err)),
-        Some(Ok(Message::Text(text))) => dispatch_text_frame(text.as_str(), pending, events).await,
-        Some(Ok(Message::Ping(payload))) => {
+        Ok(Message::Close(_)) => Err(RpcError::Closed),
+        Err(err) => Err(connect::map_ws_error(err)),
+        Ok(Message::Text(text)) => dispatch_text_frame(text.as_str(), pending, events).await,
+        Ok(Message::Ping(payload)) => {
             write_message(sink, Message::Pong(payload), write_timeout).await
         }
-        Some(Ok(Message::Pong(_))) => Ok(()),
-        Some(Ok(_)) => Err(RpcError::Protocol("it is not in the expected form")),
+        Ok(Message::Pong(_)) => Ok(()),
+        Ok(_) => Err(RpcError::Protocol("it is not in the expected form")),
     }
 }
 

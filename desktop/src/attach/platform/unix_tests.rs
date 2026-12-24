@@ -344,8 +344,14 @@ async fn group_or_other_access_and_another_owner_are_refused() {
 async fn a_socket_served_by_another_user_is_refused_after_connecting() {
     let uid = current_uid().expect("user ID");
     let (_temp, home, _listener) = home_with_socket(0o600);
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        query(&home.join("gateway.sock"), uid + 1, &json!({})),
+    )
+    .await
+    .expect("query timed out");
     assert_eq!(
-        query(&home.join("gateway.sock"), uid + 1, &json!({})).await,
+        result,
         Err(
             "permanent: Another user runs the shared gateway, so the app did not connect"
                 .to_owned()

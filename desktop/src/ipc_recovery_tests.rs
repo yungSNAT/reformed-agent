@@ -432,7 +432,7 @@ fn a_message_the_gateway_does_not_accept_in_time_can_be_dismissed() {
 fn a_shared_token_gateway_does_not_probe_an_unanswered_submit() {
     let home = TempDir::new().expect("tempdir");
     let faults = MockFaults {
-        submitted: Some("started"),
+        drop_on_resume: true,
         ..MockFaults::default()
     };
     let (webview, sent) = send_unanswered_with_mode(home.path(), faults, MockBehavior::SharedToken);
@@ -440,4 +440,18 @@ fn a_shared_token_gateway_does_not_probe_an_unanswered_submit() {
     assert_eq!(sent.status, "unconfirmed");
     assert_eq!(sent.admission_id, None);
     assert!(notice(&webview).lines.is_empty());
+    let still_open = tauri::async_runtime::block_on(async {
+        let client = webview
+            .state::<AppState>()
+            .active_client()
+            .await
+            .expect("still connected");
+        client
+            .request::<serde_json::Value>("setup.status", serde_json::Value::Null)
+            .await
+    });
+    assert!(
+        still_open.is_ok(),
+        "shared-token timeout must not call session.resume: {still_open:?}"
+    );
 }
