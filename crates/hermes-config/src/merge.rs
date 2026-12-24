@@ -528,6 +528,16 @@ mod tests {
     }
 
     #[test]
+    fn users_of_a_platform_that_only_the_higher_file_names_replace_nobody() {
+        let users = |name: &str| format!("platforms: {{{name}: {{allowed_users: [{name}-user]}}}}");
+        let merged = merge_yaml(&[&users("discord"), &users("slack")]);
+        for name in ["discord", "slack"] {
+            let expected = [format!("{name}-user")];
+            assert_eq!(merged.platforms[name].allowed_users, expected, "{name}");
+        }
+    }
+
+    #[test]
     fn a_blank_setting_keeps_the_value_below_it() {
         let low = "
 model: low
