@@ -274,6 +274,7 @@ fn a_server_that_cannot_prove_its_name_is_refused() {
         for (host, trust_issuer, expected) in [
             ("localhost", false, "invalid peer certificate"),
             ("127.0.0.1", true, "not valid for name"),
+            ("[::1]", true, "not valid for name"),
         ] {
             let certificate = certificate.clone();
             let config = Arc::clone(&config);

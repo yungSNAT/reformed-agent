@@ -138,7 +138,9 @@ fn start_tls(
     config: impl FnOnce() -> Result<ClientConfig, rustls::Error>,
 ) -> Result<BufReader<StreamOwned<ClientConnection, TcpStream>>, GatewayError> {
     let config = Arc::new(config().map_err(map_tls_init_err)?);
-    let server_name = rustls::pki_types::ServerName::try_from(host.to_owned())
+    // An IPv6 address needs its brackets to connect, but a certificate names it without them.
+    let name = host.trim_start_matches('[').trim_end_matches(']');
+    let server_name = rustls::pki_types::ServerName::try_from(name.to_owned())
         .map_err(|e| GatewayError::SendFailed(format!("Invalid server name: {e}")))?;
     let mut conn = ClientConnection::new(config, server_name).map_err(map_tls_init_err)?;
     conn.complete_io(&mut tcp)

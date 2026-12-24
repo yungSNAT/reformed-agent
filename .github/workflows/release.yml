@@ -67,13 +67,38 @@ jobs:
             echo "::error::Tag ${TAG} does not match the workspace version ${VERSION}."
             exit 1
           fi
+          # The commit of the merged pull request, if its runs tested exactly the files of the tag:
+          # it holds the same files, and the branch as it was just before the merge.
+          tested_head() {
+            local pull
+            pull="$(git log -1 --format=%s "${GITHUB_SHA}" | sed -n 's/.* (#\([0-9][0-9]*\))$/\1/p')"
+            [ -n "${pull}" ] || return 1
+            git fetch --quiet --no-tags origin "refs/pull/${pull}/head" || return 1
+            [ "$(git rev-parse 'FETCH_HEAD^{tree}')" = "$(git rev-parse "${GITHUB_SHA}^{tree}")" ] || return 1
+            git merge-base --is-ancestor "${GITHUB_SHA}^" FETCH_HEAD || return 1
+            git rev-parse FETCH_HEAD
+          }
+          # Whether every job of workflow $1 passed on commit $2 for a pull request into branch $3.
+          # A run started after the merge does not count: it may have tested a newer branch.
+          passed_before_merge() {
+            local run merged
+            merged="$(TZ=UTC0 git log -1 --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd "${GITHUB_SHA}")" || return 1
+            for run in $(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/$1/runs?head_sha=$2&event=pull_request&status=success&created=%3C%3D${merged}" --jq '.workflow_runs[].id'); do
+              if [ "$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run}/jobs?per_page=100" --jq ".total_count == (.jobs | length) and any(.jobs[]; .name == \"changes into $3\") and all(.jobs[]; .conclusion == \"success\")")" = true ]; then
+                return 0
+              fi
+            done
+            return 1
+          }
           branch=main
+          head=""
           runs=(ci.yml/push)
           git fetch --no-tags origin main
           if ! git merge-base --is-ancestor "${GITHUB_SHA}" origin/main; then
             # A patch release is tagged on its series branch, such as release/v0.25.
-            # The Windows, macOS and secret scan runs must have passed there too. Start
-            # ci.yml and ci-ready.yml by hand: neither runs on a push to that branch.
+            # The Windows, macOS and secret scan runs must have passed there too. For ci.yml
+            # and ci-ready.yml, the runs of the merged pull request count if it held the same
+            # files. Otherwise start both by hand: neither runs on a push to that branch.
             branch="release/${TAG%.*}"
             runs=(ci.yml/workflow_dispatch ci-ready.yml/workflow_dispatch secrets.yml/push)
             if ! git fetch --no-tags origin "+refs/heads/${branch}:refs/remotes/origin/${branch}" ||
@@ -81,11 +106,18 @@ jobs:
               echo "::error::${GITHUB_SHA} is not on main or ${branch}."
               exit 1
             fi
+            head="$(tested_head || true)"
           fi
           for run in "${runs[@]}"; do
             workflow="${run%/*}" event="${run#*/}"
             passed="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${workflow}/runs?head_sha=${GITHUB_SHA}&branch=${branch}&event=${event}&status=success" --jq '.total_count')"
-            if [ "${passed}" -lt 1 ]; then
+            if [ "${passed}" -ge 1 ]; then
+              continue
+            fi
+            if [ "${event}" = workflow_dispatch ] && [ -n "${head}" ] &&
+              passed_before_merge "${workflow}" "${head}" "${branch}"; then
+              echo "${workflow} passed on ${head}, which holds the same files."
+            else
               echo "::error::${workflow} has not passed on ${GITHUB_SHA}. Tag a commit after its ${event} run on ${branch} succeeds."
               exit 1
             fi
