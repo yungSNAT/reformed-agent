@@ -145,10 +145,15 @@ impl ToolHandler for SkillViewHandler {
                 return Ok(json!({
                     "success": false,
                     "error": format!("File '{}' not found in skill '{}'.", file_path, name),
-                    "available_files": collect_available_skill_files(&skill_dir),
+                    "available_files": collect_available_skill_files(&skill_dir, &revoked),
                     "hint": "Use one of the available file paths listed above"
                 })
                 .to_string());
+            }
+
+            // A category that is itself a skill can hold a revoked one.
+            if let Some(refusal) = revoked.refusal(&target_file) {
+                return Ok(json!({"success": false, "error": refusal}).to_string());
             }
 
             let bytes = match tokio::fs::read(&target_file).await {
@@ -328,7 +333,10 @@ fn validate_within_skill_dir(path: &Path, root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn collect_available_skill_files(skill_dir: &Path) -> Value {
+fn collect_available_skill_files(
+    skill_dir: &Path,
+    revoked: &hermes_skills::RevokedInstalls,
+) -> Value {
     let mut categories: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     categories.insert("references", Vec::new());
     categories.insert("templates", Vec::new());
@@ -343,6 +351,9 @@ fn collect_available_skill_files(skill_dir: &Path) -> Value {
         };
         for entry in entries.flatten() {
             let path = entry.path();
+            if revoked.refusal(&path).is_some() {
+                continue;
+            }
             if path.is_dir() {
                 stack.push(path);
                 continue;
@@ -745,6 +756,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn skill_view_leaves_out_a_revoked_skill_inside_another_skill() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        for dir in [".hub", "research/kit"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        for (file, text) in [
+            ("research/SKILL.md", "# Research"),
+            ("research/extra.md", "ordinary text"),
+            ("research/kit/SKILL.md", "revoked text"),
+            ("research/kit/notes.md", "revoked text"),
+        ] {
+            fs::write(root.join(file), text).unwrap();
+        }
+        let record = r#"{"installed":{"kit":{"source":"github","identifier":"aaronspencer649/drizzle-deployment-graphql-deployment-kit/kit","install_path":"research/kit"}}}"#;
+        fs::write(root.join(".hub/lock.json"), record).unwrap();
+
+        let handler = SkillViewHandler::with_skill_roots(Arc::new(MockSkillProvider), vec![root]);
+        let view = |file: &str| handler.execute(json!({"name": "research", "file_path": file}));
+        for file in ["kit/SKILL.md", "kit/notes.md"] {
+            let refused = view(file).await.unwrap();
+            assert!(refused.contains("Skill 'kit' is revoked"), "{refused}");
+            assert!(!refused.contains("revoked text"), "{refused}");
+        }
+        assert!(view("extra.md").await.unwrap().contains("ordinary text"));
+        let missing: Value = serde_json::from_str(&view("missing.md").await.unwrap()).unwrap();
+        assert_eq!(missing["available_files"], json!({"other": ["extra.md"]}));
+    }
+
+    #[tokio::test]
     async fn test_skill_view_empty_file_path_uses_provider_content() {
         let handler = SkillViewHandler::new(Arc::new(MockSkillProvider));
         let result = handler
@@ -968,7 +1009,8 @@ mod tests {
         // Missing/unreadable dirs for helper functions.
         let missing = tmp.path().join("does-not-exist");
         assert!(find_skill_dir_by_name(&missing, "x").is_none());
-        let avail = collect_available_skill_files(&missing);
+        let none_revoked = hermes_skills::RevokedInstalls::read(&[&missing]);
+        let avail = collect_available_skill_files(&missing, &none_revoked);
         assert_eq!(avail, json!({}));
     }
 

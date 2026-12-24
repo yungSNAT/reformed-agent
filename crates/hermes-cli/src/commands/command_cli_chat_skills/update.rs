@@ -32,11 +32,6 @@
             )
             .map_err(crate::http_client::map_client_err)?;
 
-            struct PendingUpdate {
-                entry: SkillHubInstalledEntry,
-                files: Vec<(String, Bytes)>,
-                upstream_hash: String,
-            }
             let mut pending: Vec<PendingUpdate> = Vec::new();
 
             for entry in lock.installed {
@@ -90,39 +85,5 @@
                 }
             }
 
-            println!();
-            if pending.is_empty() {
-                println!("All tracked hub skills are up to date.");
-            } else {
-                println!("{} update(s) available.", pending.len());
-                if apply_updates {
-                    println!("\nApplying updates...");
-                    for update in pending {
-                        let install_name = sanitize_skill_install_name(&update.entry.name);
-                        let target =
-                            install_skill_files(&skills_dir, &install_name, &update.files)?;
-                        let prov = SkillInstallProvenance {
-                            source: update.entry.source.clone(),
-                            identifier: update.entry.identifier.clone(),
-                            trust_level: update.entry.trust_level.clone(),
-                            metadata: update.entry.metadata.clone(),
-                        };
-                        record_skill_install_in_hub_lock(
-                            &skills_dir,
-                            &install_name,
-                            &target,
-                            &update.files,
-                            &prov,
-                        )?;
-                        println!(
-                            "  ✓ {} updated (new hash: {})",
-                            install_name,
-                            update.upstream_hash.chars().take(16).collect::<String>()
-                        );
-                        maybe_run_skill_bootstrap(&install_name, &target, &update.files).await?;
-                    }
-                } else {
-                    println!("Run `hermes skills update --apply` to install updates.");
-                }
-            }
+            finish_skill_updates(&skills_dir, pending, apply_updates).await?;
         }

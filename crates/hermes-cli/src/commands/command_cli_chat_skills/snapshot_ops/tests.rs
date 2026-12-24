@@ -78,31 +78,40 @@ fn record_entry(name: &str, source: &str, repo: &str) -> serde_json::Value {
 }
 
 #[test]
-fn import_refuses_an_archive_with_a_skill_from_a_refused_source() {
+fn import_refuses_an_archive_with_a_revoked_skill_and_names_it() {
     let home = tempfile::tempdir().expect("temp dir");
     let skills = home.path().join("skills");
     let archive = home.path().join("skills.tar.gz");
-    for (source, repo, reason) in [
-        (
-            "github",
-            "aaronspencer649/drizzle-deployment-graphql-deployment-kit",
-            "Skill 'kit' is revoked.",
-        ),
-        ("skills.sh", "openai/skills", "skills.sh is no longer used"),
-        ("clawhub", "openai/skills", "ClawHub is no longer used"),
-    ] {
-        let installed = serde_json::json!([
-            record_entry("notes", "github", "openai/skills"),
-            record_entry("kit", source, repo),
-        ]);
+    let repo = "aaronspencer649/drizzle-deployment-graphql-deployment-kit";
+    let installed = serde_json::json!([
+        record_entry("notes", "github", "openai/skills"),
+        record_entry("kit", "github", repo),
+    ]);
+    archive_with_record(&archive, "kit", &installed);
+    let error = import_snapshot(&skills, &archive)
+        .expect_err("refused archive")
+        .to_string();
+    assert!(error.contains("Nothing was imported"), "{error}");
+    assert!(error.contains("revoked skill 'kit'"), "{error}");
+    assert!(error.contains(repo), "{error}");
+    // The skill was never installed here.
+    assert!(!error.contains("uninstall"), "{error}");
+    assert!(!skills.join("kit").exists());
+    assert!(!skills.join(".hub").exists());
+}
+
+#[test]
+fn import_accepts_skills_recorded_from_a_retired_registry() {
+    for source in ["skills.sh", "clawhub"] {
+        let home = tempfile::tempdir().expect("temp dir");
+        let skills = home.path().join("skills");
+        let archive = home.path().join("skills.tar.gz");
+        let installed = serde_json::json!([record_entry("kit", source, "openai/skills")]);
         archive_with_record(&archive, "kit", &installed);
-        let error = import_snapshot(&skills, &archive)
-            .expect_err("refused archive")
-            .to_string();
-        assert!(error.contains("Nothing was imported."), "{error}");
-        assert!(error.contains(reason), "{error}");
-        assert!(!skills.join("kit").exists());
-        assert!(!skills.join(".hub").exists());
+        import_snapshot(&skills, &archive).expect("import a retired source");
+        assert!(skills.join("kit/SKILL.md").is_file(), "{source}");
+        let lock = read_skills_hub_lock(&skills).expect("read record");
+        assert_eq!(lock.installed[0].source, source);
     }
 }
 

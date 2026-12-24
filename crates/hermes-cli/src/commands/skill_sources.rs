@@ -75,7 +75,25 @@ pub(super) fn check_repo(repo: &str) -> Result<(), AgentError> {
     }
 }
 
-/// Why the installed skill `entry` may not be updated or imported.
+/// Refuses a revoked repository, and any text that is not exactly `owner/repo`: an address drops
+/// `.` and `..` parts, so such text could reach a repository other than the one checked.
+pub(super) fn check_github_repo(repo: &str) -> Result<(), AgentError> {
+    check_repo(repo)?;
+    let plain = |part: &str| {
+        !matches!(part, "" | "." | "..")
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    };
+    match repo.split_once('/') {
+        Some((owner, name)) if plain(owner) && plain(name) => Ok(()),
+        _ => Err(AgentError::Config(format!(
+            "{repo:?} is not a GitHub repository. Use <owner>/<repo>."
+        ))),
+    }
+}
+
+/// Why the installed skill `entry` may not be updated.
 pub(super) fn installed_refusal(entry: &SkillHubInstalledEntry) -> Option<String> {
     if let Some(repo) = revoked_install(&entry.source, &entry.identifier, &entry.metadata) {
         return Some(revoked_install_refusal(&entry.name, repo));

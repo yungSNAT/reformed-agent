@@ -177,6 +177,35 @@ async fn no_github_request_is_sent_for_a_revoked_repository() {
 }
 
 #[tokio::test]
+async fn no_github_request_is_sent_for_text_that_is_not_an_owner_and_repository() {
+    let server = MockServer::start().await;
+    let (client, base) = (client(), server.uri());
+    for repo in [
+        format!("./{LISTED}"),
+        format!(".\\{LISTED}"),
+        format!("x\\..\\{LISTED}"),
+        LISTED.replace('/', "/.\\"),
+        "openai/..".to_string(),
+        "./skills".to_string(),
+        "openai".to_string(),
+        "openai/".to_string(),
+        "/skills".to_string(),
+        "openai/skills/kit".to_string(),
+        "openai/skills?x".to_string(),
+        "open ai/skills".to_string(),
+    ] {
+        let branch = github_default_branch_with_base(&client, &base, &repo).await;
+        let tree = github_repo_tree_with_base(&client, &base, &repo, "main").await;
+        for error in [branch.err().unwrap(), tree.err().unwrap()] {
+            let error = error.to_string();
+            assert!(error.contains("is not a GitHub repository"), "{error}");
+        }
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+    check_github_repo("Some-Owner/my_skills.v2").unwrap();
+}
+
+#[tokio::test]
 async fn index_rows_from_refused_sources_are_left_out() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))

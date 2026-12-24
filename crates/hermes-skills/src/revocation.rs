@@ -5,6 +5,7 @@
 //! names are reused. A skill without a record, such as one copied in by hand, cannot be matched.
 
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use serde::de::{DeserializeOwned, Error as _};
@@ -41,13 +42,7 @@ const REPO_PREFIXES: &[&str] = &[
 ];
 
 /// Sources whose identifiers are categories or slugs rather than `owner/repo/...`.
-const SLUG_SOURCES: &[&str] = &[
-    "official",
-    "lobehub",
-    "clawhub",
-    "claude-marketplace",
-    "browse-sh",
-];
+const SLUG_SOURCES: &[&str] = &["official", "lobehub", "clawhub", "browse-sh"];
 
 /// The revoked repository that `source` names, as `owner/repo`.
 ///
@@ -109,7 +104,8 @@ pub fn revoked_install_refusal(name: &str, repo: &str) -> String {
     )
 }
 
-/// Reads `<skills_dir>/.hub/lock.json`, the record of installed skills. `None` when there is none.
+/// Reads `<skills_dir>/.hub/lock.json`, the record of installed skills. `None` when there is none
+/// or it is blank.
 ///
 /// # Errors
 ///
@@ -118,16 +114,25 @@ pub fn revoked_install_refusal(name: &str, repo: &str) -> String {
 pub fn read_install_record<T: DeserializeOwned>(
     skills_dir: &Path,
 ) -> Result<Option<T>, SkillError> {
-    let Ok(path) = fs::canonicalize(skills_dir.join(".hub").join("lock.json")) else {
-        return Ok(None);
-    };
-    let raw = read_regular_file_bounded_no_follow(&path, MAX_INSTALL_RECORD_BYTES)?;
-    serde_json::from_str(&raw).map(Some).map_err(|e| {
-        SkillError::Parse(format!(
-            "Failed to parse the record of installed skills {}: {e}",
+    let path = skills_dir.join(".hub").join("lock.json");
+    let advice = |e: String| {
+        format!(
+            "Failed to read the record of installed skills {}: {e}. Repair the file or move it aside. If you move it aside, the skills recorded in it lose their recorded source and are no longer checked against the revoked list.",
             path.display()
-        ))
-    })
+        )
+    };
+    let real = match fs::canonicalize(&path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        resolved => resolved.map_err(|e| SkillError::Io(advice(e.to_string())))?,
+    };
+    let raw = read_regular_file_bounded_no_follow(&real, MAX_INSTALL_RECORD_BYTES)
+        .map_err(|e| SkillError::Io(advice(e.to_string())))?;
+    if raw.trim().is_empty() {
+        return Ok(None);
+    }
+    serde_json::from_str(&raw)
+        .map(Some)
+        .map_err(|e| SkillError::Parse(advice(e.to_string())))
 }
 
 /// Deserialises the entries of an install record, kept as a list here and as a map by name in a
@@ -222,7 +227,12 @@ fn revoked_entry(root: &Path, entry: &Value) -> Option<RevokedInstall> {
     let text = |key: &str| entry.get(key).and_then(Value::as_str).unwrap_or_default();
     let metadata = entry.get("metadata").unwrap_or(&Value::Null);
     let repo = revoked_install(text("source"), text("identifier"), metadata)?;
-    let dir = fs::canonicalize(root.join(text("install_path"))).ok()?;
+    // An older record may lack the path; the skill is then in the folder with its name.
+    let folder = match text("install_path") {
+        "" => text("name"),
+        path => path,
+    };
+    let dir = fs::canonicalize(root.join(folder)).ok()?;
     // A record that names the skills folder itself, or one above it, would block every skill.
     (!root.starts_with(&dir)).then(|| RevokedInstall {
         dir,

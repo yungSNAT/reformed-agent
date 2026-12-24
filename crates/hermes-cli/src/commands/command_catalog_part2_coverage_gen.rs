@@ -175,11 +175,11 @@ fn installation_replaces_existing_entry_and_uninstallation_only_audits_actual_re
     assert_eq!(entry.installed_at, entry.updated_at);
     assert!(entry.updated_at.parse::<jiff::Timestamp>().is_ok());
 
-    let removed = record_skill_uninstall_in_hub_lock(skills, "zeta")
-        .unwrap()
-        .unwrap();
-    assert_eq!(removed.name, "zeta");
-    assert_eq!(removed.content_hash, entry.content_hash);
+    fs::remove_dir_all(&install_path).unwrap();
+    let removed = record_skill_uninstall_in_hub_lock(skills, "zeta").unwrap();
+    assert_eq!(removed.len(), 1);
+    assert_eq!(removed[0].name, "zeta");
+    assert_eq!(removed[0].content_hash, entry.content_hash);
     let remaining = read_skills_hub_lock(skills).unwrap();
     assert_eq!(remaining.installed.len(), 1);
     assert_eq!(remaining.installed[0].name, "alpha");
@@ -188,7 +188,7 @@ fn installation_replaces_existing_entry_and_uninstallation_only_audits_actual_re
     let audit = fs::read_to_string(&audit_path).unwrap();
     assert!(record_skill_uninstall_in_hub_lock(skills, "zeta")
         .unwrap()
-        .is_none());
+        .is_empty());
     assert_eq!(fs::read_to_string(&audit_path).unwrap(), audit);
 
     let events: Vec<serde_json::Value> = audit

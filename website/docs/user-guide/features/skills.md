@@ -295,7 +295,7 @@ hermes skills tap add myorg/skills-repo           # Add a custom GitHub source
 | `github` | `openai/skills/k8s` | Direct GitHub repo/path installs and custom taps. |
 | `lobehub`, `claude-marketplace` | Source-specific identifiers | Community or marketplace integrations. |
 
-`skills.sh` and ClawHub are not skill sources, because nobody reviews the skills they list. Commands that name them stop with an error. Install the skill from its GitHub repository instead: `hermes skills install <owner>/<repo>/<path>`. Skills already installed from them still load, but `hermes skills update` skips them.
+`skills.sh` and ClawHub are not skill sources, because nobody reviews the skills they list. Commands that name them stop with an error. Install the skill from its GitHub repository instead: `hermes skills install <owner>/<repo>/<path>`. Skills already installed from them still load and can be imported from a snapshot, but `hermes skills update` skips them.
 
 ### Integrated hubs and registries
 
@@ -419,8 +419,8 @@ Important behavior:
 
 Each release ships with a list of 350 GitHub repositories that public researchers named in the December 2026 malicious skills campaign. The list comes from Hermes Agent and changes only when you update Reformed Agent.
 
-- Install, update and snapshot import refuse skills from these repositories, and `--force` does not override this.
-- A skill already installed from one of them is no longer offered to the model or loaded. A warning names it when a new session starts and in `hermes skills list`. Its files stay until you run `hermes skills uninstall <name>`.
+- Install and update refuse skills from these repositories, and `--force` does not override this. Snapshot import refuses an archive whose install record names one, and imports nothing from it.
+- A skill already installed from one of them is no longer offered to the model or loaded. A warning names it when a new session starts in the terminal app, and in `hermes skills list`. Its files stay until you run `hermes skills uninstall <name>`.
 - Matching uses the record made at install, so a skill copied in by hand is not matched.
 
 If a revoked skill ever ran, the computer may be compromised, and removing the skill does not fix that. From a clean device, change your passwords and replace your API keys.

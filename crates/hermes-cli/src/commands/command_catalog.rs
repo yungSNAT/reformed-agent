@@ -494,15 +494,22 @@ struct SkillHubInstalledEntry {
     name: String,
     source: String,
     identifier: String,
+    // An older Hermes Agent record may lack any field from here on.
+    #[serde(default)]
     trust_level: String,
+    #[serde(default)]
     scan_verdict: String,
+    #[serde(default)]
     content_hash: String,
+    #[serde(default)]
     install_path: String,
     #[serde(default)]
     files: Vec<String>,
     #[serde(default)]
     metadata: serde_json::Value,
+    #[serde(default)]
     installed_at: String,
+    #[serde(default)]
     updated_at: String,
 }
 
@@ -1108,9 +1115,23 @@ fn skills_hub_audit_path(skills_dir: &Path) -> PathBuf {
 }
 
 /// An error rather than an empty record when the file cannot be read, so that a caller that
-/// rewrites it keeps where the installed skills came from.
+/// rewrites it keeps where the installed skills came from. Each `install_path` is returned relative
+/// to the skills folder, with `/` between its parts.
 fn read_skills_hub_lock(skills_dir: &Path) -> Result<SkillsHubLockFile, AgentError> {
-    Ok(hermes_skills::read_install_record(skills_dir)?.unwrap_or_default())
+    let mut lock: SkillsHubLockFile =
+        hermes_skills::read_install_record(skills_dir)?.unwrap_or_default();
+    for entry in &mut lock.installed {
+        let path = Path::new(&entry.install_path);
+        let path = path.strip_prefix(skills_dir).unwrap_or(path);
+        let folder = path.to_string_lossy().replace('\\', "/");
+        // An older record may lack the path; the skill is then in the folder with its name.
+        entry.install_path = if folder.is_empty() {
+            entry.name.clone()
+        } else {
+            folder
+        };
+    }
+    Ok(lock)
 }
 
 fn write_skills_hub_lock(skills_dir: &Path, lock: &SkillsHubLockFile) -> Result<(), AgentError> {
@@ -1125,7 +1146,7 @@ fn write_skills_hub_lock(skills_dir: &Path, lock: &SkillsHubLockFile) -> Result<
     let path = skills_hub_lock_path(skills_dir);
     let body = serde_json::to_string_pretty(lock)
         .map_err(|e| AgentError::Config(format!("Failed to serialize skills hub lock: {}", e)))?;
-    std::fs::write(&path, body).map_err(|e| {
+    hermes_config::atomic_write_bytes(&path, body.as_bytes()).map_err(|e| {
         AgentError::Io(format!(
             "Failed to write skills hub lock '{}': {}",
             path.display(),
@@ -1270,7 +1291,15 @@ fn record_skill_install_in_hub_lock(
         installed_at: now.clone(),
         updated_at: now,
     };
-    lock.installed.retain(|item| item.name != installed_name);
+    // A record stays whilst its folder is on disk, because the revoked check needs it.
+    let installed_dir = std::fs::canonicalize(install_path)
+        .map_err(|e| skill_io_err("Failed to resolve", install_path, e))?;
+    lock.installed.retain(
+        |item| match std::fs::canonicalize(skills_dir.join(&item.install_path)) {
+            Ok(dir) => dir != installed_dir,
+            Err(e) => item.name != installed_name || e.kind() != std::io::ErrorKind::NotFound,
+        },
+    );
     lock.installed.push(entry.clone());
     lock.installed.sort_by(|a, b| a.name.cmp(&b.name));
     write_skills_hub_lock(skills_dir, &lock)?;
@@ -1278,23 +1307,23 @@ fn record_skill_install_in_hub_lock(
     Ok(())
 }
 
+/// Drops the records of `skill_name` whose folder is gone, and returns them. A record stays whilst
+/// its folder is on disk, because the revoked check needs it.
 fn record_skill_uninstall_in_hub_lock(
     skills_dir: &Path,
     skill_name: &str,
-) -> Result<Option<SkillHubInstalledEntry>, AgentError> {
+) -> Result<Vec<SkillHubInstalledEntry>, AgentError> {
     let mut lock = read_skills_hub_lock(skills_dir)?;
-    let mut removed: Option<SkillHubInstalledEntry> = None;
-    lock.installed.retain(|entry| {
-        if entry.name == skill_name {
-            removed = Some(entry.clone());
-            false
-        } else {
-            true
-        }
+    let (removed, kept): (Vec<_>, Vec<_>) = lock.installed.into_iter().partition(|entry| {
+        let on_disk = skills_dir.join(&entry.install_path).try_exists();
+        entry.name == skill_name && matches!(on_disk, Ok(false))
     });
-    write_skills_hub_lock(skills_dir, &lock)?;
-    if let Some(ref removed_entry) = removed {
-        append_skills_hub_audit(skills_dir, "UNINSTALL", removed_entry)?;
+    if !removed.is_empty() {
+        lock.installed = kept;
+        write_skills_hub_lock(skills_dir, &lock)?;
+    }
+    for entry in &removed {
+        append_skills_hub_audit(skills_dir, "UNINSTALL", entry)?;
     }
     Ok(removed)
 }
@@ -1347,7 +1376,7 @@ async fn github_default_branch_with_base(
     api_base: &str,
     repo: &str,
 ) -> Result<String, AgentError> {
-    skill_sources::check_repo(repo)?;
+    skill_sources::check_github_repo(repo)?;
     let url = format!("{}/repos/{}", api_base.trim_end_matches('/'), repo);
     let resp = github_request(client, &url, "application/vnd.github+json")
         .timeout(std::time::Duration::from_secs(20))
@@ -1383,7 +1412,7 @@ async fn github_repo_tree_with_base(
     repo: &str,
     branch: &str,
 ) -> Result<Vec<GitHubTreeEntry>, AgentError> {
-    skill_sources::check_repo(repo)?;
+    skill_sources::check_github_repo(repo)?;
     let encoded_branch = urlencoding::encode(branch);
     let url = format!(
         "{}/repos/{}/git/trees/{}?recursive=1",

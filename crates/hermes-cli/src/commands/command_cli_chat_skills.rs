@@ -599,6 +599,110 @@ fn skill_dir_to_remove(
     }
 }
 
+/// Removes the folder of each record named `name`, or `<skills_dir>/<name>` when there is none, and
+/// returns what to tell the user. A record that cannot be read or updated does not stop the removal.
+fn uninstall_skill(skills_dir: &Path, name: &str) -> Result<String, AgentError> {
+    let recorded = read_skills_hub_lock(skills_dir)
+        .unwrap_or_default()
+        .installed;
+    let mut targets = recorded
+        .iter()
+        .filter(|entry| entry.name == name)
+        .map(|entry| skill_dir_to_remove(skills_dir, &entry.install_path))
+        .collect::<Result<Vec<_>, _>>()?;
+    if targets.is_empty() {
+        targets.push(skill_dir_to_remove(skills_dir, name)?);
+    }
+    let mut found = false;
+    for target in &targets {
+        let exists = target.try_exists();
+        if exists.map_err(|e| skill_io_err("Failed to check", target, e))? {
+            std::fs::remove_dir_all(target)
+                .map_err(|e| AgentError::Io(format!("Failed to remove skill: {e}")))?;
+            found = true;
+        }
+    }
+    let (removed, warning) = match record_skill_uninstall_in_hub_lock(skills_dir, name) {
+        Ok(removed) => (removed, String::new()),
+        Err(e) => {
+            let path = skills_hub_lock_path(skills_dir);
+            let path = path.display();
+            let warning = format!("\nWarning: the record at {path} could not be updated. {e}");
+            (Vec::new(), warning)
+        }
+    };
+    let outcome = match (found, removed.first()) {
+        (true, Some(entry)) => format!(
+            "Skill '{name}' uninstalled (source={}, id={}).",
+            entry.source, entry.identifier
+        ),
+        (true, None) => format!("Skill '{name}' uninstalled."),
+        (false, Some(entry)) => format!(
+            "Skill '{name}' not found locally, but removed stale lock entry (source={}, id={}).",
+            entry.source, entry.identifier
+        ),
+        (false, None) => format!("Skill '{name}' not found."),
+    };
+    Ok(outcome + &warning)
+}
+
+struct PendingUpdate {
+    entry: SkillHubInstalledEntry,
+    files: Vec<(String, Bytes)>,
+    upstream_hash: String,
+}
+
+/// Says how many updates there are and, when `apply` is set, installs them.
+async fn finish_skill_updates(
+    skills_dir: &Path,
+    pending: Vec<PendingUpdate>,
+    apply: bool,
+) -> Result<(), AgentError> {
+    println!();
+    if pending.is_empty() {
+        println!("All tracked hub skills are up to date.");
+        return Ok(());
+    }
+    println!("{} update(s) available.", pending.len());
+    if !apply {
+        println!("Run `hermes skills update --apply` to install updates.");
+        return Ok(());
+    }
+    println!("\nApplying updates...");
+    for update in pending {
+        let name = &update.entry.name;
+        let target = install_skill_update(skills_dir, &update.entry, &update.files)?;
+        println!(
+            "  ✓ {} updated (new hash: {})",
+            name,
+            update.upstream_hash.chars().take(16).collect::<String>()
+        );
+        maybe_run_skill_bootstrap(name, &target, &update.files).await?;
+    }
+    Ok(())
+}
+
+/// Replaces the installed skill `entry` with `files`, in the folder its record names.
+fn install_skill_update(
+    skills_dir: &Path,
+    entry: &SkillHubInstalledEntry,
+    files: &[(String, Bytes)],
+) -> Result<PathBuf, AgentError> {
+    let target = skill_dir_to_remove(skills_dir, &entry.install_path)?;
+    let category = target.parent().unwrap_or(skills_dir);
+    std::fs::create_dir_all(category)
+        .map_err(|e| skill_io_err("Failed to create", category, e))?;
+    let target = install_skill_files(skills_dir, &entry.install_path, files)?;
+    let provenance = SkillInstallProvenance {
+        source: entry.source.clone(),
+        identifier: entry.identifier.clone(),
+        trust_level: entry.trust_level.clone(),
+        metadata: entry.metadata.clone(),
+    };
+    record_skill_install_in_hub_lock(skills_dir, &entry.name, &target, files, &provenance)?;
+    Ok(target)
+}
+
 pub async fn handle_cli_skills(
     action: Option<String>,
     name: Option<String>,
@@ -896,30 +1000,7 @@ pub async fn handle_cli_skills(
                     "Missing skill name. Usage: hermes skills uninstall <name>".into(),
                 )
             })?;
-            let target = skill_dir_to_remove(&skills_dir, &skill_name)?;
-            if target.exists() {
-                tokio::fs::remove_dir_all(&target).await.map_err(|e| {
-                    hermes_core::AgentError::Io(format!("Failed to remove skill: {}", e))
-                })?;
-                let removed = record_skill_uninstall_in_hub_lock(&skills_dir, &skill_name)?;
-                if let Some(entry) = removed {
-                    println!(
-                        "Skill '{}' uninstalled (source={}, id={}).",
-                        skill_name, entry.source, entry.identifier
-                    );
-                } else {
-                    println!("Skill '{}' uninstalled.", skill_name);
-                }
-            } else if let Some(entry) =
-                record_skill_uninstall_in_hub_lock(&skills_dir, &skill_name)?
-            {
-                println!(
-                    "Skill '{}' not found locally, but removed stale lock entry (source={}, id={}).",
-                    skill_name, entry.source, entry.identifier
-                );
-            } else {
-                println!("Skill '{}' not found.", skill_name);
-            }
+            println!("{}", uninstall_skill(&skills_dir, &skill_name)?);
         }
         "check" => {
             let skill_name = name.unwrap_or_default();
@@ -1017,6 +1098,10 @@ mod skill_snapshot;
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "command_cli_chat_skills_coverage_gen.rs"]
 mod coverage_gen_commands_command_cli_chat_skills;
+
+#[cfg(test)]
+#[path = "command_cli_chat_skills/install_record_tests.rs"]
+mod install_record_tests;
 
 #[cfg(test)]
 mod cli_chat_skills_extra_tests {

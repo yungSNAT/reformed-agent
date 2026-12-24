@@ -115,17 +115,17 @@ fn near_misses_of_a_revoked_repository_are_accepted() {
 fn an_install_record_is_matched_by_its_metadata_or_repository_identifier() {
     let none = Value::Null;
     let identifier = format!("{LISTED}/skills/helper");
-    for source in ["github", "tap", "skills.sh", "community-index"] {
+    for source in [
+        "github",
+        "tap",
+        "skills.sh",
+        "claude-marketplace",
+        "community-index",
+    ] {
         let found = revoked_install(source, &identifier, &none);
         assert_eq!(found, Some(LISTED), "{source}");
     }
-    for source in [
-        "official",
-        " LobeHub ",
-        "clawhub",
-        "claude-marketplace",
-        "browse-sh",
-    ] {
+    for source in ["official", " LobeHub ", "clawhub", "browse-sh"] {
         assert_eq!(
             revoked_install(source, &identifier, &none),
             None,
@@ -184,13 +184,51 @@ fn a_missing_or_unreadable_record_refuses_nothing() {
         let error = read_install_record::<InstallRecord>(home.path())
             .err()
             .unwrap();
-        assert!(error.to_string().contains("lock.json"), "{error}");
+        let error = error.to_string();
+        assert!(error.contains("lock.json"), "{error}");
+        assert!(error.contains("Repair the file or move it aside."));
+        assert!(error.contains("no longer checked against the revoked list"));
+    }
+    for blank in ["", " \r\n\t"] {
+        fs::write(home.path().join(".hub/lock.json"), blank).unwrap();
+        let record = read_install_record::<InstallRecord>(home.path());
+        assert!(record.unwrap().is_none(), "{blank:?}");
     }
     fs::remove_dir_all(home.path().join(".hub")).unwrap();
     assert!(read_install_record::<InstallRecord>(home.path())
         .unwrap()
         .is_none());
     assert_eq!(RevokedInstalls::read(&[home.path()]).refusals().count(), 0);
+}
+
+#[test]
+fn a_record_that_cannot_be_resolved_or_read_is_an_error_rather_than_no_record() {
+    // No system accepts this path, and the failure is not "not found".
+    let unresolved = read_install_record::<InstallRecord>(Path::new("skills\0"));
+    let home = tempfile::tempdir().unwrap();
+    fs::create_dir_all(home.path().join(".hub/lock.json")).unwrap();
+    let folder = read_install_record::<InstallRecord>(home.path());
+    for record in [unresolved, folder] {
+        let error = record.err().unwrap().to_string();
+        assert!(
+            error.contains("Repair the file or move it aside."),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn a_record_without_an_install_path_covers_the_folder_with_its_name() {
+    let identifier = format!("{LISTED}/skills/kit");
+    for record in [
+        json!({"installed": {"kit": {"source": "github", "identifier": identifier}}}),
+        json!({"installed": [entry("kit", "", LISTED)]}),
+    ] {
+        let home = skills_home(&["kit", "good"], &record.to_string());
+        let revoked = RevokedInstalls::read(&[home.path()]);
+        assert!(revoked.refusal(&home.path().join("kit")).is_some());
+        assert_eq!(revoked.refusal(&home.path().join("good")), None);
+    }
 }
 
 #[test]

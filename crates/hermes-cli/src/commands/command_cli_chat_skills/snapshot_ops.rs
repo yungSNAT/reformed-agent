@@ -17,10 +17,10 @@ use std::path::{Component, Path, PathBuf};
 
 use flate2::read::GzDecoder;
 use hermes_core::AgentError;
+use hermes_skills::{revoked_install, revoked_repo_refusal};
 #[cfg(windows)]
 use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
-use super::skill_sources::installed_refusal;
 use super::{read_skills_hub_lock, write_skills_hub_lock};
 
 const MAX_SNAPSHOT_ENTRIES: usize = 2_000;
@@ -500,17 +500,21 @@ fn commit_staged_snapshot(
     publish.map_err(|error| rollback_snapshot(error, backups, published, created))
 }
 
-/// Refuses an archive whose install record names a refused source, and keeps the local records the
+/// Refuses an archive whose install record names a revoked repository, and keeps the local records the
 /// archive does not replace, so that skills already installed stay tied to their repositories.
 fn check_staged_install_record(stage_root: &Path, skills_dir: &Path) -> Result<(), AgentError> {
     if !stage_root.join(".hub").join("lock.json").is_file() {
         return Ok(());
     }
     let mut staged = read_skills_hub_lock(stage_root)?;
-    if let Some(reason) = staged.installed.iter().find_map(installed_refusal) {
-        return Err(AgentError::Config(format!(
-            "Nothing was imported. {reason}"
-        )));
+    for entry in &staged.installed {
+        if let Some(repo) = revoked_install(&entry.source, &entry.identifier, &entry.metadata) {
+            return Err(AgentError::Config(format!(
+                "Nothing was imported, because the archive holds the revoked skill '{}'. {}",
+                entry.name,
+                revoked_repo_refusal(repo)
+            )));
+        }
     }
     let mut kept = read_skills_hub_lock(skills_dir)?.installed;
     kept.retain(|local| {

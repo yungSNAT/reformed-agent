@@ -110,15 +110,22 @@ struct SkillHubInstalledEntry {
     name: String,
     source: String,
     identifier: String,
+    // An older Hermes Agent record may lack any field from here on.
+    #[serde(default)]
     trust_level: String,
+    #[serde(default)]
     scan_verdict: String,
+    #[serde(default)]
     content_hash: String,
+    #[serde(default)]
     install_path: String,
     #[serde(default)]
     files: Vec<String>,
     #[serde(default)]
     metadata: Value,
+    #[serde(default)]
     installed_at: String,
+    #[serde(default)]
     updated_at: String,
 }
 
@@ -607,8 +614,8 @@ fn write_hub_lock(skills_dir: &Path, lock: &SkillsHubLockFile) -> Result<(), Ski
     fs::create_dir_all(skills_dir.join(".hub"))?;
     let raw = serde_json::to_string_pretty(lock)
         .map_err(|e| SkillError::Parse(format!("Failed to encode hub lock: {e}")))?;
-    fs::write(path, raw)?;
-    Ok(())
+    hermes_config::atomic_write_bytes(&path, raw.as_bytes())
+        .map_err(|e| SkillError::Io(e.to_string()))
 }
 
 fn record_official_lock(
@@ -620,7 +627,11 @@ fn record_official_lock(
     let mut lock = read_hub_lock(&config.skills_dir)?;
     let install_path = rel_dest.to_string_lossy().replace('\\', "/");
     let now = hermes_core::time::now_rfc3339();
-    lock.installed.retain(|entry| entry.name != name);
+    // A record stays whilst its folder is on disk, because the revoked check needs it.
+    let on_disk = |path: &str| config.skills_dir.join(path).exists();
+    lock.installed.retain(|entry| {
+        entry.install_path != install_path && (entry.name != name || on_disk(&entry.install_path))
+    });
     lock.installed.push(SkillHubInstalledEntry {
         name: name.to_string(),
         source: "official".to_string(),
@@ -944,6 +955,25 @@ mod tests {
         let names: Vec<_> = installed.iter().map(|entry| entry.name.as_str()).collect();
         assert_eq!(names, ["calendar", "review"]);
         assert_eq!(installed[1].identifier, "example/skills/review");
+
+        // A skill in another folder keeps its record until that folder is gone.
+        let older = r#"{"installed": {"calendar": {
+            "source": "github", "identifier": "example/skills/calendar",
+            "install_path": "research/calendar"
+        }}}"#;
+        fs::write(&path, older).unwrap();
+        let elsewhere = cfg.skills_dir.join("research/calendar");
+        fs::create_dir_all(&elsewhere).unwrap();
+        let recorded = || {
+            record().unwrap();
+            let installed = read_hub_lock(&cfg.skills_dir).unwrap().installed;
+            let paths = installed.into_iter().map(|entry| entry.install_path);
+            paths.collect::<Vec<_>>()
+        };
+        assert_eq!(recorded(), ["research/calendar", "calendar"]);
+        assert_eq!(recorded(), ["research/calendar", "calendar"]);
+        fs::remove_dir(&elsewhere).unwrap();
+        assert_eq!(recorded(), ["calendar"]);
 
         fs::write(&path, "{").unwrap();
         assert!(record().is_err());
