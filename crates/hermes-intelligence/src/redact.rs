@@ -9,9 +9,12 @@ use std::sync::LazyLock;
 
 use hermes_core::Message;
 
+mod au_tfn;
 mod credential_fields;
 #[cfg(test)]
 mod credential_fields_tests;
+#[cfg(test)]
+mod slack_tests;
 
 use credential_fields::{
     mask_token, redact_config_assignments, redact_env_assignments, redact_json_fields,
@@ -155,7 +158,6 @@ static PREFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
         r"|ghu_[A-Za-z0-9]{10,}",
         r"|ghs_[A-Za-z0-9]{10,}",
         r"|ghr_[A-Za-z0-9]{10,}",
-        r"|xox[baprs]-[A-Za-z0-9-]{10,}",
         r"|AIza[A-Za-z0-9_-]{30,}",
         r"|pplx-[A-Za-z0-9]{10,}",
         r"|fal_[A-Za-z0-9_-]{10,}",
@@ -184,6 +186,24 @@ static PREFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
         r"|mem0_[A-Za-z0-9]{10,}",
         r"|brv_[A-Za-z0-9]{10,}",
         r"|xai-[A-Za-z0-9]{30,}",
+        r")"
+    ))
+    .unwrap()
+});
+
+/// Like `PREFIX_RE`, but a token may also follow a literal `\n`, `\r` or `\t`,
+/// as it does in JSON source. A shorter token after `xoxe.` is matched on its
+/// own, so that the marker does not make it long enough to show its ends.
+static ESCAPED_PREFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(^|[^A-Za-z0-9_-]|\\[nrt])(",
+        r"xoxe\.(?:xox[baprs]|xapp)-[A-Za-z0-9-]{13,}",
+        r"|xox[baprsce]-[A-Za-z0-9-]{10,}",
+        r"|xoxd-[A-Za-z0-9%+/=_-]{10,}",
+        r"|xapp-[0-9]+-[A-Za-z0-9-]{10,}",
+        r"|ASIA[A-Z0-9]{16}\b",
+        r"|glpat-[A-Za-z0-9_-]{10,}",
+        r"|whsec_[A-Za-z0-9+/=]{16,}",
         r")"
     ))
     .unwrap()
@@ -299,12 +319,17 @@ fn has_builtin_patterns(patterns: &[RedactionPattern]) -> bool {
     })
 }
 
-fn redact_credential_patterns(text: &str) -> String {
-    let mut result = PREFIX_RE
+fn redact_prefixed_tokens(pattern: &Regex, text: &str) -> String {
+    pattern
         .replace_all(text, |caps: &regex::Captures<'_>| {
             format!("{}{}", &caps[1], mask_token(&caps[2]))
         })
-        .into_owned();
+        .into_owned()
+}
+
+fn redact_credential_patterns(text: &str) -> String {
+    let mut result = redact_prefixed_tokens(&ESCAPED_PREFIX_RE, text);
+    result = redact_prefixed_tokens(&PREFIX_RE, &result);
     result = redact_env_assignments(&result);
     result = redact_json_fields(&result);
     result = AUTH_HEADER_RE
@@ -391,6 +416,7 @@ fn redact_pii_patterns(text: &str) -> String {
     result = EMAIL_RE
         .replace_all(&result, "[REDACTED_EMAIL]")
         .into_owned();
+    result = au_tfn::redact_au_tfns(&result);
     result = PHONE_RE
         .replace_all(&result, "[REDACTED_PHONE]")
         .into_owned();

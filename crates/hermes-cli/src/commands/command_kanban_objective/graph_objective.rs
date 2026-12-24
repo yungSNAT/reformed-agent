@@ -132,9 +132,9 @@ async fn handle_graph_command(app: &mut App, args: &[&str]) -> Result<CommandRes
         "embeddings" | "embedding" | "diag" => {
             let mut out = String::new();
             let _ = writeln!(out, "ContextLattice embedding diagnostics");
-            let _ = writeln!(out, "base_url: {}", contextlattice_base_url_for_graph());
-            let lines = contextlattice_embedding_diagnostics_lines().await;
-            for line in lines {
+            let base_url = hermes_core::redact_base_url(&contextlattice_base_url_for_graph());
+            let _ = writeln!(out, "base_url: {base_url}");
+            for line in contextlattice_embedding_diagnostics_lines().await {
                 let _ = writeln!(out, "- {}", line);
             }
             out.push_str("\nIf endpoint support is partial, Hermes falls back to `/telemetry/recall` snapshots.");

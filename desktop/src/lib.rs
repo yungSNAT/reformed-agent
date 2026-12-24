@@ -1,6 +1,7 @@
 //! Reformed Agent Desktop (Tauri v2 shell) library modules and pre-window bootstrap.
 
 pub mod attach;
+pub mod background;
 pub mod cli;
 pub mod engine;
 pub mod gateway;
@@ -91,13 +92,23 @@ pub fn prepare_launch(
         message: err.to_string(),
         exit_code: 1,
     })?;
-    let app_state = AppState::with_home(
-        cli.attach_gateway,
+    let choice = if cli.private_engine
+        || cli.attach_gateway
+        || cli.exit_after_first_frame
+        || endpoint.is_some()
+    {
+        None
+    } else {
+        Some(background::read(&home))
+    };
+    let mut app_state = AppState::with_home(
+        cli.attach_gateway || choice == Some(background::Choice::Keep),
         cli.exit_after_first_frame,
         endpoint,
         Some(home),
     );
 
+    app_state.background = choice;
     Ok(LaunchPlan::Launch {
         state: app_state,
         lock,

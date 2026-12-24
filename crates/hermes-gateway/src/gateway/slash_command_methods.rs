@@ -932,9 +932,9 @@ impl Gateway {
                 Ok(true)
             }
             GatewayCommandResult::StopAgent(mut reply) => {
-                for (task_id, status, _) in self.background_tasks.list_tasks() {
+                for (task_id, status, _) in self.background_tasks.list_tasks(session_key) {
                     if status == TaskStatus::Running {
-                        let _ = self.background_tasks.cancel(&task_id);
+                        let _ = self.background_tasks.cancel(session_key, &task_id);
                     }
                 }
                 {
@@ -1049,31 +1049,18 @@ impl Gateway {
                 Ok(true)
             }
             GatewayCommandResult::Mute(args) => {
-                let reply = crate::chat_mute::handle_mute(
-                    &hermes_config::hermes_home(),
-                    &crate::chat_mute::chat_key(&incoming.platform, &incoming.chat_id),
-                    &args,
-                    crate::chat_mute::now(),
-                );
+                let reply = crate::chat_mute::run_mute(
+                    hermes_config::hermes_home(),
+                    crate::chat_mute::chat_key(&incoming.platform, &incoming.chat_id),
+                    args,
+                )
+                .await;
                 self.send_message(&incoming.platform, &incoming.chat_id, &reply, None)
                     .await?;
                 Ok(true)
             }
             // Handled in `execute_slash_command`, which may forward a retry turn.
             GatewayCommandResult::ResolveCommandApproval { .. } => Ok(false),
-            GatewayCommandResult::SetHome { path, reply } => {
-                let target = std::path::Path::new(&path);
-                let response = if target.exists() && target.is_dir() {
-                    let mut states = self.runtime_state.write().await;
-                    states.entry(session_key.to_string()).or_default().home = Some(path);
-                    reply
-                } else {
-                    format!("❌ Path not found or not a directory: {}", path)
-                };
-                self.send_message(&incoming.platform, &incoming.chat_id, &response, None)
-                    .await?;
-                Ok(true)
-            }
             GatewayCommandResult::ShowTitle => {
                 let reply = match self.session_manager.get_title(session_key).await {
                     Some(title) => format!("🏷 Current session title: {}", title),

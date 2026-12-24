@@ -1,0 +1,22 @@
+# Read by `cargo mutants --dir desktop`: desktop/ is a workspace of its own, so
+# the settings in the root .cargo/mutants.toml do not apply here.
+
+# Seconds. The tests give real programs up to CHILD_WAIT (30 s), and several can
+# wait in turn. A shorter limit reports a caught mutant as a timeout, which
+# fails the job. Only a mutant that hangs costs this much.
+minimum_test_timeout = 180
+
+# Mutation testing runs on Linux (ubuntu-24.04); Windows-only modules are not
+# compiled there and would otherwise be reported as missed. Name each file, so
+# that a Unix function of the same name stays in the gate.
+exclude_globs = [
+    "src/attach/platform/windows.rs",
+    "src/background/windows.rs",
+    "src/engine/capture/windows.rs",
+]
+# Equivalent mutant: no input can tell it apart from the original.
+# - open_flag: the open flags share no bits, so `^` equals `|`. The `|` to `&`
+#   mutants stay in the gate.
+exclude_re = [
+    "src/background\\.rs:.*replace \\| with \\^ in open_flag$",
+]

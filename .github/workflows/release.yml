@@ -12,7 +12,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - .github/workflows/release.yml
-      - crates/hermes-parity-tools/**
+      - crates/hermes-parity-tools/src/release_secret_scan.rs
       - Cross.toml
       - scripts/install.sh
       - scripts/install.ps1
@@ -23,6 +23,9 @@ on:
       - desktop/icons/**
       - packaging/desktop/**
       - packaging/mcpb/**
+      - desktop/Cargo.toml
+      - desktop/Cargo.lock
+      - desktop/tauri.conf.json
       - server.json
       - docker/Dockerfile.release
 
@@ -137,7 +140,7 @@ jobs:
           cargo cyclonedx --manifest-path crates/hermes-cli/Cargo.toml --format json --override-filename release-sbom
           cp crates/hermes-cli/release-sbom.json release-sbom.cdx.json
           test -s release-sbom.cdx.json
-          cargo cyclonedx --manifest-path crates/reformed-desktop/Cargo.toml --format json --override-filename release-desktop-only-sbom
+          cargo cyclonedx --manifest-path desktop/Cargo.toml --format json --override-filename release-desktop-only-sbom
           python3 - <<'PY'
           import copy, json
 
@@ -201,7 +204,7 @@ jobs:
 
           with open("crates/hermes-cli/release-sbom.json", encoding="utf-8") as f:
               cli = json.load(f)
-          with open("crates/reformed-desktop/release-desktop-only-sbom.json", encoding="utf-8") as f:
+          with open("desktop/release-desktop-only-sbom.json", encoding="utf-8") as f:
               desk = json.load(f)
 
           desktop_sbom = merge_sbom(desk, cli)
@@ -455,13 +458,13 @@ jobs:
         if: matrix.platform == 'linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libegl1-mesa-dev libgl1-mesa-dev xvfb libegl1 libgl1-mesa-dri libxkbcommon-x11-0 mesa-vulkan-drivers
+          sudo apt-get install -y -qq --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev pkg-config xvfb
       - name: Build release desktop and engine binaries
         if: matrix.platform != 'windows'
         env:
           AWS_LC_SYS_PREBUILT_NASM: "1"
         run: |
-          cargo build --locked --release -p reformed-desktop --bin reformed-desktop
+          cargo build --locked --release --manifest-path desktop/Cargo.toml
           cargo build --locked --release -p hermes-cli --bin reformed
       - name: Package and smoke Windows MSI (WiX 6.0.2)
         if: matrix.platform == 'windows'
@@ -479,8 +482,10 @@ jobs:
           }
           # The explicit target scopes the static CRT to the shipped binaries.
           $target = 'x86_64-pc-windows-msvc'
-          cargo build --locked --release --target $target -p reformed-desktop --bin reformed-desktop -p hermes-cli --bin reformed
-          if ($LASTEXITCODE -ne 0) { throw "Windows build failed ($LASTEXITCODE)" }
+          cargo build --locked --release --target $target --manifest-path desktop/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { throw "Windows desktop build failed ($LASTEXITCODE)" }
+          cargo build --locked --release --target $target -p hermes-cli --bin reformed
+          if ($LASTEXITCODE -ne 0) { throw "Windows engine build failed ($LASTEXITCODE)" }
           $wixDir = Join-Path $env:RUNNER_TEMP 'wix-tools'
           $nugetCfg = Join-Path $env:RUNNER_TEMP 'wix-nuget.config'
           $nugetXml = '<?xml version="1.0" encoding="utf-8"?><configuration><packageSources><clear /><add key="nuget.org" value="https://api.nuget.org/v3/index.json" /></packageSources></configuration>'
@@ -494,8 +499,11 @@ jobs:
           $tools = @(& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe')
           $dumpbin = $tools[0]
           if ($LASTEXITCODE -ne 0 -or !$dumpbin) { throw "Cannot find MSVC dumpbin" }
-          foreach ($file in 'reformed-desktop.exe', 'reformed.exe') {
-            $exe = "target\$target\release\$file"
+          $desktopExe = "desktop\target\$target\release\reformed-desktop.exe"
+          $desktopBytes = (Get-Item -LiteralPath $desktopExe).Length
+          if ($desktopBytes -ge 8MB) { throw "reformed-desktop.exe is $desktopBytes bytes; the limit is under 8 MiB" }
+          foreach ($exe in $desktopExe, "target\$target\release\reformed.exe") {
+            $file = Split-Path -Leaf $exe
             $imports = & $dumpbin /NOLOGO /DEPENDENTS $exe
             if ($LASTEXITCODE -ne 0) { throw "Cannot inspect $file" }
             $runtime = $imports -match '^\s*(?:vcruntime|msvcp|msvcr|concrt|vcomp)\d+\w*\.dll\s*$'
@@ -566,7 +574,7 @@ jobs:
           fi
           app="dmg-root/Reformed Agent Desktop.app"
           mkdir -p "${app}/Contents/MacOS" "${app}/Contents/Resources" dist
-          cp target/release/reformed-desktop "${app}/Contents/MacOS/reformed-desktop"
+          cp desktop/target/release/reformed-desktop "${app}/Contents/MacOS/reformed-desktop"
           cp target/release/reformed "${app}/Contents/MacOS/reformed"
           cp LICENSE NOTICE UPSTREAM_ATTRIBUTION.md "${app}/Contents/Resources/"
           test -s desktop/icons/icon.icns
@@ -592,8 +600,8 @@ jobs:
           done
           HERMES_HOME="${RUNNER_TEMP}/desktop-smoke-home" "${mounted_app}/Contents/MacOS/reformed-desktop" --version | grep -F "${ver}"
           HERMES_HOME="${RUNNER_TEMP}/desktop-smoke-home" "${mounted_app}/Contents/MacOS/reformed" --version | grep -F "${ver}"
-      # Separate step so a window that never renders a first frame fails in
-      # minutes instead of waiting for the 75-minute job timeout.
+      # Its own step, so a web view that never reports a frame fails in minutes
+      # rather than holding the job to its limit.
       - name: Smoke the DMG app's first frame
         if: matrix.platform == 'macos'
         timeout-minutes: 3
@@ -632,7 +640,7 @@ jobs:
             "https://github.com/AppImage/type2-runtime/releases/download/${APPIMAGE_RUNTIME_VERSION}/runtime-x86_64"
           echo "${APPIMAGE_RUNTIME_SHA256}  ${runtime}" | sha256sum --check --strict -
           mkdir -p AppDir/usr/bin AppDir/usr/share/doc/reformed-desktop dist
-          cp target/release/reformed-desktop AppDir/usr/bin/reformed-desktop
+          cp desktop/target/release/reformed-desktop AppDir/usr/bin/reformed-desktop
           cp target/release/reformed AppDir/usr/bin/reformed
           cp LICENSE NOTICE UPSTREAM_ATTRIBUTION.md AppDir/usr/share/doc/reformed-desktop/
           chmod 0755 AppDir/usr/bin/reformed-desktop AppDir/usr/bin/reformed

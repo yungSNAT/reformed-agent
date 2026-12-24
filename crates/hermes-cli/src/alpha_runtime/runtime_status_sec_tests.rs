@@ -195,13 +195,19 @@ async fn contextlattice_status_localhost_bypasses_proxy_and_reports_healthy() {
     std::env::set_var("HTTP_PROXY", &proxy_url);
     std::env::set_var("ALL_PROXY", &proxy_url);
     std::env::remove_var("NO_PROXY");
-    std::env::set_var("CONTEXTLATTICE_ORCHESTRATOR_URL", &localhost_url);
+    std::env::set_var(
+        "CONTEXTLATTICE_ORCHESTRATOR_URL",
+        format!("{localhost_url}/secret-token"),
+    );
 
     let status = contextlattice_status().await;
     assert_eq!(
         status.health_line,
-        format!("contextlattice: healthy ({localhost_url})")
+        format!("contextlattice: healthy ({localhost_url}/<redacted>)")
     );
+    assert!(status
+        .preflight_line
+        .ends_with(&format!(" {localhost_url}/<redacted>/memory/write")));
     assert_eq!(server_hits.load(Ordering::SeqCst), 1);
     assert_eq!(proxy_hits.load(Ordering::SeqCst), 0);
 }
