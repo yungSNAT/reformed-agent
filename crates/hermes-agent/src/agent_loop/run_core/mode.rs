@@ -284,15 +284,22 @@ async fn call_blocking_attempt(
     state: &mut RunLoopState,
     params: &LlmAttemptParams<'_>,
 ) -> LlmAttemptOutcome {
-    match agent
-        .call_llm_with_retry(
-            &state.ctx,
-            &state.tool_schemas,
-            params.turn_runtime_route,
-            params.max_tokens,
-        )
-        .await
-    {
+    let call = agent.call_llm_with_retry(
+        &state.ctx,
+        &state.tool_schemas,
+        params.turn_runtime_route,
+        params.max_tokens,
+    );
+    // A stop must not wait for a slow model or for the pause before a retry.
+    let response = tokio::select! {
+        biased;
+        () = agent.interrupt.interrupted() => {
+            agent.interrupt.take_interrupt_graceful();
+            Err(AgentError::Interrupted { message: None })
+        }
+        response = call => response,
+    };
+    match response {
         Ok(r) => LlmAttemptOutcome::Response(r),
         Err(AgentError::Interrupted { .. }) => {
             LlmAttemptOutcome::EarlyReturn(Ok(state.graceful_interrupt(agent)))

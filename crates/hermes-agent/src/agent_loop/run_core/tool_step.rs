@@ -52,7 +52,10 @@ impl AgentLoop {
         let (results, turn_tool_error_count) = self
             .run_and_record_tool_batch(state, &tool_calls, response, turn_governor_runtime)
             .await;
-        if self.maybe_rollback_after_tool_errors(state, turn_tool_error_count) {
+        // Calls that a stop skipped are not failures to roll back.
+        if !self.interrupt.is_interrupted()
+            && self.maybe_rollback_after_tool_errors(state, turn_tool_error_count)
+        {
             return ToolStepOutcome::Continue;
         }
         self.commit_tool_results_and_guards(

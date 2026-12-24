@@ -1,3 +1,6 @@
+/// The result of a call that a stop came before.
+const SKIPPED_BY_STOP: &str = "Not run: this turn was stopped first.";
+
 impl AgentLoop {
     // -----------------------------------------------------------------------
     // Internal helpers
@@ -812,6 +815,10 @@ impl AgentLoop {
                 if tc.function.name != "delegate_task" {
                     continue;
                 }
+                if self.interrupt.is_interrupted() {
+                    orchestrated.push(ToolResult::err(&tc.id, SKIPPED_BY_STOP));
+                    continue;
+                }
                 let orch_span = otel_genai::start_tool_span(
                     &tc.function.name,
                     &tc.id,
@@ -938,8 +945,7 @@ impl AgentLoop {
                 continue;
             }
             if self.interrupt.is_interrupted() {
-                let skipped = "Not run: this turn was stopped first.";
-                results.push(ToolResult::err(&tc.id, skipped));
+                results.push(ToolResult::err(&tc.id, SKIPPED_BY_STOP));
                 continue;
             }
             if contextlattice_connect_intent
