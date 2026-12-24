@@ -71,6 +71,7 @@ pub trait ToolHandler: Send + Sync {
 
 tokio::task_local! {
     static TOOL_CALL_DELEGATE_DEPTH: u32;
+    static TOOL_CALL_FORBIDS_CLOUD: bool;
 }
 
 /// Run `call` as a tool call of the agent at `depth` delegations below the
@@ -84,6 +85,21 @@ pub fn with_tool_call_delegate_depth<R>(depth: u32, call: impl FnOnce() -> R) ->
 /// when the call did not come through an agent loop.
 pub fn tool_call_delegate_depth() -> Option<u32> {
     TOOL_CALL_DELEGATE_DEPTH.try_with(|depth| *depth).ok()
+}
+
+/// Run `call` as a tool call of an agent that may not use the cloud when `forbidden`. A tool that
+/// calls a model service itself then keeps to this computer. The mark reaches as far as that of
+/// [`with_tool_call_delegate_depth`], and not into a task the tool spawns.
+pub fn with_tool_call_cloud_forbidden<R>(forbidden: bool, call: impl FnOnce() -> R) -> R {
+    TOOL_CALL_FORBIDS_CLOUD.sync_scope(forbidden, call)
+}
+
+/// Whether the agent whose tool call is running may not use the cloud. `false` says nothing of the
+/// profile's own rule, nor of a call that did not come through an agent loop.
+pub fn tool_call_forbids_cloud() -> bool {
+    TOOL_CALL_FORBIDS_CLOUD
+        .try_with(|forbidden| *forbidden)
+        .unwrap_or(false)
 }
 
 // ---------------------------------------------------------------------------

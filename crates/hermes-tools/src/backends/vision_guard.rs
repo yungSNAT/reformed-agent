@@ -7,10 +7,9 @@ use std::path::{Path, PathBuf};
 use base64::Engine;
 use serde_json::{json, Value};
 
+use crate::cloud_guard::parse_checked_http_url;
 use crate::credential_guard::{CredentialGuard, ProtectedPaths};
-use crate::tools::url_safety::{
-    authority_ambiguity, is_always_blocked_ip, is_blocked_ip, is_metadata_hostname,
-};
+use crate::tools::url_safety::{is_always_blocked_ip, is_blocked_ip, is_metadata_hostname};
 use hermes_config::file_safety::{normalize_path_lexical, ReadSafetyGuard};
 use hermes_core::ToolError;
 
@@ -26,27 +25,6 @@ pub(super) fn exec_err(msg: impl Into<String>) -> ToolError {
 
 pub(super) fn image_read_err(display: &str, err: impl std::fmt::Display) -> ToolError {
     exec_err(format!("Failed to read image '{display}': {err}"))
-}
-
-pub(super) fn parse_checked_http_url(raw: &str) -> Option<reqwest::Url> {
-    let trimmed = raw.trim();
-    if raw.chars().any(char::is_control) || authority_ambiguity(trimmed, false).is_some() {
-        return None;
-    }
-    let parsed = reqwest::Url::parse(trimmed).ok()?;
-    matches!(parsed.scheme(), "http" | "https").then_some(parsed)
-}
-
-pub(super) fn is_strict_loopback_vision_url(raw: &str) -> bool {
-    parse_checked_http_url(raw).is_some_and(|parsed| {
-        parsed.host_str().is_some_and(|host| {
-            host.eq_ignore_ascii_case("localhost")
-                || host
-                    .trim_matches(['[', ']'])
-                    .parse::<IpAddr>()
-                    .is_ok_and(|ip| ip.is_loopback())
-        })
-    })
 }
 
 pub(super) fn extract_url_scheme(raw: &str) -> Option<&str> {
