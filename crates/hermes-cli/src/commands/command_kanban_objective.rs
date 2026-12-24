@@ -1336,6 +1336,7 @@ async fn contextlattice_embedding_diagnostics_lines_with_client<E: std::fmt::Dis
     client_result: Result<reqwest::Client, E>,
 ) -> Vec<String> {
     let base_url = contextlattice_base_url_for_graph();
+    let base_url = base_url.trim_end_matches('/');
     let mut lines = Vec::new();
     let client = match client_result {
         Ok(client) => client,
@@ -1345,24 +1346,22 @@ async fn contextlattice_embedding_diagnostics_lines_with_client<E: std::fmt::Dis
         }
     };
 
-    let mut health_req = client.get(format!("{}/health", base_url.trim_end_matches('/')));
+    let mut health_req = client.get(format!("{base_url}/health"));
     if let Some(key) = contextlattice_api_key_for_graph() {
         health_req = health_req.header("x-api-key", key);
     }
-    match health_req.send().await {
+    match health_req.send().await.map_err(reqwest::Error::without_url) {
         Ok(resp) => {
             let code = resp.status().as_u16();
             lines.push(format!("health_status: {}", code));
         }
         Err(err) => {
-            lines.push(format!("health_status: unreachable ({})", err));
+            let shown = hermes_core::redact_base_url(base_url);
+            lines.push(format!("health_status: unreachable ({shown}: {err})"));
         }
     }
 
-    let mut emb_req = client.get(format!(
-        "{}/telemetry/embeddings",
-        base_url.trim_end_matches('/')
-    ));
+    let mut emb_req = client.get(format!("{base_url}/telemetry/embeddings"));
     if let Some(key) = contextlattice_api_key_for_graph() {
         emb_req = emb_req.header("x-api-key", key);
     }
@@ -1373,7 +1372,8 @@ async fn contextlattice_embedding_diagnostics_lines_with_client<E: std::fmt::Dis
                 match resp.json::<serde_json::Value>().await {
                     Ok(payload) => lines.push(extract_embedding_diag_line(&payload)),
                     Err(err) => {
-                        lines.push(format!("embedding_diagnostics: invalid_json ({})", err))
+                        let err = err.without_url();
+                        lines.push(format!("embedding_diagnostics: invalid_json ({err})"))
                     }
                 }
             } else {
@@ -1387,20 +1387,17 @@ async fn contextlattice_embedding_diagnostics_lines_with_client<E: std::fmt::Dis
         Err(err) => {
             lines.push(format!(
                 "embedding_diagnostics: unavailable (unreachable: {})",
-                err
+                err.without_url()
             ));
             lines.push("embedding_diagnostics: fallback=recall_telemetry".to_string());
         }
     }
 
-    let mut recall_req = client.get(format!(
-        "{}/telemetry/recall",
-        base_url.trim_end_matches('/')
-    ));
+    let mut recall_req = client.get(format!("{base_url}/telemetry/recall"));
     if let Some(key) = contextlattice_api_key_for_graph() {
         recall_req = recall_req.header("x-api-key", key);
     }
-    match recall_req.send().await {
+    match recall_req.send().await.map_err(reqwest::Error::without_url) {
         Ok(resp) if resp.status().is_success() => match resp.json::<serde_json::Value>().await {
             Ok(payload) => {
                 let qps = payload
@@ -1420,7 +1417,10 @@ async fn contextlattice_embedding_diagnostics_lines_with_client<E: std::fmt::Dis
                     qps, hit_rate
                 ));
             }
-            Err(err) => lines.push(format!("recall_telemetry: invalid_json ({})", err)),
+            Err(err) => lines.push(format!(
+                "recall_telemetry: invalid_json ({})",
+                err.without_url()
+            )),
         },
         Ok(resp) => lines.push(format!(
             "recall_telemetry: endpoint_status={}",

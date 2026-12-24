@@ -159,6 +159,7 @@ async fn device_flow_persists_slow_down_increase_and_retries_transient_503() {
         assert!(ts[3].duration_since(ts[2]) >= Duration::from_millis(100));
         assert!(ts[4].duration_since(ts[3]) >= Duration::from_millis(200));
     }
+    assert_eq!(server.received_requests().await.unwrap().len(), 6);
     server.verify().await;
 }
 

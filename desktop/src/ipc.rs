@@ -26,6 +26,8 @@ use crate::markdown;
 use crate::markdown::MAX_INPUT_BYTES;
 use crate::markdown::RenderedMarkdown;
 use crate::onboarding::OnboardingStatus;
+use crate::recovery::RecoveryView;
+use crate::recovery::TurnLedger;
 use crate::rpc;
 use crate::rpc::RpcClient;
 use crate::rpc::RpcEvent;
@@ -46,6 +48,12 @@ use crate::state::ThemePreference;
 
 #[path = "ipc_connect.rs"]
 mod connect;
+#[path = "ipc_settings.rs"]
+mod settings;
+
+const ATTACH_MANAGED: &str = "Attach mode connects to the shared gateway on its own.";
+const ATTACH_RESTARTED: &str =
+    "Reconnecting to the shared gateway; this window connects once it answers.";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -80,7 +88,24 @@ struct SendMessageArgs {
 /// Returns desktop version, licence, motto, and active launch metadata.
 #[tauri::command]
 pub fn app_info(state: State<'_, AppState>) -> AppInfo {
-    state.app_info()
+    let mut info = state.app_info();
+    // A reloaded WebView needs the next launch's choice, not this supervisor's startup mode.
+    if info.background.is_some() {
+        info.background = state.home_dir().as_deref().map(crate::background::read);
+    }
+    info
+}
+
+/// Saves the next launch's choice. This command never starts or stops a gateway.
+#[tauri::command]
+fn save_background(state: State<'_, AppState>, keep: bool) -> Result<(), &'static str> {
+    let home = state
+        .home_dir()
+        .filter(|_| state.background.is_some())
+        .ok_or("Background settings are unavailable for this launch.")?;
+    crate::background::save(&home, keep).map_err(
+        |_| "Could not save the background choice. Check profile permissions and try again.",
+    )
 }
 
 /// Parses and sanitises Markdown in Rust, rejecting oversized inputs.
@@ -149,6 +174,12 @@ pub async fn connect_gateway<R: Runtime>(
     app: AppHandle<R>,
     url: Option<String>,
 ) -> Result<ConnectOutcome, String> {
+    // The attach loop's endpoint takes one-use tickets, never the profile's long-lived token.
+    match crate::owned::attach_loop_takes_connect(&app) {
+        Some(false) => return Err(ATTACH_MANAGED.to_owned()),
+        Some(true) => return Err(ATTACH_RESTARTED.to_owned()),
+        None => {}
+    }
     connect_gateway_with_credential(app, url, None)
         .await
         .map(|(_, outcome)| outcome)
@@ -216,7 +247,15 @@ pub async fn send_message<R: Runtime>(
     let client = state.active_client().await?;
     let sid = resolve_or_create_session(&client, &state, session_id).await?;
     let submission_id = state.next_op_id("sub");
-    let params = if client.has_session_authority() {
+    let ledger = app.state::<TurnLedger>();
+    let canonical = client.has_session_authority();
+    ledger.begin(
+        &state,
+        &sid,
+        &submission_id,
+        canonical.then(|| client.replay_epoch()),
+    )?;
+    let params = if canonical {
         json!({
             "session_id": sid,
             "text": text,
@@ -228,11 +267,26 @@ pub async fn send_message<R: Runtime>(
             "text": text,
         })
     };
-    let reply: Value = client
-        .request("prompt.submit", params)
-        .await
-        .map_err(|err| err.to_string())?;
+    let reply = client.request::<Value>("prompt.submit", params).await;
+    ledger.settle_submit(&submission_id, &reply);
+    let reply = reply.map_err(|err| err.to_string())?;
     Ok(sessions::parse_submit_ack(sid, submission_id, &reply))
+}
+
+/// Returns the recovered-turn notice as the window shows it.
+#[tauri::command]
+pub fn recovery_notice(ledger: State<'_, TurnLedger>) -> RecoveryView {
+    ledger.view()
+}
+
+/// Dismisses the recovered-turn notice, removing its record unless the turn may still finish,
+/// and returns what still shows, with the reason when the record stays.
+#[tauri::command]
+pub fn dismiss_recovery(ledger: State<'_, TurnLedger>) -> RecoveryView {
+    let failed = ledger.dismiss().err();
+    let mut view = ledger.view();
+    view.lines.extend(failed);
+    view
 }
 
 /// Requests interruption (`session.interrupt`) of the active turn for `session_id`.
@@ -296,7 +350,7 @@ async fn resolve_or_create_session(
     let created: Value = client
         .request("session.create", params)
         .await
-        .map_err(|err| err.to_string())?;
+        .map_err(settings::reason)?;
     created["session_id"]
         .as_str()
         .filter(|s| !s.is_empty())
@@ -329,6 +383,9 @@ async fn forward_rpc_event<R: Runtime>(
             if let Some(stream_event) = accumulator.translate(&note) {
                 state
                     .with_current_connection(generation, || {
+                        if matches!(stream_event, StreamEvent::MessageComplete { .. }) {
+                            app.state::<TurnLedger>().complete(&note);
+                        }
                         let _ = app.emit(CHAT_STREAM_EVENT, &stream_event);
                     })
                     .await;
@@ -362,6 +419,7 @@ async fn disconnect_generation<R: Runtime>(
 fn dispatch_sync_command<R: Runtime>(invoke: Invoke<R>) -> bool {
     let handler: fn(Invoke<R>) -> bool = tauri::generate_handler![
         app_info,
+        save_background,
         render_markdown,
         gateway_status,
         validate_gateway_url,
@@ -369,6 +427,8 @@ fn dispatch_sync_command<R: Runtime>(invoke: Invoke<R>) -> bool {
         first_frame_ready,
         onboarding_status,
         dismiss_onboarding,
+        recovery_notice,
+        dismiss_recovery,
     ];
     handler(invoke)
 }
@@ -379,6 +439,7 @@ pub fn configure_builder<R: Runtime>(builder: Builder<R>, state: AppState) -> Bu
     builder
         .manage(state)
         .manage(crate::owned::OwnedGateway::new())
+        .manage(TurnLedger::default())
         .invoke_handler(move |invoke| {
             match invoke.message.command() {
                 "connect_gateway" => {
@@ -406,6 +467,11 @@ pub fn configure_builder<R: Runtime>(builder: Builder<R>, state: AppState) -> Bu
                         cancel_turn(app, args.session_id)
                     });
                 }
+                "session_settings" => dispatch_async(invoke, settings::session_settings),
+                "update_session_settings" => {
+                    dispatch_async(invoke, settings::update_session_settings);
+                }
+                "save_provider_key" => dispatch_async(invoke, settings::save_provider_key),
                 _ => return dispatch_sync_command(invoke),
             }
             true
@@ -417,5 +483,13 @@ pub fn configure_builder<R: Runtime>(builder: Builder<R>, state: AppState) -> Bu
 mod tests;
 
 #[cfg(test)]
+#[path = "background_ipc_tests.rs"]
+mod background_tests;
+
+#[cfg(test)]
 #[path = "ipc_mode_tests.rs"]
 mod mode_tests;
+
+#[cfg(test)]
+#[path = "ipc_recovery_tests.rs"]
+mod recovery_tests;

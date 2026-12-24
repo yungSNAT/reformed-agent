@@ -569,6 +569,63 @@ mod tests {
     }
 
     #[test]
+    fn completions_popup_marks_the_selected_command_without_colour() {
+        let rendered = rendered_frame(92, 23, |frame, colors| {
+            render_completions_popup(
+                frame,
+                &[
+                    "/clear-queue".to_string(),
+                    "/dump-format".to_string(),
+                    "/fixture".to_string(),
+                ],
+                Some(1),
+                Rect::new(0, 0, 92, 20),
+                Rect::new(0, 19, 92, 3),
+                colors,
+            );
+        });
+        assert!(rendered.contains("│  /clear-queue"));
+        assert!(rendered.contains("│  /fixture"));
+        // The mark must not cut the end of the longest description.
+        assert!(rendered
+            .contains("│▶ /dump-format       Show concrete transcript snapshot schema  │"));
+        assert_eq!(rendered.matches('▶').count(), 1);
+    }
+
+    #[test]
+    fn completions_popup_keeps_each_row_on_one_line() {
+        let popup = |commands: &[&str], selected| {
+            let commands: Vec<String> = commands.iter().map(ToString::to_string).collect();
+            rendered_frame(38, 23, |frame, colors| {
+                render_completions_popup(
+                    frame,
+                    &commands,
+                    Some(selected),
+                    Rect::new(0, 0, 38, 20),
+                    Rect::new(0, 19, 38, 3),
+                    colors,
+                );
+            })
+        };
+        let full = popup(&["/model why-not --max-output-cost"], 0);
+        assert!(full.contains("│▶ /model why-not --max-output-cost│"));
+        // A longer list has a scrollbar in the last column, so the same row is cut.
+        let scrolled = popup(&["/model why-not --max-output-cost"; 12], 0);
+        assert_eq!(scrolled.matches("--max-output-co…").count(), 10);
+
+        // Wide characters take 2 columns, so the first row must not push out the second.
+        let wide = popup(
+            &[
+                "/handoff 界界界界界界界界abcdefgh",
+                "/handoff 界界界界界界界界abcdefgi",
+            ],
+            1,
+        );
+        assert_eq!(wide.matches('▶').count(), 1);
+        assert_eq!(wide.matches('…').count(), 2);
+    }
+
+    #[test]
     fn completions_popup_scrolls_to_the_current_match() {
         let commands = (0..12)
             .map(|n| format!("/fixture-{n:02}"))
@@ -943,6 +1000,10 @@ mod tests {
     include!("tests/modal_runtime_contract.rs");
     #[cfg(unix)]
     include!("tests/input_navigation_contract.rs");
+    #[cfg(unix)]
+    include!("tests/backtrack_contract.rs");
+    #[cfg(unix)]
+    include!("tests/backtrack_rewind_contract.rs");
 
     #[test]
     fn test_animated_processing_bar_width_and_motion() {
@@ -1749,21 +1810,44 @@ mod tests {
     }
 
     #[test]
-    fn test_render_assistant_markdown_lines_enforces_default_language_gate() {
+    fn assistant_markdown_preserves_unicode_unless_ascii_is_requested() {
+        if !crate::isolated_test_profile::enter(
+            "tui::tests::assistant_markdown_preserves_unicode_unless_ascii_is_requested",
+        ) {
+            return;
+        }
         let theme = Theme::default_theme();
         let colors = theme.colors.to_ratatui_colors();
         let styles = theme.resolved_styles();
-        let content = "to=functions.memory 天安中彩樣\nregular line 大家好";
-        let lines = render_assistant_markdown_lines(content, &styles, &colors);
-        let joined = lines
-            .iter()
-            .map(Line::to_string)
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(joined.contains("internal orchestration scaffold hidden"));
-        assert!(!joined.contains('天'));
-        assert!(!joined.contains('大'));
-        assert!(joined.contains("regular line"));
+        let reply =
+            "Chào bạn! Mình biết tiếng Việt và có thể trả lời bạn bằng tiếng Việt bình thường.";
+        let content = format!(
+            "to=functions.memory 天安中彩樣\n{reply}\nregular line 大家好\ntie\u{302}\u{301}ng\nA\u{1b}B\u{9b}C"
+        );
+        let render = || {
+            render_assistant_markdown_lines(&content, &styles, &colors)
+                .iter()
+                .map(|line| line.to_string().trim().to_owned())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let unicode = render();
+        assert!(unicode.contains(reply), "{unicode}");
+        assert!(unicode.contains("regular line 大家好"));
+        assert!(unicode.contains("tie\u{302}\u{301}ng"));
+        assert!(unicode.contains("A B C"));
+
+        std::env::set_var("HERMES_TUI_STRICT_DEFAULT_LANGUAGE", "true");
+        let strict = render();
+        assert!(strict.contains("regular line"));
+        assert!(!strict.contains('大'));
+        assert!(!strict.contains('ệ'));
+        for text in [unicode, strict] {
+            assert!(text.contains("internal orchestration scaffold hidden"));
+            assert!(!text.contains("to=functions.memory"));
+            assert!(!text.contains('天'));
+            assert!(!text.contains(['\u{1b}', '\u{9b}']));
+        }
     }
 
     #[test]

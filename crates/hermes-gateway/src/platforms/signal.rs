@@ -11,11 +11,13 @@ use tokio::sync::Notify;
 use tracing::{debug, info, warn};
 
 use hermes_core::errors::GatewayError;
-use hermes_core::traits::{ParseMode, PlatformAdapter};
+use hermes_core::traits::{image_fallback_text, ParseMode, PlatformAdapter};
 
 use crate::adapter::{AdapterProxyConfig, BasePlatformAdapter};
 use crate::platforms::helpers::download_media_url;
+use crate::platforms::send_limit::platform_wait;
 use crate::platforms::signal_rate_limit;
+use crate::platforms::unconfirmed::{describe_lost_reply, may_have_arrived};
 
 // ---------------------------------------------------------------------------
 // Incoming message types
@@ -178,12 +180,14 @@ impl SignalAdapter {
         let b64 = base64::engine::general_purpose::STANDARD.encode(file_bytes);
 
         let started = Instant::now();
-        let waited = {
+        let waited = platform_wait(async {
             let mut scheduler = scheduler.lock().await;
-            scheduler.acquire(1).await.map_err(|err| {
-                GatewayError::SendFailed(format!("Signal attachment scheduler error: {err}"))
-            })?
-        };
+            scheduler.acquire(1).await
+        })
+        .await
+        .map_err(|err| {
+            GatewayError::SendFailed(format!("Signal attachment scheduler error: {err}"))
+        })?;
         if waited >= signal_rate_limit::SIGNAL_BATCH_PACING_NOTICE_THRESHOLD {
             let waited_fmt = signal_rate_limit::format_wait(waited);
             debug!(
@@ -206,7 +210,9 @@ impl SignalAdapter {
             .json(&body)
             .send()
             .await
-            .map_err(|e| GatewayError::SendFailed(format!("Signal attachment send failed: {e}")))?;
+            .map_err(|e| {
+                GatewayError::SendFailed(describe_lost_reply("Signal attachment send failed", e))
+            })?;
 
         if !resp.status().is_success() {
             let text = resp.text().await.unwrap_or_default();
@@ -467,13 +473,6 @@ pub fn markdown_to_signal(text: &str) -> (String, Vec<String>) {
     (out, styles)
 }
 
-fn image_fallback_text(image_url: &str, caption: Option<&str>) -> String {
-    match caption.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(c) => format!("{c}\n{image_url}"),
-        None => image_url.to_string(),
-    }
-}
-
 #[async_trait]
 impl PlatformAdapter for SignalAdapter {
     async fn start(&self) -> Result<(), GatewayError> {
@@ -561,6 +560,7 @@ impl PlatformAdapter for SignalAdapter {
             .await
         {
             Ok(()) => Ok(()),
+            Err(err) if may_have_arrived(&err) => Err(err),
             Err(err) => {
                 warn!(
                     image_url = %image_url,
@@ -585,6 +585,8 @@ impl PlatformAdapter for SignalAdapter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::link_fallback_tests::check_link_fallback;
+    use crate::platforms::send_limit::{counted_from, limit_send};
     use serde_json::json;
     use wiremock::matchers::{body_partial_json, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -871,10 +873,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_image_that_may_have_arrived_is_not_repeated_as_a_link() {
+        check_link_fallback("/v2/send", "/v2/send", |api_url, proxy| {
+            SignalAdapter::new(SignalConfig {
+                phone_number: "+15551234567".into(),
+                api_url,
+                proxy,
+            })
+            .unwrap()
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_wait_for_the_attachment_rate_starts_the_send_limit_again() {
+        let server = MockServer::start().await;
+        Mock::given(path("/v2/send"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
+        let mut adapter = SignalAdapter::new(SignalConfig {
+            phone_number: "+15551234567".into(),
+            api_url: server.uri(),
+            proxy: AdapterProxyConfig::default(),
+        })
+        .unwrap();
+        adapter.client = Client::builder().no_proxy().build().unwrap();
+        let scheduler =
+            tokio::sync::Mutex::new(signal_rate_limit::SignalAttachmentScheduler::default());
+        let send = async {
+            let began = counted_from();
+            let sent = adapter
+                .send_file_bytes_with_scheduler("+1", b"x", None, &scheduler)
+                .await;
+            sent.unwrap();
+            assert!(counted_from() > began);
+            Ok(())
+        };
+        limit_send(send).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn signal_receive_edit_send_file_and_scheduler_error_paths() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
+        let reserved = tokio::net::TcpSocket::new_v4().expect("socket");
+        reserved
+            .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+            .expect("bind");
+        let port = reserved.local_addr().unwrap().port();
+        // macOS drops, not refuses, a connection to a port that is not listening.
+        #[cfg(target_os = "macos")]
+        drop(reserved);
         let closed = SignalAdapter::new(SignalConfig {
             phone_number: "+15551234567".into(),
             api_url: format!("http://127.0.0.1:{port}"),
@@ -999,9 +1047,14 @@ mod tests {
         span.follows_from(tracing::span::Id::from_u64(1));
         let _enter = span.enter();
 
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
+        let reserved = tokio::net::TcpSocket::new_v4().expect("socket");
+        reserved
+            .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+            .expect("bind");
+        let port = reserved.local_addr().unwrap().port();
+        // macOS drops, not refuses, a connection to a port that is not listening.
+        #[cfg(target_os = "macos")]
+        drop(reserved);
         let closed = SignalAdapter::new(SignalConfig {
             phone_number: "+15551234567".into(),
             api_url: format!("http://127.0.0.1:{port}"),

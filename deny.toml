@@ -1,7 +1,7 @@
 # Policy for `cargo deny check` (.github/workflows/audit.yml, job `deny`).
 # Scope: the Rust workspace in Cargo.lock. The ui-tui and website npm trees are
-# audited separately by the `npm` job. See .cargo/audit.toml for the 3 transitive
-# maintenance advisories and .github/workflows/audit.yml for their scope.
+# audited separately by the `npm` job. The desktop app in desktop/ has its own
+# lockfile and desktop/deny.toml; the `deny` job checks both.
 
 [graph]
 all-features = true
@@ -49,6 +49,13 @@ exceptions = [
 multiple-versions = "warn"
 wildcards = "allow"
 highlight = "all"
+# zbus 5 and its crates carry maintenance advisories; nothing here may depend on them.
+deny = [
+    { crate = "zbus", reason = "Avoid zbus 5 maintenance advisories" },
+    { crate = "zbus_names", reason = "Avoid zbus 5 maintenance advisories" },
+    { crate = "zvariant", reason = "Avoid zbus 5 maintenance advisories" },
+    { crate = "zvariant_derive", reason = "Avoid zbus 5 maintenance advisories" },
+]
 
 [sources]
 unknown-registry = "deny"

@@ -11,10 +11,12 @@ use tokio_tungstenite::tungstenite::Message;
 use tracing::{info, warn};
 
 use hermes_core::errors::GatewayError;
-use hermes_core::traits::{ParseMode, PlatformAdapter, SendMessageOptions};
+use hermes_core::traits::{image_fallback_text, ParseMode, PlatformAdapter, SendMessageOptions};
 
 use crate::adapter::{AdapterProxyConfig, BasePlatformAdapter};
 use crate::platforms::helpers::download_media_url;
+use crate::platforms::remote_image::*;
+use crate::platforms::unconfirmed::{describe_lost_reply, may_have_arrived};
 
 #[cfg(test)]
 use std::future::Future;
@@ -147,7 +149,7 @@ impl MattermostAdapter {
             .await
             .map_err(|e| MattermostPostFailure {
                 status: None,
-                body: format!("Mattermost send failed: {e}"),
+                body: describe_lost_reply("Mattermost send failed", e),
             })?;
 
         if !resp.status().is_success() {
@@ -161,7 +163,7 @@ impl MattermostAdapter {
 
         let result: serde_json::Value = resp.json().await.map_err(|e| MattermostPostFailure {
             status: None,
-            body: format!("Mattermost parse failed: {e}"),
+            body: describe_lost_reply("Mattermost parse failed", e),
         })?;
         Ok(result
             .get("id")
@@ -641,72 +643,6 @@ impl MattermostPostFailure {
     }
 }
 
-fn normalized_image_content_type(content_type: Option<&str>) -> Option<String> {
-    let normalized = content_type?
-        .split(';')
-        .next()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())?
-        .to_ascii_lowercase();
-    if normalized.starts_with("image/") {
-        Some(normalized)
-    } else {
-        None
-    }
-}
-
-fn image_extension_from_content_type(content_type: Option<&str>) -> Option<&'static str> {
-    let normalized = normalized_image_content_type(content_type)?;
-    match normalized.as_str() {
-        "image/jpeg" => Some("jpg"),
-        "image/png" => Some("png"),
-        "image/gif" => Some("gif"),
-        "image/webp" => Some("webp"),
-        "image/bmp" => Some("bmp"),
-        "image/tiff" => Some("tiff"),
-        "image/svg+xml" => Some("svg"),
-        "image/heic" => Some("heic"),
-        "image/heif" => Some("heif"),
-        "image/avif" => Some("avif"),
-        _ => None,
-    }
-}
-
-fn remote_image_file_name(image_url: &str, content_type: Option<&str>) -> String {
-    let stripped = image_url
-        .split('#')
-        .next()
-        .unwrap_or(image_url)
-        .split('?')
-        .next()
-        .unwrap_or(image_url)
-        .trim_end_matches('/');
-    let base = stripped.rsplit('/').next().unwrap_or("").trim();
-    let mut file_name = if base.is_empty() {
-        "image".to_string()
-    } else {
-        base.to_string()
-    };
-
-    let has_extension = std::path::Path::new(&file_name)
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some();
-    if !has_extension {
-        let ext = image_extension_from_content_type(content_type).unwrap_or("png");
-        file_name.push('.');
-        file_name.push_str(ext);
-    }
-    file_name
-}
-
-fn image_fallback_text(image_url: &str, caption: Option<&str>) -> String {
-    match caption.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(c) => format!("{c}\n{image_url}"),
-        None => image_url.to_string(),
-    }
-}
-
 fn mattermost_api_path_segment<'a>(label: &str, raw: &'a str) -> Result<&'a str, GatewayError> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
@@ -865,6 +801,7 @@ impl PlatformAdapter for MattermostAdapter {
 
         match send_result {
             Ok(()) => Ok(()),
+            Err(err) if may_have_arrived(&err) => Err(err),
             Err(err) => {
                 warn!(
                     image_url = %image_url,
@@ -889,6 +826,7 @@ impl PlatformAdapter for MattermostAdapter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::link_fallback_tests::check_link_fallback;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn test_adapter() -> MattermostAdapter {
@@ -1089,6 +1027,35 @@ mod tests {
             local.websocket_url(),
             "ws://127.0.0.1:8065/api/v4/websocket"
         );
+    }
+
+    #[tokio::test]
+    async fn an_image_that_may_have_arrived_is_not_repeated_as_a_link() {
+        let path = "/api/v4/posts";
+        check_link_fallback(path, path, |server_url, proxy| {
+            MattermostAdapter::new(MattermostConfig {
+                server_url,
+                proxy,
+                ..test_adapter().config
+            })
+            .unwrap()
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_post_whose_reply_cannot_be_read_may_have_arrived() {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::path("/api/v4/posts"))
+            .respond_with(wiremock::ResponseTemplate::new(201).set_body_string("<html>"))
+            .mount(&server)
+            .await;
+        let mut adapter = test_adapter();
+        adapter.config.server_url = server.uri();
+        adapter.client = Client::builder().no_proxy().build().unwrap();
+        let error = adapter.send_text("channel7", "Hello").await.unwrap_err();
+        assert!(may_have_arrived(&error), "{error}");
+        assert!(error.to_string().contains("Mattermost parse failed: "));
     }
 
     #[tokio::test]

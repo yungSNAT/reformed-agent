@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use hermes_core::AgentError;
+use hermes_core::{secret_values::json_error_at, AgentError};
 use hermes_cron::CronCompletionEvent;
 use serde::{Deserialize, Serialize};
 
@@ -27,8 +27,9 @@ pub fn load_webhook_store(path: &Path) -> Result<WebhookStore, AgentError> {
     }
     let raw = std::fs::read_to_string(path)
         .map_err(|e| AgentError::Io(format!("read {}: {}", path.display(), e)))?;
+    // serde's own message would quote an address it could not use.
     serde_json::from_str(&raw)
-        .map_err(|e| AgentError::Io(format!("parse {}: {}", path.display(), e)))
+        .map_err(|e| AgentError::Io(format!("parse {}: {}", path.display(), json_error_at(&e))))
 }
 
 pub fn save_webhook_store(path: &Path, store: &WebhookStore) -> Result<(), AgentError> {
@@ -54,8 +55,10 @@ pub async fn deliver_cron_completion_to_webhooks(
         .await
         .map_err(|e| AgentError::Io(format!("read {}: {}", webhooks_json.display(), e)))?;
 
-    let store: WebhookStore = serde_json::from_str(&raw)
-        .map_err(|e| AgentError::Io(format!("parse {}: {}", webhooks_json.display(), e)))?;
+    let store: WebhookStore = serde_json::from_str(&raw).map_err(|e| {
+        let at = json_error_at(&e);
+        AgentError::Io(format!("parse {}: {at}", webhooks_json.display()))
+    })?;
 
     if store.webhooks.is_empty() {
         let path = webhooks_json.display();
@@ -64,17 +67,19 @@ pub async fn deliver_cron_completion_to_webhooks(
     }
 
     for w in store.webhooks {
+        let origin = hermes_core::redact_url_origin(&w.url);
         match client.post(&w.url).json(&body).send().await {
             Ok(resp) if resp.status().is_success() => {
-                tracing::info!(url = %w.url, id = %w.id, "cron completion webhook delivered");
+                tracing::info!(url = %origin, id = %w.id, "cron completion webhook delivered");
             }
             Ok(resp) => {
                 let status = resp.status();
-                tracing::warn!(url = %w.url, id = %w.id, status = %status, "cron completion webhook non-success response");
+                tracing::warn!(url = %origin, id = %w.id, status = %status, "cron completion webhook non-success response");
             }
             Err(e) => {
+                let e = e.without_url();
                 tracing::warn!(
-                    url = %w.url,
+                    url = %origin,
                     id = %w.id,
                     "cron completion webhook request failed: {e}"
                 );
@@ -142,6 +147,7 @@ pub async fn send_signed_webhook_test(
 
 async fn read_bounded_webhook_test_response(
     mut resp: reqwest::Response,
+    origin: &str,
     max_bytes: usize,
 ) -> Result<String, AgentError> {
     if resp
@@ -153,11 +159,12 @@ async fn read_bounded_webhook_test_response(
         )));
     }
     let mut buf = Vec::new();
-    while let Some(chunk) = resp
-        .chunk()
-        .await
-        .map_err(|e| AgentError::Io(format!("webhook test response read: {}", e.without_url())))?
-    {
+    while let Some(chunk) = resp.chunk().await.map_err(|e| {
+        AgentError::Io(format!(
+            "webhook test response read from {origin}: {}",
+            e.without_url()
+        ))
+    })? {
         if chunk.len() > max_bytes.saturating_sub(buf.len()) {
             return Err(AgentError::Io(format!(
                 "webhook test response exceeded maximum size of {max_bytes} bytes"
@@ -174,6 +181,7 @@ async fn send_signed_webhook_test_with_client(
     signature: &str,
     body: String,
 ) -> Result<(reqwest::StatusCode, String), AgentError> {
+    let origin = hermes_core::redact_url_origin(target_url);
     let resp = client
         .post(target_url)
         .header("Content-Type", "application/json")
@@ -182,15 +190,20 @@ async fn send_signed_webhook_test_with_client(
         .body(body)
         .send()
         .await
-        .map_err(|e| AgentError::Io(format!("webhook test send: {}", e.without_url())))?;
+        .map_err(|e| {
+            AgentError::Io(format!(
+                "webhook test send to {origin}: {}",
+                e.without_url()
+            ))
+        })?;
     let status = resp.status();
     if status.is_redirection() {
         return Err(AgentError::Io(format!(
-            "webhook test refused redirect ({status}) from {}",
-            resp.url().origin().ascii_serialization()
+            "webhook test refused redirect ({status}) from {origin}"
         )));
     }
-    let text = read_bounded_webhook_test_response(resp, MAX_WEBHOOK_TEST_RESPONSE_BYTES).await?;
+    let text =
+        read_bounded_webhook_test_response(resp, &origin, MAX_WEBHOOK_TEST_RESPONSE_BYTES).await?;
     Ok((status, text))
 }
 
@@ -248,11 +261,14 @@ mod tests {
             .expect(1)
             .mount(&server)
             .await;
-        let unused_port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        let reserved = tokio::net::TcpSocket::new_v4().expect("socket");
+        reserved
+            .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+            .expect("bind");
+        let unused_port = reserved.local_addr().unwrap().port();
+        // macOS drops, not refuses, a connection to a port that is not listening.
+        #[cfg(target_os = "macos")]
+        drop(reserved);
         let store = WebhookStore {
             webhooks: vec![
                 WebhookRecord {

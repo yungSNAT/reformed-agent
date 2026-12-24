@@ -30,6 +30,7 @@ use reqwest::Client;
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use crate::tools::image_gen::{ImageGenBackend, ImageGenCapabilities, ImageGenerateRequest};
@@ -42,6 +43,8 @@ use hermes_core::ToolError;
 /// current upstream `image_generation_tool.py`.
 const DEFAULT_FAL_MODEL_PATH: &str = "fal-ai/flux-2/klein/9b";
 const DEFAULT_FAL_ASPECT_RATIO: &str = "landscape";
+const FAL_UNCONFIGURED: &str =
+    "FAL_KEY not set and Nous-managed fal-queue gateway is not configured.";
 const DEFAULT_CODEX_IMAGE_MODEL: &str = "gpt-image-2-medium";
 const CODEX_IMAGE_API_MODEL: &str = "gpt-image-2";
 const DEFAULT_CODEX_IMAGE_CHAT_MODEL: &str = "gpt-5.5";
@@ -386,7 +389,7 @@ pub struct XaiImageGenConfig {
 /// gateway).
 #[derive(Debug)]
 pub struct FalImageGenBackend {
-    client: Client,
+    client: OnceLock<Client>,
     transport: FalTransport,
     model_path: String,
 }
@@ -396,7 +399,7 @@ impl FalImageGenBackend {
     /// `fal-ai/flux/dev` as the default model.
     pub fn new(api_key: String) -> Self {
         Self {
-            client: Client::new(),
+            client: OnceLock::new(),
             transport: FalTransport::Direct { api_key },
             model_path: DEFAULT_FAL_MODEL_PATH.into(),
         }
@@ -411,13 +414,17 @@ impl FalImageGenBackend {
     /// Construct a managed-mode backend from a resolved gateway config.
     pub fn from_managed(cfg: &ManagedToolGatewayConfig) -> Self {
         Self {
-            client: Client::new(),
+            client: OnceLock::new(),
             transport: FalTransport::Managed {
                 gateway_origin: cfg.gateway_origin.clone(),
                 nous_token: cfg.nous_user_token.clone(),
             },
             model_path: DEFAULT_FAL_MODEL_PATH.into(),
         }
+    }
+
+    fn http_client(&self) -> &Client {
+        self.client.get_or_init(Client::new)
     }
 
     /// Resolve the best-available transport.
@@ -435,9 +442,7 @@ impl FalImageGenBackend {
         if let Some(cfg) = resolve_managed_tool_gateway("fal-queue", ResolveOptions::default()) {
             return Ok(Self::from_managed(&cfg).with_model_path(model_path));
         }
-        Err(ToolError::ExecutionFailed(
-            "FAL_KEY not set and Nous-managed fal-queue gateway is not configured.".into(),
-        ))
+        Err(ToolError::ExecutionFailed(FAL_UNCONFIGURED.into()))
     }
 
     /// Backwards-compatible alias.

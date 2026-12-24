@@ -2,7 +2,9 @@ name: Sonar PR coverage
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, converted_to_draft, ready_for_review]
+    # Omit ready_for_review: promoting a draft keeps the same head SHA already
+    # measured while draft, and CI (ready) supplies or reuses the ready report.
+    types: [opened, synchronize, reopened, converted_to_draft]
 
 permissions:
   contents: read
@@ -26,7 +28,12 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Select Rust changes and check the coverage reader
+      - name: Test coverage script selection
+        run: |
+          if [[ -f scripts/test-sonar-coverage.sh ]]; then
+            bash scripts/test-sonar-coverage.sh
+          fi
+      - name: Select changed sources and check the coverage reader
         id: changes
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -42,7 +49,13 @@ jobs:
           # Reuse a ready merge only for identical trees with no reader changes.
           if [[ "$reader" == false && "$READY_LOCAL" == true ]] && git merge-base --is-ancestor "$BASE_SHA" HEAD; then
             echo 'rust=false' >> "$GITHUB_OUTPUT"
-          elif git diff --quiet "$BASE_SHA...HEAD" -- 'crates/*.rs'; then
+            exit 0
+          fi
+          webview=$(git diff --name-only "$BASE_SHA...HEAD" -- desktop/ui/app.js)
+          if [[ -n "$webview" && -f desktop/ui/app.js ]]; then
+            echo 'webview=true' >> "$GITHUB_OUTPUT"
+          fi
+          if git diff --quiet "$BASE_SHA...HEAD" -- 'crates/*.rs' 'scripts/ci-linux-coverage.sh'; then
             echo 'rust=false' >> "$GITHUB_OUTPUT"
           else
             [[ $? == 1 ]]
@@ -74,7 +87,7 @@ jobs:
             xvfb libegl1 libgl1-mesa-dri libxkbcommon-x11-0 mesa-vulkan-drivers mold clang
           echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang" >> "$GITHUB_ENV"
           echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
-      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         if: steps.changes.outputs.rust == 'true'
         with:
           tool: cargo-llvm-cov@0.9.1,cargo-nextest@0.9.150
@@ -83,19 +96,34 @@ jobs:
         if: steps.changes.outputs.rust == 'true'
         with:
           save-if: "false"
-      # CI (ready) hands this report to Codecov when the head is ready unchanged,
-      # so keep the command and environment the same as its coverage job's.
+      # CI (ready) can reuse this report for an identical merge tree.
       - name: Measure the PR head under the workspace feature set
+        id: measure-head
         if: steps.changes.outputs.rust == 'true'
         env:
-          REFORMED_TEST_REQUIRE_DISPLAY: '1'
-          REFORMED_TEST_REQUIRE_ENGINE: '1'
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          xvfb-run -a cargo llvm-cov nextest --locked --workspace --no-fail-fast \
-            --lcov --output-path coverage-rust.lcov
+          script=scripts/ci-linux-coverage.sh
+          # The workflow runs from the merge, but the checkout can predate the script.
+          if [[ ! -e "$script" ]]; then
+            # Fail on a deletion in this PR instead of silently restoring the script.
+            git diff --quiet "$BASE_SHA...HEAD" -- "$script" || {
+              code=$?
+              if [[ $code == 1 ]]; then
+                echo "::error::The pull request removed $script. Keep it available for Rust coverage." >&2
+              fi
+              exit "$code"
+            }
+            git show "$BASE_SHA:$script" > "$RUNNER_TEMP/ci-linux-coverage.sh"
+            script="$RUNNER_TEMP/ci-linux-coverage.sh"
+          fi
+          bash "$script"
       - name: Include the reader's own coverage
         if: steps.changes.outputs.reader == 'true'
-        run: cat "$RUNNER_TEMP/reader.lcov" >> coverage-rust.lcov
+        run: |
+          # cargo-llvm-cov leaves out the last newline, which would join 2 records.
+          if [[ -f coverage-rust.lcov ]]; then sed -i -e '$a\' coverage-rust.lcov; fi
+          cat "$RUNNER_TEMP/reader.lcov" >> coverage-rust.lcov
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.changes.outputs.rust == 'true' || steps.changes.outputs.reader == 'true'
         with:
@@ -103,3 +131,6 @@ jobs:
           path: coverage-rust.lcov
           if-no-files-found: error
           retention-days: 1
+      # This repository's own action at the running commit, so there is nothing to pin.
+      - uses: $/tests/desktop-ui # nosemgrep: yaml.github-actions.security.third-party-action-not-pinned-to-commit-sha.third-party-action-not-pinned-to-commit-sha
+        if: steps.changes.outputs.webview == 'true'

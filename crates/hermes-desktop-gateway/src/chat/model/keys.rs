@@ -8,9 +8,13 @@ use hermes_config::loader::{
     dotenv_assignment, env_name_key, env_value_round_trips, managed_config_skipped, strip_quotes,
 };
 use hermes_config::managed_config::managed_config_yaml;
+use hermes_core::secret_values;
 
 /// The project `.env`'s folder: the working folder, as start-up reads it.
 pub(super) const PROJECT: &str = "";
+
+/// Largest `.env` file read into memory during key snapshots.
+const MAX_ENV_FILE_BYTES: usize = 1024 * 1024;
 
 /// Key variables changed since start-up by `model.save_key`, `model.disconnect` or
 /// `reload.env`, names as [`env_name_key`] gives them; `None` for a removed one. A turn and the
@@ -38,7 +42,7 @@ pub(in crate::chat) struct Keys {
 /// first of 2 lines), names as [`env_name_key`] gives them: none for a missing file, `None`
 /// for one that cannot be read.
 pub(super) fn env_file_values(dir: &Path) -> Option<HashMap<String, String>> {
-    match std::fs::read_to_string(dir.join(".env")) {
+    match crate::bounded_read::read_bounded_string(&dir.join(".env"), MAX_ENV_FILE_BYTES) {
         Ok(contents) => {
             let mut values = HashMap::new();
             for (name, value) in contents.lines().filter_map(dotenv_assignment) {
@@ -174,10 +178,16 @@ impl Keys {
         self.lock().contains_key(&env_name_key(var))
     }
 
-    /// Sets `var` to `value` (`None` removes it); whether its value changed.
+    /// Sets `var` to `value` (`None` removes it); whether its value changed. The value before and
+    /// the new one are masked in tool results until the process ends ([`secret_values`]), as each
+    /// may still be a live key.
     pub(super) fn set(&self, var: &str, value: Option<String>) -> bool {
         let value = value.filter(|v| !v.trim().is_empty());
-        let changed = self.value(var) != value;
+        let before = self.value(var);
+        for key in before.iter().chain(&value) {
+            secret_values::register(var, key);
+        }
+        let changed = before != value;
         self.lock().insert(env_name_key(var), value);
         changed
     }
@@ -224,4 +234,47 @@ impl Keys {
 pub(super) fn env_write() -> MutexGuard<'static, ()> {
     static WRITE: Mutex<()> = Mutex::new(());
     WRITE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[cfg(test)]
+mod sec_tests {
+    use super::*;
+
+    #[test]
+    fn env_file_values_rejects_oversized_and_follows_symlinked_env_files() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join(".env"),
+            "A=".to_string() + &"x".repeat(MAX_ENV_FILE_BYTES),
+        )
+        .expect("write huge env");
+        assert_eq!(env_file_values(dir.path()), None);
+
+        #[cfg(unix)]
+        {
+            let link_dir = tempfile::tempdir().expect("tempdir");
+            let target = link_dir.path().join("real.env");
+            std::fs::write(&target, "SECRET_KEY=value\n").expect("write target");
+            std::os::unix::fs::symlink(&target, link_dir.path().join(".env"))
+                .expect("symlink .env");
+            assert_eq!(
+                env_file_values(link_dir.path()),
+                Some(HashMap::from([(
+                    env_name_key("SECRET_KEY"),
+                    "value".to_string()
+                )]))
+            );
+        }
+    }
+
+    #[test]
+    fn env_file_values_reads_a_file_of_many_kib() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let padding = "x".repeat(64 * 1024);
+        std::fs::write(dir.path().join(".env"), format!("A=1\n# {padding}\n")).expect("write env");
+        assert_eq!(
+            env_file_values(dir.path()),
+            Some(HashMap::from([(env_name_key("A"), "1".to_string())]))
+        );
+    }
 }

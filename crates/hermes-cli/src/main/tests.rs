@@ -388,11 +388,9 @@ mod tests {
 
         // With an adapter registered, the approval notification sends (`Ok(()) => true`),
         // returns the approval-required error, and leaves a pending request that deny() resolves.
+        let (delivery_tx, mut delivery_rx) = tokio::sync::mpsc::unbounded_channel();
         gateway
-            .register_adapter(
-                "telegram",
-                Arc::new(ApiServerAdapter::new(ApiServerConfig::default())),
-            )
+            .register_adapter("telegram", Arc::new(DeliveryRecorder(delivery_tx)))
             .await;
         let err = tokio::time::timeout(
             std::time::Duration::from_secs(5),
@@ -411,6 +409,9 @@ mod tests {
             gateway_approval::deny("telegram:cli-turn", "4242"),
             Resolution::Resolved
         );
+
+        let (recipient, _, _) = delivery_rx.try_recv().expect("approval notification");
+        assert_eq!(recipient, "cli-turn");
 
         let mut without_generation = ctx("telegram", "4242");
         without_generation.session_generation = None;
@@ -654,6 +655,36 @@ mod tests {
         assert_eq!(cfg.auth_token.as_deref(), Some("platform-token"));
     }
 
+    #[cfg(feature = "gateway-api-server")]
+    #[test]
+    fn api_server_token_reference_in_config_yaml_expands() {
+        if !crate::isolated_test_profile::enter(
+            "tests::api_server_token_reference_in_config_yaml_expands",
+        ) {
+            return;
+        }
+        let home = hermes_home();
+        std::fs::write(home.join(".env"), "API_SERVER_KEY=from-env-file\n").unwrap();
+        std::fs::write(
+            home.join("config.yaml"),
+            "platforms:\n  api_server:\n    port: 9123\n    auth_token: ${API_SERVER_KEY}\n",
+        )
+        .unwrap();
+
+        let adapter_config =
+            || build_api_server_config(&load_config(None).unwrap().platforms["api_server"]);
+        let cfg = adapter_config();
+        assert_eq!(cfg.port, 9123);
+        assert_eq!(cfg.auth_token.as_deref(), Some("from-env-file"));
+
+        std::fs::remove_file(home.join(".env")).unwrap();
+        std::env::set_var("API_SERVER_KEY", "from-environment");
+        assert_eq!(
+            adapter_config().auth_token.as_deref(),
+            Some("from-environment")
+        );
+    }
+
     #[test]
     fn cron_deliver_config_preserves_chat_id_and_telegram_thread_env() {
         let _guard = env_lock();
@@ -754,6 +785,41 @@ mod tests {
     }
 
     #[test]
+    fn cron_uses_the_matrix_room_saved_by_setup() {
+        let _guard = env_lock();
+        let before: std::collections::HashMap<_, _> = std::env::vars_os().collect();
+        for name in cron_home_channel_env_vars("matrix") {
+            std::env::remove_var(name);
+        }
+        let mut config = hermes_config::GatewayConfig::default();
+        config
+            .platforms
+            .entry("matrix".to_string())
+            .or_default()
+            .extra
+            .insert(
+                "room_id".to_string(),
+                serde_json::json!("!saved:example.invalid"),
+            );
+
+        hermes_cli::config_env::hydrate_env_from_config(&config);
+        let saved = cron_home_channel_for_platform("matrix");
+        std::env::set_var("MATRIX_HOME_ROOM", "!chosen:example.invalid");
+        let chosen = cron_home_channel_for_platform("matrix");
+
+        for (name, _) in std::env::vars_os().filter(|(name, _)| !before.contains_key(name)) {
+            std::env::remove_var(name);
+        }
+        for name in cron_home_channel_env_vars("matrix") {
+            if let Some(value) = before.get(std::ffi::OsStr::new(name)) {
+                std::env::set_var(name, value);
+            }
+        }
+        assert_eq!(saved.as_deref(), Some("!saved:example.invalid"));
+        assert_eq!(chosen.as_deref(), Some("!chosen:example.invalid"));
+    }
+
+    #[test]
     fn cron_platform_delivery_text_uses_full_output_and_suppresses_silent() {
         let mut job = hermes_cron::CronJob::new("0 * * * *", "ping");
         job.deliver = Some(hermes_cron::DeliverConfig {
@@ -800,7 +866,7 @@ mod tests {
         assert_eq!(cron_platform_delivery_text(&silent), None);
     }
 
-    struct CronDeliveryRecorder(
+    struct DeliveryRecorder(
         tokio::sync::mpsc::UnboundedSender<(
             String,
             String,
@@ -809,7 +875,7 @@ mod tests {
     );
 
     #[async_trait::async_trait]
-    impl hermes_gateway::PlatformAdapter for CronDeliveryRecorder {
+    impl hermes_gateway::PlatformAdapter for DeliveryRecorder {
         async fn start(&self) -> Result<(), hermes_gateway::GatewayError> {
             Ok(())
         }
@@ -870,7 +936,7 @@ mod tests {
         let gateway = make_gateway();
         let (delivery_tx, mut deliveries) = tokio::sync::mpsc::unbounded_channel();
         gateway
-            .register_adapter("telegram", Arc::new(CronDeliveryRecorder(delivery_tx)))
+            .register_adapter("telegram", Arc::new(DeliveryRecorder(delivery_tx)))
             .await;
 
         let mut job = hermes_cron::CronJob::new("0 * * * *", "check inventory");
@@ -1606,6 +1672,8 @@ mod tests {
     include!("tests/uninstall.rs");
 
     include!("tests/storage_cli_contract.rs");
+
+    include!("tests/runtime_startup.rs");
 
     mod env_profile_diagnostics;
 }

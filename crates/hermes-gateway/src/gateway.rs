@@ -12,7 +12,6 @@
 use jiff::Timestamp;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
@@ -22,7 +21,7 @@ use tracing::{debug, error, info, warn};
 use hermes_config::{normalize_service_tier, DisplayConfig, QuickCommandConfig};
 use hermes_core::errors::GatewayError;
 use hermes_core::subprocess::CommandNoWindowExt;
-use hermes_core::traits::{ParseMode, PlatformAdapter, SendMessageOptions};
+use hermes_core::traits::{image_fallback_text, ParseMode, PlatformAdapter, SendMessageOptions};
 use hermes_core::types::{Message, MessageRole};
 use hermes_intelligence::{
     build_model_switch_preflight_warning as format_model_switch_preflight_warning,
@@ -42,6 +41,8 @@ use crate::dm::{DmDecision, DmManager};
 use crate::hooks::{HookEvent, HookRegistry};
 use crate::media::validate_media_delivery_path;
 use crate::platforms::helpers::{extract_inline_images, extract_media_markers};
+use crate::platforms::send_limit::limit_send;
+use crate::platforms::unconfirmed::may_have_arrived;
 use crate::session::{
     Session, SessionAdmission, SessionGeneration, SessionManager, SessionTransition,
 };
@@ -174,19 +175,28 @@ pub struct IncomingMessage {
 }
 
 /// Sender metadata carried by platform adapters when routing a message.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IncomingSender {
     /// True when the source user is a bot/webhook account.
     pub is_bot: bool,
+    /// True when the user forwarded the message, or sent it through an inline bot,
+    /// rather than writing it. Its text goes to the agent and is never a command.
+    pub is_forwarded: bool,
 }
 
 impl IncomingSender {
     pub fn human() -> Self {
-        Self { is_bot: false }
+        Self {
+            is_bot: false,
+            is_forwarded: false,
+        }
     }
 
     pub fn bot() -> Self {
-        Self { is_bot: true }
+        Self {
+            is_bot: true,
+            ..Self::human()
+        }
     }
 }
 
@@ -562,6 +572,7 @@ include!("gateway/slash_command_methods.rs");
 
 include!("gateway/routing_send.rs");
 mod agent_turn;
+mod native_send;
 mod reply_recovery_methods;
 #[cfg(test)]
 use reply_recovery_methods::*;
@@ -569,6 +580,10 @@ use reply_recovery_methods::*;
 #[cfg(test)]
 #[path = "gateway/tests/routing_send_contracts.rs"]
 mod routing_send_tests;
+
+#[cfg(test)]
+#[path = "gateway/tests/stop_all.rs"]
+mod stop_all_tests;
 
 #[cfg(test)]
 mod tests;

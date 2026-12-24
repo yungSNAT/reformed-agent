@@ -327,7 +327,9 @@ async fn provider_errors_identify_http_status_invalid_json_and_embedded_error_co
         ),
         (
             "/code/responses",
-            ResponseTemplate::new(200).set_body_json(json!({"error": {"code": "model_inactive"}})),
+            ResponseTemplate::new(200).set_body_json(json!({
+                "error": {"code": "model_inactive", "message": "secret-upstream-token"}
+            })),
         ),
         (
             "/v1/search",
@@ -347,14 +349,16 @@ async fn provider_errors_identify_http_status_invalid_json_and_embedded_error_co
     }
 
     let root = server.uri();
-    assert_eq!(
-        execution_error(
-            parallel_at(&format!("{root}/status"))
-                .extract(ARTICLE_URL, false)
-                .await
-        ),
-        "Parallel API error (429 Too Many Requests): quota exhausted"
+    let parallel_status_err = execution_error(
+        parallel_at(&format!("{root}/status"))
+            .extract(ARTICLE_URL, false)
+            .await,
     );
+    assert_eq!(
+        parallel_status_err,
+        "Parallel API error (HTTP 429): rate limit or quota reached, retry later"
+    );
+    assert!(!parallel_status_err.contains("quota exhausted"));
     assert!(
         execution_error(parallel_at(&root).extract(ARTICLE_URL, false).await)
             .starts_with("Failed to parse Parallel response:")
@@ -369,7 +373,7 @@ async fn provider_errors_identify_http_status_invalid_json_and_embedded_error_co
                 .search("weather", 1, None)
                 .await
         ),
-        "xAI returned an error: model_inactive"
+        "xAI web search returned an error"
     );
 
     let search = FirecrawlSearchBackend {
@@ -384,6 +388,54 @@ async fn provider_errors_identify_http_status_invalid_json_and_embedded_error_co
     };
     assert!(execution_error(extract.extract(ARTICLE_URL, false).await)
         .starts_with("Failed to parse Firecrawl response:"));
+
+    for (route, code) in [
+        ("/err/responses", 502),
+        ("/err/v1/search", 503),
+        ("/err/v1/scrape", 500),
+    ] {
+        Mock::given(method("POST"))
+            .and(path(route))
+            .respond_with(ResponseTemplate::new(code).set_body_string("secret-upstream-token"))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    let err_root = format!("{root}/err");
+    let xai_err = execution_error(xai_at(&err_root).search("weather", 1, None).await);
+    assert_eq!(
+        xai_err,
+        "xAI web search API error (HTTP 502): provider fault, retry later"
+    );
+    assert!(!xai_err.contains("secret-upstream-token"));
+
+    let fc_search_err = execution_error(
+        FirecrawlSearchBackend {
+            client: local_client(),
+            transport: direct_at(&err_root),
+        }
+        .search("weather", 1, None)
+        .await,
+    );
+    assert_eq!(
+        fc_search_err,
+        "Firecrawl search API error (HTTP 503): provider fault, retry later"
+    );
+    assert!(!fc_search_err.contains("secret-upstream-token"));
+
+    let fc_extract_err = execution_error(
+        FirecrawlExtractBackend {
+            client: local_client(),
+            transport: direct_at(&err_root),
+        }
+        .extract(ARTICLE_URL, false)
+        .await,
+    );
+    assert_eq!(
+        fc_extract_err,
+        "Firecrawl API error (HTTP 500): provider fault, retry later"
+    );
+    assert!(!fc_extract_err.contains("secret-upstream-token"));
 }
 
 #[tokio::test]
@@ -562,7 +614,7 @@ async fn isolated_environment_configuration() {
             &[
                 ("HERMES_WEB_BACKEND", " GrOk "),
                 ("XAI_API_KEY", " xai-env-key "),
-                ("XAI_BASE_URL", " http://[/// "),
+                ("XAI_BASE_URL", " https://eu.api.x.ai/v1/// "),
                 ("HERMES_WEB_XAI_MODEL", " test-model "),
                 (
                     "HERMES_WEB_XAI_ALLOWED_DOMAINS",
@@ -623,7 +675,7 @@ async fn isolated_environment_configuration() {
         "xai" => {
             let backend = XaiWebSearchBackend::from_env().expect("configured xAI backend");
             assert_eq!(backend.api_key, "xai-env-key");
-            assert_eq!(backend.base_url(), "http://[");
+            assert_eq!(backend.base_url(), "https://eu.api.x.ai/v1");
             assert_eq!(backend.model(), "test-model");
             assert_eq!(
                 backend.allowed_domains,
@@ -633,12 +685,7 @@ async fn isolated_environment_configuration() {
             assert_eq!(backend.timeout_secs, XAI_WEB_TIMEOUT_SECS_DEFAULT);
             assert_eq!(search_backend_choice_from_env(), "xai");
             assert_eq!(extract_backend_choice_from_env(), "search-only:xai");
-            assert!(execution_error(
-                search_backend_from_env_or_fallback()
-                    .search("weather", 1, None)
-                    .await
-            )
-            .starts_with("xAI web search request failed:"));
+            let _ = search_backend_from_env_or_fallback();
         }
         "conflicting-domains" => {
             assert_eq!(extract_backend_choice_from_env(), "simple");
@@ -747,4 +794,45 @@ fn ddgs_tavily_crawl_and_firecrawl_managed_constructors() {
     assert_eq!(fc.transport.label(), "managed");
     let fc_search = FirecrawlSearchBackend::from_managed(&managed);
     assert_eq!(fc_search.transport.label(), "managed");
+}
+
+#[tokio::test]
+async fn xai_search_rejects_any_non_null_error_and_accepts_absent_or_null_ones() {
+    let server = MockServer::start().await;
+    for (route, body) in [
+        (
+            "/string/responses",
+            json!({"error": "secret-upstream-token", "output": []}),
+        ),
+        ("/number/responses", json!({"error": 429, "output": []})),
+        ("/false/responses", json!({"error": false, "output": []})),
+        ("/null/responses", json!({"error": null, "output": []})),
+        ("/absent/responses", json!({"output": []})),
+    ] {
+        Mock::given(method("POST"))
+            .and(path(route))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+
+    let root = server.uri();
+    for prefix in ["string", "number", "false"] {
+        let error = execution_error(
+            xai_at(&format!("{root}/{prefix}"))
+                .search("weather", 1, None)
+                .await,
+        );
+        assert_eq!(error, "xAI web search returned an error", "{prefix}");
+    }
+    for prefix in ["null", "absent"] {
+        let out = xai_at(&format!("{root}/{prefix}"))
+            .search("weather", 1, None)
+            .await
+            .unwrap_or_else(|error| panic!("{prefix}: {error:?}"));
+        let out: Value = serde_json::from_str(&out).expect("parse xAI result");
+        assert_eq!(out["provider"], "xai", "{prefix}");
+        assert_eq!(out["results"], json!([]), "{prefix}");
+    }
 }

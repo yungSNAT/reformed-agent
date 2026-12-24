@@ -236,13 +236,13 @@ async fn openrouter_sends_cache_controls_and_reuses_successful_replies() {
     provider.inner = provider
         .inner
         .with_base_url(format!("{}/api/v1", server.uri()));
-    provider.inner.client = Arc::new(Mutex::new(
+    provider.inner.client = Arc::new(Mutex::new(Some(
         reqwest::Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(5))
             .build()
             .unwrap(),
-    ));
+    )));
 
     let model = "openai/gpt-4o";
     let messages = [Message::user(format!("Survey {}", uuid::Uuid::new_v4()))];
@@ -511,10 +511,14 @@ async fn anthropic_provider_covers_rate_limit_stale_refresh_messages_and_parse_e
         .await;
 
     // Stale client refresh on recoverable connect error.
-    let closed_addr = {
-        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        l.local_addr().unwrap()
-    };
+    let reserved = tokio::net::TcpSocket::new_v4().expect("socket");
+    reserved
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("bind");
+    let closed_addr = reserved.local_addr().unwrap();
+    // macOS drops, not refuses, a connection to a port that is not listening.
+    #[cfg(target_os = "macos")]
+    drop(reserved);
     *provider.client_refreshed_at.lock().unwrap() = Instant::now() - Duration::from_secs(600);
     provider
         .maybe_refresh_stale_client(&format!("http://{closed_addr}/"))

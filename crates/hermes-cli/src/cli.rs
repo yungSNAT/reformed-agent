@@ -116,10 +116,10 @@ pub enum CliCommand {
     /// Manage the local Kanban board without starting an interactive session.
     Kanban(KanbanArgs),
 
-    /// Start the dashboard-compatible local HTTP UI/API helper.
+    /// Serve the read-only web dashboard on this machine (127.0.0.1:9119 by default).
     Dashboard(DashboardArgs),
 
-    /// Start the headless dashboard-compatible HTTP API helper.
+    /// Alias of `dashboard`.
     Serve(DashboardArgs),
 
     /// Serve the desktop gateway as the private child of a desktop app.
@@ -615,7 +615,7 @@ pub struct DashboardArgs {
     /// Do not auto-open browser.
     #[arg(long)]
     pub no_open: bool,
-    /// Allow binding to non-localhost.
+    /// No effect yet: the dashboard binds loopback only until it has a password sign-in.
     #[arg(long)]
     pub insecure: bool,
 }
@@ -726,9 +726,11 @@ pub struct SecretsArgs {
 
 #[derive(Debug, Clone, Args)]
 pub struct CronArgs {
-    /// Action: list/create/edit/pause/resume/run/remove/delete/history/status/tick
+    /// Action: list/create/edit/pause/resume/run/remove/delete/history/status/tick/inbox.
+    /// `inbox` lists the results of jobs that deliver to `inbox`.
     pub action: Option<String>,
-    /// Job id (edit/delete/pause/resume/run/history/remove).
+    /// Job id (edit/delete/pause/resume/run/history/remove), or the id of the result to
+    /// print and mark read (inbox).
     pub job_id: Option<String>,
     /// Job id (legacy flag alias).
     #[arg(long)]
@@ -1298,6 +1300,28 @@ pub struct Cli {
 
     #[command(flatten)]
     pub run_limits: RunLimitArgs,
+
+    /// Format query output as text (default), json or ndjson.
+    #[arg(
+        long,
+        global = true,
+        value_name = "FORMAT",
+        value_enum,
+        default_value = "text",
+        hide_possible_values = true,
+        hide_default_value = true
+    )]
+    pub output_format: QueryOutput,
+}
+
+/// Output for a single query, including its tool activity.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
+pub enum QueryOutput {
+    #[default]
+    Text,
+    Json,
+    #[value(alias = "jsonl")]
+    Ndjson,
 }
 
 /// Limits on one query run (`-z` / `chat --query`). A run one of them stops exits 3.
@@ -1331,9 +1355,7 @@ static RUN_LIMITS: std::sync::OnceLock<RunLimitArgs> = std::sync::OnceLock::new(
 
 impl RunLimitArgs {
     /// Make these the limits for query runs in this process, as `--ignore-rules` sets its
-    /// environment variable for the whole process. The first call wins. A process-wide value
-    /// rather than a parameter: one of `handle_cli_chat`'s 5 callers is an OAuth retry no test
-    /// can reach, and a new argument there would be an untested line.
+    /// environment variable for the whole process. The first call wins.
     pub fn install(self) {
         let _ = RUN_LIMITS.set(self);
     }
