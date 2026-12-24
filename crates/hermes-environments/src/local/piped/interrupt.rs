@@ -44,7 +44,7 @@ impl Drop for InterruptGuard {
 /// raised signal ends this process when the handler returns. A listener added
 /// since the guard keeps this handler and calls it on every signal. The signal
 /// is then the listener's, and raising it would call both without end.
-extern "C" fn kill_group_then_self(signal: libc::c_int) {
+pub(super) extern "C" fn kill_group_then_self(signal: libc::c_int) {
     let group = GROUP.load(Ordering::SeqCst);
     // SAFETY: kill, raise and sigaction, which `present_action` calls, are
     // async-signal-safe and touch no memory of ours. `group` is a child's

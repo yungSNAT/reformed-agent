@@ -1446,11 +1446,15 @@ fn scrubbing_survives_a_variable_that_is_not_utf8() {
     ));
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn piped_child_returns_each_pipe_once_and_reports_the_exit_code() {
-    let mut command = TokioCommand::new("/bin/sh");
-    command.args(["-c", "printf out; printf err >&2; exit 7"]);
+    let (shell, script) = if cfg!(windows) {
+        ("cmd", ["/C", "echo out&echo err>&2&exit 7"])
+    } else {
+        ("/bin/sh", ["-c", "echo out; echo err >&2; exit 7"])
+    };
+    let mut command = TokioCommand::new(shell);
+    command.args(script);
     let mut child = piped::PipedChild::spawn(&mut command).unwrap();
     let (stdout, stderr) = child.take_pipes();
     assert!(matches!(child.take_pipes(), (None, None)));
@@ -1458,8 +1462,7 @@ async fn piped_child_returns_each_pipe_once_and_reports_the_exit_code() {
     let mut err = String::new();
     stdout.unwrap().read_to_string(&mut out).await.unwrap();
     stderr.unwrap().read_to_string(&mut err).await.unwrap();
-    assert_eq!(out, "out");
-    assert_eq!(err, "err");
+    assert_eq!((out.trim(), err.trim()), ("out", "err"));
     assert_eq!(child.wait().await.unwrap().code(), Some(7));
 }
 

@@ -49,7 +49,9 @@ impl PipedChild {
     /// Reap the group leader only once its descendants have closed the output pipes.
     pub async fn wait(mut self) -> io::Result<ExitStatus> {
         #[cfg(unix)]
-        if let Some(pid) = self.child.id() {
+        {
+            // Only this method reaps the child, and it takes `self`.
+            let pid = self.child.id().expect("an unreaped child has an ID");
             // As `Child::wait` does, so a command reading stdin can finish.
             drop(self.child.stdin.take());
             process_tree::wait_unreaped(pid).await;

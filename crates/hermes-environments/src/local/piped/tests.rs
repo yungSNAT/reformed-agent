@@ -9,7 +9,7 @@ use rustix::process::{getpid, getsid, kill_process, Pid, Signal};
 use tokio::process::Command;
 use tokio::signal::unix::{signal, SignalKind};
 
-use super::interrupt::{present_action, SIGNALS};
+use super::interrupt::{kill_group_then_self, present_action, SIGNALS};
 use super::PipedChild;
 use crate::local::tests::{child_passed, child_test_command};
 
@@ -147,5 +147,30 @@ async fn a_handled_or_ignored_signal_keeps_its_action() {
         assert_eq!(present_action(libc::SIGINT), Some(action));
         child.wait().await.unwrap();
         assert_eq!(present_action(libc::SIGINT), Some(action));
+    }
+}
+
+#[test]
+fn a_signal_with_its_default_action_is_raised_again() {
+    if std::env::var_os("REFORMED_TEST_CHILD").is_none() {
+        assert!(child_passed(child_test_command(
+            "local::piped::tests::a_signal_with_its_default_action_is_raised_again",
+            &[],
+        )));
+        return;
+    }
+    // SAFETY: an all-zero signal set is valid, and every pointer is to a local.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    unsafe {
+        let mut only: libc::sigset_t = std::mem::zeroed();
+        let mut pending: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut only);
+        libc::sigaddset(&mut only, libc::SIGTERM);
+        // Blocked, the signal waits instead of ending this process.
+        let blocked = libc::pthread_sigmask(libc::SIG_BLOCK, &only, std::ptr::null_mut());
+        assert_eq!(blocked, 0);
+        kill_group_then_self(libc::SIGTERM);
+        libc::sigpending(&mut pending);
+        assert_eq!(libc::sigismember(&pending, libc::SIGTERM), 1);
     }
 }
