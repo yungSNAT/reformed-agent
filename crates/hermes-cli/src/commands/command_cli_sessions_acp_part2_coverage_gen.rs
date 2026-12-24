@@ -343,8 +343,13 @@ fn whatsapp_qr_renders_bridge_formats_and_reports_unavailable_codes() {
         &[
             "Bridge returned HTTP 503",
             "Could not connect to bridge at fixture://",
+            "The command looks for the QR code at fixture://",
+            "/unavailable/qr.",
+            "set 'platforms.whatsapp.bridge_url' in ",
         ],
     );
+    let help = "This command needs a WhatsApp Web bridge that you run yourself.";
+    assert_eq!(output.matches(help).count(), 2);
     assert_eq!(output.matches("Scan this QR code").count(), 3);
     assert!(output.matches("████ ▄▄▄▄▄ █").count() >= 3);
 }

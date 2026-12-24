@@ -38,9 +38,11 @@ mod tests {
             let expected = project.canonicalize().ok();
             assert_eq!(workspace_root(&project), expected, "{selected}");
             // The real login home cannot take a marker, so check it is listed.
-            if let Some(login) = dirs::home_dir().and_then(|home| home.canonicalize().ok()) {
-                assert!(home_dirs().contains(&login), "{selected}");
-            }
+            let login = dirs::home_dir().and_then(|home| home.canonicalize().ok());
+            assert!(
+                login.is_none_or(|login| home_dirs().contains(&login)),
+                "{selected}"
+            );
         }
     }
 }

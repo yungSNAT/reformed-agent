@@ -1,6 +1,7 @@
 //! Tauri v2 managed lifecycle glue for an owned child `reformed desktop-gateway --private`.
 
 use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
 
@@ -9,6 +10,7 @@ use tauri::Emitter;
 use tauri::Manager;
 use tauri::Runtime;
 
+use crate::background::Choice;
 use crate::engine::Clock;
 use crate::engine::Config;
 use crate::engine::EngineState;
@@ -123,14 +125,34 @@ pub(crate) fn start_owned_with_discovery<R: Runtime>(
         return;
     };
     if !state.is_owned_mode() {
+        let config = if state.background == Some(Choice::Keep) {
+            match discover(&home) {
+                Ok(config) => Some(config),
+                Err(reason) => {
+                    publish_if_active(app, "stopped", None, Some(reason));
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         let resolve: Resolve = Arc::new(move || crate::attach::resolve(&home));
-        start_attached_with_clock(app, resolve, None);
+        start_attached_with_clock(app, resolve, None, config);
         return;
     }
     match discover(&home) {
-        Ok(config) => start_owned_with_config(app, config),
+        Ok(config) => match joinable(state.background, home) {
+            Some(resolve) => start_private_or_join(app, config, resolve, None),
+            None => start_owned_with_config(app, config),
+        },
         Err(reason) => publish_if_active(app, "stopped", None, Some(reason)),
     }
+}
+
+/// How to find a running gateway that this window may join. `--private-engine` leaves no choice
+/// in `background`, and it never joins.
+fn joinable(background: Option<Choice>, home: PathBuf) -> Option<Resolve> {
+    background.map(|_| -> Resolve { Arc::new(move || crate::attach::resolve(&home)) })
 }
 
 /// Starts supervising an explicit engine `Config` and wires auto-connect on `Running`.
@@ -154,12 +176,63 @@ pub(crate) fn start_attached_with_clock<R: Runtime>(
     app: &AppHandle<R>,
     resolve: Resolve,
     clock: Option<Arc<dyn Clock>>,
+    config: Option<Config>,
 ) {
     let clock = clock.unwrap_or_else(|| Arc::new(SystemClock(std::time::Instant::now())));
     let attach = Some((Arc::clone(&resolve), Arc::clone(&clock)));
     start_supervised(app, attach, |on_change| {
-        Supervisor::attach(resolve, clock, on_change)
+        let Some(config) = config else {
+            return Supervisor::attach(resolve, clock, on_change);
+        };
+        let handle = app.clone();
+        Supervisor::background(
+            config,
+            resolve,
+            clock,
+            on_change,
+            Box::new(move |reason| {
+                let owned = handle.state::<OwnedGateway>();
+                let mut slot = owned
+                    .inner
+                    .lock()
+                    .expect("owned gateway lock should not be poisoned");
+                slot.attach = None;
+                handle.state::<AppState>().fall_back(reason);
+            }),
+        )
     });
+}
+
+/// Starts a private gateway, or joins the profile's shared gateway when that already runs.
+/// Closing the app never stops a gateway that it joined.
+pub(crate) fn start_private_or_join<R: Runtime>(
+    app: &AppHandle<R>,
+    config: Config,
+    resolve: Resolve,
+    clock: Option<Arc<dyn Clock>>,
+) {
+    let clock = clock.unwrap_or_else(|| Arc::new(SystemClock(std::time::Instant::now())));
+    let attach = (Arc::clone(&resolve), Arc::clone(&clock));
+    let handle = app.clone();
+    let joined = Box::new(move || record_join(&handle, attach));
+    start_supervised(app, None, |on_change| {
+        Supervisor::private_or_join(config, resolve, clock, on_change, joined)
+    });
+}
+
+/// Records that this window joined a running gateway, unless the person connected elsewhere or
+/// closed the app during the look-up.
+fn record_join<R: Runtime>(app: &AppHandle<R>, attach: (Resolve, Arc<dyn Clock>)) {
+    let owned = app.state::<OwnedGateway>();
+    let mut slot = owned
+        .inner
+        .lock()
+        .expect("owned gateway lock should not be poisoned");
+    if slot.stopped {
+        return;
+    }
+    slot.attach = Some(attach);
+    app.state::<AppState>().join_shared();
 }
 
 fn start_supervised<R: Runtime>(

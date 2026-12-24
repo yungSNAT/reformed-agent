@@ -123,6 +123,18 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The desktop app refuses an engine of another version, and desktop/ is a
+      # separate workspace that does not inherit the workspace version.
+      - name: Desktop app version matches the workspace
+        run: |
+          ws=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          app=$(sed -n '/^\[package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' desktop/Cargo.toml)
+          lock=$(grep -A1 '^name = "reformed-desktop-tauri"$' desktop/Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')
+          echo "workspace ${ws:-missing}, desktop/Cargo.toml ${app:-missing}, desktop/Cargo.lock ${lock:-missing}"
+          if [ -z "$ws" ] || [ "$app" != "$ws" ] || [ "$lock" != "$ws" ]; then
+            echo "::error file=desktop/Cargo.toml::Set the desktop app version to $ws in desktop/Cargo.toml and desktop/Cargo.lock."
+            exit 1
+          fi
       - name: Docs/metadata fast-pass check
         if: env.RUN_FULL != 'true'
         run: |

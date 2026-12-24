@@ -262,8 +262,8 @@ async fn integrations_usage_and_snapshot_error_need_no_network() {
         &[("CONTEXTLATTICE_ORCHESTRATOR_URL", "not-a-url")],
         |_, output| {
             assert_eq!(output.len(), 2);
-            assert!(output[0].contains("contextlattice_url: not-a-url\n"));
-            assert!(output[0].contains("probe: WARN (not-a-url/health error="));
+            assert!(output[0].contains("contextlattice_url: <invalid-url>\n"));
+            assert!(output[0].contains("probe: WARN (<invalid-url>/health error="));
             assert_eq!(
                 output[1],
                 "Usage: /integrations [status|all|auth|providers|gateway|memory|repair|snapshot]"

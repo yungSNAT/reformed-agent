@@ -726,9 +726,11 @@ pub struct SecretsArgs {
 
 #[derive(Debug, Clone, Args)]
 pub struct CronArgs {
-    /// Action: list/create/edit/pause/resume/run/remove/delete/history/status/tick
+    /// Action: list/create/edit/pause/resume/run/remove/delete/history/status/tick/inbox.
+    /// `inbox` lists the results of jobs that deliver to `inbox`.
     pub action: Option<String>,
-    /// Job id (edit/delete/pause/resume/run/history/remove).
+    /// Job id (edit/delete/pause/resume/run/history/remove), or the id of the result to
+    /// print and mark read (inbox).
     pub job_id: Option<String>,
     /// Job id (legacy flag alias).
     #[arg(long)]
