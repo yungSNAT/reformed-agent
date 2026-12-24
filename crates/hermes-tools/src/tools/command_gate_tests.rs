@@ -585,10 +585,12 @@ fn stdin_as_judged_keeps_readable_shell_as_shell() {
 
 #[tokio::test]
 async fn default_process_backend_reports_no_session_command() {
+    use crate::tools::terminal::ProcessBackend;
+
     struct DefaultSessionBackend;
 
     #[async_trait]
-    impl crate::tools::terminal::ProcessBackend for DefaultSessionBackend {
+    impl ProcessBackend for DefaultSessionBackend {
         async fn list_processes(&self) -> Result<String, ToolError> {
             unimplemented!()
         }
