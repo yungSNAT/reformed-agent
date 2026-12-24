@@ -186,6 +186,7 @@ fn returns_text_without_a_marker_or_directive_unchanged() {
 fn delivers_filenames_that_hold_closing_punctuation() {
     for (marker, path) in [
         ("MEDIA:'/tmp/Ryan's file.png'", "/tmp/Ryan's file.png"),
+        ("MEDIA:'/tmp/Ryan's LICENSE'", "/tmp/Ryan's LICENSE"),
         ("'MEDIA:/tmp/Ryan's file.png'", "/tmp/Ryan's file.png"),
         (
             "MEDIA:'/tmp/The Smiths' photo.png'",
@@ -229,15 +230,16 @@ fn delivers_filenames_that_hold_closing_punctuation() {
 
 #[test]
 fn stops_at_the_closer_of_a_container_opened_earlier_on_the_line() {
-    let text = "(see MEDIA:/tmp/LICENSE) or [MEDIA:/tmp/a.png MEDIA:/tmp/NOTICE] then\n(open\nMEDIA:/tmp/1) Intro.pdf";
+    let text = "(see MEDIA:/tmp/LICENSE) or [MEDIA:/tmp/a.png MEDIA:/tmp/NOTICE] or {MEDIA:/tmp/COPYING} then\n(open\nMEDIA:/tmp/1) Intro.pdf";
     let (cleaned, media) = extract_media_markers(text);
-    assert_eq!(cleaned, "(see ) or [ ] then\n(open");
+    assert_eq!(cleaned, "(see ) or [ ] or {} then\n(open");
     assert_eq!(
         paths(&media),
         [
             "/tmp/LICENSE",
             "/tmp/a.png",
             "/tmp/NOTICE",
+            "/tmp/COPYING",
             "/tmp/1) Intro.pdf",
         ]
     );
@@ -254,6 +256,11 @@ fn separates_adjacent_single_quoted_markers() {
 fn closes_a_single_quoted_path_before_later_text() {
     for (text, path, rest) in [
         ("MEDIA:'/tmp/LICENSE' attached", "/tmp/LICENSE", "attached"),
+        (
+            "MEDIA:'/tmp/LICENSE' for the Smiths' trip",
+            "/tmp/LICENSE",
+            "for the Smiths' trip",
+        ),
         (
             "MEDIA:'/tmp/LICENSE' and 'b.png'",
             "/tmp/LICENSE",
