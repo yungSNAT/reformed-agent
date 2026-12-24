@@ -1,7 +1,7 @@
 """DeepSeek provider profile.
 
-DeepSeek's V4 family (and the legacy ``deepseek-reasoner``) defaults to
-thinking-mode ON when ``extra_body.thinking`` is unset.  The API then returns
+DeepSeek's V4 family, ``deepseek-flash`` and the retired ``deepseek-reasoner``
+default to thinking-mode ON when ``extra_body.thinking`` is unset.  The API then returns
 ``reasoning_content`` and starts enforcing the contract that subsequent turns
 echo it back; combined with how Hermes replays history this lands on the
 notorious HTTP 400 ``reasoning_content must be passed back`` error after the
@@ -13,8 +13,8 @@ Moonshot wire shape that DeepSeek's OpenAI-compat endpoint expects:
     {"reasoning_effort": "<low|medium|high|max>",
      "extra_body": {"thinking": {"type": "enabled" | "disabled"}}}
 
-Non-thinking models (only ``deepseek-chat`` today, which is V3) are left as
-no-ops so we don't perturb the V3 wire format.
+Other names, such as V3 and the retired ``deepseek-chat``, are left as no-ops
+so we don't perturb the V3 wire format.
 """
 
 from __future__ import annotations
@@ -29,8 +29,9 @@ def _model_supports_thinking(model: str | None) -> bool:
     """DeepSeek thinking-capable model families.
 
     Currently covers the V4 family (``deepseek-v4-pro``, ``deepseek-v4-flash``,
-    and any future ``deepseek-v4-*`` variants) and the legacy
-    ``deepseek-reasoner`` (R1).  ``deepseek-chat`` is V3 with no thinking mode.
+    and any future ``deepseek-v4-*`` variants), ``deepseek-flash`` and the
+    retired ``deepseek-reasoner``.  V3 and the retired ``deepseek-chat`` are not
+    covered.
     """
     m = (model or "").strip().lower()
     if not m:
@@ -39,7 +40,7 @@ def _model_supports_thinking(model: str | None) -> bool:
         # deepseek-v4-*, deepseek-v5-*, etc. — every V4+ generation has
         # thinking. v3 explicitly excluded.
         return True
-    if m == "deepseek-reasoner":
+    if m in {"deepseek-flash", "deepseek-reasoner"}:
         return True
     return False
 
@@ -90,11 +91,11 @@ deepseek = DeepSeekProfile(
     description="DeepSeek — native DeepSeek API",
     signup_url="https://platform.deepseek.com/",
     fallback_models=(
-        "deepseek-chat",
-        "deepseek-reasoner",
+        "deepseek-v4-pro",
+        "deepseek-flash",
     ),
     base_url="https://api.deepseek.com/v1",
-    default_aux_model="deepseek-chat",
+    default_aux_model="deepseek-flash",
 )
 
 register_provider(deepseek)
