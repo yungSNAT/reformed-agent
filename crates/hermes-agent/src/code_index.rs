@@ -410,7 +410,12 @@ fn in_directory<T>(
     read: impl FnOnce(&PinnedDir) -> std::io::Result<T>,
 ) -> Option<T> {
     let dirs = checked_directories(root, relative)?;
-    read(dirs.last().map_or(root, |(_, dir)| dir)).ok()
+    // The root answers only for the empty path, never in place of another directory.
+    let dir = dirs
+        .last()
+        .map(|(_, dir)| dir)
+        .or_else(|| relative.as_os_str().is_empty().then_some(root))?;
+    read(dir).ok()
 }
 
 fn checked_directories<'a>(

@@ -100,6 +100,8 @@ fn a_leading_dot_stays_in_the_workspace_and_a_rooted_path_is_refused() {
     let workspace = open_workspace(&root.canonicalize().unwrap()).unwrap();
     assert!(checked_directories(&workspace, Path::new("src")).is_some());
     assert!(checked_directories(&workspace, Path::new("/src")).is_none());
+    assert!(in_directory(&workspace, Path::new(""), |_| Ok(())).is_some());
+    assert!(in_directory(&workspace, Path::new("src/.."), |_| Ok(())).is_none());
 }
 
 #[test]
