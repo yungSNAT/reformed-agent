@@ -1,6 +1,6 @@
 # Workstream Status
 
-- Local HEAD: `21d2badbad75421177e833f0d3e436e6d3fad07a`
+- Local HEAD: `7d6fd74b0afeb4d2c18a2545a3a062109e3c6c30`
 - Upstream: `upstream/parity-reference` (`a6d60eda2aa6d0bf59189a79647ca8e35600a141`)
 
 | Workstream | Title | State |
@@ -26,8 +26,8 @@
 - send_message tool wired to live gateway backend in gateway runtime.
 - clarify tool wired to channel backend in gateway and stdio backend in CLI runtimes.
 - cronjob tool wired to live scheduler backend.
-- 5 rows are deferred or not rechecked, so not yet shown to match in Rust (docs/parity/shared-diff-backlog.md and the coverage manifests).
-- Metrics: `{"rows_not_shown_matching": 5, "runtime_wiring_functions": 4}`
+- 1 rows are deferred or not rechecked, so not yet shown to match in Rust (docs/parity/shared-diff-backlog.md and the coverage manifests).
+- Metrics: `{"rows_not_shown_matching": 1, "runtime_wiring_functions": 4}`
 
 ## WS4 — Skills parity
 

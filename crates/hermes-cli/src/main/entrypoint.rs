@@ -5,14 +5,18 @@
 /// every platform runs the runtime on a thread with the Linux and macOS size.
 const MAIN_RUNTIME_STACK_BYTES: usize = 8 * 1024 * 1024;
 
-/// Fast-path version output for bare `--version` / `-V` invocations so they
-/// return immediately without spawning the 8 MiB runtime thread, building the
+/// Fast-path version output for bare `--version`, `-V` and `version` invocations so
+/// they return immediately without spawning the 8 MiB runtime thread, building the
 /// Clap command tree, or starting the multi-threaded Tokio runtime.
 fn fast_version_output(args: &[std::ffi::OsString]) -> Option<String> {
-    if args.len() == 2 && matches!(args[1].to_str(), Some("--version" | "-V")) {
-        return Some(format!("Reformed Agent {}\n", env!("CARGO_PKG_VERSION")));
+    if args.len() != 2 {
+        return None;
     }
-    None
+    match args[1].to_str() {
+        Some("--version" | "-V") => Some(format!("Reformed Agent {}\n", env!("CARGO_PKG_VERSION"))),
+        Some("version") => Some(format!("{}\n", hermes_core::version::version_label())),
+        _ => None,
+    }
 }
 
 fn main() -> ExitCode {
@@ -1194,6 +1198,53 @@ fn run_import_agent_with(
         println!("{line}");
     }
     i32::from(report.failed)
+}
+
+#[cfg(test)]
+mod fast_version_tests {
+    use super::*;
+
+    #[test]
+    fn fast_version_output_matches_clap_and_version_label() {
+        let clap_ver = Cli::command().render_version();
+        for flag in ["--version", "-V"] {
+            let args = [std::ffi::OsString::from("reformed"), flag.into()];
+            assert_eq!(
+                fast_version_output(&args).as_deref(),
+                Some(clap_ver.as_str()),
+                "fast path for {flag} must match Clap"
+            );
+        }
+        let label = format!("{}\n", hermes_core::version::version_label());
+        let sub = [
+            std::ffi::OsString::from("reformed"),
+            std::ffi::OsString::from("version"),
+        ];
+        assert_eq!(
+            fast_version_output(&sub).as_deref(),
+            Some(label.as_str()),
+            "fast path for bare version must match version_label()"
+        );
+        for non_fast in [
+            vec![std::ffi::OsString::from("reformed")],
+            vec![std::ffi::OsString::from("reformed"), "--help".into()],
+            vec![
+                std::ffi::OsString::from("reformed"),
+                "version".into(),
+                "--help".into(),
+            ],
+            vec![
+                std::ffi::OsString::from("reformed"),
+                "chat".into(),
+                "--version".into(),
+            ],
+        ] {
+            assert!(
+                fast_version_output(&non_fast).is_none(),
+                "non-fast args should fall through to Clap: {non_fast:?}"
+            );
+        }
+    }
 }
 
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
