@@ -70,6 +70,7 @@ pub struct AppInfo {
     pub motto: String,
     pub theme: ThemePreference,
     pub attach_gateway: bool,
+    pub background: Option<crate::background::Choice>,
     pub exit_after_first_frame: bool,
 }
 
@@ -85,7 +86,7 @@ pub struct FirstFrameAck {
 pub struct AppState {
     theme: AtomicU8,
     first_frame_signaled: AtomicBool,
-    attach_gateway: bool,
+    pub(crate) background: Option<crate::background::Choice>,
     exit_after_first_frame: bool,
     home_dir: Option<PathBuf>,
     gateway_status: watch::Sender<GatewayStatus>,
@@ -102,7 +103,7 @@ impl std::fmt::Debug for AppState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AppState")
             .field("theme", &self.theme())
-            .field("attach_gateway", &self.attach_gateway)
+            .field("background", &self.background)
             .field("exit_after_first_frame", &self.exit_after_first_frame)
             .finish()
     }
@@ -144,6 +145,7 @@ impl AppState {
             loopback_only: true,
             endpoint: gateway_endpoint,
             detail: None,
+            background_error: None,
         };
         let initial_onboarding = onboarding::detect_local_onboarding(home_dir.as_deref());
         let (gateway_status, _) = watch::channel(initial_gateway);
@@ -152,7 +154,7 @@ impl AppState {
         Self {
             theme: AtomicU8::new(ThemePreference::System.to_u8()),
             first_frame_signaled: AtomicBool::new(false),
-            attach_gateway,
+            background: None,
             exit_after_first_frame,
             home_dir,
             gateway_status,
@@ -179,7 +181,20 @@ impl AppState {
     /// Returns whether this instance owns an ephemeral child gateway rather than attaching.
     #[must_use]
     pub fn is_owned_mode(&self) -> bool {
-        !self.attach_gateway
+        self.gateway_status.borrow().mode == GatewayMode::Owned
+    }
+
+    pub(crate) fn fall_back(&self, reason: &str) {
+        self.gateway_status.send_modify(|status| {
+            status.mode = GatewayMode::Owned;
+            status.background_error = Some(reason.to_owned());
+        });
+    }
+
+    /// Records that this window joined the profile's shared gateway, which was already running.
+    pub(crate) fn join_shared(&self) {
+        self.gateway_status
+            .send_modify(|status| status.mode = GatewayMode::Attached);
     }
 
     /// Returns the configured Hermes home directory, if known.
@@ -211,7 +226,8 @@ impl AppState {
             repository: env!("CARGO_PKG_REPOSITORY").to_owned(),
             motto: MOTTO.to_owned(),
             theme: self.theme(),
-            attach_gateway: self.attach_gateway,
+            attach_gateway: !self.is_owned_mode(),
+            background: self.background,
             exit_after_first_frame: self.exit_after_first_frame,
         }
     }

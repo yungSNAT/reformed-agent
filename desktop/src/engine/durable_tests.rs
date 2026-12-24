@@ -25,6 +25,7 @@ use super::durable::is_admissions_lock_held;
 use super::durable::probe_durable_store;
 use super::durable::read_http_200;
 use super::launch::ADMISSIONS_LOCK_FILE;
+use super::launch_tests::CHILD_WAIT;
 use super::launch_tests::FastClock;
 use super::launch_tests::fake_engine_config;
 use super::supervisor::Outcome;
@@ -336,7 +337,7 @@ fn supervisor_never_publishes_running_when_durable_store_probe_reports_volatile(
         }),
     );
 
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + CHILD_WAIT;
     let mut seen = Vec::new();
     let reason = loop {
         let left = deadline.saturating_duration_since(Instant::now());

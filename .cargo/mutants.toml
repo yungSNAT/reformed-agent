@@ -17,6 +17,8 @@ exclude_globs = [
 # Equivalent mutant: no input can tell it apart from the original.
 # - positive_duration_until: at target == now the duration is zero, which
 #   clamp_positive rejects.
+# - open_regular_file in the skill scan: O_NOFOLLOW and O_NONBLOCK share no
+#   bits, so `^` builds the same flags as `|`. The `&` mutant stays in the gate.
 # Hanging mutants: the mutated code never finishes, so cargo-mutants times out.
 # - retry_sqlite_busy: an unconditional guard retries permanent errors forever.
 # - SseEvents::next returning a constant event keeps every
@@ -30,6 +32,7 @@ exclude_globs = [
 exclude_re = [
     "bootstrap_exec\\.rs:.*delete ! in execute_bootstrap_command_with_limits$",
     "error_body_reset\\.rs:.*replace > with >= in positive_duration_until",
+    "command_cli_chat_skills/scan\\.rs:.*replace \\| with \\^ in open_regular_file",
     "webhook_replay\\.rs:.*replace match guard .* with true in retry_sqlite_busy",
     "sse_buffer\\.rs:.*replace SseEvents::next -> .* with Some\\(Ok\\(",
     "sse_buffer\\.rs:.*replace \\+ with \\* in SseBuffer::push$",
@@ -60,4 +63,19 @@ exclude_re = [
     # Returning true runs that comparison on the 2,000,000-character test input,
     # so the run passes its time limit whatever the tests assert.
     "file/similarity\\.rs:.*replace upper_bounds_allow -> bool with true$",
+    # Equivalent mutant: `&` to `|` or `^` in tighten_store_permissions makes the
+    # test always true, so a store already at 0600 is set to 0600 again; the mode
+    # read back is the same. The `!=` to `==` mutant stays in the gate.
+    # Equivalent mutant: `|` to `^` joining distinct flag bits gives the same value
+    # (create_private, open_store_file). The `&` mutants stay in the gate.
+    # Equivalent mutant: `|` to `&` or `^` in write_new_owner_only. Rust's std sets
+    # O_CLOEXEC on every open, and create_new's O_CREAT | O_EXCL already refuses
+    # any existing path, a symlink included, so O_NOFOLLOW changes nothing.
+    # Windows-only code: is_windows_reparse_point's operators are compiled only
+    # under cfg(windows), so the Linux run cannot reach them.
+    "store_guard\\.rs:.*replace & with [|^] in tighten_store_permissions",
+    "relay\\.rs:.*replace \\| with \\^ in create_private$",
+    "store_guard\\.rs:.*replace \\| with \\^ in open_store_file$",
+    "store_guard\\.rs:.*replace \\| with [&^] in write_new_owner_only$",
+    "relay\\.rs:.*replace (& with [|^]|!= with ==) in is_windows_reparse_point$",
 ]

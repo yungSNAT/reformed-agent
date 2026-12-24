@@ -11,8 +11,8 @@ run-name: ${{ github.event_name == 'workflow_dispatch' && format('Mutants {0}...
 #
 # Runs on every pull request once it is ready for review (drafts skip, as in
 # ci-ready.yml, to spare the shared runner pool), nightly on main and on manual
-# workflow_dispatch. A pull request with no Rust change under crates/ passes in
-# the diff job, so the `mutants` check reports on every pull request.
+# workflow_dispatch. A pull request with no Rust change under crates/ or desktop/
+# passes in the diff job, so the `mutants` check reports on every pull request.
 
 on:
   pull_request:
@@ -53,6 +53,7 @@ jobs:
       head_sha: ${{ steps.diff.outputs.head_sha }}
       shards: ${{ steps.plan.outputs.shards || '[]' }}
       shard_count: ${{ steps.plan.outputs.shard_count }}
+      desktop: ${{ steps.diff.outputs.desktop }}
       reused_run: ${{ steps.reuse.outputs.url }}
     steps:
       - name: Checkout
@@ -98,16 +99,21 @@ jobs:
           else
             echo "empty=false" >> "$GITHUB_OUTPUT"
           fi
+          if git diff --quiet "${BASE_SHA}...${HEAD_SHA}" -- 'desktop/*.rs'; then
+            echo "desktop=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "desktop=true" >> "$GITHUB_OUTPUT"
+          fi
       # A draft is often marked ready once a manual run of this workflow has passed
       # on it, and the pull request run would then repeat hours of shards. A manual
       # run counts only if it passed for the same head, from the same merge base
       # (where a three-dot diff starts) with the same workflow
-      # and build installer. It succeeds only when every shard
+      # and build installer. It succeeds only when every shard and desktop job
       # exited 0, so none stopped at the soft limit. Any doubt, or a failure to
-      # look, runs the shards as before.
+      # look, runs the jobs as before.
       - name: Reuse a passing manual run of this diff
         id: reuse
-        if: github.event_name == 'pull_request' && steps.diff.outputs.empty == 'false'
+        if: github.event_name == 'pull_request' && (steps.diff.outputs.empty == 'false' || steps.diff.outputs.desktop == 'true')
         env:
           GH_TOKEN: ${{ github.token }}
           BASE_SHA: ${{ steps.diff.outputs.base_sha }}
@@ -134,7 +140,7 @@ jobs:
             # A manual run uses the workflow file at the commit it was started on.
             [[ $(gh api "$workflow?ref=$run_sha" --jq .sha) == "$blob" ]] || continue
             echo "url=$url" >> "$GITHUB_OUTPUT"
-            echo "Reused $url, which passed for head $HEAD_SHA from merge base $merge_base with this workflow and installer, so no shards run here." >> "$GITHUB_STEP_SUMMARY"
+            echo "Reused $url, which passed for head $HEAD_SHA from merge base $merge_base with this workflow and installer, so no shards or desktop mutation run here." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           done < <(jq -r --arg head "$HEAD_SHA" '.workflow_runs[]
             | select(.status == "completed" and .conclusion == "success")
@@ -328,10 +334,86 @@ jobs:
           path: mutants.out
           if-no-files-found: ignore
 
+  # The desktop app (desktop/) is a workspace of its own, so its changed lines are
+  # mutated here, in one job, under the same pass rule as a shard.
+  desktop:
+    needs: diff
+    if: needs.diff.outputs.desktop == 'true' && !needs.diff.outputs.reused_run
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    env:
+      BASE_SHA: ${{ needs.diff.outputs.base_sha }}
+      HEAD_SHA: ${{ needs.diff.outputs.head_sha }}
+      SOFT_LIMIT_MINUTES: 340
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.diff.outputs.head_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      # Paths relative to desktop/, the tree cargo-mutants mutates.
+      - name: Collect the desktop Rust diff
+        run: git diff --relative=desktop "${BASE_SHA}...${HEAD_SHA}" -- 'desktop/*.rs' > "${RUNNER_TEMP}/desktop.diff"
+      - name: Install WebKitGTK
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev pkg-config
+      - name: Install the pinned Rust toolchain
+        working-directory: desktop
+        run: rustup toolchain install
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop -> target
+          save-if: "false"
+      - name: Install cargo-mutants
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-mutants@27.1.0
+          fallback: none
+      # A diff whose changed lines hold no mutants exits 0. The real-engine
+      # tests skip here, as no engine is built. The exclusions are in
+      # desktop/.cargo/mutants.toml.
+      - name: Mutate the changed desktop lines
+        run: |
+          set +e
+          export CARGO_INCREMENTAL=1
+          timeout --signal=INT --kill-after=2m "${SOFT_LIMIT_MINUTES}m" \
+            cargo mutants --dir desktop --in-place --in-diff "${RUNNER_TEMP}/desktop.diff" --cargo-arg=--locked --no-times \
+              --timeout-multiplier 2
+          code=$?
+          {
+            echo "## Mutation testing, desktop app"
+            echo
+            echo "cargo-mutants exit code: ${code}"
+            for kind in missed timeout; do
+              file="desktop/mutants.out/${kind}.txt"
+              if [ -s "$file" ]; then
+                echo
+                echo "### ${kind^} mutants"
+                echo
+                echo '```'
+                cat "$file"
+                echo '```'
+              fi
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$code"
+      - name: Keep the mutants output
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutants-out-desktop
+          path: desktop/mutants.out
+          if-no-files-found: ignore
+
   # One stable check name whatever the shard count, to require in a ruleset: it
-  # fails when the diff job or any shard failed or was cut off by the job limit.
+  # fails when the diff job, any shard or the desktop job failed or was cut off
+  # by the job limit.
   mutants:
-    needs: [diff, shard]
+    needs: [diff, shard, desktop]
     if: always() && needs.diff.result != 'skipped'
     runs-on: ubuntu-latest
     timeout-minutes: 5

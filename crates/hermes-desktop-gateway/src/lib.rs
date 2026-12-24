@@ -50,6 +50,7 @@ use tokio::sync::mpsc;
 
 pub mod approval;
 mod attach;
+mod bounded_read;
 pub mod chat;
 mod children;
 mod config_get;
