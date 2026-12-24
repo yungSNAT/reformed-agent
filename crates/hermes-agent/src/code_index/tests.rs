@@ -218,6 +218,8 @@ fn incremental_refresh_indexes_go_and_evicts_files_over_the_size_limit() {
     assert!(index.find_references("Item::Name", 10).is_empty());
     let oversized = "a".repeat(MAX_IDENTIFIER_LEN + 1);
     assert!(index.find_references(&oversized, 10).is_empty());
+    assert!(!looks_like_identifier(&oversized));
+    assert!(looks_like_identifier(&oversized[1..]));
 
     fs::write(&path, source.repeat(2)).unwrap();
     let relative = PathBuf::from("catalog.go");

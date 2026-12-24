@@ -640,7 +640,7 @@ mod tests {
     fn test_fusion_min_confidence_gate_filters_low_confidence() {
         let _guard = FUSION_ENV_LOCK.lock().expect("fusion env lock");
         let orig = std::env::var("HERMES_MEMORY_FUSION_MIN_CONFIDENCE").ok();
-        std::env::set_var("HERMES_MEMORY_FUSION_MIN_CONFIDENCE", "0.95");
+        std::env::set_var("HERMES_MEMORY_FUSION_MIN_CONFIDENCE", "1");
         let candidates = vec![
             FusedMemoryCandidate {
                 provider: "builtin".to_string(),
@@ -653,7 +653,8 @@ mod tests {
         ];
         let fused = fuse_memory_candidates(candidates, "Need rust tokio context");
         assert_eq!(fused.len(), 1, "only high-confidence context should remain");
-        assert!(fused[0].contains("contextlattice"));
+        // A confidence equal to the minimum is kept.
+        assert!(fused[0].starts_with("[contextlattice ") && fused[0].contains(" conf=1.00]"));
         match orig {
             Some(v) => std::env::set_var("HERMES_MEMORY_FUSION_MIN_CONFIDENCE", v),
             None => std::env::remove_var("HERMES_MEMORY_FUSION_MIN_CONFIDENCE"),
@@ -679,6 +680,7 @@ mod tests {
                 assert!(result.contains("Rust notes on Cargo profiles"));
                 assert_eq!(result.contains("September release notes"), mode == "off");
             }
+            assert_eq!(memory_graph_depth(), if mode == "off" { 3 } else { 1 });
             if mode == "off" {
                 assert!(!trace.exists());
                 return;
@@ -704,7 +706,7 @@ mod tests {
         }
 
         let test = "memory_manager::tests::test_memory_fusion_prefetch_respects_trace_settings";
-        for mode in ["on", "off"] {
+        for (mode, graph_depth) in [("on", "1"), ("off", " 3 ")] {
             let home = tempfile::tempdir().unwrap();
             // Re-run this libtest fixture with a separate home and environment.
             let mut command = std::process::Command::new(std::env::current_exe().unwrap()); // nosemgrep: rust.lang.security.current-exe.current-exe
@@ -713,11 +715,14 @@ mod tests {
                 .env(CHILD, mode)
                 .env("HERMES_HOME", home.path())
                 .env("HERMES_MEMORY_FUSION", mode)
-                .env("HERMES_MEMORY_GRAPH_DEPTH", "1")
+                .env("HERMES_MEMORY_GRAPH_DEPTH", graph_depth)
                 .env("HERMES_MEMORY_FUSION_TRACE", " YES ")
                 .env("HERMES_MEMORY_FUSION_MIN_CONFIDENCE", "0.25")
                 .env("HERMES_MEMORY_FUSION_TOP_K", "1")
-                .env("HERMES_MEMORY_FUSION_WEIGHTS", "Builtin=1.5,, =1,nan=NaN,bad=-1")
+                .env(
+                    "HERMES_MEMORY_FUSION_WEIGHTS",
+                    "Builtin=1.5,, =1,nan=NaN,bad=-1,zero=0",
+                )
                 .args(["--exact", test, "--color", "never"]);
             command.envs(crate::memory_plugins::child_coverage_environment());
             for name in ["TMPDIR", "SystemRoot"] {

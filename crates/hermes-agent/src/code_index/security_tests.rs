@@ -87,6 +87,22 @@ fn refresh_paths_traverses_only_checked_workspace_parents() {
 }
 
 #[test]
+fn a_leading_dot_stays_in_the_workspace_and_a_rooted_path_is_refused() {
+    let (_tmp, root, _, _) = repo_with_outside_source("lib.rs", "fn outside() {}\n");
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(root.join("lib.rs"), "pub fn inside() {}\n").unwrap();
+    let mut index = CodeIndex::new(&root, CodeIndexConfig::default());
+    let dotted = Path::new("./src/../lib.rs");
+    index.refresh_paths([dotted.to_path_buf()]);
+    assert_eq!(index.list_file_symbols(dotted, 4).len(), 1);
+    assert_eq!(index.list_file_symbols(Path::new("lib.rs"), 4).len(), 1);
+
+    let workspace = open_workspace(&root.canonicalize().unwrap()).unwrap();
+    assert!(checked_directories(&workspace, Path::new("src")).is_some());
+    assert!(checked_directories(&workspace, Path::new("/src")).is_none());
+}
+
+#[test]
 fn refresh_on_missing_workspace_returns_empty() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let missing = tmp.path().join("nonexistent");

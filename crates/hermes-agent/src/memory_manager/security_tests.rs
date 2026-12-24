@@ -254,6 +254,12 @@ fn fusion_entity_scoring_and_tie_breaking_cover_paths() {
     assert!(score > 1.0);
     assert!((confidence - 0.65).abs() < 1e-9);
 
+    // One of 2 terms matches, and the provider has half the highest weight.
+    let weights = HashMap::from([("top".to_string(), 2.0)]);
+    let terms = ["alpha", "omega"].map(str::to_string);
+    let (_, confidence) = score_memory_candidate(&make_candidate("x", "alpha"), &terms, &weights);
+    assert!((confidence - 0.5).abs() < 1e-9);
+
     let ties = fuse_memory_candidates(
         vec![
             make_candidate("contextlattice", "alpha bbb"),
