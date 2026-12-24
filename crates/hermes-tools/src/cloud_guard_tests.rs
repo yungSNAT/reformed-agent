@@ -23,6 +23,11 @@ pub(crate) fn with_settings<T>(
         ("HERMES_CLOUD_ESCALATION", None),
         ("HERMES_MANAGED_DIR", None),
         ("HERMES_IGNORE_USER_CONFIG", None),
+        // Should the check break, a call to a real provider ends here, where nothing listens.
+        ("HTTPS_PROXY", Some(Path::new("http://127.0.0.1:9"))),
+        ("https_proxy", Some(Path::new("http://127.0.0.1:9"))),
+        ("NO_PROXY", None),
+        ("no_proxy", None),
     ];
     env.extend(
         vars.iter()
