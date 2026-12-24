@@ -678,10 +678,10 @@ mod tests {
             for query in queries {
                 let result = manager.prefetch_all(query, "review-session");
                 assert!(result.contains("Rust notes on Cargo profiles"));
-                assert_eq!(result.contains("September release notes"), mode == "off");
+                assert_eq!(result.contains("September release notes"), mode != "on");
             }
-            assert_eq!(memory_graph_depth(), if mode == "off" { 3 } else { 1 });
-            if mode == "off" {
+            assert_eq!(memory_graph_depth(), if mode == "on" { 1 } else { 3 });
+            if mode != "on" {
                 assert!(!trace.exists());
                 return;
             }
@@ -706,7 +706,12 @@ mod tests {
         }
 
         let test = "memory_manager::tests::test_memory_fusion_prefetch_respects_trace_settings";
-        for (mode, graph_depth) in [("on", "1"), ("off", " 3 ")] {
+        // A limit of 0 is not usable, so the last case gets the default limit.
+        for (mode, fusion, trace, top_k, graph_depth) in [
+            ("on", "on", " YES ", "1", "1"),
+            ("off", "off", " YES ", "1", " 3 "),
+            ("untraced", "on", "no", "0", " 3 "),
+        ] {
             let home = tempfile::tempdir().unwrap();
             // Re-run this libtest fixture with a separate home and environment.
             let mut command = std::process::Command::new(std::env::current_exe().unwrap()); // nosemgrep: rust.lang.security.current-exe.current-exe
@@ -714,11 +719,11 @@ mod tests {
                 .env_clear()
                 .env(CHILD, mode)
                 .env("HERMES_HOME", home.path())
-                .env("HERMES_MEMORY_FUSION", mode)
+                .env("HERMES_MEMORY_FUSION", fusion)
                 .env("HERMES_MEMORY_GRAPH_DEPTH", graph_depth)
-                .env("HERMES_MEMORY_FUSION_TRACE", " YES ")
+                .env("HERMES_MEMORY_FUSION_TRACE", trace)
                 .env("HERMES_MEMORY_FUSION_MIN_CONFIDENCE", "0.25")
-                .env("HERMES_MEMORY_FUSION_TOP_K", "1")
+                .env("HERMES_MEMORY_FUSION_TOP_K", top_k)
                 .env(
                     "HERMES_MEMORY_FUSION_WEIGHTS",
                     "Builtin=1.5,, =1,nan=NaN,bad=-1,zero=0",
