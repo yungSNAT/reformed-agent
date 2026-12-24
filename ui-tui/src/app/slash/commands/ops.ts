@@ -17,7 +17,7 @@ import type { PanelSection } from '../../../types.js'
 import { applyDelegationStatus, getDelegationState } from '../../delegationStore.js'
 import { patchOverlayState } from '../../overlayStore.js'
 import { getSpawnHistory, pushDiskSnapshot, setDiffPair, type SpawnSnapshot } from '../../spawnHistoryStore.js'
-import type { SlashCommand } from '../types.js'
+import type { SlashCommand, SlashRunCtx } from '../types.js'
 
 interface SkillInfo {
   category?: string
@@ -61,6 +61,83 @@ interface SkillsReloadResponse {
   output?: string
 }
 
+function reloadMcp(mode: string, ctx: SlashRunCtx) {
+  if (!ctx.gateway.gw.supports('reload.mcp')) {
+    return ctx.transcript.sys('Nothing was reloaded: this gateway cannot refresh MCP tools. Use the classic CLI for them.')
+  }
+
+  // Parse arg: `now` / `always` skip the confirmation gate.
+  // `always` additionally persists approvals.mcp_reload_confirm=false.
+  const params: { session_id: string | null; confirm?: boolean; always?: boolean } = {
+    session_id: ctx.sid
+  }
+
+  if (mode === 'now' || mode === 'approve' || mode === 'once' || mode === 'yes') {
+    params.confirm = true
+  } else if (mode === 'always') {
+    params.confirm = true
+    params.always = true
+  }
+
+  ctx.gateway
+    .rpc<ReloadMcpResponse>('reload.mcp', params)
+    .then(
+      ctx.guarded<ReloadMcpResponse>(r => {
+        const message = r.message?.replace(/\/(?:reload[-_]mcp|mcp[-_]reload)\b/gi, '/reload mcp')
+
+        if (r.status === 'confirm_required') {
+          ctx.transcript.sys(message || 'MCP reload requires confirmation. Use /reload mcp now.')
+
+          return
+        }
+
+        if (r.status === 'reloaded') {
+          ctx.transcript.sys(
+            params.always
+              ? 'MCP tools refreshed · future /reload mcp will run without confirmation'
+              : 'MCP tools refreshed'
+          )
+
+          return
+        }
+
+        ctx.transcript.sys(message || 'MCP reload was not confirmed')
+      })
+    )
+    .catch(ctx.guardedErr)
+}
+
+function reloadSkills(ctx: SlashRunCtx) {
+  ctx.gateway
+    .rpc<SkillsReloadResponse>('skills.reload', {})
+    .then(reloaded => {
+      ctx.guarded<SkillsReloadResponse>(r => ctx.transcript.page(r.output || 'skills reloaded', 'Reload Skills'))(
+        reloaded
+      )
+
+      // Read the catalogue again even when the reload failed: a gateway without
+      // `skills.reload` still lists skills added since it started.
+      return ctx.gateway
+        .rpc<CommandsCatalogResponse>('commands.catalog', { local_names: ctx.localSlashNames })
+        .then(
+          ctx.guarded<CommandsCatalogResponse>(catalog => {
+            if (!catalog?.pairs) {
+              return
+            }
+
+            ctx.local.setCatalog({
+              canon: (catalog.canon ?? {}) as Record<string, string>,
+              categories: catalog.categories ?? [],
+              pairs: catalog.pairs as [string, string][],
+              skillCount: (catalog.skill_count ?? 0) as number,
+              sub: (catalog.sub ?? {}) as Record<string, string[]>
+            })
+          })
+        )
+    })
+    .catch(ctx.guardedErr)
+}
+
 export const opsCommands: SlashCommand[] = [
   {
     help: 'stop background processes',
@@ -80,56 +157,24 @@ export const opsCommands: SlashCommand[] = [
   },
 
   {
-    aliases: ['reload_mcp'],
-    help: 'reload MCP servers in the live session (warns about prompt cache invalidation)',
-    name: 'reload-mcp',
-    run: (arg, ctx) => {
-      // Parse arg: `now` / `always` skip the confirmation gate.
-      // `always` additionally persists approvals.mcp_reload_confirm=false.
-      const a = (arg || '').trim().toLowerCase()
-
-      const params: { session_id: string | null; confirm?: boolean; always?: boolean } = {
-        session_id: ctx.sid
-      }
-
-      if (a === 'now' || a === 'approve' || a === 'once' || a === 'yes') {
-        params.confirm = true
-      } else if (a === 'always') {
-        params.confirm = true
-        params.always = true
-      }
-
-      ctx.gateway
-        .rpc<ReloadMcpResponse>('reload.mcp', params)
-        .then(
-          ctx.guarded<ReloadMcpResponse>(r => {
-            if (r.status === 'confirm_required') {
-              ctx.transcript.sys(r.message || '/reload-mcp requires confirmation')
-
-              return
-            }
-
-            if (r.status === 'reloaded') {
-              ctx.transcript.sys(
-                params.always
-                  ? 'MCP servers reloaded · future /reload-mcp will run without confirmation'
-                  : 'MCP servers reloaded'
-              )
-
-              return
-            }
-
-            ctx.transcript.sys('reload complete')
-          })
-        )
-        .catch(ctx.guardedErr)
-    }
-  },
-
-  {
-    help: 're-read ~/.hermes/.env into the running gateway (CLI parity)',
+    help: 'reload the environment, refresh MCP tools or rescan installed skills',
     name: 'reload',
-    run: (_arg, ctx) => {
+    usage: '/reload [mcp|skills]',
+    run: (arg, ctx) => {
+      const [sub, ...rest] = arg.trim().toLowerCase().split(/\s+/)
+
+      if (sub === 'mcp') {
+        return reloadMcp(rest.join(' '), ctx)
+      }
+
+      if (sub === 'skills') {
+        return reloadSkills(ctx)
+      }
+
+      if (sub) {
+        return ctx.transcript.sys('Usage: /reload [mcp|skills]')
+      }
+
       ctx.gateway
         .rpc<ReloadEnvResponse>('reload.env', {})
         .then(
@@ -443,42 +488,6 @@ export const opsCommands: SlashCommand[] = [
 
       setDiffPair({ baseline, candidate })
       patchOverlayState({ agents: true, agentsInitialHistoryIndex: 0 })
-    }
-  },
-
-  {
-    aliases: ['reload_skills'],
-    help: 're-scan installed skills in the live TUI gateway',
-    name: 'reload-skills',
-    run: (_arg, ctx) => {
-      ctx.gateway
-        .rpc<SkillsReloadResponse>('skills.reload', {})
-        .then(reloaded => {
-          ctx.guarded<SkillsReloadResponse>(r => ctx.transcript.page(r.output || 'skills reloaded', 'Reload Skills'))(
-            reloaded
-          )
-
-          // Read the catalogue again even when the reload failed: a gateway without
-          // `skills.reload` still lists skills added since it started.
-          return ctx.gateway
-            .rpc<CommandsCatalogResponse>('commands.catalog', { local_names: ctx.localSlashNames })
-            .then(
-              ctx.guarded<CommandsCatalogResponse>(catalog => {
-                if (!catalog?.pairs) {
-                  return
-                }
-
-                ctx.local.setCatalog({
-                  canon: (catalog.canon ?? {}) as Record<string, string>,
-                  categories: catalog.categories ?? [],
-                  pairs: catalog.pairs as [string, string][],
-                  skillCount: (catalog.skill_count ?? 0) as number,
-                  sub: (catalog.sub ?? {}) as Record<string, string[]>
-                })
-              })
-            )
-        })
-        .catch(ctx.guardedErr)
     }
   },
 
