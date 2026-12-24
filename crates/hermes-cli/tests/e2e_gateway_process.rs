@@ -193,7 +193,7 @@ mod unix {
         let home = dir.path();
         std::fs::write(
             home.join("config.yaml"),
-            "platforms:\n  discord:\n    enabled: true\n  ntfy:\n    enabled: true\n",
+            "platforms:\n  discord:\n    enabled: true\n  irc:\n    enabled: false\n  ntfy:\n    enabled: true\n",
         )
         .unwrap();
 
@@ -215,8 +215,40 @@ mod unix {
             stdout.contains("no gateway user allowlist configured"),
             "{stdout}"
         );
+        assert!(
+            stdout.contains(
+                "Group messages are denied on platforms with no allowed users or chats, \
+                 unless group_policy is open."
+            ),
+            "{stdout}"
+        );
+        assert!(!stdout.contains("IRC"), "{stdout}");
         assert!(!home.join("gateway.pid").exists());
         assert!(!home.join("gateway.lock").exists());
+    }
+
+    #[test]
+    fn gateway_cli_says_that_irc_masks_alone_do_not_admit_senders() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        // The missing ntfy topic stops the gateway before any adapter starts.
+        std::fs::write(
+            home.join("config.yaml"),
+            "platforms:\n  irc:\n    enabled: true\n  ntfy:\n    enabled: true\n",
+        )
+        .unwrap();
+
+        let assertion = isolated_gateway_cli(home, &["gateway", "run"])
+            .env("IRC_ALLOWED_USERS", "alice!*@trusted.example")
+            .assert()
+            .failure();
+        let stdout = String::from_utf8_lossy(&assertion.get_output().stdout);
+        assert!(
+            stdout.contains(
+                "are not enough: also list each nickname in allow_from, or set group_policy to open"
+            ),
+            "{stdout}"
+        );
     }
 
     #[test]

@@ -337,7 +337,103 @@ fn discord_fail_closed_default_warning_is_precise() {
         ..PlatformAccessPolicy::default()
     };
     assert!(open_mode.fail_closed_default_warning("discord").is_none());
-    assert!(fail_closed.fail_closed_default_warning("telegram").is_none());
+}
+
+#[test]
+fn fail_closed_default_warning_names_settings_that_admit_a_group() {
+    let fail_closed = PlatformAccessPolicy {
+        group_mode: GroupAccessMode::Allowlist,
+        ..PlatformAccessPolicy::default()
+    };
+    for platform in ["telegram", "dingtalk", "wecom_callback"] {
+        let message = fail_closed
+            .fail_closed_default_warning(platform)
+            .expect("a denied platform without grants should warn");
+        for expected in [
+            format!("{platform} group messages are being denied"),
+            "allow_from".to_string(),
+            "group_policy to open".to_string(),
+            format!("A platforms.{platform} entry replaces a root-level {platform} block"),
+        ] {
+            assert!(message.contains(&expected), "{message}");
+        }
+        assert!(!message.contains("group_allowed_chats"), "{message}");
+    }
+
+    // An ignore list admits nobody, so the denial still needs explaining.
+    let only_ignored = PlatformAccessPolicy {
+        ignored_channels: ["31"].into_iter().map(String::from).collect(),
+        ..fail_closed.clone()
+    };
+    assert!(only_ignored
+        .fail_closed_default_warning("telegram")
+        .is_some());
+
+    let with_chat = PlatformAccessPolicy {
+        authorized_group_chats: ["-100"].into_iter().map(String::from).collect(),
+        ..fail_closed.clone()
+    };
+    assert!(with_chat.fail_closed_default_warning("telegram").is_none());
+    let open_mode = PlatformAccessPolicy::default();
+    assert!(open_mode.fail_closed_default_warning("telegram").is_none());
+}
+
+#[tokio::test]
+async fn gateway_groups_without_an_allowlist_stay_silent_and_warn_once_per_platform() {
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let adapter = Arc::new(TestAdapter {
+        messages: sent.clone(),
+    });
+    let mut dm_manager = DmManager::with_ignore_behavior();
+    dm_manager.authorize_user_for_platform("telegram", "paired_user");
+    let gw = Gateway::new(
+        Arc::new(SessionManager::new(SessionConfig::default())),
+        dm_manager,
+        GatewayConfig::default(),
+    );
+    let mut policies = HashMap::new();
+    for platform in ["telegram", "dingtalk"] {
+        gw.register_adapter(platform, adapter.clone()).await;
+        policies.insert(
+            platform.to_string(),
+            PlatformAccessPolicy {
+                group_mode: GroupAccessMode::Allowlist,
+                ..PlatformAccessPolicy::default()
+            },
+        );
+    }
+    gw.set_platform_access_policies(policies).await;
+
+    let group_message = |platform: &str, chat: &str, user: &str, text: &str| IncomingMessage {
+        platform: platform.into(),
+        chat_id: chat.into(),
+        user_id: user.into(),
+        text: text.into(),
+        message_id: None,
+        thread_id: None,
+        is_dm: false,
+    };
+    for platform in ["telegram", "dingtalk"] {
+        for (chat, user) in [("group-1", "stranger-1"), ("group-2", "stranger-2")] {
+            for text in ["hello group", "/approve"] {
+                gw.route_message(&group_message(platform, chat, user, text))
+                    .await
+                    .expect("a denied group message is dropped");
+            }
+            assert_eq!(gw.session_transcript_len(platform, chat, user).await, 0);
+        }
+    }
+    assert!(sent.lock().unwrap().is_empty());
+    assert_eq!(gw.fail_closed_default_warnings.read().await.len(), 2);
+
+    // No message handler is set, so a turn that starts ends in an error.
+    let paired = group_message("telegram", "group-3", "paired_user", "hello group");
+    assert!(gw.route_message(&paired).await.is_err());
+    assert_eq!(
+        gw.session_transcript_len("telegram", "group-3", "paired_user")
+            .await,
+        1
+    );
 }
 
 #[tokio::test]
@@ -1707,6 +1803,11 @@ async fn gateway_profile_command_applies_profile_yaml_overlay() {
         is_dm: true,
     };
     assert!(gw.route_message(&status).await.is_ok());
+
+    let home = gw.home_for_session("test", "chat1", "user1").await;
+    assert_eq!(home, Some(profile_home.display().to_string()));
+    let other = gw.home_for_session("test", "chat2", "user1").await;
+    assert_eq!(other, None, "a chat that was not moved has no other home");
 
     let msgs = sent.lock().unwrap();
     let profile_reply = msgs

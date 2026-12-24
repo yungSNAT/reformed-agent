@@ -98,3 +98,7 @@ mod remote_image;
 
 #[cfg(any(feature = "webhook", feature = "wecom-callback"))]
 mod listener;
+
+#[cfg(test)]
+#[cfg(any(feature = "email", feature = "irc"))]
+mod tls_fixture;
