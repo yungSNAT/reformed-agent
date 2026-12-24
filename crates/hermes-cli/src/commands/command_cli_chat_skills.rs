@@ -578,10 +578,11 @@ fn skill_dir_to_remove(
 ) -> Result<std::path::PathBuf, hermes_core::AgentError> {
     let target = skills_dir.join(name);
     // Outside Windows a folder may keep an old name such as `essay.`, which must stay removable.
+    // On Windows a short name such as `HUB~1` can stand for a folder with another name.
     let named = name.split('/').all(|part| {
         !part.is_empty()
             && !part.starts_with('.')
-            && (cfg!(unix) || skill_snapshot::is_safe_segment(part))
+            && (cfg!(unix) || (skill_snapshot::is_safe_segment(part) && !part.contains('~')))
     });
     // Removing a skill through a linked category would delete from the folder it links to.
     let linked = target
@@ -623,10 +624,10 @@ fn recorded_skill_dir(
         return Ok(target);
     }
     Err(AgentError::Config(format!(
-        "The record of skill '{}' names the folder of another skill, {}, so it was left alone. Correct the record in {}",
+        "The record of skill '{}' names the folder of another skill, {}, so it was left alone. If that folder is this skill's own, remove it with `hermes skills uninstall {}`",
         entry.name,
         target.display(),
-        skills_hub_lock_path(skills_dir).display()
+        entry.install_path
     )))
 }
 
@@ -684,6 +685,10 @@ struct PendingUpdate {
 }
 
 /// Says how many updates there are and, when `apply` is set, installs them.
+///
+/// # Errors
+///
+/// Returns an error that names the skills that could not be updated, after trying the others.
 async fn finish_skill_updates(
     skills_dir: &Path,
     pending: Vec<PendingUpdate>,
@@ -700,9 +705,17 @@ async fn finish_skill_updates(
         return Ok(());
     }
     println!("\nApplying updates...");
+    let mut failed = Vec::new();
     for update in pending {
         let name = &update.entry.name;
-        let target = install_skill_update(skills_dir, &update.entry, &update.files)?;
+        let target = match install_skill_update(skills_dir, &update.entry, &update.files) {
+            Ok(target) => target,
+            Err(e) => {
+                println!("  ✗ {name} not updated: {e}");
+                failed.push(name.clone());
+                continue;
+            }
+        };
         println!(
             "  ✓ {} updated (new hash: {})",
             name,
@@ -710,7 +723,13 @@ async fn finish_skill_updates(
         );
         maybe_run_skill_bootstrap(name, &target, &update.files).await?;
     }
-    Ok(())
+    if failed.is_empty() {
+        return Ok(());
+    }
+    Err(AgentError::Config(format!(
+        "Not updated: {}",
+        failed.join(", ")
+    )))
 }
 
 /// Replaces the installed skill `entry` with `files`, in the folder its record names.

@@ -300,3 +300,45 @@ async fn updates_are_installed_only_when_asked_for() {
         assert_eq!(text, expected);
     }
 }
+
+#[tokio::test]
+async fn a_refused_update_does_not_stop_the_others() {
+    let record = json!({"installed": [
+        entry("maps", "notes", "a/b"),
+        entry("kit", "kit", "a/b"),
+    ]});
+    let home = skills_home(&["notes", "kit"], &record.to_string());
+    let skills = home.path();
+    let installed = read_skills_hub_lock(skills).unwrap().installed;
+    let updates = installed.into_iter().map(|entry| PendingUpdate {
+        entry,
+        files: bundle("# Second edition\n").to_vec(),
+        upstream_hash: "sha256:1".into(),
+    });
+    let error = finish_skill_updates(skills, updates.collect(), true)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("Not updated: maps"), "{error}");
+    let read = |dir: &str| fs::read_to_string(skills.join(dir).join("SKILL.md")).unwrap();
+    assert_eq!(read("notes"), "# Field notes\n");
+    assert_eq!(read("kit"), "# Second edition\n");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_short_name_cannot_stand_for_the_hidden_folder() {
+    let record = json!({"installed": [entry("HUB~1", "HUB~1", "a/b")]}).to_string();
+    let home = skills_home(&[], &record);
+    let recorded = read_skills_hub_lock(home.path()).unwrap().installed.remove(0);
+    let refusals = [
+        uninstall_skill(home.path(), "HUB~1").map(|_| ()),
+        install_skill_update(home.path(), &recorded, &bundle("# Kit\n")).map(|_| ()),
+    ];
+    for refusal in refusals {
+        let error = refusal.unwrap_err().to_string();
+        assert!(error.contains("Invalid skill name"), "{error}");
+    }
+    let kept = fs::read_to_string(home.path().join(".hub/lock.json")).unwrap();
+    assert_eq!(kept, record);
+}
