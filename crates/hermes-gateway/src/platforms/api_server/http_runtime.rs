@@ -31,20 +31,22 @@ async fn handle_connection(
     let auth_header = req.headers.single("authorization");
     let chronos_fire_route = method == "POST" && path == "/api/cron/fire";
 
-    if let Some(expected) = runtime
-        .auth_token
-        .as_deref()
-        .filter(|_| !chronos_fire_route)
-    {
-        if !is_valid_bearer_auth(auth_header, expected) {
-            write_json(
-                &mut writer,
-                HTTP_UNAUTHORIZED,
-                &api_error("Unauthorized", "auth_error", 401),
-            )
-            .await?;
-            return Ok(());
-        }
+    let guard_rejection = if chronos_fire_route {
+        None
+    } else if let Some(expected) = runtime.auth_token.as_deref() {
+        (!is_valid_bearer_auth(auth_header, expected))
+            .then(|| http_rejection(HTTP_UNAUTHORIZED, "Unauthorized", "auth_error"))
+    } else {
+        origin_guard::check_tokenless_headers(&req.headers).err()
+    };
+    if let Some(rej) = guard_rejection {
+        write_json(
+            &mut writer,
+            rej.status,
+            &api_error(rej.message, rej.error_type, rej.status.code),
+        )
+        .await?;
+        return Ok(());
     }
 
     if method == "POST" {
