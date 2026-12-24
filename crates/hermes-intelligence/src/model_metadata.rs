@@ -256,7 +256,7 @@ pub fn known_models() -> Vec<ModelInfo> {
             provider: "openai".into(),
             context_window: 200_000,
             max_output_tokens: Some(100_000),
-            supports_vision: false,
+            supports_vision: true,
             supports_tools: true,
             supports_streaming: true,
             supports_reasoning: true,
@@ -418,6 +418,19 @@ pub fn known_models() -> Vec<ModelInfo> {
             supports_reasoning: true,
             input_cost_per_million: Some(0.55),
             output_cost_per_million: Some(2.19),
+        },
+        // Listed so that it does not match the `o3` row.
+        ModelInfo {
+            name: "solar-pro3".into(),
+            provider: "upstage".into(),
+            context_window: 128_000,
+            max_output_tokens: None,
+            supports_vision: false,
+            supports_tools: true,
+            supports_streaming: true,
+            supports_reasoning: true,
+            input_cost_per_million: None,
+            output_cost_per_million: None,
         },
     ];
     models.extend(
@@ -1127,6 +1140,9 @@ mod tests {
         assert!(supports_vision("xiaomi/mimo-v2.5-pro"));
         assert!(supports_vision("mimo-v2.5"));
         assert!(!supports_vision("deepseek-chat"));
+        assert!(supports_vision("o3"));
+        assert!(!supports_vision("o3-mini"));
+        assert!(!supports_vision("solar-pro3"));
     }
 
     #[test]

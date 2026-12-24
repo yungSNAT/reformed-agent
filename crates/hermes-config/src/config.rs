@@ -889,8 +889,8 @@ fn default_sessions_min_interval_hours() -> u32 {
 /// Default platform-to-toolset mapping, aligned with Python gateway defaults.
 pub fn default_platform_toolsets() -> HashMap<String, Vec<String>> {
     let mut map = HashMap::new();
-    map.insert("cli".to_string(), vec!["hermes-cli".to_string()]);
-    map.insert("tui".to_string(), vec!["hermes-cli".to_string()]);
+    map.insert("cli".to_string(), vec!["core".to_string()]);
+    map.insert("tui".to_string(), vec!["core".to_string()]);
     map.insert("desktop".to_string(), vec!["hermes-cli".to_string()]);
     map.insert("acp".to_string(), vec!["hermes-acp".to_string()]);
     map.insert("telegram".to_string(), vec!["hermes-telegram".to_string()]);

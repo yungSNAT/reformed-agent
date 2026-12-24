@@ -16,7 +16,9 @@ mod tests {
         // No entry is set; each platform falls back to its default.
         assert!(cfg.platform_toolsets.is_empty());
         let defaults = default_platform_toolsets();
-        assert_eq!(defaults["cli"], ["hermes-cli"]);
+        assert_eq!(defaults["cli"], ["core"]);
+        assert_eq!(defaults["tui"], ["core"]);
+        assert_eq!(defaults["desktop"], ["hermes-cli"]);
         assert_eq!(defaults["telegram"], ["hermes-telegram"]);
         assert_eq!(defaults["cron"], ["hermes-cron"]);
     }

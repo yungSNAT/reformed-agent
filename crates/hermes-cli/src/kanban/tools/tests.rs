@@ -236,7 +236,7 @@ fn offered_kanban_tools(
     binding: Option<KanbanWorkerBinding>,
 ) -> Vec<String> {
     let registry = Arc::new(ToolRegistry::new());
-    // A built-in from the default `hermes-cli` toolset, so the default plan
+    // A built-in from the default `core` toolset, so the default plan
     // resolves to named tools rather than falling back to every tool.
     registry.register(
         "terminal",
