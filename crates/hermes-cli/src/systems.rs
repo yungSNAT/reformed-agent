@@ -772,16 +772,23 @@ fn serve_agent_card(host: &str, port: u16, once: bool) -> Result<(), AgentError>
     let addr = listener
         .local_addr()
         .map_err(|err| AgentError::Io(format!("read agent-card listener addr: {err}")))?;
-    println!(
-        "Agent card server listening on http://{}{}",
-        addr, AGENT_CARD_PATH
-    );
+    println!("{}", listening_text(addr));
     if auth_token.is_none() {
         serve_agent_card_listener(&listener, once.then_some(1))
     } else {
         let state = a2a::A2aServerState::new(auth_token);
         a2a::serve_listener(&listener, once.then_some(1), &state)
     }
+}
+
+/// Names the server's address, and warns when other computers can reach it.
+fn listening_text(addr: SocketAddr) -> String {
+    let warning = if addr.ip().to_canonical().is_loopback() {
+        ""
+    } else {
+        "\nThe token and every task cross the network as plain HTTP, not encrypted. Put a TLS proxy in front, or keep to a network you trust."
+    };
+    format!("Agent card server listening on http://{addr}{AGENT_CARD_PATH}{warning}")
 }
 
 fn serve_agent_card_listener(

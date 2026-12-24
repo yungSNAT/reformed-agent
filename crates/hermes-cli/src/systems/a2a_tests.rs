@@ -302,6 +302,62 @@ fn dispatch_message_send_validates_params_and_refuses_a_duplicate_id() {
 }
 
 #[test]
+fn a_message_whose_reply_the_client_cannot_read_is_not_stored() {
+    let id = json!(7);
+    let task = |length: usize| A2aTaskRecord {
+        input: json!("x".repeat(length)),
+        ..sample_task("large", A2aTaskState::Submitted)
+    };
+    let around = serde_json::to_string(&task(0)).expect("encode task").len();
+    let longest = MAX_A2A_RESPONSE_BYTES - 1024 - 1 - around;
+    assert!(reply_fits(&id, &task(longest)));
+    assert!(!reply_fits(&id, &task(longest + 1)));
+
+    // The longest reply is the one to a cancellation, which adds to the history.
+    let state = A2aServerState::default();
+    let mut store = state.tasks.lock().expect("lock store");
+    store.insert(task(longest)).expect("insert longest task");
+    drop(store);
+    let cancel = br#"{"jsonrpc":"2.0","id":7,"method":"tasks/cancel","params":{"id":"large"}}"#;
+    let reply = dispatch_a2a_jsonrpc(cancel, &state);
+    assert_eq!(reply["result"]["state"], "canceled");
+    assert!(reply.to_string().len() <= MAX_A2A_RESPONSE_BYTES);
+
+    let state = A2aServerState::default();
+    let send = json!({
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "message/send",
+        "params": {"message": "x".repeat(longest + 1)}
+    });
+    let refused = dispatch_a2a_jsonrpc(send.to_string().as_bytes(), &state);
+    assert_eq!(refused["error"]["code"], -32602);
+    assert_eq!(
+        refused["error"]["message"],
+        "message is too large for its reply"
+    );
+    assert!(state.tasks.lock().expect("lock store").is_empty());
+}
+
+#[test]
+fn a_server_open_to_the_network_says_that_nothing_is_encrypted() {
+    let text = |addr: &str| super::super::listening_text(addr.parse().expect("socket address"));
+    for local in ["127.0.0.1:9127", "[::1]:9127", "[::ffff:127.0.0.1]:9127"] {
+        assert_eq!(
+            text(local),
+            format!("Agent card server listening on http://{local}/.well-known/agent.json")
+        );
+    }
+    for open in ["0.0.0.0:9127", "[::]:9127"] {
+        let text = text(open);
+        assert!(text.starts_with(&format!(
+            "Agent card server listening on http://{open}/.well-known/agent.json\n"
+        )));
+        assert!(text.contains("not encrypted"), "{text}");
+    }
+}
+
+#[test]
 fn debug_formatting_redacts_tokens_on_server_and_client_options() {
     let authed = A2aServerState::new(Some("server-secret-token".to_string()));
     let authed_debug = format!("{authed:?}");

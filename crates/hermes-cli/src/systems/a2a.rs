@@ -26,6 +26,8 @@ pub const MAX_A2A_RESPONSE_BYTES: usize = 1024 * 1024;
 pub const MAX_A2A_TASKS: usize = 256;
 /// Maximum JSON size of all retained task inputs together (8 MiB).
 const MAX_A2A_STORED_INPUT_BYTES: usize = 8_388_608;
+/// Room for what a reply adds to its task: the envelope and the entry of a cancellation.
+const REPLY_ROOM_BYTES: usize = 1024;
 /// Status text of a new task, which this server stores but never works on.
 const STORED_ONLY_MESSAGE: &str = "message stored in memory; older tasks are dropped when the store is full; no agent is attached to this server";
 
@@ -237,6 +239,13 @@ pub(super) fn dispatch_a2a_jsonrpc(body: &[u8], state: &A2aServerState) -> Value
     execute_a2a_method(method, id, parsed.get("params"), &mut store)
 }
 
+/// Whether a client that reads at most [`MAX_A2A_RESPONSE_BYTES`] can read every reply about
+/// `record`. Otherwise its task would be stored under an ID that the caller never sees.
+fn reply_fits(id: &Value, record: &A2aTaskRecord) -> bool {
+    let task = serde_json::to_string(record).unwrap_or_default();
+    id.to_string().len() + task.len() + REPLY_ROOM_BYTES <= MAX_A2A_RESPONSE_BYTES
+}
+
 fn execute_a2a_method(
     method: &str,
     id: Value,
@@ -257,6 +266,9 @@ fn execute_a2a_method(
             .ok_or((-32602, "params must be an object"))
             .and_then(|object| build_task_record(object).map_err(|reason| (-32602, reason)))
             .and_then(|record| {
+                if !reply_fits(&id, &record) {
+                    return Err((-32602, "message is too large for its reply"));
+                }
                 store
                     .insert(record.clone())
                     .map(|()| record)
