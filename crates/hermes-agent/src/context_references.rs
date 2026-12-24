@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use hermes_config::paths::{
     AUTH_STORE_FILES, HOME_CREDENTIAL_FOLDERS, HOME_TOKEN_FOLDERS, HOME_TOKEN_SOURCES,
+    SENSITIVE_HERMES_PATHS, SENSITIVE_HOME_FILES,
 };
 use hermes_intelligence::estimate_tokens_rough;
 use regex::Regex;
@@ -25,29 +26,6 @@ mod url_policy;
 
 const TRAILING_PUNCTUATION: &str = ",.;!?";
 const HIDDEN_SKIP_DIRS: &[&str] = &[".git", "node_modules", "target", "__pycache__"];
-/// Under the Hermes home, each blocked with everything below it: the
-/// credential stores hermes-tools' write guard denies
-/// (`WRITE_DENY_HERMES_HOME_PREFIX`, less the plugin provenance record, which
-/// is not secret) and the skills hub's internal folder.
-const SENSITIVE_HERMES_PATHS: &[&str] = &[
-    ".env",
-    "auth.json",
-    "auth",
-    "mcp_auth.json",
-    "mcp-tokens",
-    "hub_token",
-    "skills/.hub",
-];
-const SENSITIVE_HOME_FILES: &[&str] = &[
-    ".ssh/authorized_keys",
-    ".ssh/id_rsa",
-    ".ssh/id_ed25519",
-    ".ssh/config",
-    ".netrc",
-    ".pgpass",
-    ".npmrc",
-    ".pypirc",
-];
 const SHELL_PROFILES: &[&str] = &[
     ".bashrc",
     ".zshrc",
@@ -850,7 +828,11 @@ fn check_reference_homes(path: &Path, homes: &[PathBuf]) -> Result<(), String> {
 fn canonicalize_or_normalize(path: &Path) -> PathBuf {
     match std::fs::canonicalize(path) {
         Ok(v) => v,
-        Err(_) => normalize_path_lexical(path),
+        // `missing/../link` names a link once it is folded, so it is resolved again.
+        Err(_) => {
+            let folded = normalize_path_lexical(path);
+            std::fs::canonicalize(&folded).unwrap_or(folded)
+        }
     }
 }
 
@@ -1278,15 +1260,19 @@ mod tests {
                     (".aws/credentials", "dotfiles/aws"),
                     (".netrc", "dotfiles/netrc"),
                     (".bashrc", "dotfiles/bashrc"),
+                    ("notes", ".aws/credentials"),
                 ] {
                     let link = home.join(link);
                     std::fs::create_dir_all(link.parent().unwrap()).unwrap();
-                    std::fs::write(home.join(target), "LINKED-TEXT\n").unwrap();
+                    if !home.join(target).exists() {
+                        std::fs::write(home.join(target), "LINKED-TEXT\n").unwrap();
+                    }
                     std::os::unix::fs::symlink(home.join(target), link).unwrap();
                 }
                 for (reference, refused) in [
                     (".reformed-agent/auth/tokens.json", true),
                     ("dotfiles/tokens.json", true),
+                    ("dotfiles/../missing/../dotfiles/tokens.json", true),
                     (".aws/credentials", true),
                     (".netrc", true),
                     ("dotfiles/netrc", true),

@@ -229,6 +229,32 @@ pub const HOME_CREDENTIAL_FOLDERS: &[&str] = &[
     ".config/gh",
 ];
 
+/// Under an agent home, each blocked with everything below it: the
+/// credential stores hermes-tools' write guard denies
+/// (`WRITE_DENY_HERMES_HOME_PREFIX`, less the plugin provenance record, which
+/// is not secret) and the skills hub's internal folder.
+pub const SENSITIVE_HERMES_PATHS: &[&str] = &[
+    ".env",
+    "auth.json",
+    "auth",
+    "mcp_auth.json",
+    "mcp-tokens",
+    "hub_token",
+    "skills/.hub",
+];
+
+/// Files in a user's home that hold keys or passwords.
+pub const SENSITIVE_HOME_FILES: &[&str] = &[
+    ".ssh/authorized_keys",
+    ".ssh/id_rsa",
+    ".ssh/id_ed25519",
+    ".ssh/config",
+    ".netrc",
+    ".pgpass",
+    ".npmrc",
+    ".pypirc",
+];
+
 /// The files this fork writes in `auth/`.
 pub const AUTH_STORE_FILES: &[&str] = &[
     "tokens.json",

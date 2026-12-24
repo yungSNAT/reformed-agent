@@ -12,6 +12,10 @@ use tokio::fs;
 use tokio::io::AsyncWriteExt;
 use tracing::debug;
 
+use hermes_config::paths::{
+    auth_json_override, standard_agent_homes, HOME_TOKEN_FOLDERS, HOME_TOKEN_SOURCES,
+    SENSITIVE_HERMES_PATHS, SENSITIVE_HOME_FILES,
+};
 use hermes_core::errors::GatewayError;
 use hermes_tools::tools::url_safety::is_safe_url;
 
@@ -124,8 +128,8 @@ const MEDIA_DELIVERY_DENIED_HOME_SUBPATHS: &[&str] = &[
     "Library/Keychains",
 ];
 
-const MEDIA_DELIVERY_DENIED_HERMES_FILES: &[&str] =
-    &[".env", "auth.json", "credentials", "config.yaml"];
+/// Refused in an agent home besides `SENSITIVE_HERMES_PATHS`.
+const MEDIA_DELIVERY_DENIED_HERMES_FILES: &[&str] = &["credentials", "config.yaml"];
 
 #[derive(Debug, Clone)]
 struct MediaDeliveryPolicy {
@@ -273,23 +277,24 @@ fn canonicalize_or_absolute(path: &Path) -> Option<PathBuf> {
 
 fn media_delivery_denied_paths(policy: &MediaDeliveryPolicy) -> Vec<PathBuf> {
     let mut denied = policy.denied_prefixes.clone();
+    denied.extend(auth_json_override());
+    let home_paths = [
+        MEDIA_DELIVERY_DENIED_HOME_SUBPATHS,
+        SENSITIVE_HOME_FILES,
+        HOME_TOKEN_SOURCES,
+        HOME_TOKEN_FOLDERS,
+    ]
+    .concat();
     for home in &policy.homes {
-        denied.extend(
-            MEDIA_DELIVERY_DENIED_HOME_SUBPATHS
-                .iter()
-                .map(|subpath| home.join(subpath)),
-        );
+        denied.extend(home_paths.iter().map(|subpath| home.join(subpath)));
     }
+    let agent_paths = [MEDIA_DELIVERY_DENIED_HERMES_FILES, SENSITIVE_HERMES_PATHS].concat();
     let agent_homes = policy
         .homes
         .iter()
-        .flat_map(|home| [".hermes", ".reformed-agent"].map(|dir| home.join(dir)));
+        .flat_map(|home| standard_agent_homes(home));
     for hermes_root in std::iter::once(policy.hermes_home.clone()).chain(agent_homes) {
-        denied.extend(
-            MEDIA_DELIVERY_DENIED_HERMES_FILES
-                .iter()
-                .map(|file| hermes_root.join(file)),
-        );
+        denied.extend(agent_paths.iter().map(|file| hermes_root.join(file)));
     }
     denied
 }
@@ -355,17 +360,15 @@ fn validate_media_delivery_path_with_policy(
         }
     }
 
-    if !policy.strict_mode {
-        return (!path_under_denied_prefix(&resolved, policy)).then_some(resolved);
+    // A credential that links out of a blocked folder is refused by its own name too.
+    let named = std::fs::canonicalize(expanded.parent()?)
+        .ok()?
+        .join(expanded.file_name()?);
+    if path_under_denied_prefix(&resolved, policy) || path_under_denied_prefix(&named, policy) {
+        return None;
     }
-
-    if !path_under_denied_prefix(&resolved, policy)
-        && file_is_recently_produced(&resolved, policy.recent_window)
-    {
-        return Some(resolved);
-    }
-
-    None
+    (!policy.strict_mode || file_is_recently_produced(&resolved, policy.recent_window))
+        .then_some(resolved)
 }
 
 /// Return a safe absolute file path for native platform media delivery.
@@ -1232,11 +1235,19 @@ mod tests {
         std::fs::write(&key, b"test fixture credential marker").unwrap();
         let link = workdir.join("innocent.pdf");
         std::os::unix::fs::symlink(&key, &link).unwrap();
+        let linked_out = key.with_file_name("linked_key");
+        std::fs::write(workdir.join("dotfile"), b"fixture").unwrap();
+        std::os::unix::fs::symlink(workdir.join("dotfile"), &linked_out).unwrap();
         let policy = test_media_policy(&fake_home, &hermes_home, vec![fake_home.clone()]);
 
-        assert!(
-            validate_media_delivery_path_with_policy(&link.to_string_lossy(), &policy).is_none()
-        );
+        for path in [&link, &linked_out] {
+            assert!(
+                validate_media_delivery_path_with_policy(&path.to_string_lossy(), &policy)
+                    .is_none(),
+                "{}",
+                path.display()
+            );
+        }
     }
 
     #[test]
@@ -1254,6 +1265,13 @@ mod tests {
                 (".ssh/id_fixture", false),
                 (".hermes/.env", false),
                 (".reformed-agent/.env", false),
+                (".reformed-agent/auth/tokens.json", false),
+                (".reformed-agent/config.yaml", false),
+                (".hermes-agent-ultra/mcp-tokens/fixture.json", false),
+                (".codex/auth.json", false),
+                (".hindsight/profiles/fixture.env", false),
+                (".netrc", false),
+                (".reformed-agent/notes.txt", true),
                 ("report.pdf", true),
             ] {
                 let path = home.join(file);
