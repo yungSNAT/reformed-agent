@@ -4,6 +4,7 @@ use std::ffi::OsString;
 use std::time::Duration;
 
 use hermes_core::subprocess::CommandNoWindowExt;
+use hermes_core::subprocess_env::is_always_strip_env_key;
 use reqwest::StatusCode;
 use tokio::io::AsyncReadExt;
 
@@ -53,6 +54,10 @@ pub(super) fn is_allowed_gcloud_env_key(key: &str, case_insensitive: bool) -> bo
             lhs == rhs
         }
     };
+    // The `GOOGLE_` prefix would let these credentials through.
+    if is_always_strip_env_key(key) || equal(key, "GOOGLE_API_KEY") {
+        return false;
+    }
     GCLOUD_ENV_EXACT.iter().any(|name| equal(key, name))
         || GCLOUD_ENV_PREFIXES.iter().any(|prefix| {
             key.len() > prefix.len()

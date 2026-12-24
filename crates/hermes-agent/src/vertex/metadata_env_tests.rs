@@ -108,6 +108,8 @@ fn gcloud_env_allowlist_accepts_google_keys_and_rejects_secrets() {
         "GITHUB_TOKEN",
         "AWS_SECRET_ACCESS_KEY",
         "MODAL_API_TOKEN",
+        "GOOGLE_API_KEY",
+        "GOOGLE_CHAT_ACCESS_TOKEN",
         "é_NOT_ASCII",
     ] {
         assert!(!is_allowed_gcloud_env_key(blocked, false), "unix {blocked}");
@@ -128,6 +130,7 @@ fn gcloud_env_allowlist_respects_case_and_filters_pairs() {
         assert!(!is_allowed_gcloud_env_key(mixed, false), "unix {mixed}");
         assert!(is_allowed_gcloud_env_key(mixed, true), "win {mixed}");
     }
+    assert!(!is_allowed_gcloud_env_key("google_api_key", true));
 
     let input = [
         ("PATH", "/usr/bin"),
