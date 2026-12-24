@@ -260,12 +260,12 @@ fn version_comparison_distinguishes_matching_older_newer_and_unreadable() {
     assert!(
         judge_version("reformed 0.24.0", "0.25.2")
             .expect_err("older")
-            .contains("Update the engine")
+            .contains("Update the gateway")
     );
     assert!(
         judge_version("reformed 0.26.0", "0.25.2")
             .expect_err("newer")
-            .contains("Update Reformed Agent Desktop")
+            .contains("Update the app")
     );
     assert!(
         judge_version("reformed 0.25.02", "0.25.2")
@@ -288,8 +288,8 @@ fn engine_state_messages_are_plain_and_never_contain_tokens() {
         token: token.clone(),
         run: 1,
     });
-    assert_eq!(EngineState::Starting.message(), "Starting the engine");
-    assert_eq!(running.message(), "The engine is running");
+    assert_eq!(EngineState::Starting.message(), "Starting the gateway");
+    assert_eq!(running.message(), "The gateway is running");
     assert!(!format!("{running:?}").contains(token.expose()));
     assert_eq!(
         EngineState::Restarting {
@@ -297,7 +297,7 @@ fn engine_state_messages_are_plain_and_never_contain_tokens() {
             reason: "ended".to_owned(),
         }
         .message(),
-        "ended. Starting it again in 1 second."
+        "ended. Trying again in 1 second."
     );
     assert_eq!(
         EngineState::Restarting {
@@ -305,7 +305,7 @@ fn engine_state_messages_are_plain_and_never_contain_tokens() {
             reason: "ended".to_owned(),
         }
         .message(),
-        "ended. Starting it again in 4 seconds."
+        "ended. Trying again in 4 seconds."
     );
     assert_eq!(
         EngineState::Stopped {
@@ -487,7 +487,7 @@ fn step_running_handles_stale_events_poll_exit_close_lost_and_stop() {
     let grace = Duration::from_millis(50);
     let mut child = FakeChild::new(2);
     let exited = WatchStep::Done(Outcome::Exited(
-        "The engine stopped unexpectedly (exit code 9)".to_owned(),
+        "The gateway stopped unexpectedly (exit code 9)".to_owned(),
     ));
     for ignored in [
         Ok(Event::Ready(7, 1)),
@@ -514,7 +514,7 @@ fn step_running_handles_stale_events_poll_exit_close_lost_and_stop() {
     assert_eq!(
         step_running(&mut fresh, grace, Ok(Event::Lost(8)), 8),
         WatchStep::Done(Outcome::Exited(
-            "The connection to the engine was lost".to_owned()
+            "The connection to the gateway was lost".to_owned()
         ))
     );
     assert!(fresh.stopped);

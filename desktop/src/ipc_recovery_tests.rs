@@ -13,12 +13,15 @@ use tempfile::TempDir;
 use crate::recovery::RecoveryView;
 use crate::recovery::TurnLedger;
 use crate::rpc::GatewayNotification;
+use crate::rpc::RpcClient;
+use crate::rpc::RpcConfig;
 use crate::rpc::RpcEvent;
 use crate::rpc::TOKEN_FILE_NAME;
 use crate::rpc::mock_server::BlockingMockGateway;
 use crate::rpc::mock_server::MockBehavior;
 use crate::rpc::mock_server::MockFaults;
 use crate::rpc::mock_server::SetupMode;
+use crate::rpc::resolve_loopback_target;
 use crate::sessions::SendMessageAck;
 use crate::sessions::SessionHistory;
 use crate::sessions::StreamAccumulator;
@@ -126,6 +129,32 @@ fn only_the_current_connection_can_finish_a_recorded_turn() {
 }
 
 #[test]
+fn a_recorded_turn_promises_no_end_whilst_the_gateway_is_away() {
+    let home = TempDir::new().expect("tempdir");
+    let state = AppState::with_home(false, false, None, Some(home.path().to_path_buf()));
+    let webview = build_mock_webview(state);
+    let app = webview.app_handle();
+    let state = app.state::<AppState>();
+    app.state::<TurnLedger>()
+        .begin(&state, SEEDED_SESSION, "desktop-sub-1", Some("e"))
+        .expect("records");
+    for (gateway, line) in [
+        (
+            "connected",
+            "You can send again when the previous reply finishes.",
+        ),
+        (
+            "stopped",
+            "The app will check the previous reply when it connects again.",
+        ),
+    ] {
+        state.update_owned_status(gateway, None, None);
+        assert_eq!(notice(&webview).lines, [line]);
+        assert_eq!(dismiss(&webview).lines, [line]);
+    }
+}
+
+#[test]
 fn a_sent_turn_is_recorded_before_submit_and_retired_when_it_completes() {
     let home = TempDir::new().expect("tempdir");
     let path = home.path().join(SHARED_RECORD);
@@ -176,11 +205,11 @@ fn a_turn_left_under_the_other_kind_of_gateway_is_reported_too() {
         invoke_raw(&webview, "connect_gateway", json!({})).expect("connects");
         let view = notice(&webview);
         assert!(view.dismissible, "{left_as} was not read: {view:?}");
-        assert!(view.lines[0].contains("Delivery unknown"), "{view:?}");
+        assert!(view.lines[0].contains("could not tell whether"), "{view:?}");
         let message = json!({ "sessionId": null, "text": "hello" });
         let blocked = invoke_raw(&webview, "send_message", message)
             .expect_err("nothing is sent over an unknown turn");
-        assert!(blocked.to_string().contains("previous turn"), "{blocked}");
+        assert!(blocked.to_string().contains("previous reply"), "{blocked}");
         assert_eq!(dismiss(&webview), RecoveryView::default());
         assert!(!path.exists(), "{left_as} stays after it was dismissed");
     }
@@ -196,14 +225,17 @@ fn reopening_reports_an_unknown_turn_and_blocks_sending_until_dismissed() {
 
     invoke_raw(&webview, "connect_gateway", json!({})).expect("connects");
     let view = notice(&webview);
-    assert!(view.lines[0].contains("Delivery unknown") && view.dismissible);
+    assert!(
+        view.lines[0].contains("could not tell whether your last message arrived")
+            && view.dismissible
+    );
     let blocked = invoke_raw(
         &webview,
         "send_message",
         json!({ "sessionId": null, "text": "hello" }),
     )
     .expect_err("nothing is sent over an unknown turn");
-    assert!(blocked.to_string().contains("previous turn"), "{blocked}");
+    assert!(blocked.to_string().contains("previous reply"), "{blocked}");
     assert!(path.exists());
 
     assert_eq!(dismiss(&webview), RecoveryView::default());
@@ -233,7 +265,7 @@ fn an_unconfirmed_turn_is_kept_for_the_next_connect_and_names_its_record() {
 
     invoke_raw(&webview, "connect_gateway", json!({})).expect("connects");
     let view = notice(&webview);
-    assert!(view.lines[0].contains("Could not confirm") && !view.dismissible);
+    assert!(view.lines[0].contains("Could not check the previous chat") && !view.dismissible);
     let named = view.lines.last().expect("the record's line");
     assert!(named.ends_with(&path.display().to_string()), "{named}");
     let after = dismiss(&webview);
@@ -242,7 +274,7 @@ fn an_unconfirmed_turn_is_kept_for_the_next_connect_and_names_its_record() {
             .lines
             .last()
             .expect("why")
-            .contains("Could not verify")
+            .contains("Could not check the previous reply")
     );
     assert!(path.exists(), "the next connect asks again");
     let history: SessionHistory = invoke_ok(
@@ -255,7 +287,7 @@ fn an_unconfirmed_turn_is_kept_for_the_next_connect_and_names_its_record() {
     fs::remove_file(&path).expect("remove record");
     fs::create_dir(&path).expect("a folder in the record's place");
     invoke_raw(&webview, "connect_gateway", json!({})).expect("connects");
-    assert!(notice(&webview).lines[0].contains("Could not verify"));
+    assert!(notice(&webview).lines[0].contains("Could not check the previous reply"));
     dismiss(&webview);
     assert!(path.is_dir(), "an unreadable record is never removed");
 
@@ -287,10 +319,93 @@ fn a_shared_token_connection_never_sends_over_a_held_record() {
     let hello = json!({ "sessionId": SEEDED_SESSION, "text": "hello" });
     let blocked = invoke_raw(&webview, "send_message", hello.clone())
         .expect_err("nothing is sent over a held record");
-    assert!(blocked.to_string().contains("previous turn"), "{blocked}");
+    assert!(blocked.to_string().contains("previous reply"), "{blocked}");
 
     assert_eq!(dismiss(&webview), RecoveryView::default());
     assert!(!home.path().join(SHARED_RECORD).exists());
     let sent: SendMessageAck = invoke_ok(&webview, "send_message", hello);
     assert_eq!(sent.status, "streaming");
+}
+
+/// Sends a message that gets no answer in time, on a connection that stays up.
+fn send_unanswered(
+    home: &Path,
+    faults: MockFaults,
+) -> (
+    tauri::WebviewWindow<tauri::test::MockRuntime>,
+    Result<SendMessageAck, String>,
+) {
+    let faults = MockFaults {
+        ignore_submit: true,
+        ..faults
+    };
+    let server = BlockingMockGateway::start(None, SetupMode::Ready, faults, true);
+    let webview = attached_app(home, &server);
+    let sent = tauri::async_runtime::block_on(async {
+        let target = resolve_loopback_target(&server.url).expect("loopback");
+        let config = RpcConfig {
+            request_timeout: Duration::from_millis(200),
+            ..RpcConfig::default()
+        };
+        let (client, _events, _) = RpcClient::connect(&target, None, config)
+            .await
+            .expect("connects");
+        let state = webview.state::<AppState>();
+        state.install_client(client, server.url.clone()).await;
+        let sid = Some(SEEDED_SESSION.to_owned());
+        super::send_message(webview.app_handle().clone(), sid, "hello".to_owned()).await
+    });
+    (webview, sent)
+}
+
+#[test]
+fn a_message_the_gateway_holds_counts_as_sent_without_its_answer() {
+    for (submitted, status, admission_id) in [
+        ("started", "started", Some("adm-1")),
+        ("completed", "terminal", None),
+        ("failed", "terminal", None),
+    ] {
+        let home = TempDir::new().expect("tempdir");
+        let faults = MockFaults {
+            submitted: Some(submitted),
+            ..MockFaults::default()
+        };
+        let (webview, sent) = send_unanswered(home.path(), faults);
+        // An error would put the text back in the box, and it could be sent twice.
+        let sent = sent.expect("the gateway holds the message");
+        assert_eq!(sent.session_id, SEEDED_SESSION);
+        assert_eq!(sent.status, status);
+        assert_eq!(sent.admission_id.as_deref(), admission_id);
+
+        let waits = home.path().join(SHARED_RECORD).exists();
+        assert_eq!(waits, submitted == "started");
+        let lines = notice(&webview).lines.concat();
+        assert_eq!(
+            lines.contains("The previous reply failed."),
+            submitted == "failed"
+        );
+    }
+}
+
+#[test]
+fn a_message_the_gateway_does_not_accept_in_time_can_be_dismissed() {
+    for drop_on_resume in [false, true] {
+        let home = TempDir::new().expect("tempdir");
+        let faults = MockFaults {
+            drop_on_resume,
+            ..MockFaults::default()
+        };
+        let (webview, sent) = send_unanswered(home.path(), faults);
+        let error = sent.expect_err("the gateway stays silent");
+        assert!(error.contains("did not answer in time"), "{error}");
+
+        // Only the next connection can ask about a message sent on one that closed.
+        let view = notice(&webview);
+        assert_eq!(view.dismissible, !drop_on_resume, "{view:?}");
+        if !drop_on_resume {
+            assert!(view.lines[0].contains("could not tell whether your last message arrived"));
+            assert_eq!(dismiss(&webview), RecoveryView::default());
+            assert!(!home.path().join(SHARED_RECORD).exists());
+        }
+    }
 }

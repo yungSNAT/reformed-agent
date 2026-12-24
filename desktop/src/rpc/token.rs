@@ -64,11 +64,11 @@ impl GatewayToken {
         let (valid_chars, message) = match kind {
             TokenKind::Bearer => (
                 value.chars().all(is_valid_bearer_char),
-                "bearer token must be 32 to 4095 visible ASCII characters",
+                "it must be 32 to 4,095 letters, digits or symbols with no spaces",
             ),
             TokenKind::Ticket => (
                 value.chars().all(is_valid_ticket_char),
-                "ticket must be 32 to 4095 URL-safe ASCII characters",
+                "it must be 32 to 4,095 letters, digits or the signs . _ ~ -",
             ),
         };
         if !valid_len || !valid_chars {
@@ -154,25 +154,24 @@ pub fn load_token_file(path: &Path) -> Result<Option<GatewayToken>, RpcError> {
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(err) => {
             return Err(RpcError::InvalidToken(format!(
-                "could not inspect token file ({})",
+                "its file could not be opened ({})",
                 err.kind()
             )));
         }
     };
     if meta.file_type().is_symlink() || !meta.is_file() {
         return Err(RpcError::InvalidToken(
-            "token path must be a regular non-symlink file".to_owned(),
+            "its file must be an ordinary file, not a link or a folder".to_owned(),
         ));
     }
     if meta.len() > MAX_TOKEN_FILE_BYTES {
         return Err(RpcError::InvalidToken(
-            "token file exceeds 4096 byte limit".to_owned(),
+            "its file is larger than 4,096 bytes".to_owned(),
         ));
     }
-    let raw =
-        Zeroizing::new(fs::read_to_string(path).map_err(|err| {
-            RpcError::InvalidToken(format!("could not read token ({})", err.kind()))
-        })?);
+    let raw = Zeroizing::new(fs::read_to_string(path).map_err(|err| {
+        RpcError::InvalidToken(format!("its file could not be read ({})", err.kind()))
+    })?);
     let trimmed = raw.trim().to_owned();
     GatewayToken::bearer(trimmed).map(Some)
 }

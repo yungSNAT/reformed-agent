@@ -290,7 +290,10 @@ fn attach_mode_connects_with_the_ticket_and_reattaches_after_a_loss() {
     let refused = manual
         .map(|_| ())
         .expect_err("never dialled with the profile token");
-    assert!(refused.starts_with("Attach mode connects"), "{refused}");
+    assert!(
+        refused.starts_with("The app connects to the shared gateway by itself"),
+        "{refused}"
+    );
     assert_eq!(state().state, "connected");
 
     app.state::<AppState>().close_active_client_now();
@@ -322,6 +325,7 @@ fn a_stopped_attach_loop_restarts_on_connect() {
     wait_for("the refusal to stop the loop", || {
         state().state == "stopped"
     });
+    assert!(state().can_reattach);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 
     let manual = tauri::async_runtime::block_on(connect_gateway(app.handle().clone(), None));
@@ -332,6 +336,35 @@ fn a_stopped_attach_loop_restarts_on_connect() {
     wait_for("the reattachment", || state().state == "connected");
     assert_eq!(state().endpoint.as_deref(), Some(server.url.as_str()));
     assert_eq!(calls.load(Ordering::SeqCst), 2);
+    shutdown(app.handle());
+}
+
+#[test]
+fn a_refused_window_says_how_to_stop_a_gateway_that_still_holds_the_profile() {
+    let home = TempDir::new().expect("tempdir");
+    let _lock = hold_lock(home.path());
+    let profile = Some(home.path().to_path_buf());
+    let app = build_app(AppState::with_home(true, false, None, profile));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&calls);
+    let resolve: Resolve = Arc::new(move || {
+        counted.fetch_add(1, Ordering::SeqCst);
+        Err("permanent: refused".to_owned())
+    });
+    let clock = Arc::new(FastClock::default());
+    start_attached_with_clock(app.handle(), resolve, Some(clock), None);
+    for look in [1, 2] {
+        wait_for("the refusal", || {
+            calls.load(Ordering::SeqCst) == look
+                && app.state::<AppState>().gateway_status().state == "stopped"
+        });
+        let detail = app.state::<AppState>().gateway_status().detail;
+        let detail = detail.expect("a reason");
+        assert!(detail.contains("`reformed gateway stop`"), "{detail}");
+        // Connect starts the stopped loop again.
+        let connected = connect_gateway(app.handle().clone(), None);
+        tauri::async_runtime::block_on(connected).expect_err("the loop connects by itself");
+    }
     shutdown(app.handle());
 }
 
@@ -346,6 +379,7 @@ fn pause_restart(
     let (release, paused) = channel();
     let paused = Mutex::new(paused);
     let old = Supervisor::attach(
+        None,
         Arc::new(|| Err("permanent: stopped".to_owned())),
         Arc::new(FastClock::default()),
         Arc::new(move |state| {
@@ -402,19 +436,19 @@ fn a_refused_ticket_is_reported_and_retried_not_connected() {
         attach_fixture("0123456789abcdef0123456789abcdef", 0, false);
     wait_for("a retry", || calls.load(Ordering::SeqCst) >= 2);
     shutdown(app.handle());
-    let states: Vec<String> = statuses
-        .lock()
-        .expect("status lock")
-        .iter()
-        .map(|status| status.state.clone())
-        .collect();
+    let statuses = statuses.lock().expect("status lock");
     assert!(
-        states.iter().any(|state| state == "disconnected"),
-        "{states:?}"
+        statuses.iter().any(|status| {
+            let detail = status.detail.as_deref().unwrap_or_default();
+            status.state == "restarting" && detail.starts_with("Could not connect to the gateway")
+        }),
+        "{statuses:?}"
     );
     assert!(
-        !states.iter().any(|state| state == "connected"),
-        "{states:?}"
+        !statuses
+            .iter()
+            .any(|status| ["connected", "disconnected"].contains(&status.state.as_str())),
+        "{statuses:?}"
     );
 }
 

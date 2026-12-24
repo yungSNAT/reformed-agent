@@ -157,6 +157,7 @@ fn child_env_preserves_managed_policy_vars_and_still_blocks_secrets() {
     );
     assert!(is_allowed_env_name(OsStr::new("HERMES_MANAGED_DIR")));
     assert!(is_allowed_env_name(OsStr::new("HERMES_IGNORE_USER_CONFIG")));
+    assert!(is_allowed_env_name(OsStr::new("HERMES_CLOUD_ESCALATION")));
     assert!(!is_allowed_env_name(OsStr::new("HERMES_API_KEY")));
 }
 
@@ -177,20 +178,25 @@ fn admissions_lock_probe_allows_missing_or_unlocked_and_refuses_held_or_unreadab
         .expect("open lock holder");
     holder.try_lock().expect("hold exclusive lock");
     let held_err = check_admissions_lock(temp.path()).expect_err("held lock must fail");
-    assert!(held_err.contains("Another gateway already owns"));
+    assert!(held_err.contains("Another gateway is already using"));
     drop(holder);
     assert_eq!(check_admissions_lock(temp.path()), Ok(()));
 
     fs::remove_file(&lock_path).expect("remove lock file");
     fs::create_dir(&lock_path).expect("directory obstacle at lock path");
     let dir_err = check_admissions_lock(temp.path()).expect_err("directory obstacle must fail");
-    assert!(dir_err.contains("Cannot verify prompt-store ownership"));
+    assert!(dir_err.contains("could not check whether another gateway"));
 
     let would_block =
         describe_admissions_lock_error(&lock_path, &io::Error::from(io::ErrorKind::WouldBlock));
-    assert!(would_block.contains("Another gateway already owns"));
+    assert!(would_block.contains("Another gateway is already using"));
     let other_err = describe_admissions_lock_error(&lock_path, &io::Error::other("denied"));
-    assert!(other_err.contains("Cannot verify prompt-store ownership"));
+    assert!(other_err.contains("could not check whether another gateway"));
+    // The command does not stop the standalone program, which holds the same lock.
+    for message in [would_block, other_err] {
+        assert!(message.contains("`reformed gateway stop`"), "{message}");
+        assert!(message.contains("`hermes-desktop-gateway`"), "{message}");
+    }
 }
 
 #[test]
@@ -228,7 +234,9 @@ fn volatile_warning_stops_supervisor_during_ready_and_running_and_ignores_stale_
     assert!(!child.stopped);
     tx.send(Event::Volatile(2)).expect("current volatile");
     let res = await_ready_noop(&mut child, Duration::from_secs(1), grace, &rx, 2);
-    assert!(matches!(res, Err(Outcome::Fatal(ref m)) if m.contains("durable prompt storage")));
+    assert!(
+        matches!(res, Err(Outcome::Fatal(ref m)) if m.contains("safe storage for your messages"))
+    );
     assert!(child.stopped);
 
     let mut child2 = FakeChild::new(10);
@@ -240,7 +248,7 @@ fn volatile_warning_stops_supervisor_during_ready_and_running_and_ignores_stale_
     let stopped = step_running(&mut child2, grace, Ok(Event::Volatile(5)), 5);
     assert!(matches!(
         stopped,
-        WatchStep::Done(Outcome::Fatal(ref m)) if m.contains("durable prompt storage")
+        WatchStep::Done(Outcome::Fatal(ref m)) if m.contains("safe storage for your messages")
     ));
     assert!(child2.stopped);
 }
@@ -270,7 +278,7 @@ fn supervisor_refuses_locked_home_and_volatile_child_output() {
         Arc::new(FastClock::default()),
         Arc::new(move |s: &EngineState| _ = tx1.send(s.clone())),
     );
-    assert!(wait_stopped(&rx1).contains("Another gateway already owns"));
+    assert!(wait_stopped(&rx1).contains("Another gateway is already using"));
     drop(holder);
 
     let vol_dir = TempDir::new().expect("tempdir");
@@ -288,7 +296,7 @@ fn supervisor_refuses_locked_home_and_volatile_child_output() {
         Arc::new(FastClock::default()),
         Arc::new(move |s: &EngineState| _ = tx2.send(s.clone())),
     );
-    assert!(wait_stopped(&rx2).contains("durable prompt storage"));
+    assert!(wait_stopped(&rx2).contains("safe storage for your messages"));
 }
 
 #[test]

@@ -111,10 +111,18 @@ fn handle_connect_failure_and_is_active_run_enforce_stopped_and_run_guards() {
     assert_eq!(app.state::<AppState>().gateway_status().state, "standby");
 
     with_owned_slot(&app, |s| s.stopped = false);
+    let state = app.state::<AppState>();
+    state.update_owned_status("connecting", None, None);
     handle_connect_failure(app.handle(), 5, "active failure".to_owned());
-    let st = app.state::<AppState>().gateway_status();
-    assert_eq!(st.state, "disconnected");
+    let st = state.gateway_status();
+    assert_eq!(st.state, "restarting");
     assert_eq!(st.detail.as_deref(), Some("active failure"));
+
+    state.update_owned_status("stopped", None, Some("gave up".to_owned()));
+    handle_connect_failure(app.handle(), 5, "late failure".to_owned());
+    let st = state.gateway_status();
+    assert_eq!(st.state, "stopped");
+    assert_eq!(st.detail.as_deref(), Some("gave up"));
 }
 
 #[test]

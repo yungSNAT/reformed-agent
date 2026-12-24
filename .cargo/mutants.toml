@@ -8,6 +8,7 @@ all_features = true
 exclude_globs = [
     "crates/hermes-config/src/managed_policy/windows.rs",
     "crates/hermes-config/src/pinned_dir/windows.rs",
+    "crates/hermes-config/src/windows_app.rs",
     "crates/hermes-desktop-gateway/src/chat/image_path_windows.rs",
     "crates/hermes-parity-tools/src/script_helpers_windows.rs",
     # The Linux runner has no battery hardware and cannot exercise the Windows API.

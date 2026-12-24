@@ -131,7 +131,8 @@ impl RpcClient {
             .map_err(|_| RpcError::Timeout)?
             .map_err(|_| RpcError::Closed)??;
 
-        serde_json::from_value(raw).map_err(|_| RpcError::Protocol("unexpected reply shape"))
+        serde_json::from_value(raw)
+            .map_err(|_| RpcError::Protocol("it is not in the expected form"))
     }
 
     /// Requests a graceful WebSocket close and stops the background I/O loop.
@@ -222,7 +223,7 @@ async fn handle_command(
     if pending.len() >= config.max_pending {
         pending.retain(|_, waiter| !waiter.is_closed());
         if pending.len() >= config.max_pending {
-            let _ = reply.send(Err(RpcError::Protocol("too many pending requests")));
+            let _ = reply.send(Err(RpcError::Protocol("too many requests are waiting")));
             return Ok(true);
         }
     }
@@ -247,7 +248,7 @@ async fn handle_incoming(
             write_message(sink, Message::Pong(payload), write_timeout).await
         }
         Some(Ok(Message::Pong(_))) => Ok(()),
-        Some(Ok(_)) => Err(RpcError::Protocol("unexpected non-text frame")),
+        Some(Ok(_)) => Err(RpcError::Protocol("it is not in the expected form")),
     }
 }
 

@@ -138,6 +138,10 @@ fn neutralises_xss_raw_html_and_unsafe_markdown_links() {
             "<a href=\"https://example.test/a&quot;b\" rel=\"noopener noreferrer\">ok</a>"
         )
     );
+    assert_eq!(
+        render_markdown("[bad](vbscript:msgbox(1))").html,
+        "<p>bad</p>"
+    );
 }
 
 #[test]

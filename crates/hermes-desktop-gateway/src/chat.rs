@@ -849,7 +849,13 @@ impl Chat {
 
     /// The provider and model a turn would use, or why it cannot reach one yet.
     fn readiness(&self) -> Result<(String, String), Unready> {
-        let model = self.model().ok_or(Unready::NoModel)?;
+        let Some(model) = self.model() else {
+            // Start-up takes no model from a file that it cannot read, so that file comes first.
+            return Err(match hermes_config::files_allow_cloud(self.home()) {
+                Ok(_) => Unready::NoModel,
+                Err(error) => Unready::Refused(cloud_policy::unreadable(error)),
+            });
+        };
         let config = self.turn_config(model).map_err(Unready::KeyRemoved)?;
         cloud_policy::for_call(&config, model).map_err(Unready::Refused)?;
         let route = hermes_provider_runtime::provider_runtime_diagnostic(&config, model);

@@ -5,6 +5,47 @@ import { openDesktop } from "./shell.mjs";
 
 const css = readFileSync(new URL("../../desktop/ui/styles.css", import.meta.url), "utf8");
 
+test("scrollbars and lists follow the theme, and a wide window keeps Send in view", () => {
+  const rule = (name) => css.slice(css.indexOf(name)).split("}")[0];
+  assert.match(rule(":root {"), /color-scheme: light dark;\s*scrollbar-color: var\(--neutral-text\) var\(--canvas\);/);
+  assert.match(rule('html[data-theme="dark"] {'), /color-scheme: dark;/);
+  assert.match(rule('html[data-theme="light"] {'), /color-scheme: light;/);
+
+  // jsdom has no layout, so read the rules that let the messages give way to the message box.
+  const wide = css.slice(css.indexOf("@media (min-width: 721px)"));
+  assert.match(wide, /\.chat-transcript,\s*\.session-list \{\s*flex: 1 1 0;\s*min-height: 6rem;\s*max-height: none;/);
+  assert.match(wide, /#chat-empty,\s*\.chat-composer \{\s*flex-shrink: 0;/);
+});
+
+test("the message box starts low, and its placeholder is easy to read in both themes", async (t) => {
+  // jsdom does not know these properties, so read the rule itself.
+  const [box] = css.match(/#chat-input \{[^}]*\}/);
+  assert.match(box, /field-sizing: content;\s*min-height: calc\(1lh .*\s*max-height: calc\(6lh /);
+
+  const { document, get } = await openDesktop(t);
+  const label = document.querySelector('label[for="chat-input"]');
+  assert.equal(label.textContent, "Message");
+  assert.equal(label.className, "sr-only");
+  assert.equal(get("chat-input").placeholder, "Write a message");
+
+  assert.match(css, /::placeholder \{\s*color: var\(--neutral-text\);\s*opacity: 1;/);
+  const block = (name) => css.slice(css.indexOf(name)).split("}")[0];
+  const light = (name, theme) => {
+    const values = Object.fromEntries(
+      Array.from((block(":root {") + block(theme)).matchAll(/(--[\w-]+): ([^;]+);/g), ([, key, value]) => [key, value])
+    );
+    const parts = values[values[name].slice(4, -1)].match(/\w\w/g).map((part) => {
+      const share = parseInt(part, 16) / 255;
+      return share <= 0.04045 ? share / 12.92 : ((share + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2] + 0.05;
+  };
+  for (const theme of ['html[data-theme="dark"] {', 'html[data-theme="light"] {']) {
+    const [low, high] = [light("--neutral-text", theme), light("--canvas", theme)].sort((a, b) => a - b);
+    assert.ok(high / low >= 4.5, `${theme} ${high / low}`);
+  }
+});
+
 test("the stylesheet marks fields that are off, cut names and separate tool calls", async (t) => {
   const { document, get, window } = await openDesktop(t);
   const sheet = document.createElement("style");
@@ -17,9 +58,37 @@ test("the stylesheet marks fields that are off, cut names and separate tool call
   assert.notEqual(style(off).backgroundColor, style(on).backgroundColor);
   assert.notEqual(style(off).color, style(on).color);
 
+  // The browser's own search field is too low to touch and has its own colours.
+  for (const part of ["minHeight", "borderRadius", "color", "backgroundColor"]) {
+    assert.equal(style(get("sessions-search"))[part], style(on)[part], part);
+  }
+  // jsdom does not style the parts inside a field, so read the rule itself.
+  assert.match(css, /::-webkit-search-cancel-button \{\s*display: none;/);
+  for (const id of ["sessions-loading", "sessions-error"]) {
+    assert.notEqual(style(get(id)).marginBottom, "0px", id);
+  }
+
   assert.equal(style(get("chat-model")).textOverflow, "ellipsis");
   const share = (id) => Number(style(get(id).parentElement).flexGrow);
   assert.ok(share("chat-model") > share("chat-effort"));
+
+
+  // The notice about a previous reply can name a long path.
+  const lines = get("recovery-notice").querySelectorAll("p");
+  assert.ok(Array.from(lines).every((line) => style(line).overflowWrap === "anywhere"));
+
+  // Only the more urgent of 2 notices has the strong colour.
+  const [gateway, setup] = [get("gateway-notice"), get("onboarding-banner")];
+  gateway.hidden = setup.hidden = false;
+  assert.notEqual(style(setup).backgroundColor, style(gateway).backgroundColor);
+  gateway.hidden = true;
+  assert.equal(style(setup).backgroundColor, style(gateway).backgroundColor);
+
+  const reason = style(get("gateway-reason"));
+  assert.equal(reason.overflowWrap, "anywhere");
+  assert.equal(reason.overflowY, "auto");
+  assert.notEqual(reason.marginBottom, "0px");
+  assert.equal(reason.maxHeight, "144px");
 
   const calls = document.createElement("div");
   calls.className = "tool-calls";
