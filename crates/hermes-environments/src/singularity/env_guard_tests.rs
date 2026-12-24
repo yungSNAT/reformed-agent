@@ -6,7 +6,6 @@ use std::task::{Context, Poll};
 
 use tokio::io::{AsyncRead, ReadBuf};
 use tokio::process::Command as TokioCommand;
-use tokio::sync::Mutex;
 
 use super::{
     apply_scrubbed_env_from, filter_parent_env, is_allowed_env_key_for, read_bounded_stream,
@@ -14,8 +13,6 @@ use super::{
 };
 use crate::singularity::SingularityBackend;
 use hermes_core::{subprocess::CommandNoWindowExt, AgentError, TerminalBackend};
-
-static SINGULARITY_TEST_ENV_LOCK: Mutex<()> = Mutex::const_new(());
 
 struct ScopedEnvVar {
     key: &'static str,
@@ -263,7 +260,10 @@ async fn subprocess_scrubs_synthetic_secrets_and_reports_spawn_error() {
     assert!(out.status.success());
     let text = String::from_utf8_lossy(&out.stdout);
     for secret in ["dummy-openai", "dummy-anthropic", "dummy-aws", "dummy-gh"] {
-        assert!(!text.contains(secret), "secret leaked: {secret}");
+        assert!(
+            !text.contains(secret),
+            "a provider credential reached the child environment"
+        );
     }
     assert!(text.contains("keep-singularity-cache"));
     assert!(text.contains("keep-apptainer-tmp"));
@@ -292,13 +292,14 @@ async fn missing_runtime_reports_bounded_and_mkdir_spawn_errors() {
 }
 
 #[tokio::test]
+#[allow(clippy::await_holding_lock)]
 async fn singularity_backend_scrubs_parent_env() {
     let (_dir, script) = tokio::task::spawn_blocking(create_stand_in_script)
         .await
         .expect("create stand-in");
     let binary = script.to_string_lossy().into_owned();
 
-    let _lock = SINGULARITY_TEST_ENV_LOCK.lock().await;
+    let _lock = hermes_config::managed_gateway::test_lock::lock();
     let _outer_secret =
         ScopedEnvVar::set("HERMES_SINGULARITY_TEST_SECRET_4821", "outer-secret-4821");
     let _secret = ScopedEnvVar::set("HERMES_SINGULARITY_TEST_SECRET_4821", "must-not-leak-4821");

@@ -123,7 +123,11 @@ async fn localhost_loopback_client_pins_dns_and_bypasses_proxy() {
         .expect("parse pinned json");
     assert_eq!(parsed1["ok"], true);
     assert_eq!(calls.load(Ordering::SeqCst), 0);
-    assert!(pinned.get("http://unpinned.invalid/").send().await.is_err());
+    assert!(pinned
+        .get("https://unpinned.invalid/")
+        .send()
+        .await
+        .is_err());
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 
     let modal_client = build_client_under_proxy(&proxy_url);
