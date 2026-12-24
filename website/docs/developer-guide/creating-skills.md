@@ -361,7 +361,7 @@ Trust levels:
 - `builtin` — ships with Hermes (always trusted)
 - `official` — from `optional-skills/` in the repo (built-in trust, no third-party warning)
 - `trusted` — from openai/skills, anthropics/skills
-- `community` — non-dangerous findings can be overridden with `--force`; `dangerous` verdicts remain blocked
+- `community` — everything else; skills that the scan blocks stay blocked
 
 Hermes can now consume third-party skills from multiple external discovery models:
 - direct GitHub identifiers (for example `openai/skills/k8s`)

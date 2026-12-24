@@ -549,21 +549,79 @@ fn annotate_model_not_found_error(
     ))
 }
 
-fn confirm_pristine_skill_removal(count: usize) -> bool {
-    confirm_pristine_skill_removal_from(&mut std::io::stdin().lock(), count)
+/// Whether a question printed on `output` can be seen, and answered on `input`. A piped or
+/// scheduled run would otherwise wait for an answer that nobody can give.
+fn can_ask(input: &impl std::io::IsTerminal, output: &impl std::io::IsTerminal) -> bool {
+    input.is_terminal() && output.is_terminal()
 }
 
-fn confirm_pristine_skill_removal_from(reader: &mut impl std::io::BufRead, count: usize) -> bool {
-    print!(
-        "Delete {} pristine bundled skill(s)? User-modified and local/hub skills are kept. [y/N]: ",
-        count
-    );
+/// Asks `question` before skill files are deleted, unless `yes` already answers it.
+///
+/// # Errors
+///
+/// Returns an error when the answer is not yes, or when there is no terminal to ask on.
+fn confirm_skill_removal(yes: bool, question: &str) -> Result<(), AgentError> {
+    let stdin = std::io::stdin();
+    let interactive = can_ask(&stdin, &std::io::stdout());
+    confirm_skill_removal_from(&mut stdin.lock(), interactive, yes, question)
+}
+
+fn confirm_skill_removal_from(
+    reader: &mut impl std::io::BufRead,
+    interactive: bool,
+    yes: bool,
+    question: &str,
+) -> Result<(), AgentError> {
+    if yes {
+        return Ok(());
+    }
+    if !interactive {
+        return Err(AgentError::Config(
+            "there is no terminal to confirm on, so nothing was deleted. Add --yes to go ahead."
+                .into(),
+        ));
+    }
+    print!("{question} [y/N]: ");
     let _ = std::io::stdout().flush();
     let mut answer = String::new();
-    if reader.read_line(&mut answer).is_err() {
-        return false;
+    // A failed read leaves the answer empty, which is a no.
+    let _ = reader.read_line(&mut answer);
+    match answer.trim().to_ascii_lowercase().as_str() {
+        "y" | "yes" => Ok(()),
+        _ => Err(AgentError::Interrupted {
+            message: Some("nothing was deleted".into()),
+        }),
     }
-    matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+}
+
+/// The folder of skill `name`, which may include its category.
+///
+/// # Errors
+///
+/// Returns an error when `name` could point at the skills folder itself or outside it, or at a
+/// hidden folder such as `.hub`.
+fn skill_dir_to_remove(
+    skills_dir: &Path,
+    name: &str,
+) -> Result<std::path::PathBuf, hermes_core::AgentError> {
+    let target = skills_dir.join(name);
+    let named = name
+        .split('/')
+        .all(|part| !part.starts_with('.') && skill_snapshot::is_safe_segment(part));
+    // Removing a skill through a linked category would delete from the folder it links to.
+    let linked = target
+        .ancestors()
+        .skip(1)
+        .take_while(|dir| *dir != skills_dir)
+        .any(Path::is_symlink);
+    if named && !linked {
+        Ok(target)
+    } else {
+        Err(hermes_core::AgentError::Config(format!(
+            "Invalid skill name {name:?}: use a folder inside {} that is not hidden or behind a link",
+            skills_dir.display()
+        )))
+    }
 }
 
 /// The folder of skill `name`, which may include its category.
@@ -702,8 +760,12 @@ pub async fn handle_cli_skills(
                     .join(", ");
                 println!("Keeping {} skill(s): {}", preview.skipped.len(), kept);
             }
-            if !skip_confirm && !confirm_pristine_skill_removal(preview.removed.len()) {
-                println!("Marker kept; no skills deleted.");
+            let question = format!(
+                "Delete {} pristine bundled skill(s)? User-modified and local/hub skills are kept.",
+                preview.removed.len()
+            );
+            if let Err(reason) = confirm_skill_removal(skip_confirm, &question) {
+                println!("Marker kept; no skills deleted. {reason}");
                 return Ok(());
             }
 
@@ -805,6 +867,11 @@ pub async fn handle_cli_skills(
             })?;
             let target = skill_dir_to_remove(&skills_dir, &skill_name)?;
             if target.exists() {
+                let question = format!(
+                    "Reset '{skill_name}'? This deletes everything in {} and leaves a placeholder SKILL.md.",
+                    target.display()
+                );
+                confirm_skill_removal(yes, &question)?;
                 tokio::fs::remove_dir_all(&target).await.map_err(|e| {
                     hermes_core::AgentError::Io(format!("Failed to remove skill dir: {}", e))
                 })?;
@@ -898,6 +965,11 @@ pub async fn handle_cli_skills(
             })?;
             let target = skill_dir_to_remove(&skills_dir, &skill_name)?;
             if target.exists() {
+                let question = format!(
+                    "Uninstall '{skill_name}'? This deletes everything in {}.",
+                    target.display()
+                );
+                confirm_skill_removal(yes, &question)?;
                 tokio::fs::remove_dir_all(&target).await.map_err(|e| {
                     hermes_core::AgentError::Io(format!("Failed to remove skill: {}", e))
                 })?;
@@ -1014,6 +1086,9 @@ mod skill_search;
 #[path = "command_cli_chat_skills/snapshot_ops.rs"]
 mod skill_snapshot;
 
+#[path = "command_cli_chat_skills/update_apply.rs"]
+mod skill_update;
+
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "command_cli_chat_skills_coverage_gen.rs"]
 mod coverage_gen_commands_command_cli_chat_skills;
@@ -1076,17 +1151,6 @@ mod cli_chat_skills_extra_tests {
         let mut sync_res = hermes_skills::SkillSyncResult::default();
         sync_res.errors.push("boom".into());
         print_skill_sync_summary(&sync_res);
-
-        struct FailReader;
-        impl std::io::Read for FailReader {
-            fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
-                Err(std::io::Error::other("broken"))
-            }
-        }
-        assert!(!confirm_pristine_skill_removal_from(
-            &mut std::io::BufReader::new(FailReader),
-            1,
-        ));
 
         let server = wiremock::MockServer::start().await;
         wiremock::Mock::given(wiremock::matchers::method("POST"))
@@ -1314,26 +1378,19 @@ mod cli_chat_skills_extra_tests {
         assert!(finish_err.to_string().contains("Tar finish error:"));
 
         std::fs::write(skills_dir.join("not-a-dir"), "file").unwrap();
-        assert!(handle_cli_skills(
-            Some("reset".into()),
-            Some("not-a-dir".into()),
-            None,
-            false,
-            false,
-            false,
-        )
-        .await
-        .is_err());
-        assert!(handle_cli_skills(
-            Some("uninstall".into()),
-            Some("not-a-dir".into()),
-            None,
-            false,
-            false,
-            false,
-        )
-        .await
-        .is_err());
+        for action in ["reset", "uninstall"] {
+            let err = handle_cli_skills(
+                Some(action.into()),
+                Some("not-a-dir".into()),
+                None,
+                false,
+                true,
+                false,
+            )
+            .await
+            .unwrap_err();
+            assert!(err.to_string().contains("Failed to remove skill"), "{err}");
+        }
         let outside = home.join("outside");
         let nested = skills_dir.join("writing/essay");
         tokio::fs::create_dir_all(outside.join("essay"))
@@ -1369,26 +1426,37 @@ mod cli_chat_skills_extra_tests {
             }
         }
         assert!(tokio::fs::try_exists(outside.join("essay")).await.unwrap());
-        assert!(tokio::fs::try_exists(&nested).await.unwrap());
-        for name in [
-            "writing/essay",
-            #[cfg(unix)]
-            "essay.",
-        ] {
-            let folder = skills_dir.join(name);
-            tokio::fs::create_dir_all(&folder).await.unwrap();
-            handle_cli_skills(
-                Some("uninstall".into()),
-                Some(name.into()),
-                None,
-                false,
-                false,
-                false,
-            )
+        // Standard input here is not a terminal, so nobody can answer the question.
+        tokio::fs::write(nested.join("SKILL.md"), "# My essay\n")
             .await
             .unwrap();
-            assert!(!tokio::fs::try_exists(&folder).await.unwrap(), "{name}");
+        let run = |action: &str, yes| {
+            handle_cli_skills(
+                Some(action.into()),
+                Some("writing/essay".into()),
+                None,
+                false,
+                yes,
+                false,
+            )
+        };
+        for action in ["reset", "uninstall"] {
+            let err = run(action, false).await.unwrap_err();
+            assert!(err.to_string().contains("Add --yes"), "{action}: {err}");
+            assert_eq!(
+                tokio::fs::read_to_string(nested.join("SKILL.md"))
+                    .await
+                    .unwrap(),
+                "# My essay\n"
+            );
         }
+        run("reset", true).await.unwrap();
+        assert!(tokio::fs::read_to_string(nested.join("SKILL.md"))
+            .await
+            .unwrap()
+            .contains("Reset by CLI."));
+        run("uninstall", true).await.unwrap();
+        assert!(!tokio::fs::try_exists(&nested).await.unwrap());
 
         std::fs::remove_dir_all(&skills_dir).unwrap();
         std::fs::write(&skills_dir, "blocked").unwrap();
@@ -1402,6 +1470,44 @@ mod cli_chat_skills_extra_tests {
         )
         .await
         .is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_question_needs_a_terminal_for_the_prompt_and_for_the_answer() {
+        // Opening this device gives one end of a new pseudoterminal, which counts as a terminal.
+        let terminal = std::fs::File::open("/dev/ptmx").unwrap();
+        let file = tempfile::tempfile().unwrap();
+        assert!(can_ask(&terminal, &terminal));
+        for (input, output) in [(&terminal, &file), (&file, &terminal), (&file, &file)] {
+            assert!(!can_ask(input, output), "{input:?} {output:?}");
+        }
+    }
+
+    #[test]
+    fn skill_removal_needs_a_yes_from_a_terminal_or_the_flag() {
+        // Without a terminal, or with the flag, the input is never read.
+        let mut input = &b"n\n"[..];
+        for interactive in [false, true] {
+            confirm_skill_removal_from(&mut input, interactive, true, "Delete?").unwrap();
+        }
+        let err = confirm_skill_removal_from(&mut input, false, false, "Delete?").unwrap_err();
+        assert!(err.to_string().contains("Add --yes"), "{err}");
+        assert_eq!(input, b"n\n");
+
+        for (answer, expected) in [
+            ("y\n", true),
+            (" YES \n", true),
+            ("n\n", false),
+            ("\n", false),
+            ("", false),
+        ] {
+            let asked = confirm_skill_removal_from(&mut answer.as_bytes(), true, false, "Delete?");
+            assert_eq!(asked.is_ok(), expected, "{answer:?}");
+            if let Err(err) = asked {
+                assert!(err.to_string().contains("nothing was deleted"), "{err}");
+            }
+        }
     }
 
     #[test]

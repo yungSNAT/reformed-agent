@@ -229,14 +229,23 @@ pub fn dir_hash(dir: &Path) -> String {
     let mut files = Vec::new();
     collect_files(dir, dir, &mut files);
     files.sort_by(|a, b| a.0.cmp(&b.0));
+    // A file that cannot be read counts as empty.
+    files_hash(
+        files
+            .iter()
+            .map(|(rel, path)| (rel, fs::read(path).unwrap_or_default())),
+    )
+}
 
+/// The [`dir_hash`] of a folder that holds `files`: relative paths, in order, and contents.
+pub fn files_hash<N: AsRef<[u8]>, B: AsRef<[u8]>>(
+    files: impl IntoIterator<Item = (N, B)>,
+) -> String {
     let mut ctx = md5::Context::new();
-    for (rel, path) in files {
-        ctx.consume(rel.as_bytes());
+    for (rel, bytes) in files {
+        ctx.consume(rel);
         ctx.consume([0]);
-        if let Ok(bytes) = fs::read(path) {
-            ctx.consume(bytes);
-        }
+        ctx.consume(bytes);
         ctx.consume([0xff]);
     }
     format!("{:x}", ctx.compute())
@@ -935,6 +944,15 @@ mod tests {
         assert_eq!(dir_hash(&a), dir_hash(&b));
         fs::write(b.join("extra.md"), "x").unwrap();
         assert_ne!(dir_hash(&a), dir_hash(&b));
+        let files = [("SKILL.md", "# Skill"), ("extra.md", "x")];
+        assert_eq!(dir_hash(&b), files_hash(files));
+        assert_eq!(
+            dir_hash(&b),
+            format!(
+                "{:x}",
+                md5::compute(b"SKILL.md\0# Skill\xffextra.md\0x\xff")
+            )
+        );
         assert_eq!(dir_hash(&dir.path().join("missing")).len(), 32);
     }
 

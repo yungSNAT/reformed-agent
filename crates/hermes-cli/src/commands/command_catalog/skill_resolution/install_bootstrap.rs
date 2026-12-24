@@ -128,7 +128,67 @@ async fn fetch_bundle_for_lock_entry(
     fetch_registry_install_source(client, source).await
 }
 
+/// Whether the skill folder `dir` holds anything but the copy recorded as `recorded_hash`, with the
+/// files `listed`, when it was installed. Files that tools generated later do not count.
+///
+/// A link always counts, because an install writes only plain files and folders. A folder that
+/// cannot be read counts as well, so its files are kept.
+fn skill_has_local_edits(dir: &Path, recorded_hash: &str, listed: &[String]) -> bool {
+    if dir.is_symlink() {
+        return true;
+    }
+    if !dir.exists() {
+        return false;
+    }
+    let mut files = Vec::new();
+    let mut others = Vec::new();
+    let read = collect_skill_files_recursive(dir, dir, &mut files, &mut others);
+    if read.is_err() || !others.is_empty() {
+        return true;
+    }
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    let unedited = |files: &[(String, Vec<u8>)]| match recorded_hash.strip_prefix("md5:") {
+        // The bundled skill sync records this hash, and no file names, for the official skills.
+        // It never covers a `.DS_Store` file.
+        Some(md5) => {
+            let hashed = files
+                .iter()
+                .filter(|(name, _)| !name.split('/').any(|part| part.starts_with(".DS_Store")));
+            hermes_skills::files_hash(hashed.map(|file| (&file.0, &file.1))) == md5
+        }
+        None => hash_skill_bundle(files) == recorded_hash,
+    };
+    if unedited(&files) {
+        return false;
+    }
+    files.retain(|(name, _)| !is_generated_skill_file(name, listed));
+    !unedited(&files)
+}
+
+/// Installs a skill, but never over one the user wrote or edited.
 fn install_skill_files(
+    skills_dir: &std::path::Path,
+    install_name: &str,
+    files: &[(String, Bytes)],
+) -> Result<std::path::PathBuf, AgentError> {
+    let target = skills_dir.join(install_name);
+    let (recorded_hash, listed) = read_skills_hub_lock(skills_dir)
+        .installed
+        .into_iter()
+        .find(|entry| entry.name == install_name)
+        .map(|entry| (entry.content_hash, entry.files))
+        .unwrap_or_default();
+    if skill_has_local_edits(&target, &recorded_hash, &listed) {
+        return Err(AgentError::Config(format!(
+            "{} holds a skill that you wrote or edited, so it was not replaced. To replace it, uninstall it first with `hermes skills uninstall {install_name}`.",
+            target.display()
+        )));
+    }
+    replace_skill_files(skills_dir, install_name, files)
+}
+
+/// Installs a skill over whatever its folder holds.
+fn replace_skill_files(
     skills_dir: &std::path::Path,
     install_name: &str,
     files: &[(String, Bytes)],
@@ -239,7 +299,12 @@ fn skill_bootstrap_force_confirmed() -> bool {
 }
 
 fn prompt_bootstrap_yes_no(prompt: &str, default_yes: bool) -> bool {
-    prompt_bootstrap_yes_no_from(&mut std::io::stdin().lock(), prompt, default_yes)
+    let stdin = std::io::stdin();
+    if !can_ask(&stdin, &std::io::stdout()) {
+        println!("There is no terminal to confirm these commands on. Set HERMES_SKILL_BOOTSTRAP_ASSUME_YES=1 to allow them.");
+        return false;
+    }
+    prompt_bootstrap_yes_no_from(&mut stdin.lock(), prompt, default_yes)
 }
 
 fn prompt_bootstrap_yes_no_from(
@@ -251,8 +316,10 @@ fn prompt_bootstrap_yes_no_from(
     print!("{}", prompt);
     let _ = std::io::stdout().flush();
     let mut buf = String::new();
-    if reader.read_line(&mut buf).is_err() {
-        return default_yes;
+    match reader.read_line(&mut buf) {
+        // The input has ended or failed, so nobody answered: do not take that as consent.
+        Ok(0) | Err(_) => return false,
+        Ok(_) => {}
     }
     let answer = buf.trim().to_ascii_lowercase();
     if answer.is_empty() {

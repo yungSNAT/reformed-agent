@@ -109,8 +109,12 @@ fn skills_cli_resets_only_the_named_local_skill() {
         .contains("Missing skill name. Usage: hermes skills reset <name>"));
     assert!(original.join("notes.md").exists());
 
+    let unanswered = skills(root, &["reset", "heron-notes"]).assert().failure();
+    assert!(String::from_utf8_lossy(&unanswered.get_output().stderr).contains("Add --yes"));
+    assert!(original.join("notes.md").exists());
+
     for name in ["heron-notes", "plover-notes"] {
-        let output = success_text(skills(root, &["reset", name]).assert());
+        let output = success_text(skills(root, &["reset", name, "--yes"]).assert());
         assert!(
             output.contains(&format!("Skill '{name}' reset at ")),
             "{output}"
@@ -174,7 +178,7 @@ fn skills_cli_sync_and_opt_out_preserve_local_edits() {
             .assert(),
     );
     assert!(
-        declined.contains("Marker kept; no skills deleted"),
+        declined.contains("Marker kept; no skills deleted") && declined.contains("Add --yes"),
         "{declined}"
     );
     assert!(marker.exists() && heron.exists());
@@ -244,7 +248,7 @@ fn skills_cli_snapshot_round_trip_restores_uninstalled_content() {
         .assert()
         .success();
     assert!(root.join("survey.tar.gz").is_file());
-    skills(root, &["uninstall", "heron-notes"])
+    skills(root, &["uninstall", "heron-notes", "--yes"])
         .assert()
         .success();
     assert!(!installed.exists());
@@ -288,7 +292,37 @@ fn skills_cli_uninstall_updates_only_the_matching_lock_and_audit_records() {
     .unwrap();
     let read_lock = || serde_json::from_str::<Value>(&fs::read_to_string(&lock).unwrap()).unwrap();
 
-    let removed = success_text(skills(root, &["uninstall", "heron-notes"]).assert());
+    let original = fs::read_to_string(&lock).unwrap();
+    // Both inputs stay open and silent. The second is a terminal, but the question would not be
+    // printed on one.
+    let silent_inputs = [
+        std::process::Stdio::piped(),
+        fs::File::open("/dev/ptmx").unwrap().into(),
+    ];
+    for input in silent_inputs {
+        let mut waiting = std::process::Command::new(cargo_bin!("reformed"))
+            .args(["skills", "uninstall", "heron-notes"])
+            .env("HERMES_HOME", root)
+            .env("HOME", root)
+            .env("HERMES_SKILLS_EXECUTION_TIER", "open")
+            .stdin(input)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while waiting.try_wait().unwrap().is_none() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = waiting.kill();
+        let refused = waiting.wait_with_output().unwrap();
+        assert!(!refused.status.success());
+        assert!(String::from_utf8_lossy(&refused.stderr).contains("Add --yes"));
+        assert!(installed.join("heron-notes/SKILL.md").exists());
+        assert_eq!(fs::read_to_string(&lock).unwrap(), original);
+    }
+
+    let removed = success_text(skills(root, &["uninstall", "heron-notes", "--yes"]).assert());
     assert!(removed
         .contains("Skill 'heron-notes' uninstalled (source=tap, id=field/notes/heron-notes)"));
     assert!(!installed.join("heron-notes").exists());
@@ -395,13 +429,33 @@ fn skills_update_reports_each_unavailable_source_and_preserves_local_skills() {
         .unwrap();
     let proxy = format!("http://{}", socket.local_addr().unwrap());
     let output = success_text(
-        skills(root, &["update", "--extra=--apply"])
+        skills(root, &["update", "--apply"])
             .env("HTTPS_PROXY", &proxy)
             .env("HTTP_PROXY", &proxy)
             .env("ALL_PROXY", &proxy)
             .assert(),
     );
+    let named = success_text(
+        skills(root, &["update", "tap-notes", "--apply", "--force"])
+            .env("HTTPS_PROXY", &proxy)
+            .env("HTTP_PROXY", &proxy)
+            .env("ALL_PROXY", &proxy)
+            .assert(),
+    );
+    assert!(named.contains("tap-notes"), "{named}");
+    assert!(!named.contains("branch-notes"), "{named}");
     drop(socket);
+    for (args, reason) in [
+        (
+            ["update", "absent"],
+            "'absent' is not a hub-installed skill",
+        ),
+        (["install", "--force"], "only work with `skills update`"),
+    ] {
+        let refused = skills(root, &args).assert().failure();
+        let stderr = String::from_utf8_lossy(&refused.get_output().stderr).into_owned();
+        assert!(stderr.contains(reason), "{stderr}");
+    }
 
     for (name, _, _, error) in cases {
         assert!(

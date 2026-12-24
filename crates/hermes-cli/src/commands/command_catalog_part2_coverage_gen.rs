@@ -80,7 +80,10 @@ fn hashes_bundle_and_installed_directory_using_sorted_relative_paths_and_raw_byt
     std::os::unix::fs::symlink("README.md", root.join("ignored-link")).unwrap();
 
     let mut collected = Vec::new();
-    collect_skill_files_recursive(root, root, &mut collected).unwrap();
+    let mut others = Vec::new();
+    collect_skill_files_recursive(root, root, &mut collected, &mut others).unwrap();
+    #[cfg(unix)]
+    assert_eq!(others, ["ignored-link"]);
     collected.sort();
     assert_eq!(
         collected,
@@ -89,10 +92,10 @@ fn hashes_bundle_and_installed_directory_using_sorted_relative_paths_and_raw_byt
             ("docs/example.txt".into(), vec![1, 128]),
         ]
     );
-    assert_eq!(hash_installed_skill_dir(root).unwrap(), expected);
+    assert_eq!(hash_installed_skill_dir(root, &[]).unwrap(), expected);
 
     fs::write(root.join("docs/example.txt"), b"changed").unwrap();
-    assert_ne!(hash_installed_skill_dir(root).unwrap(), expected);
+    assert_ne!(hash_installed_skill_dir(root, &[]).unwrap(), expected);
 }
 
 #[test]
@@ -107,17 +110,17 @@ fn reports_missing_skill_directories_and_invalid_collection_roots() {
     let mut files = Vec::new();
 
     assert_config_error(
-        hash_installed_skill_dir(&missing),
+        hash_installed_skill_dir(&missing, &[]),
         "Installed skill path does not exist:",
     );
     assert_io_error(
-        collect_skill_files_recursive(root, &missing, &mut files),
+        collect_skill_files_recursive(root, &missing, &mut files, &mut Vec::new()),
         "Failed to read dir",
     );
 
     fs::write(root.join("SKILL.md"), "test skill").unwrap();
     assert_io_error(
-        collect_skill_files_recursive(&missing, root, &mut files),
+        collect_skill_files_recursive(&missing, root, &mut files, &mut Vec::new()),
         "Failed to compute relative path:",
     );
     assert!(files.is_empty());
