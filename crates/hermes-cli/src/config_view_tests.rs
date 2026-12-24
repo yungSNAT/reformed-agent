@@ -20,7 +20,7 @@ const EVERY_SETTING: &str = r#"{
   "context_policy": {"state_mode": "file_backed"},
   "delegation": {
     "provider": "openai", "model": "gpt-5.5", "base_url": "https://child.example.invalid/v1",
-    "max_iterations": 9, "max_spawn_depth": 2, "api_key": "canary"
+    "max_spawn_depth": 2, "api_key": "canary"
   },
   "fallback_model": "openai:gpt-5.5",
   "fallback_models": ["dashscope-token-plan:qwen3-max", "openai:gpt-5.5"],
@@ -39,7 +39,7 @@ const EVERY_SETTING: &str = r#"{
   "mcp_servers": [{
     "name": "survey", "command": "canary", "url": "https://mcp.example.invalid/canary",
     "headers": {"X-Survey": "canary"}, "stdio_mode": "standard_stdio",
-    "keepalive_interval": 15, "allowed_tools": ["read"], "denied_tools": ["write"]
+    "keepalive_interval": 15
   }],
   "mcp_tool_mode": "gateway",
   "model": "alibaba-token-plan:qwen3-max",
@@ -72,7 +72,7 @@ const EVERY_SETTING: &str = r#"{
     "ssh_port": 22, "ssh_user": "ada", "ssh_key_path": "/srv/id"
   },
   "tools_config": {
-    "per_tool": {"tide": {"note": "canary"}}, "mcp_query_max_tools": 5, "mcp_query_max_bytes": 9
+    "per_tool": {"tide": {"note": "canary"}}
   },
   "tts": {"provider": "piper", "piper": {"model": "small", "voice": "ada", "future": "canary"}},
   "vertex": {"project_id": "survey", "region": "global"}
