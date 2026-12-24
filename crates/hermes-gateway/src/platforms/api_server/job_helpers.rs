@@ -90,53 +90,14 @@ fn invalid_api_job_id_response(
     }
 }
 
-fn deliver_target_name(target: &DeliverTarget) -> &'static str {
-    match target {
-        DeliverTarget::Origin => "origin",
-        DeliverTarget::Local => "local",
-        DeliverTarget::Inbox => "inbox",
-        DeliverTarget::Telegram => "telegram",
-        DeliverTarget::Discord => "discord",
-        DeliverTarget::Slack => "slack",
-        DeliverTarget::Email => "email",
-        DeliverTarget::WhatsApp => "whatsapp",
-        DeliverTarget::Signal => "signal",
-        DeliverTarget::Matrix => "matrix",
-        DeliverTarget::Mattermost => "mattermost",
-        DeliverTarget::DingTalk => "dingtalk",
-        DeliverTarget::Feishu => "feishu",
-        DeliverTarget::WeCom => "wecom",
-        DeliverTarget::Weixin => "weixin",
-        DeliverTarget::BlueBubbles => "bluebubbles",
-        DeliverTarget::Sms => "sms",
-        DeliverTarget::HomeAssistant => "homeassistant",
-        DeliverTarget::Ntfy => "ntfy",
-    }
-}
-
 fn parse_deliver_target(raw: &str) -> Option<DeliverTarget> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "origin" => Some(DeliverTarget::Origin),
-        "local" => Some(DeliverTarget::Local),
-        "inbox" => Some(DeliverTarget::Inbox),
-        "telegram" => Some(DeliverTarget::Telegram),
-        "discord" => Some(DeliverTarget::Discord),
-        "slack" => Some(DeliverTarget::Slack),
-        "email" => Some(DeliverTarget::Email),
-        "whatsapp" => Some(DeliverTarget::WhatsApp),
-        "signal" => Some(DeliverTarget::Signal),
-        "matrix" => Some(DeliverTarget::Matrix),
-        "mattermost" => Some(DeliverTarget::Mattermost),
-        "dingtalk" => Some(DeliverTarget::DingTalk),
-        "feishu" => Some(DeliverTarget::Feishu),
-        "wecom" => Some(DeliverTarget::WeCom),
-        "weixin" | "wechat" => Some(DeliverTarget::Weixin),
-        "bluebubbles" | "blue_bubbles" => Some(DeliverTarget::BlueBubbles),
-        "sms" => Some(DeliverTarget::Sms),
-        "homeassistant" | "home_assistant" => Some(DeliverTarget::HomeAssistant),
-        "ntfy" => Some(DeliverTarget::Ntfy),
-        _ => None,
-    }
+    let raw = raw.trim().to_ascii_lowercase();
+    DeliverTarget::from_name(match raw.as_str() {
+        "wechat" => "weixin",
+        "blue_bubbles" => "bluebubbles",
+        "home_assistant" => "homeassistant",
+        name => name,
+    })
 }
 
 fn parse_api_deliver_config(
@@ -180,10 +141,10 @@ fn parse_api_deliver_config(
 
 fn api_cron_job_body(job: &CronJob) -> serde_json::Value {
     let deliver = job.deliver.as_ref().map(|deliver| {
-        let mut value = serde_json::json!(deliver_target_name(&deliver.target));
+        let mut value = serde_json::json!(deliver.target.name());
         if let Some(platform) = deliver.platform.as_deref() {
             value = serde_json::json!({
-                "target": deliver_target_name(&deliver.target),
+                "target": deliver.target.name(),
                 "platform": platform,
             });
         }
@@ -231,7 +192,11 @@ fn cron_error_to_http(error: CronError) -> (HttpStatus, serde_json::Value) {
         // A finished job's state refuses the action; the server is not at fault.
         CronError::JobCompleted(id) => (
             HTTP_CONFLICT,
-            api_error(format!("Job has already completed: {id}"), "conflict_error", 409),
+            api_error(
+                format!("Job has already completed: {id}"),
+                "conflict_error",
+                409,
+            ),
         ),
         other => (
             HTTP_BAD_GATEWAY,

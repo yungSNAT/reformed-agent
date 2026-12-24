@@ -6,6 +6,9 @@ use regex::Regex;
 
 use crate::adapter::BasePlatformAdapter;
 
+#[path = "media_markers.rs"]
+mod media_markers;
+
 /// Write downloaded remote image bytes to a unique temporary file under `dir`,
 /// preserving the extension from `file_name` (defaulting to `png`).
 #[cfg(any(feature = "wecom", feature = "wecom-callback", feature = "weixin"))]
@@ -296,7 +299,7 @@ pub async fn download_media_url_with_limit(
 /// - HTML images: `<img src="https://...">`
 ///
 /// Returns `(cleaned_text, images)` where matched image tags are removed from
-/// the text and captured in `images`.
+/// the text and captured in `images`. Punctuation left alone by a removed image is dropped.
 pub fn extract_inline_images(text: &str) -> (String, Vec<InlineImageRef>) {
     let md_re = Regex::new(r"!\[([^\]]*)\]\((https?://[^\s)]+)\)").expect("valid regex");
     let html_re =
@@ -343,29 +346,17 @@ pub fn extract_inline_images(text: &str) -> (String, Vec<InlineImageRef>) {
         })
         .to_string();
 
-    let cleaned = without_html
+    let mut cleaned = without_html
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
         .trim()
         .to_string();
+    if !images.is_empty() && cleaned.chars().all(media_markers::is_marker_residue) {
+        cleaned.clear();
+    }
 
     (cleaned, images)
-}
-
-fn clean_media_marker_path(raw: &str) -> String {
-    let mut cleaned = raw
-        .trim()
-        .trim_matches(|c| matches!(c, '"' | '\'' | '`'))
-        .to_string();
-    while cleaned
-        .chars()
-        .last()
-        .is_some_and(|c| matches!(c, ',' | '}' | ']' | '"' | '\'' | '`'))
-    {
-        cleaned.pop();
-    }
-    cleaned.trim().to_string()
 }
 
 /// Extract `MEDIA:<path>` output markers and `[[audio_as_voice]]` directives.
@@ -374,30 +365,7 @@ fn clean_media_marker_path(raw: &str) -> String {
 /// inside tool JSON or plain text. The gateway strips these markers from the
 /// chat text and delivers the local paths through platform-native file APIs.
 pub fn extract_media_markers(text: &str) -> (String, Vec<MediaMarkerRef>) {
-    let as_voice = text.contains("[[audio_as_voice]]");
-    let voice_re = Regex::new(r"\[\[audio_as_voice\]\]").expect("valid regex");
-    let media_re = Regex::new(r"MEDIA:([^\r\n]+)").expect("valid regex");
-    let blank_re = Regex::new(r"\n{3,}").expect("valid regex");
-
-    let mut media = Vec::new();
-    for caps in media_re.captures_iter(text) {
-        let path = caps
-            .get(1)
-            .map(|m| clean_media_marker_path(m.as_str()))
-            .unwrap_or_default();
-        if !path.is_empty() {
-            media.push(MediaMarkerRef { path, as_voice });
-        }
-    }
-
-    let without_voice = voice_re.replace_all(text, "");
-    let without_media = media_re.replace_all(&without_voice, "");
-    let cleaned = blank_re
-        .replace_all(&without_media, "\n\n")
-        .trim()
-        .to_string();
-
-    (cleaned, media)
+    media_markers::extract_media_markers(text)
 }
 
 /// Format a code block with optional language tag.
@@ -598,6 +566,18 @@ mod tests {
         assert_eq!(images[0].alt_text.as_deref(), Some("chart"));
         assert_eq!(images[1].url, "https://fal.media/b/c");
         assert_eq!(images[1].alt_text, None);
+    }
+
+    #[test]
+    fn test_extract_inline_images_drops_punctuation_left_alone() {
+        for (text, expected) in [
+            ("(![a](https://example.com/a.png)).", ""),
+            ("- <img src=\"https://example.com/a.png\">", ""),
+            (":) ![a](https://example.com/a.png)", ":)"),
+            ("...", "..."),
+        ] {
+            assert_eq!(extract_inline_images(text).0, expected, "{text}");
+        }
     }
 
     #[test]
