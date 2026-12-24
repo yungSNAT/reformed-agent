@@ -328,6 +328,38 @@ async fn a_kept_skill_names_the_files_of_the_bundle_first() {
 }
 
 #[tokio::test]
+async fn a_kept_skill_names_new_files_without_terminal_controls() {
+    let root = tempfile::tempdir().unwrap();
+    let skills = root.path();
+    let entry = install(skills, "heron");
+    write(&skills.join("heron"), "shared.md", "Mine\n").await;
+    let mut files = bundle("# Version 2\n");
+    files.push((
+        "a\u{1b}[2J\u{1b}[H\u{7}\r\n\theron updated.md".into(),
+        Bytes::from_static(b"New\n"),
+    ));
+    let pending = vec![PendingUpdate {
+        entry,
+        upstream_hash: hash_skill_bundle(&files),
+        files,
+    }];
+    let mut shown = String::new();
+    finish_updates(skills, pending, Some("--apply"), |line| {
+        shown.push_str(line);
+        shown.push('\n');
+    })
+    .await
+    .unwrap();
+    assert!(
+        shown.contains(
+            "3 file(s) differ from the new version: SKILL.md, shared.md, a  heron updated.md\n"
+        ),
+        "{shown:?}"
+    );
+    assert!(!shown.contains('\u{1b}'), "{shown:?}");
+}
+
+#[tokio::test]
 async fn an_update_covers_only_the_named_skill() {
     let root = tempfile::tempdir().unwrap();
     let skills = root.path();

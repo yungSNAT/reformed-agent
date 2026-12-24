@@ -8,8 +8,9 @@ use hermes_core::AgentError;
 
 use super::{
     collect_skill_files_recursive, is_generated_skill_file, maybe_run_skill_bootstrap,
-    record_skill_install_in_hub_lock, replace_skill_files, sanitize_skill_install_name,
-    skill_has_local_edits, skills_extra_has_flag, SkillHubInstalledEntry, SkillInstallProvenance,
+    record_skill_install_in_hub_lock, replace_skill_files, sanitize_display_text,
+    sanitize_skill_install_name, skill_has_local_edits, skills_extra_has_flag,
+    SkillHubInstalledEntry, SkillInstallProvenance,
 };
 
 /// File names listed for a kept skill. The count beside them covers the rest.
@@ -105,7 +106,12 @@ pub(super) async fn finish_updates(
         if let Some(dir) = edited {
             let differing = differing_files(&dir, &files, &entry.files);
             let (listed, left_out) = differing.split_at(differing.len().min(LISTED_FILES));
-            let mut names = listed.join(", ");
+            // The new version is not scanned yet, so its file names may hold terminal controls.
+            let mut names = listed
+                .iter()
+                .map(|name| sanitize_display_text(name).replace(['\n', '\t'], " "))
+                .collect::<Vec<_>>()
+                .join(", ");
             if !left_out.is_empty() {
                 names.push_str(&format!(" and {} more", left_out.len()));
             }
