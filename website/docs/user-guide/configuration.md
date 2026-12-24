@@ -51,6 +51,8 @@ Settings are resolved in this order (highest priority first):
 3. **`~/.hermes/.env`** — fallback for env vars; **required** for secrets (API keys, tokens, passwords)
 4. **Built-in defaults** — hardcoded safe defaults when nothing else is set
 
+A `.env` file in the folder you start Hermes from is ignored, unless you set [`HERMES_ENABLE_PROJECT_ENV`](/reference/environment-variables#agent-behavior) in the environment for that run.
+
 :::info Rule of Thumb
 Secrets (API keys, bot tokens, passwords) go in `.env`. Everything else (model, terminal backend, compression settings, memory limits, toolsets) goes in `config.yaml`. When both are set, `config.yaml` wins for non-secret settings.
 :::
@@ -95,7 +97,7 @@ terminal:
   cwd: "."          # Gateway/cron working directory (CLI always uses launch dir)
   timeout: 180      # Per-command timeout in seconds
   home_mode: auto   # auto | real | profile for local host subprocess HOME policy
-  env_passthrough: []  # Env var names to forward to sandboxed execution (terminal + execute_code)
+  env_passthrough: []  # Env var names to pass to terminal commands, gateway hooks and quick commands
   singularity_image: "docker://nikolaik/python-nodejs:python3.11-nodejs20"  # Container image for Singularity backend
   modal_image: "nikolaik/python-nodejs:python3.11-nodejs20"                 # Container image for Modal backend
   daytona_image: "nikolaik/python-nodejs:python3.11-nodejs20"               # Container image for Daytona backend
@@ -141,8 +143,8 @@ terminal:
 ```
 
 - `auto` is the default. Local host subprocesses use the real OS-user `HOME`; container or hosted backends may use backend-owned profile storage when they manage a persistent filesystem.
-- `real` forces local terminal and `execute_code` subprocesses to the real OS-user `HOME`.
-- `profile` forces local terminal and `execute_code` subprocesses to `$HERMES_HOME/home`, creating it when needed, while keeping `HERMES_REAL_HOME` available for tools that need to find the host user's original home directory.
+- `real` forces local terminal subprocesses to the real OS-user `HOME`.
+- `profile` forces local terminal subprocesses to `$HERMES_HOME/home`, creating it when needed, while keeping `HERMES_REAL_HOME` available for tools that need to find the host user's original home directory.
 
 ### Docker Backend
 
@@ -1498,6 +1500,10 @@ human_delay:
 
 ## Code Execution
 
+:::warning Withheld in this release
+The `execute_code` tool is not offered to the model and refuses every call, so these settings have no effect. The agent uses the `terminal` tool instead.
+:::
+
 Configure the `execute_code` tool:
 
 ```yaml
@@ -1693,7 +1699,7 @@ delegation:
   # provider: "openrouter"                  # Override provider (empty = inherit parent)
   # base_url: "http://localhost:1234/v1"    # Direct OpenAI-compatible endpoint (takes precedence over provider)
   # api_key: "local-key"                    # API key for base_url (falls back to OPENAI_API_KEY)
-  # max_iterations: 50                      # Counted turns per child. Turns using only execute_code are exempt by default.
+  # max_iterations: 50                      # Turns per child.
                                             # 0, a negative number, null or "unlimited" removes the cap. There is no default cost cap.
   max_concurrent_children: 3                # Parallel children per batch (floor 1, no ceiling). Also via DELEGATION_MAX_CONCURRENT_CHILDREN env var.
   max_spawn_depth: 1                        # Delegation tree depth cap (1-3, clamped). 1 = flat (default): parent spawns leaves that cannot delegate. 2 = orchestrator children can spawn leaf grandchildren. 3 = three levels.

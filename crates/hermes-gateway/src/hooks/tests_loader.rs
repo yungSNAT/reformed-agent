@@ -159,8 +159,15 @@ async fn command_hook_sanitizes_credential_environment() {
     let _env = EnvVarGuard::set(&[
         ("OPENAI_API_KEY", "fixture-openai-redacted"),
         ("GH_TOKEN", "fixture-gh-redacted"),
+        ("HOOK_WITHHELD_TOKEN", "should-not-leak"),
+        ("HOOK_PASSED_TOKEN", "passed"),
+        ("HERMES_SUBPROCESS_ENV_PASSTHROUGH", "GH_TOKEN"),
         ("SAFE_HOOK_VAR", "keep-me"),
     ]);
+    // Registering also writes the name to the variable. Without it there, the name can arrive
+    // only through the list, as one from `terminal.env_passthrough` does.
+    hermes_tools::tools::env_passthrough::register_env_passthrough(["HOOK_PASSED_TOKEN"]);
+    std::env::set_var("HERMES_SUBPROCESS_ENV_PASSTHROUGH", "GH_TOKEN");
     let tmp = TempDir::new().expect("temp dir");
     let out = tmp.path().join("env_out.txt");
     let h = CommandHookHandler::new(
@@ -175,6 +182,7 @@ async fn command_hook_sanitizes_credential_environment() {
     ))
     .await
     .expect("sanitized hook should succeed");
+    hermes_tools::tools::env_passthrough::clear_env_passthrough();
     let written = tokio::fs::read_to_string(&out).await.expect("read env_out");
     assert_eq!(written, "checked");
 }

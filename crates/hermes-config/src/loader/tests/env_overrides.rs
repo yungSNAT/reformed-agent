@@ -15,18 +15,18 @@ fn sanitize_env_lines_preserves_unrecognised_lines() {
 }
 
 #[test]
-fn load_dotenv_file_sanitizes_project_env_before_loading() {
+fn load_dotenv_file_sanitizes_home_env_before_loading() {
     use tempfile::tempdir;
 
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let project = tempdir().expect("project tempdir");
-    let project_env = project.path().join(".env");
+    let home = tempdir().expect("home tempdir");
+    let home_env = home.path().join(".env");
 
     std::fs::write(
-        &project_env,
+        &home_env,
         "TELEGRAM_BOT_TOKEN=abc123ANTHROPIC_API_KEY=sk-ant-test\n",
     )
-    .expect("write project env");
+    .expect("write home env");
 
     // SAFETY: test process serializes env mutation via ENV_LOCK.
     unsafe {
@@ -34,8 +34,8 @@ fn load_dotenv_file_sanitizes_project_env_before_loading() {
         std::env::remove_var("ANTHROPIC_API_KEY");
     }
 
-    sanitize_env_file_if_needed(&project_env);
-    load_dotenv_file(&project_env, true);
+    sanitize_env_file_if_needed(&home_env);
+    load_dotenv_file(&home_env);
 
     assert_eq!(
         std::env::var("TELEGRAM_BOT_TOKEN").ok().as_deref(),
@@ -45,7 +45,7 @@ fn load_dotenv_file_sanitizes_project_env_before_loading() {
         std::env::var("ANTHROPIC_API_KEY").ok().as_deref(),
         Some("sk-ant-test")
     );
-    let rewritten = std::fs::read_to_string(&project_env).expect("read sanitized env");
+    let rewritten = std::fs::read_to_string(&home_env).expect("read sanitized env");
     assert!(rewritten.contains("\nANTHROPIC_API_KEY="));
 
     // SAFETY: test process serializes env mutation via ENV_LOCK.
@@ -71,7 +71,7 @@ fn load_dotenv_file_reads_export_lines() {
     // SAFETY: test process serializes env mutation via ENV_LOCK.
     unsafe { names.iter().for_each(|name| std::env::remove_var(name)) };
 
-    load_dotenv_file(&env, true);
+    load_dotenv_file(&env);
 
     let values = names.map(|name| std::env::var(name).ok());
     // SAFETY: test process serializes env mutation via ENV_LOCK.
@@ -111,46 +111,6 @@ fn save_env_key_value_refuses_a_link_whose_target_folder_is_missing() {
 
     assert!(save_env_key_value(&env, "GLM_API_KEY", "fake-new").is_err());
     assert!(!missing.exists(), "the link's target folder was created");
-}
-
-#[test]
-fn project_env_only_fills_missing_when_user_env_loaded() {
-    use tempfile::tempdir;
-
-    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let dir = tempdir().expect("tempdir");
-    let user_env = dir.path().join("user.env");
-    let project_env = dir.path().join("project.env");
-    std::fs::write(&user_env, "OPENAI_API_KEY=user-key\n").expect("write user env");
-    std::fs::write(
-        &project_env,
-        "OPENAI_API_KEY=project-key\nEXA_API_KEY=exa-key\n",
-    )
-    .expect("write project env");
-
-    // SAFETY: test process serializes env mutation via ENV_LOCK.
-    unsafe {
-        std::env::remove_var("OPENAI_API_KEY");
-        std::env::remove_var("EXA_API_KEY");
-    }
-
-    load_dotenv_file(&user_env, true);
-    load_dotenv_file(&project_env, false);
-
-    assert_eq!(
-        std::env::var("OPENAI_API_KEY").ok().as_deref(),
-        Some("user-key")
-    );
-    assert_eq!(
-        std::env::var("EXA_API_KEY").ok().as_deref(),
-        Some("exa-key")
-    );
-
-    // SAFETY: test process serializes env mutation via ENV_LOCK.
-    unsafe {
-        std::env::remove_var("OPENAI_API_KEY");
-        std::env::remove_var("EXA_API_KEY");
-    }
 }
 
 #[test]
@@ -727,9 +687,9 @@ fn dotenv_files_never_set_or_change_the_recorded_plugins_switch() {
                 std::env::remove_var(neighbour);
             }
         };
-        // Each loader path: the home `.env` (through `load_dotenv_in`), a file
-        // loaded over the environment (home and managed `.env`) and one that
-        // only fills gaps (project `.env`), in each direction.
+        // The home `.env` (through `load_dotenv_in`) and a file loaded over the
+        // environment (home and managed `.env`), in each direction. The project
+        // `.env` is covered in `tests/project_env.rs`.
         for (start, line) in [(Some("1"), "0"), (None, "1")] {
             std::fs::write(&env, format!("{spelling}={line}\n{neighbour}=set\n"))
                 .expect("write env");
@@ -737,15 +697,9 @@ fn dotenv_files_never_set_or_change_the_recorded_plugins_switch() {
             load_dotenv_in(home.path());
             assert_eq!(std::env::var(key).ok().as_deref(), start, "{spelling}");
             assert_eq!(std::env::var(neighbour).ok().as_deref(), Some("set"));
-            for override_existing in [true, false] {
-                reset(start);
-                load_dotenv_file(&env, override_existing);
-                assert_eq!(
-                    std::env::var(key).ok().as_deref(),
-                    start,
-                    "{spelling} {override_existing}"
-                );
-            }
+            reset(start);
+            load_dotenv_file(&env);
+            assert_eq!(std::env::var(key).ok().as_deref(), start, "{spelling}");
             reset(None);
             let values = dotenv_values_in(home.path());
             assert!(

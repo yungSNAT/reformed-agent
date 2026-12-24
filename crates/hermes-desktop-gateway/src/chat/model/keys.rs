@@ -5,13 +5,11 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
 use hermes_config::loader::{
-    dotenv_assignment, env_name_key, env_value_round_trips, managed_config_skipped, strip_quotes,
+    dotenv_assignment, env_name_key, env_value_round_trips, managed_config_skipped,
+    project_env_values, strip_quotes,
 };
 use hermes_config::managed_config::managed_config_yaml;
 use hermes_core::secret_values;
-
-/// The project `.env`'s folder: the working folder, as start-up reads it.
-pub(super) const PROJECT: &str = "";
 
 /// Largest `.env` file read into memory during key snapshots.
 const MAX_ENV_FILE_BYTES: usize = 1024 * 1024;
@@ -28,7 +26,7 @@ pub(in crate::chat) struct Keys {
     pub(super) from_file: Mutex<BTreeSet<String>>,
     /// The names in the home `.env` at start-up, as [`env_name_key`] gives them.
     pub(super) started_in_home_file: BTreeSet<String>,
-    /// The names in the project `.env` (the working folder's) at start-up, likewise.
+    /// The names start-up may take from the project `.env` ([`project_env_values`]), likewise.
     pub(super) started_in_project_file: BTreeSet<String>,
     /// Each provider entry's `api_key` as `config.yaml` writes it (trimmed, not empty), read
     /// from the file at start-up, before start-up expands it or sets it from the environment.
@@ -125,7 +123,10 @@ impl Keys {
             changed: Mutex::default(),
             from_file: Mutex::new(names.clone()),
             started_in_home_file: names,
-            started_in_project_file: home_env_names(Path::new(PROJECT)).unwrap_or_default(),
+            started_in_project_file: project_env_values(home)
+                .unwrap_or_default()
+                .into_keys()
+                .collect(),
             config_keys: config_keys(home),
             managed_config_skipped: managed_config_skipped(),
         }
