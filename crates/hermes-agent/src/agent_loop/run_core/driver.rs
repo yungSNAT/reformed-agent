@@ -81,8 +81,9 @@ impl AgentLoop {
             mode.is_streaming(),
         );
         if tool_calls.is_empty() {
+            let cut = response.finish_reason.as_deref() == Some("length");
             return self
-                .handle_no_tool_calls_turn(state, mode, &assistant_msg, history_includes_tool)
+                .handle_no_tool_calls_turn(state, mode, &assistant_msg, history_includes_tool, cut)
                 .await
                 .map(Ok);
         }

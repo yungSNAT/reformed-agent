@@ -435,6 +435,39 @@ async fn stringified_arguments_and_scoped_handler_schema_work() {
     .is_none());
 }
 
+#[test]
+fn the_scoped_handler_checks_no_other_tool() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let registry = gateway_registry();
+    let checks = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&checks);
+    let schema = tool_schema("computer_use", "Use the screen", JsonSchema::new("object"));
+    registry.register(
+        "computer_use",
+        "computer_use",
+        schema.clone(),
+        Arc::new(EchoTool {
+            schema,
+            calls: Arc::default(),
+        }),
+        Arc::new(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+            true
+        }),
+        Vec::new(),
+        true,
+        "Use the screen",
+        "x",
+        None,
+    );
+
+    let scoped = scoped_mcp_gateway_handler(&registry, Arc::new(|_: &ToolRegistry| HashSet::new()))
+        .expect("scoped handler");
+    assert_eq!(scoped.schema().name, MCP_GATEWAY_TOOL);
+    assert_eq!(checks.load(Ordering::SeqCst), 0);
+}
+
 fn register_with_schema(
     registry: &ToolRegistry,
     name: &str,

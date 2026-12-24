@@ -1377,7 +1377,7 @@ mod tests {
                 None,
             ),
         ] {
-            let base = format!("{}/{prefix}", server.uri());
+            let shown = format!("{}/<redacted>", server.uri());
             let resource = format!("/{prefix}/status");
             Mock::given(method("GET"))
                 .and(path(resource.as_str()))
@@ -1385,21 +1385,22 @@ mod tests {
                 .expect(1)
                 .mount(&server)
                 .await;
-            std::env::set_var("CONTEXTLATTICE_ORCHESTRATOR_URL", format!(" {base}/ "));
+            let base = format!(" {}/{prefix}/ ", server.uri());
+            std::env::set_var("CONTEXTLATTICE_ORCHESTRATOR_URL", base);
             app.emit_contextlattice_connectivity_status().await;
 
             assert_eq!(
                 next_event(),
                 serde_json::json!({
                     "ui_event": "lifecycle",
-                    "message": format!("contextlattice preflight ping {base} (topic=tests/red-queen)"),
+                    "message": format!("contextlattice preflight ping {shown} (topic=tests/red-queen)"),
                 })
             );
             let outcome = next_event();
             assert_eq!(outcome["ui_event"], "lifecycle");
             let message = outcome["message"].as_str().unwrap();
             assert!(message.starts_with(result), "{message}");
-            assert!(message.contains(&base), "{message}");
+            assert!(message.contains(&shown), "{message}");
             if let Some(label) = phase {
                 assert_eq!(
                     next_event(),
@@ -1411,22 +1412,18 @@ mod tests {
         }
         let err_client = reqwest::Client::builder().user_agent("\n").build();
         assert!(err_client.is_err());
-        app.emit_contextlattice_connectivity_status_with_client(
-            "http://127.0.0.1:8075",
-            "http://127.0.0.1:8075/status",
-            err_client,
-        )
-        .await;
-        let init_err = next_event();
-        assert_eq!(init_err["ui_event"], "lifecycle");
-        assert!(
-            init_err["message"]
-                .as_str()
-                .unwrap()
-                .starts_with("contextlattice client init failed: "),
-            "{init_err}"
-        );
-        assert!(events.try_recv().is_err());
+        let failed = "contextlattice preflight failed: builder error (<invalid-url>/status)";
+        for (client, result) in [
+            (err_client, "contextlattice client init failed: "),
+            (reqwest::Client::builder().build(), failed),
+        ] {
+            app.emit_contextlattice_connectivity_status_with_client("file:///secret-path", client)
+                .await;
+            let event = next_event();
+            assert_eq!(event["ui_event"], "lifecycle");
+            let message = event["message"].as_str().unwrap();
+            assert!(message.starts_with(result), "{message}");
+        }
         assert!(events.try_recv().is_err());
 
         std::env::set_var("HERMES_CONTEXTLATTICE_UI_STATUS", "off");
@@ -1730,7 +1727,8 @@ mod tests {
     #[test]
     fn app_reset_session_invokes_session_lifecycle_hooks() {
         let _lock = env_test_lock();
-        let mut app = build_minimal_test_app();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut app = build_minimal_test_app_with_state_root(tmp.path().to_path_buf());
         let seen = Arc::new(StdMutex::new(Vec::new()));
         attach_lifecycle_recorder(&mut app, seen.clone());
         let session_id = app.session_id.clone();

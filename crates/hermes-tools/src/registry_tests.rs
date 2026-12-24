@@ -599,3 +599,50 @@ async fn read_file_intact_vs_truncated_controls_file_state_credit() {
         "truncated read_file output must not settle write credit"
     );
 }
+
+#[test]
+fn get_definitions_for_names_evaluates_only_named_tools() {
+    use std::collections::HashSet;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let registry = ToolRegistry::new();
+    let ok_checks = Arc::new(AtomicUsize::new(0));
+    let off_checks = Arc::new(AtomicUsize::new(0));
+    let skipped_checks = Arc::new(AtomicUsize::new(0));
+
+    let register_counting = |name: &'static str, counter: &Arc<AtomicUsize>, available: bool| {
+        let counter = Arc::clone(counter);
+        let handler = StaticTextHandler::new(name, name);
+        registry.register(
+            name,
+            "core",
+            handler.schema(),
+            handler,
+            Arc::new(move || {
+                counter.fetch_add(1, Ordering::SeqCst);
+                available
+            }),
+            vec![],
+            true,
+            name,
+            "T",
+            None,
+        );
+    };
+
+    register_counting("included_ok", &ok_checks, true);
+    register_counting("included_off", &off_checks, false);
+    register_counting("unrequested", &skipped_checks, true);
+
+    let wanted = HashSet::from([
+        "included_ok".to_string(),
+        "included_off".to_string(),
+        "missing".to_string(),
+    ]);
+    let defs = registry.get_definitions_for_names(&wanted);
+    let names: Vec<&str> = defs.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, vec!["included_ok"]);
+    assert_eq!(ok_checks.load(Ordering::SeqCst), 1);
+    assert_eq!(off_checks.load(Ordering::SeqCst), 1);
+    assert_eq!(skipped_checks.load(Ordering::SeqCst), 0);
+}

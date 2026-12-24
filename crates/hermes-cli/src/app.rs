@@ -14,16 +14,17 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use hermes_agent::agent_loop::ToolRegistry as AgentToolRegistry;
+use hermes_agent::local_policy::CloudEscalationPolicy;
 use hermes_agent::plugins::HookType;
 use hermes_agent::sub_agent_orchestrator::SubAgentOrchestrator;
 use hermes_agent::{AgentCallbacks, AgentLoop, InterruptController, SessionPersistence};
-pub use hermes_app_runtime::{
-    bridge_offered_tools_with, bridge_tool_registry_with, build_agent_config,
-};
 use hermes_app_runtime::{
-    bridge_tool_schemas,
+    bridge_offered_schemas,
     build_runtime_reformulation_message as build_runtime_reformulation_message_for_runtime,
     RuntimeReformulationObjective,
+};
+pub use hermes_app_runtime::{
+    bridge_offered_tools_with, bridge_tool_registry_with, build_agent_config,
 };
 use hermes_config::{hermes_home as hermes_home_dir, load_config, state_dir, GatewayConfig};
 use hermes_core::ToolSchema;

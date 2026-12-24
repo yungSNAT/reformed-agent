@@ -89,6 +89,38 @@ impl AgentLoop {
         messages
     }
 
+    /// Adds [`COMPLETION_REMINDER`] to the last user or tool message of an outgoing copy, unless
+    /// an answer follows it. A provider may leave a reasoning-only reply out of the request,
+    /// which without the reminder would repeat the one before it.
+    fn add_completion_reminder(messages: &mut [Message]) {
+        let Some(tail) = messages
+            .iter_mut()
+            .rfind(|m| match m.role {
+                MessageRole::System => false,
+                MessageRole::Assistant => Self::assistant_visible_text(m),
+                MessageRole::User | MessageRole::Tool => true,
+            })
+            .filter(|m| m.role != MessageRole::Assistant)
+        else {
+            return;
+        };
+        let content = tail.content.take().unwrap_or_default();
+        let reminder = format!("\n\n{COMPLETION_REMINDER}");
+        tail.content = Some(
+            match crate::provider::parse_acp_multimodal_parts(&content) {
+                Some(mut parts) => {
+                    parts.push(json!({ "type": "text", "text": reminder }));
+                    format!(
+                        "{}{}",
+                        crate::provider::ACP_MULTIMODAL_PREFIX,
+                        Value::Array(parts)
+                    )
+                }
+                None => content + &reminder,
+            },
+        );
+    }
+
     fn tool_schemas_for_turn(&self, tools: Option<Vec<ToolSchema>>) -> Vec<ToolSchema> {
         let mut schemas = tools.unwrap_or_else(|| {
             let mut registered = self.tool_registry.schemas();
@@ -1148,10 +1180,7 @@ impl AgentLoop {
                             if should_retry_for_partial_tool {
                                 on_chunk(StreamChunk {
                                     delta: Some(hermes_core::StreamDelta {
-                                        content: Some(
-                                            "\n\n[connection dropped mid tool-call; reconnecting...]\n\n"
-                                                .to_string(),
-                                        ),
+                                        content: Some(STREAM_RECONNECT_MARKER.to_string()),
                                         tool_calls: None,
                                         extra: None,
                                     }),
@@ -1332,6 +1361,9 @@ impl AgentLoop {
         }
     }
 }
+
+/// Shown in the stream when a dropped connection is retried. It is not part of the reply.
+const STREAM_RECONNECT_MARKER: &str = "\n\n[connection dropped mid tool-call; reconnecting...]\n\n";
 
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "methods_prompt_llm_coverage_gen.rs"]

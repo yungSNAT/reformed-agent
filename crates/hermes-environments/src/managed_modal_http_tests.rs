@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use reqwest::Url;
 use tokio::net::TcpListener;
+use tokio::time::timeout;
 
 use super::ManagedModalBackend;
 use crate::modal::ModalBackend;
@@ -103,22 +104,27 @@ async fn managed_modal_blocks_redirects_and_preserves_delete_non_2xx_warning_con
         assert_no_request(&primary).await;
     });
 
-    let e_create = backend.ensure_workspace().await.unwrap_err();
-    assert!(e_create.to_string().contains("307"), "{e_create}");
+    // `foreign` never answers, so a followed redirect would wait for the full request timeout.
+    timeout(Duration::from_secs(5), async {
+        let e_create = backend.ensure_workspace().await.unwrap_err();
+        assert!(e_create.to_string().contains("307"), "{e_create}");
 
-    backend.workspace_id = Some("ws-1".into());
-    let e_exec = backend
-        .execute_command("ls", None, None, false, false)
-        .await
-        .unwrap_err();
-    assert!(e_exec.to_string().contains("308"), "{e_exec}");
+        backend.workspace_id = Some("ws-1".into());
+        let e_exec = backend
+            .execute_command("ls", None, None, false, false)
+            .await
+            .unwrap_err();
+        assert!(e_exec.to_string().contains("308"), "{e_exec}");
 
-    backend.destroy_workspace().await.unwrap();
-    assert!(backend.workspace_id().is_none());
+        backend.destroy_workspace().await.unwrap();
+        assert!(backend.workspace_id().is_none());
 
-    backend.workspace_id = Some("ws-2".into());
-    backend.destroy_workspace().await.unwrap();
-    assert!(backend.workspace_id().is_none());
+        backend.workspace_id = Some("ws-2".into());
+        backend.destroy_workspace().await.unwrap();
+        assert!(backend.workspace_id().is_none());
+    })
+    .await
+    .expect("redirects must be refused, not followed");
 
     server.await.unwrap();
     assert_no_request(&foreign).await;
@@ -256,23 +262,27 @@ async fn loopback_http_bypasses_http_proxy_while_https_retains_proxy_support() {
         serve_once(&target, "200 OK", "", exec).await;
         serve_once(&target, "200 OK", "", r#"{"id":"ws-direct"}"#).await;
     });
-    let out = modal
-        .execute_command("echo ok", None, None, false, false)
-        .await
-        .unwrap();
-    assert_eq!(out.stdout, "ok");
-    assert_eq!(managed.ensure_workspace().await.unwrap(), "ws-direct");
+    // `proxy` does not answer yet, so a proxied request would wait for the full request timeout.
+    timeout(Duration::from_secs(5), async {
+        let out = modal
+            .execute_command("echo ok", None, None, false, false)
+            .await
+            .unwrap();
+        assert_eq!(out.stdout, "ok");
+        assert_eq!(managed.ensure_workspace().await.unwrap(), "ws-direct");
+    })
+    .await
+    .expect("loopback requests must bypass the proxy");
     target_task.await.unwrap();
     assert_no_request(&proxy).await;
 
     let proxy_task =
         tokio::spawn(async move { serve_once(&proxy, "502 Bad Gateway", "", "").await });
     let https_url = Url::parse("https://modal.invalid/v1/workspaces").unwrap();
-    assert!(raw_client
-        .for_url(&https_url)
-        .get(https_url)
-        .send()
+    let https_request = raw_client.for_url(&https_url).get(https_url).send();
+    assert!(timeout(Duration::from_secs(5), https_request)
         .await
+        .expect("proxied HTTPS request deadline")
         .is_err());
     let connect = proxy_task.await.unwrap();
     assert_eq!(

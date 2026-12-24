@@ -148,6 +148,8 @@ struct LlmAttemptParams<'a> {
     active_model: &'a str,
     max_tokens: Option<u32>,
     inner_attempt: u32,
+    /// The last reply held only reasoning, so this request asks for the answer.
+    remind_to_answer: bool,
     api_start: Instant,
 }
 
@@ -209,6 +211,7 @@ impl RunMode {
         llm_span: &mut otel_genai::LlmSpanRecorder,
     ) -> LlmAttemptOutcome {
         if let Self::Streaming(driver) = self {
+            // Retries, and so every completion reminder, take the blocking path.
             if params.inner_attempt == 0 {
                 return call_streaming_attempt(agent, state, driver, params, llm_span).await;
             }
@@ -224,14 +227,28 @@ async fn call_streaming_attempt(
     params: &LlmAttemptParams<'_>,
     llm_span: &mut otel_genai::LlmSpanRecorder,
 ) -> LlmAttemptOutcome {
-    match agent
+    // A failed stream returns no text, but the user has already seen some of it.
+    let seen = Mutex::new(String::new());
+    let on_chunk = |chunk: StreamChunk| {
+        if let Some(text) = chunk.delta.as_ref().and_then(|d| d.content.as_deref()) {
+            let mut seen = seen.lock().unwrap_or_else(|e| e.into_inner());
+            if text == STREAM_RECONNECT_MARKER {
+                // The next attempt sends the text again from its start.
+                seen.clear();
+            } else {
+                seen.push_str(text);
+            }
+        }
+        (driver.on_chunk)(chunk);
+    };
+    let outcome = match agent
         .collect_stream_llm_response(
             &state.ctx,
             &state.tool_schemas,
             params.turn_runtime_route,
             params.active_model,
             params.max_tokens,
-            &*driver.on_chunk,
+            &on_chunk,
         )
         .await
     {
@@ -256,13 +273,17 @@ async fn call_streaming_attempt(
             );
             LlmAttemptOutcome::EarlyReturn(Err(e))
         }
+    };
+    if matches!(outcome, LlmAttemptOutcome::EarlyReturn(Err(_))) {
+        state.extend_cut_reply(&seen.lock().unwrap_or_else(|e| e.into_inner()));
     }
+    outcome
 }
 
 fn handle_stream_interrupt(
     agent: &AgentLoop,
     state: &mut RunLoopState,
-    partial: LlmResponse,
+    mut partial: LlmResponse,
     llm_span: &mut otel_genai::LlmSpanRecorder,
 ) -> LlmAttemptOutcome {
     if let Some(ref u) = partial.usage {
@@ -275,6 +296,7 @@ fn handle_stream_interrupt(
             }
         }
     }
+    state.join_cut_reply(&mut partial.message);
     // Providers refuse an empty reply and a tool call without a result, and none
     // of these calls ran.
     let mut message = partial.message;
@@ -294,9 +316,15 @@ async fn call_blocking_attempt(
     state: &mut RunLoopState,
     params: &LlmAttemptParams<'_>,
 ) -> LlmAttemptOutcome {
+    // The reminder goes in a copy, so stored history never holds it.
+    let reminded = params.remind_to_answer.then(|| {
+        let mut ctx = state.ctx.clone();
+        AgentLoop::add_completion_reminder(ctx.get_messages_mut());
+        ctx
+    });
     match agent
         .call_llm_with_retry(
-            &state.ctx,
+            reminded.as_ref().unwrap_or(&state.ctx),
             &state.tool_schemas,
             params.turn_runtime_route,
             params.max_tokens,

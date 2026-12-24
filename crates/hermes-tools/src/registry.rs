@@ -419,6 +419,12 @@ impl ToolRegistry {
             .collect()
     }
 
+    /// [`Self::get_definitions`] for the tools in `names` only, in no set
+    /// order. No other tool's `check_fn` runs.
+    pub fn get_definitions_for_names(&self, names: &HashSet<String>) -> Vec<ToolSchema> {
+        self.with_scoped_definitions(names, |defs, _| defs.into_iter().cloned().collect())
+    }
+
     /// Snapshot scoped entries without cloning schemas. Availability checks and
     /// search can then run without blocking registrations or reconnects.
     pub(crate) fn with_scoped_definitions<R>(

@@ -806,6 +806,7 @@ impl App {
                     let total_turns = result.total_turns;
                     let interrupted = result.interrupted;
                     let finished_naturally = result.finished_naturally;
+                    let cut_notice = result.cut_reply_notice();
                     if !interrupted
                         && objective_continuation_attempts < objective_continuation_limit
                     {
@@ -869,7 +870,9 @@ impl App {
                             "Agent stopped after {} turns (did not finish naturally)",
                             total_turns
                         );
-                        if let Some(note) = self.cost_guard_note().map(str::to_string) {
+                        if let Some(note) =
+                            self.cost_guard_note().or(cut_notice).map(str::to_string)
+                        {
                             self.emit_ui_or_stdout(format!("[{note}]"));
                         }
                     }

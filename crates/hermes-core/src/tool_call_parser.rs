@@ -182,17 +182,52 @@ fn parse_loose_json_tool_calls(raw: &str) -> Vec<ToolCall> {
     calls
 }
 
+/// The value of each element in `block` that starts with a match of `open`, by name.
+///
+/// A value runs to the last `close` before the next element, so text that itself holds a closing
+/// tag stays whole. An element that is never closed is left out.
+fn named_arguments(
+    block: &str,
+    open: &Regex,
+    close: &str,
+) -> serde_json::Map<String, serde_json::Value> {
+    let elements: Vec<_> = open.captures_iter(block).collect();
+    let mut args = serde_json::Map::new();
+    for (i, element) in elements.iter().enumerate() {
+        let start = element.get(0).unwrap().end();
+        let next = elements.get(i + 1).and_then(|next| next.get(0));
+        let value = &block[start..next.map_or(block.len(), |next| next.start())];
+        if let Some(end) = value.rfind(close) {
+            args.insert(element[1].to_string(), argument_value(&value[..end]));
+        }
+    }
+    args
+}
+
+/// `raw` as JSON, or as text when it is not JSON. Text on several lines, such as a file, keeps
+/// its indentation and last line break; only the line breaks that set it apart from its tags go.
+fn argument_value(raw: &str) -> serde_json::Value {
+    let trimmed = raw.trim();
+    serde_json::from_str(trimmed).unwrap_or_else(|_| {
+        let text = match raw.strip_prefix('\n') {
+            _ if !trimmed.contains('\n') => trimmed,
+            Some(text) => text.strip_suffix('\n').unwrap_or(text),
+            None => raw,
+        };
+        text.into()
+    })
+}
+
 impl ToolCallParser for HermesToolCallParser {
     fn parse(&self, content: &str) -> Result<Vec<ToolCall>, AgentError> {
         let mut calls = Vec::new();
 
         let func_calls_re = Regex::new(r"(?s)<function_calls>(.*?)</function_calls>").unwrap();
         let invoke_re = Regex::new(r#"(?s)<invoke\s+name="([^"]+)">(.*?)</invoke>"#).unwrap();
-        let param_re = Regex::new(r#"<parameter\s+name="([^"]+)">(.*?)</parameter>"#).unwrap();
+        let param_re = Regex::new(r#"<parameter\s+name="([^"]+)">"#).unwrap();
         let tool_call_re =
             Regex::new(r#"(?s)<tool_call\s+name=['"]([^'"]+)['"]\s*>(.*?)</tool_call>"#).unwrap();
-        let argument_re =
-            Regex::new(r#"(?s)<argument\s+name=['"]([^'"]+)['"]\s*>(.*?)</argument>"#).unwrap();
+        let argument_re = Regex::new(r#"<argument\s+name=['"]([^'"]+)['"]\s*>"#).unwrap();
         let arguments_re = Regex::new(r#"(?s)<arguments>\s*(.*?)\s*</arguments>"#).unwrap();
         let tool_use_re = Regex::new(r#"(?s)<tool_use>\s*(.*?)\s*</tool_use>"#).unwrap();
         let tool_use_name_re = Regex::new(r#"(?s)<name>\s*([^<]+?)\s*</name>"#).unwrap();
@@ -202,15 +237,7 @@ impl ToolCallParser for HermesToolCallParser {
             for inv_caps in invoke_re.captures_iter(block) {
                 let name = inv_caps.get(1).unwrap().as_str().to_string();
                 let params_block = inv_caps.get(2).unwrap().as_str();
-
-                let mut args = serde_json::Map::new();
-                for param_caps in param_re.captures_iter(params_block) {
-                    let pname = param_caps.get(1).unwrap().as_str().to_string();
-                    let pval = param_caps.get(2).unwrap().as_str().trim().to_string();
-                    let val: serde_json::Value =
-                        serde_json::from_str(&pval).unwrap_or(serde_json::Value::String(pval));
-                    args.insert(pname, val);
-                }
+                let args = named_arguments(params_block, &param_re, "</parameter>");
 
                 calls.push(ToolCall {
                     id: next_call_id(),
@@ -227,7 +254,6 @@ impl ToolCallParser for HermesToolCallParser {
             for call_caps in tool_call_re.captures_iter(content) {
                 let name = call_caps.get(1).unwrap().as_str().to_string();
                 let args_block = call_caps.get(2).unwrap().as_str();
-                let mut args = serde_json::Map::new();
                 if let Some(arguments_caps) = arguments_re.captures(args_block) {
                     let raw_value = arguments_caps.get(1).unwrap().as_str().trim();
                     let parsed_value = serde_json::from_str(raw_value)
@@ -249,13 +275,7 @@ impl ToolCallParser for HermesToolCallParser {
                     });
                     continue;
                 }
-                for arg_caps in argument_re.captures_iter(args_block) {
-                    let arg_name = arg_caps.get(1).unwrap().as_str().to_string();
-                    let raw_value = arg_caps.get(2).unwrap().as_str().trim();
-                    let parsed = serde_json::from_str(raw_value)
-                        .unwrap_or_else(|_| serde_json::Value::String(raw_value.to_string()));
-                    args.insert(arg_name, parsed);
-                }
+                let args = named_arguments(args_block, &argument_re, "</argument>");
                 calls.push(ToolCall {
                     id: next_call_id(),
                     function: FunctionCall {
@@ -623,6 +643,60 @@ Hello! Let me search for that.
         assert!(!calls.is_empty());
         assert!(!text.contains("function_calls"));
         assert!(text.contains("Hello"));
+    }
+
+    /// The arguments of the one call in `content`.
+    fn only_arguments(content: &str) -> serde_json::Value {
+        let calls = parse_tool_calls(content).unwrap();
+        assert_eq!(calls.len(), 1, "{content}");
+        serde_json::from_str(&calls[0].function.arguments).unwrap()
+    }
+
+    #[test]
+    fn an_argument_on_several_lines_is_kept_whole() {
+        for (raw, text) in [
+            (
+                "def total(rows):\n    return sum(rows)\n",
+                "def total(rows):\n    return sum(rows)\n",
+            ),
+            ("\n    a: 1\n    b: 2\n", "    a: 1\n    b: 2"),
+            (
+                "close </parameter>\nor </argument>\nlast",
+                "close </parameter>\nor </argument>\nlast",
+            ),
+        ] {
+            let expected = serde_json::json!({"path": "report.py", "content": text});
+            let invoke = format!(
+                "<function_calls>\n<invoke name=\"write_file\">\n\
+                 <parameter name=\"path\"> report.py </parameter>\n\
+                 <parameter name=\"content\">{raw}</parameter>\n\
+                 </invoke>\n</function_calls>"
+            );
+            assert_eq!(only_arguments(&invoke), expected);
+            let tool_call = format!(
+                "<tool_call name=\"write_file\">\n\
+                 <argument name=\"path\">\nreport.py\n</argument>\n\
+                 <argument name=\"content\">{raw}</argument>\n\
+                 </tool_call>"
+            );
+            assert_eq!(only_arguments(&tool_call), expected);
+
+            // A formatted call reads back the same.
+            let formatted = format_tool_calls(&parse_tool_calls(&invoke).unwrap());
+            assert_eq!(only_arguments(&formatted), expected);
+        }
+    }
+
+    #[test]
+    fn an_unclosed_argument_does_not_swallow_the_next() {
+        let content = "<function_calls><invoke name=\"search\">\
+             <parameter name=\"path\">src\n\
+             <parameter name=\"query\">rust</parameter>\
+             </invoke></function_calls>";
+        assert_eq!(
+            only_arguments(content),
+            serde_json::json!({"query": "rust"})
+        );
     }
 
     #[test]

@@ -339,19 +339,22 @@ async fn a_model_switch_changes_only_that_sessions_next_turns() {
     );
 }
 
-/// `reload.env` keeps a key that start-up read from the project `.env` (the working folder's)
-/// whilst the project file still holds it, even once a save has created the home `.env` and
-/// after a save of that key whose home line is deleted by hand; deleted from both, it goes.
-#[tokio::test]
-async fn reload_env_keeps_a_key_the_project_env_still_holds() {
+/// The gateway binary started in `project`, its home `home` with the scripted model as provider
+/// [`SAVED`] and `HERMES_ENABLE_PROJECT_ENV` set to `project_env`: the process, its stdout (held
+/// to the end, so its later readiness line meets an open pipe) and a client.
+async fn start_in_project(
+    home: &std::path::Path,
+    project: &std::path::Path,
+    model_addr: std::net::SocketAddr,
+    project_env: &str,
+) -> (
+    tokio::process::Child,
+    tokio::io::BufReader<tokio::process::ChildStdout>,
+    Client,
+) {
     use tokio::io::AsyncBufReadExt;
-    let home = tempfile::tempdir().unwrap();
-    let project = tempfile::tempdir().unwrap();
-    std::fs::write(project.path().join(".env"), "XIAOMI_API_KEY=project-key\n").unwrap();
-    // Turns go to the scripted model, which records the key each one sends.
-    let (model_addr, seen) = model_server().await;
     std::fs::write(
-        home.path().join("config.yaml"),
+        home.join("config.yaml"),
         format!(
             "model:\n  default: mock-model\n  provider: {SAVED}\nllm_providers:\n  {SAVED}:\n    \
              base_url: http://{model_addr}/v1\n"
@@ -361,9 +364,10 @@ async fn reload_env_keeps_a_key_the_project_env_still_holds() {
     let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_hermes-desktop-gateway"))
         // A failed assertion drops the child: it is killed and its stdin closes.
         .args(["--port", "0", "--exit-when-stdin-closes"])
-        .current_dir(project.path())
-        .env("HERMES_HOME", home.path())
+        .current_dir(project)
+        .env("HERMES_HOME", home)
         .env("HERMES_DASHBOARD_SESSION_TOKEN", TOKEN)
+        .env("HERMES_ENABLE_PROJECT_ENV", project_env)
         .env_remove("REFORMED_AGENT_HOME")
         .env_remove("HERMES_MANAGED_DIR")
         .env_remove("XIAOMI_API_KEY")
@@ -375,7 +379,6 @@ async fn reload_env_keeps_a_key_the_project_env_still_holds() {
         .kill_on_drop(true)
         .spawn()
         .unwrap();
-    // Held to the end, so the gateway's later readiness line meets an open pipe.
     let mut stdout = tokio::io::BufReader::new(child.stdout.take().unwrap());
     let mut first = String::new();
     stdout.read_line(&mut first).await.unwrap();
@@ -385,7 +388,53 @@ async fn reload_env_keeps_a_key_the_project_env_still_holds() {
         .unwrap_or_else(|| panic!("first line: {first}"))
         .parse()
         .unwrap();
-    let mut client = connect(std::net::SocketAddr::from(([127, 0, 0, 1], port))).await;
+    let client = connect(std::net::SocketAddr::from(([127, 0, 0, 1], port))).await;
+    (child, stdout, client)
+}
+
+/// Without `HERMES_ENABLE_PROJECT_ENV`, neither start-up nor `reload.env` takes a key from the
+/// working folder's `.env` or rewrites it.
+#[tokio::test]
+async fn reload_env_ignores_a_project_env_file_by_default() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    // One line that the start-up repair would split.
+    let original = "XIAOMI_API_KEY=project-keyOPENAI_API_KEY=project-key\n";
+    let file = project.path().join(".env");
+    std::fs::write(&file, original).unwrap();
+    let (model_addr, _) = model_server().await;
+    let (mut child, stdout, mut client) =
+        start_in_project(home.path(), project.path(), model_addr, "0").await;
+    let started = client.call(1, "model.options", json!({})).await;
+    let reloaded = client.call(2, "reload.env", json!({})).await;
+    let after = client.call(3, "model.options", json!({})).await;
+    drop(child.stdin.take());
+    let exit = tokio::time::timeout(std::time::Duration::from_secs(30), child.wait()).await;
+    assert!(exit.unwrap().unwrap().success());
+    drop(stdout);
+    for reply in [&started, &after] {
+        let providers = reply["result"]["providers"].as_array().unwrap();
+        let row = providers.iter().find(|row| row["slug"] == SAVED);
+        let row = row.unwrap_or_else(|| panic!("{reply}"));
+        assert_eq!(row["authenticated"], false, "{reply}");
+    }
+    assert_eq!(reloaded["result"]["updated"], 0, "{reloaded}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+}
+
+/// With `HERMES_ENABLE_PROJECT_ENV` on, `reload.env` keeps a key that start-up read from the
+/// project `.env` (the working folder's) whilst the project file still holds it, even once a save
+/// has created the home `.env` and after a save of that key whose home line is deleted by hand;
+/// deleted from both, it goes.
+#[tokio::test]
+async fn reload_env_keeps_a_key_the_project_env_still_holds() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    std::fs::write(project.path().join(".env"), "XIAOMI_API_KEY=project-key\n").unwrap();
+    // Turns go to the scripted model, which records the key each one sends.
+    let (model_addr, seen) = model_server().await;
+    let (mut child, stdout, mut client) =
+        start_in_project(home.path(), project.path(), model_addr, "1").await;
     let session = client.create().await;
     // A reload that changes nothing first: it must not mark the project key as the home file's.
     client.call(4, "reload.env", json!({})).await;

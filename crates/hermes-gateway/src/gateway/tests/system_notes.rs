@@ -318,9 +318,11 @@ async fn an_agent_gets_a_note_for_one_turn_and_never_saves_it_as_its_prompt() {
                     .unwrap();
                 let agent = AgentLoop::new(config, Arc::new(ToolRegistry::new()), provider);
                 let result = agent.run(messages, None).await.unwrap();
+                let (session, conversation) = ctx.stored_session();
                 persist_gateway_result(
                     home.to_str(),
-                    &ctx.session_key,
+                    session,
+                    conversation,
                     &result,
                     "fixture",
                     &ctx.platform,
