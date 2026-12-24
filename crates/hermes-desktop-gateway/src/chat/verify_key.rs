@@ -469,18 +469,19 @@ mod sec_tests {
 
     #[tokio::test]
     async fn ollama_probe_pins_ipv6_localhost() {
+        // Hold a port on 127.0.0.1 without listening, so the probe's IPv4 attempt is refused and
+        // only the IPv6 server can answer. Most tests listen on 127.0.0.1, so take that port first.
+        let v4_hold = tokio::net::TcpSocket::new_v4().expect("ipv4 socket");
+        v4_hold
+            .bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+            .expect("hold a free port on 127.0.0.1");
+        let v4_port = v4_hold.local_addr().expect("held address").port();
         let (v6_port, v6_task) = serve_raw_once(
-            "[::1]:0",
+            &format!("[::1]:{v4_port}"),
             b"HTTP/1.1 200 OK\r\nContent-Length: 13\r\n\r\n{\"models\":[]}",
         )
         .await
         .expect("this test needs an IPv6 loopback address (::1)");
-        // Hold the same port on 127.0.0.1 without listening, so the probe's IPv4 attempt is
-        // refused and only the IPv6 server can answer.
-        let v4_hold = tokio::net::TcpSocket::new_v4().expect("ipv4 socket");
-        v4_hold
-            .bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), v6_port))
-            .expect("hold the same port on 127.0.0.1");
         let ok = probe_unauthenticated_local_ollama_with_limit(
             &format!("http://localhost:{v6_port}/v1"),
             1024,
