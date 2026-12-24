@@ -1,14 +1,14 @@
 //! Memory recall fusion, entity-graph enrichment, and bounded trace logging.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::io::Write as _;
+use std::io::{Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use regex::Regex;
 
-/// Maximum size in bytes for `memory-fusion-trace.jsonl`, including the final newline.
-const MAX_FUSION_TRACE_BYTES: u64 = 10 * 1024 * 1024;
+/// Maximum size in bytes (10 MiB) for `memory-fusion-trace.jsonl`, including the final newline.
+const MAX_FUSION_TRACE_BYTES: u64 = 10_485_760;
 
 static ENTITY_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[A-Za-z_][A-Za-z0-9_]{2,}").expect("entity regex is valid"));
@@ -98,8 +98,8 @@ pub(super) fn memory_fusion_trace_path() -> PathBuf {
 fn ensure_trace_parent(path: &Path) -> Option<()> {
     let parent = path.parent()?;
     if let Ok(meta) = std::fs::symlink_metadata(parent) {
-        let ft = meta.file_type();
-        return (!ft.is_symlink() && ft.is_dir()).then_some(());
+        // False for a symlink or junction, as the metadata is the link's own.
+        return meta.is_dir().then_some(());
     }
     std::fs::create_dir_all(parent).ok()
 }
@@ -109,24 +109,17 @@ fn open_trace_file(path: &Path) -> Option<std::fs::File> {
         return None;
     }
     let mut opts = std::fs::OpenOptions::new();
-    opts.create(true);
-    #[cfg(not(windows))]
-    opts.append(true);
-    #[cfg(windows)]
-    opts.read(true).write(true); // Append-only handles cannot truncate a partial row.
+    // Append-only handles cannot truncate a partial row on Windows. Read access keeps the
+    // open from waiting for a reader if a FIFO replaces the file after the check above.
+    opts.create(true).truncate(false).read(true).write(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
-        opts.mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
-    let file = opts.open(path).ok()?;
+    let mut file = opts.open(path).ok()?;
     file.try_lock().ok()?;
-    #[cfg(windows)]
-    {
-        use std::io::{Seek as _, SeekFrom};
-        (&file).seek(SeekFrom::End(0)).ok()?;
-    }
+    file.seek(SeekFrom::End(0)).ok()?;
     Some(file)
 }
 
