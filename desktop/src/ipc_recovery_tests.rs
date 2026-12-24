@@ -335,7 +335,8 @@ fn send_unanswered(
     tauri::WebviewWindow<tauri::test::MockRuntime>,
     Result<SendMessageAck, String>,
 ) {
-    send_unanswered_with_mode(home, faults, MockBehavior::Standard)
+    let (webview, sent, _server) = send_unanswered_with_mode(home, faults, MockBehavior::Standard);
+    (webview, sent)
 }
 
 fn send_unanswered_with_mode(
@@ -345,6 +346,7 @@ fn send_unanswered_with_mode(
 ) -> (
     tauri::WebviewWindow<tauri::test::MockRuntime>,
     Result<SendMessageAck, String>,
+    BlockingMockGateway,
 ) {
     let faults = MockFaults {
         ignore_submit: true,
@@ -371,7 +373,7 @@ fn send_unanswered_with_mode(
         let sid = Some(SEEDED_SESSION.to_owned());
         super::send_message(webview.app_handle().clone(), sid, "hello".to_owned()).await
     });
-    (webview, sent)
+    (webview, sent, server)
 }
 
 #[test]
@@ -435,7 +437,8 @@ fn a_shared_token_gateway_does_not_probe_an_unanswered_submit() {
         drop_on_resume: true,
         ..MockFaults::default()
     };
-    let (webview, sent) = send_unanswered_with_mode(home.path(), faults, MockBehavior::SharedToken);
+    let (webview, sent, _server) =
+        send_unanswered_with_mode(home.path(), faults, MockBehavior::SharedToken);
     let sent = sent.expect("the gateway may hold the message");
     assert_eq!(sent.status, "unconfirmed");
     assert_eq!(sent.admission_id, None);
