@@ -321,6 +321,9 @@ fn subprocess_env_scrubber_strips_secrets_and_preserves_toolchain() {
         "HERMES_GATEWAY_TOKEN",
         "HERMES_AUTH_COOKIE",
         "PGPASSWORD",
+        // Covered only by the extra exact-key and prefix lists in bootstrap_exec.
+        "KUBECONFIG_DATA",
+        "CONTEXTLATTICE_API_URL",
         "VAULT_TOKEN",
         "DISCORD_TOKEN",
         "STRIPE_SECRET",

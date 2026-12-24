@@ -68,7 +68,7 @@ async fn an_interrupt_kills_the_script_and_ends_this_process() {
     let status = child.wait().unwrap();
     std::fs::write(dir.path().join("release"), "").unwrap();
     assert_eq!(status.signal(), Some(libc::SIGINT), "{status}");
-    std::thread::sleep(Duration::from_secs(1));
+    tokio::time::sleep(Duration::from_secs(1)).await;
     assert!(!dir.path().join("marker").exists(), "the script ran on");
 }
 
