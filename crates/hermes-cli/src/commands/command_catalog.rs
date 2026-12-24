@@ -441,8 +441,6 @@ const GITHUB_API_BASE: &str = "https://api.github.com";
 const OFFICIAL_SKILLS_REPO: &str = "nousresearch/hermes-agent";
 const HERMES_SKILLS_INDEX_URL: &str =
     "https://hermes-agent.nousresearch.com/docs/api/skills-index.json";
-const SKILLS_SH_SEARCH_URL: &str = "https://skills.sh/api/search";
-const CLAWHUB_API_BASE: &str = "https://clawhub.ai/api/v1";
 const LOBEHUB_AGENTS_BASE: &str = "https://chat-agents.lobehub.com";
 const SKILLS_HUB_STATE_DIR: &str = ".hub";
 const SKILLS_HUB_LOCK_FILE: &str = "lock.json";
@@ -480,10 +478,6 @@ enum RegistryInstallSource {
     LobeRegistry {
         slug: String,
     },
-    ClawRegistry {
-        slug: String,
-        version: Option<String>,
-    },
 }
 
 #[derive(Debug, Clone)]
@@ -493,12 +487,6 @@ struct RegistrySkillRecord {
     source: String,
     score: i32,
     install_source: RegistryInstallSource,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum InstallFallbackSource {
-    SkillsSh,
-    Tap,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -522,7 +510,7 @@ struct SkillHubInstalledEntry {
 struct SkillsHubLockFile {
     #[serde(default = "default_skills_hub_lock_version")]
     version: u32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "hermes_skills::installed_entries")]
     installed: Vec<SkillHubInstalledEntry>,
 }
 
@@ -585,25 +573,6 @@ struct HermesSkillsIndexEntry {
     tags: Vec<String>,
 }
 
-#[derive(Debug, Deserialize)]
-struct SkillsShSearchResponse {
-    #[serde(default)]
-    skills: Vec<SkillsShSearchEntry>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-struct SkillsShSearchEntry {
-    #[serde(default)]
-    id: String,
-    #[serde(default)]
-    #[serde(rename = "skillId")]
-    skill_id: String,
-    #[serde(default)]
-    name: String,
-    #[serde(default)]
-    source: String,
-}
-
 #[derive(Debug, Clone, Default, Deserialize)]
 struct LobeHubMeta {
     #[serde(default)]
@@ -631,19 +600,6 @@ struct LobeHubConfig {
     #[serde(default)]
     #[serde(rename = "systemRole")]
     system_role: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct ClawHubSkillDetailResponse {
-    #[serde(default)]
-    #[serde(rename = "latestVersion")]
-    latest_version: ClawHubLatestVersion,
-}
-
-#[derive(Debug, Default, Deserialize)]
-struct ClawHubLatestVersion {
-    #[serde(default)]
-    version: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -732,7 +688,7 @@ fn parse_explicit_github_skill(spec: &str) -> Option<(String, Option<String>, St
     if trimmed.is_empty() {
         return None;
     }
-    // Registry-prefixed identifiers (official/..., skills.sh/..., etc.)
+    // Registry-prefixed identifiers (official/..., lobehub/..., etc.)
     // must not be treated as direct GitHub owner/repo/path slugs.
     if parse_registry_prefixed_skill(trimmed).is_some() {
         return None;
@@ -821,9 +777,7 @@ fn parse_registry_prefixed_skill(spec: &str) -> Option<(String, String)> {
     let source = match normalized.as_str() {
         "official" => "official",
         "github" => "github",
-        "skills.sh" | "skills-sh" => "skills.sh",
         "lobehub" => "lobehub",
-        "clawhub" => "clawhub",
         "claude-marketplace" => "claude-marketplace",
         _ => return None,
     };
@@ -871,11 +825,9 @@ fn score_registry_match(entry: &HermesSkillsIndexEntry, query: &str) -> i32 {
 fn skill_source_priority(source: &str) -> usize {
     match source.trim().to_ascii_lowercase().as_str() {
         "official" => 0,
-        "skills.sh" | "skills-sh" => 1,
         "well-known" => 2,
         "url" => 3,
         "github" => 4,
-        "clawhub" => 5,
         "claude-marketplace" => 6,
         "lobehub" => 7,
         _ => 99,
@@ -910,10 +862,13 @@ async fn fetch_hermes_skills_index(
             status, body
         )));
     }
-    let payload = resp
+    let mut payload = resp
         .json::<HermesSkillsIndexResponse>()
         .await
         .map_err(|e| AgentError::Config(format!("Invalid skills index response: {}", e)))?;
+    payload.skills.retain(|entry| {
+        skill_sources::recorded_retired_registry(&entry.source, &entry.identifier).is_none()
+    });
     Ok(payload.skills)
 }
 
@@ -930,16 +885,6 @@ fn resolved_source_from_index(entry: &HermesSkillsIndexEntry) -> Option<Registry
             return None;
         }
         return Some(RegistryInstallSource::LobeRegistry { slug });
-    }
-    if source == "clawhub" {
-        let slug = entry.identifier.trim().to_string();
-        if slug.is_empty() {
-            return None;
-        }
-        return Some(RegistryInstallSource::ClawRegistry {
-            slug,
-            version: None,
-        });
     }
     if source == "official" {
         let path = entry.path.trim().trim_matches('/');
@@ -1004,6 +949,11 @@ async fn search_registry_index(
         let Some(install_source) = resolved_source_from_index(&entry) else {
             continue;
         };
+        if matches!(&install_source, RegistryInstallSource::GitRepo(found)
+            if hermes_skills::revoked_repo(&found.repo).is_some())
+        {
+            continue;
+        }
         matches.push(RegistrySkillRecord {
             identifier: entry.identifier.clone(),
             description: entry.description.clone(),
@@ -1135,8 +1085,8 @@ fn build_lobehub_skill_markdown(payload: &LobeHubAgentResponse, slug: &str) -> S
 fn default_trust_level_for_source(source: &str) -> &'static str {
     match source {
         "official" => "builtin",
-        "skills.sh" | "hermes-index" | "claude-marketplace" | "github" | "tap" => "trusted",
-        "lobehub" | "clawhub" => "community",
+        "hermes-index" | "claude-marketplace" | "github" | "tap" => "trusted",
+        "lobehub" => "community",
         _ => "community",
     }
 }
@@ -1157,12 +1107,10 @@ fn skills_hub_audit_path(skills_dir: &Path) -> PathBuf {
     skills_hub_state_dir(skills_dir).join(SKILLS_HUB_AUDIT_FILE)
 }
 
-fn read_skills_hub_lock(skills_dir: &Path) -> SkillsHubLockFile {
-    let path = skills_hub_lock_path(skills_dir);
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return SkillsHubLockFile::default();
-    };
-    serde_json::from_str::<SkillsHubLockFile>(&raw).unwrap_or_default()
+/// An error rather than an empty record when the file cannot be read, so that a caller that
+/// rewrites it keeps where the installed skills came from.
+fn read_skills_hub_lock(skills_dir: &Path) -> Result<SkillsHubLockFile, AgentError> {
+    Ok(hermes_skills::read_install_record(skills_dir)?.unwrap_or_default())
 }
 
 fn write_skills_hub_lock(skills_dir: &Path, lock: &SkillsHubLockFile) -> Result<(), AgentError> {
@@ -1300,7 +1248,7 @@ fn record_skill_install_in_hub_lock(
     files: &[(String, Bytes)],
     provenance: &SkillInstallProvenance,
 ) -> Result<(), AgentError> {
-    let mut lock = read_skills_hub_lock(skills_dir);
+    let mut lock = read_skills_hub_lock(skills_dir)?;
     let now = now_rfc3339();
     let install_path_rel = install_path
         .strip_prefix(skills_dir)
@@ -1334,7 +1282,7 @@ fn record_skill_uninstall_in_hub_lock(
     skills_dir: &Path,
     skill_name: &str,
 ) -> Result<Option<SkillHubInstalledEntry>, AgentError> {
-    let mut lock = read_skills_hub_lock(skills_dir);
+    let mut lock = read_skills_hub_lock(skills_dir)?;
     let mut removed: Option<SkillHubInstalledEntry> = None;
     lock.installed.retain(|entry| {
         if entry.name == skill_name {
@@ -1399,6 +1347,7 @@ async fn github_default_branch_with_base(
     api_base: &str,
     repo: &str,
 ) -> Result<String, AgentError> {
+    skill_sources::check_repo(repo)?;
     let url = format!("{}/repos/{}", api_base.trim_end_matches('/'), repo);
     let resp = github_request(client, &url, "application/vnd.github+json")
         .timeout(std::time::Duration::from_secs(20))
@@ -1434,6 +1383,7 @@ async fn github_repo_tree_with_base(
     repo: &str,
     branch: &str,
 ) -> Result<Vec<GitHubTreeEntry>, AgentError> {
+    skill_sources::check_repo(repo)?;
     let encoded_branch = urlencoding::encode(branch);
     let url = format!(
         "{}/repos/{}/git/trees/{}?recursive=1",

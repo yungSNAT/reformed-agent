@@ -788,7 +788,6 @@ pub async fn handle_cli_skills(
                 [
                     HERMES_SKILLS_INDEX_URL,
                     "https://skills.hermes.run/api/search",
-                    SKILLS_SH_SEARCH_URL,
                 ],
                 reqwest::Client::new,
                 reqwest::Client::clone,
@@ -829,6 +828,7 @@ pub async fn handle_cli_skills(
                     "Missing source. Usage: hermes skills subscribe <name-or-url>".into(),
                 )
             })?;
+            skill_sources::check_source(&source)?;
             tokio::fs::create_dir_all(&skills_dir)
                 .await
                 .map_err(|e| hermes_core::AgentError::Io(e.to_string()))?;

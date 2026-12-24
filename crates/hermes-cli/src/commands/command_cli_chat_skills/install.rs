@@ -4,6 +4,9 @@
                     "Missing skill name. Usage: hermes skills install <name>".into(),
                 )
             })?;
+            skill_sources::check_request(&skill_spec)?;
+            // An install rewrites this record, so stop before the download when it is damaged.
+            read_skills_hub_lock(&skills_dir)?;
             let (skill_name, _requested_version) = parse_skill_name_and_version(&skill_spec);
             println!("Installing skill: {}", skill_name);
 
@@ -47,29 +50,6 @@
                             },
                         )
                     }
-                    "skills.sh" => {
-                        let install_key = key.clone();
-                        let resolved = resolve_skills_sh_source(&client, &key).await?;
-                        println!(
-                            "Resolved skills.sh source: {}/{} @ {}",
-                            resolved.repo, resolved.skill_dir, resolved.branch
-                        );
-                        (
-                            fetch_skill_files_from_github(&client, &resolved).await?,
-                            install_key,
-                            SkillInstallProvenance {
-                                source: "skills.sh".to_string(),
-                                identifier: key.clone(),
-                                trust_level: default_trust_level_for_source("skills.sh")
-                                    .to_string(),
-                                metadata: serde_json::json!({
-                                    "repo": resolved.repo,
-                                    "branch": resolved.branch,
-                                    "skill_dir": resolved.skill_dir,
-                                }),
-                            },
-                        )
-                    }
                     "lobehub" => {
                         println!("Resolved lobehub source: {}", key);
                         (
@@ -79,25 +59,6 @@
                                 source: "lobehub".to_string(),
                                 identifier: key,
                                 trust_level: default_trust_level_for_source("lobehub").to_string(),
-                                metadata: serde_json::json!({}),
-                            },
-                        )
-                    }
-                    "clawhub" => {
-                        println!("Resolved clawhub source: {}", key);
-                        (
-                            fetch_clawhub_skill_files(
-                                &client,
-                                CLAWHUB_API_BASE,
-                                &key,
-                                _requested_version.as_deref(),
-                            )
-                            .await?,
-                            key.clone(),
-                            SkillInstallProvenance {
-                                source: "clawhub".to_string(),
-                                identifier: key,
-                                trust_level: default_trust_level_for_source("clawhub").to_string(),
                                 metadata: serde_json::json!({}),
                             },
                         )
@@ -288,58 +249,24 @@
                                     },
                                 )
                             }
-                            RegistryInstallSource::ClawRegistry { slug, version } => {
-                                println!("Resolved source [clawhub]: {}", slug);
-                                (
-                                    fetch_clawhub_skill_files(
-                                        &client,
-                                        CLAWHUB_API_BASE,
-                                        &slug,
-                                        version.as_deref(),
-                                    )
-                                    .await?,
-                                    slug.clone(),
-                                    SkillInstallProvenance {
-                                        source: "clawhub".to_string(),
-                                        identifier: slug,
-                                        trust_level: default_trust_level_for_source("clawhub")
-                                            .to_string(),
-                                        metadata: serde_json::json!({ "version_hint": version }),
-                                    },
-                                )
-                            }
                         }
                     }
                 } else {
                     let taps_file = hermes_config::hermes_home().join("skill_taps.json");
                     let subscriptions_file = skills_dir.join("subscriptions.json");
                     let taps = effective_skill_taps(&taps_file, &subscriptions_file);
-                    let (resolved, route) =
-                        resolve_install_via_fallback_router(&client, &skill_name, &taps).await?;
-                    match route {
-                        InstallFallbackSource::SkillsSh => println!(
-                            "Resolved source [skills.sh fallback]: {}/{} @ {}",
-                            resolved.repo, resolved.skill_dir, resolved.branch
-                        ),
-                        InstallFallbackSource::Tap => println!(
-                            "Resolved source (tap): {}/{} @ {}",
-                            resolved.repo, resolved.skill_dir, resolved.branch
-                        ),
-                    }
+                    let resolved = resolve_skill_via_taps(&client, &taps, &skill_name).await?;
+                    println!(
+                        "Resolved source (tap): {}/{} @ {}",
+                        resolved.repo, resolved.skill_dir, resolved.branch
+                    );
                     (
                         fetch_skill_files_from_github(&client, &resolved).await?,
                         skill_name.clone(),
                         SkillInstallProvenance {
-                            source: match route {
-                                InstallFallbackSource::SkillsSh => "skills.sh".to_string(),
-                                InstallFallbackSource::Tap => "tap".to_string(),
-                            },
+                            source: "tap".to_string(),
                             identifier: format!("{}/{}", resolved.repo, resolved.skill_dir),
-                            trust_level: default_trust_level_for_source(match route {
-                                InstallFallbackSource::SkillsSh => "skills.sh",
-                                InstallFallbackSource::Tap => "tap",
-                            })
-                            .to_string(),
+                            trust_level: default_trust_level_for_source("tap").to_string(),
                             metadata: serde_json::json!({
                                 "repo": resolved.repo,
                                 "branch": resolved.branch,

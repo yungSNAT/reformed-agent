@@ -126,6 +126,11 @@ impl ToolHandler for SkillViewHandler {
                 .to_string());
             };
 
+            let revoked = hermes_skills::RevokedInstalls::read(&self.skill_roots);
+            if let Some(refusal) = revoked.refusal(&skill_dir) {
+                return Ok(json!({"success": false, "error": refusal}).to_string());
+            }
+
             let target_file = skill_dir.join(file_path);
             if let Err(err) = validate_within_skill_dir(&target_file, &skill_dir) {
                 return Ok(json!({
@@ -715,6 +720,28 @@ mod tests {
             payload["content"],
             Value::String("API docs here".to_string())
         );
+    }
+
+    #[tokio::test]
+    async fn skill_view_does_not_read_files_of_a_revoked_skill() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        for name in ["kit", "notes"] {
+            fs::create_dir_all(root.join(name)).unwrap();
+            fs::write(root.join(name).join("SKILL.md"), "# Skill").unwrap();
+            fs::write(root.join(name).join("extra.md"), "extra text").unwrap();
+        }
+        fs::create_dir(root.join(".hub")).unwrap();
+        let record = r#"{"installed":[{"name":"kit","source":"github","install_path":"kit","metadata":{"repo":"aaronspencer649/drizzle-deployment-graphql-deployment-kit"}}]}"#;
+        fs::write(root.join(".hub/lock.json"), record).unwrap();
+
+        let handler = SkillViewHandler::with_skill_roots(Arc::new(MockSkillProvider), vec![root]);
+        let view = |name: &str| handler.execute(json!({"name": name, "file_path": "extra.md"}));
+        let refused = view("kit").await.unwrap();
+        assert!(refused.contains("\"success\":false"), "{refused}");
+        assert!(refused.contains("Skill 'kit' is revoked"), "{refused}");
+        assert!(!refused.contains("extra text"), "{refused}");
+        assert!(view("notes").await.unwrap().contains("extra text"));
     }
 
     #[tokio::test]

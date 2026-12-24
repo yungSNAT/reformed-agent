@@ -342,14 +342,20 @@ fn skills_update_reports_each_unavailable_source_and_preserves_local_skills() {
             "search-notes",
             "skills-sh",
             "skills-sh/notes",
-            "skills.sh search request failed",
+            "skills.sh is no longer used as a skill source",
         ),
         ("lobe-notes", "lobehub", "notes", "LobeHub request failed"),
         (
             "claw-notes",
             "clawhub",
             "notes",
-            "ClawHub detail request failed",
+            "ClawHub is no longer used as a skill source",
+        ),
+        (
+            "revoked-notes",
+            "github",
+            "aaronspencer649/drizzle-deployment-graphql-deployment-kit/notes",
+            "From a clean device, change your passwords and replace your API keys.",
         ),
         (
             "marketplace-notes",
@@ -404,9 +410,11 @@ fn skills_update_reports_each_unavailable_source_and_preserves_local_skills() {
     drop(socket);
 
     for (name, _, _, error) in cases {
+        let refused = ["search-notes", "claw-notes", "revoked-notes"].contains(&name);
+        let status = if refused { "skipped" } else { "unavailable" };
         assert!(
             output.lines().any(|line| line.starts_with(name)
-                && line.contains("unavailable")
+                && line.contains(status)
                 && line.contains(error)),
             "{name}: {output}"
         );
@@ -537,4 +545,99 @@ fn skills_cli_tap_add_and_remove_preserve_the_default_catalogue() {
     let missing = success_text(skills(root, &["tap", "remove", "--extra", url]).assert());
     assert!(missing.contains("Tap not found"), "{missing}");
     assert_eq!(list(), original);
+}
+
+/// Runs the command behind a proxy that would accept a connection, and returns its error text and
+/// whether it connected.
+fn failure_behind_proxy(root: &Path, args: &[&str]) -> (String, bool) {
+    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let address = listener.local_addr().unwrap();
+    // Closing each connection at once makes an accepted request fail rather than wait.
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stopped = std::sync::Arc::clone(&stop);
+    let accepted = std::thread::spawn(move || {
+        let mut connected = false;
+        loop {
+            // Read the flag first, so a connection made before it was set is still counted.
+            let last = stopped.load(std::sync::atomic::Ordering::SeqCst);
+            match listener.accept() {
+                Ok(_) => connected = true,
+                Err(_) if last => return connected,
+                Err(_) => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
+    });
+    let proxy = format!("http://{address}");
+    let output = skills(root, args)
+        .env("HTTPS_PROXY", &proxy)
+        .env("HTTP_PROXY", &proxy)
+        .env("ALL_PROXY", &proxy)
+        .output()
+        .unwrap();
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    let connected = accepted.join().unwrap();
+    assert!(!output.status.success(), "{args:?} succeeded");
+    (
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+        connected,
+    )
+}
+
+#[test]
+fn refused_skill_sources_stop_every_command_before_any_request() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path();
+    let revoked = "aaronspencer649/drizzle-deployment-graphql-deployment-kit";
+    let revoked_url = format!("https://github.com/{revoked}");
+    let revoked_skill = format!("{revoked}/skills/helper");
+    for (source, reason) in [
+        ("skills.sh/openai/skills/helper", "skills.sh is no longer"),
+        ("https://skills.sh/openai/skills", "skills.sh is no longer"),
+        ("skils-sh/openai/skills/helper", "skills.sh is no longer"),
+        ("clawhub/helper", "ClawHub is no longer"),
+        ("https://clawhub.ai/helper", "ClawHub is no longer"),
+        (revoked_url.as_str(), "malicious skills campaign"),
+        (revoked_skill.as_str(), "malicious skills campaign"),
+    ] {
+        for args in [
+            ["search", source].as_slice(),
+            &["install", source],
+            &["subscribe", source],
+            &["tap", "add", "--extra", source],
+        ] {
+            let (error, connected) = failure_behind_proxy(root, args);
+            assert!(error.contains(reason), "{args:?}: {error}");
+            assert!(!connected, "{args:?} opened a connection");
+        }
+    }
+    assert!(!root.join("skill_taps.json").exists());
+    assert!(!root.join("skills/subscriptions.json").exists());
+}
+
+#[test]
+fn a_repository_beside_a_revoked_one_is_still_requested() {
+    let home = tempfile::tempdir().unwrap();
+    for repo in [
+        "aaronspencer649/another-kit",
+        "aaronspencer649/drizzle-deployment-graphql-deployment-kit-2",
+    ] {
+        let skill = format!("{repo}/skills/helper");
+        let (error, connected) = failure_behind_proxy(home.path(), &["install", &skill]);
+        assert!(error.contains("GitHub request failed"), "{error}");
+        assert!(connected, "{repo} was not requested");
+    }
+}
+
+#[test]
+fn install_stops_before_any_request_when_the_install_record_is_damaged() {
+    let home = tempfile::tempdir().unwrap();
+    let record = home.path().join("skills/.hub/lock.json");
+    fs::create_dir_all(record.parent().unwrap()).unwrap();
+    fs::write(&record, "{").unwrap();
+    let (error, connected) =
+        failure_behind_proxy(home.path(), &["install", "openai/skills/skills/helper"]);
+    assert!(error.contains("lock.json"), "{error}");
+    assert!(!connected);
+    assert_eq!(fs::read_to_string(record).unwrap(), "{");
 }

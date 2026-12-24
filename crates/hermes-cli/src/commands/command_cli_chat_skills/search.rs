@@ -122,7 +122,7 @@ async fn search_index_stage<F: FnMut(std::fmt::Arguments<'_>)>(
         ));
     }
     state.show(format_args!(
-        "\nInstall with: hermes skills install <identifier> (example: skills.sh/anthropics/skills/skill-creator)"
+        "\nInstall with: hermes skills install <identifier> (example: anthropics/skills/skills/skill-creator)"
     ));
 }
 
@@ -178,29 +178,6 @@ async fn search_legacy_hub_stage<F: FnMut(std::fmt::Arguments<'_>)>(
     }
 }
 
-async fn search_skills_sh_stage<F: FnMut(std::fmt::Arguments<'_>)>(
-    client: &reqwest::Client,
-    skills_sh_url: &str,
-    query: &str,
-    state: &mut SearchState<F>,
-) {
-    let Ok(hits) = search_skills_sh_registry(client, skills_sh_url, query, 20).await else {
-        return;
-    };
-    state.searched.push("Skills.sh");
-    if hits.is_empty() {
-        return;
-    }
-    state.displayed = true;
-    state.show(format_args!("\nSkills.sh fallback matches:"));
-    for (name, identifier) in hits {
-        state.show(format_args!("  \u{2022} {name} \u{2014} {identifier}"));
-    }
-    state.show(format_args!(
-        "\nInstall with: hermes skills install skills.sh/<owner/repo/skill>"
-    ));
-}
-
 async fn search_taps_stage<T: SkillTapSource, F: FnMut(std::fmt::Arguments<'_>)>(
     tap_source: &T,
     home: &Path,
@@ -234,7 +211,7 @@ async fn search_taps_stage<T: SkillTapSource, F: FnMut(std::fmt::Arguments<'_>)>
 pub(super) async fn search<T: SkillTapSource>(
     query: &str,
     home: &Path,
-    [index_url, hub_url, skills_sh_url]: [&str; 3],
+    [index_url, hub_url]: [&str; 2],
     create_client: impl FnOnce() -> reqwest::Client,
     tap_source: impl FnOnce(&reqwest::Client) -> T,
     display: impl FnMut(std::fmt::Arguments<'_>),
@@ -248,14 +225,12 @@ pub(super) async fn search<T: SkillTapSource>(
         state.show(format_args!("Usage: hermes skills search <query>"));
         return Ok(());
     }
+    skill_sources::check_request(query)?;
     state.show(format_args!("Searching registries for: \"{query}\"..."));
     let client = create_client();
     search_index_stage(&client, index_url, query, &mut state).await;
     let hub_client = build_legacy_hub_client(hub_url);
     search_legacy_hub_stage(hub_client, hub_url, query, &mut state).await;
-    if !state.displayed {
-        search_skills_sh_stage(&client, skills_sh_url, query, &mut state).await;
-    }
     if !state.displayed {
         search_taps_stage(&tap_source(&client), home, query, &mut state).await?;
     }
@@ -295,9 +270,11 @@ mod tests {
                 {
                     "name": "report-audit",
                     "identifier": "report-audit",
-                    "source": "clawhub",
+                    "source": "lobehub",
                     "description": " "
                 },
+                {"name": "report", "identifier": "report-kit", "source": "clawhub"},
+                {"name": "report", "identifier": "fixture/kit/report", "source": "skills.sh"},
                 {
                     "name": "report",
                     "identifier": "official/report",
@@ -313,8 +290,7 @@ mod tests {
         server: &MockServer,
         index: ResponseTemplate,
         hub: Option<ResponseTemplate>,
-        fallback: Option<ResponseTemplate>,
-    ) -> (String, Vec<&'static str>, u64) {
+    ) -> (String, Vec<&'static str>) {
         let mut expected_paths = vec!["/index"];
         Mock::given(method("GET"))
             .and(path("/index"))
@@ -335,25 +311,13 @@ mod tests {
         } else {
             "invalid URL".into()
         };
-        let requests = u64::from(fallback.is_some());
-        if requests == 1 {
-            expected_paths.push("/fallback");
-        }
-        Mock::given(method("GET"))
-            .and(path("/fallback"))
-            .and(query_param("q", "report"))
-            .and(query_param("limit", "20"))
-            .respond_with(fallback.unwrap_or_else(|| ResponseTemplate::new(500)))
-            .expect(requests)
-            .mount(server)
-            .await;
-        (hub_url, expected_paths, requests)
+        (hub_url, expected_paths)
     }
 
     pub(super) async fn search_fixture(
         index: ResponseTemplate,
         hub: Option<ResponseTemplate>,
-        fallback: Option<ResponseTemplate>,
+        reaches_taps: bool,
         configure_tap: bool,
     ) -> String {
         let home = tempfile::tempdir().expect("tempdir");
@@ -365,20 +329,15 @@ mod tests {
             .expect("write taps");
         }
         let server = MockServer::start().await;
-        let (hub_url, expected_paths, requests) =
-            mount_search_mocks(&server, index, hub, fallback).await;
+        let (hub_url, expected_paths) = mount_search_mocks(&server, index, hub).await;
         let mut output = String::new();
         search(
             "report",
             home.path(),
-            [
-                &format!("{}/index", server.uri()),
-                &hub_url,
-                &format!("{}/fallback", server.uri()),
-            ],
+            [&format!("{}/index", server.uri()), &hub_url],
             bounds_tests::no_proxy_client,
             |_| {
-                assert_eq!(requests, 1, "tap lookup followed a registry match");
+                assert!(reaches_taps, "tap lookup followed a registry match");
                 FixtureTap
             },
             |line| writeln!(&mut output, "{line}").expect("write output"),
@@ -400,15 +359,15 @@ mod tests {
                 {}
             ]
         }));
-        let output = search_fixture(index_with_matches(), Some(hub), None, false).await;
+        let output = search_fixture(index_with_matches(), Some(hub), false, false).await;
         assert_eq!(
             output,
             concat!(
                 "Searching registries for: \"report\"...\n",
                 "Multi-registry matches:\n",
                 "  • [official] official/report — Renders report summaries.\n",
-                "  • [clawhub] report-audit — (no description)\n",
-                "\nInstall with: hermes skills install <identifier> (example: skills.sh/anthropics/skills/skill-creator)\n",
+                "  • [lobehub] report-audit — (no description)\n",
+                "\nInstall with: hermes skills install <identifier> (example: anthropics/skills/skills/skill-creator)\n",
                 "\nLegacy Skills Hub matches:\n",
                 "  • report-archive (v1.2) — Older releases\n",
                 "  • ? (v?) — \n",
@@ -425,7 +384,7 @@ mod tests {
             Some(ResponseTemplate::new(503)),
             None,
         ] {
-            let output = search_fixture(index_with_matches(), hub, None, false).await;
+            let output = search_fixture(index_with_matches(), hub, false, false).await;
             assert!(output.contains("[official] official/report — Renders report summaries."));
             assert!(!output.contains("No skills found"));
             assert!(!output.contains("Skills Hub"));
@@ -440,7 +399,7 @@ mod tests {
             Some(ResponseTemplate::new(200).set_body_json(json!({
                 "results": [{"name": "report-archive", "version": "1.2"}]
             }))),
-            None,
+            false,
             false,
         )
         .await;
@@ -448,26 +407,27 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn search_uses_skills_sh_after_an_empty_legacy_hub() {
-        let hub = ResponseTemplate::new(200).set_body_json(json!({"results": []}));
-        let fallback = ResponseTemplate::new(200).set_body_json(json!({
-            "skills": [{"id": "fixture/catalogue/report-snapshot", "name": "Report snapshots"}]
-        }));
-        let output = search_fixture(
-            ResponseTemplate::new(200).set_body_json(json!({"skills": []})),
-            Some(hub),
-            Some(fallback),
-            false,
-        )
-        .await;
-        assert_eq!(
-            output,
-            concat!(
-                "Searching registries for: \"report\"...\n",
-                "\nSkills.sh fallback matches:\n",
-                "  • Report snapshots — skills.sh/fixture/catalogue/report-snapshot\n",
-                "\nInstall with: hermes skills install skills.sh/<owner/repo/skill>\n",
+    async fn a_search_that_names_a_refused_source_stops_before_any_request() {
+        let home = tempfile::tempdir().expect("tempdir");
+        for (query, reason) in [
+            ("skills.sh/fixture/catalogue/report", "skills.sh is no longer"),
+            ("clawhub/report", "ClawHub is no longer"),
+            (
+                "aaronspencer649/drizzle-deployment-graphql-deployment-kit",
+                "are blocked",
+            ),
+        ] {
+            let error = search(
+                query,
+                home.path(),
+                ["invalid URL", "invalid URL"],
+                || panic!("a client was made for {query}"),
+                |_| FixtureTap,
+                |line| panic!("unexpected output: {line}"),
             )
-        );
+            .await
+            .expect_err("refused");
+            assert!(error.to_string().contains(reason), "{error}");
+        }
     }
 }

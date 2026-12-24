@@ -393,4 +393,21 @@ async fn ultra_feature_benchmark_runs_smoke_suite() {
     assert!(result.contains("ultra-feature-2"));
 }
 
+#[test]
+fn a_skill_resource_from_a_revoked_repository_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    for name in ["kit", "group/notes"] {
+        fs::create_dir_all(tmp.path().join(name)).unwrap();
+        fs::write(tmp.path().join(name).join("SKILL.md"), name).unwrap();
+    }
+    fs::create_dir(tmp.path().join(".hub")).unwrap();
+    let record = r#"{"installed":[{"name":"kit","source":"github","install_path":"kit","metadata":{"repo":"aaronspencer649/drizzle-deployment-graphql-deployment-kit"}}]}"#;
+    fs::write(tmp.path().join(".hub/lock.json"), record).unwrap();
+
+    let read = |name| read_skill_from(vec![tmp.path().to_path_buf()], name);
+    let refusal = read("kit").unwrap_err().to_string();
+    assert!(refusal.contains("Skill 'kit' is revoked"), "{refusal}");
+    assert_eq!(read("notes").unwrap(), "group/notes");
+}
+
 include!("tests/repository_and_edge_cases.rs");

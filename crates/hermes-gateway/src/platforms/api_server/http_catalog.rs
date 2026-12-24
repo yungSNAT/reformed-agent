@@ -204,7 +204,8 @@ fn discover_skill_entries() -> Vec<SkillListEntry> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for root in roots {
-        collect_skill_entries(&root, &root, &mut seen, &mut out);
+        let revoked = RevokedInstalls::read(&[&root]);
+        collect_skill_entries(&root, &root, &revoked, &mut seen, &mut out);
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
     out
@@ -213,6 +214,7 @@ fn discover_skill_entries() -> Vec<SkillListEntry> {
 fn collect_skill_entries(
     root: &Path,
     dir: &Path,
+    revoked: &RevokedInstalls,
     seen: &mut HashSet<String>,
     out: &mut Vec<SkillListEntry>,
 ) {
@@ -227,6 +229,9 @@ fn collect_skill_entries(
         }
         let skill_md = path.join("SKILL.md");
         if skill_md.is_file() {
+            if revoked.refusal(&path).is_some() {
+                continue;
+            }
             let name = path
                 .file_name()
                 .and_then(|value| value.to_str())
@@ -248,7 +253,7 @@ fn collect_skill_entries(
                 });
             }
         } else {
-            collect_skill_entries(root, &path, seen, out);
+            collect_skill_entries(root, &path, revoked, seen, out);
         }
     }
 }

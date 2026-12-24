@@ -1740,7 +1740,6 @@ dependencies = [
  "winsafe",
  "wiremock",
  "yaml_serde",
- "zip",
 ]
 
 [[package]]

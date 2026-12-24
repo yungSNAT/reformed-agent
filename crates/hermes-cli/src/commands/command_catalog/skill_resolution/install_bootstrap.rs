@@ -24,18 +24,8 @@ async fn resolve_lock_entry_source_with_bases(
         "official" => resolve_official_skill_source(client, &entry.identifier)
             .await
             .map(RegistryInstallSource::GitRepo),
-        "skills.sh" | "skills-sh" => {
-            let id = canonicalize_skills_sh_identifier(&entry.identifier);
-            resolve_skills_sh_source(client, &id)
-                .await
-                .map(RegistryInstallSource::GitRepo)
-        }
         "lobehub" => Ok(RegistryInstallSource::LobeRegistry {
             slug: entry.identifier.clone(),
-        }),
-        "clawhub" => Ok(RegistryInstallSource::ClawRegistry {
-            slug: entry.identifier.clone(),
-            version: None,
         }),
         "claude-marketplace" => resolve_claude_marketplace_skill(client, &entry.identifier)
             .await
@@ -112,9 +102,6 @@ async fn fetch_registry_install_source(
         }
         RegistryInstallSource::LobeRegistry { slug } => {
             fetch_lobehub_skill_files(client, LOBEHUB_AGENTS_BASE, &slug).await
-        }
-        RegistryInstallSource::ClawRegistry { slug, version } => {
-            fetch_clawhub_skill_files(client, CLAWHUB_API_BASE, &slug, version.as_deref()).await
         }
     }
 }

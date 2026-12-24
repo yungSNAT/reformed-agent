@@ -155,7 +155,7 @@ fn installation_replaces_existing_entry_and_uninstallation_only_audits_actual_re
     record_skill_install_in_hub_lock(skills, "zeta", &install_path, &upgraded, &provenance)
         .unwrap();
 
-    let lock = read_skills_hub_lock(skills);
+    let lock = read_skills_hub_lock(skills).unwrap();
     assert_eq!(lock.version, 1);
     let names: Vec<_> = lock
         .installed
@@ -180,7 +180,7 @@ fn installation_replaces_existing_entry_and_uninstallation_only_audits_actual_re
         .unwrap();
     assert_eq!(removed.name, "zeta");
     assert_eq!(removed.content_hash, entry.content_hash);
-    let remaining = read_skills_hub_lock(skills);
+    let remaining = read_skills_hub_lock(skills).unwrap();
     assert_eq!(remaining.installed.len(), 1);
     assert_eq!(remaining.installed[0].name, "alpha");
 

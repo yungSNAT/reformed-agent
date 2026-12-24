@@ -20,6 +20,9 @@ use hermes_core::AgentError;
 #[cfg(windows)]
 use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
+use super::skill_sources::installed_refusal;
+use super::{read_skills_hub_lock, write_skills_hub_lock};
+
 const MAX_SNAPSHOT_ENTRIES: usize = 2_000;
 const MAX_ENTRY_BYTES: u64 = 10 * 1024 * 1024;
 const MAX_TOTAL_EXTRACTED_BYTES: u64 = 64 * 1024 * 1024;
@@ -497,6 +500,32 @@ fn commit_staged_snapshot(
     publish.map_err(|error| rollback_snapshot(error, backups, published, created))
 }
 
+/// Refuses an archive whose install record names a refused source, and keeps the local records the
+/// archive does not replace, so that skills already installed stay tied to their repositories.
+fn check_staged_install_record(stage_root: &Path, skills_dir: &Path) -> Result<(), AgentError> {
+    if !stage_root.join(".hub").join("lock.json").is_file() {
+        return Ok(());
+    }
+    let mut staged = read_skills_hub_lock(stage_root)?;
+    if let Some(reason) = staged.installed.iter().find_map(installed_refusal) {
+        return Err(AgentError::Config(format!(
+            "Nothing was imported. {reason}"
+        )));
+    }
+    let mut kept = read_skills_hub_lock(skills_dir)?.installed;
+    kept.retain(|local| {
+        !staged
+            .installed
+            .iter()
+            .any(|entry| entry.install_path == local.install_path)
+    });
+    if kept.is_empty() {
+        return Ok(());
+    }
+    staged.installed.extend(kept);
+    write_skills_hub_lock(stage_root, &staged)
+}
+
 pub(super) fn import_snapshot(skills_dir: &Path, input: &Path) -> Result<(), AgentError> {
     let tar_gz =
         File::open(input).map_err(|e| AgentError::Io(format!("Failed to open archive: {e}")))?;
@@ -505,6 +534,7 @@ pub(super) fn import_snapshot(skills_dir: &Path, input: &Path) -> Result<(), Age
         .map_err(extract_err)
         .and_then(|stage| {
             let staged = extract_into_stage(tar_gz, stage.path())?;
+            check_staged_install_record(stage.path(), skills_dir)?;
             commit_staged_snapshot(stage.path(), skills_dir, &staged, |from, to| {
                 fs::hard_link(from, to)
             })

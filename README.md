@@ -884,11 +884,13 @@ Skills commands support multi-registry search/install and local tap flows.
   and MiniMax roots where those repos expose a clear skill directory.
 - Registry-aware installs include:
   - `official/...`
-  - `skills.sh/...`
   - `github/...`
   - `lobehub/...`
-  - `clawhub/...`
   - `claude-marketplace/...`
+- `skills.sh` and ClawHub are not skill sources, because nobody reviews the skills they list. Install
+  the skill from its GitHub repository instead.
+- Each release ships with a list of skill repositories revoked as malicious. Install, update and load
+  refuse skills from them.
 - Mandatory skill security scanning runs before install and before use.
 
 Use `/harness` in the TUI or the `harness_cockpit` tool for the curated
