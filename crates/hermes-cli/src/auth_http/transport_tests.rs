@@ -468,11 +468,13 @@ async fn extra_status_survives_truncated_oversized_and_stalled_bodies() {
     let addr = listener.local_addr().unwrap();
     let ep = validate_http_url(&format!("http://{addr}/oauth"), false).unwrap();
     let policy = AuthHttpPolicy::new(
-        Duration::from_millis(200),
-        Duration::from_millis(200),
+        Duration::from_secs(2),
+        Duration::from_secs(2),
         16,
         "reformed-test",
     );
+    let release = Arc::new(Notify::new());
+    let released = Arc::clone(&release);
     let srv = tokio::spawn(async move {
         let mut buf = [0u8; 512];
         // Interrupted chunked body.
@@ -495,7 +497,7 @@ async fn extra_status_survives_truncated_oversized_and_stalled_bodies() {
         let _ = s3
             .write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 10\r\n\r\nhi")
             .await;
-        tokio::time::sleep(Duration::from_millis(400)).await;
+        released.notified().await;
     });
     let d1 = compute_deadline(Duration::from_secs(2)).unwrap();
     assert_eq!(
@@ -507,10 +509,11 @@ async fn extra_status_survives_truncated_oversized_and_stalled_bodies() {
         send_bounded_bytes_with_status(&ep, &policy, d2, Some(400), |c, u| c.get(u)).await,
         Err(AuthHttpError::HttpStatus(400))
     );
-    let d3 = compute_deadline(Duration::from_millis(120)).unwrap();
+    let d3 = compute_deadline(Duration::from_secs(2)).unwrap();
     assert_eq!(
         send_bounded_bytes_with_status(&ep, &policy, d3, Some(400), |c, u| c.get(u)).await,
         Err(AuthHttpError::HttpStatus(400))
     );
-    srv.abort();
+    release.notify_one();
+    srv.await.unwrap();
 }
