@@ -228,7 +228,12 @@ fn expanduser_leaves_a_path_without_a_tilde() {
 #[test]
 fn expanduser_reads_a_named_users_home() {
     // pathlib.Path("~root/x").expanduser() and an unknown user's RuntimeError.
-    assert_eq!(expanduser("~root/x").unwrap(), PathBuf::from("/root/x"));
+    let root_home = if cfg!(target_os = "macos") {
+        "/var/root/x"
+    } else {
+        "/root/x"
+    };
+    assert_eq!(expanduser("~root/x").unwrap(), PathBuf::from(root_home));
     assert!(expanduser("~no-such-user-w6/x").is_err());
 }
 

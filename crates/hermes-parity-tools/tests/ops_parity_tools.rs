@@ -477,7 +477,14 @@ fn eval_trend_gate_and_hotpath_bench_work() {
 #[test]
 fn eval_trend_gate_selects_recent_reports_and_enforces_duration_and_cost_limits() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
+    // The gate names reports from its working folder, which macOS reports
+    // resolved, past the link its temp folder is reached through.
+    let resolved = if cfg!(unix) {
+        tmp.path().canonicalize().unwrap()
+    } else {
+        tmp.path().to_path_buf()
+    };
+    let root = resolved.as_path();
     let evals = root.join("evals");
     fs::create_dir(&evals).unwrap();
     let baseline = evals.join("z-baseline.json");

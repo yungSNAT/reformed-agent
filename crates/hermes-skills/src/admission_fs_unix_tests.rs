@@ -32,17 +32,19 @@ fn covers_unix_open_readdir_fstatat_and_special_file_errors() {
         Err(AdmissionError::Io(_))
     ));
 
-    // Non-UTF-8 filename inside skill dir rejected.
-    let non_utf8_dir = base.path().join("non-utf8");
-    std::fs::create_dir(&non_utf8_dir).unwrap();
-    let bad_name = std::ffi::OsStr::from_bytes(b"bad\xff.txt");
-    std::fs::write(non_utf8_dir.join(bad_name), "x").unwrap();
-    let mut b2 = WalkBudget::default();
-    let mut o2 = BTreeMap::new();
-    assert!(matches!(
-        walk_root_anchored(&non_utf8_dir, &[], &mut b2, &mut o2),
-        Err(AdmissionError::UnsafeFile(_))
-    ));
+    // Non-UTF-8 filename inside skill dir rejected. APFS refuses to make one.
+    if !cfg!(target_os = "macos") {
+        let non_utf8_dir = base.path().join("non-utf8");
+        std::fs::create_dir(&non_utf8_dir).unwrap();
+        let bad_name = std::ffi::OsStr::from_bytes(b"bad\xff.txt");
+        std::fs::write(non_utf8_dir.join(bad_name), "x").unwrap();
+        let mut b2 = WalkBudget::default();
+        let mut o2 = BTreeMap::new();
+        assert!(matches!(
+            walk_root_anchored(&non_utf8_dir, &[], &mut b2, &mut o2),
+            Err(AdmissionError::UnsafeFile(_))
+        ));
+    }
 
     // Symlink inside skill dir rejected as non-regular entry.
     let sym_dir = base.path().join("sym-dir");

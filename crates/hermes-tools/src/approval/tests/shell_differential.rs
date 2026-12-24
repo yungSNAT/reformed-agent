@@ -433,6 +433,10 @@ mod shell_differential {
     }
 
     #[test]
+    #[cfg_attr(
+        target_os = "macos",
+        ignore = "macOS has bash 3.2 (no \\U escapes or coproc), BSD env (no --split-string) and no flock"
+    )]
     fn shells_run_no_command_the_checker_does_not_read() {
         let dir = tempfile::tempdir().unwrap();
         let stubs = dir.path().join("bin");

@@ -151,14 +151,18 @@ run_capture() (
 
 staged_asset_url() (
   # Encode bytes, including curl glob characters, whilst keeping path separators.
-  local LC_ALL=C CDPATH='' i byte
+  local LC_ALL=C CDPATH='' i byte code
   cd -P -- "$1" >/dev/null || exit 1
   printf 'file://'
   for ((i = 0; i < ${#PWD}; i++)); do
     byte=${PWD:i:1}
     case "$byte" in
       [a-zA-Z0-9._~/-]) printf '%s' "$byte" ;;
-      *) printf '%%%02X' "'$byte" ;;
+      # Masked, as bash 3.2 (macOS) reads a byte above 0x7F as negative.
+      *)
+        printf -v code '%d' "'$byte"
+        printf '%%%02X' "$((code & 255))"
+        ;;
     esac
   done
 )

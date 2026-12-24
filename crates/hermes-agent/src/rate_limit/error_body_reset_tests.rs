@@ -447,9 +447,11 @@ fn test_scientific_values_take_exact_decimal_path() {
         parse_reset_delay_from_error_body(expired, sys),
         Some(secs(5))
     );
+    // 90 ns, or 100 ns where the clock keeps 100 ns steps (Windows).
+    let reset_at = UNIX_EPOCH + secs(1_700_000_000) + Duration::from_nanos(300);
     assert_eq!(
         parse_reset_delay_from_error_body(r#"{"reset_at":"17000000000000003e-7"}"#, sys),
-        Some(Duration::from_nanos(90))
+        reset_at.duration_since(sys).ok()
     );
 }
 

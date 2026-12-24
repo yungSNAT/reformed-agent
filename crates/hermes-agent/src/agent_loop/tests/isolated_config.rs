@@ -96,8 +96,14 @@
             return;
         }
         let fixture = tempfile::tempdir().unwrap();
-        let workspace = fixture.path().join("workspace");
-        let home = fixture.path().join("profile");
+        // The workspace chain refuses links, and macOS reaches /tmp through one.
+        let root = if cfg!(unix) {
+            fixture.path().canonicalize().unwrap()
+        } else {
+            fixture.path().to_path_buf()
+        };
+        let workspace = root.join("workspace");
+        let home = root.join("profile");
         std::fs::create_dir(&workspace).unwrap();
         std::fs::create_dir_all(home.join("context")).unwrap();
         std::fs::write(workspace.join("AGENTS.md"), "Keep the workspace fixture tidy.").unwrap();

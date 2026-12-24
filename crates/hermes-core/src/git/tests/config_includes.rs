@@ -327,6 +327,10 @@ fn symlinked_root_and_whitespace_gitdir_and_non_utf8_paths_are_handled() {
     }
 
     // S7 + S13: non-UTF-8 commondir, gitfile target, and include filename (unsafe + clean)
+    // APFS refuses file names that are not UTF-8.
+    if cfg!(target_os = "macos") {
+        return;
+    }
     let t3 = tempfile::tempdir().unwrap();
     let wt3 = t3.path().join("wt3");
     let bad_gd = t3.path().join(std::ffi::OsStr::from_bytes(b"gd_\xff_dir"));

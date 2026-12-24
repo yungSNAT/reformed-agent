@@ -1399,7 +1399,9 @@ mod tests {
             .execute(json!({"path": "/tmp/test.txt"}))
             .await
             .unwrap();
-        assert!(result.contains("/tmp/test.txt"));
+        // Windows reads it from the current drive: `D:\tmp\test.txt`.
+        let expected = std::path::absolute("/tmp/test.txt").unwrap();
+        assert!(result.contains(&*expected.to_string_lossy()), "{result}");
     }
 
     #[tokio::test]
@@ -1984,6 +1986,10 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    #[cfg_attr(
+        target_os = "macos",
+        ignore = "APFS refuses file names that are not UTF-8"
+    )]
     fn patch_refuses_a_path_that_is_not_utf8() {
         use std::os::unix::ffi::OsStrExt;
         let tmp = tempfile::tempdir().unwrap();

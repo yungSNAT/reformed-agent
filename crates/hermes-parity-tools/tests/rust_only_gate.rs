@@ -399,6 +399,10 @@ fn every_error_path_fails_closed() {
 
 #[cfg(unix)]
 #[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "APFS refuses file names that are not UTF-8"
+)]
 fn a_path_that_is_not_utf8_fails_closed() {
     use std::os::unix::ffi::OsStrExt;
     let dir = repo(Some("# none\n"), &[("src/lib.rs", "x")]);

@@ -116,7 +116,11 @@ fn unix_error_mapping_and_rename_cleanup_cover_fail_closed_paths() {
     assert!(!is_symlink_at(root_fd.as_fd(), &missing_c));
     assert!(ensure_dir_at(root_fd.as_fd(), "a/b").is_err());
     let devnull = File::open("/dev/null").unwrap();
-    assert!(fsync_fd(devnull.as_fd()).is_err());
+    // Linux refuses to sync /dev/null; macOS syncs it.
+    assert_eq!(
+        fsync_fd(devnull.as_fd()).is_err(),
+        cfg!(target_os = "linux")
+    );
 
     let ro_root = dir.path().join("ro-root");
     let ro_sha = ro_root.join("artifacts").join("sha256");

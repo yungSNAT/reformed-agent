@@ -387,7 +387,14 @@ fn local_directory_listing_with_blocks_protected_canonical_targets() {
     ];
     crate::test_env::with_env(&env, || {
         let safe_str = safe_dir.to_str().expect("utf-8");
-        assert!(local_directory_listing_with(safe_str, |_| Ok(hermes_home.join("vault"))).is_err());
+        // The guard compares resolved paths: macOS reaches its temp folder
+        // through a link and Windows through an 8.3 short name.
+        assert!(
+            local_directory_listing_with(safe_str, |_| std::fs::canonicalize(
+                hermes_home.join("vault")
+            ))
+            .is_err()
+        );
         assert!(local_directory_listing_with(safe_str, |_| Ok(home.join(".ssh"))).is_err());
         assert!(local_directory_listing("~nobody").is_err());
         assert_eq!(

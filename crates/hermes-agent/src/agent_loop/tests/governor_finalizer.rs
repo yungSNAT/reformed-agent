@@ -276,7 +276,10 @@ async fn replay_recorder_respects_explicit_home_and_unavailable_log_directory() 
 
     let fallback = ReplayRecorder::for_session(&AgentConfig::default(), " ");
     let fallback_path = fallback.path.unwrap();
-    assert_eq!(fallback_path.parent(), Some(root.join("environment/logs/replay").as_path()));
+    // HERMES_HOME as the parent set it: the working folder is reported
+    // resolved, which on macOS is not how the temp folder was named.
+    let environment = std::path::PathBuf::from(std::env::var_os("HERMES_HOME").unwrap());
+    assert_eq!(fallback_path.parent(), Some(environment.join("logs/replay").as_path()));
     let fallback_name = fallback_path.file_name().unwrap().to_str().unwrap();
     assert!(fallback_name.starts_with("session-") && fallback_name.ends_with(".jsonl"));
 

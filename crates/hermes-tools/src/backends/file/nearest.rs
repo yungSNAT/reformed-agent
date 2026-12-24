@@ -226,6 +226,10 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    #[cfg_attr(
+        target_os = "macos",
+        ignore = "APFS refuses file names that are not UTF-8"
+    )]
     async fn non_utf8_path_gets_no_hint() {
         use std::os::unix::ffi::OsStrExt;
 

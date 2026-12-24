@@ -105,8 +105,9 @@ impl SourceDir {
                 Err(Errno::NOENT) => return Err(gone()),
                 // A link refused by O_NOFOLLOW (EMLINK on FreeBSD).
                 Err(Errno::LOOP | Errno::MLINK) => return Ok(Some(Entry::Link)),
-                // A socket swapped in, which cannot be opened.
-                Err(Errno::NXIO) => return Ok(Some(Entry::Other)),
+                // A socket swapped in, which cannot be opened (EOPNOTSUPP on
+                // macOS and the BSDs).
+                Err(Errno::NXIO | Errno::OPNOTSUPP) => return Ok(Some(Entry::Other)),
                 Err(err) => return Err(err.into()),
             };
             Ok(Some(

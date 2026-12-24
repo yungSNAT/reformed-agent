@@ -79,6 +79,10 @@ async fn test_prompt_accepts_content_alias_and_refuses_missing_session() {
 }
 
 #[tokio::test]
+#[cfg_attr(
+    windows,
+    ignore = "file URIs map a drive letter to its WSL /mnt path, so no URI names a native Windows file"
+)]
 async fn test_prompt_resource_link_inlines_text_file() {
     let handler = HermesAcpHandler::new(
         Arc::new(SessionManager::new()),

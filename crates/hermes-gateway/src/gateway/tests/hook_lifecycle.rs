@@ -2312,7 +2312,8 @@ async fn routing_send_streaming_compression_background_expiry_and_utf8_edges() {
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     handle.abort();
 
-    #[cfg(unix)]
+    // APFS refuses file names that are not UTF-8.
+    #[cfg(all(unix, not(target_os = "macos")))]
     {
         use std::os::unix::ffi::OsStrExt;
         let tmp = tempfile::tempdir().unwrap();

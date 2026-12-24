@@ -20,6 +20,16 @@ pub(super) fn context(repo: &Path) -> GitContext<'_> {
     }
 }
 
+/// `dir` as hooks may name it: a hooks path through a link is refused, and
+/// macOS reaches its temp folder through one.
+pub(super) fn resolved(dir: &Path) -> PathBuf {
+    if cfg!(unix) {
+        canonical(dir).unwrap()
+    } else {
+        dir.to_path_buf()
+    }
+}
+
 // Apply to discovery as well as setup. Neither may depend on the user's Git configuration.
 pub(super) fn isolate_git(cmd: &mut Command) {
     cmd.env("GIT_CONFIG_NOSYSTEM", "1")
@@ -268,13 +278,10 @@ fn respects_relative_and_absolute_core_hooks_path_and_operations() {
 
     // Absolute core.hooksPath
     let abs_dir = TempDir::new().expect("abs hooks");
-    write_hook(&abs_dir.path().join("post-checkout"), "#!/bin/sh\nexit 0\n");
+    let abs_hooks = resolved(abs_dir.path());
+    write_hook(&abs_hooks.join("post-checkout"), "#!/bin/sh\nexit 0\n");
     let status = git_command(context(repo.path()))
-        .args([
-            "config",
-            "core.hooksPath",
-            &abs_dir.path().to_string_lossy(),
-        ])
+        .args(["config", "core.hooksPath", &abs_hooks.to_string_lossy()])
         .status()
         .expect("git config abs");
     assert!(status.success());

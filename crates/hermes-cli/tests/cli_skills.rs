@@ -387,13 +387,12 @@ fn skills_update_reports_each_unavailable_source_and_preserves_local_skills() {
     let original = serde_json::json!({"version": 1, "installed": records}).to_string();
     fs::write(&lock, &original).unwrap();
 
-    // Reserve a loopback port without listening, so the fixture cannot reach
-    // any registry and the client receives a connection refusal.
-    let socket = tokio::net::TcpSocket::new_v4().unwrap();
-    socket
-        .bind((std::net::Ipv4Addr::LOCALHOST, 0).into())
-        .unwrap();
-    let proxy = format!("http://{}", socket.local_addr().unwrap());
+    // A loopback proxy that closes each connection, so the fixture cannot
+    // reach any registry and each request fails at once. A port nothing
+    // listens on is not refused at once on every platform.
+    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let proxy = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || listener.incoming().for_each(drop));
     let output = success_text(
         skills(root, &["update", "--extra=--apply"])
             .env("HTTPS_PROXY", &proxy)
@@ -401,7 +400,6 @@ fn skills_update_reports_each_unavailable_source_and_preserves_local_skills() {
             .env("ALL_PROXY", &proxy)
             .assert(),
     );
-    drop(socket);
 
     for (name, _, _, error) in cases {
         assert!(

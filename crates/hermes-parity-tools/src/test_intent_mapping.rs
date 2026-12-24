@@ -333,6 +333,10 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    #[cfg_attr(
+        target_os = "macos",
+        ignore = "APFS refuses file names that are not UTF-8"
+    )]
     fn undecodable_paths_survive_matching_deduplication_and_json() {
         use std::os::unix::ffi::OsStrExt;
 

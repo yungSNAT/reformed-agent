@@ -262,6 +262,10 @@ fn s8_s9_and_symlinked_profile_fail_closed_on_unix() {
 
 #[cfg(unix)]
 #[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "APFS refuses file names that are not UTF-8"
+)]
 fn s10_non_utf8_unix_cwd_skips_workspace_mount_flags() {
     use std::ffi::OsString;
     use std::os::unix::ffi::OsStringExt;
@@ -400,6 +404,10 @@ fn assert_non_utf8_alias_refuses_exemption(alias: &Path, fffd_dir: &Path) {
 
 #[cfg(unix)]
 #[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "APFS refuses file names that are not UTF-8"
+)]
 fn s15_unix_symlink_to_non_utf8_never_collides_with_replacement_char_exemption() {
     use std::ffi::OsString;
     use std::os::unix::ffi::OsStringExt;

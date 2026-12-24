@@ -100,9 +100,10 @@ async fn verify_reconciliation() {
     provider.cancel("unused").await.unwrap();
 
     let auth_path = hermes_config::paths::auth_json_path();
+    // HERMES_HOME as set, not the working folder, which macOS reports resolved.
     assert_eq!(
         auth_path,
-        std::env::current_dir().unwrap().join("auth.json")
+        std::path::Path::new(&std::env::var_os("HERMES_HOME").unwrap()).join("auth.json")
     );
     std::fs::write(
         auth_path,

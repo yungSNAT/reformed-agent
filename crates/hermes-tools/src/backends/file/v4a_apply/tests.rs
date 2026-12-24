@@ -360,6 +360,10 @@ fn a_path_that_cannot_be_read_refuses_the_patch() {
 
 #[cfg(unix)]
 #[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "APFS refuses file names that are not UTF-8"
+)]
 fn a_v4a_path_that_is_not_utf8_is_refused() {
     use std::os::unix::ffi::OsStrExt;
     let tmp = tempfile::tempdir().unwrap();

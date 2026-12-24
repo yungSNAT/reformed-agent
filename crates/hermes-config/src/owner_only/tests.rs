@@ -55,6 +55,12 @@ fn a_new_file_is_owner_only() {
 fn a_file_whose_protection_is_refused_is_not_created() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("token.json");
+    // An elevated run, as hosted CI is, may assign any owner.
+    let probe = dir.path().join("probe");
+    std::fs::write(&probe, "").unwrap();
+    if give_to(&probe, "S-1-5-32-544") {
+        return;
+    }
 
     // An owner the process may not assign makes CreateFileW refuse the descriptor.
     let refused = windows::create_new_as(&path, "S-1-5-21-1-2-3-500");

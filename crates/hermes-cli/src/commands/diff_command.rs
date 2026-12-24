@@ -586,6 +586,10 @@ mod tests {
     /// lossily it could name a link (`\u{FFFD}`) to a folder outside.
     #[cfg(unix)]
     #[test]
+    #[cfg_attr(
+        target_os = "macos",
+        ignore = "APFS refuses file names that are not UTF-8"
+    )]
     fn a_name_that_is_not_utf8_is_read_inside_the_tree() {
         use std::os::unix::ffi::OsStrExt;
         let _env = crate::test_env_lock::lock();

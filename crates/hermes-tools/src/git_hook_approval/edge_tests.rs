@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use hermes_core::authority::PermissionMode;
 use tempfile::TempDir;
 
-use super::tests::{context, init_repo, write_hook};
+use super::tests::{context, init_repo, resolved, write_hook};
 use super::*;
 
 #[test]
@@ -135,7 +135,7 @@ fn configured_hooks_in_includes_and_relative_programs_are_refused() {
 fn retargeting_the_worktree_invalidates_an_unchanged_absolute_hook() {
     let repo = init_repo();
     let other = TempDir::new().unwrap();
-    let hooks = repo.path().join(".git/hooks");
+    let hooks = resolved(repo.path()).join(".git/hooks");
     write_hook(&hooks.join("pre-commit"), "#!/bin/sh\nexit 0\n");
     let set = |key: &str, value: &Path| {
         let status = git_command(context(repo.path()))
@@ -223,7 +223,7 @@ fn linked_worktrees_and_trailing_spaces_are_distinct() {
         .status()
         .unwrap()
         .success());
-    let hooks = repo.path().join("shared hooks");
+    let hooks = resolved(repo.path()).join("shared hooks");
     write_hook(&hooks.join("post-rewrite"), "#!/bin/sh\nexit 0\n");
     assert!(git_command(ctx)
         .args(["config", "core.hooksPath"])

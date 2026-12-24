@@ -106,6 +106,10 @@ fn unix_tree_symlinks_and_excluded_links_warn_without_following() {
 
 #[cfg(unix)]
 #[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "APFS refuses file names that are not UTF-8"
+)]
 fn unix_non_utf8_and_literal_percent_symlinks_and_fifo_warn_distinctly() {
     use std::ffi::OsString;
     use std::os::unix::ffi::OsStringExt;
