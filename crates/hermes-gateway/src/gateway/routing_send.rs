@@ -1075,14 +1075,12 @@ impl Gateway {
         let (without_media, media_files) = extract_media_markers(text);
         let (cleaned, images) = extract_inline_images(&without_media);
         if images.is_empty() && media_files.is_empty() {
-            if without_media == text {
-                return Self::send_adapter_text_with_options(
-                    &adapter, chat_id, text, parse_mode, options,
-                )
-                .await;
-            }
             return Self::send_adapter_text_with_options(
-                &adapter, chat_id, &cleaned, parse_mode, options,
+                &adapter,
+                chat_id,
+                &without_media,
+                parse_mode,
+                options,
             )
             .await;
         }
