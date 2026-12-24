@@ -1,6 +1,5 @@
 /*
- * Palette tokens verbatim from crates/reformed-desktop/src/palette.rs.
- * Every colour used in this stylesheet comes strictly from this palette.
+ * Palette tokens. Every colour used in this stylesheet comes strictly from this palette.
  */
 :root {
   --color-black: #000000;
@@ -230,13 +229,6 @@ button {
   font-weight: 600;
   cursor: pointer;
   transition: transform 150ms ease;
-}
-
-button:disabled {
-  background-color: var(--neutral-fill);
-  color: var(--neutral-text);
-  border: 1px solid currentColor;
-  cursor: not-allowed;
 }
 
 .btn-primary,
@@ -476,9 +468,65 @@ button:disabled {
   font-weight: 600;
 }
 
+.tool-calls,
+.own-endpoint {
+  margin-top: var(--space-2);
+  font-size: 0.875rem;
+}
+
+.tool-calls summary,
+.own-endpoint summary {
+  padding: var(--space-3) 0;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.tool-calls ol {
+  margin: 0;
+  padding-inline-start: var(--space-8);
+}
+
+.tool-calls li + li {
+  margin-top: var(--space-2);
+}
+
+.tool-calls p {
+  margin: 0;
+}
+
+.tool-calls p:first-child {
+  font-weight: 600;
+}
+
+.own-endpoint pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .chat-composer {
   border-top: 1px solid var(--connector);
   padding-top: var(--space-3);
+}
+
+.chat-settings {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  margin: var(--space-4) 0 var(--space-2);
+}
+
+.chat-settings .field-group {
+  flex: 1 1 200px;
+  min-width: 0;
+  margin-bottom: 0;
+}
+
+.chat-settings .field-group:first-child {
+  flex-grow: 2;
+}
+
+#chat-settings-error {
+  margin-top: var(--space-2);
 }
 
 .markdown-sandbox summary {
@@ -516,7 +564,10 @@ label {
   font-weight: 600;
 }
 
+input[type="password"],
+input[type="text"],
 input[type="url"],
+select,
 textarea {
   width: 100%;
   min-width: 0;
@@ -531,8 +582,21 @@ textarea {
   line-height: 1.5;
 }
 
+select {
+  text-overflow: ellipsis;
+}
+
 textarea {
   resize: vertical;
+}
+
+button:disabled,
+input:disabled,
+select:disabled {
+  background-color: var(--neutral-fill);
+  color: var(--neutral-text);
+  border: 1px solid currentColor;
+  cursor: not-allowed;
 }
 
 .field-hint {
@@ -540,6 +604,7 @@ textarea {
   font-size: 0.875rem;
   color: var(--neutral-text);
   max-width: 65ch;
+  overflow-wrap: anywhere;
 }
 
 .field-error {

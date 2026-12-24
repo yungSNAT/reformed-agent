@@ -17,14 +17,16 @@ use std::process::ChildStdin;
 use std::process::Command;
 use std::process::Stdio;
 use std::sync::Arc;
+use std::sync::mpsc::Receiver;
 use std::sync::mpsc::Sender;
-use std::sync::mpsc::channel;
 use std::thread;
 use std::time::Duration;
 use std::time::Instant;
 
 use super::Config;
 use super::Log;
+use super::capture;
+use super::capture::Reply;
 use super::env::child_env;
 use super::platform::new_child_command;
 use super::supervisor::Event;
@@ -85,12 +87,12 @@ pub(super) fn resolve_relative_env_path(
 pub(super) fn describe_admissions_lock_error(path: &Path, err: &io::Error) -> String {
     if err.kind() == io::ErrorKind::WouldBlock {
         format!(
-            "Another gateway already owns this profile's prompt store (lock {}). Close that gateway or connect to it directly in Gateway settings.",
+            "Another gateway already owns this profile's prompt store (lock {}). Stop it with `reformed gateway stop`, then reopen the app.",
             path.display()
         )
     } else {
         format!(
-            "Cannot verify prompt-store ownership ({}): {err}. Close any other gateway or connect to it directly in Gateway settings.",
+            "Cannot verify prompt-store ownership ({}): {err}. Stop any other gateway for this profile with `reformed gateway stop`, then reopen the app.",
             path.display()
         )
     }
@@ -131,38 +133,32 @@ pub(super) fn command(config: &Config, tail: &[&str]) -> Command {
 
 /// Result of running `<engine> --version`.
 pub(super) enum Probe {
+    Stop,
     Match,
     Refused(String),
     NoAnswer(String),
 }
 
 /// Probes the child engine version within `config.probe_deadline`.
-pub(super) fn probe_version(config: &Config) -> io::Result<Probe> {
-    let mut child = command(config, &["--version"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()?;
-    let out = child.stdout.take().expect("standard output was piped");
-    let (tx, answer) = channel();
-    thread::spawn(move || {
-        let mut text = Vec::new();
-        let _ = out.take(MAX_LINE).read_to_end(&mut text);
-        let _ = tx.send(String::from_utf8_lossy(&text).into_owned());
-    });
-    let answered = answer.recv_timeout(config.probe_deadline);
-    let _ = child.kill();
-    let _ = child.wait();
-    let Ok(text) = answered else {
-        return Ok(Probe::NoAnswer(format!(
-            "The engine did not answer its version check within {}",
-            span(config.probe_deadline)
-        )));
+pub(super) fn probe_version(config: &Config, inbox: &Receiver<Event>) -> io::Result<Probe> {
+    let command = command(config, &["--version"]);
+    let bytes = match capture::run(command, inbox, MAX_LINE, config.probe_deadline)? {
+        Reply::Stop => return Ok(Probe::Stop),
+        Reply::Refused => return Ok(Probe::Refused("The engine version check failed.".into())),
+        Reply::Output(bytes) => bytes,
+        Reply::Timeout => {
+            return Ok(Probe::NoAnswer(format!(
+                "The engine did not answer its version check within {}",
+                span(config.probe_deadline)
+            )));
+        }
     };
-    Ok(match judge_version(&text, &config.expected_version) {
-        Ok(()) => Probe::Match,
-        Err(message) => Probe::Refused(message),
-    })
+    Ok(
+        match judge_version(&String::from_utf8_lossy(&bytes), &config.expected_version) {
+            Ok(()) => Probe::Match,
+            Err(message) => Probe::Refused(message),
+        },
+    )
 }
 
 /// Formats an optional process exit code without relying on OS-specific kill semantics.

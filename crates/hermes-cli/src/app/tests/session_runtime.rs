@@ -102,7 +102,8 @@ fn test_persist_session_snapshot_respects_app_state_root() {
 #[test]
 fn app_tracks_actual_usage_from_agent_results_and_resets() {
     let _guard = env_test_lock();
-    let mut app = build_minimal_test_app();
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut app = build_minimal_test_app_with_state_root(tmp.path().to_path_buf());
     let first = hermes_core::UsageStats {
         prompt_tokens: 10,
         completion_tokens: 5,
@@ -1241,6 +1242,49 @@ fn runtime_cron_scheduler_bridge_excludes_recursive_cronjob_tool() {
     assert!(!names.contains(&"send_message".to_string()));
     assert!(!names.contains(&"clarify".to_string()));
     assert!(names.contains(&"terminal".to_string()));
+}
+
+#[test]
+fn cron_bridge_checks_only_planned_tools_and_holds_the_registry_weakly() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let tools = ToolRegistry::new();
+    register_test_tool(&tools, "terminal");
+    register_test_tool(&tools, "cronjob");
+    let checks = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&checks);
+    let handler: Arc<dyn hermes_core::ToolHandler> = Arc::new(TestToolHandler {
+        name: "computer_use",
+    });
+    tools.register(
+        "computer_use",
+        "computer_use",
+        handler.schema(),
+        handler,
+        Arc::new(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+            true
+        }),
+        vec![],
+        true,
+        "test tool",
+        "T",
+        None,
+    );
+    let mut config = GatewayConfig::default();
+    config.platform_toolsets.insert(
+        "cron".to_string(),
+        vec!["terminal".to_string(), "cronjob".to_string()],
+    );
+
+    let bridged =
+        bridge_tool_registry_for_cron(&config, &tools, hermes_tools::ToolOverrides::new());
+    assert_eq!(bridged.names(), ["terminal"]);
+    assert_eq!(checks.load(Ordering::SeqCst), 0);
+
+    drop(tools);
+    let terminal = bridged.get("terminal").expect("terminal is bridged");
+    assert!((terminal.handler)(json!({})).is_err());
 }
 
 struct CronReviewMockResponder {

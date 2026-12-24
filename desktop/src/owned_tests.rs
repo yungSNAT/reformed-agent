@@ -29,6 +29,7 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 use crate::engine::Clock;
 use crate::engine::EngineState;
 use crate::engine::Supervisor;
+use crate::engine::launch_tests::CHILD_WAIT;
 use crate::engine::launch_tests::FastClock;
 use crate::engine::launch_tests::fake_engine_config;
 use crate::gateway::GATEWAY_PROTOCOL;
@@ -95,7 +96,7 @@ pub(super) fn collect_owned_events(app: &tauri::App<MockRuntime>) -> (StatusLog,
 }
 
 fn wait_for_connect_count(connected: &OutcomeLog, count: usize) {
-    let deadline = Instant::now() + Duration::from_secs(4);
+    let deadline = Instant::now() + CHILD_WAIT;
     while connected.lock().expect("conn lock").len() < count && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(15));
     }
@@ -103,7 +104,7 @@ fn wait_for_connect_count(connected: &OutcomeLog, count: usize) {
 }
 
 fn wait_until_status(app: &tauri::App<MockRuntime>, pred: impl Fn(&GatewayStatus) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(4);
+    let deadline = Instant::now() + CHILD_WAIT;
     while !pred(&app.state::<AppState>().gateway_status()) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(15));
     }
@@ -207,6 +208,41 @@ fn assert_seen_states(statuses: &StatusLog, expected: &[&str]) {
 }
 
 #[test]
+fn unverified_shared_startup_uses_the_normal_private_supervisor() {
+    let temp = TempDir::new().expect("profile");
+    let server = BlockingMockGateway::start(None, SetupMode::Ready, MockFaults::default(), true);
+    let mut state = AppState::with_home(true, false, None, Some(temp.path().to_owned()));
+    state.background = Some(crate::background::Choice::Keep);
+    let app = build_app(state);
+    let (_, connected) = collect_owned_events(&app);
+    start_owned_with_discovery(app.handle(), &mut |_| Err("missing engine".to_owned()));
+    assert_eq!(app.state::<AppState>().gateway_status().state, "stopped");
+    start_owned_with_discovery(app.handle(), &mut |home| {
+        Ok(fake_engine_config(
+            home,
+            "ready",
+            port_from_ws_url(&server.url),
+            env!("CARGO_PKG_VERSION"),
+            &[],
+            Arc::new(Mutex::new(Vec::new())),
+        ))
+    });
+    wait_for_connect_count(&connected, 1);
+    let state = app.state::<AppState>();
+    assert!(state.is_owned_mode());
+    assert!(
+        state
+            .gateway_status()
+            .background_error
+            .expect("reason")
+            .contains("verify")
+    );
+    assert!(super::attach_loop_takes_connect(app.handle()).is_none());
+    assert!(with_owned_slot(&app, |slot| slot.attach.is_none()));
+    shutdown(app.handle());
+}
+
+#[test]
 fn owned_lifecycle_auto_connects_restarts_on_disconnect_and_shuts_down_cleanly() {
     let temp = TempDir::new().expect("tempdir");
     let server = BlockingMockGateway::start(None, SetupMode::Ready, MockFaults::default(), true);
@@ -281,10 +317,10 @@ fn notify_connection_lost_guards_stopped_zero_and_mismatched_generations() {
             let _ = tx.send(s.clone());
         }),
     );
-    let deadline = Instant::now() + Duration::from_secs(4);
+    let deadline = Instant::now() + CHILD_WAIT;
     while Instant::now() < deadline {
         if matches!(
-            rx.recv_timeout(Duration::from_secs(4)).expect("state"),
+            rx.recv_timeout(CHILD_WAIT).expect("state"),
             EngineState::Running(_)
         ) {
             break;
