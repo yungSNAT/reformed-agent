@@ -386,6 +386,16 @@ async fn run_proxy_child_assertions() {
         let _ = lh_srv.await;
     }
     assert_eq!(lh_calls.load(Ordering::SeqCst), 0);
+
+    // A proxied request never resolves the LAN host itself.
+    lh_policy.connect_timeout = Duration::from_millis(80);
+    let lan_ep = validate_local_catalog_url("http://ollama:11434/v1").unwrap();
+    let lan_deadline = compute_deadline(Duration::from_secs(2)).unwrap();
+    assert_eq!(
+        send_bounded_bytes(&lan_ep, &lh_policy, lan_deadline, |c, u| c.get(u)).await,
+        Err(AuthHttpError::TimedOut)
+    );
+    assert_eq!(lh_calls.load(Ordering::SeqCst), 1);
     verify_https_loopback_bypasses_proxy(&policy, deadline).await;
 }
 

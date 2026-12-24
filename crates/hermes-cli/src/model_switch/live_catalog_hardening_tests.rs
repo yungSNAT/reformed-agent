@@ -171,6 +171,47 @@ async fn live_nous_catalog_fetches_loopback_and_falls_back_when_unconfigured_or_
 }
 
 #[tokio::test]
+async fn huggingface_live_catalog_obeys_its_disable_switch() {
+    let _guard = crate::test_env_lock::lock_async().await;
+    let _env = crate::test_env_lock::EnvGuard::capture(&[
+        "HERMES_HOME",
+        "HERMES_HF_CATALOG_DISABLE_LIVE",
+        "HF_BASE_URL",
+        "HF_TOKEN",
+        "HUGGINGFACE_API_KEY",
+    ]);
+    std::env::remove_var("HF_TOKEN");
+    std::env::remove_var("HUGGINGFACE_API_KEY");
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"data": [{"id": "live-hf-model"}]})),
+        )
+        .mount(&server)
+        .await;
+    std::env::set_var("HF_BASE_URL", format!("{}/v1", server.uri()));
+
+    for (disabled, requests) in [("1", 0), ("0", 1)] {
+        // Each pass needs its own home because the listing is cached there.
+        let home = tempfile::tempdir().unwrap();
+        std::env::set_var("HERMES_HOME", home.path());
+        std::env::set_var("HERMES_HF_CATALOG_DISABLE_LIVE", disabled);
+        let client = ModelsDevClient::new(
+            "http://127.0.0.1:9/unreachable",
+            home.path().join("models-dev.json"),
+        );
+        client.seed_cache(json!({"huggingface": {"models": {}}}));
+        let models = provider_model_ids_with_client("huggingface", &client).await;
+        assert_eq!(server.received_requests().await.unwrap().len(), requests);
+        assert_eq!(
+            models.iter().any(|model| model == "live-hf-model"),
+            requests == 1
+        );
+    }
+}
+
+#[tokio::test]
 async fn live_catalog_config_readers_reject_malformed_whitespace_before_use() {
     let _guard = crate::test_env_lock::lock_async().await;
     let _raw_env = crate::test_env_lock::EnvGuard::capture(&[
