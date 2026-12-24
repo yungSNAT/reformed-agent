@@ -335,13 +335,13 @@ fn send_unanswered(
     tauri::WebviewWindow<tauri::test::MockRuntime>,
     Result<SendMessageAck, String>,
 ) {
-    send_unanswered_with_mode(home, faults, true)
+    send_unanswered_with_mode(home, faults, MockBehavior::Standard)
 }
 
 fn send_unanswered_with_mode(
     home: &Path,
     faults: MockFaults,
-    ticket_mode: bool,
+    behavior: MockBehavior,
 ) -> (
     tauri::WebviewWindow<tauri::test::MockRuntime>,
     Result<SendMessageAck, String>,
@@ -350,7 +350,8 @@ fn send_unanswered_with_mode(
         ignore_submit: true,
         ..faults
     };
-    let server = BlockingMockGateway::start(None, SetupMode::Ready, faults, ticket_mode);
+    let server =
+        BlockingMockGateway::start_with_behavior(behavior, None, SetupMode::Ready, faults, true);
     let webview = attached_app(home, &server);
     let sent = tauri::async_runtime::block_on(async {
         let target = resolve_loopback_target(&server.url).expect("loopback");
@@ -361,6 +362,10 @@ fn send_unanswered_with_mode(
         let (client, _events, _) = RpcClient::connect(&target, None, config)
             .await
             .expect("connects");
+        assert_eq!(
+            client.has_session_authority(),
+            behavior == MockBehavior::Standard
+        );
         let state = webview.state::<AppState>();
         state.install_client(client, server.url.clone()).await;
         let sid = Some(SEEDED_SESSION.to_owned());
@@ -430,7 +435,7 @@ fn a_shared_token_gateway_does_not_probe_an_unanswered_submit() {
         submitted: Some("started"),
         ..MockFaults::default()
     };
-    let (webview, sent) = send_unanswered_with_mode(home.path(), faults, false);
+    let (webview, sent) = send_unanswered_with_mode(home.path(), faults, MockBehavior::SharedToken);
     let sent = sent.expect("the gateway may hold the message");
     assert_eq!(sent.status, "unconfirmed");
     assert_eq!(sent.admission_id, None);
