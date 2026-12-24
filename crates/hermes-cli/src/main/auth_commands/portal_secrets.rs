@@ -15,6 +15,73 @@ fn portal_action_kind(action: Option<&str>) -> Result<PortalActionKind, AgentErr
     }
 }
 
+struct PoolWriter<'a> {
+    store: &'a mut AuthPoolStore,
+    path: &'a Path,
+    provider: &'a str,
+}
+
+impl PoolWriter<'_> {
+    fn append(
+        &mut self,
+        label: Option<String>,
+        auth_type: &str,
+        source: String,
+        access_token: String,
+    ) -> Result<AuthPoolEntry, AgentError> {
+        let entries = self.store.providers.entry(self.provider.to_string()).or_default();
+        let default_label = format!("{}-{}", self.provider, entries.len() + 1);
+        let entry = AuthPoolEntry {
+            id: uuid::Uuid::new_v4().simple().to_string()[..6].to_string(),
+            label: label.unwrap_or(default_label),
+            auth_type: auth_type.to_string(),
+            source,
+            access_token,
+            last_status: None,
+            last_status_at: None,
+            last_error_code: None,
+        };
+        entries.push(entry.clone());
+        save_auth_pool_store(self.path, self.store)?;
+        Ok(entry)
+    }
+}
+
+async fn save_codex_oauth_pool_entry(
+    manager: &AuthManager,
+    pool: &mut PoolWriter<'_>,
+    display_name: &str,
+    label: Option<String>,
+    state: &hermes_cli::auth::CodexAuthState,
+    auth_path: &Path,
+) -> Result<(), AgentError> {
+    let expires_at = state
+        .tokens
+        .expires_in
+        .filter(|secs| *secs > 0)
+        .map(hermes_core::time::now_plus_secs);
+    let cred = OAuthCredential {
+        provider: pool.provider.to_string(),
+        access_token: state.tokens.access_token.clone(),
+        refresh_token: state.tokens.refresh_token.clone(),
+        token_type: "bearer".to_string(),
+        scope: None,
+        expires_at,
+    };
+    manager.save_credential(cred).await?;
+    let source = state
+        .source
+        .clone()
+        .unwrap_or_else(|| "device_code".to_string());
+    let entry = pool.append(label, "oauth", source, state.tokens.access_token.clone())?;
+    println!(
+        "Added {display_name} OAuth credential (label='{}', id={}).",
+        entry.label, entry.id
+    );
+    println!("Saved OAuth state: {}", auth_path.display());
+    Ok(())
+}
+
 fn portal_setup_auth_action() -> &'static str {
     "login"
 }
@@ -176,30 +243,23 @@ where
         "add" => {
             let provider = normalize_auth_provider(provider.trim());
             let mut auth_type = resolve_auth_type_for_provider(&provider, auth_type.as_deref());
+            let mut pool = PoolWriter {
+                store: &mut pool_store,
+                path: &pool_path,
+                provider: &provider,
+            };
 
             if auth_type == "oauth" {
                 match provider.as_str() {
                     "nous" => {
                         let (resolved, auth_path, _imported_existing, state) =
                             resolve_or_fresh_login_nous(&manager, true).await?;
-                        let entries = pool_store.providers.entry(provider.clone()).or_default();
-                        let default_label = format!("{provider}-{}", entries.len() + 1);
-                        let entry = AuthPoolEntry {
-                            id: uuid::Uuid::new_v4().simple().to_string()[..6].to_string(),
-                            label: label.unwrap_or(default_label),
-                            auth_type: "oauth".to_string(),
-                            source: state
-                                .agent_key_obtained_at
-                                .as_deref()
-                                .map(|_| "device_code".to_string())
-                                .unwrap_or_else(|| "discovered_session".to_string()),
-                            access_token: resolved.api_key,
-                            last_status: None,
-                            last_status_at: None,
-                            last_error_code: None,
-                        };
-                        entries.push(entry.clone());
-                        save_auth_pool_store(&pool_path, &pool_store)?;
+                        let source = state
+                            .agent_key_obtained_at
+                            .as_deref()
+                            .map(|_| "device_code".to_string())
+                            .unwrap_or_else(|| "discovered_session".to_string());
+                        let entry = pool.append(label, "oauth", source, resolved.api_key)?;
                         println!(
                             "Added Nous OAuth credential (label='{}', id={}).",
                             entry.label, entry.id
@@ -219,44 +279,15 @@ where
                             codex_device_login.await?
                         };
                         let auth_path = save_codex_auth_state(&state)?;
-                        let expires_at = state
-                            .tokens
-                            .expires_in
-                            .filter(|secs| *secs > 0)
-                            .map(hermes_core::time::now_plus_secs);
-                        manager
-                            .save_credential(OAuthCredential {
-                                provider: "openai-codex".to_string(),
-                                access_token: state.tokens.access_token.clone(),
-                                refresh_token: state.tokens.refresh_token.clone(),
-                                token_type: "bearer".to_string(),
-                                scope: None,
-                                expires_at,
-                            })
-                            .await?;
-                        let entries = pool_store.providers.entry(provider.clone()).or_default();
-                        let default_label = format!("{provider}-{}", entries.len() + 1);
-                        let entry = AuthPoolEntry {
-                            id: uuid::Uuid::new_v4().simple().to_string()[..6].to_string(),
-                            label: label.unwrap_or(default_label),
-                            auth_type: "oauth".to_string(),
-                            source: state
-                                .source
-                                .clone()
-                                .unwrap_or_else(|| "device_code".to_string()),
-                            access_token: state.tokens.access_token.clone(),
-                            last_status: None,
-                            last_status_at: None,
-                            last_error_code: None,
-                        };
-                        entries.push(entry.clone());
-                        save_auth_pool_store(&pool_path, &pool_store)?;
-                        println!(
-                            "Added OpenAI Codex OAuth credential (label='{}', id={}).",
-                            entry.label, entry.id
-                        );
-                        println!("Saved OAuth state: {}", auth_path.display());
-                        return Ok(());
+                        return save_codex_oauth_pool_entry(
+                            &manager,
+                            &mut pool,
+                            "OpenAI Codex",
+                            label,
+                            &state,
+                            &auth_path,
+                        )
+                        .await;
                     }
                     "openai" => {
                         let imported = discover_existing_openai_oauth()?;
@@ -270,44 +301,15 @@ where
                             openai_device_login.await?
                         };
                         let auth_path = save_openai_auth_state(&state)?;
-                        let expires_at = state
-                            .tokens
-                            .expires_in
-                            .filter(|secs| *secs > 0)
-                            .map(hermes_core::time::now_plus_secs);
-                        manager
-                            .save_credential(OAuthCredential {
-                                provider: "openai".to_string(),
-                                access_token: state.tokens.access_token.clone(),
-                                refresh_token: state.tokens.refresh_token.clone(),
-                                token_type: "bearer".to_string(),
-                                scope: None,
-                                expires_at,
-                            })
-                            .await?;
-                        let entries = pool_store.providers.entry(provider.clone()).or_default();
-                        let default_label = format!("{provider}-{}", entries.len() + 1);
-                        let entry = AuthPoolEntry {
-                            id: uuid::Uuid::new_v4().simple().to_string()[..6].to_string(),
-                            label: label.unwrap_or(default_label),
-                            auth_type: "oauth".to_string(),
-                            source: state
-                                .source
-                                .clone()
-                                .unwrap_or_else(|| "device_code".to_string()),
-                            access_token: state.tokens.access_token.clone(),
-                            last_status: None,
-                            last_status_at: None,
-                            last_error_code: None,
-                        };
-                        entries.push(entry.clone());
-                        save_auth_pool_store(&pool_path, &pool_store)?;
-                        println!(
-                            "Added OpenAI OAuth credential (label='{}', id={}).",
-                            entry.label, entry.id
-                        );
-                        println!("Saved OAuth state: {}", auth_path.display());
-                        return Ok(());
+                        return save_codex_oauth_pool_entry(
+                            &manager,
+                            &mut pool,
+                            "OpenAI",
+                            label,
+                            &state,
+                            &auth_path,
+                        )
+                        .await;
                     }
                     "anthropic" => {
                         let imported = discover_existing_anthropic_oauth()?;
@@ -344,20 +346,7 @@ where
                                 expires_at: parse_unix_millis_utc(expires_at_ms),
                             })
                             .await?;
-                        let entries = pool_store.providers.entry(provider.clone()).or_default();
-                        let default_label = format!("{provider}-{}", entries.len() + 1);
-                        let entry = AuthPoolEntry {
-                            id: uuid::Uuid::new_v4().simple().to_string()[..6].to_string(),
-                            label: label.unwrap_or(default_label),
-                            auth_type: "oauth".to_string(),
-                            source: source_label,
-                            access_token: access_token.clone(),
-                            last_status: None,
-                            last_status_at: None,
-                            last_error_code: None,
-                        };
-                        entries.push(entry.clone());
-                        save_auth_pool_store(&pool_path, &pool_store)?;
+                        let entry = pool.append(label, "oauth", source_label, access_token)?;
                         println!(
                             "Added Anthropic OAuth credential (label='{}', id={}).",
                             entry.label, entry.id
@@ -385,20 +374,7 @@ where
                                 expires_at: parse_unix_millis_utc(creds.expires_at_ms),
                             })
                             .await?;
-                        let entries = pool_store.providers.entry(provider.clone()).or_default();
-                        let default_label = format!("{provider}-{}", entries.len() + 1);
-                        let entry = AuthPoolEntry {
-                            id: uuid::Uuid::new_v4().simple().to_string()[..6].to_string(),
-                            label: label.unwrap_or(default_label),
-                            auth_type: "oauth".to_string(),
-                            source: creds.source.clone(),
-                            access_token: creds.api_key.clone(),
-                            last_status: None,
-                            last_status_at: None,
-                            last_error_code: None,
-                        };
-                        entries.push(entry.clone());
-                        save_auth_pool_store(&pool_path, &pool_store)?;
+                        let entry = pool.append(label, "oauth", creds.source, creds.api_key)?;
                         println!(
                             "Added Qwen OAuth credential (label='{}', id={}).",
                             entry.label, entry.id
@@ -434,20 +410,7 @@ where
                                 expires_at: parse_unix_millis_utc(expires_at_ms),
                             })
                             .await?;
-                        let entries = pool_store.providers.entry(provider.clone()).or_default();
-                        let default_label = format!("{provider}-{}", entries.len() + 1);
-                        let entry = AuthPoolEntry {
-                            id: uuid::Uuid::new_v4().simple().to_string()[..6].to_string(),
-                            label: label.unwrap_or_else(|| email.clone().unwrap_or(default_label)),
-                            auth_type: "oauth".to_string(),
-                            source,
-                            access_token: access_token.clone(),
-                            last_status: None,
-                            last_status_at: None,
-                            last_error_code: None,
-                        };
-                        entries.push(entry.clone());
-                        save_auth_pool_store(&pool_path, &pool_store)?;
+                        let entry = pool.append(label.or(email), "oauth", source, access_token)?;
                         println!("{}", google_gemini_pool_add_message(&entry));
                         println!("Google auth file: {}", creds.auth_file.display());
                         println!("Saved OAuth state: {}", auth_path.display());
@@ -471,20 +434,7 @@ where
             if token.is_empty() {
                 return Err(AgentError::Config("auth add: empty credential".into()));
             }
-            let entries = pool_store.providers.entry(provider.clone()).or_default();
-            let default_label = format!("{provider}-{}", entries.len() + 1);
-            let entry = AuthPoolEntry {
-                id: uuid::Uuid::new_v4().simple().to_string()[..6].to_string(),
-                label: label.unwrap_or(default_label),
-                auth_type,
-                source: "manual".to_string(),
-                access_token: token.clone(),
-                last_status: None,
-                last_status_at: None,
-                last_error_code: None,
-            };
-            entries.push(entry.clone());
-            save_auth_pool_store(&pool_path, &pool_store)?;
+            let entry = pool.append(label, &auth_type, "manual".into(), token)?;
             manager
                 .save_credential(OAuthCredential {
                     provider: provider.clone(),
@@ -1384,6 +1334,88 @@ async fn run_secrets(
 
 fn cron_cli_error(e: CronError) -> AgentError {
     AgentError::Config(e.to_string())
+}
+
+#[cfg(test)]
+mod pool_entry_tests {
+    use super::*;
+
+    fn codex_state(
+        token: &str,
+        expires_in: Option<i64>,
+        source: Option<&str>,
+    ) -> hermes_cli::auth::CodexAuthState {
+        hermes_cli::auth::CodexAuthState {
+            tokens: hermes_cli::auth::CodexTokens {
+                access_token: token.to_string(),
+                refresh_token: Some(format!("ref-{token}")),
+                expires_in,
+            },
+            base_url: "https://api.openai.com/v1".to_string(),
+            last_refresh: hermes_core::time::now_rfc3339(),
+            auth_mode: Some("chatgpt".to_string()),
+            source: source.map(str::to_string),
+        }
+    }
+
+    #[tokio::test]
+    async fn save_codex_oauth_pool_entry_persists_vault_expiry_and_pool_entries() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let vault_path = tmp.path().join("vault.json");
+        let pool_path = tmp.path().join("pool.json");
+        let auth_path = tmp.path().join("auth.json");
+        let token_store = FileTokenStore::new(&vault_path).await.expect("open vault");
+        let manager = AuthManager::new(token_store.clone());
+        let mut pool_store = AuthPoolStore::default();
+
+        let pos = codex_state("tok-pos", Some(3600), None);
+        let mut codex_pool = PoolWriter {
+            store: &mut pool_store,
+            path: &pool_path,
+            provider: "openai-codex",
+        };
+        save_codex_oauth_pool_entry(&manager, &mut codex_pool, "OpenAI Codex", None, &pos, &auth_path)
+            .await
+            .expect("save positive expiry");
+        let saved_codex = token_store.get("openai-codex").await.expect("codex cred");
+        assert_eq!(saved_codex.access_token, "tok-pos");
+        assert!(saved_codex.expires_at.is_some());
+
+        let zero = codex_state("tok-zero", Some(0), Some("imported"));
+        let mut openai_pool = PoolWriter {
+            store: &mut pool_store,
+            path: &pool_path,
+            provider: "openai",
+        };
+        save_codex_oauth_pool_entry(
+            &manager,
+            &mut openai_pool,
+            "OpenAI",
+            Some("custom".to_string()),
+            &zero,
+            &auth_path,
+        )
+        .await
+        .expect("save zero expiry");
+        let saved_openai = token_store.get("openai").await.expect("openai cred");
+        assert_eq!(saved_openai.access_token, "tok-zero");
+        assert!(saved_openai.expires_at.is_none());
+
+        let reloaded = load_auth_pool_store(&pool_path).expect("reload pool");
+        assert_eq!(reloaded.providers["openai-codex"][0].label, "openai-codex-1");
+        assert_eq!(reloaded.providers["openai-codex"][0].source, "device_code");
+        assert_eq!(reloaded.providers["openai"][0].label, "custom");
+        assert_eq!(reloaded.providers["openai"][0].source, "imported");
+
+        let mut bad_pool = PoolWriter {
+            store: &mut pool_store,
+            path: tmp.path(),
+            provider: "openai",
+        };
+        assert!(bad_pool
+            .append(None, "oauth", "manual".to_string(), "tok".to_string())
+            .is_err());
+    }
 }
 
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]

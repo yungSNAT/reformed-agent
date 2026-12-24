@@ -1,10 +1,11 @@
 # Reformed Agent Demo And Readiness Path
 
-The latest Reformed Agent release is
+The source tree checks below need no release. To test a published build, use
+a tag from [GitHub Releases](https://github.com/yungSNAT/reformed-agent/releases/latest).
+The evidence below covers
 [v0.22.0](https://github.com/yungSNAT/reformed-agent/releases/tag/v0.22.0),
-published on 24 November 2026. The source tree path below needs no release. The
-release artefact smoke, inherited from Hermes Agent Ultra, installs a release's
-archives. The v0.22.0 release run checked every archive before publishing, with
+published on 24 November 2026.
+The v0.22.0 release run checked every archive before publishing, with
 this script or a direct check, and ran the script again on Linux `x86_64` after
 publishing; the results are linked below.
 
@@ -31,8 +32,8 @@ CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-target} cargo test -p hermes-http dashboard
 bash scripts/smoke-release-artifact.sh --version <tag>
 ```
 
-The script downloads the given tag from `yungSNAT/reformed-agent`; use
-`--version v0.22.0` for the latest release. What it proves:
+The script downloads the specified release from `yungSNAT/reformed-agent`.
+For example, use `--version v0.25.2` to check that release. The script then
 
 - downloads the published `install.sh` from that GitHub release
 - installs the published platform artifact into a temporary `bin` directory

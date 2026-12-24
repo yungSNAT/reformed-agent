@@ -441,8 +441,15 @@ fn map_lock_err(sub_agent_id: &str, err: std::fs::TryLockError) -> SubAgentResum
 }
 
 struct ContinuationLock {
-    _file: std::fs::File,
+    file: std::fs::File,
     path: PathBuf,
+}
+
+impl Drop for ContinuationLock {
+    fn drop(&mut self) {
+        // A concurrent fork can keep the same file description open until exec.
+        let _ = self.file.unlock();
+    }
 }
 
 impl ContinuationLock {
@@ -458,15 +465,18 @@ impl ContinuationLock {
             .open(path.with_extension("lock"))
             .map_err(|e| SubAgentResumeError::Storage(e.to_string()))?;
         file.try_lock().map_err(|e| map_lock_err(sub_agent_id, e))?;
-        Ok(Self { _file: file, path })
+        Ok(Self { file, path })
     }
 
-    fn persist(self, record: &SubAgentContinuationRecord) -> Result<PathBuf, SubAgentResumeError> {
+    fn persist(
+        mut self,
+        record: &SubAgentContinuationRecord,
+    ) -> Result<PathBuf, SubAgentResumeError> {
         let body = serde_json::to_vec_pretty(record)
             .map_err(|e| SubAgentResumeError::Storage(e.to_string()))?;
         hermes_config::atomic_write_owner_only(&self.path, &body)
             .map_err(|e| SubAgentResumeError::Storage(e.to_string()))?;
-        Ok(self.path)
+        Ok(std::mem::take(&mut self.path))
     }
 }
 

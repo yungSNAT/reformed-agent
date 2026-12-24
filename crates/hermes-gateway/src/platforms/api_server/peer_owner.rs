@@ -210,11 +210,20 @@ pub(super) const HTTP_FORBIDDEN: super::HttpStatus = super::HttpStatus {
 pub(super) const PEER_FORBIDDEN_BODY: &str = r#"{"error":{"code":"403","message":"Without platforms.api_server.auth_token in config.yaml this server accepts only connections it can verify come from the user it runs as; set that token and send it as a Bearer token to connect as another user.","type":"auth_error"}}"#;
 
 pub(super) async fn write_peer_forbidden(stream: &mut tokio::net::TcpStream) {
-    use tokio::io::AsyncWriteExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let resp = super::http_response(HTTP_FORBIDDEN, "application/json", PEER_FORBIDDEN_BODY);
     let _ = stream.write_all(resp.as_bytes()).await;
     let _ = stream.shutdown().await;
+
+    // Closing with unread data can reset the connection and hide the 403.
+    // Discard in-flight bytes only after sending the refusal. Never parse them.
+    let limit = super::API_MAX_HEADER_BYTES + super::API_MAX_BODY_BYTES;
+    let _ = tokio::time::timeout(
+        std::time::Duration::from_millis(250),
+        tokio::io::copy(&mut stream.take(limit as u64), &mut tokio::io::sink()),
+    )
+    .await;
 }
 
 #[cfg(target_os = "linux")]
