@@ -77,6 +77,14 @@ impl ExecutionSandboxProfile {
     }
 }
 
+mod targeted_rules;
+
+pub(crate) use targeted_rules::coerce_args_against_schema;
+pub use targeted_rules::{
+    evaluate_rules, parse_rule_index_map, parse_rule_map, MatchedToolRule, ToolPolicyExplanation,
+    ToolRule, ToolRuleVerb,
+};
+
 #[derive(Debug, Clone)]
 pub struct ToolPolicyEngine {
     mode: ToolPolicyMode,
@@ -85,6 +93,8 @@ pub struct ToolPolicyEngine {
     deny_param_patterns: Vec<Regex>,
     max_param_bytes: usize,
     sandbox_profile: ExecutionSandboxProfile,
+    targeted_rules: Vec<ToolRule>,
+    targeted_rules_error: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -107,6 +117,13 @@ pub struct ToolPolicyCounters {
     pub would_block: u64,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum RawPolicyRules {
+    Map(indexmap::IndexMap<String, Value>),
+    Invalid(serde::de::IgnoredAny),
+}
+
 #[derive(Debug, Deserialize, Default)]
 struct ToolPolicyFileConfig {
     mode: Option<String>,
@@ -114,6 +131,7 @@ struct ToolPolicyFileConfig {
     denylist: Option<Vec<String>>,
     deny_param_patterns: Option<Vec<String>>,
     max_param_bytes: Option<usize>,
+    rules: Option<RawPolicyRules>,
 }
 
 impl ToolPolicyEngine {
@@ -125,6 +143,8 @@ impl ToolPolicyEngine {
             deny_param_patterns: Vec::new(),
             max_param_bytes: 256 * 1024,
             sandbox_profile: ExecutionSandboxProfile::Balanced,
+            targeted_rules: Vec::new(),
+            targeted_rules_error: None,
         }
     }
 
@@ -163,6 +183,35 @@ impl ToolPolicyEngine {
                 policy.sandbox_profile = profile;
             }
         }
+        if let Ok(raw_rules) = std::env::var("HERMES_TOOL_POLICY_RULES") {
+            let trimmed = raw_rules.trim();
+            if !trimmed.is_empty() {
+                match serde_json::from_str::<RawPolicyRules>(trimmed) {
+                    Ok(RawPolicyRules::Map(map)) => match parse_rule_index_map(&map) {
+                        Ok(parsed) => {
+                            policy.targeted_rules = parsed;
+                            policy.targeted_rules_error = None;
+                        }
+                        Err(err) => {
+                            policy.targeted_rules.clear();
+                            policy.targeted_rules_error = Some(err);
+                        }
+                    },
+                    Ok(RawPolicyRules::Invalid(_)) => {
+                        policy.targeted_rules.clear();
+                        policy.targeted_rules_error = Some(
+                            "tool policy 'rules' must be a JSON object mapping rule to verb"
+                                .to_string(),
+                        );
+                    }
+                    Err(err) => {
+                        policy.targeted_rules.clear();
+                        policy.targeted_rules_error =
+                            Some(format!("parse HERMES_TOOL_POLICY_RULES: {err}"));
+                    }
+                }
+            }
+        }
         policy
     }
 
@@ -196,6 +245,17 @@ impl ToolPolicyEngine {
             .collect();
         let deny_param_patterns = compile_patterns(&cfg.deny_param_patterns.unwrap_or_default());
         let max_param_bytes = cfg.max_param_bytes.filter(|v| *v > 0).unwrap_or(256 * 1024);
+        let (targeted_rules, targeted_rules_error) = match cfg.rules {
+            Some(RawPolicyRules::Map(map)) => match parse_rule_index_map(&map) {
+                Ok(parsed) => (parsed, None),
+                Err(err) => (Vec::new(), Some(err)),
+            },
+            Some(RawPolicyRules::Invalid(_)) => (
+                Vec::new(),
+                Some("tool policy 'rules' must be a JSON object mapping rule to verb".to_string()),
+            ),
+            None => (Vec::new(), None),
+        };
         Self {
             mode,
             allowlist,
@@ -203,6 +263,8 @@ impl ToolPolicyEngine {
             deny_param_patterns,
             max_param_bytes,
             sandbox_profile: ExecutionSandboxProfile::Balanced,
+            targeted_rules,
+            targeted_rules_error,
         }
     }
 
@@ -215,6 +277,8 @@ impl ToolPolicyEngine {
                 deny_param_patterns: compile_patterns(&default_deny_patterns()),
                 max_param_bytes: 128 * 1024,
                 sandbox_profile: ExecutionSandboxProfile::Strict,
+                targeted_rules: Vec::new(),
+                targeted_rules_error: None,
             },
             ToolPolicyPreset::Balanced => Self {
                 mode: ToolPolicyMode::Enforce,
@@ -223,6 +287,8 @@ impl ToolPolicyEngine {
                 deny_param_patterns: compile_patterns(&default_deny_patterns()),
                 max_param_bytes: 256 * 1024,
                 sandbox_profile: ExecutionSandboxProfile::Balanced,
+                targeted_rules: Vec::new(),
+                targeted_rules_error: None,
             },
             ToolPolicyPreset::Dev => Self {
                 mode: ToolPolicyMode::Audit,
@@ -231,6 +297,8 @@ impl ToolPolicyEngine {
                 deny_param_patterns: compile_patterns(&default_deny_patterns()),
                 max_param_bytes: 512 * 1024,
                 sandbox_profile: ExecutionSandboxProfile::Dev,
+                targeted_rules: Vec::new(),
+                targeted_rules_error: None,
             },
             ToolPolicyPreset::Relaxed => Self {
                 mode: ToolPolicyMode::Enforce,
@@ -239,6 +307,8 @@ impl ToolPolicyEngine {
                 deny_param_patterns: compile_patterns(&default_relaxed_deny_patterns()),
                 max_param_bytes: 1024 * 1024,
                 sandbox_profile: ExecutionSandboxProfile::Dev,
+                targeted_rules: Vec::new(),
+                targeted_rules_error: None,
             },
         }
     }
@@ -250,6 +320,10 @@ impl ToolPolicyEngine {
         self.deny_param_patterns = layer.deny_param_patterns;
         self.max_param_bytes = layer.max_param_bytes;
         self.sandbox_profile = layer.sandbox_profile;
+        if !layer.targeted_rules.is_empty() || layer.targeted_rules_error.is_some() {
+            self.targeted_rules = layer.targeted_rules;
+            self.targeted_rules_error = layer.targeted_rules_error;
+        }
     }
 
     pub fn with_allowlist(mut self, names: &[&str]) -> Self {
@@ -287,7 +361,193 @@ impl ToolPolicyEngine {
         self
     }
 
+    /// Attach targeted `tool(arg=glob) -> allow|ask|deny` rules, failing on invalid syntax.
+    pub fn try_with_rules(mut self, rules: &[(&str, &str)]) -> Result<Self, String> {
+        let mut parsed = Vec::with_capacity(rules.len());
+        for (key, verb) in rules {
+            parsed.push(ToolRule::parse(key, &Value::String((*verb).to_string()))?);
+        }
+        self.targeted_rules = parsed;
+        self.targeted_rules_error = None;
+        Ok(self)
+    }
+
+    /// Attach targeted rules from a JSON value, recording any parse error fail-closed.
+    #[must_use]
+    pub fn with_rules_map(mut self, raw: &Value) -> Self {
+        match parse_rule_map(raw) {
+            Ok(parsed) => {
+                self.targeted_rules = parsed;
+                self.targeted_rules_error = None;
+            }
+            Err(err) => {
+                self.targeted_rules.clear();
+                self.targeted_rules_error = Some(err);
+            }
+        }
+        self
+    }
+
+    /// Explain targeted and baseline policy evaluation for preview tools.
+    #[must_use]
+    pub fn explain_tool_call(&self, tool_name: &str, params: &Value) -> ToolPolicyExplanation {
+        if let Some(err) = &self.targeted_rules_error {
+            return ToolPolicyExplanation {
+                tool: tool_name.to_string(),
+                verdict: ToolRuleVerb::Deny,
+                deciding_rules: Vec::new(),
+                matched: Vec::new(),
+                detail: format!("tool policy unavailable: {err}"),
+                unavailable: true,
+            };
+        }
+        let (winning, deciding_rules, matched) =
+            evaluate_rules(&self.targeted_rules, tool_name, params);
+        if let Some(verb) = winning {
+            match verb {
+                ToolRuleVerb::Deny => {
+                    let detail = format!("matched deny rule(s): {}", deciding_rules.join(", "));
+                    return ToolPolicyExplanation {
+                        tool: tool_name.to_string(),
+                        verdict: verb,
+                        deciding_rules,
+                        matched,
+                        detail,
+                        unavailable: false,
+                    };
+                }
+                ToolRuleVerb::Ask => {
+                    let detail = format!(
+                        "requires approval via rule(s): {}",
+                        deciding_rules.join(", ")
+                    );
+                    return ToolPolicyExplanation {
+                        tool: tool_name.to_string(),
+                        verdict: verb,
+                        deciding_rules,
+                        matched,
+                        detail,
+                        unavailable: false,
+                    };
+                }
+                ToolRuleVerb::Allow => {
+                    let baseline = self.evaluate(tool_name, params);
+                    if baseline.would_block {
+                        return ToolPolicyExplanation {
+                            tool: tool_name.to_string(),
+                            verdict: ToolRuleVerb::Deny,
+                            deciding_rules: Vec::new(),
+                            matched,
+                            detail: baseline
+                                .reason
+                                .unwrap_or_else(|| "denied by baseline policy".into()),
+                            unavailable: false,
+                        };
+                    }
+                    let detail = format!("matched allow rule(s): {}", deciding_rules.join(", "));
+                    return ToolPolicyExplanation {
+                        tool: tool_name.to_string(),
+                        verdict: verb,
+                        deciding_rules,
+                        matched,
+                        detail,
+                        unavailable: false,
+                    };
+                }
+            }
+        }
+        let baseline = self.evaluate(tool_name, params);
+        ToolPolicyExplanation {
+            tool: tool_name.to_string(),
+            verdict: if baseline.would_block {
+                ToolRuleVerb::Deny
+            } else {
+                ToolRuleVerb::Allow
+            },
+            deciding_rules: Vec::new(),
+            matched: Vec::new(),
+            detail: baseline
+                .reason
+                .unwrap_or_else(|| "no targeted rule matched; allowed by baseline policy".into()),
+            unavailable: false,
+        }
+    }
+
+    fn decision_for_block(&self, reason: String, code: String) -> ToolPolicyDecision {
+        if matches!(self.mode, ToolPolicyMode::Audit) {
+            ToolPolicyDecision {
+                allow: true,
+                reason: Some(reason),
+                audited_only: true,
+                mode: self.mode,
+                code: Some(code),
+                simulated: false,
+                would_block: true,
+            }
+        } else if matches!(self.mode, ToolPolicyMode::Simulate) {
+            ToolPolicyDecision {
+                allow: true,
+                reason: Some(format!("simulation: would block - {reason}")),
+                audited_only: true,
+                mode: self.mode,
+                code: Some(code),
+                simulated: true,
+                would_block: true,
+            }
+        } else {
+            ToolPolicyDecision {
+                allow: false,
+                reason: Some(reason),
+                audited_only: false,
+                mode: self.mode,
+                code: Some(code),
+                simulated: false,
+                would_block: true,
+            }
+        }
+    }
+
     pub fn evaluate(&self, tool_name: &str, params: &Value) -> ToolPolicyDecision {
+        if let Some(err) = &self.targeted_rules_error {
+            let reason = format!("tool policy unavailable: {err}");
+            let code = "tool_policy_unavailable".to_string();
+            return if matches!(self.mode, ToolPolicyMode::Simulate) {
+                self.decision_for_block(reason, code)
+            } else {
+                ToolPolicyDecision {
+                    allow: false,
+                    reason: Some(reason),
+                    audited_only: false,
+                    mode: self.mode,
+                    code: Some(code),
+                    simulated: false,
+                    would_block: true,
+                }
+            };
+        }
+        if !self.targeted_rules.is_empty() {
+            let (winning, deciding, _) = evaluate_rules(&self.targeted_rules, tool_name, params);
+            match winning {
+                Some(ToolRuleVerb::Deny) => {
+                    let reason = format!(
+                        "tool '{}' matched deny rule {}",
+                        tool_name,
+                        deciding.join(", ")
+                    );
+                    return self.decision_for_block(reason, "tool_policy_rule_denied".to_string());
+                }
+                Some(ToolRuleVerb::Ask) => {
+                    let reason = format!(
+                        "tool '{}' requires approval (rule {})",
+                        tool_name,
+                        deciding.join(", ")
+                    );
+                    return self.decision_for_block(reason, "tool_policy_rule_ask".to_string());
+                }
+                Some(ToolRuleVerb::Allow) | None => {}
+            }
+        }
+
         if matches!(self.mode, ToolPolicyMode::Off) {
             return ToolPolicyDecision {
                 allow: true,
@@ -1145,10 +1405,14 @@ mod tests {
         let preset_orig = std::env::var("HERMES_TOOL_POLICY_PRESET").ok();
         let patterns_orig = std::env::var("HERMES_TOOL_POLICY_DENY_PARAM_PATTERNS").ok();
         let sandbox_orig = std::env::var("HERMES_EXECUTION_SANDBOX_PROFILE").ok();
+        let file_orig = std::env::var("HERMES_TOOL_POLICY_FILE").ok();
+        let rules_orig = std::env::var("HERMES_TOOL_POLICY_RULES").ok();
 
         std::env::set_var("HERMES_TOOL_POLICY_PRESET", "dev");
         std::env::remove_var("HERMES_TOOL_POLICY_MODE");
         std::env::remove_var("HERMES_TOOL_POLICY_DENY_PARAM_PATTERNS");
+        std::env::remove_var("HERMES_TOOL_POLICY_FILE");
+        std::env::remove_var("HERMES_TOOL_POLICY_RULES");
 
         let dev = ToolPolicyEngine::from_env();
         let decision = dev.evaluate(
@@ -1166,6 +1430,71 @@ mod tests {
         );
         assert!(!decision.allow, "strict preset should enforce deny");
 
+        std::env::set_var("HERMES_TOOL_POLICY_PRESET", "balanced");
+        let balanced = ToolPolicyEngine::from_env();
+        assert!(balanced.evaluate("read_file", &serde_json::json!({})).allow);
+
+        // Layer targeted rules from file and override from HERMES_TOOL_POLICY_RULES.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file_path = dir.path().join("layered.json");
+        std::fs::write(
+            &file_path,
+            r#"{"mode":"enforce","rules":{"send_message(target=discord:*)":"deny"}}"#,
+        )
+        .expect("write");
+        std::env::set_var("HERMES_TOOL_POLICY_FILE", &file_path);
+        std::env::remove_var("HERMES_TOOL_POLICY_RULES");
+        let layered = ToolPolicyEngine::from_env();
+        assert!(
+            !layered
+                .evaluate("send_message", &serde_json::json!({"target": "discord:1"}))
+                .allow
+        );
+
+        std::env::set_var(
+            "HERMES_TOOL_POLICY_RULES",
+            r#"{"z_rule":"allow","send_message(target=slack:*)":"deny"}"#,
+        );
+        let env_rules = ToolPolicyEngine::from_env();
+        assert!(
+            !env_rules
+                .evaluate("send_message", &serde_json::json!({"target": "slack:1"}))
+                .allow
+        );
+        assert_eq!(env_rules.targeted_rules[0].key, "z_rule");
+
+        std::env::set_var("HERMES_TOOL_POLICY_RULES", r#"{"bad(rule":"deny"}"#);
+        assert!(
+            ToolPolicyEngine::from_env()
+                .explain_tool_call("read_file", &serde_json::json!({}))
+                .unavailable
+        );
+
+        std::env::set_var("HERMES_TOOL_POLICY_RULES", r#"["not-a-map"]"#);
+        assert!(
+            ToolPolicyEngine::from_env()
+                .explain_tool_call("read_file", &serde_json::json!({}))
+                .unavailable
+        );
+
+        std::env::set_var("HERMES_TOOL_POLICY_RULES", "{bad-json");
+        let broken_rules = ToolPolicyEngine::from_env();
+        assert!(
+            broken_rules
+                .explain_tool_call("read_file", &serde_json::json!({}))
+                .unavailable
+        );
+
+        std::env::set_var("HERMES_TOOL_POLICY_RULES", "   ");
+        let blank_rules = ToolPolicyEngine::from_env();
+        assert!(
+            blank_rules
+                .evaluate("send_message", &serde_json::json!({"target": "slack:1"}))
+                .allow
+        );
+
+        restore_env("HERMES_TOOL_POLICY_FILE", file_orig);
+        restore_env("HERMES_TOOL_POLICY_RULES", rules_orig);
         restore_env("HERMES_TOOL_POLICY_MODE", mode_orig);
         restore_env("HERMES_TOOL_POLICY_PRESET", preset_orig);
         restore_env("HERMES_TOOL_POLICY_DENY_PARAM_PATTERNS", patterns_orig);

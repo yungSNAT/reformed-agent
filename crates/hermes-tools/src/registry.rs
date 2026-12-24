@@ -298,6 +298,17 @@ impl ToolRegistry {
         inner.policy.evaluate(name, params)
     }
 
+    /// Explain matched targeted rules and winning verdict without executing the tool.
+    #[must_use]
+    pub fn explain_policy_preview(
+        &self,
+        name: &str,
+        params: &Value,
+    ) -> crate::tool_policy::ToolPolicyExplanation {
+        let inner = self.inner.read_or_recover();
+        inner.policy.explain_tool_call(name, params)
+    }
+
     /// Enable or disable session-wide raw pass-through mode.
     pub fn set_raw_mode(&self, enabled: bool) {
         let mut inner = self.inner.write_or_recover();
@@ -639,6 +650,16 @@ impl ToolRegistry {
     pub fn get_tool(&self, name: &str) -> Option<ToolEntryInfo> {
         let inner = self.inner.read_or_recover();
         inner.tools.get(name).map(ToolEntry::to_info)
+    }
+
+    /// Get the parameter schema for a registered tool entry by name, or `None` if absent.
+    #[must_use]
+    pub(crate) fn get_tool_parameters(&self, name: &str) -> Option<hermes_core::JsonSchema> {
+        let inner = self.inner.read_or_recover();
+        inner
+            .tools
+            .get(name)
+            .map(|entry| entry.schema.parameters.clone())
     }
 
     /// List all registered tool entries.
