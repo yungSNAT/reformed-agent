@@ -516,15 +516,20 @@ async fn a_session_goes_on_after_a_request_without_a_reported_cost() {
         let first = tokio::time::timeout(std::time::Duration::from_secs(5), run)
             .await
             .unwrap_or_else(|_| Err(AgentError::Timeout("dropped".into())));
+        let spent = crate::SessionPersistence::new(home.path())
+            .session_spend_usd("fixture")
+            .unwrap();
         let mut history = match (ending, first) {
             (Unreported::Refused | Unreported::BrokenStream | Unreported::Abandoned, Err(_)) => {
                 vec![Message::user("one")]
             }
-            (_, Ok(result)) if result.interrupted => result.messages,
+            (_, Ok(result)) if result.interrupted => {
+                let reported = result.session_cost_usd.unwrap();
+                assert!((reported - spent).abs() < 1e-9, "{ending:?}: {reported}");
+                result.messages
+            }
             (_, other) => panic!("{ending:?}: {other:?}"),
         };
-        let store = crate::SessionPersistence::new(home.path());
-        let spent = store.session_spend_usd("fixture").unwrap();
         let charged = !matches!(ending, Unreported::Refused);
         assert_eq!(spent > 0.0, charged, "{ending:?}: {spent}");
         assert!(spent < 0.1, "{ending:?}: {spent}");

@@ -121,12 +121,14 @@ impl RunLoopState {
     }
 
     fn graceful_interrupt(&mut self, agent: &AgentLoop) -> AgentResult {
+        // What requests without a reported cost were charged.
+        let estimated_usd = agent.session_spent_usd() - self.spent_before_run_usd;
         agent.graceful_interrupt_result(
             &mut self.ctx,
             self.total_turns,
             &self.tool_errors,
             self.accumulated_usage.clone(),
-            self.session_cost_usd,
+            self.session_cost_usd + estimated_usd,
             self.session_started_hooks_fired,
             self.persist_user_idx,
             self.prefill_range.clone(),

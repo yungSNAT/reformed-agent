@@ -268,8 +268,11 @@ fn handle_stream_interrupt(
     if let Some(ref u) = partial.usage {
         llm_span.observe_usage(partial.model.as_str(), u);
         state.accumulated_usage = Some(merge_usage(state.accumulated_usage.clone(), u));
-        state.session_cost_usd +=
-            estimate_usage_cost_usd(u, partial.model.as_str(), &agent.config).unwrap_or(0.0);
+        // With a session budget, the estimate charged for the request already covers this.
+        if agent.session_budget().is_none() {
+            state.session_cost_usd +=
+                estimate_usage_cost_usd(u, partial.model.as_str(), &agent.config).unwrap_or(0.0);
+        }
     }
     // Its calls never run, and a provider refuses a history with a call that has no result.
     partial.message.tool_calls = None;
