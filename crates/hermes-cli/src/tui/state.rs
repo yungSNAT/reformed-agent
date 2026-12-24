@@ -98,6 +98,10 @@ pub struct TuiState {
     degraded_notes: Vec<String>,
     /// Stream finished, waiting for `AgentRunComplete` to commit transcript.
     awaiting_run_complete: bool,
+    /// The prompt of a running managed turn, which only that turn's copy of the app holds.
+    managed_prompt: Option<String>,
+    /// When Ctrl+C last stopped work that ran, or was pressed again just after it.
+    stopped_at: Option<Instant>,
     /// First Esc of the Esc Esc backtrack gesture seen.
     backtrack_primed: bool,
     /// Picked prompt whose edit rewinds the session when sent.
@@ -197,6 +201,8 @@ impl Default for TuiState {
             degraded_notes: Vec::new(),
             awaiting_run_complete: false,
             backtrack_primed: false,
+            managed_prompt: None,
+            stopped_at: None,
             backtrack_edit: None,
         }
     }
@@ -272,6 +278,8 @@ impl TuiState {
         let _ = hermes_core::credits::yield_current_nous_credits_flash_notice();
         self.processing = true;
         self.awaiting_run_complete = true;
+        self.managed_prompt = None;
+        self.stopped_at = None;
         self.processing_started_at = Some(Instant::now());
         self.last_progress_pulse_at = None;
         self.stream_chunk_count = 0;

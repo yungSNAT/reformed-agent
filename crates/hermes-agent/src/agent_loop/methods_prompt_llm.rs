@@ -997,7 +997,10 @@ impl AgentLoop {
                                     delay_ms, next_attempt, effective_max_retries
                                 ),
                             );
-                            sleep(delay).await;
+                            tokio::select! {
+                                () = sleep(delay) => {}
+                                () = self.interrupt.interrupted() => {}
+                            }
                             attempt += 1;
                         }
                     }

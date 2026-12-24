@@ -201,6 +201,14 @@ impl App {
                     pass_errors.push(format!("pass {}: {detail}", pass_idx + 1));
                     break;
                 };
+                if result.interrupted {
+                    // A stop ends the whole quorum, not only this voter.
+                    self.restore_model_after_quorum(&original_model);
+                    if let Err(err) = self.persist_session_snapshot(None) {
+                        tracing::warn!("session autosave skipped: {}", err);
+                    }
+                    return Err(AgentError::Interrupted { message: None });
+                }
 
                 combined_turns = combined_turns.saturating_add(result.total_turns);
                 combined_tool_errors =
@@ -306,6 +314,12 @@ impl App {
             .await;
         self.restore_model_after_quorum(&original_model);
         let result = synthesis_result?;
+        if result.interrupted {
+            if let Err(err) = self.apply_agent_result_and_persist(result) {
+                tracing::warn!("session autosave skipped: {}", err);
+            }
+            return Err(AgentError::Interrupted { message: None });
+        }
         let total_turns = result.total_turns;
         let synthesis_text = Self::extract_last_assistant_output(&result.messages);
         if let Err(err) =

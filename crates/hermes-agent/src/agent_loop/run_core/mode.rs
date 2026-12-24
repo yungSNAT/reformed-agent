@@ -297,7 +297,17 @@ fn handle_stream_interrupt(
         }
     }
     state.join_cut_reply(&mut partial.message);
-    state.ctx.add_message(partial.message);
+    // Providers refuse an empty reply and a tool call without a result, and none
+    // of these calls ran.
+    let mut message = partial.message;
+    message.tool_calls = None;
+    if message
+        .content
+        .as_deref()
+        .is_some_and(|text| !text.trim().is_empty())
+    {
+        state.ctx.add_message(message);
+    }
     LlmAttemptOutcome::EarlyReturn(Ok(state.graceful_interrupt(agent)))
 }
 
@@ -322,7 +332,8 @@ async fn call_blocking_attempt(
         .await
     {
         Ok(r) => LlmAttemptOutcome::Response(r),
-        Err(AgentError::Interrupted { .. }) => {
+        // A fallback request words an interrupt as its own failure.
+        Err(_) if agent.interrupt.take_interrupt_graceful().is_some() => {
             LlmAttemptOutcome::EarlyReturn(Ok(state.graceful_interrupt(agent)))
         }
         Err(e) => {

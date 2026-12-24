@@ -223,6 +223,30 @@ async fn a_rejected_attempt_preserves_confirmed_spend_and_unblocks_the_next_requ
 }
 
 #[tokio::test]
+async fn an_already_interrupted_metered_completion_returns_without_polling() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let home = tempfile::tempdir().unwrap();
+    let (mut agent, _, _config_home) = capped_haiku_agent(0.03);
+    agent.config.session_id = Some("fixture".into());
+    let agent = agent.with_session_budget_root(home.path().into());
+    let store = crate::SessionPersistence::new(home.path());
+    agent.interrupt.interrupt(None);
+    let polled = AtomicBool::new(false);
+    let err = agent
+        .metered_completion("fixture-model", async {
+            polled.store(true, Ordering::SeqCst);
+            Err(AgentError::AuthFailed("should not run".into()))
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AgentError::Interrupted { .. }));
+    assert!(!polled.load(Ordering::SeqCst));
+    assert_eq!(store.session_spend_usd("fixture").unwrap(), 0.0);
+    // Budget spend must not be left unconfirmed.
+    assert!(store.reset_session_spend("fixture").is_ok());
+}
+
+#[tokio::test]
 async fn a_failed_charge_blocks_another_request_until_explicit_reset() {
     use std::sync::atomic::Ordering;
     let home = tempfile::tempdir().unwrap();
