@@ -149,6 +149,32 @@ fn import_keeps_local_install_records_the_archive_does_not_replace() {
 }
 
 #[test]
+fn import_keeps_the_record_of_a_local_revoked_skill_whilst_its_folder_is_on_disk() {
+    let home = tempfile::tempdir().expect("temp dir");
+    let skills = home.path().join("skills");
+    let archive = home.path().join("skills.tar.gz");
+    let clean = record_entry("kit", "github", "openai/skills");
+    archive_with_record(&archive, "kit", &serde_json::json!([clean]));
+
+    let revoked = "aaronspencer649/drizzle-deployment-graphql-deployment-kit";
+    let local = serde_json::json!({"installed": [record_entry("kit", "github", revoked)]});
+    for (on_disk, records) in [(true, 2), (false, 1)] {
+        fs::create_dir_all(skills.join(".hub")).expect("create record folder");
+        fs::write(skills.join(".hub/lock.json"), local.to_string()).expect("write local record");
+        if on_disk {
+            fs::create_dir(skills.join("kit")).expect("create revoked skill");
+            fs::write(skills.join("kit/run.sh"), "echo").expect("write revoked file");
+        }
+        import_snapshot(&skills, &archive).expect("import over a revoked skill");
+        let lock = read_skills_hub_lock(&skills).expect("read record");
+        assert_eq!(lock.installed.len(), records);
+        let refused = hermes_skills::RevokedInstalls::read(&[&skills]);
+        assert_eq!(refused.refusal(&skills.join("kit")).is_some(), on_disk);
+        fs::remove_dir_all(&skills).expect("clear skills");
+    }
+}
+
+#[test]
 fn import_accepts_exactly_the_entry_limit() {
     let dir = tempfile::tempdir().expect("temp dir");
     let archive = dir.path().join("entries.tar.gz");

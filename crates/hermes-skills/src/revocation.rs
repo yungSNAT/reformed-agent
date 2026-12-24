@@ -232,7 +232,10 @@ fn revoked_entry(root: &Path, entry: &Value) -> Option<RevokedInstall> {
         "" => text("name"),
         path => path,
     };
-    let dir = fs::canonicalize(root.join(folder)).ok()?;
+    // A record written on Windows may hold `\` between the parts of the path.
+    let dir = fs::canonicalize(root.join(folder))
+        .or_else(|_| fs::canonicalize(root.join(folder.replace('\\', "/"))))
+        .ok()?;
     // A record that names the skills folder itself, or one above it, would block every skill.
     (!root.starts_with(&dir)).then(|| RevokedInstall {
         dir,

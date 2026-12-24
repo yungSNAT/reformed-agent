@@ -288,3 +288,11 @@ async fn skills_without_a_usable_record_still_load() {
     assert!(store.load("local").await.unwrap().is_some());
     assert!(store.load("absent").await.unwrap().is_none());
 }
+
+#[test]
+fn a_recorded_path_with_backslashes_is_still_refused() {
+    let record = json!({"installed": [entry("kit", "research\\kit", LISTED)]});
+    let home = skills_home(&["research/kit"], &record.to_string());
+    let revoked = RevokedInstalls::read(&[home.path()]);
+    assert!(revoked.refusal(&home.path().join("research/kit")).is_some());
+}

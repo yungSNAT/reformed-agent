@@ -570,8 +570,8 @@ fn confirm_pristine_skill_removal_from(reader: &mut impl std::io::BufRead, count
 ///
 /// # Errors
 ///
-/// Returns an error when `name` could point at the skills folder itself or outside it, or at a
-/// hidden folder such as `.hub`.
+/// Returns an error when `name` could point at the skills folder itself or outside it, at a hidden
+/// folder such as `.hub`, or at a category that holds other skills.
 fn skill_dir_to_remove(
     skills_dir: &Path,
     name: &str,
@@ -589,14 +589,45 @@ fn skill_dir_to_remove(
         .skip(1)
         .take_while(|dir| *dir != skills_dir)
         .any(Path::is_symlink);
-    if named && !linked {
-        Ok(target)
-    } else {
-        Err(hermes_core::AgentError::Config(format!(
+    if !named || linked {
+        return Err(hermes_core::AgentError::Config(format!(
             "Invalid skill name {name:?}: use a folder inside {} that is not hidden or behind a link",
             skills_dir.display()
-        )))
+        )));
     }
+    if !target.join("SKILL.md").is_file()
+        && !hermes_skills::discover_bundled_skills(&target).is_empty()
+    {
+        return Err(hermes_core::AgentError::Config(format!(
+            "{} is a category that holds other skills, so it was left alone",
+            target.display()
+        )));
+    }
+    Ok(target)
+}
+
+/// The folder that the record `entry` names.
+///
+/// # Errors
+///
+/// Returns an error when that folder is not the skill's own, by its folder name or the name in its
+/// `SKILL.md`, because a record can be edited or imported and could name another skill's folder.
+fn recorded_skill_dir(
+    skills_dir: &Path,
+    entry: &SkillHubInstalledEntry,
+) -> Result<PathBuf, AgentError> {
+    let target = skill_dir_to_remove(skills_dir, &entry.install_path)?;
+    let folder = target.file_name().unwrap_or_default().to_string_lossy();
+    let declared = hermes_skills::read_skill_name(&target.join("SKILL.md"), &folder);
+    if !target.exists() || folder == entry.name || declared == entry.name {
+        return Ok(target);
+    }
+    Err(AgentError::Config(format!(
+        "The record of skill '{}' names the folder of another skill, {}, so it was left alone. Correct the record in {}",
+        entry.name,
+        target.display(),
+        skills_hub_lock_path(skills_dir).display()
+    )))
 }
 
 /// Removes the folder of each record named `name`, or `<skills_dir>/<name>` when there is none, and
@@ -608,7 +639,7 @@ fn uninstall_skill(skills_dir: &Path, name: &str) -> Result<String, AgentError> 
     let mut targets = recorded
         .iter()
         .filter(|entry| entry.name == name)
-        .map(|entry| skill_dir_to_remove(skills_dir, &entry.install_path))
+        .map(|entry| recorded_skill_dir(skills_dir, entry))
         .collect::<Result<Vec<_>, _>>()?;
     if targets.is_empty() {
         targets.push(skill_dir_to_remove(skills_dir, name)?);
@@ -688,7 +719,7 @@ fn install_skill_update(
     entry: &SkillHubInstalledEntry,
     files: &[(String, Bytes)],
 ) -> Result<PathBuf, AgentError> {
-    let target = skill_dir_to_remove(skills_dir, &entry.install_path)?;
+    let target = recorded_skill_dir(skills_dir, entry)?;
     let category = target.parent().unwrap_or(skills_dir);
     std::fs::create_dir_all(category)
         .map_err(|e| skill_io_err("Failed to create", category, e))?;

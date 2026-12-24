@@ -518,10 +518,11 @@ fn check_staged_install_record(stage_root: &Path, skills_dir: &Path) -> Result<(
     }
     let mut kept = read_skills_hub_lock(skills_dir)?.installed;
     kept.retain(|local| {
-        !staged
-            .installed
-            .iter()
-            .any(|entry| entry.install_path == local.install_path)
+        // The import adds to a folder without emptying it, so a revoked skill's files can remain.
+        let revoked = revoked_install(&local.source, &local.identifier, &local.metadata).is_some()
+            && !matches!(skills_dir.join(&local.install_path).try_exists(), Ok(false));
+        let mut imported = staged.installed.iter();
+        revoked || !imported.any(|entry| entry.install_path == local.install_path)
     });
     if kept.is_empty() {
         return Ok(());

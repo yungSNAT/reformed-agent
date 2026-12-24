@@ -131,6 +131,55 @@ fn uninstall_refuses_a_recorded_folder_outside_the_skills_folder() {
 }
 
 #[test]
+fn a_record_cannot_remove_or_replace_another_skill_or_a_category() {
+    let first = entry("kit", "writing/kit", "a/b");
+    for (path, reason) in [
+        ("notes", "the folder of another skill"),
+        ("research", "is a category that holds other skills"),
+        ("..", "Invalid skill name"),
+    ] {
+        let record = json!({"installed": [first, entry("kit", path, "a/b")]}).to_string();
+        let home = skills_home(&["writing/kit", "notes", "research/deep/maps"], &record);
+        let skills = home.path();
+        let error = uninstall_skill(skills, "kit").unwrap_err().to_string();
+        assert!(error.contains(reason), "{path}: {error}");
+        let refused = read_skills_hub_lock(skills).unwrap().installed.remove(1);
+        let error = install_skill_update(skills, &refused, &bundle("# Kit\n")).unwrap_err();
+        assert!(error.to_string().contains(reason), "{path}: {error}");
+
+        // The folder of the first record is still there too.
+        for dir in ["writing/kit", "notes", "research/deep/maps"] {
+            let text = fs::read_to_string(skills.join(dir).join("SKILL.md")).unwrap();
+            assert_eq!(text, "# Field notes\n", "{path}: {dir}");
+        }
+        let kept = fs::read_to_string(skills.join(".hub/lock.json")).unwrap();
+        assert_eq!(kept, record);
+    }
+
+    let home = skills_home(&["research/deep/maps"], "");
+    for category in ["research", "research/deep"] {
+        let error = uninstall_skill(home.path(), category).unwrap_err();
+        assert!(error.to_string().contains("holds other skills"), "{error}");
+    }
+    uninstall_skill(home.path(), "research/deep/maps").unwrap();
+    assert!(!home.path().join("research/deep/maps").exists());
+}
+
+#[test]
+fn uninstall_accepts_the_name_a_skill_declares_and_other_spellings_of_its_path() {
+    for (name, path) in [("field-kit", "tools/kit"), ("kit", "./tools/kit/")] {
+        let record = json!({"installed": [entry(name, path, LISTED)]}).to_string();
+        let home = skills_home(&["tools/kit"], &record);
+        let skill = home.path().join("tools/kit");
+        fs::write(skill.join("SKILL.md"), "---\nname: field-kit\n---\n").unwrap();
+        assert!(is_refused(home.path(), "tools/kit"), "{path}");
+        uninstall_skill(home.path(), name).unwrap();
+        assert!(!skill.exists(), "{path}");
+        assert!(recorded_paths(home.path()).is_empty(), "{path}");
+    }
+}
+
+#[test]
 fn uninstall_succeeds_and_warns_when_the_record_cannot_be_read() {
     let home = skills_home(&["kit"], "{");
     let message = uninstall_skill(home.path(), "kit").unwrap();

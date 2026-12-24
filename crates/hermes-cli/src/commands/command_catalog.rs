@@ -1124,11 +1124,12 @@ fn read_skills_hub_lock(skills_dir: &Path) -> Result<SkillsHubLockFile, AgentErr
         let path = Path::new(&entry.install_path);
         let path = path.strip_prefix(skills_dir).unwrap_or(path);
         let folder = path.to_string_lossy().replace('\\', "/");
+        let folder = folder.trim_start_matches("./").trim_end_matches('/');
         // An older record may lack the path; the skill is then in the folder with its name.
         entry.install_path = if folder.is_empty() {
             entry.name.clone()
         } else {
-            folder
+            folder.to_string()
         };
     }
     Ok(lock)
