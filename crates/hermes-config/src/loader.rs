@@ -47,8 +47,16 @@ where
 {
     serde_path_to_error::deserialize(deserializer).map_err(|err| {
         let message = err.inner().to_string();
-        let fault = safe_parse_fault(&message);
         let path = err.path().to_string();
+        let body = if path == "." {
+            message.as_str()
+        } else {
+            message
+                .strip_prefix(&path)
+                .and_then(|rest| rest.strip_prefix(": "))
+                .unwrap_or(&message)
+        };
+        let fault = safe_parse_fault(body);
         // The path of the whole file is a dot.
         let named = if path == "." {
             fault
