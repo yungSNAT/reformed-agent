@@ -171,6 +171,14 @@ pub fn image_fallback_text(image_url: &str, caption: Option<&str>) -> String {
     }
 }
 
+/// A temporary preview of a streaming turn. Only the gateway commits the final answer.
+pub struct ReplyDraft<'a> {
+    /// Accept ordered text deltas from the agent without blocking it.
+    pub on_chunk: std::sync::Arc<dyn Fn(String) + Send + Sync>,
+    /// Drive ephemeral updates until the handler returns. Safe to drop at any point.
+    pub run: futures::future::BoxFuture<'a, ()>,
+}
+
 /// Trait for platform communication adapters (Telegram, Discord, etc.).
 #[async_trait]
 pub trait PlatformAdapter: Send + Sync {
@@ -179,6 +187,15 @@ pub trait PlatformAdapter: Send + Sync {
 
     /// Stop the platform adapter gracefully.
     async fn stop(&self) -> Result<(), GatewayError>;
+
+    /// Replace the usual streaming anchor and partial sends in a direct chat.
+    fn direct_reply_draft(
+        &self,
+        _chat_id: &str,
+        _thread_id: Option<&str>,
+    ) -> Option<ReplyDraft<'_>> {
+        None
+    }
 
     /// Send a text message to a chat.
     async fn send_message(
@@ -277,6 +294,19 @@ pub trait PlatformAdapter: Send + Sync {
         let content = image_fallback_text(image_url, caption);
         self.send_message(chat_id, &content, Some(ParseMode::Plain))
             .await
+    }
+
+    /// Send an image by URL into a thread when the platform supports it.
+    ///
+    /// Adapters that do not override this ignore the thread.
+    async fn send_image_url_threaded(
+        &self,
+        chat_id: &str,
+        image_url: &str,
+        caption: Option<&str>,
+        _thread_id: Option<&str>,
+    ) -> Result<(), GatewayError> {
+        self.send_image_url(chat_id, image_url, caption).await
     }
 
     /// Delete a previously sent message when the platform supports it.
@@ -599,7 +629,13 @@ mod tests {
             .send_image_url("chat-7", url, Some(" Daily chart "))
             .await
             .unwrap();
-        let sent = adapter.sent.lock().unwrap();
+        adapter
+            .send_image_url_threaded("chat-7", url, Some(" Daily chart "), Some("topic-1"))
+            .await
+            .unwrap();
+        let mut sent = adapter.sent.lock().unwrap();
+        let threaded = sent.pop();
+        assert_eq!(sent.last(), threaded.as_ref());
         assert_eq!(sent.len(), 1, "the fallback must send exactly one message");
         assert_eq!(sent[0].0, "chat-7");
         assert_eq!(sent[0].1, format!("Daily chart\n{url}"));

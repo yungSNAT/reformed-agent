@@ -14,6 +14,7 @@ use hermes_core::errors::GatewayError;
 use hermes_core::traits::{image_fallback_text, ParseMode, PlatformAdapter};
 
 use crate::adapter::{AdapterProxyConfig, BasePlatformAdapter};
+use crate::platforms::unconfirmed::{describe_lost_reply, may_have_arrived};
 
 const QQ_TOKEN_URL: &str = "https://bots.qq.com/app/getAppAccessToken";
 const QQ_API_BASE: &str = "https://api.sgroup.qq.com";
@@ -267,7 +268,7 @@ impl QqBotAdapter {
             .send()
             .await
             .map_err(|e| {
-                GatewayError::SendFailed(format!("QQBot image send request failed: {e}"))
+                GatewayError::SendFailed(describe_lost_reply("QQBot image send request failed", e))
             })?;
         if !resp.status().is_success() {
             let text = resp.text().await.unwrap_or_default();
@@ -358,6 +359,7 @@ impl PlatformAdapter for QqBotAdapter {
 
         match send_result {
             Ok(()) => Ok(()),
+            Err(err) if may_have_arrived(&err) => Err(err),
             Err(err) => {
                 warn!(
                     image_url = %image_url,
@@ -438,9 +440,14 @@ mod tests {
         let img_path = img.to_str().unwrap();
 
         // Closed local port for network errors on upload_local_image and send_image_message.
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
+        let reserved = tokio::net::TcpSocket::new_v4().expect("socket");
+        reserved
+            .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+            .expect("bind");
+        let port = reserved.local_addr().unwrap().port();
+        // macOS drops, not refuses, a connection to a port that is not listening.
+        #[cfg(target_os = "macos")]
+        drop(reserved);
         let closed = make_adapter(format!("http://127.0.0.1:{port}")).await;
         assert!(closed
             .upload_local_image("u1", "/nonexistent/qq.png")

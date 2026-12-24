@@ -1195,6 +1195,78 @@ async fn offline_backup_and_import_round_trip_a_disposable_profile() {
 }
 
 #[tokio::test]
+async fn offline_import_lists_home_files_left_out_because_of_links() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let home = sandbox.path().join("hermes");
+    let outside = sandbox.path().join("dotfiles");
+    for dir in [&home, &outside] {
+        std::fs::create_dir(dir).unwrap();
+    }
+    std::fs::write(outside.join("SKILL.md"), "{}").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        std::fs::write(outside.join("config.yaml"), "{}").unwrap();
+        symlink(outside.join("config.yaml"), home.join("config.yaml")).unwrap();
+        symlink(&outside, home.join("skills")).unwrap();
+    }
+    // Unlike a file link, a junction needs no elevation.
+    #[cfg(windows)]
+    assert!(std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .args([home.join("skills"), outside.clone()])
+        .stdout(std::process::Stdio::null())
+        .status()
+        .unwrap()
+        .success());
+
+    let mut members = vec!["skills/SKILL.md", "desktop_admissions.db", "notes.txt"];
+    if cfg!(unix) {
+        members.insert(0, "config.yaml");
+    }
+    let archive = sandbox.path().join("profile.tar.gz");
+    let file = std::fs::File::create(&archive).unwrap();
+    let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(file, Default::default()));
+    for name in members {
+        let mut header = tar::Header::new_gnu();
+        header.set_mode(0o600);
+        header.set_size(8);
+        tar.append_data(&mut header, format!("hermes/{name}"), &b"archived"[..])
+            .unwrap();
+    }
+    tar.into_inner().unwrap().finish().unwrap();
+
+    let restored = tokio::time::timeout(
+        Duration::from_secs(15),
+        isolated_hermes(sandbox.path())
+            .arg("import")
+            .arg(&archive)
+            .output(),
+    )
+    .await
+    .expect("import timed out")
+    .unwrap();
+    assert!(restored.status.success(), "{restored:?}");
+    let stdout = String::from_utf8_lossy(&restored.stdout);
+    assert!(stdout.contains("Import complete. 1 files"), "{stdout}");
+    assert!(stdout.contains("home files that are links"), "{stdout}");
+    let listed: Vec<_> = stdout
+        .lines()
+        .filter_map(|line| line.strip_prefix("  - "))
+        .collect();
+    let expected: &[&str] = if cfg!(unix) {
+        &["hermes/config.yaml", "hermes/skills/SKILL.md"]
+    } else {
+        &["hermes/skills/SKILL.md"]
+    };
+    assert_eq!(listed, expected);
+    for entry in std::fs::read_dir(&outside).unwrap() {
+        assert_eq!(std::fs::read(entry.unwrap().path()).unwrap(), b"{}");
+    }
+    assert_eq!(std::fs::read(home.join("notes.txt")).unwrap(), b"archived");
+}
+
+#[tokio::test]
 async fn offline_status_reports_route_health_and_local_state() {
     let sandbox = tempfile::tempdir().unwrap();
     let home = sandbox.path().join("hermes");
@@ -1852,4 +1924,42 @@ async fn update_names_the_installed_version_before_an_unreachable_check_fails() 
         "{stderr}"
     );
     assert!(stderr.contains("Update check HTTP error"), "{stderr}");
+}
+
+/// The WhatsApp hints name the command that a default build installs.
+#[tokio::test]
+async fn whatsapp_hints_name_the_installed_command() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let home = sandbox.path().join("hermes");
+    std::fs::create_dir_all(&home).unwrap();
+    let answers = sandbox.path().join("answers");
+    std::fs::write(&answers, "fixture-phone\nfixture-business\nfixture-token\n").unwrap();
+
+    let setup = "Run `reformed whatsapp setup` to configure.";
+    let status = "Run `reformed whatsapp status` to verify.";
+    for (config, action, hint) in [
+        (None, "status", setup),
+        (Some("platforms: {}\n"), "status", setup),
+        (Some("platforms: {}\n"), "setup", status),
+    ] {
+        let path = home.join("config.yaml");
+        match config {
+            Some(text) => std::fs::write(&path, text).unwrap(),
+            None => assert!(!path.exists()),
+        }
+        let output = tokio::time::timeout(
+            QUERY_TIMEOUT,
+            isolated_hermes(sandbox.path())
+                .env("HTTPS_PROXY", "http://127.0.0.1:0")
+                .args(["whatsapp", action])
+                .stdin(std::fs::File::open(&answers).unwrap())
+                .output(),
+        )
+        .await
+        .expect("whatsapp command timed out")
+        .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{output:?}");
+        assert!(stdout.contains(hint), "{config:?} {action}: {stdout}");
+    }
 }

@@ -115,20 +115,7 @@ async fn run_skills_subcommand_via_cli(
             cmd.arg("--extra").arg(extra);
         }
     }
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    cmd.suppress_windows_console();
-    let output = cmd
-        .output()
-        .await
-        .map_err(|e| AgentError::Io(format!("Failed to execute skills command: {}", e)))?;
-    Ok(format_skills_cli_output(
-        output.status.success(),
-        &output.status.to_string(),
-        &output.stdout,
-        &output.stderr,
-    ))
+    skills_cli_runner::run_skills_cli(cmd, invocation.action.as_deref()).await
 }
 
 fn format_skills_cli_output(success: bool, status: &str, stdout: &[u8], stderr: &[u8]) -> String {
@@ -466,47 +453,5 @@ fn set_config_value(app: &mut App, key: &str, value: &str) -> bool {
 mod coverage_gen_commands_command_dispatch_model_skills_config_compress_skills_tools_config;
 
 #[cfg(test)]
-mod skills_tools_config_unit_tests {
-    use super::*;
-    use clap::Parser;
-
-    #[test]
-    fn format_skills_cli_output_covers_failure_without_output() {
-        let out = format_skills_cli_output(false, "exit status: 1", b"", b"");
-        assert_eq!(
-            out,
-            "(exit: exit status: 1)\nCommand failed with status exit status: 1."
-        );
-    }
-
-    #[tokio::test]
-    async fn handle_skills_command_dispatches_invalid_and_cli_subcommands() {
-        let dir = tempfile::tempdir().unwrap();
-        let cfg = dir.path().join("config");
-        std::fs::create_dir_all(&cfg).unwrap();
-        let cli = crate::cli::Cli::try_parse_from([
-            "hermes",
-            "-C",
-            &cfg.display().to_string(),
-            "--ignore-user-config",
-            "--ignore-rules",
-        ])
-        .unwrap();
-        let mut app = App::new(cli).await.unwrap();
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-        app.set_stream_handle(Some(tx.into()));
-
-        assert!(matches!(
-            handle_skills_command(&mut app, &["bogus"]).await,
-            Ok(CommandResult::Handled)
-        ));
-        assert!(matches!(
-            handle_skills_command(
-                &mut app,
-                &["opt-out", "--exact", "nonexistent_zzz_skill_test"]
-            )
-            .await,
-            Ok(CommandResult::Handled)
-        ));
-    }
-}
+#[path = "skills_tools_config_unit_tests.rs"]
+mod skills_tools_config_unit_tests;

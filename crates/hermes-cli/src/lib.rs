@@ -24,7 +24,9 @@ pub mod cloudflare;
 pub mod commands;
 pub mod config_env;
 pub mod copilot_auth;
+pub mod fs_bounded;
 pub mod gateway_launchd;
+pub(crate) mod http_client;
 pub mod kanban;
 pub mod lumio;
 pub mod mcp_config;
@@ -109,7 +111,9 @@ pub fn browser_open_disabled() -> bool {
     })
 }
 
-fn browser_open_command(url: &str) -> std::process::Command {
+/// Build the platform launcher after the caller has checked the browser preference.
+#[must_use]
+pub fn browser_open_command(url: &str) -> std::process::Command {
     #[cfg(target_os = "macos")]
     let mut cmd = std::process::Command::new("open");
     #[cfg(target_os = "linux")]

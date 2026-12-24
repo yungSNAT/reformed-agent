@@ -12,6 +12,9 @@
     )
 )]
 
+mod mcp_selection;
+pub use mcp_selection::resolve_query_tool_schemas;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -109,13 +112,13 @@ fn candidate_toolset_tokens<'a>(canonical: &'a str, original: &'a str) -> Vec<&'
 }
 
 fn platform_bundle_non_core_tools(manager: &ToolsetManager, name: &str) -> Option<Vec<String>> {
-    let resolved = manager.resolve_toolset(name).ok()?;
+    let resolved = manager.resolve_toolset_unfiltered(name).ok()?;
     if !name.starts_with("hermes-") {
         return Some(resolved);
     }
 
     let core: HashSet<String> = manager
-        .resolve_toolset("hermes-cli")
+        .resolve_toolset_unfiltered("hermes-cli")
         .unwrap_or_default()
         .into_iter()
         .collect();
@@ -397,24 +400,29 @@ pub fn resolve_platform_tool_schemas(
     registry: &Arc<ToolRegistry>,
 ) -> Vec<ToolSchema> {
     let gateway = is_mcp_gateway_registered(registry);
-    let mut all_defs = registry.get_definitions();
-    if gateway {
-        all_defs.retain(|schema| !is_mcp_server_tool(registry, &schema.name));
-    }
-    // The registry is a hash map, whose order can change as tools come and
-    // go; a sorted list keeps the provider's cached prefix.
-    all_defs.sort_by(|a, b| a.name.cmp(&b.name));
     let manager = ToolsetManager::new(Arc::clone(registry));
     let (mut allowed, names_registered) =
         requested_tool_names(config, platform, registry, &manager, gateway);
     // Only the default toolsets fall back; configured ones never widen.
-    if !names_registered && !platform_has_custom_toolsets(config, &normalize_platform_key(platform))
+    let mut defs = if !names_registered
+        && !platform_has_custom_toolsets(config, &normalize_platform_key(platform))
     {
+        let mut all_defs = registry.get_definitions();
+        if gateway {
+            all_defs.retain(|schema| !is_mcp_server_tool(registry, &schema.name));
+        }
         allowed = all_defs.iter().map(|schema| schema.name.clone()).collect();
-    }
-    remove_disabled_tools(config, &mut allowed, &manager);
-    all_defs.retain(|schema| allowed.contains(&schema.name));
-    all_defs
+        remove_disabled_tools(config, &mut allowed, &manager);
+        all_defs.retain(|schema| allowed.contains(&schema.name));
+        all_defs
+    } else {
+        remove_disabled_tools(config, &mut allowed, &manager);
+        registry.get_definitions_for_names(&allowed)
+    };
+    // The registry is a hash map, whose order can change as tools come and
+    // go; a sorted list keeps the provider's cached prefix.
+    defs.sort_by(|a, b| a.name.cmp(&b.name));
+    defs
 }
 
 /// Compact tool-definition summary for hooks/transcript metadata.
@@ -428,6 +436,9 @@ pub fn tool_definition_summary(defs: &[ToolSchema]) -> Vec<serde_json::Value> {
         })
         .collect()
 }
+
+#[cfg(test)]
+mod mcp_selection_tests;
 
 #[cfg(test)]
 mod mcp_gateway_tests;
@@ -1233,5 +1244,65 @@ mod tests {
             ]
         );
         assert!(tool_definition_summary(&[]).is_empty());
+    }
+
+    fn register_checked_tool(
+        reg: &ToolRegistry,
+        name: &str,
+        check: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) {
+        let schema = tool_schema(name, name, JsonSchema::new("object"));
+        let handler = Arc::new(NoopTool {
+            schema: schema.clone(),
+        });
+        reg.register(
+            name,
+            name,
+            schema,
+            handler,
+            check,
+            vec![],
+            true,
+            "",
+            "",
+            None,
+        );
+    }
+
+    #[test]
+    fn resolve_platform_tool_schemas_skips_availability_checks_for_unrequested_tools() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let reg = Arc::new(ToolRegistry::new());
+        let cua_checks = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&cua_checks);
+        register_checked_tool(&reg, "terminal", Arc::new(|| true));
+        register_checked_tool(
+            &reg,
+            "computer_use",
+            Arc::new(move || {
+                counter.fetch_add(1, Ordering::SeqCst);
+                true
+            }),
+        );
+        let names = |cfg: &GatewayConfig, plat: &str| -> Vec<String> {
+            resolve_platform_tool_schemas(cfg, plat, &reg)
+                .into_iter()
+                .map(|s| s.name)
+                .collect()
+        };
+        assert_eq!(names(&GatewayConfig::default(), "cron"), ["terminal"]);
+        assert_eq!(cua_checks.load(Ordering::SeqCst), 0);
+
+        let mut disabled = GatewayConfig::default();
+        disabled.agent.disabled_toolsets = vec!["computer_use".into()];
+        assert_eq!(names(&disabled, "cron"), ["terminal"]);
+        assert_eq!(cua_checks.load(Ordering::SeqCst), 0);
+
+        let mut cfg = GatewayConfig::default();
+        cfg.platform_toolsets
+            .insert("cli".into(), vec!["computer_use".into()]);
+        assert_eq!(names(&cfg, "cli"), ["computer_use"]);
+        assert!(cua_checks.load(Ordering::SeqCst) >= 1);
     }
 }

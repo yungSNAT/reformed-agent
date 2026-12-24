@@ -1,5 +1,4 @@
 use super::*;
-use async_trait::async_trait;
 use hermes_config::session::SessionConfig;
 use std::sync::Mutex;
 
@@ -97,69 +96,6 @@ async fn smart_model_routing_requires_a_configured_model() {
     );
 }
 
-struct UsageContractAdapter {
-    messages: Arc<Mutex<Vec<(String, String)>>>,
-}
-
-#[async_trait]
-impl PlatformAdapter for UsageContractAdapter {
-    async fn start(&self) -> Result<(), GatewayError> {
-        Ok(())
-    }
-
-    async fn stop(&self) -> Result<(), GatewayError> {
-        Ok(())
-    }
-
-    async fn send_message(
-        &self,
-        chat_id: &str,
-        text: &str,
-        _parse_mode: Option<ParseMode>,
-    ) -> Result<(), GatewayError> {
-        self.messages
-            .lock()
-            .unwrap()
-            .push((chat_id.to_string(), text.to_string()));
-        Ok(())
-    }
-
-    async fn edit_message(
-        &self,
-        _chat_id: &str,
-        _message_id: &str,
-        _text: &str,
-    ) -> Result<(), GatewayError> {
-        Ok(())
-    }
-
-    async fn send_file(
-        &self,
-        _chat_id: &str,
-        _file_path: &str,
-        _caption: Option<&str>,
-    ) -> Result<(), GatewayError> {
-        Ok(())
-    }
-
-    async fn send_image_url(
-        &self,
-        _chat_id: &str,
-        _image_url: &str,
-        _caption: Option<&str>,
-    ) -> Result<(), GatewayError> {
-        Ok(())
-    }
-
-    fn is_running(&self) -> bool {
-        true
-    }
-
-    fn platform_name(&self) -> &str {
-        "test"
-    }
-}
-
 fn usage_incoming(
     platform: &str,
     chat_id: &str,
@@ -207,7 +143,7 @@ async fn usage_gateway(
     for platform in ["test", "slack", "ntfy"] {
         gw.register_adapter(
             platform,
-            Arc::new(UsageContractAdapter {
+            Arc::new(super::tests::TestAdapter {
                 messages: sent.clone(),
             }),
         )

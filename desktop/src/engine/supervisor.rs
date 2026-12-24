@@ -34,16 +34,19 @@ use super::policy::SystemClock;
 use super::token::Token;
 use super::words::span;
 
+mod attach_loop;
+
 /// Interval for checking whether a child exited even if its stdout pipe stayed open.
 const POLL: Duration = Duration::from_millis(250);
 
 const STOPPED_CLOSING: &str = "The engine was stopped because the app is closing.";
-const STOPPED_VOLATILE: &str = "The private engine could not claim durable prompt storage and was stopped to avoid dropping queued prompts. Close any other gateway or connect to it directly in Gateway settings.";
+const STOPPED_VOLATILE: &str = "The private engine could not claim durable prompt storage and was stopped to avoid dropping queued prompts. Stop any other gateway for this profile with `reformed gateway stop`, then reopen the app.";
 
 /// Signals delivered to the supervisor thread by the app, output pumps, and readiness probes.
 #[derive(Debug)]
 pub enum Event {
     Stop,
+    Connected(u64),
     Lost(u64),
     Ready(u64, u16),
     Durable(u64, DurableStatus),
@@ -107,17 +110,21 @@ impl Supervisor {
         clock: Arc<dyn Clock>,
         on_change: Arc<dyn Fn(&EngineState) + Send + Sync>,
     ) -> Self {
+        Self::spawn(on_change, move |inbox, events, shared| {
+            supervise(&config, &*clock, inbox, events, shared);
+        })
+    }
+
+    /// Runs `body` on the supervisor OS thread with its event inbox and observable state.
+    fn spawn(
+        on_change: Arc<dyn Fn(&EngineState) + Send + Sync>,
+        body: impl FnOnce(&Receiver<Event>, &Sender<Event>, &Shared) + Send + 'static,
+    ) -> Self {
         let (events, inbox) = channel();
-        let (state_tx, _) = watch::channel(EngineState::Starting);
-        let shared = Arc::new(Shared {
-            state: state_tx,
-            on_change,
-        });
-        let thread_shared = Arc::clone(&shared);
-        let thread_events = events.clone();
-        let thread = thread::spawn(move || {
-            supervise(&config, &*clock, &inbox, &thread_events, &thread_shared);
-        });
+        let (state, _) = watch::channel(EngineState::Starting);
+        let shared = Arc::new(Shared { state, on_change });
+        let (thread_shared, thread_events) = (Arc::clone(&shared), events.clone());
+        let thread = thread::spawn(move || body(&inbox, &thread_events, &thread_shared));
         Self {
             events,
             shared,
@@ -129,6 +136,11 @@ impl Supervisor {
     #[must_use]
     pub fn state(&self) -> EngineState {
         self.shared.current()
+    }
+
+    /// Starts measuring uptime after the shared gateway client has finished hydration.
+    pub(crate) fn connection_established(&self, run: u64) {
+        let _ = self.events.send(Event::Connected(run));
     }
 
     /// Reports that the single WebSocket connection to `run` ended; stale runs are ignored.
@@ -237,7 +249,8 @@ fn attempt(
     shared: &Shared,
     run: u64,
 ) -> Result<(Outcome, Duration), Outcome> {
-    match probe_version(config).map_err(fatal_start)? {
+    match probe_version(config, inbox).map_err(fatal_start)? {
+        Probe::Stop => return Err(Outcome::Stop),
         Probe::Match => {}
         Probe::Refused(reason) => return Err(Outcome::Fatal(reason)),
         Probe::NoAnswer(reason) => return Ok((Outcome::Exited(reason), Duration::ZERO)),
@@ -496,6 +509,7 @@ fn step_running_event(
         }
         Event::Ready(_, _)
         | Event::Durable(_, _)
+        | Event::Connected(_)
         | Event::Closed(_)
         | Event::Lost(_)
         | Event::Volatile(_) => WatchStep::KeepWaiting,

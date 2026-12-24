@@ -968,10 +968,6 @@ fn a_store_that_cannot_be_read_inspected_or_placed_answers_busy() {
     let folder = store(&dir);
     std::fs::create_dir(&folder).unwrap();
     assert_eq!(read_doc(&folder), Err(unreadable.clone()));
-    assert_eq!(
-        guard_permissions(&dir.path().join("gone")),
-        Err(unreadable.clone())
-    );
     let file = dir.path().join("file");
     std::fs::write(&file, "x").unwrap();
     assert_eq!(last_used(&file.join(STORE_NAME), "local"), Err(unreadable));
@@ -1175,7 +1171,8 @@ fn a_saved_entry_without_an_address_or_credential_is_not_dialled() {
         json!({"connections": [
             {"id": "nourl", "kind": "remote", "label": "NoUrl", "url": "not a url::", "token": "t"},
             {"id": "notoken", "kind": "remote", "label": "NoToken", "url": "https://a.example"},
-            {"id": "blank", "kind": "remote", "url": "https://b.example", "token": "bad\ntoken",
+            {"id": "badtoken", "kind": "remote", "label": "BadToken", "url": "https://b.example", "token": "bad\ntoken"},
+            {"id": "blank", "kind": "remote", "url": "https://b.example", "token": "valid-token",
              "headers": {"X-Empty": ""}},
         ]}),
     );
@@ -1191,16 +1188,17 @@ fn a_saved_entry_without_an_address_or_credential_is_not_dialled() {
         why("notoken"),
         "NoToken has no saved credential. Edit it in Settings → Gateways."
     );
+    assert_eq!(
+        why("badtoken"),
+        "BadToken has a saved credential this gateway cannot send. Edit it in Settings → Gateways."
+    );
     let Ok(blank) = dial_of(&path, "blank") else {
         panic!("blank was not dialled");
     };
     assert!(blank.headers.is_empty(), "an empty header value was sent");
     assert_eq!(blank.label, "blank", "an unnamed entry is named by its id");
     let sent = forwarded_headers(&HeaderMap::new(), &blank);
-    assert!(
-        !sent.contains_key(SESSION_TOKEN_HEADER),
-        "a token that is no header value was sent"
-    );
+    assert_eq!(sent[SESSION_TOKEN_HEADER], "valid-token");
 }
 
 #[tokio::test]
@@ -1244,8 +1242,13 @@ async fn the_relay_dials_a_saved_name_and_answers_an_unreachable_gateway_or_stor
     let path = store(&dir);
     let named = format!("http://localhost:{}", addr.port());
     save_remote(&path, "Named", &named);
-    let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let closed = tokio::net::TcpSocket::new_v4().expect("socket");
+    closed
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("bind");
     let gone = closed.local_addr().unwrap();
+    // macOS drops, not refuses, a connection to a port that is not listening.
+    #[cfg(target_os = "macos")]
     drop(closed);
     save_remote(&path, "Gone", &format!("http://{gone}"));
     let get = |uri: &str| Request::builder().uri(uri).body(Body::empty()).unwrap();

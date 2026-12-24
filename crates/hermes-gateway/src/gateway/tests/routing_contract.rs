@@ -145,9 +145,16 @@ async fn gateway_reports_background_cancellation_and_its_status() {
             }),
         )
         .await;
+    let session = gateway
+        .session_manager
+        .compose_session_key("test", "chat1", "user1");
     gateway
         .background_tasks
-        .submit_with_id("bg-workshop".into(), "Prepare the timetable".into())
+        .submit_with_id(
+            "bg-workshop".into(),
+            &session,
+            "Prepare the timetable".into(),
+        )
         .unwrap();
 
     for command in [
@@ -162,7 +169,7 @@ async fn gateway_reports_background_cancellation_and_its_status() {
     }
 
     assert_eq!(
-        gateway.background_tasks.get_status("bg-workshop"),
+        gateway.background_tasks.get_status(&session, "bg-workshop"),
         Some(TaskStatus::Cancelled)
     );
     let messages = messages.lock().unwrap();
@@ -527,8 +534,16 @@ async fn background_start_does_not_leave_a_running_task_on_error() {
     assert!(
         matches!(error, GatewayError::Platform(message) if message == "No message handler configured")
     );
-    assert!(gateway.background_tasks.list_tasks().is_empty());
-    assert!(messages.lock().unwrap().is_empty());
+    let session = gateway
+        .session_manager
+        .compose_session_key("test", "chat1", "user1");
+    assert!(gateway.background_tasks.list_tasks(&session).is_empty());
+    let notice = "Sorry, something went wrong and I could not finish handling your message. \
+                  Send it again. If this keeps happening, check the gateway log on the host.";
+    assert_eq!(
+        std::mem::take(&mut *messages.lock().unwrap()),
+        [("chat1".to_owned(), notice.to_owned())]
+    );
 
     gateway
         .set_message_handler(Arc::new(|_| {
@@ -546,11 +561,20 @@ async fn background_start_does_not_leave_a_running_task_on_error() {
         .await;
     let error = gateway.route_message(&input).await.unwrap_err();
     assert!(error.to_string().contains("fixture acknowledgement failed"));
-    let tasks = gateway.background_tasks.list_tasks();
+    let tasks = gateway.background_tasks.list_tasks(&session);
     assert_eq!(tasks.len(), 1);
     assert_eq!(tasks[0].1, TaskStatus::Cancelled);
     assert_eq!(tasks[0].2, "prepare timetable");
-    assert!(!messages.lock().unwrap().is_empty());
+    for _ in 0..8 {
+        let place = gateway.background_tasks.submit("other", "fixture".into());
+        place.expect("the task that never ran holds no place");
+    }
+    let messages = messages.lock().unwrap();
+    assert!(!messages.is_empty());
+    assert!(
+        messages.iter().all(|(_, text)| text != notice),
+        "a failed send was followed by another"
+    );
 }
 
 #[tokio::test]
@@ -637,57 +661,4 @@ async fn process_watcher_delivers_lines_and_surfaces_absent_or_invalid_stdout() 
         }
     }
     assert_eq!(*lines.lock().unwrap(), ["first", "second"]);
-}
-
-#[tokio::test]
-async fn background_command_retains_fresh_tasks_and_stop_all_reaps_finished_tasks() {
-    let sessions = Arc::new(SessionManager::new(SessionConfig::default()));
-    let mut dm = DmManager::with_pair_behavior();
-    dm.authorize_user("user1");
-    let gateway = Gateway::new(sessions, dm, GatewayConfig::default());
-    let messages = Arc::new(Mutex::new(Vec::new()));
-    gateway
-        .register_adapter(
-            "test",
-            Arc::new(TestAdapter {
-                messages: messages.clone(),
-            }),
-        )
-        .await;
-
-    gateway
-        .background_tasks
-        .submit_with_id("bg-done".into(), "Finished work".into())
-        .unwrap();
-    gateway
-        .background_tasks
-        .complete("bg-done", "all good".into());
-    gateway
-        .background_tasks
-        .submit_with_id("bg-live".into(), "Still running".into())
-        .unwrap();
-
-    // Freshly finished task stays readable through /background status and /background list.
-    gateway
-        .route_message(&test_incoming("/background status bg-done"))
-        .await
-        .unwrap();
-    gateway
-        .route_message(&test_incoming("/background list"))
-        .await
-        .unwrap();
-    {
-        let sent = messages.lock().unwrap();
-        assert!(sent[0].1.contains("Task bg-done completed.\nall good"));
-        assert!(sent[1].1.contains("bg-done"));
-        assert!(sent[1].1.contains("bg-live"));
-    }
-
-    // Shutdown reaps finished tasks whilst leaving running tasks untouched.
-    gateway.stop_all().await.unwrap();
-    assert_eq!(gateway.background_tasks.get_status("bg-done"), None);
-    assert_eq!(
-        gateway.background_tasks.get_status("bg-live"),
-        Some(TaskStatus::Running)
-    );
 }

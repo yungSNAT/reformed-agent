@@ -375,8 +375,12 @@ async fn pinned_resource_client_prevents_dns_rebinding_and_preserves_host_header
 
 #[tokio::test]
 async fn http_probe_refused_sse_post_eof_overflow_and_error_body_cap() {
-    let dead = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dead = tokio::net::TcpSocket::new_v4().expect("socket");
+    dead.bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("bind");
     let dead_url = format!("http://{}/mcp", dead.local_addr().unwrap());
+    // macOS drops, not refuses, a connection to a port that is not listening.
+    #[cfg(target_os = "macos")]
     drop(dead);
     let mut t_dead = HttpTransport::new(&dead_url, None);
     assert!(matches!(

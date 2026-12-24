@@ -388,6 +388,69 @@ fn tool_dispatch_accounts_for_errors_and_keeps_valid_results() {
     assert_eq!(errors[0].error, results[0].content);
 }
 
+/// A stop ends the batch: a call that has not started never runs.
+#[tokio::test]
+async fn a_stop_skips_the_calls_that_have_not_started() {
+    let interrupt = crate::interrupt::InterruptController::new();
+    let stop = interrupt.clone();
+    let mut registry = ToolRegistry::new();
+    registry.register(
+        "fixture_stop",
+        ToolSchema::new("fixture_stop", "Test tool", JsonSchema::new("object")),
+        Arc::new(move |_args| {
+            stop.interrupt(None);
+            Ok("ran".into())
+        }),
+    );
+    let mut config = AgentConfig {
+        isolated: true,
+        skip_memory: true,
+        skip_context_files: true,
+        ..Default::default()
+    };
+    let _home = isolate_route_learning_home(&mut config);
+    let agent = AgentLoop::with_interrupt(
+        config,
+        Arc::new(registry),
+        Arc::new(DummyProvider),
+        interrupt,
+    );
+    let calls = ["first", "second"].map(|id| ToolCall {
+        id: id.into(),
+        function: hermes_core::FunctionCall {
+            name: "fixture_stop".into(),
+            arguments: "{}".into(),
+        },
+        extra_content: None,
+    });
+    let mut errors = Vec::new();
+    let results = agent
+        .execute_tool_calls(
+            &calls,
+            1,
+            1,
+            &[],
+            false,
+            None,
+            None,
+            usize::MAX,
+            &mut errors,
+        )
+        .await;
+    let results: Vec<_> = results
+        .iter()
+        .map(|r| (r.tool_call_id.as_str(), r.is_error, r.content.as_str()))
+        .collect();
+    assert_eq!(
+        results,
+        [
+            ("first", false, "ran"),
+            ("second", true, "Not run: this turn was stopped first."),
+        ]
+    );
+    assert!(errors.is_empty());
+}
+
 /// The kanban tools refuse every call below the top level, so a delegated
 /// child is not offered them, inherited from its parent or not.
 #[test]

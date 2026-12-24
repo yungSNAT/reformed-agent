@@ -48,14 +48,23 @@ fn enter_with_input_and_timeout(test: &str, input: &[u8], timeout: Duration) -> 
         return true;
     }
 
-    let root = tempfile::tempdir().expect("isolated profile");
+    let profile = &mut tempfile::Builder::new();
+    let dirs = &mut std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        // A group-writable ancestor rightly disqualifies implicit editors.
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        profile.permissions(std::fs::Permissions::from_mode(0o700));
+        dirs.mode(0o700);
+    }
+    let root = profile.tempdir().expect("isolated profile");
     let home = root.path().join("home");
     let managed = root.path().join("managed");
     let appdata = root.path().join("appdata");
     let localappdata = root.path().join("localappdata");
     let temp = root.path().join("tmp");
     for dir in [&home, &managed, &appdata, &localappdata, &temp] {
-        std::fs::create_dir(dir).expect("isolated profile directory");
+        dirs.create(dir).expect("isolated profile directory");
     }
     let executable = env::current_dir()
         .expect("test working directory")

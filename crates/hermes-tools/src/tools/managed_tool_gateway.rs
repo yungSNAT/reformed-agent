@@ -24,8 +24,15 @@ use hermes_core::{tool_schema, JsonSchema, ToolError, ToolHandler, ToolSchema};
 
 use hermes_config::managed_gateway::{resolve_managed_tool_gateway, ResolveOptions};
 
+use crate::tts_streaming::http_guard::{
+    finish_client_builder, hardened_client_builder, read_bounded_error_text, read_bounded_text,
+    validate_gateway_endpoint_url, DEFAULT_CONNECT_TIMEOUT, MAX_ERROR_BODY_BYTES,
+    MAX_GATEWAY_RESPONSE_BYTES,
+};
+
 const GATEWAY_URL_ENV: &str = "HERMES_MANAGED_TOOL_GATEWAY_URL";
 const GATEWAY_TOKEN_ENV: &str = "HERMES_MANAGED_TOOL_GATEWAY_TOKEN";
+const GATEWAY_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub struct ManagedToolGatewayHandler;
 
@@ -38,7 +45,7 @@ struct ResolvedTransport {
 impl ManagedToolGatewayHandler {
     fn resolve_transport(vendor: Option<&str>) -> Option<ResolvedTransport> {
         if let Ok(url) = std::env::var(GATEWAY_URL_ENV) {
-            let trimmed = url.trim().trim_end_matches('/');
+            let trimmed = url.trim_matches(' ').trim_end_matches('/');
             if !trimmed.is_empty() {
                 let token = std::env::var(GATEWAY_TOKEN_ENV)
                     .ok()
@@ -76,66 +83,12 @@ impl ToolHandler for ManagedToolGatewayHandler {
             .map(str::trim)
             .filter(|s| !s.is_empty());
 
-        let transport = match Self::resolve_transport(vendor) {
-            Some(t) => t,
-            None => {
-                return Ok(json!({
-                    "status": "unconfigured",
-                    "tool": target_tool,
-                    "hint": format!(
-                        "Set {GATEWAY_URL_ENV} to the base URL of a managed gateway that accepts \
-                         POST /invoke (JSON body: {{tool, args}}), or pass a 'vendor' parameter \
-                         and enable HERMES_ENABLE_NOUS_MANAGED_TOOLS with a Nous access token."
-                    ),
-                })
-                .to_string());
-            }
+        let Some(transport) = Self::resolve_transport(vendor) else {
+            return Ok(unconfigured_response(target_tool));
         };
 
-        let url = format!("{}/invoke", transport.base_url);
         let args = params.get("args").cloned().unwrap_or_else(|| json!({}));
-        let body = json!({ "tool": target_tool, "args": args });
-
-        let client =
-            build_http_client(reqwest::Client::builder().timeout(Duration::from_secs(120)))?;
-
-        let mut req = client.post(&url).json(&body);
-        if let Some(tok) = &transport.bearer {
-            req = req.bearer_auth(tok);
-        }
-
-        let resp = req.send().await.map_err(|e| {
-            ToolError::ExecutionFailed(format!("managed_tool_gateway request: {e}"))
-        })?;
-
-        let status = resp.status();
-        let text = resp
-            .text()
-            .await
-            .map_err(|e| ToolError::ExecutionFailed(format!("managed_tool_gateway body: {e}")))?;
-
-        if !status.is_success() {
-            let mut err = json!({
-                "status": "upstream_error",
-                "http_status": status.as_u16(),
-                "tool": target_tool,
-                "body": text,
-            });
-            if let Some(v) = transport.via_vendor {
-                err["vendor"] = json!(v);
-            }
-            return Ok(err.to_string());
-        }
-
-        let mut payload = json!({
-            "status": "delegated",
-            "tool": target_tool,
-            "result": serde_json::from_str::<Value>(&text).unwrap_or(json!(text)),
-        });
-        if let Some(v) = transport.via_vendor {
-            payload["vendor"] = json!(v);
-        }
-        Ok(payload.to_string())
+        dispatch_gateway_request(target_tool, args, transport).await
     }
 
     fn schema(&self) -> ToolSchema {
@@ -157,10 +110,93 @@ impl ToolHandler for ManagedToolGatewayHandler {
     }
 }
 
+fn unconfigured_response(target_tool: &str) -> String {
+    json!({
+        "status": "unconfigured",
+        "tool": target_tool,
+        "hint": format!(
+            "Set {GATEWAY_URL_ENV} to the base URL of a managed gateway that accepts \
+             POST /invoke (JSON body: {{tool, args}}), or pass a 'vendor' parameter \
+             and enable HERMES_ENABLE_NOUS_MANAGED_TOOLS with a Nous access token."
+        ),
+    })
+    .to_string()
+}
+
+fn attach_vendor_and_serialize(mut payload: Value, via_vendor: Option<String>) -> String {
+    if let Some(vendor) = via_vendor {
+        payload["vendor"] = json!(vendor);
+    }
+    payload.to_string()
+}
+
+async fn handle_gateway_response(
+    resp: reqwest::Response,
+    target_tool: &str,
+    transport: ResolvedTransport,
+) -> Result<String, ToolError> {
+    let status = resp.status();
+    if status.is_redirection() {
+        return Err(ToolError::ExecutionFailed(format!(
+            "managed_tool_gateway refused redirect HTTP {}",
+            status.as_u16()
+        )));
+    }
+    if !status.is_success() {
+        let text =
+            read_bounded_error_text(resp, MAX_ERROR_BODY_BYTES, transport.bearer.as_deref()).await;
+        let err = json!({
+            "status": "upstream_error",
+            "http_status": status.as_u16(),
+            "tool": target_tool,
+            "body": text,
+        });
+        return Ok(attach_vendor_and_serialize(err, transport.via_vendor));
+    }
+    let text = read_bounded_text(
+        resp,
+        MAX_GATEWAY_RESPONSE_BYTES,
+        "managed_tool_gateway body",
+    )
+    .await?;
+    let payload = json!({
+        "status": "delegated",
+        "tool": target_tool,
+        "result": serde_json::from_str::<Value>(&text).unwrap_or(json!(text)),
+    });
+    Ok(attach_vendor_and_serialize(payload, transport.via_vendor))
+}
+
+async fn dispatch_gateway_request(
+    target_tool: &str,
+    args: Value,
+    transport: ResolvedTransport,
+) -> Result<String, ToolError> {
+    let endpoint = validate_gateway_endpoint_url(&transport.base_url, "managed_tool_gateway")?;
+    let url = format!("{}/invoke", endpoint.url.as_str().trim_end_matches('/'));
+    let body = json!({ "tool": target_tool, "args": args });
+    let builder = hardened_client_builder(
+        endpoint.is_loopback_http,
+        DEFAULT_CONNECT_TIMEOUT,
+        GATEWAY_REQUEST_TIMEOUT,
+    );
+    let client = build_http_client(builder)?;
+
+    let mut req = client.post(&url).json(&body);
+    if let Some(tok) = &transport.bearer {
+        req = req.bearer_auth(tok);
+    }
+    let resp = req.send().await.map_err(|err| {
+        ToolError::ExecutionFailed(format!(
+            "managed_tool_gateway request: {}",
+            err.without_url()
+        ))
+    })?;
+    handle_gateway_response(resp, target_tool, transport).await
+}
+
 fn build_http_client(builder: reqwest::ClientBuilder) -> Result<reqwest::Client, ToolError> {
-    builder
-        .build()
-        .map_err(|e| ToolError::ExecutionFailed(format!("http client: {e}")))
+    finish_client_builder(builder)
 }
 
 #[cfg(test)]
@@ -291,8 +327,13 @@ mod tests {
         assert!(unconf.contains("\"unconfigured\""));
 
         // Exercises default args + req.send() error against a closed local port.
-        let closed = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let closed = tokio::net::TcpSocket::new_v4().expect("socket");
+        closed
+            .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+            .expect("bind");
         let closed_port = closed.local_addr().expect("addr").port();
+        // macOS drops, not refuses, a connection to a port that is not listening.
+        #[cfg(target_os = "macos")]
         drop(closed);
         std::env::set_var(GATEWAY_URL_ENV, format!("http://127.0.0.1:{closed_port}"));
         let send_err = h.execute(json!({"tool": "ping"})).await.unwrap_err();
@@ -341,3 +382,7 @@ mod tests {
         std::env::remove_var(TEST_KEY);
     }
 }
+
+#[cfg(test)]
+#[path = "managed_tool_gateway_sec_tests.rs"]
+mod sec_tests;

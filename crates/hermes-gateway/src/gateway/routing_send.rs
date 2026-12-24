@@ -36,21 +36,27 @@ impl Gateway {
         let reply_thread_id = Self::reply_thread_id(incoming);
         let mut notes = Vec::new();
         let response_result = if streaming {
-            // The anchor and stream updates preview the reply. Only the final send commits it.
-            if let Err(e) = self
-                .send_message_with_options(
-                    &incoming.platform,
-                    &incoming.chat_id,
-                    "...",
-                    None,
-                    SendMessageOptions::non_conversational_threaded(reply_thread_id),
-                )
-                .await
-            {
-                self.reply_finish(pending_reply, fence).await;
-                return Err(e);
+            let adapter = self.get_adapter(&incoming.platform).await;
+            let draft = adapter
+                .as_ref()
+                .filter(|_| incoming.is_dm)
+                .and_then(|a| a.direct_reply_draft(&incoming.chat_id, reply_thread_id));
+            if draft.is_none() {
+                if let Err(e) = self
+                    .send_message_with_options(
+                        &incoming.platform,
+                        &incoming.chat_id,
+                        "...",
+                        None,
+                        SendMessageOptions::non_conversational_threaded(reply_thread_id),
+                    )
+                    .await
+                {
+                    self.reply_finish(pending_reply, fence).await;
+                    return Err(e);
+                }
             }
-            self.stream_agent_reply(incoming, messages, runtime_context, &mut notes)
+            self.stream_agent_reply(incoming, messages, runtime_context, &mut notes, draft)
                 .await
         } else {
             let Some(result) = self
@@ -102,14 +108,22 @@ impl Gateway {
         if !streaming || !response.trim().is_empty() {
             self.reply_begin_send_fenced(pending_reply.as_ref(), &response, fence.clone())
                 .await?;
-            self.send_notify_message_threaded(
-                &incoming.platform,
-                &incoming.chat_id,
-                &response,
-                None,
-                reply_thread_id,
-            )
-            .await?;
+            let sent = self
+                .send_notify_message_threaded(
+                    &incoming.platform,
+                    &incoming.chat_id,
+                    &response,
+                    None,
+                    reply_thread_id,
+                )
+                .await;
+            if let Err(error) = sent {
+                // A restart sends a kept reply again.
+                if may_have_arrived(&error) {
+                    self.reply_finish(pending_reply, fence).await;
+                }
+                return Err(error);
+            }
         }
         self.reply_finish(pending_reply, fence).await;
         self.flush_post_delivery_messages(
@@ -143,7 +157,17 @@ impl Gateway {
         messages: Vec<Message>,
         context: GatewayRuntimeContext,
         notes: &mut Vec<String>,
+        draft: Option<hermes_core::traits::ReplyDraft<'_>>,
     ) -> Result<String, GatewayError> {
+        if let Some(draft) = draft {
+            let reply = self.run_streaming_handler(messages, context, notes, draft.on_chunk);
+            tokio::pin!(reply);
+            return tokio::select! {
+                biased;
+                response = &mut reply => response,
+                () = draft.run => reply.await,
+            };
+        }
         let stream_handle = self
             .stream_manager
             .start_stream(&incoming.platform, &incoming.chat_id)
@@ -178,8 +202,22 @@ impl Gateway {
             });
         });
 
+        let result = self
+            .run_streaming_handler(messages, context, notes, on_chunk)
+            .await;
+        self.stream_manager.finish_stream(&stream_id).await;
+        result
+    }
+
+    async fn run_streaming_handler(
+        &self,
+        messages: Vec<Message>,
+        context: GatewayRuntimeContext,
+        notes: &mut Vec<String>,
+        on_chunk: Arc<dyn Fn(String) + Send + Sync>,
+    ) -> Result<String, GatewayError> {
         let contextual = self.streaming_handler_with_context.read().await.clone();
-        let result = if let Some(handler) = contextual {
+        if let Some(handler) = contextual {
             let input = self
                 .handler_messages(messages, &context, false, notes)
                 .await;
@@ -198,9 +236,7 @@ impl Gateway {
                     "No streaming handler configured".into(),
                 )),
             }
-        };
-        self.stream_manager.finish_stream(&stream_id).await;
-        result
+        }
     }
 
     async fn handler_messages(
@@ -591,7 +627,7 @@ impl Gateway {
         let messages = self.session_manager.get_messages(session_key).await;
         let running_tasks = self
             .background_tasks
-            .list_tasks()
+            .list_tasks(session_key)
             .into_iter()
             .filter(|(_, status, _)| *status == TaskStatus::Running)
             .count();
@@ -645,11 +681,9 @@ impl Gateway {
         browser: Option<BrowserLease>,
         generation: &SessionGeneration,
     ) -> Result<bool, GatewayError> {
-        self.background_tasks
-            .cleanup(crate::background::DEFAULT_TASK_RETENTION);
         let trimmed = prompt.trim();
         if trimmed.eq_ignore_ascii_case("list") {
-            let tasks = self.background_tasks.list_tasks();
+            let tasks = self.background_tasks.list_tasks(session_key);
             let summary = if tasks.is_empty() {
                 "No background tasks.".to_string()
             } else {
@@ -664,7 +698,7 @@ impl Gateway {
             return Ok(true);
         }
         if let Some(task_id) = trimmed.strip_prefix("cancel ").map(str::trim) {
-            let ok = self.background_tasks.cancel(task_id);
+            let ok = self.background_tasks.cancel(session_key, task_id);
             let msg = if ok {
                 format!("Cancelled background task {}", task_id)
             } else {
@@ -675,12 +709,12 @@ impl Gateway {
             return Ok(true);
         }
         if let Some(task_id) = trimmed.strip_prefix("status ").map(str::trim) {
-            let msg = match self.background_tasks.get_status(task_id) {
+            let msg = match self.background_tasks.get_status(session_key, task_id) {
                 Some(TaskStatus::Running) => format!("Task {} is running", task_id),
                 Some(TaskStatus::Completed) => {
                     let result = self
                         .background_tasks
-                        .get_result(task_id)
+                        .get_result(session_key, task_id)
                         .unwrap_or_default();
                     format!("Task {} completed.\n{}", task_id, result)
                 }
@@ -710,9 +744,14 @@ impl Gateway {
         } else {
             Self::python_async_task_id("bg")
         };
-        self.background_tasks
-            .submit_with_id(task_id.clone(), trimmed.to_string())
-            .map_err(GatewayError::Platform)?;
+        if let Err(reply) =
+            self.background_tasks
+                .submit_with_id(task_id.clone(), session_key, trimmed.to_string())
+        {
+            self.send_message(&incoming.platform, &incoming.chat_id, &reply, None)
+                .await?;
+            return Ok(true);
+        }
 
         let preview = Self::gateway_command_preview(trimmed);
         let ack = if isolated_context {
@@ -725,8 +764,10 @@ impl Gateway {
         };
         self.send_message(&incoming.platform, &incoming.chat_id, &ack, None)
             .await
-            .inspect_err(|_| {
-                self.background_tasks.cancel(&task_id);
+            .inspect_err(|error| {
+                self.background_tasks.cancel(session_key, &task_id);
+                // No run will start, so this frees the cancelled task's place.
+                self.background_tasks.fail(&task_id, error.to_string());
             })?;
         let manager = self.background_tasks.clone();
         let task_id_for_task = task_id.clone();
@@ -759,20 +800,36 @@ impl Gateway {
         } else {
             vec![Message::user(trimmed)]
         };
-        let runtime_context = self
+        let mut runtime_context = self
             .build_runtime_context(incoming, session_key, browser, generation)
             .await;
+        if let Some(control) = &mut runtime_context.busy_control {
+            control.background_task = Some((manager.clone(), task_id.clone()));
+        }
         tokio::spawn(async move {
-            let result = if let Some(handler) = context_handler {
-                handler(original_messages, runtime_context).await
-            } else {
-                let handler = legacy_handler.expect("message handler checked before submission");
-                handler(original_messages).await
+            let run = async move {
+                if let Some(handler) = context_handler {
+                    handler(original_messages, runtime_context).await
+                } else {
+                    let handler =
+                        legacy_handler.expect("message handler checked before submission");
+                    handler(original_messages).await
+                }
             };
+            // A run that panics has ended too, and must not keep its place.
+            let run = std::panic::AssertUnwindSafe(run);
+            let result = futures::FutureExt::catch_unwind(run)
+                .await
+                .unwrap_or_else(|_| {
+                    let error = "The task stopped unexpectedly.";
+                    Err(GatewayError::Platform(error.into()))
+                });
 
             match result {
                 Ok(result) => {
-                    manager.complete(&task_id_for_task, result.clone());
+                    if !manager.complete(&task_id_for_task, result.clone()) {
+                        return;
+                    }
                     if let Some(adapter) = adapters.get(&platform) {
                         let prefix = if isolated_context {
                             "💬 /btw result".to_string()
@@ -791,7 +848,9 @@ impl Gateway {
                 }
                 Err(err) => {
                     let error = err.to_string();
-                    manager.fail(&task_id_for_task, error.clone());
+                    if !manager.fail(&task_id_for_task, error.clone()) {
+                        return;
+                    }
                     if let Some(adapter) = adapters.get(&platform) {
                         let prefix = if isolated_context {
                             "❌ /btw failed".to_string()
@@ -1005,9 +1064,13 @@ impl Gateway {
             text,
             options.delivery_audit_label.as_deref(),
         )?;
-        adapter
-            .send_message_with_options(chat_id, prepared.as_ref(), parse_mode, options)
-            .await
+        limit_send(adapter.send_message_with_options(
+            chat_id,
+            prepared.as_ref(),
+            parse_mode,
+            options,
+        ))
+        .await
     }
 
     async fn send_message_with_options(
@@ -1055,32 +1118,26 @@ impl Gateway {
             .await?;
         }
 
+        let mut delivered = !cleaned.is_empty();
         for image in images {
-            if let Err(err) = adapter
-                .send_image_url(chat_id, &image.url, image.alt_text.as_deref())
-                .await
-            {
-                warn!(
-                    platform = platform,
-                    chat_id = chat_id,
-                    image_url = %image.url,
-                    error = %err,
-                    "native image send failed; falling back to plain URL message"
-                );
-
-                let fallback = match image.alt_text.as_deref().map(str::trim) {
-                    Some(caption) if !caption.is_empty() => format!("{caption}\n{}", image.url),
-                    _ => image.url.clone(),
-                };
-                Self::send_adapter_text_with_options(
-                    &adapter,
-                    chat_id,
-                    &fallback,
-                    Some(ParseMode::Plain),
-                    options.clone(),
-                )
-                .await?;
-            }
+            let sent = limit_send(adapter.send_image_url_threaded(
+                chat_id,
+                &image.url,
+                image.alt_text.as_deref(),
+                options.thread_id.as_deref(),
+            ))
+            .await;
+            let fallback = image_fallback_text(&image.url, image.alt_text.as_deref());
+            Self::finish_native_send(
+                &adapter,
+                chat_id,
+                sent,
+                &image.url,
+                &fallback,
+                &options,
+                &mut delivered,
+            )
+            .await?;
         }
 
         for media in media_files {
@@ -1092,14 +1149,8 @@ impl Gateway {
                     as_voice = media.as_voice,
                     "refusing to deliver unsafe MEDIA marker path"
                 );
-                Self::send_adapter_text_with_options(
-                    &adapter,
-                    chat_id,
-                    "[media attachment blocked: unsafe local file path]",
-                    Some(ParseMode::Plain),
-                    options.clone(),
-                )
-                .await?;
+                let notice = "[media attachment blocked: unsafe local file path]";
+                Self::send_fallback(&adapter, chat_id, notice, &options, &mut delivered).await?;
                 continue;
             };
             let Some(validated_path) = validated_path.to_str() else {
@@ -1110,38 +1161,29 @@ impl Gateway {
                     as_voice = media.as_voice,
                     "refusing to deliver non-UTF-8 MEDIA marker path"
                 );
-                Self::send_adapter_text_with_options(
-                    &adapter,
-                    chat_id,
-                    "[media attachment blocked: non-UTF-8 local file path]",
-                    Some(ParseMode::Plain),
-                    options.clone(),
-                )
-                .await?;
+                let notice = "[media attachment blocked: non-UTF-8 local file path]";
+                Self::send_fallback(&adapter, chat_id, notice, &options, &mut delivered).await?;
                 continue;
             };
 
-            if let Err(err) = adapter
-                .send_file_with_options(chat_id, validated_path, None, options.clone())
-                .await
-            {
-                warn!(
-                    platform = platform,
-                    chat_id = chat_id,
-                    media_path = %validated_path,
-                    as_voice = media.as_voice,
-                    error = %err,
-                    "native media file send failed; falling back to plain file marker"
-                );
-                Self::send_adapter_text_with_options(
-                    &adapter,
-                    chat_id,
-                    &format!("[media attachment] {validated_path}"),
-                    Some(ParseMode::Plain),
-                    options.clone(),
-                )
-                .await?;
-            }
+            let sent = limit_send(adapter.send_file_with_options(
+                chat_id,
+                validated_path,
+                None,
+                options.clone(),
+            ))
+            .await;
+            let fallback = format!("[media attachment] {validated_path}");
+            Self::finish_native_send(
+                &adapter,
+                chat_id,
+                sent,
+                validated_path,
+                &fallback,
+                &options,
+                &mut delivered,
+            )
+            .await?;
         }
 
         Ok(())
@@ -1174,9 +1216,7 @@ impl Gateway {
         let adapter = self.get_adapter(platform).await.ok_or_else(|| {
             GatewayError::Platform(format!("No adapter registered for platform: {}", platform))
         })?;
-        adapter
-            .send_or_update_status(chat_id, status_key, text, parse_mode)
-            .await
+        limit_send(adapter.send_or_update_status(chat_id, status_key, text, parse_mode)).await
     }
 
     /// Send a file to a specific platform chat with an optional caption.
@@ -1196,7 +1236,7 @@ impl Gateway {
         let validated_path = validated_path.to_str().ok_or_else(|| {
             GatewayError::SendFailed("Refusing to deliver non-UTF-8 local file path".to_string())
         })?;
-        adapter.send_file(chat_id, validated_path, caption).await
+        limit_send(adapter.send_file(chat_id, validated_path, caption)).await
     }
 
     // -----------------------------------------------------------------------
@@ -1258,9 +1298,7 @@ impl Gateway {
         expired
     }
 
-    fn collect_idle_expiry_join_result(
-        result: Result<usize, tokio::task::JoinError>,
-    ) -> usize {
+    fn collect_idle_expiry_join_result(result: Result<usize, tokio::task::JoinError>) -> usize {
         match result {
             Ok(count) => count,
             Err(error) => {
@@ -1297,22 +1335,6 @@ impl Gateway {
         })
         .await;
         Self::collect_idle_expiry_join_result(join_result)
-    }
-
-    /// Monitors adapter health and attempts reconnect through stop/start.
-    pub async fn platform_reconnect_watcher(&self, interval_secs: u64) {
-        let mut ticker =
-            tokio::time::interval(std::time::Duration::from_secs(interval_secs.max(20)));
-        loop {
-            ticker.tick().await;
-            let snapshot = self.adapters.read().await.clone();
-            for (name, adapter) in snapshot {
-                if !adapter.is_running() {
-                    tracing::warn!(platform = %name, "Adapter appears offline, reconnecting");
-                    let _ = adapter.start().await;
-                }
-            }
-        }
     }
 
     /// Attach vision hint for image-bearing messages.

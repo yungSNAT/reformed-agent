@@ -220,9 +220,14 @@ async fn unauthenticated_ollama_rejects_non_loopback_and_checks_local_server() {
     server.abort();
 
     // Closed port -> TRANSPORT_ERROR
-    let closed_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let closed_port = closed_listener.local_addr().unwrap().port();
-    drop(closed_listener);
+    let reserved = tokio::net::TcpSocket::new_v4().expect("socket");
+    reserved
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("bind");
+    let closed_port = reserved.local_addr().unwrap().port();
+    // macOS drops, not refuses, a connection to a port that is not listening.
+    #[cfg(target_os = "macos")]
+    drop(reserved);
     std::fs::write(
         dir.path().join("config.yaml"),
         format!("llm_providers:\n  ollama:\n    base_url: 'http://127.0.0.1:{closed_port}/v1'\n"),
@@ -377,13 +382,13 @@ async fn unauthenticated_ollama_rejects_non_loopback_and_checks_local_server() {
         }),
     ))
     .await;
-    assert_eq!(
-        probe_unauthenticated_local_ollama_with_limit(&format!("{redir_base}/v1"), 1024)
-            .await
-            .unwrap_err()
-            .0,
-        PROVIDER_ERROR
-    );
+    let base = format!("{redir_base}/v1");
+    let probe = probe_unauthenticated_local_ollama_with_limit(&base, 1024);
+    let err = tokio::time::timeout(std::time::Duration::from_secs(5), probe)
+        .await
+        .expect("redirect probe timed out")
+        .expect_err("local Ollama must refuse redirects");
+    assert_eq!(err.0, PROVIDER_ERROR);
     assert!(tokio::time::timeout(
         std::time::Duration::from_millis(50),
         target_listener.accept()

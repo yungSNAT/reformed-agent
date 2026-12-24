@@ -2,6 +2,7 @@
 //!
 //! Supports /background and /btw commands that run agent tasks asynchronously.
 
+use crate::session_control::ActiveSessionControl;
 use hermes_core::sync::MutexExt;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -9,6 +10,8 @@ use uuid::Uuid;
 
 /// Default retention window for finished (`Completed`, `Failed`, `Cancelled`) tasks.
 pub const DEFAULT_TASK_RETENTION: jiff::SignedDuration = jiff::SignedDuration::from_hours(1);
+
+const CANCEL_MESSAGE: &str = "User cancelled this background task.";
 
 /// Status of a background task.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,14 +23,18 @@ pub enum TaskStatus {
 }
 
 /// A background task entry.
-#[derive(Debug)]
 pub struct BackgroundTask {
     pub id: String,
+    /// The conversation that started it, and the only one that can see or cancel it.
+    pub session_key: String,
     pub prompt: String,
     pub status: TaskStatus,
     pub result: Option<String>,
     pub created_at: jiff::Timestamp,
+    /// When the run ended. A cancelled task has none until its run stops.
     pub finished_at: Option<jiff::Timestamp>,
+    /// Interrupts the run, once its agent has attached.
+    control: Option<Arc<dyn ActiveSessionControl>>,
 }
 
 /// Manages background tasks.
@@ -60,99 +67,135 @@ impl BackgroundTaskManager {
         let cutoff = jiff::Timestamp::now()
             .checked_sub(max_age)
             .unwrap_or(jiff::Timestamp::MIN);
-        tasks.retain(|_, t| {
-            t.status == TaskStatus::Running || t.finished_at.unwrap_or(t.created_at) > cutoff
-        });
+        tasks.retain(|_, t| t.finished_at.is_none_or(|at| at >= cutoff));
     }
 
     /// Submit a new background task.
-    pub fn submit(&self, prompt: String) -> Result<String, String> {
-        self.submit_with_id(Uuid::new_v4().to_string(), prompt)
+    pub fn submit(&self, session_key: &str, prompt: String) -> Result<String, String> {
+        self.submit_with_id(Uuid::new_v4().to_string(), session_key, prompt)
     }
 
     /// Submit a background task with a caller-chosen id (e.g. `bg_…` / `btw_…`).
-    pub fn submit_with_id(&self, id: String, prompt: String) -> Result<String, String> {
+    ///
+    /// The error is the reply for the person who asked, so it names no id or internal detail.
+    pub fn submit_with_id(
+        &self,
+        id: String,
+        session_key: &str,
+        prompt: String,
+    ) -> Result<String, String> {
+        // Held until the task is stored, so 2 submissions cannot both take the last place.
         let mut tasks = self.tasks.lock_or_recover();
         Self::retain_active_and_fresh(&mut tasks, self.retention);
-        let running_count = tasks
-            .values()
-            .filter(|t| t.status == TaskStatus::Running)
-            .count();
+        let running_count = tasks.values().filter(|t| t.finished_at.is_none()).count();
         if running_count >= self.max_concurrent {
             return Err(format!(
-                "Maximum concurrent background tasks ({}) reached. Wait for a task to complete.",
+                "⏳ This background task did not start, because {} are already running across all \
+                 chats, which is the limit. Wait for one to finish, or use /background list to see \
+                 this chat's tasks and /background cancel <task-id> to free a place. Then send \
+                 your command again.",
                 self.max_concurrent
             ));
         }
         if tasks.contains_key(&id) {
-            return Err("Task id already exists".to_string());
+            return Err("This background task did not start. Send your command again.".to_string());
         }
 
         let task = BackgroundTask {
             id: id.clone(),
+            session_key: session_key.to_string(),
             prompt,
             status: TaskStatus::Running,
             result: None,
             created_at: jiff::Timestamp::now(),
             finished_at: None,
+            control: None,
         };
         tasks.insert(id.clone(), task);
         Ok(id)
     }
 
-    /// Mark a task as completed with a result.
-    pub fn complete(&self, id: &str, result: String) {
-        if let Some(task) = self.tasks.lock_or_recover().get_mut(id) {
-            task.status = TaskStatus::Completed;
-            task.result = Some(result);
-            task.finished_at = Some(jiff::Timestamp::now());
-        }
+    /// Record that a task's run ended with a result. Returns `false`, and keeps the status,
+    /// if the task was no longer running: its result must not be posted.
+    pub fn complete(&self, id: &str, result: String) -> bool {
+        self.finish(id, TaskStatus::Completed, Some(result))
     }
 
-    /// Mark a task as failed.
-    pub fn fail(&self, id: &str, error: String) {
-        if let Some(task) = self.tasks.lock_or_recover().get_mut(id) {
-            task.status = TaskStatus::Failed(error);
-            task.finished_at = Some(jiff::Timestamp::now());
-        }
+    /// Record that a task's run ended with an error. Returns `false` as [`Self::complete`] does.
+    pub fn fail(&self, id: &str, error: String) -> bool {
+        self.finish(id, TaskStatus::Failed(error), None)
     }
 
-    /// Cancel a running task.
-    pub fn cancel(&self, id: &str) -> bool {
+    fn finish(&self, id: &str, status: TaskStatus, result: Option<String>) -> bool {
         let mut tasks = self.tasks.lock_or_recover();
-        if let Some(task) = tasks.get_mut(id) {
+        let Some(task) = tasks.get_mut(id) else {
+            return false;
+        };
+        task.finished_at = Some(jiff::Timestamp::now());
+        if task.status != TaskStatus::Running {
+            return false;
+        }
+        task.status = status;
+        task.result = result;
+        true
+    }
+
+    /// Attach the control that interrupts a task's run. A task cancelled before its agent
+    /// was ready is interrupted now.
+    pub(crate) fn attach_control(&self, id: &str, control: Arc<dyn ActiveSessionControl>) -> bool {
+        let mut tasks = self.tasks.lock_or_recover();
+        let Some(task) = tasks.get_mut(id) else {
+            return false;
+        };
+        if task.status == TaskStatus::Cancelled {
+            control.interrupt(CANCEL_MESSAGE);
+        }
+        task.control = Some(control);
+        true
+    }
+
+    /// Cancel a running task of this conversation and interrupt its run. The task keeps its
+    /// place until [`Self::complete`] or [`Self::fail`] records that the run has ended.
+    pub fn cancel(&self, session_key: &str, id: &str) -> bool {
+        let mut tasks = self.tasks.lock_or_recover();
+        if let Some(task) = tasks.get_mut(id).filter(|t| t.session_key == session_key) {
             if task.status == TaskStatus::Running {
                 task.status = TaskStatus::Cancelled;
-                task.finished_at = Some(jiff::Timestamp::now());
+                if let Some(control) = &task.control {
+                    control.interrupt(CANCEL_MESSAGE);
+                }
                 return true;
             }
         }
         false
     }
 
-    /// Get the status of a task.
-    pub fn get_status(&self, id: &str) -> Option<TaskStatus> {
+    /// Get the status of a task of this conversation.
+    pub fn get_status(&self, session_key: &str, id: &str) -> Option<TaskStatus> {
         self.tasks
             .lock_or_recover()
             .get(id)
+            .filter(|t| t.session_key == session_key)
             .map(|t| t.status.clone())
     }
 
-    /// List all active and fresh finished tasks.
-    pub fn list_tasks(&self) -> Vec<(String, TaskStatus, String)> {
+    /// List the tasks of this conversation that are active or finished recently.
+    pub fn list_tasks(&self, session_key: &str) -> Vec<(String, TaskStatus, String)> {
         let mut tasks = self.tasks.lock_or_recover();
         Self::retain_active_and_fresh(&mut tasks, self.retention);
         tasks
             .values()
+            .filter(|t| t.session_key == session_key)
             .map(|t| (t.id.clone(), t.status.clone(), t.prompt.clone()))
             .collect()
     }
 
-    /// Get a task's result.
-    pub fn get_result(&self, id: &str) -> Option<String> {
+    /// Get the result of a task of this conversation.
+    pub fn get_result(&self, session_key: &str, id: &str) -> Option<String> {
         self.tasks
             .lock_or_recover()
             .get(id)
+            .filter(|t| t.session_key == session_key)
             .and_then(|t| t.result.clone())
     }
 
@@ -170,116 +213,174 @@ mod tests {
     #[test]
     fn test_submit_and_complete() {
         let mgr = BackgroundTaskManager::new(5);
-        let id = mgr.submit("test task".to_string()).unwrap();
-        assert_eq!(mgr.get_status(&id), Some(TaskStatus::Running));
+        let id = mgr.submit("chat", "test task".to_string()).unwrap();
+        assert_eq!(mgr.get_status("chat", &id), Some(TaskStatus::Running));
         mgr.complete(&id, "done".to_string());
-        assert_eq!(mgr.get_status(&id), Some(TaskStatus::Completed));
-        assert_eq!(mgr.get_result(&id), Some("done".to_string()));
+        assert_eq!(mgr.get_status("chat", &id), Some(TaskStatus::Completed));
+        assert_eq!(mgr.get_result("chat", &id), Some("done".to_string()));
     }
 
     #[test]
     fn test_max_concurrent() {
         let mgr = BackgroundTaskManager::new(1);
-        let _id1 = mgr.submit("task 1".to_string()).unwrap();
-        let result = mgr.submit("task 2".to_string());
+        let _id1 = mgr.submit("chat", "task 1".to_string()).unwrap();
+        let result = mgr.submit("chat", "task 2".to_string());
         assert!(result.is_err());
     }
 
     #[test]
     fn test_cancel() {
         let mgr = BackgroundTaskManager::new(5);
-        let id = mgr.submit("task".to_string()).unwrap();
-        assert!(mgr.cancel(&id));
-        assert_eq!(mgr.get_status(&id), Some(TaskStatus::Cancelled));
+        let id = mgr.submit("chat", "task".to_string()).unwrap();
+        assert!(mgr.cancel("chat", &id));
+        assert_eq!(mgr.get_status("chat", &id), Some(TaskStatus::Cancelled));
     }
 
     #[test]
     fn test_list_tasks() {
         let mgr = BackgroundTaskManager::new(5);
-        mgr.submit("task 1".to_string()).unwrap();
-        mgr.submit("task 2".to_string()).unwrap();
-        assert_eq!(mgr.list_tasks().len(), 2);
+        mgr.submit("chat", "task 1".to_string()).unwrap();
+        mgr.submit("chat", "task 2".to_string()).unwrap();
+        assert_eq!(mgr.list_tasks("chat").len(), 2);
     }
 
     #[test]
     fn test_submit_with_id_duplicate_and_cleanup() {
         let mgr = BackgroundTaskManager::new(3);
         let id = mgr
-            .submit_with_id("bg_1".to_string(), "p1".to_string())
+            .submit_with_id("bg_1".to_string(), "chat", "p1".to_string())
             .unwrap();
         assert_eq!(
-            mgr.submit_with_id("bg_1".to_string(), "dup".to_string()),
-            Err("Task id already exists".to_string())
+            mgr.submit_with_id("bg_1".to_string(), "chat", "dup".to_string()),
+            Err("This background task did not start. Send your command again.".to_string())
         );
         let running = mgr
-            .submit_with_id("bg_2".to_string(), "p2".to_string())
+            .submit_with_id("bg_2".to_string(), "chat", "p2".to_string())
             .unwrap();
         mgr.complete(&id, "ok".to_string());
         mgr.cleanup(jiff::SignedDuration::from_secs(-60));
-        assert_eq!(mgr.get_status(&id), None);
-        assert_eq!(mgr.get_status(&running), Some(TaskStatus::Running));
+        assert_eq!(mgr.get_status("chat", &id), None);
+        assert_eq!(mgr.get_status("chat", &running), Some(TaskStatus::Running));
     }
 
     #[test]
     fn auto_retention_evicts_finished_tasks_on_submit_and_list_whilst_keeping_running() {
         let mgr = BackgroundTaskManager::with_retention(3, jiff::SignedDuration::from_secs(-1));
-        mgr.submit_with_id("done".into(), "p1".into()).unwrap();
-        mgr.submit_with_id("failed".into(), "p2".into()).unwrap();
-        mgr.submit_with_id("cancelled".into(), "p3".into()).unwrap();
-        mgr.complete("done", "ok".into());
-        mgr.fail("failed", "boom".into());
-        assert!(mgr.cancel("cancelled"));
+        for id in ["done", "failed", "cancelled"] {
+            mgr.submit_with_id(id.into(), "chat", "p".into()).unwrap();
+        }
+        assert!(mgr.complete("done", "ok".into()));
+        assert!(mgr.fail("failed", "boom".into()));
+        assert!(mgr.cancel("chat", "cancelled"));
         // Cancelling an already-completed task returns false without overwriting status.
-        assert!(!mgr.cancel("done"));
-        assert_eq!(mgr.get_status("done"), Some(TaskStatus::Completed));
+        assert!(!mgr.cancel("chat", "done"));
+        assert_eq!(mgr.get_status("chat", "done"), Some(TaskStatus::Completed));
 
-        // Submitting reuses an evicted id atomically and clears expired finished tasks.
-        mgr.submit_with_id("done".into(), "reused".into()).unwrap();
-        assert_eq!(mgr.get_status("done"), Some(TaskStatus::Running));
-        assert_eq!(mgr.get_status("failed"), None);
-        assert_eq!(mgr.get_status("cancelled"), None);
+        // Submitting reuses an evicted id and clears expired finished tasks. A cancelled task
+        // stays until its run ends.
+        mgr.submit_with_id("done".into(), "chat", "reused".into())
+            .unwrap();
+        assert_eq!(mgr.get_status("chat", "done"), Some(TaskStatus::Running));
+        assert_eq!(mgr.get_status("chat", "failed"), None);
+        assert_eq!(
+            mgr.get_status("chat", "cancelled"),
+            Some(TaskStatus::Cancelled)
+        );
+        assert!(!mgr.fail("cancelled", "late".into()));
 
         // Listing also prunes finished tasks whilst preserving running ones.
-        mgr.submit_with_id("temp".into(), "p4".into()).unwrap();
-        mgr.complete("temp", "finished".into());
-        let listed = mgr.list_tasks();
-        assert_eq!(listed.len(), 1);
-        assert_eq!(listed[0].0, "done");
-        assert_eq!(listed[0].1, TaskStatus::Running);
+        let listed = mgr.list_tasks("chat");
+        assert_eq!(
+            listed,
+            [(
+                "done".to_string(),
+                TaskStatus::Running,
+                "reused".to_string()
+            )]
+        );
+        assert_eq!(mgr.get_status("chat", "cancelled"), None);
     }
 
     #[test]
     fn cleanup_measures_age_from_finished_at_and_handles_max_duration() {
         let mgr = BackgroundTaskManager::new(3);
-        let id = mgr
-            .submit_with_id("long_runner".into(), "p1".into())
-            .unwrap();
-        // Backdate created_at by 2 hours before completing now.
+        let id = mgr.submit("chat", "p1".into()).unwrap();
+        let set_times = |created_at, finished_at| {
+            let mut tasks = mgr.tasks.lock_or_recover();
+            let task = tasks.get_mut(&id).expect("task");
+            task.created_at = created_at;
+            task.finished_at = finished_at;
+        };
         let two_hours_ago = jiff::Timestamp::now()
             .checked_sub(jiff::SignedDuration::from_hours(2))
             .expect("timestamp");
-        mgr.tasks
-            .lock_or_recover()
-            .get_mut(&id)
-            .expect("task")
-            .created_at = two_hours_ago;
+        set_times(two_hours_ago, None);
         mgr.complete(&id, "fresh finish".into());
 
-        // Freshly finished task must survive DEFAULT_TASK_RETENTION despite old created_at.
+        // A task that has just finished stays, however long ago it started.
         mgr.cleanup(DEFAULT_TASK_RETENTION);
-        assert_eq!(mgr.get_status(&id), Some(TaskStatus::Completed));
+        assert_eq!(mgr.get_status("chat", &id), Some(TaskStatus::Completed));
 
-        // SignedDuration::MAX underflows checked_sub and keeps every task.
+        // An age that reaches past the earliest instant keeps every task.
+        set_times(two_hours_ago, Some(jiff::Timestamp::MIN));
         mgr.cleanup(jiff::SignedDuration::MAX);
-        assert_eq!(mgr.get_status(&id), Some(TaskStatus::Completed));
+        assert_eq!(mgr.get_status("chat", &id), Some(TaskStatus::Completed));
 
-        // Backdating finished_at past retention evicts the task.
-        mgr.tasks
-            .lock_or_recover()
-            .get_mut(&id)
-            .expect("task")
-            .finished_at = Some(two_hours_ago);
+        set_times(two_hours_ago, Some(two_hours_ago));
         mgr.cleanup(DEFAULT_TASK_RETENTION);
-        assert_eq!(mgr.get_status(&id), None);
+        assert_eq!(mgr.get_status("chat", &id), None);
+    }
+
+    #[test]
+    fn submissions_at_the_same_time_accept_exactly_the_limit() {
+        for _ in 0..50 {
+            let mgr = BackgroundTaskManager::new(4);
+            let start = std::sync::Barrier::new(16);
+            let accepted = std::thread::scope(|scope| {
+                let submissions: Vec<_> = (0..16)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            start.wait();
+                            mgr.submit("chat", "task".into()).is_ok()
+                        })
+                    })
+                    .collect();
+                submissions
+                    .into_iter()
+                    .map(|submission| submission.join().unwrap())
+                    .filter(|accepted| *accepted)
+                    .count()
+            });
+            assert_eq!(accepted, 4);
+            assert_eq!(mgr.list_tasks("chat").len(), 4);
+        }
+    }
+
+    #[test]
+    fn a_run_that_ends_as_it_is_cancelled_has_one_outcome() {
+        for _ in 0..50 {
+            let mgr = BackgroundTaskManager::new(1);
+            let id = mgr.submit("chat", "task".into()).unwrap();
+            let start = std::sync::Barrier::new(2);
+            let (completed, cancelled) = std::thread::scope(|scope| {
+                let run = scope.spawn(|| {
+                    start.wait();
+                    mgr.complete(&id, "answer".into())
+                });
+                start.wait();
+                let cancelled = mgr.cancel("chat", &id);
+                (run.join().unwrap(), cancelled)
+            });
+            assert_ne!(completed, cancelled);
+            let expected = if cancelled {
+                (Some(TaskStatus::Cancelled), None)
+            } else {
+                (Some(TaskStatus::Completed), Some("answer".to_string()))
+            };
+            let outcome = (mgr.get_status("chat", &id), mgr.get_result("chat", &id));
+            assert_eq!(outcome, expected);
+            // Either way the run has ended, so its place is free.
+            mgr.submit("chat", "next".into()).unwrap();
+        }
     }
 }

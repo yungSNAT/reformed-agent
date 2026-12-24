@@ -937,6 +937,11 @@ impl AgentLoop {
             if orchestrator.is_some() && tc.function.name == "delegate_task" {
                 continue;
             }
+            if self.interrupt.is_interrupted() {
+                let skipped = "Not run: this turn was stopped first.";
+                results.push(ToolResult::err(&tc.id, skipped));
+                continue;
+            }
             if contextlattice_connect_intent
                 && tc.function.name == "terminal"
                 && is_contextlattice_shell_invocation(&tc.function.arguments)
@@ -1166,7 +1171,7 @@ impl AgentLoop {
         review_memory_at_end: bool,
     ) -> Option<tokio::task::JoinHandle<()>> {
         self.emit_background_review_metrics(turn, ctx);
-        if !self.config.background_review_enabled {
+        if !self.config.background_review_enabled || self.interrupt.is_interrupted() {
             return None;
         }
         let mut review_skills = false;

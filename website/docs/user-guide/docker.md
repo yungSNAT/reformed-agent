@@ -42,46 +42,43 @@ docker run -d \
   reformed-agent reformed gateway run
 ```
 
-Port 8642 exposes the gateway's [OpenAI-compatible API server](./features/api-server.md) and health endpoint. It's optional if you only use chat platforms (Telegram, Discord, etc.), but required if you want the dashboard or external tools to reach the gateway.
+To serve the [OpenAI-compatible API](./features/api-server.md) and health checks, add this block to the mounted profile's `config.yaml` before starting the gateway. Merge it into any existing `platforms` section.
 
-Without `API_SERVER_KEY`, the API server on Linux answers only clients running as the same user as the gateway ([details](./features/api-server.md#without-api_server_key)). With `--network host`, that means host tools must run as `HERMES_UID` (the local image's default is 10000; the release image always runs as 10000 unless you pass `--user`). Anything else, including `/health` checks from another user or root, gets `403 Forbidden`. To reach the gateway from another user, set `API_SERVER_KEY` and send it as `Authorization: Bearer <key>`. A container health check or `docker exec ... curl` runs as the image's user (root for the locally built image), so it must send the key too, for example `curl -fsS -H "Authorization: Bearer $API_SERVER_KEY" http://127.0.0.1:8642/health`.
-
-Note: the API server is gated on `API_SERVER_ENABLED=true`. To expose it beyond `127.0.0.1` inside the container, also set `API_SERVER_HOST=0.0.0.0` and an `API_SERVER_KEY` (minimum 8 characters — generate one with `openssl rand -hex 32`). Example:
-
-```sh
-docker run -d \
-  --name reformed-agent \
-  --restart unless-stopped \
-  --network host \
-  -v ~/.reformed-agent:/data \
-  -e API_SERVER_ENABLED=true \
-  -e API_SERVER_HOST=0.0.0.0 \
-  -e API_SERVER_KEY=your_api_key_here \
-  -e API_SERVER_CORS_ORIGINS='*' \
-  reformed-agent reformed gateway run
+```yaml
+platforms:
+  api_server:
+    enabled: true
+    host: 127.0.0.1
+    port: 8642
+    auth_token: ${API_SERVER_KEY}
 ```
 
-Opening any port on an internet facing machine is a security risk. You should not do it unless you understand the risks.
+Set `API_SERVER_KEY` in the profile's `.env` or pass an existing variable with `docker run -e API_SERVER_KEY`. The reference in `config.yaml` tells the gateway to read it. An unresolved reference prevents startup. Send the token as `Authorization: Bearer <key>` on every request, including `GET /health`.
+
+If you omit the token, [Linux checks who owns the connection](./features/api-server.md#without-an-auth-token). With host networking the client must run as the gateway's user. Other users, including root when the gateway runs as a different user, get `403 Forbidden`.
+
+The example uses port 8642. The gateway defaults to port 8090 if you omit `port`. Keep the API on loopback for local use.
 
 ## Running the dashboard
 
-Run the dashboard with `reformed dashboard`. Keep the default loopback bind for local use:
+The read-only [web dashboard](./features/web-dashboard.md) binds to loopback, so use the host network. To see the status of the running `reformed-agent` container above, share its PID namespace too. This lets the dashboard see processes in that container.
 
 ```sh
 docker run -it --rm \
   --network host \
+  --pid=container:reformed-agent \
   -v ~/.reformed-agent:/data \
   -e HERMES_UID="$(id -u)" \
   -e HERMES_GID="$(id -g)" \
   reformed-agent reformed dashboard --host 127.0.0.1 --no-open
 ```
 
-For persistent deployments, run the dashboard as the separate service shown in this repository's `docker-compose.yml`. The compose service shares the same `/data` volume and host network namespace as the gateway, and binds the dashboard to `127.0.0.1` by default.
+With `--no-open` the dashboard prints a one-use sign-in link. Open it in a browser on the same machine within 60 seconds. If the gateway is stopped, omit `--pid=container:reformed-agent` to run the dashboard alone.
 
-Binding the dashboard/API surface to `0.0.0.0` requires an explicit `--insecure` acknowledgement on `reformed dashboard`, but that flag does **not** disable API authentication. The Rust API server still refuses network-accessible binds without `API_SERVER_KEY`.
+The dashboard refuses any host other than `127.0.0.1`, `::1` or `localhost`, with or without `--insecure`. It does not start the gateway or turn on the API server. The repository's `docker-compose.yml` runs `reformed gateway run`, and the API server is on only when `config.yaml` turns it on. For a network bind the API requires a token of 32 to 512 bytes.
 
 :::note
-There is no `HERMES_DASHBOARD_INSECURE` Docker escape hatch in the Rust/tini entrypoint. Use loopback, SSH/Tailscale, or a real `API_SERVER_KEY` for any network-accessible bind.
+The API token does not open the dashboard to the network. To use the dashboard from another computer, run `ssh -L 9119:127.0.0.1:9119 <docker-host>` there and open the sign-in link in its browser. Use the same port at both ends. Do not put the dashboard behind a proxy that rewrites the `Host` or `Origin` header, because that removes its protection against other websites.
 :::
 
 ## Running interactively (CLI chat)
@@ -115,7 +112,6 @@ The `/data` volume is the single source of truth for all Hermes state. It maps t
 | `cron/` | Scheduled job definitions |
 | `hooks/` | Event hooks |
 | `logs/` | Runtime logs |
-| `skins/` | Custom CLI skins |
 
 :::warning
 Never run two Hermes **gateway** containers against the same data directory simultaneously — session files and memory stores are not designed for concurrent write access.
@@ -123,20 +119,16 @@ Never run two Hermes **gateway** containers against the same data directory simu
 
 ## Multi-profile support
 
-Hermes supports [multiple profiles](../reference/profile-commands.md) — separate Hermes home directories that let you run independent agents (different SOUL, skills, memory, sessions, credentials) from a single installation. **When running under Docker, using Hermes' built-in multi-profile feature is not recommended.**
+Use [one profile](../reference/profile-commands.md) per container. Mount a separate home at `/data` for each one. Never start 2 gateways against the same directory.
 
-Instead, the recommended pattern is **one container per profile**, with each container bind-mounting its own host directory as `/data`:
+For the following port mappings, use the API block above in each profile with `host: 0.0.0.0` and port 8642 inside the container. Give each profile a different token of 32 to 512 bytes in its own `.env`. Both published ports bind to loopback on the host.
 
 ```sh
-# Export API_SERVER_KEY in your shell before starting either profile.
 # Work profile
 docker run -d \
   --name reformed-agent-work \
   --restart unless-stopped \
   -p 127.0.0.1:8642:8642 \
-  -e API_SERVER_ENABLED=true \
-  -e API_SERVER_HOST=0.0.0.0 \
-  -e API_SERVER_KEY \
   -v ~/.reformed-agent-work:/data \
   -e HERMES_UID="$(id -u)" \
   -e HERMES_GID="$(id -g)" \
@@ -147,9 +139,6 @@ docker run -d \
   --name reformed-agent-personal \
   --restart unless-stopped \
   -p 127.0.0.1:8643:8642 \
-  -e API_SERVER_ENABLED=true \
-  -e API_SERVER_HOST=0.0.0.0 \
-  -e API_SERVER_KEY \
   -v ~/.reformed-agent-personal:/data \
   -e HERMES_UID="$(id -u)" \
   -e HERMES_GID="$(id -g)" \
@@ -158,15 +147,7 @@ docker run -d \
 
 Each container has its own network namespace. The work API is available on host loopback port 8642 and the personal API on port 8643.
 
-Why separate containers over profiles in Docker:
-
-- **Isolation** — each container has its own filesystem, process table, and resource limits. A crash, dependency change, or runaway session in one profile can't affect another.
-- **Independent lifecycle** — upgrade, restart, pause, or roll back each agent separately (`docker restart reformed-agent-work` leaves `reformed-agent-personal` untouched).
-- **Clean port and network separation** — each gateway binds its own host port; there's no risk of cross-talk between chat platforms or API servers.
-- **Simpler mental model** — the container *is* the profile. Backups, migrations, and permissions all follow the bind-mounted directory, with no extra `--profile` flags to remember.
-- **Avoids concurrent-write risk** — the warning above about never running two gateways against the same data directory still applies to profiles within a single container.
-
-In Docker Compose, this just means declaring one service per profile with distinct `container_name`, `volumes`, and any explicit API-server ports/keys you choose to expose:
+The equivalent Compose configuration keeps the data directories and ports separate.
 
 ```yaml
 services:
@@ -174,6 +155,8 @@ services:
     image: reformed-agent
     container_name: reformed-agent-work
     restart: unless-stopped
+    ports:
+      - "127.0.0.1:8642:8642"
     volumes:
       - ~/.reformed-agent-work:/data
     environment:
@@ -185,6 +168,8 @@ services:
     image: reformed-agent
     container_name: reformed-agent-personal
     restart: unless-stopped
+    ports:
+      - "127.0.0.1:8643:8642"
     volumes:
       - ~/.reformed-agent-personal:/data
     environment:
@@ -209,7 +194,7 @@ Direct `-e` flags override values from `.env`. This is useful for CI/CD or secre
 
 ## Docker Compose example
 
-For persistent deployment with both the gateway and dashboard, this repository's `docker-compose.yml` uses two services over the same image and data volume:
+The repository's `docker-compose.yml` runs the gateway alone. To run both services, use this example. The dashboard shares the gateway's data volume and PID namespace so it can check the recorded gateway PID.
 
 ```yaml
 services:
@@ -235,6 +220,7 @@ services:
     container_name: reformed-agent-dashboard
     restart: unless-stopped
     network_mode: host
+    pid: "service:gateway"
     depends_on:
       - gateway
     volumes: *profile-volume
@@ -245,6 +231,15 @@ services:
 ```
 
 Set `HERMES_HOME` to the existing host profile directory. Start with `HERMES_UID=$(id -u) HERMES_GID=$(id -g) docker compose up -d` and view logs with `docker compose logs -f`.
+
+The dashboard prints one sign-in link when its container starts, and the link works for 60 seconds. To sign in, or to sign in again after the session ends, restart the dashboard and read its new link:
+
+```sh
+docker compose restart dashboard
+docker compose logs --tail 5 dashboard
+```
+
+Open the last link shown. Restarting the dashboard signs out every browser and leaves the gateway running.
 
 ## Resource limits
 

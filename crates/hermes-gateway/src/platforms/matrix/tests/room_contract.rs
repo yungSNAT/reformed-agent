@@ -366,7 +366,7 @@ async fn sync_delivers_plain_messages_when_the_crypto_requests_fail() {
     Mock::given(method("GET"))
         .and(path(SYNC))
         .and(header("authorization", authorization))
-        .and(query_param("since", "fixture-cursor"))
+        .and(query_param("since", "fixture+cursor&c#d"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "next_batch": "fixture-next",
             "device_one_time_keys_count": {"signed_curve25519": "invalid count"},
@@ -381,7 +381,7 @@ async fn sync_delivers_plain_messages_when_the_crypto_requests_fail() {
         .mount(&server)
         .await;
 
-    let (messages, cursor) = adapter.sync_once(Some("fixture-cursor")).await.unwrap();
+    let (messages, cursor) = adapter.sync_once(Some("fixture+cursor&c#d")).await.unwrap();
     assert_eq!(cursor.as_deref(), Some("fixture-next"));
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0].body, "The meeting moved.");

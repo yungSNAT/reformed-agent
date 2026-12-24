@@ -303,7 +303,6 @@ The registry of record is `hermes_cli/commands.py` — every consumer
 /approve             Approve a pending command (gateway)
 /deny                Deny a pending command (gateway)
 /restart             Restart gateway (gateway)
-/sethome             Set current chat as home channel (gateway)
 /update              Update Hermes to latest (gateway)
 /topic [sub]         Enable or inspect Telegram DM topic sessions (gateway)
 /platforms (/gateway) Show platform connection status (gateway)
@@ -518,12 +517,7 @@ reformed config set security.redact_secrets false
 
 ### PII redaction in gateway messages
 
-Separate from secret redaction. When enabled, the gateway hashes user IDs and strips phone numbers from the session context before it reaches the model:
-
-```bash
-reformed config set privacy.redact_pii true    # enable
-reformed config set privacy.redact_pii false   # disable (default)
-```
+The gateway ignores `privacy.redact_pii`. User IDs, phone numbers and chat IDs may reach the model in the system prompt. If these details must stay private, verify what the gateway sends before using it.
 
 ### Command approval prompts
 

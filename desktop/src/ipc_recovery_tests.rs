@@ -1,0 +1,296 @@
+//! Interrupted-turn recovery through IPC: a turn is recorded before `prompt.submit`, retired when
+//! it completes, and on reconnect only reported, never sent again.
+
+use std::fs;
+use std::path::Path;
+use std::time::Duration;
+use std::time::Instant;
+
+use serde_json::json;
+use tauri::Manager;
+use tempfile::TempDir;
+
+use crate::recovery::RecoveryView;
+use crate::recovery::TurnLedger;
+use crate::rpc::GatewayNotification;
+use crate::rpc::RpcEvent;
+use crate::rpc::TOKEN_FILE_NAME;
+use crate::rpc::mock_server::BlockingMockGateway;
+use crate::rpc::mock_server::MockBehavior;
+use crate::rpc::mock_server::MockFaults;
+use crate::rpc::mock_server::SetupMode;
+use crate::sessions::SendMessageAck;
+use crate::sessions::SessionHistory;
+use crate::sessions::StreamAccumulator;
+use crate::state::AppState;
+
+use super::forward_rpc_event;
+use super::tests::build_mock_webview;
+use super::tests::invoke_ok;
+use super::tests::invoke_raw;
+
+const SHARED_RECORD: &str = "desktop-detached.json";
+const OWNED_RECORD: &str = "desktop-interrupted.json";
+const SEEDED_SESSION: &str = "20261218_100000_cedar01";
+
+fn write_record(home: &Path, session_id: &str) {
+    write_record_to(&home.join(SHARED_RECORD), session_id);
+}
+
+fn write_record_to(path: &Path, session_id: &str) {
+    let home = path.parent().expect("a file in the profile home");
+    let record = json!({
+        "profile": home.to_string_lossy(),
+        "session_id": session_id,
+        "submission_id": "desktop-sub-old-00000001",
+        "gateway_epoch": "epoch-mock-1",
+    });
+    fs::write(path, record.to_string()).expect("write record");
+}
+
+fn wait_until_absent(path: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while path.exists() {
+        assert!(Instant::now() < deadline, "record was never retired");
+        std::thread::sleep(Duration::from_millis(15));
+    }
+}
+
+fn attached_app(
+    home: &Path,
+    server: &BlockingMockGateway,
+) -> tauri::WebviewWindow<tauri::test::MockRuntime> {
+    build_mock_webview(AppState::with_home(
+        true,
+        false,
+        Some(server.url.clone()),
+        Some(home.to_path_buf()),
+    ))
+}
+
+fn notice(webview: &tauri::WebviewWindow<tauri::test::MockRuntime>) -> RecoveryView {
+    invoke_ok(webview, "recovery_notice", json!({}))
+}
+
+fn dismiss(webview: &tauri::WebviewWindow<tauri::test::MockRuntime>) -> RecoveryView {
+    invoke_ok(webview, "dismiss_recovery", json!({}))
+}
+
+#[test]
+fn only_the_current_connection_can_finish_a_recorded_turn() {
+    let home = TempDir::new().expect("tempdir");
+    let path = home.path().join(SHARED_RECORD);
+    let server = BlockingMockGateway::start(None, SetupMode::Ready, MockFaults::default(), false);
+    let webview = attached_app(home.path(), &server);
+    invoke_raw(&webview, "connect_gateway", json!({})).expect("connects");
+    invoke_raw(&webview, "connect_gateway", json!({})).expect("reconnects");
+
+    let app = webview.app_handle();
+    app.state::<TurnLedger>()
+        .begin(
+            &app.state::<AppState>(),
+            SEEDED_SESSION,
+            "desktop-sub-live-00000002",
+            Some("epoch-mock-1"),
+        )
+        .expect("record the new turn");
+    app.state::<TurnLedger>().settle_submit(
+        "desktop-sub-live-00000002",
+        &Ok(json!({ "status": "started", "admission_id": "current" })),
+    );
+    let note = |kind: &str| {
+        RpcEvent::Notification(GatewayNotification {
+            kind: kind.to_owned(),
+            session_id: Some(SEEDED_SESSION.to_owned()),
+            seq: None,
+            replay_epoch: None,
+            admission_id: Some("current".to_owned()),
+            payload: json!({ "text": "reply" }),
+        })
+    };
+    tauri::async_runtime::block_on(async {
+        let mut stream = StreamAccumulator::default();
+        forward_rpc_event(app, 1, &mut stream, note("message.complete")).await;
+        assert!(
+            path.exists(),
+            "the previous connection retired the new turn"
+        );
+        forward_rpc_event(app, 2, &mut stream, note("message.delta")).await;
+        assert!(path.exists(), "a partial reply retired the turn");
+        forward_rpc_event(app, 2, &mut stream, note("message.complete")).await;
+        assert!(
+            !path.exists(),
+            "the current completion must retire the turn"
+        );
+    });
+}
+
+#[test]
+fn a_sent_turn_is_recorded_before_submit_and_retired_when_it_completes() {
+    let home = TempDir::new().expect("tempdir");
+    let path = home.path().join(SHARED_RECORD);
+    let faults = MockFaults {
+        record_at: Some(Box::leak(path.clone().into_boxed_path())),
+        ..MockFaults::default()
+    };
+    let server = BlockingMockGateway::start(None, SetupMode::Ready, faults, false);
+    let webview = attached_app(home.path(), &server);
+    invoke_raw(&webview, "connect_gateway", json!({})).expect("connects");
+    assert_eq!(
+        notice(&webview),
+        RecoveryView::default(),
+        "nothing was recorded"
+    );
+
+    let sent: SendMessageAck = invoke_ok(
+        &webview,
+        "send_message",
+        json!({ "sessionId": null, "text": "private prompt text" }),
+    );
+    assert_eq!(sent.status, "started");
+    wait_until_absent(&path);
+    let again: SendMessageAck = invoke_ok(
+        &webview,
+        "send_message",
+        json!({ "sessionId": sent.session_id, "text": "next" }),
+    );
+    assert_eq!(again.status, "started");
+    wait_until_absent(&path);
+}
+
+#[test]
+fn a_turn_left_under_the_other_kind_of_gateway_is_reported_too() {
+    for (attach, left_as) in [(true, OWNED_RECORD), (false, SHARED_RECORD)] {
+        let home = TempDir::new().expect("tempdir");
+        let path = home.path().join(left_as);
+        write_record_to(&path, "s-gone");
+        let server =
+            BlockingMockGateway::start(None, SetupMode::Ready, MockFaults::default(), false);
+        let webview = build_mock_webview(AppState::with_home(
+            attach,
+            false,
+            Some(server.url.clone()),
+            Some(home.path().to_path_buf()),
+        ));
+
+        invoke_raw(&webview, "connect_gateway", json!({})).expect("connects");
+        let view = notice(&webview);
+        assert!(view.dismissible, "{left_as} was not read: {view:?}");
+        assert!(view.lines[0].contains("Delivery unknown"), "{view:?}");
+        let message = json!({ "sessionId": null, "text": "hello" });
+        let blocked = invoke_raw(&webview, "send_message", message)
+            .expect_err("nothing is sent over an unknown turn");
+        assert!(blocked.to_string().contains("previous turn"), "{blocked}");
+        assert_eq!(dismiss(&webview), RecoveryView::default());
+        assert!(!path.exists(), "{left_as} stays after it was dismissed");
+    }
+}
+
+#[test]
+fn reopening_reports_an_unknown_turn_and_blocks_sending_until_dismissed() {
+    let home = TempDir::new().expect("tempdir");
+    let path = home.path().join(SHARED_RECORD);
+    write_record(home.path(), "s-gone");
+    let server = BlockingMockGateway::start(None, SetupMode::Ready, MockFaults::default(), false);
+    let webview = attached_app(home.path(), &server);
+
+    invoke_raw(&webview, "connect_gateway", json!({})).expect("connects");
+    let view = notice(&webview);
+    assert!(view.lines[0].contains("Delivery unknown") && view.dismissible);
+    let blocked = invoke_raw(
+        &webview,
+        "send_message",
+        json!({ "sessionId": null, "text": "hello" }),
+    )
+    .expect_err("nothing is sent over an unknown turn");
+    assert!(blocked.to_string().contains("previous turn"), "{blocked}");
+    assert!(path.exists());
+
+    assert_eq!(dismiss(&webview), RecoveryView::default());
+    assert!(!path.exists());
+
+    fs::write(&path, "{ corrupt").expect("corrupt record");
+    invoke_raw(&webview, "connect_gateway", json!({})).expect("connects");
+    assert!(notice(&webview).dismissible, "a corrupt record is reported");
+    assert_eq!(dismiss(&webview), RecoveryView::default());
+    assert!(!path.exists());
+
+    let sent: SendMessageAck = invoke_ok(
+        &webview,
+        "send_message",
+        json!({ "sessionId": null, "text": "hello" }),
+    );
+    assert_eq!(sent.status, "started");
+}
+
+#[test]
+fn an_unconfirmed_turn_is_kept_for_the_next_connect_and_names_its_record() {
+    let home = TempDir::new().expect("tempdir");
+    let path = home.path().join(SHARED_RECORD);
+    write_record(home.path(), SEEDED_SESSION);
+    let server = BlockingMockGateway::start(None, SetupMode::Ready, MockFaults::default(), true);
+    let webview = attached_app(home.path(), &server);
+
+    invoke_raw(&webview, "connect_gateway", json!({})).expect("connects");
+    let view = notice(&webview);
+    assert!(view.lines[0].contains("Could not confirm") && !view.dismissible);
+    let named = view.lines.last().expect("the record's line");
+    assert!(named.ends_with(&path.display().to_string()), "{named}");
+    let after = dismiss(&webview);
+    assert!(
+        after
+            .lines
+            .last()
+            .expect("why")
+            .contains("Could not verify")
+    );
+    assert!(path.exists(), "the next connect asks again");
+    let history: SessionHistory = invoke_ok(
+        &webview,
+        "load_session_history",
+        json!({ "sessionId": SEEDED_SESSION }),
+    );
+    assert_eq!(history.messages.len(), 2, "the turn was never sent again");
+
+    fs::remove_file(&path).expect("remove record");
+    fs::create_dir(&path).expect("a folder in the record's place");
+    invoke_raw(&webview, "connect_gateway", json!({})).expect("connects");
+    assert!(notice(&webview).lines[0].contains("Could not verify"));
+    dismiss(&webview);
+    assert!(path.is_dir(), "an unreadable record is never removed");
+
+    fs::remove_dir(&path).expect("the user removes it");
+    invoke_raw(&webview, "connect_gateway", json!({})).expect("connects");
+    let sent: SendMessageAck = invoke_ok(
+        &webview,
+        "send_message",
+        json!({ "sessionId": SEEDED_SESSION, "text": "hello" }),
+    );
+    assert_eq!(sent.status, "started");
+}
+
+#[test]
+fn a_shared_token_connection_never_sends_over_a_held_record() {
+    let home = TempDir::new().expect("tempdir");
+    let token = "0123456789abcdef0123456789abcdef";
+    fs::write(home.path().join(TOKEN_FILE_NAME), token).expect("write token file");
+    fs::write(home.path().join(SHARED_RECORD), "{ corrupt").expect("corrupt record");
+    let server = BlockingMockGateway::start_with_behavior(
+        MockBehavior::SharedToken,
+        Some(token.to_owned()),
+        SetupMode::Ready,
+        MockFaults::default(),
+        true,
+    );
+    let webview = attached_app(home.path(), &server);
+    invoke_raw(&webview, "connect_gateway", json!({})).expect("connects");
+    let hello = json!({ "sessionId": SEEDED_SESSION, "text": "hello" });
+    let blocked = invoke_raw(&webview, "send_message", hello.clone())
+        .expect_err("nothing is sent over a held record");
+    assert!(blocked.to_string().contains("previous turn"), "{blocked}");
+
+    assert_eq!(dismiss(&webview), RecoveryView::default());
+    assert!(!home.path().join(SHARED_RECORD).exists());
+    let sent: SendMessageAck = invoke_ok(&webview, "send_message", hello);
+    assert_eq!(sent.status, "streaming");
+}

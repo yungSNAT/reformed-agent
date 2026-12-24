@@ -11,6 +11,11 @@ const GATEWAY_CONNECTED_EVENT = "desktop://gateway-connected";
 const SESSION_PAGE_SIZE = 50;
 const MAX_BUFFERED_SESSIONS = 64;
 const MAX_BUFFERED_EVENTS_PER_SESSION = 512;
+const MAX_TOOL_CALLS = 100;
+// How far from its end, in pixels, the transcript still follows new text.
+const FOLLOW_DISTANCE = 24;
+// Offered until a chat exists and the gateway can say which levels its model supports.
+const NEW_CHAT_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 const SAMPLE_MARKDOWN = [
   "# Reformed Agent Desktop",
   "",
@@ -46,11 +51,23 @@ const SAMPLE_MARKDOWN = [
 
 /**
  * @typedef {{
+ *   tool_id: string;
+ *   name: string;
+ *   context: string;
+ *   state: "running" | "done" | "failed";
+ *   result: string;
+ * }} ToolCall
+ */
+
+/**
+ * @typedef {{
  *   id: string;
  *   role: string;
  *   content: string;
  *   blocks?: Array<Record<string, unknown>>;
  *   status?: string;
+ *   toolCalls?: ToolCall[];
+ *   el?: HTMLElement;
  * }} ChatMessage
  */
 
@@ -65,6 +82,19 @@ const SAMPLE_MARKDOWN = [
 
 /**
  * @typedef {{
+ *   providers: Array<{ slug: string; source: string; models: string[] }>;
+ *   provider: string;
+ *   model: string;
+ *   session: {
+ *     session_id: string;
+ *     override: { model: string | null; reasoning_effort: string | null };
+ *     supported_efforts: string[];
+ *   } | null;
+ * }} ChatSettings
+ */
+
+/**
+ * @typedef {{
  *   view: string;
  *   theme: string;
  *   motto: string;
@@ -72,7 +102,9 @@ const SAMPLE_MARKDOWN = [
  *   tauriAvailable: boolean;
  *   gatewayConnected: boolean;
  *   gatewayEventEpoch: number;
+ *   gatewayResultGeneration: number;
  *   onboardingEpoch: number;
+ *   recoveryNoticeGen: number;
  *   onboarding: { visible: boolean; blocking: boolean; reason: string; dismissed?: boolean };
  *   sessions: SessionSummary[];
  *   sessionsNextOffset: number | null;
@@ -80,10 +112,16 @@ const SAMPLE_MARKDOWN = [
  *   sessionsRefreshing: boolean;
  *   sessionsGeneration: number;
  *   selectionGen: number;
+ *   renderGeneration: number;
  *   activeSessionId: string | null;
  *   messages: ChatMessage[];
+ *   transcriptTop: number;
  *   streaming: boolean;
  *   pendingSend: PendingSendContext | null;
+ *   chatSettings: ChatSettings | null;
+ *   chatSettingsBusy: string;
+ *   nextChoice: string | null;
+ *   chatSettingsGen: number;
  * }} AppState
  */
 
@@ -96,7 +134,9 @@ const appState = {
   tauriAvailable: false,
   gatewayConnected: false,
   gatewayEventEpoch: 0,
+  gatewayResultGeneration: 0,
   onboardingEpoch: 0,
+  recoveryNoticeGen: 0,
   onboarding: { visible: false, blocking: false, reason: "ready" },
   sessions: [],
   sessionsNextOffset: null,
@@ -104,10 +144,19 @@ const appState = {
   sessionsRefreshing: false,
   sessionsGeneration: 0,
   selectionGen: 0,
+  renderGeneration: 0,
   activeSessionId: null,
   messages: [],
+  // Scroll position to restore, or Infinity to follow the end.
+  transcriptTop: Infinity,
   streaming: false,
   pendingSend: null,
+  chatSettings: null,
+  // "loading", "saving", or the id of the list whose choice is being saved.
+  chatSettingsBusy: "",
+  // The newest choice made in that list, to save next.
+  nextChoice: null,
+  chatSettingsGen: 0,
 };
 let pendingSendSeq = 0;
 
@@ -132,30 +181,19 @@ async function listenTauriEvent(eventName, onPayload) {
     !hasTauriIpc() ||
     typeof window.__TAURI_INTERNALS__.transformCallback !== "function"
   ) {
-    return () => {};
+    return;
   }
   const handlerId = window.__TAURI_INTERNALS__.transformCallback((event) => {
     if (event && typeof event === "object" && "payload" in event) {
       onPayload(event.payload);
     }
   }, false);
-  const eventId = await window.__TAURI_INTERNALS__.invoke("plugin:event|listen", {
+  // These listeners live for the page. Tauri removes them on navigation or reload.
+  await window.__TAURI_INTERNALS__.invoke("plugin:event|listen", {
     event: eventName,
     target: { kind: "Any" },
     handler: handlerId,
   });
-  return async () => {
-    try {
-      await window.__TAURI_INTERNALS__.invoke("plugin:event|unlisten", {
-        event: eventName,
-        eventId,
-      });
-    } finally {
-      if (typeof window.__TAURI_INTERNALS__.unregisterCallback === "function") {
-        window.__TAURI_INTERNALS__.unregisterCallback(handlerId);
-      }
-    }
-  };
 }
 
 function announce(message) {
@@ -183,6 +221,7 @@ function setTheme(theme) {
 }
 
 function switchView(targetView) {
+  readTranscriptScroll();
   appState.view = targetView;
   appState.mottoBuffer = "";
 
@@ -193,6 +232,7 @@ function switchView(targetView) {
       panel.hidden = name !== targetView;
     }
   }
+  applyTranscriptScroll();
 
   const navButtons = document.querySelectorAll(".nav-btn");
   for (const btn of navButtons) {
@@ -344,7 +384,7 @@ function formatOnboardingReason(reason) {
     case "key_removed":
       return "The configured provider key was removed. Update your provider or inspect Gateway and About without interruption.";
     case "no_model":
-      return "Select or configure a default model before sending live prompts. Navigation remains unlocked.";
+      return "No default model is set. Run reformed model in a terminal to set one for every new chat, or name a model under Model provider in Gateway for the current chat only.";
     default:
       return "Complete provider setup before starting a live chat. Navigation, About and saved sessions remain accessible.";
   }
@@ -360,6 +400,22 @@ function renderOnboardingBanner(status) {
     reasonEl.textContent = formatOnboardingReason(status.reason);
   }
   banner.hidden = !status.visible;
+}
+
+// Rust builds the notice's lines and says whether Dismiss can clear it; both commands return it.
+async function refreshRecoveryNotice(command = "recovery_notice") {
+  const generation = ++appState.recoveryNoticeGen;
+  const view = await invokeCommand(command, {}).catch(() => null);
+  const section = document.getElementById("recovery-notice");
+  const dismissBtn = document.getElementById("recovery-dismiss-btn");
+  if (!view || generation !== appState.recoveryNoticeGen || !section || !dismissBtn) return;
+  section.querySelectorAll("p").forEach((line, index) => {
+    const text = view.lines[index] || "";
+    if (line.textContent !== text) line.textContent = text;
+    line.hidden = !text;
+  });
+  section.hidden = view.lines.length === 0;
+  dismissBtn.hidden = !view.dismissible;
 }
 
 async function dismissOnboardingBanner() {
@@ -490,9 +546,222 @@ function updateStreamingControls(isStreaming) {
   } else {
     setBadge(badge, "Idle", "badge-neutral");
   }
+  syncChatSettings();
 }
 
-function renderTranscript() {
+// The gateway reads the text before the first colon as the provider, so `llama3:8b` needs one.
+function qualifiedModel(provider, model) {
+  return model.startsWith(`${provider}:`) ? model : `${provider}:${model}`;
+}
+
+function fillChatSelect(select, defaultLabel, values, chosen) {
+  const options = [["", defaultLabel]];
+  for (const value of new Set(chosen ? [...values, chosen] : values)) {
+    options.push([value, value]);
+  }
+  select.replaceChildren(
+    ...options.map(([value, label]) => {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = label;
+      return option;
+    })
+  );
+  select.value = chosen || "";
+  // A closed list can cut a long name short.
+  select.title = select.selectedOptions[0].textContent;
+}
+
+// Rebuilding closes an open list, so call this only after a load or a save.
+function renderChatSettings(error = "") {
+  const settings = appState.chatSettings;
+  const own = settings?.session?.override;
+  const providers = settings?.providers ?? [];
+  fillChatSelect(
+    document.getElementById("chat-model"),
+    settings?.model ? `Default (${qualifiedModel(settings.provider, settings.model)})` : "Default",
+    providers.flatMap(({ slug, models }) => models.map((model) => qualifiedModel(slug, model))),
+    own?.model
+  );
+  fillChatSelect(
+    document.getElementById("chat-effort"),
+    "Automatic",
+    settings?.session?.supported_efforts ?? NEW_CHAT_EFFORTS,
+    own?.reasoning_effort
+  );
+  let hint = "Changes apply from your next message.";
+  if (settings && !providers.some(({ models }) => models.length)) {
+    hint += " To use another model in this chat, name it under Model provider in Gateway.";
+  }
+  if (settings?.session?.supported_efforts.length === 0 && (own.model || settings.model)) {
+    hint += " This model reports no effort levels.";
+  }
+  document.getElementById("chat-settings-hint").textContent = hint;
+  const errorEl = document.getElementById("chat-settings-error");
+  errorEl.textContent = error;
+  errorEl.hidden = !error;
+  const providerEl = document.getElementById("provider-select");
+  const listed = new Set(Array.from(providerEl.options, ({ value }) => value));
+  for (const { slug, source } of providers) {
+    if (source === "configured" && !listed.has(slug)) {
+      const option = document.createElement("option");
+      option.value = slug;
+      option.textContent = slug;
+      providerEl.append(option);
+    }
+  }
+}
+
+// Gateway errors end with or without a full stop.
+function sentence(text) {
+  return text.replace(/\.?$/, ".");
+}
+
+function savingChatSetting() {
+  return !["", "loading"].includes(appState.chatSettingsBusy);
+}
+
+function syncChatSettings() {
+  const { chatSettings, chatSettingsBusy: busy, gatewayConnected, pendingSend } = appState;
+  const off = !gatewayConnected || !chatSettings || Boolean(pendingSend);
+  const model = document.getElementById("chat-model");
+  const effort = document.getElementById("chat-effort");
+  // A list stays on during its own save, or the next key press would miss it.
+  model.disabled = off || !["", model.id].includes(busy);
+  effort.disabled = off || !["", effort.id].includes(busy) || effort.options.length === 1;
+  document.getElementById("chat-send-btn").disabled = Boolean(pendingSend) || savingChatSetting();
+}
+
+// Shows `error` from an earlier step until the next load. Resolves to the text shown,
+// or to null when a later load or save took over.
+async function loadChatSettings(error = "") {
+  const generation = ++appState.chatSettingsGen;
+  appState.chatSettings = null;
+  appState.chatSettingsBusy = appState.gatewayConnected ? "loading" : "";
+  // The last chat's choices must not show whilst this chat's load.
+  renderChatSettings(error);
+  syncChatSettings();
+  if (appState.gatewayConnected) {
+    try {
+      const settings = await invokeCommand("session_settings", {
+        sessionId: appState.activeSessionId,
+      });
+      if (generation !== appState.chatSettingsGen) return null;
+      appState.chatSettings = settings;
+    } catch (err) {
+      if (generation !== appState.chatSettingsGen) return null;
+      error +=
+        (error && " ") +
+        `Could not load the model settings: ${sentence(String(err))} ` +
+        "Open the chat again or choose New chat to retry.";
+    }
+  }
+  appState.chatSettingsBusy = "";
+  renderChatSettings(error);
+  syncChatSettings();
+  return error;
+}
+
+// Resolves to the error shown, empty when the gateway applied the change, or to null when
+// another chat is on screen by then. `source` is the id of the list that made the choice.
+async function changeChatSetting(setting, value, source = "saving") {
+  appState.nextChoice = value;
+  if (savingChatSetting()) return null;
+  const generation = ++appState.chatSettingsGen;
+  // A choice in a new chat makes that chat, so a saved chat still loading must not replace it.
+  if (appState.activeSessionId === null) appState.selectionGen += 1;
+  // Loading the settings again after a failure turns the list off, which drops its focus.
+  const focused = document.activeElement;
+  let error;
+  appState.chatSettingsBusy = source;
+  syncChatSettings();
+  while (appState.nextChoice !== null) {
+    const choice = appState.nextChoice || null;
+    appState.nextChoice = null;
+    error = "";
+    try {
+      const update = await invokeCommand("update_session_settings", {
+        sessionId: appState.activeSessionId,
+        setting,
+        value: choice,
+      });
+      if (generation !== appState.chatSettingsGen) return null;
+      appState.activeSessionId = update.session.session_id;
+      appState.chatSettings.session = update.session;
+      if (update.error) {
+        error = `Could not change this setting: ${sentence(update.error)}`;
+        if (setting === "model" && update.session.override.reasoning_effort) {
+          error += " Set Effort to Automatic, then choose the model again.";
+        }
+      }
+    } catch (err) {
+      if (generation !== appState.chatSettingsGen) return null;
+      // The gateway may hold the change even so. Show what it holds.
+      error = await loadChatSettings(`Could not change this setting: ${sentence(String(err))}`);
+      if (document.activeElement === document.body) focused.focus();
+      return error;
+    }
+  }
+  appState.chatSettingsBusy = "";
+  renderChatSettings(error);
+  syncChatSettings();
+  return error;
+}
+
+// In another view the transcript has no layout, so its last known position stands.
+function readTranscriptScroll() {
+  if (appState.view !== "workspace") return;
+  const { clientHeight, scrollHeight, scrollTop } = document.getElementById("chat-transcript");
+  appState.transcriptTop =
+    scrollHeight - scrollTop - clientHeight <= FOLLOW_DISTANCE ? Infinity : scrollTop;
+}
+
+function applyTranscriptScroll() {
+  const transcriptEl = document.getElementById("chat-transcript");
+  transcriptEl.scrollTop = Math.min(appState.transcriptTop, transcriptEl.scrollHeight);
+}
+
+function toolCallLabel(msg, { state }) {
+  if (state === "failed") return "Failed";
+  if (state === "done") return "Done";
+  return msg.status === "streaming" && appState.gatewayConnected ? "Running" : "No result";
+}
+
+function renderToolCalls(msg) {
+  let details = msg.el.querySelector(".tool-calls");
+  if (!details) {
+    details = document.createElement("details");
+    details.className = "tool-calls";
+    details.setAttribute("aria-live", "off");
+    details.append(document.createElement("summary"), document.createElement("ol"));
+    msg.el.append(details);
+  }
+  const calls = msg.toolCalls;
+  const [summary, list] = details.children;
+  const failed = calls.filter(({ state }) => state === "failed").length;
+  summary.textContent =
+    `Tool calls: ${calls.length < MAX_TOOL_CALLS ? "" : "first "}${calls.length}` +
+    (failed ? `, ${failed} failed` : "");
+  for (const [index, call] of calls.entries()) {
+    const item = document.createElement("li");
+    const lines = [
+      `${call.name}: ${toolCallLabel(msg, call)}`,
+      call.context,
+      call.result && `Result: ${call.result}`,
+    ];
+    for (const text of lines.filter(Boolean)) {
+      const line = document.createElement("p");
+      line.textContent = text;
+      item.append(line);
+    }
+    // Replacing a call that is the same would clear any text selected in it.
+    const shown = list.children[index];
+    if (!shown) list.append(item);
+    else if (!shown.isEqualNode(item)) shown.replaceWith(item);
+  }
+}
+
+function renderTranscript(toEnd = false) {
   const transcriptEl = document.getElementById("chat-transcript");
   const emptyEl = document.getElementById("chat-empty");
   const titleEl = document.getElementById("workspace-heading");
@@ -507,7 +776,12 @@ function renderTranscript() {
         : "Conversation";
   }
 
-  transcriptEl.replaceChildren();
+  if (toEnd) appState.transcriptTop = Infinity;
+  else readTranscriptScroll();
+  const kept = new Set(appState.messages.map(({ el }) => el));
+  for (const el of Array.from(transcriptEl.children)) {
+    if (!kept.has(el)) el.remove();
+  }
   if (appState.messages.length === 0) {
     transcriptEl.hidden = true;
     if (emptyEl) emptyEl.hidden = false;
@@ -517,9 +791,10 @@ function renderTranscript() {
   if (emptyEl) emptyEl.hidden = true;
   transcriptEl.hidden = false;
 
-  const fragment = document.createDocumentFragment();
   for (const msg of appState.messages) {
-    const article = document.createElement("article");
+    // Moving a tool list would drop its focus and any click under way, so its message stays put.
+    msg.el ??= document.createElement("article");
+    const article = msg.el;
     article.className =
       msg.status === "failed"
         ? `chat-message role-${msg.role} status-failed`
@@ -544,31 +819,35 @@ function renderTranscript() {
       body.appendChild(p);
     }
 
-    article.appendChild(head);
-    article.appendChild(body);
-    fragment.appendChild(article);
+    if (article.isConnected) {
+      article.children[0].replaceWith(head);
+      article.children[1].replaceWith(body);
+    } else {
+      article.replaceChildren(head, body);
+      transcriptEl.appendChild(article);
+    }
+    if (msg.toolCalls) renderToolCalls(msg);
   }
-  transcriptEl.appendChild(fragment);
-  transcriptEl.scrollTop = transcriptEl.scrollHeight;
+  applyTranscriptScroll();
 }
 
 function applySessionHistory(history) {
   appState.pendingSend = null;
-  const sendBtn = document.getElementById("chat-send-btn");
-  if (sendBtn) sendBtn.disabled = false;
   if (!history) {
     appState.activeSessionId = null;
     appState.messages = [];
     updateStreamingControls(false);
     renderSessionSidebar();
-    renderTranscript();
+    renderTranscript(true);
+    void loadChatSettings();
     return;
   }
   appState.activeSessionId = history.session_id;
   appState.messages = Array.isArray(history.messages) ? history.messages : [];
   updateStreamingControls(Boolean(history.running));
   renderSessionSidebar();
-  renderTranscript();
+  renderTranscript(true);
+  void loadChatSettings();
 }
 
 function bufferPendingStreamEvent(event) {
@@ -652,6 +931,22 @@ function applyMessageStreamEvent(event, options = {}) {
       renderTranscript();
       break;
     }
+    case "tool_call": {
+      const starts = event.state === "running";
+      // A finish that arrives without its start must not create an empty reply.
+      const target = starts
+        ? getOrCreateAssistantMessage(event.message_id, "streaming")
+        : appState.messages.find((m) => m.id === event.message_id);
+      const known = target?.toolCalls?.find((call) => call.tool_id === event.tool_id);
+      if (!starts && known) {
+        known.state = event.state;
+        known.result = event.result;
+      } else if (starts && !known && (target.toolCalls ??= []).length < MAX_TOOL_CALLS) {
+        target.toolCalls.push({ ...event });
+      }
+      renderTranscript();
+      break;
+    }
     case "message_complete": {
       const target = getOrCreateAssistantMessage(
         event.message_id,
@@ -698,8 +993,6 @@ function applyMessageStreamEvent(event, options = {}) {
       }
       break;
     }
-    default:
-      break;
   }
 }
 
@@ -710,7 +1003,12 @@ function handleStreamEvent(event) {
   switch (event.kind) {
     case "message_start":
     case "message_delta":
-    case "message_complete": {
+    case "message_complete":
+    case "tool_call": {
+      // A recovered turn may finish in a session this window is not showing.
+      if (event.kind === "message_complete") {
+        void refreshRecoveryNotice();
+      }
       if (!canApplyStreamEvent(event)) {
         return;
       }
@@ -721,12 +1019,11 @@ function handleStreamEvent(event) {
       appState.gatewayEventEpoch += 1;
       appState.gatewayConnected = false;
       appState.pendingSend = null;
-      const sendBtn = document.getElementById("chat-send-btn");
-      if (sendBtn) sendBtn.disabled = false;
       appState.selectionGen += 1;
       invalidateSessionRequests();
       updateStreamingControls(false);
       renderSessionSidebar();
+      renderTranscript();
       const stateEl = document.getElementById("gw-state");
       if (stateEl) stateEl.textContent = "disconnected";
       const headerStatus = document.getElementById("header-status");
@@ -778,9 +1075,6 @@ async function refreshSessions() {
       offset = nextOffset;
     }
 
-    if (requestGen !== appState.sessionsGeneration) {
-      return;
-    }
     appState.sessions = collected;
     appState.sessionsNextOffset = nextOffset;
     appState.sessionsLoadingMore = false;
@@ -872,12 +1166,11 @@ async function handleSelectSession(sessionId) {
 
 async function handleSendMessage(event) {
   event.preventDefault();
-  if (appState.pendingSend) {
+  if (appState.pendingSend || savingChatSetting()) {
     return;
   }
   const inputEl = document.getElementById("chat-input");
   const errorEl = document.getElementById("chat-error");
-  const sendBtn = document.getElementById("chat-send-btn");
   const text = inputEl ? inputEl.value.trim() : "";
 
   if (errorEl) {
@@ -911,9 +1204,9 @@ async function handleSendMessage(event) {
   appState.pendingSend = sendContext;
   appState.messages.push(optimisticMsg);
   if (inputEl) inputEl.value = "";
-  renderTranscript();
+  renderTranscript(true);
+  syncChatSettings();
 
-  if (sendBtn) sendBtn.disabled = true;
   try {
     const ack = await invokeCommand("send_message", {
       sessionId: targetSessionId,
@@ -943,6 +1236,7 @@ async function handleSendMessage(event) {
       }
       renderSessionSidebar();
       renderTranscript();
+      if (targetSessionId === null) void loadChatSettings();
     }
     void refreshSessions();
   } catch (err) {
@@ -964,7 +1258,8 @@ async function handleSendMessage(event) {
       }
     }
   } finally {
-    if (sendBtn) sendBtn.disabled = Boolean(appState.pendingSend);
+    syncChatSettings();
+    void refreshRecoveryNotice();
   }
 }
 
@@ -1006,7 +1301,7 @@ function gatewayBadgeForState(state, version) {
 
 function applyConnectOutcome(outcome) {
   if (!outcome || typeof outcome !== "object") {
-    return;
+    return false;
   }
   appState.gatewayEventEpoch += 1;
   appState.gatewayConnected = true;
@@ -1021,8 +1316,10 @@ function applyConnectOutcome(outcome) {
   appState.sessions = Array.isArray(outcome.sessions) ? outcome.sessions : [];
   appState.sessionsNextOffset = normalizeNextOffset(outcome.next_offset);
   applySessionHistory(outcome.active_session || null);
+  void refreshRecoveryNotice();
   const statusBadge = document.getElementById("header-status");
   setBadge(statusBadge, "Connected", "badge-ok");
+  return true;
 }
 
 function handleGatewayStatusEvent(status) {
@@ -1048,11 +1345,9 @@ function handleGatewayStatusEvent(status) {
 }
 
 function handleGatewayConnectedEvent(outcome) {
-  if (!outcome || typeof outcome !== "object") {
-    return;
+  if (applyConnectOutcome(outcome)) {
+    announce("Connected to managed local gateway.");
   }
-  applyConnectOutcome(outcome);
-  announce("Connected to managed local gateway.");
 }
 
 async function reconcileGatewayStatus() {
@@ -1099,6 +1394,7 @@ async function reconcileGatewayStatus() {
 }
 
 async function handleConnectGateway(explicitUrl) {
+  const generation = ++appState.gatewayResultGeneration;
   const inputEl = document.getElementById("gateway-url-input");
   const resultEl = document.getElementById("gateway-url-result");
   const connectBtn = document.getElementById("gateway-connect-btn");
@@ -1109,8 +1405,10 @@ async function handleConnectGateway(explicitUrl) {
     const outcome = await invokeCommand("connect_gateway", {
       url: url || null,
     });
-    applyConnectOutcome(outcome);
-    if (resultEl && explicitUrl === undefined) {
+    if (!applyConnectOutcome(outcome)) {
+      throw new Error("Missing gateway connection result.");
+    }
+    if (resultEl && explicitUrl === undefined && generation === appState.gatewayResultGeneration) {
       resultEl.hidden = false;
       resultEl.classList.remove("is-invalid");
       resultEl.classList.add("is-valid");
@@ -1119,7 +1417,7 @@ async function handleConnectGateway(explicitUrl) {
     announce("Connected to loopback gateway.");
   } catch (err) {
     await reconcileGatewayStatus();
-    if (resultEl) {
+    if (resultEl && generation === appState.gatewayResultGeneration) {
       resultEl.hidden = false;
       resultEl.classList.remove("is-valid");
       resultEl.classList.add("is-invalid");
@@ -1131,6 +1429,7 @@ async function handleConnectGateway(explicitUrl) {
 }
 
 async function handleRenderMarkdown() {
+  const generation = ++appState.renderGeneration;
   const inputEl = document.getElementById("md-input");
   const errorEl = document.getElementById("md-error");
   const emptyEl = document.getElementById("md-empty");
@@ -1142,40 +1441,45 @@ async function handleRenderMarkdown() {
   errorEl.hidden = true;
   errorEl.textContent = "";
 
-  if (!text.trim()) {
+  const hasText = Boolean(text.trim());
+  emptyEl.hidden = hasText;
+  loadingEl.hidden = !hasText;
+  renderBtn.disabled = hasText;
+  if (!hasText) {
     renderedEl.hidden = true;
     renderedEl.replaceChildren();
-    emptyEl.hidden = false;
     return;
   }
 
-  emptyEl.hidden = true;
-  loadingEl.hidden = false;
-  renderBtn.disabled = true;
-
   try {
     const result = await invokeCommand("render_markdown", { input: text });
+    if (generation !== appState.renderGeneration) return;
     renderBlocksInto(renderedEl, result.blocks || []);
     renderedEl.hidden = false;
     announce("Markdown rendered safely.");
   } catch (err) {
+    if (generation !== appState.renderGeneration) return;
     renderedEl.hidden = true;
     errorEl.textContent = String(err);
     errorEl.hidden = false;
   } finally {
-    loadingEl.hidden = true;
-    renderBtn.disabled = false;
+    if (generation === appState.renderGeneration) {
+      loadingEl.hidden = true;
+      renderBtn.disabled = false;
+    }
   }
 }
 
 async function handleGatewayValidate(event) {
   event.preventDefault();
+  const generation = ++appState.gatewayResultGeneration;
   const inputEl = document.getElementById("gateway-url-input");
   const resultEl = document.getElementById("gateway-url-result");
   const url = inputEl ? inputEl.value.trim() : "";
 
   resultEl.hidden = false;
   resultEl.classList.remove("is-valid", "is-invalid");
+  resultEl.textContent = "";
 
   if (!url) {
     resultEl.classList.add("is-invalid");
@@ -1185,15 +1489,157 @@ async function handleGatewayValidate(event) {
 
   try {
     const validated = await invokeCommand("validate_gateway_url", { url });
+    if (generation !== appState.gatewayResultGeneration) return;
     resultEl.classList.add("is-valid");
     resultEl.textContent = `Valid loopback endpoint: ${validated.normalized_url} (host ${validated.host}, port ${validated.port}).`;
   } catch (err) {
+    if (generation !== appState.gatewayResultGeneration) return;
     resultEl.classList.add("is-invalid");
     resultEl.textContent = `Rejected: ${String(err)}`;
   }
 }
 
+function showProviderResult(text, variant) {
+  const resultEl = document.getElementById("provider-result");
+  resultEl.classList.remove("is-valid", "is-invalid");
+  if (variant) resultEl.classList.add(variant);
+  resultEl.textContent = text;
+  resultEl.hidden = !text;
+  // In a small window the result sits below the edge.
+  if (text) resultEl.scrollIntoView({ block: "nearest" });
+}
+
+function handleProviderChange() {
+  const keyEl = document.getElementById("provider-key");
+  keyEl.value = "";
+  keyEl.disabled = document.getElementById("provider-select").value === "ollama";
+  document.getElementById("provider-key-hint").textContent = keyEl.disabled
+    ? "Ollama on this computer needs no key."
+    : "Saved in this profile on this computer. The check sends one short message to the provider.";
+  showProviderResult("");
+}
+
+function openProviderCard() {
+  switchView("gateway");
+  const providerEl = document.getElementById("provider-select");
+  const needed = appState.chatSettings?.provider;
+  if (
+    !providerEl.disabled &&
+    providerEl.value !== needed &&
+    Array.from(providerEl.options).some(({ value }) => value === needed)
+  ) {
+    providerEl.value = needed;
+    handleProviderChange();
+  }
+  providerEl.focus();
+}
+
+async function handleProviderCheck(event) {
+  event.preventDefault();
+  const providerEl = document.getElementById("provider-select");
+  const keyEl = document.getElementById("provider-key");
+  const checkBtn = document.getElementById("provider-check-btn");
+  const provider = providerEl.value;
+  const keyless = keyEl.disabled;
+  const typed = document.getElementById("provider-model").value.trim();
+  const model = typed && qualifiedModel(provider, typed);
+  const sessionId = appState.activeSessionId;
+  // Disabling the button for the check drops its focus.
+  const focused = document.activeElement;
+  // The key goes straight into the call, so nothing here holds it during the check.
+  const check = invokeCommand("save_provider_key", {
+    provider,
+    apiKey: keyEl.value,
+    model: model.slice(provider.length + 1) || null,
+  });
+  keyEl.value = "";
+  providerEl.disabled = checkBtn.disabled = true;
+  showProviderResult("Checking...");
+  try {
+    const { valid, onboarding } = await check;
+    renderOnboardingBanner(onboarding);
+    if (!valid) {
+      showProviderResult(
+        keyless
+          ? "Ollama refused the check. Nothing was saved."
+          : "The provider refused this key. Nothing was saved.",
+        "is-invalid"
+      );
+      return;
+    }
+    const checked = keyless ? "Ollama answered. No key is needed." : "Key checked and saved.";
+    const advice =
+      onboarding.reason === "no_model"
+        ? " New chats still need a default model: run reformed model in a terminal."
+        : "";
+    if (!model) {
+      showProviderResult(checked + advice, "is-valid");
+      return;
+    }
+    let reason = appState.chatSettings ? "" : await loadChatSettings();
+    // The list is off whilst the chat cannot take a change, such as before its message is accepted.
+    const ready =
+      appState.activeSessionId === sessionId &&
+      !document.getElementById("chat-model").disabled &&
+      !savingChatSetting();
+    if (ready) reason = await changeChatSetting("model", model);
+    if (ready && !reason) {
+      // A null reason means that another chat is on screen, so this one cannot be named.
+      const used = reason === null ? "" : ` This chat now uses ${model}.`;
+      showProviderResult(checked + used + advice, "is-valid");
+    } else {
+      showProviderResult(
+        `${checked} The chat's model did not change. ${reason ?? ""}`.trim(),
+        "is-invalid"
+      );
+    }
+  } catch (err) {
+    showProviderResult(String(err), "is-invalid");
+  } finally {
+    providerEl.disabled = checkBtn.disabled = false;
+    if (document.activeElement === document.body) focused.focus();
+  }
+}
+
+function setupBackgroundChoice(choice) {
+  if (!choice) return;
+  const panel = document.getElementById("background-choice");
+  const result = document.getElementById("background-result");
+  const saved = document.getElementById("background-saved");
+  const keep = document.getElementById("background-keep");
+  const stop = document.getElementById("background-stop");
+  function showSaved(value) {
+    document.getElementById("view-gateway").prepend(panel);
+    result.textContent = (value ? keep.textContent : stop.textContent) + " applies on the next launch.";
+    keep.setAttribute("aria-pressed", String(value));
+    stop.setAttribute("aria-pressed", String(!value));
+  }
+  async function save(value) {
+    keep.disabled = stop.disabled = true;
+    try {
+      await invokeCommand("save_background", { keep: value });
+      showSaved(value);
+      saved.textContent = result.textContent + " Change this in Gateway. This window is unchanged.";
+      saved.hidden = false;
+    } catch {
+      saved.hidden = true;
+      result.textContent = "Could not save this choice. Check profile permissions and try again.";
+    } finally {
+      keep.disabled = stop.disabled = false;
+    }
+  }
+  if (choice !== "ask") showSaved(choice === "keep");
+  keep.addEventListener("click", () => save(true));
+  stop.addEventListener("click", () => save(false));
+  panel.hidden = false;
+}
+
 function updateGatewayCard(status) {
+  if (status.background_error) {
+    const notice = document.getElementById("background-error");
+    notice.textContent = status.background_error + " Switching to a private engine for this window. The shared gateway may still be running.";
+    notice.hidden = false;
+  }
   const modeEl = document.getElementById("gw-mode");
   const stateEl = document.getElementById("gw-state");
   const protoEl = document.getElementById("gw-protocol");
@@ -1280,12 +1726,15 @@ function wireEvents() {
 
   const obGatewayBtn = document.getElementById("onboarding-gateway-btn");
   if (obGatewayBtn) {
-    obGatewayBtn.addEventListener("click", () => switchView("gateway"));
+    obGatewayBtn.addEventListener("click", openProviderCard);
   }
   const obAboutBtn = document.getElementById("onboarding-about-btn");
   if (obAboutBtn) {
     obAboutBtn.addEventListener("click", () => switchView("about"));
   }
+  document.getElementById("recovery-dismiss-btn")?.addEventListener("click", () => {
+    void refreshRecoveryNotice("dismiss_recovery");
+  });
   const obDismissBtn = document.getElementById("onboarding-dismiss-btn");
   if (obDismissBtn) {
     obDismissBtn.addEventListener("click", () => {
@@ -1338,6 +1787,13 @@ function wireEvents() {
     });
   }
 
+  document.getElementById("chat-model").addEventListener("change", (event) => {
+    void changeChatSetting("model", event.target.value, event.target.id);
+  });
+  document.getElementById("chat-effort").addEventListener("change", (event) => {
+    void changeChatSetting("reasoning_effort", event.target.value, event.target.id);
+  });
+
   const renderBtn = document.getElementById("md-render-btn");
   if (renderBtn) {
     renderBtn.addEventListener("click", () => {
@@ -1361,6 +1817,15 @@ function wireEvents() {
     });
   }
 
+  document.getElementById("provider-select").addEventListener("change", handleProviderChange);
+  document.getElementById("provider-form").addEventListener("submit", (event) => {
+    void handleProviderCheck(event);
+  });
+
+  document.getElementById("gateway-url-input")?.addEventListener("input", () => {
+    appState.gatewayResultGeneration += 1;
+    document.getElementById("gateway-url-result").hidden = true;
+  });
   const gatewayForm = document.getElementById("gateway-form");
   if (gatewayForm) {
     gatewayForm.addEventListener("submit", (event) => {
@@ -1383,9 +1848,6 @@ function wireEvents() {
 }
 
 function signalFirstFrame() {
-  if (!appState.tauriAvailable) {
-    return;
-  }
   window.requestAnimationFrame(() => {
     window.requestAnimationFrame(() => {
       void invokeCommand("first_frame_ready", {}).catch(() => {});
@@ -1423,6 +1885,7 @@ async function bootstrap() {
     ]);
     setTheme(info.theme);
     updateAboutCard(info);
+    setupBackgroundChoice(info.background);
     if (appState.onboardingEpoch === preBootstrapOnboardingEpoch) {
       renderOnboardingBanner(obStatus);
     }
@@ -1437,12 +1900,15 @@ async function bootstrap() {
       if (gwStatus.state === "connected") {
         appState.gatewayConnected = true;
         updateStreamingControls(false);
+        void loadChatSettings();
+        void refreshRecoveryNotice();
         await refreshSessions();
         if (
           appState.gatewayConnected &&
           appState.gatewayEventEpoch === preBootstrapGatewayEpoch &&
           appState.sessions.length > 0 &&
-          appState.activeSessionId === null
+          appState.activeSessionId === null &&
+          !savingChatSetting()
         ) {
           await handleSelectSession(appState.sessions[0].id);
         }

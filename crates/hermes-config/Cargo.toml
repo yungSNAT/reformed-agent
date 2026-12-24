@@ -14,10 +14,13 @@ serde_yaml = { workspace = true }
 tracing = { workspace = true }
 directories = { workspace = true }
 url = { workspace = true }
-indexmap = { workspace = true }
 jiff = { workspace = true }
 tokio = { workspace = true }
 tempfile = "3"
+flate2 = "1"
+
+[build-dependencies]
+flate2 = "1"
 
 [dev-dependencies]
 tracing-subscriber = { workspace = true }
