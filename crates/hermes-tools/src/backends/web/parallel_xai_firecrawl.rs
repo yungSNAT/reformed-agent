@@ -666,9 +666,16 @@ impl WebSearchBackend for XaiWebSearchBackend {
             "include": ["no_inline_citations"],
         });
 
-        let resp = self
-            .client
-            .post(format!("{}/responses", self.base_url))
+        let url = format!("{}/responses", self.base_url);
+        let client = client_for(
+            "Web search through xAI",
+            &url,
+            &[&self.model],
+            &self.client,
+            None,
+        )?;
+        let resp = client
+            .post(url)
             .bearer_auth(&self.api_key)
             .header("Content-Type", "application/json")
             .header("User-Agent", "reformed-agent/rust-web-search")
