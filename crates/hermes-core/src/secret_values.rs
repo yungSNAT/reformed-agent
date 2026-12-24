@@ -330,26 +330,35 @@ pub fn mask(text: &str) -> Cow<'_, str> {
 
 /// As [`mask`], and with `key` masked too, also where JSON escapes its slashes or an address
 /// percent-encodes it: whole, or its start where `text` was cut off inside it. A start shorter than
-/// [`MIN_KEY_START_LEN`] is left, as is a `key` too short or plain to be a secret.
+/// [`MIN_KEY_START_LEN`] bytes is left, as is a `key` too short or plain to be a secret.
+#[must_use]
 pub fn mask_with(text: &str, key: &str) -> String {
     let mut masked = mask(text).into_owned();
     let key = key.trim();
-    if is_secret_value(key, true) {
-        let forms = [
-            key.to_string(),
-            key.replace('/', "\\/"),
-            url::form_urlencoded::byte_serialize(key.as_bytes()).collect(),
-        ];
-        let mut starts: Vec<&str> = forms
-            .iter()
-            .flat_map(|form| {
-                (MIN_KEY_START_LEN.min(form.len())..=form.len()).filter_map(|end| form.get(..end))
-            })
-            .collect();
-        // Longest first, so that the rest of a longer match is not left behind.
-        starts.sort_by(|left, right| right.len().cmp(&left.len()).then(left.cmp(right)));
-        starts.dedup();
-        for start in starts {
+    if !is_secret_value(key, true) {
+        return masked;
+    }
+    let forms = [
+        key.to_string(),
+        key.replace('/', "\\/"),
+        url::form_urlencoded::byte_serialize(key.as_bytes()).collect(),
+    ];
+    let mut starts: Vec<&str> = forms
+        .iter()
+        .filter(|form| {
+            let min_end = (MIN_KEY_START_LEN.min(form.len())..=form.len())
+                .find(|end| form.is_char_boundary(*end));
+            min_end.is_some_and(|end| masked.contains(&form[..end]))
+        })
+        .flat_map(|form| {
+            (MIN_KEY_START_LEN.min(form.len())..=form.len()).filter_map(|end| form.get(..end))
+        })
+        .collect();
+    // Longest first, so that the rest of a longer match is not left behind.
+    starts.sort_by(|left, right| right.len().cmp(&left.len()).then(left.cmp(right)));
+    starts.dedup();
+    for start in starts {
+        if masked.contains(start) {
             masked = masked.replace(start, MASK);
         }
     }
