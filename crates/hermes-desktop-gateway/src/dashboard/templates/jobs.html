@@ -9,7 +9,7 @@
 {% endif %}
 {% if unreadable.count %}
 {% set one = unreadable.count == 1 %}
-<p class="warning"><strong>Warning:</strong> no scheduled job runs, because {{ unreadable.count }} job {% if one %}file{% else %}files{% endif %} cannot be read. Until you fix {% if one %}it or move it{% else %}them or move them{% endif %} out of <code>{{ folder }}</code>, <code>reformed cron</code> does not work, and the gateway, terminal chats and editor sessions (<code>reformed acp</code>) cannot start. The error from <code>reformed cron list</code> gives the reason. Cannot be read: {{ names(unreadable) }}</p>
+<p class="warning"><strong>Warning:</strong> no scheduled job runs, because {{ unreadable.count }} job {% if one %}file{% else %}files{% endif %} cannot be read. Until you fix {% if one %}it or move it{% else %}them or move them{% endif %} out of <code>{{ folder }}</code>, no <code>reformed cron</code> command works except <code>reformed cron inbox</code>, and the gateway, terminal chats and editor sessions (<code>reformed acp</code>) cannot start. The error from <code>reformed cron list</code> gives the reason. Cannot be read: {{ names(unreadable) }}</p>
 {% endif %}
 {% if too_large.count %}
 <p class="warning"><strong>Warning:</strong> {{ too_large.count }} job {% if too_large.count == 1 %}file is{% else %}files are{% endif %} too large to show here, so stopped jobs may be missing.{% if not unreadable.count %} <code>reformed cron list</code> shows them.{% endif %} Too large: {{ names(too_large) }}</p>

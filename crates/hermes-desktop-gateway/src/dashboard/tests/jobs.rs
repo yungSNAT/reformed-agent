@@ -355,9 +355,9 @@ fn files_that_were_not_read_are_named_up_to_10() {
     assert_says(
         &one,
         "Warning: no scheduled job runs, because 1 job file cannot be read. Until you fix it or \
-         move it out of made-up-home/cron, reformed cron does not work, and the gateway, terminal \
-         chats and editor sessions (reformed acp) cannot start. The error from reformed cron list \
-         gives the reason. Cannot be read: f0.json.",
+         move it out of made-up-home/cron, no reformed cron command works except reformed cron \
+         inbox, and the gateway, terminal chats and editor sessions (reformed acp) cannot start. \
+         The error from reformed cron list gives the reason. Cannot be read: f0.json.",
     );
     assert_says(&one, &format!("to each command. {blocked} Job a"));
     assert_silent(&one, "too large");

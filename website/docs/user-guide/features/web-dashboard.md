@@ -61,7 +61,7 @@ The page answers 2 questions: has a job stopped, and does anything stop every jo
 - A job is overdue when it has not started more than 6 minutes after it was due. A job needs a check when it has no next run, or when it started and has not finished whilst the gateway is off.
 - One failed scheduled run normally stops a job for good. The page gives the commands that put it back on schedule or run it now. The reason for the failure is not stored in the job.
 - Each job shows its next or missed run, last recorded run, schedule, number of scheduled runs and where it sends its result. Schedules are in UTC. Other times are in the time zone of the computer that runs the dashboard, with the offset.
-- One job file that cannot be read stops every scheduled job and every `reformed cron` command. The gateway, terminal chats and editor sessions (`reformed acp`) cannot start either. The page names the file and its folder. Fix the file or move it out of that folder. The error from `reformed cron list` gives the reason.
+- One job file that cannot be read stops every scheduled job and every `reformed cron` command except `reformed cron inbox`. The gateway, terminal chats and editor sessions (`reformed acp`) cannot start either. The page names the file and its folder. Fix the file or move it out of that folder. The error from `reformed cron list` gives the reason.
 - If 2 job files have the same job ID, only 1 of them is used. The page warns you, but it cannot tell which one.
 
 A run can succeed when its message did not arrive. The page cannot tell, because delivery is not recorded. Only the gateway sends results to a chat platform. A run started by a terminal chat, an editor session or `reformed cron run` does not.
