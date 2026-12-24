@@ -266,6 +266,9 @@ fn platform_paths_and_file_read_errors_work() {
         std::collections::HashMap::from([("USERPROFILE", "/ignored/userprofile")]);
     let userprofile_only: EnvLookup =
         Arc::new(move |k| userprofile_only_vars.get(k).copied().map(str::to_string));
+    let home_lock = crate::memory_plugins::TEST_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     assert_eq!(
         cloud_sdk_adc_path_for(&userprofile_only, false),
         dirs::home_dir().map(|home| {
@@ -274,6 +277,7 @@ fn platform_paths_and_file_read_errors_work() {
                 .join("application_default_credentials.json")
         })
     );
+    drop(home_lock);
     assert_eq!(gcloud_program(true), "gcloud.cmd");
     assert_eq!(gcloud_program(false), "gcloud");
 
