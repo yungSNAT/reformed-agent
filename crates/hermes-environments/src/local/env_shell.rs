@@ -270,7 +270,7 @@ fn is_forceable_subprocess_env(target: &str) -> bool {
     is_forceable_subprocess_env_key(target)
 }
 
-fn subprocess_env_passthrough_set(configured: &[String]) -> BTreeSet<String> {
+pub(crate) fn subprocess_env_passthrough_set(configured: &[String]) -> BTreeSet<String> {
     let mut values = std::env::var(SUBPROCESS_ENV_PASSTHROUGH_VAR)
         .ok()
         .map(|raw| parse_subprocess_env_passthrough(&raw))

@@ -1,11 +1,12 @@
 //! Environment scrubbing and bounded subprocess pipe capture for the
 //! Singularity/Apptainer backend.
 
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io;
 use std::process::{ExitStatus, Stdio};
 
-use hermes_core::AgentError;
+use hermes_core::{subprocess_env::normalize_env_passthrough_name, AgentError};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::{Child, Command as TokioCommand};
 
@@ -28,7 +29,22 @@ const ALLOWED_EXACT_ENV_KEYS: &[&str] = &[
     "WINDIR",
 ];
 
+/// Allowed in either letter case, as programs read both. Without them the runtime
+/// cannot pull an image from behind a proxy. A proxy URL may carry user
+/// information, which then reaches the container as well.
+const PROXY_AND_CERTIFICATE_ENV_KEYS: &[&str] = &[
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+];
+
 const ALLOWED_ENV_PREFIXES: &[&str] = &["LC_", "SINGULARITY_", "APPTAINER_"];
+
+/// The runtime sets `NAME` in the container from `SINGULARITYENV_NAME`.
+const CONTAINER_ENV_PREFIXES: &[&str] = &["SINGULARITYENV_", "APPTAINERENV_"];
 
 pub(super) struct BoundedOutput {
     pub(super) status: ExitStatus,
@@ -48,6 +64,9 @@ pub(super) fn is_allowed_env_key_for(key: &str, case_insensitive: bool) -> bool 
     if ALLOWED_EXACT_ENV_KEYS
         .iter()
         .any(|allowed| matches_env_name(key, allowed, case_insensitive))
+        || PROXY_AND_CERTIFICATE_ENV_KEYS
+            .iter()
+            .any(|allowed| key.eq_ignore_ascii_case(allowed))
     {
         return true;
     }
@@ -59,29 +78,59 @@ pub(super) fn is_allowed_env_key_for(key: &str, case_insensitive: bool) -> bool 
     })
 }
 
-pub(super) fn filter_parent_env<I>(vars: I, case_insensitive: bool) -> Vec<(OsString, OsString)>
+/// The name that `key` sets inside the container, if it is such a variable.
+fn container_env_target(key: &str, case_insensitive: bool) -> Option<&str> {
+    CONTAINER_ENV_PREFIXES.iter().find_map(|prefix| {
+        let (head, target) = key.split_at_checked(prefix.len())?;
+        matches_env_name(head, prefix, case_insensitive).then_some(target)
+    })
+}
+
+/// Whether the runtime inherits `key`. The container name decides first, so that
+/// listing `SINGULARITYENV_GH_TOKEN` for passthrough does not forward the token.
+pub(super) fn is_inherited_env_key(
+    key: &str,
+    passthrough: &BTreeSet<String>,
+    case_insensitive: bool,
+) -> bool {
+    match container_env_target(key, case_insensitive) {
+        Some(target) => normalize_env_passthrough_name(target).is_some(),
+        None => passthrough.contains(key) || is_allowed_env_key_for(key, case_insensitive),
+    }
+}
+
+pub(super) fn filter_parent_env<I>(
+    vars: I,
+    passthrough: &BTreeSet<String>,
+    case_insensitive: bool,
+) -> Vec<(OsString, OsString)>
 where
     I: IntoIterator<Item = (OsString, OsString)>,
 {
     vars.into_iter()
         .filter(|(key, _)| {
             key.to_str()
-                .is_some_and(|name| is_allowed_env_key_for(name, case_insensitive))
+                .is_some_and(|name| is_inherited_env_key(name, passthrough, case_insensitive))
         })
         .collect()
 }
 
-pub(super) fn apply_scrubbed_env_from<I>(cmd: &mut TokioCommand, vars: I, case_insensitive: bool)
-where
+pub(super) fn apply_scrubbed_env_from<I>(
+    cmd: &mut TokioCommand,
+    vars: I,
+    passthrough: &BTreeSet<String>,
+    case_insensitive: bool,
+) where
     I: IntoIterator<Item = (OsString, OsString)>,
 {
-    let allowed = filter_parent_env(vars, case_insensitive);
+    let allowed = filter_parent_env(vars, passthrough, case_insensitive);
     cmd.env_clear();
     cmd.envs(allowed);
 }
 
-pub(super) fn apply_scrubbed_env(cmd: &mut TokioCommand) {
-    apply_scrubbed_env_from(cmd, std::env::vars_os(), cfg!(windows));
+pub(super) fn apply_scrubbed_env(cmd: &mut TokioCommand, configured_passthrough: &[String]) {
+    let passthrough = crate::local::subprocess_env_passthrough_set(configured_passthrough);
+    apply_scrubbed_env_from(cmd, std::env::vars_os(), &passthrough, cfg!(windows));
 }
 
 pub(super) async fn read_bounded_stream<R: AsyncRead + Unpin>(

@@ -25,6 +25,8 @@ pub struct SingularityBackend {
     use_apptainer: bool,
     /// Additional bind mount paths (host:container pairs).
     bind_paths: Vec<String>,
+    /// Extra host variables the runtime inherits (`terminal.env_passthrough`).
+    env_passthrough: Vec<String>,
 }
 
 impl SingularityBackend {
@@ -58,12 +60,19 @@ impl SingularityBackend {
             max_output_size,
             use_apptainer,
             bind_paths: Vec::new(),
+            env_passthrough: Vec::new(),
         }
     }
 
     /// Add a bind mount path (host_path:container_path).
     pub fn with_bind(mut self, bind: &str) -> Self {
         self.bind_paths.push(bind.to_string());
+        self
+    }
+
+    /// Set the names of extra host variables that the runtime inherits.
+    pub fn with_env_passthrough(mut self, names: Vec<String>) -> Self {
+        self.env_passthrough = names;
         self
     }
 
@@ -121,7 +130,7 @@ impl SingularityBackend {
     /// dropped, as a timeout drops it.
     fn sh_command(&self, workdir: Option<&str>, script: &str) -> Result<TokioCommand, AgentError> {
         let mut command = TokioCommand::new(self.binary());
-        env_guard::apply_scrubbed_env(&mut command);
+        env_guard::apply_scrubbed_env(&mut command, &self.env_passthrough);
         command
             .args(self.build_exec_args(workdir)?)
             .args(["sh", "-c", script])

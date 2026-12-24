@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io;
 use std::path::PathBuf;
@@ -8,11 +9,15 @@ use tokio::io::{AsyncRead, ReadBuf};
 use tokio::process::Command as TokioCommand;
 
 use super::{
-    apply_scrubbed_env_from, filter_parent_env, is_allowed_env_key_for, read_bounded_stream,
-    read_optional_pipe, run_bounded_output, STREAM_CHUNK_BYTES,
+    apply_scrubbed_env_from, filter_parent_env, is_allowed_env_key_for, is_inherited_env_key,
+    read_bounded_stream, read_optional_pipe, run_bounded_output, STREAM_CHUNK_BYTES,
 };
-use crate::singularity::SingularityBackend;
-use hermes_core::{subprocess::CommandNoWindowExt, AgentError, TerminalBackend};
+use crate::{singularity::SingularityBackend, BackendManager};
+use hermes_config::{TerminalBackendType, TerminalConfig};
+use hermes_core::{
+    subprocess::CommandNoWindowExt, subprocess_env::SUBPROCESS_ENV_PASSTHROUGH_VAR, AgentError,
+    TerminalBackend,
+};
 
 struct ScopedEnvVar {
     key: &'static str,
@@ -136,6 +141,18 @@ fn env_allowlist_accepts_safe_keys_and_rejects_secrets() {
         "LC_CTYPE",
         "SINGULARITY_CACHEDIR",
         "APPTAINER_TMPDIR",
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "NO_PROXY",
+        "no_proxy",
+        "SSL_CERT_FILE",
+        "ssl_cert_file",
+        "SSL_CERT_DIR",
+        "ssl_cert_dir",
     ] {
         assert!(is_allowed_env_key_for(allowed, false), "unix {allowed}");
         assert!(is_allowed_env_key_for(allowed, true), "win {allowed}");
@@ -145,6 +162,7 @@ fn env_allowlist_accepts_safe_keys_and_rejects_secrets() {
         "LC_",
         "SINGULARITY_",
         "APPTAINER_",
+        // `is_inherited_env_key` judges these 2 by their container name instead.
         "SINGULARITYENV_OPENAI_API_KEY",
         "APPTAINERENV_AWS_SECRET_ACCESS_KEY",
         "OPENAI_API_KEY",
@@ -182,10 +200,45 @@ fn env_allowlist_handles_case_rules_and_filters_pairs() {
     ]
     .into_iter()
     .map(|(k, v)| (OsString::from(k), OsString::from(v)));
-    let filtered = filter_parent_env(pairs, false);
+    let filtered = filter_parent_env(pairs, &BTreeSet::new(), false);
     assert_eq!(filtered.len(), 2);
     assert_eq!(filtered[0].0, OsString::from("PATH"));
     assert_eq!(filtered[1].0, OsString::from("SINGULARITY_CACHEDIR"));
+}
+
+#[test]
+fn listed_and_container_variables_are_inherited_unless_the_helpers_refuse_them() {
+    let passthrough: BTreeSet<String> = ["MY_CUSTOM_KEY", "SINGULARITYENV_GH_TOKEN"]
+        .map(str::to_owned)
+        .into();
+    for (name, unix, windows) in [
+        ("PATH", true, true),
+        ("MY_CUSTOM_KEY", true, true),
+        ("OTHER_CUSTOM_KEY", false, false),
+        ("OPENAI_API_KEY", false, false),
+        ("SINGULARITYENV_MY_VAR", true, true),
+        ("APPTAINERENV_MY_VAR", true, true),
+        ("SINGULARITYENV_OPENAI_API_KEY", true, true),
+        ("singularityenv_my_var", false, true),
+        ("SINGULARITYENV_GH_TOKEN", false, false),
+        ("singularityenv_gh_token", false, false),
+        ("APPTAINERENV_HERMES_KANBAN_TASK", false, false),
+        ("APPTAINERENV_OP_SESSION_work", false, false),
+        ("SINGULARITYENV_", false, false),
+        ("APPTAINERENV_", false, false),
+        ("SINGULARITYENV", false, false),
+    ] {
+        assert_eq!(
+            is_inherited_env_key(name, &passthrough, false),
+            unix,
+            "unix {name}"
+        );
+        assert_eq!(
+            is_inherited_env_key(name, &passthrough, true),
+            windows,
+            "win {name}"
+        );
+    }
 }
 
 #[test]
@@ -252,7 +305,7 @@ async fn subprocess_scrubs_synthetic_secrets_and_reports_spawn_error() {
         ),
         (OsString::from("LC_ALL"), OsString::from("C")),
     ]);
-    apply_scrubbed_env_from(&mut cmd, synthetic, cfg!(windows));
+    apply_scrubbed_env_from(&mut cmd, synthetic, &BTreeSet::new(), cfg!(windows));
 
     let out = run_bounded_output(&mut cmd, 64 * 1024, 64 * 1024)
         .await
@@ -312,6 +365,45 @@ async fn singularity_backend_scrubs_parent_env() {
         .stdout;
     assert!(!env_text.contains("must-not-leak-4821"));
     assert!(env_text.contains("must-remain-4821"));
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn names_from_the_config_and_the_process_list_reach_the_runtime() {
+    let (_dir, script) = tokio::task::spawn_blocking(create_stand_in_script)
+        .await
+        .expect("create stand-in");
+    let binary = script.to_string_lossy().into_owned();
+
+    let _lock = crate::local::tests::lock_env();
+    let _binary = ScopedEnvVar::set("SINGULARITY_BINARY", &binary);
+    let _image = ScopedEnvVar::set("SINGULARITY_IMAGE", "env.sif");
+    let _configured = ScopedEnvVar::set("HERMES_TEST_CONFIGURED_4821", "configured");
+    let _listed = ScopedEnvVar::set("HERMES_TEST_LISTED_4821", "listed");
+    let _unlisted = ScopedEnvVar::set("HERMES_TEST_UNLISTED_4821", "unlisted");
+    let _list = ScopedEnvVar::set(SUBPROCESS_ENV_PASSTHROUGH_VAR, "HERMES_TEST_LISTED_4821");
+    let manager = BackendManager::new(TerminalConfig {
+        backend: TerminalBackendType::Singularity,
+        env_passthrough: vec!["HERMES_TEST_CONFIGURED_4821".into()],
+        ..TerminalConfig::default()
+    });
+    let env_text = manager
+        .execute_command("env", Some(10), None, false, false)
+        .await
+        .expect("env command")
+        .stdout;
+    let mut seen: Vec<&str> = env_text
+        .lines()
+        .filter(|line| line.starts_with("HERMES_TEST_"))
+        .collect();
+    seen.sort_unstable();
+    assert_eq!(
+        seen,
+        [
+            "HERMES_TEST_CONFIGURED_4821=configured",
+            "HERMES_TEST_LISTED_4821=listed"
+        ]
+    );
 }
 
 #[cfg(windows)]
