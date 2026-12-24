@@ -120,6 +120,8 @@ async fn read_dir_entries(dir: &Path) -> std::io::Result<Vec<std::fs::DirEntry>>
 pub mod mcp_auth;
 mod review_command;
 mod settings_commands;
+#[path = "command_cli_chat_skills/scan.rs"]
+mod skill_scan;
 #[path = "command_cli_chat_skills/publish_impl.rs"]
 mod skills_publish;
 
