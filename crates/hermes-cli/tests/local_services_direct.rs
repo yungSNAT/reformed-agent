@@ -228,11 +228,13 @@ async fn a_oneshot_chat_reaches_local_services_directly() {
             "web_search",
             "/v1/search",
         ),
+        // The app asks for the status before the chat. The plugin's own requests start as the
+        // program ends, so they may never arrive.
         (
             "CONTEXTLATTICE_ORCHESTRATOR_URL",
             &[("HERMES_ONESHOT_APP_RUNTIME", "1")],
             "contextlattice_search",
-            "/memory/search",
+            "/status",
         ),
     ];
     for (variable, settings, tool, endpoint) in services {

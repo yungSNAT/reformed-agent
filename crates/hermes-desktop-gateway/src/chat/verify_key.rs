@@ -63,9 +63,9 @@ pub(super) async fn verify_key_with_env(
     env_policy: Result<String, VarError>,
 ) -> Result<Value, RpcError> {
     let parsed = parse_params(params)?;
+    let config = load_config_value(home)?;
     let effective_policy =
         resolve_effective_policy(hermes_config::files_allow_cloud(home), env_policy)?;
-    let config = load_config_value(home)?;
     let configured_url =
         configured_base_url(config.as_ref(), &parsed.provider, &parsed.runtime_provider);
 

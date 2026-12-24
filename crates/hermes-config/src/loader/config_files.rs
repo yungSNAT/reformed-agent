@@ -43,11 +43,9 @@ pub(super) fn read_config_files(
     // file came to count for what it names, so it must not stop start-up.
     if let Some((_, below)) = files.split_last_mut() {
         for (path, file) in paths.iter().zip(below) {
+            let path = path.display();
             for name in file.drop_zero_limits() {
-                tracing::warn!(
-                    "Ignoring {name} in {}: it must be greater than 0",
-                    path.display()
-                );
+                tracing::warn!("Ignoring {name} in {path}: it must be greater than 0");
             }
         }
     }

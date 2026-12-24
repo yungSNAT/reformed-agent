@@ -65,3 +65,23 @@
             }
         }
     }
+
+    #[tokio::test]
+    async fn a_route_on_this_computer_uses_the_keys_of_its_credential_pool() {
+        let agent = cloud_rule_agent(CloudEscalationPolicy::Never);
+        let pool = Arc::new(CredentialPool::single("pool-key"));
+        for provider in ["ollama", "anthropic"] {
+            let server = wiremock::MockServer::start().await;
+            let (url, pool) = (server.uri(), Some(&pool));
+            let route =
+                agent.build_runtime_provider(provider, "m", Some(&url), None, None, None, pool);
+            // The server answers 404 to everything. Only the key it was sent matters here.
+            let _ = route
+                .unwrap()
+                .chat_completion(&[Message::user("hello")], &[], None, None, None, None)
+                .await;
+            let requests = server.received_requests().await.unwrap();
+            let sent = format!("{:?}", requests.first().expect("a request").headers);
+            assert!(sent.contains("pool-key") && !sent.contains("made-up"), "{provider}: {sent}");
+        }
+    }

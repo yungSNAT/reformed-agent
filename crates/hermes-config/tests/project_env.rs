@@ -126,6 +126,18 @@ fn a_project_env_file_changes_nothing_by_default() {
     }
 }
 
+/// `NO_PROXY=*` asks for no proxy at all, so the one in the environment goes too.
+#[test]
+fn an_opted_in_project_env_file_can_ask_for_no_proxy() {
+    let project = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(project.path().join(".env"), "NO_PROXY=*\n").unwrap();
+    let proxy = ("HTTP_PROXY", "http://proxy.invalid:3128");
+    let seen = start(project.path(), home.path(), &[(SWITCH, "1"), proxy]);
+    assert_eq!(value(&seen.env, "NO_PROXY"), Some("*"));
+    assert_eq!(value(&seen.env, "HTTP_PROXY"), None);
+}
+
 #[test]
 fn an_opted_in_project_env_file_only_fills_gaps() {
     let original = "PROJECT_FIXTURE_SHELL=project\nPROJECT_FIXTURE_HOME=project\n\
