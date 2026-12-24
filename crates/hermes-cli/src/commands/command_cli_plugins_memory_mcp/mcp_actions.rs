@@ -79,6 +79,9 @@ fn named_mcp_add_spec(
             "supports_parallel_tool_calls": args.parallel_tools
         })
     } else if let Some(ref cmd_val) = command {
+        if let Some(msg) = crate::mcp_config::check_mcp_remote(cmd_val, &[]) {
+            return Err(hermes_core::AgentError::Config(msg));
+        }
         serde_json::json!({
             "command": cmd_val,
             "enabled": true,
@@ -266,9 +269,15 @@ async fn handle_mcp_test(
     };
     print_mcp_server_details(&srv, entry);
     if entry.transport_kind() == McpTransportKind::Http {
-        let url = entry.url.as_deref().unwrap_or_default();
-        mcp_auth::probe_mcp_http_server_in(config_dir, &mcp_auth_path, &srv, url, entry.enabled)
-            .await?;
+        let mut dotenv_map = load_dotenv_map(&config_dir.join(".env"));
+        dotenv_map.retain(|key, _| std::env::var_os(key).is_none());
+        let _ = mcp_auth::probe_mcp_http_server_with_entry_in(
+            config_dir,
+            &mcp_auth_path,
+            entry,
+            Some(&dotenv_map),
+        )
+        .await?;
     } else {
         println!("  Status: stdio transport (not testable via HTTP)");
     }

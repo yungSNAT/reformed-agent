@@ -7,9 +7,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 mod redact;
+mod security;
 
 pub use redact::{is_secret_url_param, redact_display};
 pub(crate) use redact::{redact_command_args, redact_words};
+pub(crate) use security::expand_env_template;
+pub use security::{
+    check_mcp_remote, commit_oauth_only_if_token_landed, extract_rotatable_env_refs,
+    validate_env_var_name_for_write,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum McpTransportKind {
@@ -41,6 +47,10 @@ pub struct McpServerEntry {
     pub modern_http: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<String>,
     #[serde(default = "default_enabled")]
     pub enabled: bool,
     #[serde(default)]
@@ -88,9 +98,34 @@ impl McpServerEntry {
                 .keys()
                 .map(|key| (key.clone(), "***".to_string()))
                 .collect(),
+            headers: self
+                .headers
+                .keys()
+                .map(|key| (key.clone(), "***".to_string()))
+                .collect(),
             url: self.url.as_deref().map(redact_display),
             ..self.clone()
         }
+    }
+
+    /// Returns `true` when this server uses static HTTP headers rather than OAuth.
+    #[must_use]
+    pub fn uses_header_auth(&self) -> bool {
+        !self.headers.is_empty() && !self.uses_oauth()
+    }
+
+    /// Returns `true` when this server explicitly configures `auth: oauth`.
+    #[must_use]
+    pub fn uses_oauth(&self) -> bool {
+        self.auth
+            .as_deref()
+            .is_some_and(|mode| mode.trim().eq_ignore_ascii_case("oauth"))
+    }
+
+    /// Extracts rotatable `${VAR}` / `${env:VAR}` secret keys referenced by this entry.
+    #[must_use]
+    pub fn rotatable_env_refs(&self) -> Vec<String> {
+        extract_rotatable_env_refs(self.url.as_deref(), &self.env, &self.headers)
     }
 
     pub fn transport_display(&self) -> String {
@@ -163,6 +198,10 @@ struct RawMcpServerEntry {
     #[serde(default)]
     url: Option<String>,
     #[serde(default)]
+    headers: BTreeMap<String, String>,
+    #[serde(default)]
+    auth: Option<String>,
+    #[serde(default)]
     enabled: Option<bool>,
     #[serde(default)]
     supports_parallel_tool_calls: bool,
@@ -230,6 +269,8 @@ fn parse_entry(name: &str, raw: RawMcpServerEntry) -> Result<McpServerEntry, Str
         stdio_mode: raw.stdio_mode,
         modern_http: raw.modern_http,
         url,
+        headers: raw.headers,
+        auth: normalized_nonempty(raw.auth),
         enabled: raw.enabled.unwrap_or(true),
         supports_parallel_tool_calls: raw.supports_parallel_tool_calls,
         keepalive_interval: raw.keepalive_interval,

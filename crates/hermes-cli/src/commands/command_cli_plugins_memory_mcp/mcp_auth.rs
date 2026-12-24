@@ -20,10 +20,13 @@ mod probe;
 #[path = "mcp_auth_storage.rs"]
 mod storage;
 
-pub(crate) use probe::probe_mcp_http_server_in;
+pub(crate) use probe::{
+    build_probe_client_builder, probe_mcp_http_server_with_entry_in,
+    probe_mcp_http_server_with_headers, McpHttpProbeOptions, McpProbeOutcome,
+};
 #[cfg(test)]
 pub(crate) use probe::{
-    build_probe_client_builder, is_loopback_http_bearer_target, probe_mcp_http_server,
+    classify_http_probe_status, is_loopback_http_bearer_target, probe_mcp_http_server,
     probe_mcp_http_server_with_client,
 };
 

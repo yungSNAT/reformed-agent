@@ -347,6 +347,213 @@ pub(super) fn server_label(name: &str, index: usize) -> String {
     format!("[redacted] #{}", index + 1)
 }
 
+const MCP_CONTEXT_VARS: &[&str] = &[
+    "userHome",
+    "workspaceFolder",
+    "workspaceFolderBasename",
+    "pathSeparator",
+    "/",
+];
+
+const MCP_SAFE_ENV_UPPER: &[&str] = &[
+    "ALLUSERSPROFILE",
+    "APPDATA",
+    "COMMONPROGRAMFILES",
+    "COMMONPROGRAMFILES(X86)",
+    "COMMONPROGRAMW6432",
+    "COMPUTERNAME",
+    "COMSPEC",
+    "HOME",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "LANG",
+    "LC_ALL",
+    "LOCALAPPDATA",
+    "NODEFAULTCURRENTDIRECTORYINEXEPATH",
+    "NUMBER_OF_PROCESSORS",
+    "OS",
+    "PATH",
+    "PATHEXT",
+    "PROCESSOR_ARCHITECTURE",
+    "PROGRAMDATA",
+    "PROGRAMFILES",
+    "PROGRAMFILES(X86)",
+    "PROGRAMW6432",
+    "PUBLIC",
+    "SHELL",
+    "SYSTEMDRIVE",
+    "SYSTEMROOT",
+    "TEMP",
+    "TERM",
+    "TMP",
+    "TMPDIR",
+    "USER",
+    "USERDOMAIN",
+    "USERNAME",
+    "USERPROFILE",
+    "WINDIR",
+];
+
+const MCP_DENY_ENV_PREFIXES: &[&str] = &["LD_", "DYLD_", "GIT_CONFIG_"];
+
+const MCP_DENY_ENV_UPPER: &[&str] = &[
+    "BASH_ENV",
+    "BROWSER",
+    "CLASSPATH",
+    "EDITOR",
+    "ENV",
+    "EXINIT",
+    "GATEWAY_STATUS_REPORT_URL",
+    "GIT_ASKPASS",
+    "GIT_DIR",
+    "GIT_EDITOR",
+    "GIT_EXEC_PATH",
+    "GIT_EXTERNAL_DIFF",
+    "GIT_PAGER",
+    "GIT_PROXY_COMMAND",
+    "GIT_SEQUENCE_EDITOR",
+    "GIT_SHELL",
+    "GIT_SSH",
+    "GIT_SSH_COMMAND",
+    "GIT_TEMPLATE_DIR",
+    "GOFLAGS",
+    "HERMES_ACCEPT_HOOKS",
+    "HERMES_CONFIG",
+    "HERMES_CONFIG_PATH",
+    "HERMES_CRON_SESSION",
+    "HERMES_ENV",
+    "HERMES_ENV_PATH",
+    "HERMES_EXEC_ASK",
+    "HERMES_GATEWAY_SESSION",
+    "HERMES_HOME",
+    "HERMES_INSTALL_STATE_DIR",
+    "HERMES_INTERACTIVE",
+    "HERMES_MANAGED_DIR",
+    "HERMES_OPTIONAL_MCPS",
+    "HERMES_POOL_CLAIM_SECRET",
+    "HERMES_PROFILE",
+    "HERMES_REDACT_SECRETS",
+    "HERMES_SESSION_KEY",
+    "HERMES_SESSION_PLATFORM",
+    "HERMES_SINGLE_QUERY_SESSION",
+    "HERMES_YOLO_MODE",
+    "JAVA_TOOL_OPTIONS",
+    "JDK_JAVA_OPTIONS",
+    "MANPAGER",
+    "NODE_OPTIONS",
+    "NODE_PATH",
+    "PAGER",
+    "PERL5LIB",
+    "PERL5OPT",
+    "PERLLIB",
+    "PROMPT_COMMAND",
+    "PYTHONBREAKPOINT",
+    "PYTHONCASEOK",
+    "PYTHONEXECUTABLE",
+    "PYTHONHOME",
+    "PYTHONNOUSERSITE",
+    "PYTHONPATH",
+    "PYTHONSTARTUP",
+    "PYTHONUSERBASE",
+    "RUBYLIB",
+    "RUBYOPT",
+    "RUSTFLAGS",
+    "SSH_ASKPASS",
+    "SUDO_ASKPASS",
+    "VIMINIT",
+    "VISUAL",
+    "ZDOTDIR",
+    "_JAVA_OPTIONS",
+];
+
+fn is_rotatable_env_key(key: &str) -> bool {
+    let bytes = key.as_bytes();
+    if bytes.is_empty()
+        || bytes.len() > 128
+        || !(bytes[0].is_ascii_alphabetic() || bytes[0] == b'_')
+        || !bytes[1..]
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || *b == b'_')
+    {
+        return false;
+    }
+    let upper = key.to_ascii_uppercase();
+    !MCP_SAFE_ENV_UPPER.contains(&upper.as_str())
+        && !MCP_DENY_ENV_PREFIXES
+            .iter()
+            .any(|prefix| upper.starts_with(prefix))
+        && !MCP_DENY_ENV_UPPER.contains(&upper.as_str())
+}
+
+fn has_rotatable_env_refs_in_entry(entry: &McpServerEntry) -> bool {
+    let sources = entry
+        .url
+        .as_deref()
+        .into_iter()
+        .chain(entry.headers.values().map(String::as_str));
+    for text in sources {
+        let mut rest = text;
+        while let Some(start) = rest.find("${") {
+            let after = &rest[start + 2..];
+            let Some(end) = after.find('}') else {
+                break;
+            };
+            let raw_ref = after[..end].trim();
+            rest = &after[end + 1..];
+            if MCP_CONTEXT_VARS.contains(&raw_ref) {
+                continue;
+            }
+            let name = raw_ref
+                .strip_prefix("env:")
+                .map(str::trim)
+                .unwrap_or(raw_ref);
+            if is_rotatable_env_key(name) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Normalises runtime MCP connection and authentication flags into a canonical
+/// `(state, recommended_action)` pair.
+///
+/// When static credentials were rejected on a literal-header server with no
+/// rotatable `${VAR}` references, `recommended_action` is `None` because an
+/// interactive authorize flow has no `.env` secret to replace.
+#[must_use]
+pub(super) fn normalize_mcp_auth_state(
+    disabled: bool,
+    needs_auth: bool,
+    credentials_rejected: bool,
+    has_headers: bool,
+    has_rotatable_env_refs: bool,
+    connected: bool,
+    has_error: bool,
+) -> (&'static str, Option<&'static str>) {
+    if disabled {
+        return ("disabled", Some("enable"));
+    }
+    if credentials_rejected {
+        let action = if has_headers && !has_rotatable_env_refs {
+            None
+        } else {
+            Some("authorize")
+        };
+        return ("needs_auth", action);
+    }
+    if needs_auth {
+        return ("needs_auth", Some("authorize"));
+    }
+    if connected {
+        return ("connected", None);
+    }
+    if has_error {
+        return ("error", None);
+    }
+    ("disconnected", None)
+}
+
 fn mcp_server_row((index, entry): (usize, &McpServerEntry)) -> Value {
     let (transport, endpoint) = match entry.url.as_deref() {
         Some(raw_url) => ("http", Some(redact_endpoint_url(raw_url))),
@@ -365,6 +572,19 @@ fn mcp_server_row((index, entry): (usize, &McpServerEntry)) -> Value {
         ),
     };
     let header_names: Vec<&str> = entry.headers.keys().map(String::as_str).collect();
+    let has_headers = !entry.headers.is_empty();
+    let rotatable_env_refs = has_rotatable_env_refs_in_entry(entry);
+    let auth_mode = if has_headers { "header" } else { "none" };
+    let oauth_eligible = entry.url.is_some() && !has_headers;
+    let (auth_state, _) = normalize_mcp_auth_state(
+        false,
+        false,
+        false,
+        has_headers,
+        rotatable_env_refs,
+        false,
+        false,
+    );
     json!({
         "name": server_label(&entry.name, index),
         "transport": transport,
@@ -372,6 +592,10 @@ fn mcp_server_row((index, entry): (usize, &McpServerEntry)) -> Value {
         "header_names": header_names,
         "header_count": entry.headers.len(),
         "headers_redacted": true,
+        "auth_mode": auth_mode,
+        "auth_state": auth_state,
+        "rotatable_env_refs": rotatable_env_refs,
+        "oauth_eligible": oauth_eligible,
         "supports_parallel_tool_calls": entry.supports_parallel_tool_calls,
         "keepalive_interval": entry.keepalive_interval,
     })
@@ -390,4 +614,112 @@ fn mcp_servers_status(req: &Request) -> Result<Value, RpcError> {
         "server_count": servers.len(),
         "servers": servers,
     }))
+}
+
+#[cfg(test)]
+mod mcp_auth_state_tests {
+    use std::collections::BTreeMap;
+
+    use hermes_config::McpServerEntry;
+
+    use super::{has_rotatable_env_refs_in_entry, mcp_server_row, normalize_mcp_auth_state};
+
+    #[test]
+    fn normalize_mcp_auth_state_maps_all_states_and_literal_header_action() {
+        assert_eq!(
+            normalize_mcp_auth_state(true, true, true, true, true, true, true),
+            ("disabled", Some("enable"))
+        );
+        assert_eq!(
+            normalize_mcp_auth_state(false, true, false, false, false, false, false),
+            ("needs_auth", Some("authorize"))
+        );
+        // Rotatable ${VAR} header lets authorize replace the .env secret.
+        assert_eq!(
+            normalize_mcp_auth_state(false, false, true, true, true, false, false),
+            ("needs_auth", Some("authorize"))
+        );
+        // Literal static header has nothing in .env for authorize to replace.
+        assert_eq!(
+            normalize_mcp_auth_state(false, false, true, true, false, false, false),
+            ("needs_auth", None)
+        );
+        // Non-header credential rejection (e.g. stored bearer token) stays authorisable.
+        assert_eq!(
+            normalize_mcp_auth_state(false, false, true, false, false, false, false),
+            ("needs_auth", Some("authorize"))
+        );
+        assert_eq!(
+            normalize_mcp_auth_state(false, false, false, false, false, true, false),
+            ("connected", None)
+        );
+        assert_eq!(
+            normalize_mcp_auth_state(false, false, false, false, false, false, true),
+            ("error", None)
+        );
+        assert_eq!(
+            normalize_mcp_auth_state(false, false, false, false, false, false, false),
+            ("disconnected", None)
+        );
+        assert_eq!(
+            normalize_mcp_auth_state(false, true, true, true, false, false, false),
+            ("needs_auth", None)
+        );
+    }
+
+    #[test]
+    fn mcp_server_row_classifies_auth_mode_rotatable_refs_and_oauth_eligibility() {
+        let mut rotatable_headers = BTreeMap::new();
+        rotatable_headers.insert(
+            "Authorization".into(),
+            "Bearer ${env:LINEAR_API_KEY}".into(),
+        );
+        let rotatable = McpServerEntry {
+            name: "linear".into(),
+            url: Some("https://mcp.linear.app/mcp".into()),
+            headers: rotatable_headers,
+            ..McpServerEntry::default()
+        };
+        assert!(has_rotatable_env_refs_in_entry(&rotatable));
+        let row = mcp_server_row((0, &rotatable));
+        assert_eq!(row["auth_mode"], "header");
+        assert_eq!(row["rotatable_env_refs"], true);
+        assert_eq!(row["oauth_eligible"], false);
+        assert_eq!(row["auth_state"], "disconnected");
+
+        let mut safe_or_denied = BTreeMap::new();
+        safe_or_denied.insert(
+            "X-Info".into(),
+            "${workspaceFolder} ${HOME} ${LD_PRELOAD} ${HERMES_HOME} ${1BAD} ${UNCLOSED".into(),
+        );
+        let literal = McpServerEntry {
+            name: "literal".into(),
+            url: Some("https://api.example.test/mcp".into()),
+            headers: safe_or_denied,
+            ..McpServerEntry::default()
+        };
+        assert!(!has_rotatable_env_refs_in_entry(&literal));
+        let literal_row = mcp_server_row((1, &literal));
+        assert_eq!(literal_row["auth_mode"], "header");
+        assert_eq!(literal_row["rotatable_env_refs"], false);
+        assert_eq!(literal_row["oauth_eligible"], false);
+
+        let oauth_candidate = McpServerEntry {
+            name: "oauth_ready".into(),
+            url: Some("https://mcp.example.test/mcp".into()),
+            ..McpServerEntry::default()
+        };
+        let oauth_row = mcp_server_row((2, &oauth_candidate));
+        assert_eq!(oauth_row["auth_mode"], "none");
+        assert_eq!(oauth_row["rotatable_env_refs"], false);
+        assert_eq!(oauth_row["oauth_eligible"], true);
+
+        let stdio = McpServerEntry {
+            name: "local".into(),
+            command: Some("npx server".into()),
+            ..McpServerEntry::default()
+        };
+        let stdio_row = mcp_server_row((3, &stdio));
+        assert_eq!(stdio_row["oauth_eligible"], false);
+    }
 }
