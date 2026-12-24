@@ -136,6 +136,19 @@ pub fn build_default_auxiliary_client(
     build_auxiliary_client_with_main_runtime(config, None)
 }
 
+/// Build an [`AuxiliaryClient`] that calls `provider` and nothing else.
+pub fn build_auxiliary_client_with_provider(
+    config: AuxiliaryConfig,
+    model: &str,
+    provider: Arc<dyn LlmProvider>,
+) -> AuxiliaryClient {
+    let main = AuxiliarySource::DirectKey("main".to_owned());
+    AuxiliaryClient::builder()
+        .config(config)
+        .add_candidate(ProviderCandidate::new(main, model, provider))
+        .build()
+}
+
 pub fn build_auxiliary_client_with_main_runtime(
     config: AuxiliaryConfig,
     main_runtime: Option<AuxiliaryMainRuntime>,

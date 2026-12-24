@@ -1,5 +1,6 @@
 use std::env::VarError;
 use std::ffi::OsString;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use axum::http::StatusCode;
@@ -92,65 +93,27 @@ async fn validates_params_and_forbids_arbitrary_base_url() {
 
 #[test]
 fn resolves_effective_policy_fail_closed_and_rejects_invalid_values() {
-    assert_eq!(
-        resolve_effective_policy(None, Err(VarError::NotPresent)).unwrap(),
-        CloudEscalationPolicy::Allow
-    );
-    assert_eq!(
-        resolve_effective_policy(
-            Some(&json!({ "safety": { "cloud_escalation": "allow" } })),
-            Ok("allow".into())
-        )
-        .unwrap(),
-        CloudEscalationPolicy::Allow
-    );
-    assert_eq!(
-        resolve_effective_policy(
-            Some(&json!({ "safety": { "cloud_escalation": "ask" } })),
-            Err(VarError::NotPresent)
-        )
-        .unwrap(),
-        CloudEscalationPolicy::Never
-    );
-    assert_eq!(
-        resolve_effective_policy(
-            Some(&json!({ "safety": { "cloud_escalation": "allow" } })),
-            Ok("never".into())
-        )
-        .unwrap(),
-        CloudEscalationPolicy::Never
-    );
-    for bad_cfg in [
-        json!({ "safety": "not-an-object" }),
-        json!({ "safety": { "cloud_escalation": null } }),
-        json!({ "safety": { "cloud_escalation": "   " } }),
-        json!({ "safety": { "cloud_escalation": "bogus" } }),
-        json!({ "safety": { "cloud_escalation": 123 } }),
+    use CloudEscalationPolicy::{Allow, Never};
+    let unset = || Err(VarError::NotPresent);
+    for (files, env, expected) in [
+        (Ok(true), unset(), Ok(Allow)),
+        (Ok(true), Ok("allow".into()), Ok(Allow)),
+        (Ok(true), Ok("never".into()), Ok(Never)),
+        (Ok(false), unset(), Ok(Never)),
+        (Ok(false), Ok("allow".into()), Ok(Never)),
+        (Err("unreadable".into()), unset(), Err(POLICY_ERROR)),
+        (Ok(true), Ok(String::new()), Err(POLICY_ERROR)),
+        (Ok(true), Ok("invalid".into()), Err(POLICY_ERROR)),
+        (
+            Ok(true),
+            Err(VarError::NotUnicode(OsString::from("bad"))),
+            Err(POLICY_ERROR),
+        ),
     ] {
-        assert_eq!(
-            resolve_effective_policy(Some(&bad_cfg), Err(VarError::NotPresent))
-                .unwrap_err()
-                .0,
-            POLICY_ERROR,
-            "bad_cfg={bad_cfg}"
-        );
+        let case = format!("{files:?} {env:?}");
+        let policy = resolve_effective_policy(files, env).map_err(|(code, _)| code);
+        assert_eq!(policy, expected, "{case}");
     }
-    assert_eq!(
-        resolve_effective_policy(None, Ok("".into())).unwrap_err().0,
-        POLICY_ERROR
-    );
-    assert_eq!(
-        resolve_effective_policy(None, Ok("invalid".into()))
-            .unwrap_err()
-            .0,
-        POLICY_ERROR
-    );
-    assert_eq!(
-        resolve_effective_policy(None, Err(VarError::NotUnicode(OsString::from("bad"))))
-            .unwrap_err()
-            .0,
-        POLICY_ERROR
-    );
 }
 
 #[tokio::test]
@@ -545,12 +508,7 @@ fn maps_all_verification_statuses() {
 }
 
 #[tokio::test]
-async fn covers_empty_safety_section_llm_provider_url_and_truncated_ollama_stream() {
-    assert_eq!(
-        resolve_effective_policy(Some(&json!({ "safety": {} })), Err(VarError::NotPresent))
-            .unwrap(),
-        CloudEscalationPolicy::Allow
-    );
+async fn covers_llm_provider_url_and_truncated_ollama_stream() {
     assert_eq!(
         super::verify_key::configured_base_url(
             Some(&json!({
@@ -586,4 +544,47 @@ async fn covers_empty_safety_section_llm_provider_url_and_truncated_ollama_strea
             .unwrap_err();
     assert_eq!(err.0, TRANSPORT_ERROR);
     let _ = srv.await;
+}
+
+/// The key check reads the rule as chats do: from every settings file, the strictest first.
+#[tokio::test]
+async fn a_rule_in_any_settings_file_stops_the_check_before_it_contacts_anyone() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&calls);
+    let (base, server) = spawn_mock_server(Router::new().route(
+        "/v1/chat/completions",
+        post(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            async { (StatusCode::UNAUTHORIZED, "{}") }
+        }),
+    ))
+    .await;
+    for (name, text, code) in [
+        (
+            "cli-config.yaml",
+            "safety: {cloud_escalation: never}\n",
+            POLICY_DENIED,
+        ),
+        ("cli-config.yaml", "safety: [unclosed\n", POLICY_ERROR),
+        (
+            "gateway.json",
+            r#"{"safety": {"cloud_escalation": "never"}}"#,
+            POLICY_DENIED,
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        // `mock` stands in for the cloud: the rule refuses it as an unknown name.
+        let config = format!("llm_providers:\n  mock:\n    base_url: '{base}/v1'\n");
+        std::fs::write(dir.path().join("config.yaml"), config).unwrap();
+        let check = || async {
+            let params = json!({"provider": "mock", "api_key": "made-up", "model": "m"});
+            verify_key_with_env(dir.path(), &params_map(params), Err(VarError::NotPresent)).await
+        };
+        assert_eq!(check().await, Ok(json!({"valid": false})), "no rule");
+        assert_eq!(calls.swap(0, Ordering::SeqCst), 1);
+        std::fs::write(dir.path().join(name), text).unwrap();
+        assert_eq!(check().await.unwrap_err().0, code, "{name}: {text}");
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "{name}");
+    }
+    server.abort();
 }

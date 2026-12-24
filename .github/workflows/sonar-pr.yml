@@ -75,10 +75,25 @@ jobs:
             "$RUNNER_TEMP/reader-tests" -sources .github/sonar/*.rs |
             sed 's|^SF:.*/\.github/sonar/|SF:.github/sonar/|' > "$RUNNER_TEMP/reader.lcov"
           grep -q '^SF:.github/sonar/main.rs$' "$RUNNER_TEMP/reader.lcov"
+      - name: Install the pinned Rust toolchain
+        if: steps.changes.outputs.rust == 'true'
+        run: rustup component add llvm-tools
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        if: steps.changes.outputs.rust == 'true'
+        with:
+          tool: cargo-llvm-cov@0.9.1,cargo-nextest@0.9.150
+          fallback: none
+      # Restores what main's coverage job in ci-ready.yml saves. The key covers the
+      # toolchain, RUSTFLAGS and CARGO_* variables, so keep them equal at this
+      # step in both jobs and set the linker only afterwards.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: steps.changes.outputs.rust == 'true'
+        with:
+          shared-key: coverage
+          save-if: "false"
       - name: Set up the workspace coverage build
         if: steps.changes.outputs.rust == 'true'
         run: |
-          rustup component add llvm-tools
           git remote add upstream https://github.com/NousResearch/hermes-agent.git
           git fetch --no-tags --depth=1 upstream \
             "+$(tr -d '[:space:]' < docs/parity/upstream-reference.txt):refs/remotes/upstream/parity-reference"
@@ -87,15 +102,6 @@ jobs:
             xvfb libegl1 libgl1-mesa-dri libxkbcommon-x11-0 mesa-vulkan-drivers mold clang
           echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang" >> "$GITHUB_ENV"
           echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
-        if: steps.changes.outputs.rust == 'true'
-        with:
-          tool: cargo-llvm-cov@0.9.1,cargo-nextest@0.9.150
-          fallback: none
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        if: steps.changes.outputs.rust == 'true'
-        with:
-          save-if: "false"
       # CI (ready) can reuse this report for an identical merge tree.
       - name: Measure the PR head under the workspace feature set
         id: measure-head

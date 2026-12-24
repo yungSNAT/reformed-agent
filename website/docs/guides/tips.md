@@ -139,7 +139,7 @@ Long sessions accumulate tokens. When you notice responses slowing down or getti
 
 Need to research three topics at once? Ask the agent to use `delegate_task` with parallel subtasks. Each subagent runs independently with its own context, and only the final summaries come back — massively reducing your main conversation's token usage.
 
-### Use execute_code for Batch Operations
+### Use a Script for Batch Operations
 
 Instead of running terminal commands one at a time, ask the agent to write a script that does everything at once. "Write a Python script to rename all `.jpeg` files to `.jpg` and run it" is cheaper and faster than renaming files individually.
 

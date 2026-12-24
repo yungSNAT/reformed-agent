@@ -1287,5 +1287,6 @@ fn test_custom_cache_rates_for_an_unlisted_anthropic_model() {
 include!("tests/anthropic_per_request_pricing.rs");
 include!("tests/session_spend_cap.rs");
 include!("tests/runtime_provider_resolution.rs");
+include!("tests/cloud_rule.rs");
 
 include!("tests/governor_finalizer.rs");

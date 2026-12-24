@@ -5,6 +5,7 @@ use futures::future::join_all;
 use indexmap::IndexMap;
 use serde_json::{json, Value};
 
+use crate::cloud_guard::client_for;
 use hermes_core::{
     providers::canonical_provider_id, tool_schema, JsonSchema, ToolError, ToolHandler, ToolSchema,
 };
@@ -96,7 +97,17 @@ impl ToolHandler for MixtureOfAgentsHandler {
             );
         }
 
-        let client = build_http_client(reqwest::Client::builder().timeout(config.request_timeout))?;
+        let limit = config.request_timeout;
+        let usual = build_http_client(reqwest::Client::builder().timeout(limit))?;
+        let mut models: Vec<&str> = config.reference_models.iter().map(String::as_str).collect();
+        models.push(&config.aggregator_model);
+        let client = client_for(
+            "Asking several models",
+            &config.base_url,
+            &models,
+            &usual,
+            Some(limit),
+        )?;
 
         let reference_futures = config.reference_models.iter().cloned().map(|model| {
             run_reference_model_safe(client.clone(), config.clone(), model, prompt.clone())

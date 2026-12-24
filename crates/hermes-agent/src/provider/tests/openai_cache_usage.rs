@@ -14,7 +14,7 @@ fn openai_cached_prompt_tokens_count_as_cache_reads() {
         "total_tokens": 1010,
         "prompt_tokens_details": {"cached_tokens": 896}
     }));
-    let usage = parse_openai_response(&reply).unwrap().usage.unwrap();
+    let usage = parse_openai_response(&reply, false).unwrap().usage.unwrap();
     assert_eq!(usage.prompt_tokens, 1000);
     assert_eq!(usage.cache_read_tokens, 896);
     assert_eq!(usage.cache_write_tokens, 0);
@@ -29,7 +29,7 @@ fn deepseek_prompt_cache_hits_count_as_cache_reads() {
         "prompt_cache_hit_tokens": 960,
         "prompt_cache_miss_tokens": 40
     }));
-    let usage = parse_openai_response(&reply).unwrap().usage.unwrap();
+    let usage = parse_openai_response(&reply, false).unwrap().usage.unwrap();
     assert_eq!(usage.cache_read_tokens, 960);
 }
 
@@ -56,7 +56,10 @@ fn cache_reads_never_exceed_the_prompt_and_default_to_none() {
         "total_tokens": 101,
         "prompt_tokens_details": {"cached_tokens": 5000}
     }));
-    let usage = parse_openai_response(&inflated).unwrap().usage.unwrap();
+    let usage = parse_openai_response(&inflated, false)
+        .unwrap()
+        .usage
+        .unwrap();
     assert_eq!(usage.cache_read_tokens, 100);
 
     let plain = openai_reply_with_usage(serde_json::json!({
@@ -64,7 +67,7 @@ fn cache_reads_never_exceed_the_prompt_and_default_to_none() {
         "completion_tokens": 1,
         "total_tokens": 101
     }));
-    let usage = parse_openai_response(&plain).unwrap().usage.unwrap();
+    let usage = parse_openai_response(&plain, false).unwrap().usage.unwrap();
     assert_eq!(usage.cache_read_tokens, 0);
 }
 
@@ -76,7 +79,7 @@ fn openrouter_cache_writes_are_counted_beside_reads() {
         "total_tokens": 196,
         "prompt_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 100}
     }));
-    let usage = parse_openai_response(&reply).unwrap().usage.unwrap();
+    let usage = parse_openai_response(&reply, false).unwrap().usage.unwrap();
     assert_eq!(usage.cache_read_tokens, 0);
     assert_eq!(usage.cache_write_tokens, 100);
 

@@ -158,7 +158,7 @@ fn verify_transport_policy_and_error_result_helpers_work() {
             CloudEscalationPolicy::Allow,
             Some("http://127.0.0.1:11434/v1")
         ),
-        HttpTransportPolicy::LocalOnly
+        HttpTransportPolicy::Loopback
     );
     assert_eq!(
         verify_transport_policy(CloudEscalationPolicy::Never, None),

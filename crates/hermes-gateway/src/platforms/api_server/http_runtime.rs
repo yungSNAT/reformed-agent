@@ -11,7 +11,7 @@ async fn write_json(
 
 async fn handle_connection(
     stream: tokio::net::TcpStream,
-    _peer: SocketAddr,
+    peer: SocketAddr,
     runtime: ApiServerRuntime,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     use tokio::io::AsyncWriteExt;
@@ -41,6 +41,19 @@ async fn handle_connection(
                 &mut writer,
                 HTTP_UNAUTHORIZED,
                 &api_error("Unauthorized", "auth_error", 401),
+            )
+            .await?;
+            return Ok(());
+        }
+    }
+
+    if runtime.auth_token.is_none() && !chronos_fire_route {
+        if let Some(header) = origin_guard::refused_header(&header_text) {
+            warn!(peer = %peer, header, "Refusing API request without an auth token; set platforms.api_server.auth_token in config.yaml to let in a client that can send it as a Bearer token");
+            write_json(
+                &mut writer,
+                peer_owner::HTTP_FORBIDDEN,
+                &api_error(origin_guard::refusal_message(header), "auth_error", 403),
             )
             .await?;
             return Ok(());

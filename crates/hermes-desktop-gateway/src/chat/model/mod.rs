@@ -23,11 +23,11 @@ mod tests_reload;
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::path::Path;
 
 use hermes_agent::provider_profiles::{canonical_provider_profile_id, is_minimax, minimax_entry};
 use hermes_config::loader::{
-    dotenv_values_in, env_name_key, env_name_writable, env_value_round_trips, set_env_file_value,
+    dotenv_values_in, env_name_key, env_name_writable, env_value_round_trips, project_env_values,
+    set_env_file_value,
 };
 use hermes_config::{GatewayConfig, LlmProviderConfig};
 use hermes_core::providers::{canonical_provider_id, provider_api_key_env_vars, KNOWN_PROVIDERS};
@@ -36,7 +36,6 @@ use serde_json::{json, Map, Value};
 pub(super) use keys::Keys;
 use keys::{
     config_keys, env_file_values, env_value, env_write, home_env_names, managed_config_keys,
-    PROJECT,
 };
 pub(super) use options::parse_switch;
 use options::{key_vars, literal_source, option_rows, reference, row, sets_key};
@@ -171,7 +170,7 @@ impl Chat {
     /// value the process environment does not. A route that reads an entry whose key is
     /// already set here, the turn provider's first, leaves that key, and is dropped when its
     /// own key differs; a later route to an entry taken out follows the first route to it. One
-    /// turn reads one copy of the keys.
+    /// turn reads one copy of the keys. The cloud rule is the one its settings files hold now.
     pub(super) fn turn_config(&self, model: &str) -> Result<Cow<'_, GatewayConfig>, String> {
         let keys = self.keys.snapshot();
         let resolve = |config: &GatewayConfig| {
@@ -301,6 +300,10 @@ impl Chat {
             .is_some_and(|var| keys.value(var) != env_value(var));
         if stale {
             config.to_mut().smart_model_routing.cheap_model = None;
+        }
+        let rule = hermes_config::files_allow_cloud(self.home());
+        if config.safety.allows_cloud() != rule {
+            config.to_mut().safety.hold(rule);
         }
         Ok(config)
     }
@@ -626,22 +629,21 @@ impl Chat {
     /// managed `.env` last, names compared as [`env_name_key`]); the number changed. A key this
     /// gateway has seen in the home `.env` and now gone from it and from what a reload reads is
     /// removed, as upstream removes a known key gone from a readable home `.env`, or takes the
-    /// value a fresh start would give it from the shell or the project `.env` (upstream drops
-    /// it); one only the shell or the project `.env` set stays. Other variables and a value
-    /// that would not read back as itself take effect at the next start. A home `.env` that cannot
-    /// be read, or is over the size limit, changes nothing: its names could not be recorded, so a
-    /// key it set could never be removed.
+    /// value a fresh start would give it from the shell or, if start-up loads one, the project
+    /// `.env` (upstream drops it); one only the shell or the project `.env` set stays. Other
+    /// variables and a value that would not read back as itself take effect at the next start. A
+    /// home `.env` that cannot be read, or is over the size limit, changes nothing: its names
+    /// could not be recorded, so a key it set could never be removed.
     fn reload_env(&self) -> usize {
         let _write = env_write();
         let Some(home_names) = home_env_names(&self.home) else {
             return 0;
         };
-        // After the read that sanitises the project file, as at start-up.
         let values: HashMap<String, String> = dotenv_values_in(&self.home)
             .into_iter()
             .map(|(name, value)| (env_name_key(&name), value))
             .collect();
-        let project = env_file_values(Path::new(PROJECT));
+        let project = project_env_values(&self.home);
         let changed = self
             .key_variables()
             .iter()

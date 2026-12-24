@@ -121,6 +121,7 @@ impl AgentLoop {
             tool_errors: tool_errors.to_vec(),
             usage: accumulated_usage,
             interrupted: true,
+            reply_cut_off: false,
             session_cost_usd: Some(session_cost_usd),
             session_started_hooks_fired,
             compressed_transcripts: ctx.take_compressed_transcripts(),

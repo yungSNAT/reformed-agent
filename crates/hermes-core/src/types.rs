@@ -316,6 +316,10 @@ pub struct AgentResult {
     /// Set when the loop stopped due to [`crate::AgentError::Interrupted`] (Python parity).
     #[serde(default, skip_serializing_if = "is_false")]
     pub interrupted: bool,
+    /// The last reply is still cut off at the model's output limit; see
+    /// [`AgentResult::cut_reply_notice`].
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub reply_cut_off: bool,
     /// Estimated session spend in USD when cost tracking is active.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_cost_usd: Option<f64>,
@@ -327,6 +331,17 @@ pub struct AgentResult {
     /// summary of the turns these replaced. Not serialised.
     #[serde(skip)]
     pub compressed_transcripts: Vec<Vec<Message>>,
+}
+
+impl AgentResult {
+    pub const CUT_REPLY_NOTICE: &'static str = "Reply cut off: the model reached its output \
+        limit. Ask it to continue, or raise max_tokens.";
+
+    /// What to tell the user when the reply is still cut off. It is not one of `messages`, so the
+    /// model never sees it.
+    pub fn cut_reply_notice(&self) -> Option<&'static str> {
+        self.reply_cut_off.then_some(Self::CUT_REPLY_NOTICE)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -541,6 +556,17 @@ mod tests {
         let loaded: AgentResult = serde_json::from_value(legacy).unwrap();
         assert!(!loaded.interrupted);
         assert!(!loaded.session_started_hooks_fired);
+    }
+
+    #[test]
+    fn only_a_reply_left_cut_off_has_a_notice() {
+        let mut result = AgentResult::default();
+        assert_eq!(result.cut_reply_notice(), None);
+        result.reply_cut_off = true;
+        assert_eq!(
+            result.cut_reply_notice(),
+            Some(AgentResult::CUT_REPLY_NOTICE)
+        );
     }
 
     #[test]

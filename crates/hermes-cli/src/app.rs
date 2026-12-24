@@ -14,6 +14,7 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use hermes_agent::agent_loop::ToolRegistry as AgentToolRegistry;
+use hermes_agent::local_policy::CloudEscalationPolicy;
 use hermes_agent::plugins::HookType;
 use hermes_agent::sub_agent_orchestrator::SubAgentOrchestrator;
 use hermes_agent::{AgentCallbacks, AgentLoop, InterruptController, SessionPersistence};
