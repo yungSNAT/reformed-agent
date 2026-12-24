@@ -1260,19 +1260,18 @@ mod tests {
                     (".aws/credentials", "dotfiles/aws"),
                     (".netrc", "dotfiles/netrc"),
                     (".bashrc", "dotfiles/bashrc"),
-                    ("notes", ".aws/credentials"),
+                    ("notes", ".ssh/id_fixture"),
                 ] {
                     let link = home.join(link);
                     std::fs::create_dir_all(link.parent().unwrap()).unwrap();
-                    if !home.join(target).exists() {
-                        std::fs::write(home.join(target), "LINKED-TEXT\n").unwrap();
-                    }
+                    std::fs::create_dir_all(home.join(target).parent().unwrap()).unwrap();
+                    std::fs::write(home.join(target), "LINKED-TEXT\n").unwrap();
                     std::os::unix::fs::symlink(home.join(target), link).unwrap();
                 }
                 for (reference, refused) in [
                     (".reformed-agent/auth/tokens.json", true),
                     ("dotfiles/tokens.json", true),
-                    ("dotfiles/../missing/../dotfiles/tokens.json", true),
+                    ("missing/../notes", true),
                     (".aws/credentials", true),
                     (".netrc", true),
                     ("dotfiles/netrc", true),
