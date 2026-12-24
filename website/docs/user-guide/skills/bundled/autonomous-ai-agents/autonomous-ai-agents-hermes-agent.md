@@ -147,8 +147,8 @@ reformed skills install ID    Install a skill (ID can be a hub identifier OR a d
 reformed skills inspect ID    Preview without installing
 reformed skills config        Enable/disable skills per platform
 reformed skills check         Check for updates
-reformed skills update        Update outdated skills
-reformed skills uninstall N   Remove a hub skill
+reformed skills update [NAME] --apply  Install available updates (without --apply, only list them)
+reformed skills uninstall N   Remove a hub skill. Asks first; without a terminal it needs --yes, to be added only after the user agrees to the removal
 reformed skills publish PATH  Publish to registry
 reformed skills browse        Browse all available skills
 reformed skills tap add REPO  Add a GitHub repo as skill source
