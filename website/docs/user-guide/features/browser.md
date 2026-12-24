@@ -263,7 +263,7 @@ BROWSERBASE_SESSION_TIMEOUT=1800
 ```
 
 :::info
-The `browser` toolset must be included in your config's `toolsets` list.
+The command line does not offer the browser tools by default. Turn them on with `reformed tools enable browser`, or with `/tools enable browser` in a session.
 :::
 
 ## Available Tools

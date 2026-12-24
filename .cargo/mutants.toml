@@ -74,4 +74,7 @@ exclude_re = [
     "store_guard\\.rs:.*replace \\| with \\^ in open_store_file$",
     "store_guard\\.rs:.*replace \\| with [&^] in write_new_owner_only$",
     "relay\\.rs:.*replace (& with [|^]|!= with ==) in is_windows_reparse_point$",
+    # - ask and ask_again (setup_key_check): a prompt that always gets an answer makes setup test
+    #   a key for ever. Their `None` mutants stay in the gate.
+    "setup_key_check\\.rs:.*replace ask(_again)? -> .* with Ok\\(Some\\(",
 ]
