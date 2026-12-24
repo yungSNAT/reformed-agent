@@ -28,11 +28,13 @@ async fn prep_with_counting_dns(
     calls: &Arc<AtomicUsize>,
 ) -> Result<(reqwest::Url, reqwest::Client), McpError> {
     let c = Arc::clone(calls);
-    prepare_oauth_token_client_with(url, deadline, move |_h, _p| async move {
+    let url = validate_configured_http_url(url, "OAuth token endpoint")?;
+    let client = prepare_oauth_client_with(&url, deadline, move |_h, _p| async move {
         c.fetch_add(1, Ordering::SeqCst);
         Ok(vec![public_addr()])
     })
-    .await
+    .await?;
+    Ok((url, client))
 }
 
 async fn run_loopback_exchange(
@@ -98,12 +100,25 @@ async fn oauth_client_prep_blocks_ssrf_ips_forbidden_domains_and_userinfo() {
     }
     assert_eq!(dns_calls.load(Ordering::SeqCst), 0);
 
-    let (dom_url, _dom_client) =
+    let (dom_url, dom_client) =
         prep_with_counting_dns("https://auth.example.com/token", deadline, &dns_calls)
             .await
             .expect("vetted public domain allowed");
     assert_eq!(dom_url.host_str(), Some("auth.example.com"));
     assert_eq!(dns_calls.load(Ordering::SeqCst), 1);
+
+    // A public client must refuse HTTP before connecting, even to a local endpoint.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let error = dom_client
+        .post(format!(
+            "http://{}/register",
+            listener.local_addr().unwrap()
+        ))
+        .timeout(Duration::from_secs(1))
+        .send()
+        .await
+        .unwrap_err();
+    assert!(error.is_builder(), "{error}");
 }
 
 #[tokio::test]
@@ -114,8 +129,8 @@ async fn oauth_client_prep_blocks_dns_rebinding_and_lookup_errors() {
         vec![public_addr(), private_addr()],
         vec![],
     ] {
-        let err = prepare_oauth_token_client_with(
-            "https://rebind.example.com/token",
+        let err = prepare_oauth_client_with(
+            &reqwest::Url::parse("https://rebind.example.com/token").unwrap(),
             deadline,
             move |_h, _p| async move { Ok(addrs) },
         )
@@ -124,8 +139,8 @@ async fn oauth_client_prep_blocks_dns_rebinding_and_lookup_errors() {
         assert!(matches!(err, McpError::Forbidden(_)), "{err}");
     }
 
-    let err = prepare_oauth_token_client_with(
-        "https://fail.example.com/token",
+    let err = prepare_oauth_client_with(
+        &reqwest::Url::parse("https://fail.example.com/token").unwrap(),
         deadline,
         |_h, _p| async { Err(io::Error::other("dns failure")) },
     )

@@ -914,13 +914,8 @@ impl McpClient {
                 .url
                 .as_ref()
                 .ok_or_else(|| McpError::Config("http config missing url".to_string()))?;
-            let auth_token = if let Some(ref provider) = self.config.auth_provider {
-                Some(provider.get_token().await?)
-            } else {
-                None
-            };
             Ok(Box::new(
-                HttpSseTransport::new(url, auth_token)
+                HttpSseTransport::from_provider(url, self.config.auth_provider.clone()).await?
                     .with_headers(
                         self.config
                             .headers

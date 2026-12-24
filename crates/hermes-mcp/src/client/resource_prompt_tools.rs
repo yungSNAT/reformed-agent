@@ -5,12 +5,19 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
 use hermes_core::{JsonSchema, ToolError, ToolHandler, ToolSchema};
+use serde::de::DeserializeOwned;
+use serde::Serialize;
 use serde_json::{json, Value};
 use tracing::warn;
 
+use crate::McpError;
+
 use super::{
-    mcp_registered_tool_name, mcp_toolset_name, McpServerConfig, SharedMcpClient, ToolRegistry,
+    mcp_registered_tool_name, mcp_toolset_name, McpClient, McpServerConfig, PromptInfo,
+    ResourceInfo, SharedMcpClient, ToolRegistry,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -32,53 +39,62 @@ impl CapabilityOp {
     }
 
     fn schema(self, registered_name: String, server_name: &str) -> ToolSchema {
-        let (description, raw_params) = match self {
+        let (description, raw_params) = self.description_and_params(server_name);
+        ToolSchema {
+            name: registered_name,
+            description,
+            parameters: parse_capability_schema(raw_params),
+        }
+    }
+
+    fn description_and_params(self, server_name: &str) -> (String, Value) {
+        match self {
             Self::ListResources => (
                 format!("List available MCP resources from server '{server_name}'"),
-                json!({"type": "object", "properties": {}, "required": []}),
+                cursor_schema("list_resources"),
             ),
             Self::ReadResource => (
                 format!("Read an MCP resource by URI from server '{server_name}'"),
                 json!({
                     "type": "object",
-                    "properties": {
-                        "uri": {
-                            "type": "string",
-                            "description": "Resource URI returned by list_resources"
-                        }
-                    },
+                    "properties": {"uri": {"type": "string", "description": "Resource URI returned by list_resources"}},
                     "required": ["uri"]
                 }),
             ),
             Self::ListPrompts => (
                 format!("List available MCP prompts from server '{server_name}'"),
-                json!({"type": "object", "properties": {}, "required": []}),
+                cursor_schema("list_prompts"),
             ),
             Self::GetPrompt => (
                 format!("Render an MCP prompt from server '{server_name}'"),
                 json!({
                     "type": "object",
                     "properties": {
-                        "name": {
-                            "type": "string",
-                            "description": "Prompt name returned by list_prompts"
-                        },
-                        "arguments": {
-                            "type": "object",
-                            "description": "Optional string arguments for the prompt"
-                        }
+                        "name": {"type": "string", "description": "Prompt name returned by list_prompts"},
+                        "arguments": {"type": "object", "description": "Optional string arguments for the prompt"}
                     },
                     "required": ["name"]
                 }),
             ),
-        };
-        let parameters: JsonSchema =
-            serde_json::from_value(raw_params).expect("valid static capability tool schema");
-        ToolSchema {
-            name: registered_name,
-            description,
-            parameters,
         }
+    }
+}
+
+fn cursor_schema(operation: &str) -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "paginated": {"type": "boolean", "description": "Set to true to request the first page instead of all items"},
+            "cursor": {"type": "string", "description": format!("Request the next page using nextCursor from a previous {operation} call")}
+        },
+        "required": []
+    })
+}
+
+fn parse_capability_schema(raw_params: Value) -> JsonSchema {
+    match serde_json::from_value(raw_params) {
+        Ok(schema) => schema,
+        Err(_) => JsonSchema::new("object"),
     }
 }
 
@@ -101,6 +117,17 @@ fn required_string<'a>(params: &'a Value, key: &str) -> Result<&'a str, ToolErro
         .ok_or_else(|| ToolError::InvalidParams(format!("missing required string '{key}'")))
 }
 
+fn optional_cursor(params: &Value) -> Result<Option<&str>, ToolError> {
+    let Some(raw) = params.get("cursor").filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    let cursor = raw
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| ToolError::InvalidParams("'cursor' must be a non-empty string".into()))?;
+    Ok(Some(cursor))
+}
+
 fn optional_string_map(params: &Value) -> Result<Option<HashMap<String, String>>, ToolError> {
     let Some(raw) = params.get("arguments") else {
         return Ok(None);
@@ -121,6 +148,143 @@ fn optional_string_map(params: &Value) -> Result<Option<HashMap<String, String>>
     Ok(Some(map))
 }
 
+async fn execute_capability_op(
+    client: &mut McpClient,
+    op: CapabilityOp,
+    params: &Value,
+) -> Result<Value, ToolError> {
+    match op {
+        CapabilityOp::ListResources => list_resources_value(client, params).await,
+        CapabilityOp::ReadResource => {
+            let uri = required_string(params, "uri")?;
+            client.read_resource(uri).await.map_err(map_err)
+        }
+        CapabilityOp::ListPrompts => list_prompts_value(client, params).await,
+        CapabilityOp::GetPrompt => {
+            let name = required_string(params, "name")?;
+            let args = optional_string_map(params)?;
+            let res = client
+                .get_prompt(name, args.unwrap_or_default())
+                .await
+                .map_err(map_err)?;
+            Ok(json!(res))
+        }
+    }
+}
+
+// The model boundary strips invisible characters. Escape affected cursors and the
+// prefix itself so copying nextCursor into the next call is always reversible.
+const CURSOR_PREFIX: &str = "mcp64:";
+
+fn needs_cursor_encoding(cursor: &str) -> bool {
+    cursor.starts_with(CURSOR_PREFIX)
+        || cursor.chars().any(crate::boundary::is_invisible_or_control)
+}
+
+fn request_cursor(cursor: &str, limit: usize) -> Result<String, ToolError> {
+    let invalid = || ToolError::InvalidParams("Invalid or oversized MCP cursor".into());
+    let Some(encoded) = cursor.strip_prefix(CURSOR_PREFIX) else {
+        return (cursor.len() <= limit)
+            .then(|| cursor.to_owned())
+            .ok_or_else(invalid);
+    };
+    if encoded.len() > limit.saturating_add(limit.div_ceil(3)) {
+        return Err(invalid());
+    }
+    let bytes = URL_SAFE_NO_PAD.decode(encoded).map_err(|_| invalid())?;
+    let decoded = String::from_utf8(bytes).map_err(|_| invalid())?;
+    if !needs_cursor_encoding(&decoded) || decoded.trim().is_empty() {
+        return Err(invalid());
+    }
+    Ok(decoded)
+}
+
+fn page_params(params: &Value) -> Result<Option<Value>, ToolError> {
+    let first = match params.get("paginated") {
+        None => false,
+        Some(Value::Bool(enabled)) => *enabled,
+        _ => {
+            return Err(ToolError::InvalidParams(
+                "'paginated' must be a boolean".into(),
+            ))
+        }
+    };
+    Ok(match optional_cursor(params)? {
+        Some(cursor) => {
+            let raw = request_cursor(cursor, crate::transport::max_message_bytes_from_env())?;
+            Some(json!({"cursor": raw}))
+        }
+        None => first.then(|| json!({})),
+    })
+}
+
+async fn list_resources_value(client: &mut McpClient, params: &Value) -> Result<Value, ToolError> {
+    match page_params(params)? {
+        Some(page) => list_page::<ResourceInfo>(client, "resources/list", "resources", page)
+            .await
+            .map_err(map_err),
+        None => Ok(json!(client.list_resources().await.map_err(map_err)?)),
+    }
+}
+
+async fn list_prompts_value(client: &mut McpClient, params: &Value) -> Result<Value, ToolError> {
+    match page_params(params)? {
+        Some(page) => list_page::<PromptInfo>(client, "prompts/list", "prompts", page)
+            .await
+            .map_err(map_err),
+        None => Ok(json!(client.list_prompts().await.map_err(map_err)?)),
+    }
+}
+
+async fn list_page<T: DeserializeOwned + Serialize>(
+    client: &mut McpClient,
+    method: &str,
+    field: &str,
+    params: Value,
+) -> Result<Value, McpError> {
+    client.recover_modern_stdio().await?;
+    let timeout = client.connect_timeout;
+    let mut page = if client.uses_modern_protocol() {
+        client.send_modern_request(method, params, timeout).await?
+    } else {
+        tokio::time::timeout(timeout, client.send_legacy_request(method, params))
+            .await
+            .map_err(|_| {
+                McpError::ConnectionError(format!(
+                    "MCP {method} timed out after {:.1}s",
+                    timeout.as_secs_f64()
+                ))
+            })??
+    };
+    let values = page
+        .get_mut(field)
+        .ok_or_else(|| McpError::Serialization(format!("MCP {method} response missing {field}")))?;
+    let items: Vec<T> = serde_json::from_value(values.take())
+        .map_err(|err| McpError::Serialization(err.to_string()))?;
+    build_paginated_page_value(field, items, page.get("nextCursor"), method)
+}
+
+fn build_paginated_page_value<T: Serialize>(
+    field: &str,
+    items: Vec<T>,
+    next_cursor: Option<&Value>,
+    method: &str,
+) -> Result<Value, McpError> {
+    match next_cursor {
+        None | Some(Value::Null) => Ok(json!({ field: items })),
+        Some(Value::String(next)) if needs_cursor_encoding(next) && !next.trim().is_empty() => {
+            let encoded = format!("{CURSOR_PREFIX}{}", URL_SAFE_NO_PAD.encode(next));
+            Ok(json!({ field: items, "nextCursor": encoded }))
+        }
+        Some(Value::String(next)) if !next.trim().is_empty() => {
+            Ok(json!({ field: items, "nextCursor": next }))
+        }
+        _ => Err(McpError::Serialization(format!(
+            "MCP {method} returned an invalid nextCursor"
+        ))),
+    }
+}
+
 #[async_trait::async_trait]
 impl ToolHandler for RegisteredMcpCapabilityTool {
     async fn execute(&self, params: Value) -> Result<String, ToolError> {
@@ -136,31 +300,8 @@ impl ToolHandler for RegisteredMcpCapabilityTool {
             self.untrusted,
             self.approval_gate.as_ref(),
         )?;
-
         let mut client = self.client.lock().await;
-        let value = match self.op {
-            CapabilityOp::ListResources => {
-                let items = client.list_resources().await.map_err(map_err)?;
-                json!(items)
-            }
-            CapabilityOp::ReadResource => {
-                let uri = required_string(&params, "uri")?;
-                client.read_resource(uri).await.map_err(map_err)?
-            }
-            CapabilityOp::ListPrompts => {
-                let items = client.list_prompts().await.map_err(map_err)?;
-                json!(items)
-            }
-            CapabilityOp::GetPrompt => {
-                let name = required_string(&params, "name")?;
-                let args = optional_string_map(&params)?;
-                let res = client
-                    .get_prompt(name, args.unwrap_or_default())
-                    .await
-                    .map_err(map_err)?;
-                json!(res)
-            }
-        };
+        let value = execute_capability_op(&mut client, self.op, &params).await?;
         let sanitized = crate::boundary::sanitize_model_value(value);
         Ok(match sanitized {
             Value::String(text) => text,
@@ -173,8 +314,21 @@ impl ToolHandler for RegisteredMcpCapabilityTool {
     }
 }
 
-fn map_err(err: crate::McpError) -> ToolError {
+fn map_err(err: McpError) -> ToolError {
     ToolError::ExecutionFailed(crate::boundary::sanitize_model_text(&err.to_string()))
+}
+
+fn supported_capability_ops(supports_resources: bool, supports_prompts: bool) -> Vec<CapabilityOp> {
+    let mut ops = Vec::with_capacity(4);
+    if supports_resources {
+        ops.push(CapabilityOp::ListResources);
+        ops.push(CapabilityOp::ReadResource);
+    }
+    if supports_prompts {
+        ops.push(CapabilityOp::ListPrompts);
+        ops.push(CapabilityOp::GetPrompt);
+    }
+    ops
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -188,18 +342,9 @@ pub(super) fn register_mcp_capability_tools(
     supports_prompts: bool,
     seen: &mut HashSet<String>,
 ) -> Vec<String> {
-    let mut ops = Vec::new();
-    if supports_resources {
-        ops.push(CapabilityOp::ListResources);
-        ops.push(CapabilityOp::ReadResource);
-    }
-    if supports_prompts {
-        ops.push(CapabilityOp::ListPrompts);
-        ops.push(CapabilityOp::GetPrompt);
-    }
     let toolset_name = mcp_toolset_name(server_name);
     let mut registered = Vec::new();
-    for op in ops {
+    for op in supported_capability_ops(supports_resources, supports_prompts) {
         let registered_name = mcp_registered_tool_name(server_name, op.suffix());
         if !seen.insert(registered_name.clone()) || registry.get_tool(&registered_name).is_some() {
             warn!("Skipping duplicate MCP capability tool '{registered_name}' on '{server_name}'");
@@ -216,15 +361,13 @@ pub(super) fn register_mcp_capability_tools(
             untrusted: config.untrusted,
             approval_gate: config.approval_gate.clone(),
         });
+        let avail_flag = Arc::clone(&available);
         registry.register(
             &registered_name,
             &toolset_name,
             handler.schema(),
             handler,
-            {
-                let available = Arc::clone(&available);
-                Arc::new(move || available.load(Ordering::SeqCst))
-            },
+            Arc::new(move || avail_flag.load(Ordering::SeqCst)),
             Vec::new(),
             true,
             summary,
@@ -237,29 +380,4 @@ pub(super) fn register_mcp_capability_tools(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn required_string_and_optional_string_map_validate_and_extract_values() {
-        assert_eq!(
-            required_string(&json!({"uri": " doc://a "}), "uri").unwrap(),
-            "doc://a"
-        );
-        assert!(required_string(&json!({"uri": "   "}), "uri").is_err());
-        assert!(required_string(&json!({}), "uri").is_err());
-
-        assert_eq!(optional_string_map(&json!({})).unwrap(), None);
-        assert_eq!(
-            optional_string_map(&json!({"arguments": null})).unwrap(),
-            None
-        );
-        let args = optional_string_map(&json!({"arguments": {"topic": "rust"}}))
-            .unwrap()
-            .expect("expected map");
-        assert_eq!(args.len(), 1);
-        assert_eq!(args.get("topic").map(String::as_str), Some("rust"));
-        assert!(optional_string_map(&json!({"arguments": 42})).is_err());
-        assert!(optional_string_map(&json!({"arguments": {"topic": 42}})).is_err());
-    }
-}
+mod tests;

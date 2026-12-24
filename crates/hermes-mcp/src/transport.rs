@@ -12,6 +12,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
@@ -1224,8 +1225,7 @@ impl McpTransport for HttpTransport {
 pub struct HttpSseTransport {
     /// The base URL of the MCP server.
     url: String,
-    /// Optional bearer token for authentication.
-    auth_token: Option<String>,
+    auth: HttpAuth,
     /// Extra headers sent with every request, such as a hosted server's API
     /// key header.
     headers: Vec<(String, String)>,
@@ -1260,13 +1260,44 @@ pub struct HttpSseTransport {
     pub(crate) max_message_bytes: usize,
 }
 
+#[derive(Clone)]
+struct HttpAuth {
+    token: Option<String>,
+    provider: Option<Arc<dyn crate::auth::McpAuthProvider>>,
+}
+
+impl HttpAuth {
+    async fn observe_status(&self, status: reqwest::StatusCode) {
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            if let (Some(provider), Some(token)) = (&self.provider, &self.token) {
+                provider.token_rejected(token).await;
+            }
+        }
+    }
+}
+
 impl HttpSseTransport {
+    pub(crate) async fn from_provider(
+        url: &str,
+        provider: Option<Arc<dyn crate::auth::McpAuthProvider>>,
+    ) -> Result<Self, McpError> {
+        let Some(provider) = provider else {
+            return Ok(Self::new(url, None));
+        };
+        let mut transport = Self::new(url, Some(provider.get_token().await?));
+        transport.auth.provider = Some(provider);
+        Ok(transport)
+    }
+
     /// Create a new HTTP transport for the given URL.
     pub fn new(url: &str, auth_token: Option<String>) -> Self {
         let connect_timeout = mcp_sse_connect_timeout();
         Self {
             url: url.to_string(),
-            auth_token,
+            auth: HttpAuth {
+                token: auth_token,
+                provider: None,
+            },
             headers: Vec::new(),
             // Redirects are handled manually via `send_same_origin_request` so
             // credentials and raw `Location` headers never leave the origin.
@@ -1325,7 +1356,7 @@ impl HttpSseTransport {
                 builder = builder.header(name.as_str(), value.as_str());
             }
         }
-        if let Some(ref token) = self.auth_token {
+        if let Some(ref token) = self.auth.token {
             builder = builder.header("Authorization", format!("Bearer {}", token));
         }
         if let Some(ref session_id) = self.session_id {
@@ -1361,7 +1392,7 @@ impl HttpSseTransport {
     ) -> Result<reqwest::Response, McpError> {
         let post_url = validate_configured_http_url(&self.post_url(), "MCP HTTP endpoint")?;
         let payload = serde_json::to_vec(message)?;
-        send_same_origin_request(
+        let response = send_same_origin_request(
             RedirectRequest {
                 url: post_url,
                 method: reqwest::Method::POST,
@@ -1370,7 +1401,9 @@ impl HttpSseTransport {
             },
             |method, u, b| self.build_request(method, u, b),
         )
-        .await
+        .await?;
+        self.auth.observe_status(response.status()).await;
+        Ok(response)
     }
 
     /// Whether the server is the older HTTP+SSE kind: `<url>/sse` answers.
@@ -1401,6 +1434,7 @@ impl HttpSseTransport {
                 return Ok(false);
             }
         };
+        self.auth.observe_status(resp.status()).await;
         if !resp.status().is_success() {
             return Ok(false);
         }

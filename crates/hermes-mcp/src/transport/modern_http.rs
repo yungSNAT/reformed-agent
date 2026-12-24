@@ -10,7 +10,7 @@ use std::time::Duration;
 pub(super) struct ModernHttp {
     client: crate::http_security::ConfiguredHttpClient,
     url: Url,
-    auth_token: Option<String>,
+    auth: super::HttpAuth,
     configured_headers: Vec<(String, String)>,
     timeout: Duration,
     max_message_bytes: usize,
@@ -26,7 +26,7 @@ impl ModernHttp {
         Ok(Self {
             client: crate::http_security::ConfiguredHttpClient::new(transport.connect_timeout),
             url,
-            auth_token: transport.auth_token.clone(),
+            auth: transport.auth.clone(),
             configured_headers: transport.headers.clone(),
             timeout: transport.sse_read_timeout,
             max_message_bytes: transport.max_message_bytes,
@@ -68,6 +68,7 @@ impl ModernHttp {
             .await
             .map_err(|_| McpError::ConnectionError("Modern MCP HTTP request failed".into()))?;
         let status = response.status();
+        self.auth.observe_status(status).await;
         if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
             return Err(McpError::Forbidden(format!(
                 "MCP HTTP status {}",
@@ -192,7 +193,7 @@ fn request_headers(
             ));
         }
     }
-    if let Some(token) = &transport.auth_token {
+    if let Some(token) = &transport.auth.token {
         let mut value = HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| invalid())?;
         value.set_sensitive(true);
         headers.insert(reqwest::header::AUTHORIZATION, value);

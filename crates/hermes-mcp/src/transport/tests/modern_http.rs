@@ -15,7 +15,10 @@ pub(crate) async fn answer_once_with_body(
     reply: String,
 ) -> (String, String) {
     use tokio::io::AsyncWriteExt;
-    let (mut stream, _) = listener.accept().await.expect("accept");
+    let (mut stream, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+        .await
+        .expect("expected an HTTP request from the client")
+        .expect("accept");
     let request = read_request(&mut stream).await;
     let reply = reply.replacen("\r\n", "\r\nConnection: close\r\n", 1);
     stream
