@@ -69,6 +69,7 @@ impl AgentLoop {
         }
         if self.maybe_retry_focus_or_repo_finalizer(
             &mut state.ctx,
+            &state.steers,
             content,
             state.finalizers_apply,
             &mut state.finalizer_task_focus_retries,

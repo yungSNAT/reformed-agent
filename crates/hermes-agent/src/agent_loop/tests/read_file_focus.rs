@@ -1,4 +1,7 @@
-use super::{finalizer_task_focus_requires_retry, Message, ToolCall};
+use super::{
+    finalizer_task_focus_requires_retry, Message, ToolCall, TurnSteers, CODEX_CONTINUE_USER_MESSAGE,
+};
+use crate::steer::AUTH_BLOCKER_USER_MESSAGE;
 use hermes_core::FunctionCall;
 use serde_json::json;
 
@@ -126,4 +129,74 @@ fn a_read_result_without_call_id_or_content_does_not_count() {
     let mut messages = turn();
     messages[2].content = None;
     assert!(retry(&messages, ANSWER));
+}
+
+const REWRITE: &str =
+    "Re-issue the final response now, anchored to the explicit user task and verified evidence.";
+
+#[test]
+fn a_rewrite_is_judged_by_the_request_that_opened_the_turn() {
+    let mut messages = turn();
+    let steers = TurnSteers::new(&messages);
+    for request in [REWRITE, CODEX_CONTINUE_USER_MESSAGE] {
+        messages.push(Message::user(request));
+        let judged = steers.messages_to_judge(&messages);
+        // The read came before the rewrite request and still counts.
+        assert!(!retry(&judged, ANSWER), "{request}");
+        assert!(retry(&judged, REWRITE), "{request}");
+        assert!(retry(&judged, "Here is a generic analysis."), "{request}");
+    }
+}
+
+#[test]
+fn an_answer_about_a_sign_in_blocker_need_not_name_the_request() {
+    let answer = "GOOGLE_WORKSPACE_USED: no\nNOT_AUTHENTICATED: No token at google_token.json";
+    let mut messages = vec![Message::user("Summarise mail from billing@acme.com.")];
+    let steers = TurnSteers::new(&messages);
+    assert!(retry(&steers.messages_to_judge(&messages), answer));
+    messages.push(Message::user(AUTH_BLOCKER_USER_MESSAGE));
+    assert!(!retry(&steers.messages_to_judge(&messages), answer));
+}
+
+#[test]
+fn a_read_from_before_the_turn_does_not_count_after_a_rewrite_request() {
+    let mut messages = turn();
+    messages.push(Message::user(PROMPT));
+    let steers = TurnSteers::new(&messages);
+    messages.push(Message::user(REWRITE));
+    assert!(retry(&steers.messages_to_judge(&messages), ANSWER));
+}
+
+#[test]
+fn a_first_answer_is_judged_as_the_whole_history_would_judge_it() {
+    let earlier_turn = [turn(), vec![Message::user(PROMPT)]].concat();
+    for (messages, answer_needs_retry) in [(turn(), false), (earlier_turn, true)] {
+        let judged = TurnSteers::new(&messages).messages_to_judge(&messages);
+        for (reply, expected) in [(ANSWER, answer_needs_retry), (REWRITE, true)] {
+            assert_eq!(retry(&messages, reply), expected, "{reply}");
+            assert_eq!(retry(&judged, reply), expected, "{reply}");
+        }
+    }
+}
+
+#[test]
+fn the_whole_history_is_judged_once_the_opening_message_is_gone() {
+    let steers = TurnSteers::new(&turn());
+    let messages = [Message::system("Summary"), Message::user(REWRITE)];
+    assert_eq!(steers.messages_to_judge(&messages), messages);
+}
+
+#[test]
+fn an_answer_that_follows_a_steer_is_not_held_to_the_opening_request() {
+    let answer = "Fixed src/second.rs.";
+    let messages = [
+        Message::user("Fix src/first.rs."),
+        Message::user(CODEX_CONTINUE_USER_MESSAGE),
+    ];
+    let mut steers = TurnSteers::new(&messages[..1]);
+    assert!(retry(&steers.messages_to_judge(&messages), answer));
+    steers.delivered("Fix src/second.rs instead.".into());
+    // A later checkpoint does not make the turn unsteered.
+    steers.checkpoint();
+    assert!(!retry(&steers.messages_to_judge(&messages), answer));
 }

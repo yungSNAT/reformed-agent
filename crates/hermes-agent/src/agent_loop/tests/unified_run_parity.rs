@@ -401,3 +401,43 @@ async fn streaming_unmutes_on_max_turns_exit_after_housekeeping_mute() {
         "must emit mute=false on max-turn exit"
     );
 }
+
+#[tokio::test]
+async fn a_steered_turn_accepts_an_answer_about_the_new_target() {
+    let provider = Arc::new(ScriptedDualProvider::new(vec![
+        text_response("I'll inspect the project files.", 20, 10),
+        tool_call_response("call-1", "echo_tool", "{}"),
+        text_response("Fixed src/second.rs.", 20, 10),
+    ]));
+    let (agent, _dir) = make_agent(provider, true);
+    assert!(agent.interrupt.steer("Fix src/second.rs instead."));
+    let result = agent
+        .run(vec![Message::user("Fix src/first.rs.")], None)
+        .await
+        .expect("steered run");
+    assert!(result.finished_naturally);
+    assert_eq!(result.total_turns, 3);
+}
+
+#[tokio::test]
+async fn a_sign_in_blocker_report_is_accepted_once_after_a_refused_setup() {
+    let error = "NOT_AUTHENTICATED: No token";
+    let answer = format!("GOOGLE_WORKSPACE_USED: no\ncmd=setup.py --check\nerror={error}");
+    let provider = Arc::new(ScriptedDualProvider::new(vec![
+        tool_call_response(
+            "call-1",
+            "echo_tool",
+            r#"{"command":"setup.py --auth-url"}"#,
+        ),
+        text_response(&answer, 20, 10),
+    ]));
+    let (agent, _dir) = make_agent(provider, true);
+    let messages = vec![
+        Message::user("Summarise the Gmail messages from billing@acme.com."),
+        Message::tool_result_with_name("check", "terminal", error),
+    ];
+    let result = agent.run(messages, None).await.expect("blocked run");
+    assert_eq!(result.total_turns, 2);
+    let reply = result.messages.last().and_then(|m| m.content.as_deref());
+    assert_eq!(reply, Some(answer.as_str()));
+}

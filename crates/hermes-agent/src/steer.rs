@@ -37,11 +37,19 @@ pub fn format_steer_marker(steer_text: &str) -> String {
     format!("\n\n{STEER_MARKER_OPEN}\n{steer_text}\n{STEER_MARKER_CLOSE}")
 }
 
+/// The loop's one user message that asks for an answer rather than a rewrite. It
+/// says which answer is due, so [`TurnSteers::messages_to_judge`] keeps it.
+pub(crate) const AUTH_BLOCKER_USER_MESSAGE: &str =
+    "Stop setup/remediation. Final-answer the exact Google Workspace auth blocker now.";
+
 /// One run's steer state: the user message that opened the turn, which bounds
 /// where a steer may land, and the steer text delivered since the last
 /// checkpoint, which a rollback to that checkpoint must deliver again.
 pub(crate) struct TurnSteers {
     pub(crate) turn_user: Option<Message>,
+    /// Whether any steer was delivered. Compression can summarise away the
+    /// tool result that holds its marker.
+    steered: bool,
     since_checkpoint: Vec<String>,
 }
 
@@ -53,11 +61,34 @@ impl TurnSteers {
                 .iter()
                 .rfind(|m| m.role == MessageRole::User)
                 .cloned(),
+            steered: false,
             since_checkpoint: Vec::new(),
         }
     }
 
+    /// The messages a final answer is judged against: `messages` from the one
+    /// that opened the turn, without the user messages the loop added later to
+    /// ask for a rewrite. If compression summarised the opening message away,
+    /// or the user steered the turn, this is all of `messages`: an answer that
+    /// follows a steer need not suit the opening request.
+    pub(crate) fn messages_to_judge(&self, messages: &[Message]) -> Vec<Message> {
+        let opened_at = self
+            .turn_user
+            .as_ref()
+            .filter(|_| !self.steered)
+            .and_then(|user| messages.iter().rposition(|message| message == user));
+        let Some(opened_at) = opened_at else {
+            return messages.to_vec();
+        };
+        let (opening, later) = messages[opened_at..].split_at(1);
+        let later = later.iter().filter(|m| {
+            m.role != MessageRole::User || m.content.as_deref() == Some(AUTH_BLOCKER_USER_MESSAGE)
+        });
+        opening.iter().chain(later).cloned().collect()
+    }
+
     pub(crate) fn delivered(&mut self, text: String) {
+        self.steered = true;
         self.since_checkpoint.push(text);
     }
 

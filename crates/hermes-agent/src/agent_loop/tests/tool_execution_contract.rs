@@ -22,7 +22,7 @@ fn agent_turn_continues_past_acknowledgements_and_pairs_textual_tool_results() {
                     "The fixture note is ready.\n",
                     r#"<tool_call name="fixture_echo"><argument name="text">seed recount</argument></tool_call>"#,
                 ),
-                5 => "<thinking>Finish without adding another visible reply.</thinking>",
+                5 => "<thinking>Finish after fixture_echo with no visible reply.</thinking>",
                 n => panic!("unexpected fixture request {n}"),
             }
         }

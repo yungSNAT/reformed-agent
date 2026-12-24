@@ -124,6 +124,7 @@ impl AgentLoop {
     pub(super) fn maybe_retry_focus_or_repo_finalizer(
         &self,
         ctx: &mut ContextManager,
+        steers: &TurnSteers,
         assistant_content: &str,
         finalizers_apply: bool,
         task_focus_retries: &mut u32,
@@ -131,7 +132,7 @@ impl AgentLoop {
     ) -> bool {
         if finalizers_apply
             && finalizer_task_focus_requires_retry(
-                ctx.get_messages(),
+                &steers.messages_to_judge(ctx.get_messages()),
                 assistant_content,
                 *task_focus_retries,
             )

@@ -1407,6 +1407,11 @@ fn test_finalizer_retries_need_tools() {
     for stream in [false, true] {
         assert_eq!(calls_for("remote hello", Vec::new(), stream), 1);
         assert!(calls_for("remote hello", echo(), stream) > 1);
+        // An echoed rewrite request still omits `U1-abc`; the retry limit ends the run.
+        assert_eq!(
+            calls_for("Re-issue the old notes.", echo(), stream),
+            1 + FINALIZER_TASK_FOCUS_MAX_RETRIES
+        );
         assert!(calls_for("U1-abc: see [URL](URL)", Vec::new(), stream) > 1);
     }
 }
@@ -1431,6 +1436,12 @@ async fn both_run_modes_reissue_final_answers_with_the_required_contract() {
             "The repo path /fixtures/missing-notes needs further review.",
             "Repo research planning contract failed",
             "REPO_RESEARCH_PLAN: blocked\nblocker=path missing\ncmd=list /fixtures/missing-notes",
+        ),
+        (
+            "Summarise notes/today.txt.",
+            "The shipment is on its way.",
+            "Task-focus contract",
+            "notes/today.txt lists one shipment.",
         ),
     ];
     for stream in [false, true] {
