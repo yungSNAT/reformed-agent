@@ -175,7 +175,9 @@ async fn a_rejected_attempt_preserves_confirmed_spend_and_unblocks_the_next_requ
     drop(held);
     agent.run(vec![Message::user("one")], None).await.unwrap();
     assert!(agent
-        .metered_completion(async { Err(AgentError::AuthFailed("fixture rejection".into())) })
+        .metered_completion("fixture", &[], &[], async {
+            Err(AgentError::AuthFailed("fixture rejection".into()))
+        })
         .await
         .is_err());
     assert!((store.session_spend_usd("fixture").unwrap() - 0.006).abs() < 1e-9);
@@ -200,6 +202,18 @@ async fn a_failed_charge_blocks_another_request_until_explicit_reset() {
     let agent = agent.with_session_budget_root(home.path().into());
     assert!(agent.run(vec![Message::user("one")], None).await.is_err());
     assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+    let failed = agent.metered_completion("fixture", &[], &[], async { unreachable!() });
+    assert!(failed.await.is_err());
+    conn.execute("UPDATE sessions SET budget_pending = 0", [])
+        .unwrap();
+    let failed = agent.metered_completion("fixture", &[], &[], async {
+        Err(AgentError::LlmApi("fixture refusal".into()))
+    });
+    let err = failed.await.unwrap_err().to_string();
+    assert!(
+        err.contains("synthetic write failure") && err.contains("fixture refusal"),
+        "{err}"
+    );
     conn.execute_batch("DROP TRIGGER reject_charge").unwrap();
     let err = agent
         .run(vec![Message::user("two")], None)
@@ -369,6 +383,10 @@ enum Unreported {
     StoppedWaiting,
     /// A stop during a streamed tool call.
     StoppedInToolCall,
+    /// A stream that breaks after its first chunk.
+    BrokenStream,
+    /// A run that is dropped, as when the person quits.
+    Abandoned,
 }
 
 struct UnreportedThenPlain {
@@ -401,7 +419,9 @@ impl LlmProvider for UnreportedThenPlain {
             if matches!(self.ending, Unreported::Refused) {
                 return Err(AgentError::LlmApi("API error 400: fixture".into()));
             }
-            self.stop.interrupt(None);
+            if !matches!(self.ending, Unreported::Abandoned) {
+                self.stop.interrupt(None);
+            }
             return std::future::pending().await;
         }
         Ok(hermes_core::LlmResponse {
@@ -439,8 +459,12 @@ impl LlmProvider for UnreportedThenPlain {
             usage: None,
         };
         let stop = self.stop.clone();
+        let broken = matches!(self.ending, Unreported::BrokenStream);
         futures::stream::once(async move { Ok(chunk) })
             .chain(futures::stream::once(async move {
+                if broken {
+                    return Err(AgentError::LlmApi("fixture refusal".into()));
+                }
                 stop.interrupt(None);
                 std::future::pending().await
             }))
@@ -454,6 +478,8 @@ async fn a_session_goes_on_after_a_request_without_a_reported_cost() {
         Unreported::Refused,
         Unreported::StoppedWaiting,
         Unreported::StoppedInToolCall,
+        Unreported::BrokenStream,
+        Unreported::Abandoned,
     ] {
         let home = tempfile::tempdir().unwrap();
         let mut config = AgentConfig {
@@ -476,13 +502,24 @@ async fn a_session_goes_on_after_a_request_without_a_reported_cost() {
             .with_session_budget_root(home.path().into());
 
         let ask = vec![Message::user("Write a timetable. ".repeat(400))];
-        let first = if matches!(ending, Unreported::StoppedInToolCall) {
-            agent.run_stream(ask, None, Some(Box::new(|_| {}))).await
-        } else {
-            agent.run(ask, None).await
+        let streamed = matches!(
+            ending,
+            Unreported::StoppedInToolCall | Unreported::BrokenStream
+        );
+        let run = async {
+            if streamed {
+                agent.run_stream(ask, None, Some(Box::new(|_| {}))).await
+            } else {
+                agent.run(ask, None).await
+            }
         };
+        let first = tokio::time::timeout(std::time::Duration::from_secs(5), run)
+            .await
+            .unwrap_or_else(|_| Err(AgentError::Timeout("dropped".into())));
         let mut history = match (ending, first) {
-            (Unreported::Refused, Err(_)) => vec![Message::user("one")],
+            (Unreported::Refused | Unreported::BrokenStream | Unreported::Abandoned, Err(_)) => {
+                vec![Message::user("one")]
+            }
             (_, Ok(result)) if result.interrupted => result.messages,
             (_, other) => panic!("{ending:?}: {other:?}"),
         };
@@ -498,8 +535,41 @@ async fn a_session_goes_on_after_a_request_without_a_reported_cost() {
         let requests = provider.requests.lock().unwrap();
         assert_eq!(requests.len(), 2, "{ending:?}");
         assert!(
-            requests[1].iter().all(|m| m.tool_calls.is_none()),
-            "{ending:?}: a call without a result is sent"
+            requests[1]
+                .iter()
+                .all(|m| m.tool_calls.is_none() && m.role != MessageRole::Assistant),
+            "{ending:?}: a call without a result, or an empty reply, is sent"
         );
     }
+}
+
+/// The estimate keeps what the provider reported, prices cached input as such and counts the reply
+/// received so far.
+#[test]
+fn an_estimate_starts_from_the_reported_usage() {
+    let (agent, _, _home) = capped_haiku_agent(1.0);
+    let messages = [Message::user("a".repeat(40_000))];
+    let estimate = |reported: Option<UsageStats>, reply_chars: usize| {
+        let mut reservation = agent
+            .begin_budget_request("anthropic:claude-haiku-5-5", &messages, &[])
+            .unwrap();
+        reservation.reported = reported;
+        reservation.reply_chars = reply_chars;
+        reservation.estimate_usd()
+    };
+    let price = |usage: &UsageStats| {
+        estimate_usage_cost_usd(usage, "anthropic:claude-haiku-5-5", &agent.config).unwrap()
+    };
+    let usage = |completion_tokens: u64, cache_read_tokens: u64| UsageStats {
+        prompt_tokens: 10_000,
+        completion_tokens,
+        total_tokens: 10_000 + completion_tokens,
+        estimated_cost: None,
+        cache_read_tokens,
+        cache_write_tokens: 0,
+    };
+    let cached = Some(usage(1, 9_000));
+    assert!((estimate(cached.clone(), 8_000) - price(&usage(2_000, 9_000))).abs() < 1e-9);
+    assert!((estimate(cached, 0) - price(&usage(1, 9_000))).abs() < 1e-9);
+    assert!((estimate(None, 0) - price(&usage(0, 0))).abs() < 1e-3);
 }

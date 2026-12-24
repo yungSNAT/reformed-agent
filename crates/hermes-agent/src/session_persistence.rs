@@ -1192,14 +1192,6 @@ impl SessionPersistence {
     }
 
     pub(crate) fn charge_session(&self, id: &str, usd: f64) -> Result<(), AgentError> {
-        if self.charge_outstanding(id, usd)? {
-            return Ok(());
-        }
-        Err(AgentError::Io("Missing pending session charge".into()))
-    }
-
-    /// Charges the outstanding request. Returns `false` when there is none.
-    pub(crate) fn charge_outstanding(&self, id: &str, usd: f64) -> Result<bool, AgentError> {
         if !usd.is_finite() || usd < 0.0 {
             return Err(AgentError::Io(
                 "Invalid provider charge; session spend is unconfirmed".into(),
@@ -1213,7 +1205,10 @@ impl SessionPersistence {
                 rusqlite::params![id, usd],
             )
             .map_err(|e| AgentError::Io(format!("Failed to record session spend: {e}")))?;
-        Ok(changed == 1)
+        if changed != 1 {
+            return Err(AgentError::Io("Missing pending session charge".into()));
+        }
+        Ok(())
     }
 
     /// Clear a session's budget when the interactive user resets that session.

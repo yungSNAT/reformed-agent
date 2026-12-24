@@ -254,7 +254,7 @@ impl AgentLoop {
         inner_thinking: &mut u32,
         inner_empty: &mut u32,
     ) -> bool {
-        let spent_usd = state.spent_before_run_usd + state.session_cost_usd;
+        let spent_usd = self.session_spent_usd() + state.session_cost_usd;
         let has_tools = r
             .message
             .tool_calls
@@ -421,7 +421,7 @@ impl AgentLoop {
         reply_message: &Message,
     ) -> Option<AgentResult> {
         let limit = self.config.max_cost_usd?;
-        let total_spent = state.spent_before_run_usd + state.session_cost_usd;
+        let total_spent = self.session_spent_usd() + state.session_cost_usd;
         if !state.cost_warned && total_spent >= limit * self.config.cost_guard_degrade_at_ratio {
             state.cost_warned = true;
             if state.forced_runtime_route.is_none() {

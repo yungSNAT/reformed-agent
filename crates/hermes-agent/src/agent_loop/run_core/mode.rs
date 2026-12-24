@@ -265,25 +265,16 @@ fn handle_stream_interrupt(
     mut partial: LlmResponse,
     llm_span: &mut otel_genai::LlmSpanRecorder,
 ) -> LlmAttemptOutcome {
-    let model = partial.model.as_str();
-    let text = partial.message.content.as_deref().unwrap_or_default();
-    let charged = if let Some(ref u) = partial.usage {
-        llm_span.observe_usage(model, u);
+    if let Some(ref u) = partial.usage {
+        llm_span.observe_usage(partial.model.as_str(), u);
         state.accumulated_usage = Some(merge_usage(state.accumulated_usage.clone(), u));
-        agent.charge_session_budget(
-            estimate_usage_cost_usd(u, model, &agent.config).unwrap_or(0.0),
-        )
-    } else {
-        agent.charge_unreported_request(&state.ctx, model, text)
-    };
-    match charged {
-        Ok(charged) => state.session_cost_usd += charged,
-        Err(e) => return LlmAttemptOutcome::EarlyReturn(Err(e)),
+        state.session_cost_usd +=
+            estimate_usage_cost_usd(u, partial.model.as_str(), &agent.config).unwrap_or(0.0);
     }
     // Its calls never run, and a provider refuses a history with a call that has no result.
-    let only_calls = text.is_empty() && partial.message.tool_calls.take().is_some();
     partial.message.tool_calls = None;
-    if !only_calls {
+    let has_text = |text: &Option<String>| text.as_ref().is_some_and(|text| !text.is_empty());
+    if has_text(&partial.message.content) || has_text(&partial.message.reasoning_content) {
         state.ctx.add_message(partial.message);
     }
     LlmAttemptOutcome::EarlyReturn(Ok(state.graceful_interrupt(agent)))
@@ -305,9 +296,7 @@ async fn call_blocking_attempt(
         biased;
         () = agent.interrupt.interrupted() => {
             agent.interrupt.take_interrupt_graceful();
-            agent
-                .charge_unreported_request(&state.ctx, params.active_model, "")
-                .and(Err(AgentError::Interrupted { message: None }))
+            Err(AgentError::Interrupted { message: None })
         }
         response = call => response,
     };

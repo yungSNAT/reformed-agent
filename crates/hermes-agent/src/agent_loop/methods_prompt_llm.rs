@@ -667,7 +667,7 @@ impl AgentLoop {
             let result = loop {
                 let sent = target.provider.active_credential();
                 let result = self
-                    .metered_completion(target.provider.chat_completion(
+                    .metered_completion(&target.wire_model, &api_messages, tool_schemas, target.provider.chat_completion(
                         &api_messages,
                         tool_schemas,
                         effective_max_tokens,
@@ -780,7 +780,7 @@ impl AgentLoop {
                                         };
                                         let fallback_with_tools = match built {
                                             Ok((provider, extra_body_for_call)) => {
-                                                self.metered_completion(provider.chat_completion(
+                                                self.metered_completion(&fallback_model_name, &api_messages, tool_schemas, provider.chat_completion(
                                                     &api_messages,
                                                     tool_schemas,
                                                     effective_max_tokens,
@@ -817,7 +817,7 @@ impl AgentLoop {
                                     "LLM rejected tool payload; retrying once without tools"
                                 );
                                 let no_tools_result = self
-                                    .metered_completion(target.provider.chat_completion(
+                                    .metered_completion(&target.wire_model, &api_messages, &[], target.provider.chat_completion(
                                         &api_messages,
                                         &[],
                                         effective_max_tokens,
@@ -899,7 +899,7 @@ impl AgentLoop {
                                                 fallback_model_name,
                                             );
                                         let fallback_result = self
-                                            .metered_completion(self.llm_provider.chat_completion(
+                                            .metered_completion(&fallback_wire_model_name, &api_messages, tool_schemas, self.llm_provider.chat_completion(
                                                 &api_messages,
                                                 tool_schemas,
                                                 effective_max_tokens,
@@ -1039,7 +1039,8 @@ impl AgentLoop {
             };
             let sent_at = tokio::time::Instant::now();
             let sent = target.provider.active_credential();
-            self.begin_budget_request()?;
+            let mut reservation =
+                self.begin_budget_request(streamed_model, &api_messages, tool_schemas)?;
             let mut stream = target.provider.chat_completion_stream(
                 &api_messages,
                 tool_schemas,
@@ -1061,6 +1062,9 @@ impl AgentLoop {
             let mut stream_scrubber = StreamingContextScrubber::new();
 
             loop {
+                let call_chars = tool_calls.iter().map(|tc| tc.function.arguments.len());
+                reservation.reply_chars =
+                    content.len() + reasoning_content.len() + call_chars.sum::<usize>();
                 // A cancel ends the wait for the next chunk: a stalled stream
                 // would otherwise hold the turn until it sends again.
                 let next = async {
@@ -1072,10 +1076,7 @@ impl AgentLoop {
                 let waited = match lifetime_deadline {
                     Some((cap, deadline)) => match tokio::time::timeout_at(deadline, next).await {
                         Ok(waited) if tokio::time::Instant::now() < deadline => waited,
-                        _ => {
-                            self.charge_unreported_request(ctx, streamed_model, &content)?;
-                            return Ok(StreamCollectOutcome::LifetimeExceeded(cap));
-                        }
+                        _ => return Ok(StreamCollectOutcome::LifetimeExceeded(cap)),
                     },
                     None => next.await,
                 };
@@ -1086,6 +1087,7 @@ impl AgentLoop {
                     None => None,
                 };
                 if self.interrupt.take_interrupt_graceful().is_some() {
+                    reservation.settle_estimate()?;
                     let message = Self::assemble_stream_assistant_message(
                         &content,
                         &reasoning_content,
@@ -1109,11 +1111,11 @@ impl AgentLoop {
                         chunk
                     }
                     Err(err) => {
-                        if chunk_received {
-                            self.charge_unreported_request(ctx, streamed_model, &content)?;
+                        let err = if chunk_received {
+                            err
                         } else {
-                            self.charge_session_budget(0.0)?;
-                        }
+                            reservation.refuse(err)
+                        };
                         if !chunk_received
                             && unauthorized_retry.can_attempt()
                             && is_unauthorized_error(&err.to_string())
@@ -1247,6 +1249,7 @@ impl AgentLoop {
 
                 if let Some(ref usage) = chunk.usage {
                     last_usage = Some(usage.clone());
+                    reservation.reported.clone_from(&last_usage);
                 }
                 if let Some(ref fr) = chunk.finish_reason {
                     finish_reason = Some(fr.clone());
@@ -1324,7 +1327,7 @@ impl AgentLoop {
                 .as_ref()
                 .and_then(|usage| estimate_usage_cost_usd(usage, streamed_model, &self.config))
                 .unwrap_or(0.0);
-            self.charge_session_budget(cost)?;
+            reservation.settle(cost)?;
             return Ok(StreamCollectOutcome::Complete(LlmResponse {
                 message,
                 usage: last_usage,

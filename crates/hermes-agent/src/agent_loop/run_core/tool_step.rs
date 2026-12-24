@@ -262,7 +262,7 @@ impl AgentLoop {
         let remaining_budget = self
             .config
             .max_cost_usd
-            .map(|limit| (limit - state.spent_before_run_usd - state.session_cost_usd).max(0.0));
+            .map(|limit| (limit - self.session_spent_usd() - state.session_cost_usd).max(0.0));
         let results = self
             .execute_tool_calls(
                 tool_calls,

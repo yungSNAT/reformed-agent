@@ -1,6 +1,78 @@
 /// The tool whose late result carries recovered sub-agent results.
 const RECOVERED_RESULTS_TOOL: &str = "delegate_task";
 
+/// The session budget held for 1 request. Dropped before it is settled, because the request was
+/// stopped, broke off or was abandoned, it charges an estimate: the provider may bill for the
+/// request, and the session must be able to go on.
+struct BudgetReservation<'a> {
+    agent: &'a AgentLoop,
+    model: &'a str,
+    messages: &'a [Message],
+    tool_schemas: &'a [ToolSchema],
+    /// The usage that the provider has reported so far.
+    reported: Option<UsageStats>,
+    /// The length of the reply so far.
+    reply_chars: usize,
+    open: bool,
+}
+
+impl BudgetReservation<'_> {
+    fn settle(&mut self, usd: f64) -> Result<(), AgentError> {
+        self.open = false;
+        self.agent.charge_session_budget(usd).map(drop)
+    }
+
+    /// Settles a request that failed without a reply, which costs nothing.
+    fn refuse(&mut self, error: AgentError) -> AgentError {
+        match self.settle(0.0) {
+            Ok(()) => error,
+            Err(unsettled) => AgentError::Io(format!("{unsettled} (after: {error})")),
+        }
+    }
+
+    /// Charges the estimate, which counts towards the limit for the rest of this run too.
+    fn settle_estimate(&mut self) -> Result<(), AgentError> {
+        if self.agent.session_budget().is_none() {
+            return Ok(());
+        }
+        let usd = self.estimate_usd();
+        self.settle(usd)?;
+        self.agent
+            .set_session_spent_usd(self.agent.session_spent_usd() + usd);
+        Ok(())
+    }
+
+    fn estimate_usd(&self) -> f64 {
+        // About 4 characters to a token.
+        let tokens = |chars: usize| chars.div_ceil(4) as u64;
+        let mut usage = self.reported.clone().unwrap_or_else(|| {
+            let text = self.messages.iter().filter_map(|m| m.content.as_ref());
+            let tools = serde_json::to_string(self.tool_schemas).unwrap_or_default();
+            UsageStats {
+                prompt_tokens: tokens(text.map(String::len).sum::<usize>() + tools.len()),
+                completion_tokens: 0,
+                total_tokens: 0,
+                estimated_cost: None,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+            }
+        });
+        usage.completion_tokens = usage.completion_tokens.max(tokens(self.reply_chars));
+        usage.total_tokens = usage.prompt_tokens + usage.completion_tokens;
+        estimate_usage_cost_usd(&usage, self.model, &self.agent.config).unwrap_or(0.0)
+    }
+}
+
+impl Drop for BudgetReservation<'_> {
+    fn drop(&mut self) {
+        if self.open {
+            if let Err(error) = self.settle_estimate() {
+                tracing::warn!(%error, "session spend is unconfirmed");
+            }
+        }
+    }
+}
+
 impl AgentLoop {
     /// Populate [`AgentConfig::stored_system_prompt`] from SQLite (`sessions.system_prompt`) for session continuation.
     ///
@@ -214,11 +286,24 @@ impl AgentLoop {
         Ok(Some(lock))
     }
 
-    fn begin_budget_request(&self) -> Result<(), AgentError> {
+    fn begin_budget_request<'a>(
+        &'a self,
+        model: &'a str,
+        messages: &'a [Message],
+        tool_schemas: &'a [ToolSchema],
+    ) -> Result<BudgetReservation<'a>, AgentError> {
         if let Some((store, id)) = self.session_budget() {
             store.begin_budget_request(id)?;
         }
-        Ok(())
+        Ok(BudgetReservation {
+            agent: self,
+            model,
+            messages,
+            tool_schemas,
+            reported: None,
+            reply_chars: 0,
+            open: true,
+        })
     }
 
     fn charge_session_budget(&self, usd: f64) -> Result<f64, AgentError> {
@@ -228,57 +313,25 @@ impl AgentLoop {
         Ok(usd)
     }
 
-    /// Charges an estimate for a request that ended before its cost was known, such as one that was
-    /// stopped: the provider may bill for it, and the session must be able to go on. Returns 0 when
-    /// no request is outstanding.
-    fn charge_unreported_request(
-        &self,
-        ctx: &ContextManager,
-        model: &str,
-        reply: &str,
-    ) -> Result<f64, AgentError> {
-        let Some((store, id)) = self.session_budget() else {
-            return Ok(0.0);
-        };
-        // About 4 characters to a token.
-        let tokens = |chars: usize| chars.div_ceil(4) as u64;
-        let (prompt_tokens, completion_tokens) = (tokens(ctx.total_chars()), tokens(reply.len()));
-        let usage = UsageStats {
-            prompt_tokens,
-            completion_tokens,
-            total_tokens: prompt_tokens + completion_tokens,
-            estimated_cost: None,
-            cache_read_tokens: 0,
-            cache_write_tokens: 0,
-        };
-        let usd = estimate_usage_cost_usd(&usage, model, &self.config).unwrap_or(0.0);
-        Ok(if store.charge_outstanding(id, usd)? {
-            usd
-        } else {
-            0.0
-        })
-    }
-
     /// The reservation belongs to one dispatched attempt, including fallback requests.
     async fn metered_completion(
         &self,
+        model: &str,
+        messages: &[Message],
+        tool_schemas: &[ToolSchema],
         request: impl std::future::Future<Output = Result<LlmResponse, AgentError>>,
     ) -> Result<LlmResponse, AgentError> {
-        self.begin_budget_request()?;
+        let mut reservation = self.begin_budget_request(model, messages, tool_schemas)?;
         let response = match request.await {
             Ok(response) => response,
-            Err(error) => {
-                // A request that failed without a reply is not charged.
-                self.charge_session_budget(0.0)?;
-                return Err(error);
-            }
+            Err(error) => return Err(reservation.refuse(error)),
         };
         let cost = response
             .usage
             .as_ref()
             .and_then(|usage| estimate_usage_cost_usd(usage, &response.model, &self.config))
             .unwrap_or(0.0);
-        self.charge_session_budget(cost)?;
+        reservation.settle(cost)?;
         Ok(response)
     }
 
