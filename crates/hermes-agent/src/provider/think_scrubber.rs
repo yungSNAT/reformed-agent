@@ -344,8 +344,8 @@ fn merge_user_messages(messages: &mut Vec<Value>, index: usize) {
 /// reasoning field, and any blank reply, for servers that refuse the field.
 pub(super) fn drop_refused_reasoning(base_url: &str, messages: &mut Vec<Value>) {
     let strict = rejects_reasoning(base_url);
-    let mut index = 0;
-    while index < messages.len() {
+    // From the end, so a removal does not move the messages still to be checked.
+    for index in (0..messages.len()).rev() {
         let message = &messages[index];
         let has_reasoning = message
             .get("reasoning_content")
@@ -354,8 +354,6 @@ pub(super) fn drop_refused_reasoning(base_url: &str, messages: &mut Vec<Value>) 
         if is_blank_assistant(message) && (strict || has_reasoning) {
             messages.remove(index);
             merge_user_messages(messages, index);
-        } else {
-            index += 1;
         }
     }
     if strict {
