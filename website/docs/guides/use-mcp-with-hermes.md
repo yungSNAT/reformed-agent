@@ -81,7 +81,7 @@ You can verify MCP in a few ways:
 
 - Hermes banner/status should show MCP integration when configured
 - ask Hermes what tools it has available
-- use `/reload-mcp` after config changes
+- restart the CLI after changing the MCP configuration
 - check logs if the server failed to connect
 
 A practical test prompt:
@@ -152,11 +152,7 @@ After saving the server:
 hermes mcp test chrome-devtools-win
 ```
 
-Then start a fresh Hermes session or run:
-
-```text
-/reload-mcp
-```
+Then restart the CLI to connect to the new server.
 
 ### Typical prompt
 
@@ -368,11 +364,7 @@ tools:
   include: [list_issues, create_issue, update_issue, search_code]
 ```
 
-Then reload:
-
-```text
-/reload-mcp
-```
+Then restart the CLI.
 
 ### Phase 3: add a second server with different policy
 
@@ -426,13 +418,10 @@ Examples:
 - git server pointed at one repo
 - internal API server with read-heavy tool exposure by default
 
-### Reload after config changes
+### Restart after configuration changes
 
-```text
-/reload-mcp
-```
+Use `/reload mcp` to refresh the list of registered tools in the current session. Restart the CLI to reconnect the servers after changing any of these settings.
 
-Do this after changing:
 - include/exclude lists
 - enabled flags
 - resources/prompts toggles

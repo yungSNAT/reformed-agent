@@ -1508,7 +1508,7 @@ slash:
   insights:
     description: "顯示用量洞察與分析"
   reload_mcp:
-    description: "從設定重新載入 MCP 伺服器"
+    description: "/reload mcp"
   resume:
     description: "恢復先前命名的工作階段"
   sethome:
@@ -1664,7 +1664,7 @@ slash:
   kanban:
     description: "多設定檔協作看板（任務、連結、留言）"
   reload:
-    description: "重新載入 .env、MCP 伺服器（mcp）或技能（skills）"
+    description: "更新 .env、MCP 工具（mcp）或技能（skills）"
   browser:
     description: "透過 CDP 將瀏覽器工具連接到你正在使用的 Chromium 系瀏覽器"
   plugins:
@@ -3620,7 +3620,7 @@ tips:
   t022: "/browser connect 會透過 CDP 將瀏覽器工具連接到你正在執行的 Chromium 系列瀏覽器。"
   t023: "/plugins 會列出已安裝的外掛及其狀態。"
   t024: "/cron 用於管理排程任務 — 設定週期性提示，並將結果送達任何平台。"
-  t025: "/reload mcp 會熱重載 MCP 伺服器設定，無需重新啟動。"
+  t025: "在 CLI 中，/reload mcp 會更新工具清單。若要重新連線至伺服器，請重新啟動 CLI。"
   t026: "/usage 會顯示 token 用量、費用明細與工作階段持續時間。"
   t027: "/insights 會顯示最近 30 天的用量分析。"
   t028: "/paste 會檢查你的剪貼簿是否有圖片，並將其附加到你的下一則訊息。"
@@ -4019,4 +4019,4 @@ commands:
   retired: "`/{old}` 現在是 `/{new}`。"
   platforms_messaging_only: "`/platforms {action}` 作用於執行中閘道的轉接器：請從訊息聊天中傳送。"
   backup_usage: "用法: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — Hermes 設定／狀態快照\n/backup export [profile] [-o output.tar.gz] — 將設定檔匯出為可分享的封存檔\n/backup import <archive.tar.gz> [--name <name>] — 將分享的設定檔封存匯入為新設定檔"
-  reload_usage: "用法: /reload <mcp|skills>\n/reload mcp — 從設定重新載入 MCP 伺服器\n/reload skills — 重新掃描 ~/.hermes/skills/ 以偵測新安裝或已移除的技能"
+  reload_usage: "用法: /reload <mcp|skills>\n/reload mcp: 僅記錄請求，不重新連線至伺服器\n/reload skills — 重新掃描 ~/.hermes/skills/ 以偵測新安裝或已移除的技能"
