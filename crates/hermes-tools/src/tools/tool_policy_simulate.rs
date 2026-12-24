@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 
 use hermes_core::{tool_schema, JsonSchema, ToolError, ToolHandler, ToolSchema};
 
+use crate::tool_policy::{coerce_args_against_schema, ToolPolicyExplanation};
 use crate::{ToolPolicyDecision, ToolRegistry, WeakToolRegistry};
 
 pub const TOOL_POLICY_SIMULATE_TOOL_NAME: &str = "tool_policy_simulate";
@@ -35,9 +36,14 @@ impl ToolHandler for ToolPolicySimulateHandler {
             .filter(|name| !name.is_empty())
             .ok_or_else(|| ToolError::InvalidParams("Missing 'tool'".into()))?;
 
-        let args = params.get("args").cloned().unwrap_or_else(|| json!({}));
-        let decision = registry.evaluate_policy_preview(target_tool, &args);
+        let raw_args = params.get("args").cloned().unwrap_or_else(|| json!({}));
         let target = registry.get_tool(target_tool);
+        let args = registry
+            .get_tool_parameters(target_tool)
+            .map(|params_schema| coerce_args_against_schema(&raw_args, &params_schema))
+            .unwrap_or(raw_args);
+        let decision = registry.evaluate_policy_preview(target_tool, &args);
+        let explanation = registry.explain_policy_preview(target_tool, &args);
         let available = registry.is_available(target_tool);
 
         Ok(json!({
@@ -50,7 +56,7 @@ impl ToolHandler for ToolPolicySimulateHandler {
                 "description": target.as_ref().map(|t| t.description.as_str()),
             },
             "args": summarize_value_for_output(&args),
-            "policy": policy_decision_json(&decision),
+            "policy": policy_decision_json(&decision, &explanation),
             "will_execute": false,
             "counter_effect": "none",
         })
@@ -96,9 +102,16 @@ pub(crate) fn dispatch_policy_params(params: &Value) -> Value {
     })
 }
 
-fn policy_decision_json(decision: &ToolPolicyDecision) -> Value {
+fn policy_decision_json(
+    decision: &ToolPolicyDecision,
+    explanation: &ToolPolicyExplanation,
+) -> Value {
     json!({
         "decision": if decision.allow { "allow" } else { "deny" },
+        "verdict": explanation.verdict.as_str(),
+        "deciding_rules": explanation.deciding_rules,
+        "matched": explanation.matched,
+        "detail": explanation.detail,
         "allow": decision.allow,
         "mode": decision.mode.as_str(),
         "audited_only": decision.audited_only,
@@ -330,5 +343,74 @@ mod tests {
                 assert_eq!(disp["item_count"], 2);
             }
         }
+    }
+
+    struct MailHandler;
+
+    #[async_trait]
+    impl ToolHandler for MailHandler {
+        async fn execute(&self, _params: Value) -> Result<String, ToolError> {
+            Ok("{}".to_string())
+        }
+
+        fn schema(&self) -> ToolSchema {
+            let mut props = IndexMap::new();
+            props.insert("to".into(), json!({"type": "array"}));
+            tool_schema(
+                "mcp__gmail__send",
+                "Send email",
+                JsonSchema::object(props, vec!["to".into()]),
+            )
+        }
+    }
+
+    #[tokio::test]
+    async fn preview_coerces_json_string_arrays_and_reports_targeted_rules_without_leaking_args() {
+        let registry = ToolRegistry::new();
+        let mail = Arc::new(MailHandler);
+        registry.register(
+            "mcp__gmail__send",
+            "mcp-gmail",
+            mail.schema(),
+            mail,
+            Arc::new(|| true),
+            vec![],
+            true,
+            "Send email",
+            "",
+            None,
+        );
+        registry.set_policy(
+            ToolPolicyEngine::new(ToolPolicyMode::Enforce)
+                .try_with_rules(&[
+                    ("mcp__gmail__*", "ask"),
+                    ("mcp__gmail__*(to=*@blocked.example)", "deny"),
+                ])
+                .expect("rules"),
+        );
+
+        let handler = ToolPolicySimulateHandler::new(&registry);
+        let output = handler
+            .execute(json!({
+                "tool": "mcp__gmail__send",
+                "args": {
+                    "to": "[\"ok@a.example\",\"bad@blocked.example\"]"
+                }
+            }))
+            .await
+            .expect("preview");
+        let parsed: Value = serde_json::from_str(&output).expect("json");
+        assert_eq!(parsed["policy"]["decision"], "deny");
+        assert_eq!(parsed["policy"]["verdict"], "deny");
+        assert_eq!(
+            parsed["policy"]["deciding_rules"],
+            json!(["mcp__gmail__*(to=*@blocked.example)"])
+        );
+        assert_eq!(
+            parsed["policy"]["matched"].as_array().map(Vec::len),
+            Some(2)
+        );
+        assert!(!output.contains("bad@blocked.example"), "{output}");
+        assert_eq!(MailHandler.execute(json!({})).await.expect("ok"), "{}");
     }
 }

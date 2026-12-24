@@ -739,6 +739,10 @@ pub fn default_auxiliary_task_configs() -> BTreeMap<String, AuxiliaryTaskConfig>
         "curator".to_string(),
         AuxiliaryTaskConfig::default().with_timeout(600),
     );
+    tasks.insert(
+        "memory_query_rewrite".to_string(),
+        AuxiliaryTaskConfig::default().with_timeout(8),
+    );
     tasks
 }
 

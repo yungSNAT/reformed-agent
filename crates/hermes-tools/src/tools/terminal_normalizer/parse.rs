@@ -1,4 +1,4 @@
-fn strip_line_continuations(cmd: &str) -> std::borrow::Cow<'_, str> {
+pub(super) fn strip_line_continuations(cmd: &str) -> std::borrow::Cow<'_, str> {
     if !cmd.contains("\\\n") {
         return std::borrow::Cow::Borrowed(cmd);
     }
@@ -104,7 +104,7 @@ fn step_quote(b: &[u8], i: &mut usize, quote: &mut Option<u8>, prev_escaped: &mu
     false
 }
 
-fn split_unquoted_statements(cmd: &str) -> Option<Vec<&str>> {
+pub(super) fn split_unquoted_statements(cmd: &str) -> Option<Vec<&str>> {
     let mut out = Vec::new();
     let b = cmd.as_bytes();
     let mut start = 0usize;
@@ -161,7 +161,7 @@ fn split_unquoted_statements(cmd: &str) -> Option<Vec<&str>> {
     Some(out)
 }
 
-fn split_unquoted_pipes(stmt: &str) -> Vec<&str> {
+pub(super) fn split_unquoted_pipes(stmt: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let b = stmt.as_bytes();
     let mut start = 0usize;
@@ -198,7 +198,7 @@ fn stage_invokes_rtk(stage: &str) -> bool {
     false
 }
 
-fn executable_basename(token: &str) -> &str {
+pub(super) fn executable_basename(token: &str) -> &str {
     let trimmed = token.trim_matches(['"', '\'']);
     trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed)
 }

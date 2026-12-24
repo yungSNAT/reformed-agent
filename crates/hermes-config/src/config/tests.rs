@@ -172,6 +172,7 @@ llm_providers:
         assert_eq!(tasks["vision"].download_timeout, Some(30));
         assert_eq!(tasks["web_extract"].timeout, Some(360));
         assert_eq!(tasks["curator"].timeout, Some(600));
+        assert_eq!(tasks["memory_query_rewrite"].timeout, Some(8));
     }
 
     #[test]

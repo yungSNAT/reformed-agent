@@ -423,31 +423,26 @@ impl ToolHandler for TerminalHandler {
 /// Preserves ANSI stripping, secret redaction, stdout/stderr provenance, and exit code,
 /// while skipping normalization when `command` already invokes `rtk`.
 fn format_command_output_for_command(command: &str, output: &CommandOutput) -> String {
-    let already_compressed =
-        crate::tools::terminal_normalizer::is_already_compressed_command(command);
-    let mut result = String::new();
-    if !output.stdout.is_empty() {
-        let clean = redact_terminal_output_text(&strip_ansi(&output.stdout));
-        result.push_str(
-            &crate::tools::terminal_normalizer::normalize_terminal_stream(
-                &clean,
-                output.exit_code,
-                already_compressed,
-            ),
-        );
-    }
+    use crate::tools::terminal_normalizer as normalizer;
+
+    let compressed = normalizer::is_already_compressed_command(command);
+    let mut result = normalizer::normalize_terminal_stream_with_command(
+        command,
+        output.exit_code,
+        &redact_terminal_output_text(&strip_ansi(&output.stdout)),
+        compressed,
+    );
     if !output.stderr.is_empty() {
         if !result.is_empty() {
             result.push_str("\n--- STDERR ---\n");
         }
         let clean = redact_terminal_output_text(&strip_ansi(&output.stderr));
-        result.push_str(
-            &crate::tools::terminal_normalizer::normalize_terminal_stream(
-                &clean,
-                output.exit_code,
-                already_compressed,
-            ),
-        );
+        result.push_str(&normalizer::normalize_terminal_stream(
+            &clean,
+            output.exit_code,
+            compressed,
+        ));
+        normalizer::warn_if_hidden_failure(command, output.exit_code, &clean, &mut result);
     }
     if output.exit_code != 0 {
         result.push_str(&format!("\n[exit code: {}]", output.exit_code));
@@ -1679,6 +1674,37 @@ mod tests {
         assert!(rendered.contains("stdout from false"));
         assert!(rendered.contains("stderr from false"));
         assert!(rendered.contains("[exit code: 7]"));
+    }
+
+    #[test]
+    fn terminal_display_warns_about_masked_failures_without_changing_evidence() {
+        use crate::tools::terminal_normalizer::HIDDEN_TEST_FAILURE_BANNER;
+
+        let summary = "test result: FAILED. 0 passed; 1 failed; 0 ignored";
+        let already_warned = format!("{HIDDEN_TEST_FAILURE_BANNER}\n{summary}");
+        for (stdout, stderr) in [
+            (summary, ""),
+            ("", summary),
+            ("", already_warned.as_str()),
+            ("preamble", summary),
+            (summary, summary),
+        ] {
+            let output = CommandOutput {
+                exit_code: 0,
+                stdout: stdout.to_owned(),
+                stderr: stderr.to_owned(),
+            };
+            let before = format_command_output(&output);
+            let shown = format_command_output_for_command("cargo test | tee result.log", &output);
+            assert!(shown.starts_with(HIDDEN_TEST_FAILURE_BANNER), "{shown}");
+            assert_eq!(shown.matches(HIDDEN_TEST_FAILURE_BANNER).count(), 1);
+            assert!(shown.ends_with(&before));
+            assert_eq!(format_command_output(&output), before);
+            assert_eq!(
+                format_command_output_for_command("cat result.log", &output),
+                before
+            );
+        }
     }
 
     #[test]

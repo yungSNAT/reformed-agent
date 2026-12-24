@@ -7,6 +7,7 @@
 
 pub mod capture;
 pub mod diff;
+pub mod file_snapshot;
 mod fs_ops;
 pub mod limits;
 pub mod restore;
@@ -22,6 +23,11 @@ pub use capture::{
     prune_session_checkpoints, CheckpointRecord,
 };
 pub use diff::{diff_checkpoints, CheckpointDiffEntry, DiffStatus};
+pub use file_snapshot::{
+    FileSnapshotEntry, FileSnapshotRecord, FileSnapshotRetention, FileSnapshotState,
+    FileSnapshotStore, PruneOutcome, RestoreOutcome, RestorePlan, SnapshotScope,
+    FILE_SNAPSHOT_REF_PREFIX, FILE_SNAPSHOT_SCHEMA_VERSION,
+};
 pub use limits::{
     validate_identifier, validate_rel_path, CheckpointError, CheckpointLimits,
     CHECKPOINT_REF_PREFIX,
