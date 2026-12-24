@@ -960,11 +960,10 @@ impl LlmProvider for GenericProvider {
 
         let joins = asks_for_rest(messages);
         if let Some(limit) = self.completion_response_limit {
-            let result = match bounded_completion_response(resp, limit).await {
-                Ok(json) => parse_openai_response(&json, joins),
-                Err(error) => Err(error),
-            };
-            return result.map_err(|error| mask_key_in_error(error, &api_key));
+            return bounded_completion_response(resp, limit)
+                .await
+                .and_then(|json| parse_openai_response(&json, joins))
+                .map_err(|error| mask_key_in_error(error, &api_key));
         }
         if !resp.status().is_success() {
             let status = resp.status();
