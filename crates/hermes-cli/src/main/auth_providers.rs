@@ -499,7 +499,7 @@ async fn hydrate_provider_env_from_vault_for_cli(cli: &Cli) -> Result<(), AgentE
 
 fn scrub_unusable_nous_api_key_for_oauth_state() -> Result<(), AgentError> {
     if read_nous_auth_state()?.is_some() && read_valid_nous_auth_state()?.is_none() {
-        std::env::remove_var("NOUS_API_KEY");
+        hermes_core::runtime_env::remove("NOUS_API_KEY");
     }
     Ok(())
 }
@@ -513,7 +513,7 @@ async fn hydrate_provider_env_from_vault_for_cli_with_options(
         prefer_nous_runtime_credentials && read_nous_auth_state()?.is_some();
     if !path.exists() {
         if nous_oauth_state_present {
-            std::env::remove_var("NOUS_API_KEY");
+            hermes_core::runtime_env::remove("NOUS_API_KEY");
         }
         return Ok(());
     }
@@ -536,7 +536,10 @@ async fn hydrate_provider_env_from_vault_for_cli_with_options(
             Ok(creds) => {
                 hydrate_vault_env_var("NOUS_API_KEY", &path, "nous", &creds.api_key);
                 if !creds.base_url.trim().is_empty() {
-                    std::env::set_var("NOUS_INFERENCE_BASE_URL", creds.base_url.clone());
+                    hermes_core::runtime_env::set(
+                        "NOUS_INFERENCE_BASE_URL",
+                        creds.base_url.clone(),
+                    );
                 }
                 let expires_at = parse_rfc3339_utc(creds.expires_at.as_deref());
                 let _ = manager
@@ -553,7 +556,7 @@ async fn hydrate_provider_env_from_vault_for_cli_with_options(
             Err(err) => {
                 tracing::debug!("Nous runtime credential refresh skipped: {}", err);
                 if nous_oauth_state_present {
-                    std::env::remove_var("NOUS_API_KEY");
+                    hermes_core::runtime_env::remove("NOUS_API_KEY");
                 } else if let Some((_provider, token)) =
                     lookup_secret_from_vault(&store, "nous").await
                 {
@@ -629,7 +632,7 @@ async fn hydrate_provider_env_from_vault_for_cli_with_options(
         if prefer_nous_runtime_credentials && provider == "nous" && nous_oauth_state_present {
             continue;
         }
-        let env_present = std::env::var(env_var).ok().filter(|v| !v.trim().is_empty());
+        let env_present = hermes_core::runtime_env::var(env_var).ok().filter(|v| !v.trim().is_empty());
         if let Some(current) = env_present {
             if provider_supports_oauth(provider) {
                 if let Some((_provider, secret)) = lookup_secret_from_vault(&store, provider).await
@@ -649,10 +652,10 @@ async fn hydrate_provider_env_from_vault_for_cli_with_options(
 }
 
 fn hydrate_vault_env_var(env_var: &str, store_path: &Path, provider: &str, secret: &str) {
-    let already_same = std::env::var(env_var)
+    let already_same = hermes_core::runtime_env::var(env_var)
         .ok()
         .is_some_and(|current| current.trim() == secret.trim());
-    std::env::set_var(env_var, secret);
+    hermes_core::runtime_env::set(env_var, secret);
     if !already_same && provider_supports_oauth(provider) {
         hermes_agent::provider_profiles::record_hydrated_oauth_env_token_for_store(
             env_var, store_path, provider, secret,
@@ -689,7 +692,7 @@ fn non_empty_trimmed(value: Option<&str>) -> Option<String> {
 }
 
 fn non_empty_env(name: &str) -> Option<String> {
-    std::env::var(name)
+    hermes_core::runtime_env::var(name)
         .ok()
         .and_then(|v| non_empty_trimmed(Some(&v)))
 }

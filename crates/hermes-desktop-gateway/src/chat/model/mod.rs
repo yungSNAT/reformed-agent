@@ -354,7 +354,10 @@ impl Chat {
             return Ok(None);
         }
         let Some(key) = vars.iter().find_map(|var| keys.value(var)) else {
-            if vars.iter().any(|var| std::env::var_os(var).is_some()) {
+            if vars
+                .iter()
+                .any(|var| hermes_core::runtime_env::var_os(var).is_some())
+            {
                 return Err(format!(
                     "No API key for provider '{provider}': it was disconnected."
                 ));

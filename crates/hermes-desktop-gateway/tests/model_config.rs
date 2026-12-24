@@ -234,12 +234,14 @@ async fn a_saved_key_goes_to_the_profiles_env_file_and_disconnect_removes_it() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn reload_env_makes_the_next_turn_use_the_new_key() {
+    let inherited = std::env::var_os(RELOAD_KEY_ENV);
     let started = start_with(RELOAD_KEY_ENV).await;
     let mut client = connect(started.addr).await;
     let session = client.create().await;
     client.turn(&session).await;
 
     let home_before = std::env::var_os("HERMES_HOME");
+    let runtime_home = hermes_core::runtime_env::var_os("HERMES_HOME");
     // Only the key variables are re-read: this process's launch settings stay as started.
     std::fs::write(
         started.home.path().join(".env"),
@@ -252,7 +254,15 @@ async fn reload_env_makes_the_next_turn_use_the_new_key() {
     let reply = client.call(3, "reload.env", json!({})).await;
     assert_eq!(reply["result"], json!({"updated": 1}), "{reply}");
     assert_eq!(std::env::var_os("HERMES_HOME"), home_before);
-    assert_eq!(std::env::var(RELOAD_KEY_ENV).unwrap(), "first-key");
+    assert_eq!(
+        hermes_core::runtime_env::var_os("HERMES_HOME"),
+        runtime_home
+    );
+    assert_eq!(std::env::var_os(RELOAD_KEY_ENV), inherited);
+    assert_eq!(
+        hermes_core::runtime_env::var(RELOAD_KEY_ENV).as_deref(),
+        Ok("first-key")
+    );
     // The gateway's token still opens a connection.
     connect(started.addr).await;
     client.turn(&session).await;

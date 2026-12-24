@@ -38,14 +38,21 @@ fn load_dotenv_file_sanitizes_project_env_before_loading() {
     load_dotenv_file(&project_env, true);
 
     assert_eq!(
-        std::env::var("TELEGRAM_BOT_TOKEN").ok().as_deref(),
+        hermes_core::runtime_env::var("TELEGRAM_BOT_TOKEN")
+            .ok()
+            .as_deref(),
         Some("abc123")
     );
     assert_eq!(
-        std::env::var("ANTHROPIC_API_KEY").ok().as_deref(),
+        hermes_core::runtime_env::var("ANTHROPIC_API_KEY")
+            .ok()
+            .as_deref(),
         Some("sk-ant-test")
     );
     let rewritten = std::fs::read_to_string(&project_env).expect("read sanitized env");
+    assert_eq!(std::env::var("TELEGRAM_BOT_TOKEN").as_deref(), Ok("stale"));
+    hermes_core::runtime_env::clear_override("TELEGRAM_BOT_TOKEN");
+    hermes_core::runtime_env::clear_override("ANTHROPIC_API_KEY");
     assert!(rewritten.contains("\nANTHROPIC_API_KEY="));
 
     // SAFETY: test process serializes env mutation via ENV_LOCK.
@@ -73,7 +80,10 @@ fn load_dotenv_file_reads_export_lines() {
 
     load_dotenv_file(&env, true);
 
-    let values = names.map(|name| std::env::var(name).ok());
+    let values = names.map(|name| hermes_core::runtime_env::var(name).ok());
+    names
+        .iter()
+        .for_each(hermes_core::runtime_env::clear_override);
     // SAFETY: test process serializes env mutation via ENV_LOCK.
     unsafe { names.iter().for_each(|name| std::env::remove_var(name)) };
     assert_eq!(
@@ -138,13 +148,17 @@ fn project_env_only_fills_missing_when_user_env_loaded() {
     load_dotenv_file(&project_env, false);
 
     assert_eq!(
-        std::env::var("OPENAI_API_KEY").ok().as_deref(),
+        hermes_core::runtime_env::var("OPENAI_API_KEY")
+            .ok()
+            .as_deref(),
         Some("user-key")
     );
     assert_eq!(
-        std::env::var("EXA_API_KEY").ok().as_deref(),
+        hermes_core::runtime_env::var("EXA_API_KEY").ok().as_deref(),
         Some("exa-key")
     );
+    hermes_core::runtime_env::clear_override("OPENAI_API_KEY");
+    hermes_core::runtime_env::clear_override("EXA_API_KEY");
 
     // SAFETY: test process serializes env mutation via ENV_LOCK.
     unsafe {
@@ -573,14 +587,42 @@ fn an_unknown_terminal_backend_in_the_environment_stops_loading() {
 fn a_config_file_naming_a_backend_that_cannot_load_stops_loading() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     for (file, text, name) in [
-        ("config.yaml", "terminal:\n  backend: vercel_sandbox\n", "vercel_sandbox"),
+        (
+            "config.yaml",
+            "terminal:\n  backend: vercel_sandbox\n",
+            "vercel_sandbox",
+        ),
         ("config.yaml", "terminal:\n  backend: Docker\n", "Docker"),
-        ("config.yaml", "terminal:\n  backend: apptainer\n", "apptainer"),
-        ("config.yaml", "terminal:\n  env_type: vercel_sandbox\n", "vercel_sandbox"),
-        ("config.yaml", "terminal:\n  backend: docker\n  timeout: soon\n", "docker"),
-        ("config.yaml", "terminal:\n  backend: docker\nx: 1\nx: 2\n", "docker"),
-        ("cli-config.yaml", "terminal:\n  backend: vercel_sandbox\n", "vercel_sandbox"),
-        ("gateway.json", r#"{"terminal": {"backend": "vercel_sandbox"}}"#, "vercel_sandbox"),
+        (
+            "config.yaml",
+            "terminal:\n  backend: apptainer\n",
+            "apptainer",
+        ),
+        (
+            "config.yaml",
+            "terminal:\n  env_type: vercel_sandbox\n",
+            "vercel_sandbox",
+        ),
+        (
+            "config.yaml",
+            "terminal:\n  backend: docker\n  timeout: soon\n",
+            "docker",
+        ),
+        (
+            "config.yaml",
+            "terminal:\n  backend: docker\nx: 1\nx: 2\n",
+            "docker",
+        ),
+        (
+            "cli-config.yaml",
+            "terminal:\n  backend: vercel_sandbox\n",
+            "vercel_sandbox",
+        ),
+        (
+            "gateway.json",
+            r#"{"terminal": {"backend": "vercel_sandbox"}}"#,
+            "vercel_sandbox",
+        ),
     ] {
         clear_managed_scope_test_env();
         clear_terminal_env_bridge_vars();
@@ -638,7 +680,7 @@ fn load_config_reads_the_env_file_of_the_home_it_is_given() {
     set_test_env("HERMES_HOME", other.path());
     let loaded = load_config(Some(given.path().to_string_lossy().as_ref()));
     remove_test_env("HERMES_HOME");
-    let probe = std::env::var("R2952_DOTENV_PROBE");
+    let probe = hermes_core::runtime_env::var("R2952_DOTENV_PROBE");
     remove_test_env("R2952_DOTENV_PROBE");
     loaded.expect("load config");
     assert_eq!(probe.as_deref(), Ok("given"));
@@ -684,7 +726,10 @@ fn a_variable_that_chooses_what_a_launch_runs_is_never_written() {
         "HERMES_MATRIX_DECRYPT_FFI_ARGS",
     ] {
         assert!(!env_name_writable_on(name, false), "{name}");
-        assert!(!env_name_writable_on(&name.to_ascii_lowercase(), true), "{name}");
+        assert!(
+            !env_name_writable_on(&name.to_ascii_lowercase(), true),
+            "{name}"
+        );
     }
 }
 
@@ -718,6 +763,8 @@ fn dotenv_files_never_set_or_change_the_recorded_plugins_switch() {
     // reads as the same variable.
     for spelling in [key, "Hermes_Require_Recorded_Plugins"] {
         let reset = |value: Option<&str>| {
+            hermes_core::runtime_env::clear_override(spelling);
+            hermes_core::runtime_env::clear_override(neighbour);
             // SAFETY: test process serialises env mutation via ENV_LOCK.
             unsafe {
                 match value {
@@ -735,13 +782,20 @@ fn dotenv_files_never_set_or_change_the_recorded_plugins_switch() {
                 .expect("write env");
             reset(start);
             load_dotenv_in(home.path());
-            assert_eq!(std::env::var(key).ok().as_deref(), start, "{spelling}");
-            assert_eq!(std::env::var(neighbour).ok().as_deref(), Some("set"));
+            assert_eq!(
+                hermes_core::runtime_env::var(key).ok().as_deref(),
+                start,
+                "{spelling}"
+            );
+            assert_eq!(
+                hermes_core::runtime_env::var(neighbour).ok().as_deref(),
+                Some("set")
+            );
             for override_existing in [true, false] {
                 reset(start);
                 load_dotenv_file(&env, override_existing);
                 assert_eq!(
-                    std::env::var(key).ok().as_deref(),
+                    hermes_core::runtime_env::var(key).ok().as_deref(),
                     start,
                     "{spelling} {override_existing}"
                 );
@@ -751,8 +805,7 @@ fn dotenv_files_never_set_or_change_the_recorded_plugins_switch() {
             assert!(
                 !values
                     .keys()
-                    .any(|name| name.eq_ignore_ascii_case(key) && cfg!(windows)
-                        || name == key),
+                    .any(|name| name.eq_ignore_ascii_case(key) && cfg!(windows) || name == key),
                 "{spelling}: {values:?}"
             );
         }
@@ -770,8 +823,11 @@ fn load_config_keeping_env_reads_the_home_without_loading_its_env_file() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let home = tempfile::tempdir().expect("home tempdir");
     std::fs::write(home.path().join(".env"), "KEEPING_ENV_TEST_KEY=from-file\n").expect("env");
-    std::fs::write(home.path().join("config.yaml"), "model:\n  default: kept-model\n")
-        .expect("config");
+    std::fs::write(
+        home.path().join("config.yaml"),
+        "model:\n  default: kept-model\n",
+    )
+    .expect("config");
     set_test_env("KEEPING_ENV_TEST_KEY", "from-host");
 
     let config = load_config_keeping_env(Some(home.path().to_str().unwrap())).expect("config");
@@ -783,8 +839,12 @@ fn load_config_keeping_env_reads_the_home_without_loading_its_env_file() {
     // `load_config` still loads it, the home's file overriding the shell's value.
     load_config(Some(home.path().to_str().unwrap())).expect("config");
     assert_eq!(
-        std::env::var("KEEPING_ENV_TEST_KEY").as_deref(),
+        hermes_core::runtime_env::var("KEEPING_ENV_TEST_KEY").as_deref(),
         Ok("from-file")
+    );
+    assert_eq!(
+        std::env::var("KEEPING_ENV_TEST_KEY").as_deref(),
+        Ok("from-host")
     );
     remove_test_env("KEEPING_ENV_TEST_KEY");
 }

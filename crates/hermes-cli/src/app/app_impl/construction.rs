@@ -157,7 +157,7 @@ fn resolve_session_maintenance_home(config: &GatewayConfig) -> PathBuf {
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
         .or_else(|| {
-            std::env::var("HERMES_HOME")
+            hermes_core::runtime_env::var("HERMES_HOME")
                 .ok()
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())

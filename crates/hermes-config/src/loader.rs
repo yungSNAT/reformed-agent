@@ -1383,7 +1383,7 @@ fn opens_block_scalar(trimmed: &str) -> bool {
 // load_dotenv
 // ---------------------------------------------------------------------------
 
-/// Load user and project dotenv files into the process environment.
+/// Load user and project dotenv files into the runtime environment.
 ///
 /// Behavior mirrors Python parity:
 /// - `$HERMES_HOME/.env` overrides stale shell-exported values.
@@ -1456,9 +1456,10 @@ fn load_dotenv_file(path: &Path, override_existing: bool) {
 
     for (key, value) in dotenv_assignments(&contents) {
         let value = strip_quotes(value.trim());
-        if override_existing || std::env::var(key).is_err() {
-            // SAFETY: called during startup/config loading.
-            unsafe { std::env::set_var(key, value) };
+        if override_existing {
+            hermes_core::runtime_env::set(key, value);
+        } else {
+            hermes_core::runtime_env::set_if_absent(key, value);
         }
     }
 }
@@ -1568,7 +1569,7 @@ pub fn strip_quotes(s: &str) -> &str {
 }
 
 fn env_truthy(name: &str) -> bool {
-    std::env::var(name).ok().is_some_and(|v| {
+    hermes_core::runtime_env::var(name).ok().is_some_and(|v| {
         matches!(
             v.trim().to_ascii_lowercase().as_str(),
             "1" | "true" | "yes" | "on"
@@ -1781,7 +1782,7 @@ pub fn load_config_keeping_env(home_dir: Option<&str>) -> Result<GatewayConfig, 
     // Determine effective hermes home
     let effective_home = home_dir
         .map(|s| s.to_string())
-        .or_else(|| std::env::var("HERMES_HOME").ok())
+        .or_else(|| hermes_core::runtime_env::var("HERMES_HOME").ok())
         .unwrap_or_else(|| paths::hermes_home().to_string_lossy().to_string());
 
     let config_yaml_path = Path::new(&effective_home).join("config.yaml");
@@ -2113,8 +2114,7 @@ fn set_env_override(name: &str, value: String) {
     if value.trim().is_empty() {
         return;
     }
-    // SAFETY: configuration loading runs during CLI/gateway startup.
-    unsafe { std::env::set_var(name, value) };
+    hermes_core::runtime_env::set(name, value);
 }
 
 // ---------------------------------------------------------------------------
@@ -2261,7 +2261,7 @@ fn expand_env_refs_in_str(input: &str) -> String {
                 .bytes()
                 .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
         {
-            match std::env::var(name) {
+            match hermes_core::runtime_env::var(name) {
                 Ok(value) => output.push_str(&value),
                 Err(_) => {
                     output.push_str("${");

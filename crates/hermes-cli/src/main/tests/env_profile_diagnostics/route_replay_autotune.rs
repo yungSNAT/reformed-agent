@@ -189,11 +189,11 @@ fn apply_route_autotune_env_overrides_sets_missing_keys_only() {
         .iter()
         .any(|k| k == "HERMES_SMART_ROUTING_LEARNING_ALPHA"));
     assert_eq!(
-        std::env::var("HERMES_SMART_ROUTING_LEARNING_ALPHA").ok(),
+        hermes_core::runtime_env::var("HERMES_SMART_ROUTING_LEARNING_ALPHA").ok(),
         Some("0.300".to_string())
     );
     assert_eq!(
-        std::env::var("HERMES_SMART_ROUTING_LEARNING_SWITCH_MARGIN").ok(),
+        hermes_core::runtime_env::var("HERMES_SMART_ROUTING_LEARNING_SWITCH_MARGIN").ok(),
         Some("0.999".to_string()),
         "explicit env var should not be overridden"
     );

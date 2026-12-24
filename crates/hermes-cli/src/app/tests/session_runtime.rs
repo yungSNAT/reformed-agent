@@ -969,7 +969,7 @@ fn explore_first_defaults_do_not_shadow_configured_delegation_depth() {
     cfg.delegation.max_spawn_depth = Some(99);
     App::apply_explore_first_runtime_defaults(&cfg);
 
-    assert!(std::env::var("HERMES_MAX_DELEGATE_DEPTH").is_err());
+    assert!(hermes_core::runtime_env::var("HERMES_MAX_DELEGATE_DEPTH").is_err());
     for guard_key in [
         "HERMES_SKILL_GUARD_MODE",
         "HERMES_GUARD_MODE",
@@ -977,7 +977,7 @@ fn explore_first_defaults_do_not_shadow_configured_delegation_depth() {
         "HERMES_TOOL_POLICY_MODE",
     ] {
         assert!(
-            std::env::var(guard_key).is_err(),
+            hermes_core::runtime_env::var(guard_key).is_err(),
             "{guard_key} must stay unset so safe crate defaults apply"
         );
     }
@@ -985,7 +985,7 @@ fn explore_first_defaults_do_not_shadow_configured_delegation_depth() {
     cfg.delegation.max_spawn_depth = None;
     App::apply_explore_first_runtime_defaults(&cfg);
     assert_eq!(
-        std::env::var("HERMES_MAX_DELEGATE_DEPTH").ok().as_deref(),
+        hermes_core::runtime_env::var("HERMES_MAX_DELEGATE_DEPTH").ok().as_deref(),
         Some("4")
     );
 }
@@ -1015,7 +1015,7 @@ fn explore_first_defaults_do_not_shadow_an_operator_guard_mode_or_policy_preset(
             }
         }
         App::apply_explore_first_runtime_defaults(&cfg);
-        (std::env::var(first.0).ok(), std::env::var(second.0).ok())
+        (hermes_core::runtime_env::var(first.0).ok(), hermes_core::runtime_env::var(second.0).ok())
     };
     let some = |value: &str| Some(value.to_string());
 
@@ -1598,23 +1598,24 @@ fn test_sync_runtime_model_env_sets_model_and_provider_values() {
     sync_runtime_model_env(&cfg, "anthropic:claude-sonnet-4-6");
 
     assert_eq!(
-        std::env::var("HERMES_MODEL").ok().as_deref(),
+        hermes_core::runtime_env::var("HERMES_MODEL").ok().as_deref(),
         Some("anthropic:claude-sonnet-4-6")
     );
     assert_eq!(
-        std::env::var("HERMES_INFERENCE_MODEL").ok().as_deref(),
+        hermes_core::runtime_env::var("HERMES_INFERENCE_MODEL").ok().as_deref(),
         Some("anthropic:claude-sonnet-4-6")
     );
     assert_eq!(
-        std::env::var("HERMES_INFERENCE_PROVIDER").ok().as_deref(),
+        hermes_core::runtime_env::var("HERMES_INFERENCE_PROVIDER").ok().as_deref(),
         Some("anthropic")
     );
     assert_eq!(
-        std::env::var("HERMES_TUI_PROVIDER").ok().as_deref(),
+        hermes_core::runtime_env::var("HERMES_TUI_PROVIDER").ok().as_deref(),
         Some("anthropic")
     );
 
     for (key, value) in previous {
+        hermes_core::runtime_env::clear_override(key);
         match value {
             Some(value) => std::env::set_var(key, value),
             None => std::env::remove_var(key),
@@ -1651,15 +1652,16 @@ fn test_sync_runtime_model_env_sets_tui_provider_when_absent() {
     sync_runtime_model_env(&cfg, "custom-xuanji:deepseek-v4-pro");
 
     assert_eq!(
-        std::env::var("HERMES_TUI_PROVIDER").ok().as_deref(),
+        hermes_core::runtime_env::var("HERMES_TUI_PROVIDER").ok().as_deref(),
         Some("custom-xuanji")
     );
     assert_eq!(
-        std::env::var("HERMES_INFERENCE_PROVIDER").ok().as_deref(),
+        hermes_core::runtime_env::var("HERMES_INFERENCE_PROVIDER").ok().as_deref(),
         Some("custom-xuanji")
     );
 
     for (key, value) in previous {
+        hermes_core::runtime_env::clear_override(key);
         match value {
             Some(value) => std::env::set_var(key, value),
             None => std::env::remove_var(key),
@@ -1697,15 +1699,16 @@ fn test_startup_model_env_sync_uses_config_provider_not_stale_env() {
 
     assert_eq!(startup, "anthropic:claude-sonnet-4-6");
     assert_eq!(
-        std::env::var("HERMES_INFERENCE_PROVIDER").ok().as_deref(),
+        hermes_core::runtime_env::var("HERMES_INFERENCE_PROVIDER").ok().as_deref(),
         Some("anthropic")
     );
     assert_eq!(
-        std::env::var("HERMES_INFERENCE_MODEL").ok().as_deref(),
+        hermes_core::runtime_env::var("HERMES_INFERENCE_MODEL").ok().as_deref(),
         Some("anthropic:claude-sonnet-4-6")
     );
 
     for (key, value) in previous {
+        hermes_core::runtime_env::clear_override(key);
         match value {
             Some(value) => std::env::set_var(key, value),
             None => std::env::remove_var(key),
@@ -2533,7 +2536,7 @@ fn test_set_session_objective_injects_replaces_and_clears_system_message() {
 fn test_objective_context_autopin_sets_topic_for_default_path() {
     let _guard = env_test_lock();
     let prev_home = std::env::var("HERMES_HOME").ok();
-    let prev_topic = std::env::var("CONTEXTLATTICE_TOPIC_PATH").ok();
+    let prev_topic = hermes_core::runtime_env::var("CONTEXTLATTICE_TOPIC_PATH").ok();
     let prev_toggle = std::env::var("HERMES_OBJECTIVE_CONTEXT_AUTOPIN").ok();
 
     let tmp = tempfile::tempdir().expect("tempdir");
@@ -2546,7 +2549,7 @@ fn test_objective_context_autopin_sets_topic_for_default_path() {
     app.maybe_autopin_contextlattice_topic_from_objective();
     let expected = format!("runbooks/objective/{}", contract.id);
     assert_eq!(
-        std::env::var("CONTEXTLATTICE_TOPIC_PATH").ok().as_deref(),
+        hermes_core::runtime_env::var("CONTEXTLATTICE_TOPIC_PATH").ok().as_deref(),
         Some(expected.as_str())
     );
 
@@ -2568,7 +2571,7 @@ fn test_objective_context_autopin_sets_topic_for_default_path() {
 fn test_objective_context_autopin_respects_custom_topic_pin() {
     let _guard = env_test_lock();
     let prev_home = std::env::var("HERMES_HOME").ok();
-    let prev_topic = std::env::var("CONTEXTLATTICE_TOPIC_PATH").ok();
+    let prev_topic = hermes_core::runtime_env::var("CONTEXTLATTICE_TOPIC_PATH").ok();
 
     let tmp = tempfile::tempdir().expect("tempdir");
     std::env::set_var("HERMES_HOME", tmp.path());
@@ -2579,7 +2582,7 @@ fn test_objective_context_autopin_respects_custom_topic_pin() {
     let app = build_minimal_test_app();
     app.maybe_autopin_contextlattice_topic_from_objective();
     assert_eq!(
-        std::env::var("CONTEXTLATTICE_TOPIC_PATH").ok().as_deref(),
+        hermes_core::runtime_env::var("CONTEXTLATTICE_TOPIC_PATH").ok().as_deref(),
         Some("runbooks/custom/keep-me")
     );
 
@@ -2806,7 +2809,7 @@ async fn test_app_impl_tail_branches_autopin_process_json_moa_same_model_and_sna
     let contract_path = crate::alpha_runtime::alpha_state_dir().join("objective_contract.json");
     std::fs::write(&contract_path, serde_json::to_string(&contract).unwrap()).unwrap();
     app.maybe_autopin_contextlattice_topic_from_objective();
-    assert!(std::env::var_os("CONTEXTLATTICE_TOPIC_PATH").is_none());
+    assert!(hermes_core::runtime_env::var_os("CONTEXTLATTICE_TOPIC_PATH").is_none());
 
     // objective_runtime.rs:233: non-JSON response from process tool returns false.
     struct BadJsonProcessTool;

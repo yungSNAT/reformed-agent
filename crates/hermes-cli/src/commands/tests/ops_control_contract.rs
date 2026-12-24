@@ -476,7 +476,7 @@ async fn ops_recommendations_and_autopilot_overrides_follow_local_state() {
             invalid.starts_with(&format!("Unknown {setting} 'invalid'.")),
             "{invalid}"
         );
-        assert_eq!(std::env::var(variable).unwrap(), value);
+        assert_eq!(hermes_core::runtime_env::var(variable).unwrap(), value);
     }
     let status = command_output(&mut app, "/ops", &["autopilot", "status"]).await;
     assert!(status.contains("mode=off profile=reliability"), "{status}");
@@ -491,7 +491,7 @@ async fn ops_recommendations_and_autopilot_overrides_follow_local_state() {
         "HERMES_PERF_AUTOPILOT_PROFILE",
         "HERMES_PERF_AUTOPILOT_STATUS",
     ] {
-        assert!(std::env::var_os(variable).is_none(), "{variable}");
+        assert!(hermes_core::runtime_env::var_os(variable).is_none(), "{variable}");
     }
     let status = command_output(&mut app, "/ops", &["autopilot", "status"]).await;
     assert!(status.contains("mode=advisory profile=off"), "{status}");
@@ -564,12 +564,12 @@ esac
     }
     assert!(Path::new(report["applied_env"].as_str().unwrap()).is_file());
     assert!(output.contains("Applied safe runtime knobs:"));
-    assert_eq!(std::env::var("HERMES_TOOL_POLICY_MODE").as_deref(), Ok("enforce"));
+    assert_eq!(hermes_core::runtime_env::var("HERMES_TOOL_POLICY_MODE").as_deref(), Ok("enforce"));
     assert_eq!(
-        std::env::var("HERMES_PERF_AUTOPILOT_PROFILE").ok().as_deref(),
+        hermes_core::runtime_env::var("HERMES_PERF_AUTOPILOT_PROFILE").ok().as_deref(),
         report["profile_recommendation"].as_str()
     );
-    assert!(std::env::var_os("HERMES_CONTEXTLATTICE_MODE").is_none());
+    assert!(hermes_core::runtime_env::var_os("HERMES_CONTEXTLATTICE_MODE").is_none());
     assert!(home
         .join(".sync-reports/performance-autopilot-runtime.jsonl")
         .is_file());

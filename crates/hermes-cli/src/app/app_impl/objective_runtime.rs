@@ -39,16 +39,16 @@ impl App {
         if next.is_empty() {
             return false;
         }
-        let current = std::env::var(key).ok().unwrap_or_default();
+        let current = hermes_core::runtime_env::var(key).ok().unwrap_or_default();
         if current == next {
             return false;
         }
-        std::env::set_var(key, next);
+        hermes_core::runtime_env::set(key, next);
         true
     }
 
     fn bool_env(key: &str) -> Option<bool> {
-        let raw = std::env::var(key).ok()?;
+        let raw = hermes_core::runtime_env::var(key).ok()?;
         let normalized = raw.trim().to_ascii_lowercase();
         match normalized.as_str() {
             "1" | "true" | "yes" | "on" => Some(true),
@@ -65,7 +65,7 @@ impl App {
     }
 
     fn auth_refresh_retry_limit() -> usize {
-        std::env::var("HERMES_AUTH_REFRESH_MAX_RETRIES")
+        hermes_core::runtime_env::var("HERMES_AUTH_REFRESH_MAX_RETRIES")
             .ok()
             .and_then(|v| v.trim().parse::<usize>().ok())
             .filter(|v| *v > 0)
@@ -73,7 +73,7 @@ impl App {
     }
 
     fn quorum_voter_retry_limit() -> usize {
-        if let Ok(raw) = std::env::var("HERMES_QUORUM_VOTER_MAX_RETRIES") {
+        if let Ok(raw) = hermes_core::runtime_env::var("HERMES_QUORUM_VOTER_MAX_RETRIES") {
             if Self::is_unbounded_token(&raw) {
                 return 16;
             }
@@ -85,7 +85,7 @@ impl App {
     }
 
     fn transient_retry_limit() -> usize {
-        std::env::var("HERMES_TRANSIENT_MAX_RETRIES")
+        hermes_core::runtime_env::var("HERMES_TRANSIENT_MAX_RETRIES")
             .ok()
             .and_then(|v| v.trim().parse::<usize>().ok())
             .filter(|v| *v > 0)
@@ -118,7 +118,7 @@ impl App {
 
     fn objective_execution_enforcer_enabled() -> bool {
         !matches!(
-            std::env::var("HERMES_OBJECTIVE_EXECUTION_ENFORCER")
+            hermes_core::runtime_env::var("HERMES_OBJECTIVE_EXECUTION_ENFORCER")
                 .ok()
                 .as_deref()
                 .map(|v| v.trim().to_ascii_lowercase()),
@@ -127,7 +127,7 @@ impl App {
     }
 
     fn objective_continuation_retry_limit() -> usize {
-        std::env::var("HERMES_OBJECTIVE_CONTINUATION_MAX_RETRIES")
+        hermes_core::runtime_env::var("HERMES_OBJECTIVE_CONTINUATION_MAX_RETRIES")
             .ok()
             .and_then(|v| v.trim().parse::<usize>().ok())
             .filter(|v| *v > 0)

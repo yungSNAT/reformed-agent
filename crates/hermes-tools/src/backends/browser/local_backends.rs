@@ -7,11 +7,11 @@ impl CamoFoxBrowserBackend {
     }
 
     pub fn from_env() -> Self {
-        let endpoint = std::env::var("CAMOFOX_CDP_URL")
-            .or_else(|_| std::env::var("CHROME_CDP_URL"))
-            .or_else(|_| std::env::var("BROWSER_CDP_URL"))
+        let endpoint = hermes_core::runtime_env::var("CAMOFOX_CDP_URL")
+            .or_else(|_| hermes_core::runtime_env::var("CHROME_CDP_URL"))
+            .or_else(|_| hermes_core::runtime_env::var("BROWSER_CDP_URL"))
             .unwrap_or_else(|_| "http://localhost:9222".to_string());
-        let profile = std::env::var("CAMOFOX_PROFILE").unwrap_or_else(|_| "default".to_string());
+        let profile = hermes_core::runtime_env::var("CAMOFOX_PROFILE").unwrap_or_else(|_| "default".to_string());
         let mut backend = Self::new(endpoint, profile);
         backend.inner.local = !cdp_override_from_env();
         backend
@@ -33,8 +33,8 @@ impl CdpBrowserBackend {
 
     /// Create from environment variable `CHROME_CDP_URL` or default localhost.
     pub fn from_env() -> Self {
-        let endpoint = std::env::var("CHROME_CDP_URL")
-            .or_else(|_| std::env::var("BROWSER_CDP_URL"))
+        let endpoint = hermes_core::runtime_env::var("CHROME_CDP_URL")
+            .or_else(|_| hermes_core::runtime_env::var("BROWSER_CDP_URL"))
             .unwrap_or_else(|_| "http://localhost:9222".to_string());
         let mut backend = Self::new(endpoint);
         backend.local = !cdp_override_from_env();

@@ -473,6 +473,7 @@ mod tests {
                 Mock::given(method("POST"))
                     .and(path("/chat/completions"))
                     .and(body_string_contains(content))
+                    .and(body_string_contains("fixture-summary-model"))
                     .respond_with(empty.clone())
                     .expect(3)
                     .mount(&server)
@@ -515,6 +516,7 @@ mod tests {
         };
         let address: SocketAddr = address.parse().expect("summary fixture socket address");
         assert!(address.ip().is_loopback());
+        hermes_core::runtime_env::set("HERMES_SESSION_SEARCH_SUMMARY_MODEL", "fixture-summary-model");
         assert!(std::env::var("HERMES_SESSION_SEARCH_SUMMARY_BASE_URL")
             .is_ok_and(|url| url == format!("http://{address}")));
 

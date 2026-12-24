@@ -436,7 +436,7 @@ struct ReplayState {
 
 impl ReplayRecorder {
     fn for_session(config: &AgentConfig, session_id: &str) -> Self {
-        let enabled = std::env::var("HERMES_REPLAY_ENABLED")
+        let enabled = hermes_core::runtime_env::var("HERMES_REPLAY_ENABLED")
             .map(|v| {
                 matches!(
                     v.trim().to_ascii_lowercase().as_str(),
@@ -628,7 +628,7 @@ fn governor_enabled() -> bool {
 }
 
 fn governor_tool_concurrency_base() -> usize {
-    std::env::var("HERMES_TOOL_CALL_MAX_CONCURRENCY")
+    hermes_core::runtime_env::var("HERMES_TOOL_CALL_MAX_CONCURRENCY")
         .ok()
         .and_then(|v| v.trim().parse::<usize>().ok())
         .filter(|v| *v > 0)
@@ -791,7 +791,7 @@ fn smart_routing_learning_enabled() -> bool {
 }
 
 fn smart_routing_learning_alpha() -> f64 {
-    std::env::var("HERMES_SMART_ROUTING_LEARNING_ALPHA")
+    hermes_core::runtime_env::var("HERMES_SMART_ROUTING_LEARNING_ALPHA")
         .ok()
         .and_then(|v| v.trim().parse::<f64>().ok())
         .filter(|v| (0.01..=1.0).contains(v))
@@ -799,7 +799,7 @@ fn smart_routing_learning_alpha() -> f64 {
 }
 
 fn smart_routing_learning_cheap_bias() -> f64 {
-    std::env::var("HERMES_SMART_ROUTING_LEARNING_CHEAP_BIAS")
+    hermes_core::runtime_env::var("HERMES_SMART_ROUTING_LEARNING_CHEAP_BIAS")
         .ok()
         .and_then(|v| v.trim().parse::<f64>().ok())
         .filter(|v| (-0.50..=0.50).contains(v))
@@ -807,7 +807,7 @@ fn smart_routing_learning_cheap_bias() -> f64 {
 }
 
 fn smart_routing_learning_switch_margin() -> f64 {
-    std::env::var("HERMES_SMART_ROUTING_LEARNING_SWITCH_MARGIN")
+    hermes_core::runtime_env::var("HERMES_SMART_ROUTING_LEARNING_SWITCH_MARGIN")
         .ok()
         .and_then(|v| v.trim().parse::<f64>().ok())
         .filter(|v| (0.0..=0.50).contains(v))
@@ -815,7 +815,7 @@ fn smart_routing_learning_switch_margin() -> f64 {
 }
 
 fn smart_routing_learning_ttl_secs() -> i64 {
-    std::env::var("HERMES_SMART_ROUTING_LEARNING_TTL_SECS")
+    hermes_core::runtime_env::var("HERMES_SMART_ROUTING_LEARNING_TTL_SECS")
         .ok()
         .and_then(|v| v.trim().parse::<i64>().ok())
         .filter(|v| *v >= 0)
@@ -823,7 +823,7 @@ fn smart_routing_learning_ttl_secs() -> i64 {
 }
 
 fn smart_routing_learning_half_life_secs() -> i64 {
-    std::env::var("HERMES_SMART_ROUTING_LEARNING_HALF_LIFE_SECS")
+    hermes_core::runtime_env::var("HERMES_SMART_ROUTING_LEARNING_HALF_LIFE_SECS")
         .ok()
         .and_then(|v| v.trim().parse::<i64>().ok())
         .filter(|v| *v >= 0)

@@ -69,7 +69,7 @@ pub(crate) fn global_allow_private_urls() -> bool {
         return v;
     }
 
-    let resolved = std::env::var("HERMES_ALLOW_PRIVATE_URLS")
+    let resolved = hermes_core::runtime_env::var("HERMES_ALLOW_PRIVATE_URLS")
         .ok()
         .and_then(|v| parse_bool_like(&v))
         .unwrap_or_else(config_allow_private_urls);

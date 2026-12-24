@@ -210,9 +210,9 @@ async fn model_failover_keeps_priority_order_and_clears_legacy_state() {
         set.contains(&format!("Failover chain set: {}", chain.join(", "))),
         "{set}"
     );
-    assert_eq!(std::env::var("HERMES_FALLBACK_MODEL").unwrap(), chain[0]);
+    assert_eq!(hermes_core::runtime_env::var("HERMES_FALLBACK_MODEL").unwrap(), chain[0]);
     assert_eq!(
-        std::env::var("HERMES_FALLBACK_MODELS").unwrap(),
+        hermes_core::runtime_env::var("HERMES_FALLBACK_MODELS").unwrap(),
         chain.join(",")
     );
     assert_eq!(app.agent.config.retry.fallback_models, chain);
@@ -247,8 +247,8 @@ async fn model_failover_keeps_priority_order_and_clears_legacy_state() {
     );
     let clear = command_output(&mut app, "/model", &["failover", "reset"]).await;
     assert!(clear.contains("Cleared retry failover chain."), "{clear}");
-    assert!(std::env::var_os("HERMES_FALLBACK_MODEL").is_none());
-    assert!(std::env::var_os("HERMES_FALLBACK_MODELS").is_none());
+    assert!(hermes_core::runtime_env::var_os("HERMES_FALLBACK_MODEL").is_none());
+    assert!(hermes_core::runtime_env::var_os("HERMES_FALLBACK_MODELS").is_none());
     assert!(app.agent.config.retry.fallback_model.is_none());
     assert!(app.agent.config.retry.fallback_models.is_empty());
     assert_eq!(app.current_model, current_model);
@@ -446,7 +446,7 @@ async fn model_backend_lists_profiles_and_applies_only_the_requested_local_prese
         let output = command_output(&mut app, "/model", args).await;
         assert!(output.contains(expected), "{args:?}: {output}");
     }
-    assert!(std::env::var_os("HERMES_LOCAL_BACKEND_PROFILE").is_none());
+    assert!(hermes_core::runtime_env::var_os("HERMES_LOCAL_BACKEND_PROFILE").is_none());
     let output = command_output(
         &mut app,
         "/model",
@@ -458,14 +458,14 @@ async fn model_backend_lists_profiles_and_applies_only_the_requested_local_prese
         "{output}"
     );
     assert_eq!(
-        std::env::var("HERMES_LOCAL_BACKEND_PROVIDER").unwrap(),
+        hermes_core::runtime_env::var("HERMES_LOCAL_BACKEND_PROVIDER").unwrap(),
         "vllm"
     );
     assert_eq!(
-        std::env::var("HERMES_LOCAL_BACKEND_PROFILE").unwrap(),
+        hermes_core::runtime_env::var("HERMES_LOCAL_BACKEND_PROFILE").unwrap(),
         "throughput"
     );
-    assert_eq!(std::env::var("VLLM_MAX_NUM_SEQS").unwrap(), "256");
+    assert_eq!(hermes_core::runtime_env::var("VLLM_MAX_NUM_SEQS").unwrap(), "256");
     let export = home.join("runtime/backend_profiles/vllm-throughput.env");
     assert!(export.is_file());
     assert!(

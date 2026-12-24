@@ -309,7 +309,7 @@ fn resolve_configured_api_key(provider: &LlmProviderConfig) -> Option<String> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        if let Ok(value) = std::env::var(env_name) {
+        if let Ok(value) = hermes_core::runtime_env::var(env_name) {
             let trimmed = value.trim();
             if !trimmed.is_empty() {
                 return Some(trimmed.to_string());
@@ -322,7 +322,7 @@ fn resolve_configured_api_key(provider: &LlmProviderConfig) -> Option<String> {
         return None;
     }
     if let Some(env_name) = raw.strip_prefix("${").and_then(|v| v.strip_suffix('}')) {
-        return std::env::var(env_name.trim())
+        return hermes_core::runtime_env::var(env_name.trim())
             .ok()
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty());

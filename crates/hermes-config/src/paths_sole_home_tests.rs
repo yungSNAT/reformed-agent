@@ -164,7 +164,7 @@ fn a_server_starts_on_the_default_home_only_when_it_is_the_sole_home() {
             setup(h);
             let before = tree(h);
             let sole = select_sole_default_home(&h.join(UPSTREAM_ELSEWHERE));
-            let named = std::env::var_os("HERMES_HOME").map(PathBuf::from);
+            let named = hermes_core::runtime_env::var_os("HERMES_HOME").map(PathBuf::from);
             let kept = tree(h) == before;
             got.push((state, sole, named, kept));
             wanted.push((state, want, want.then(|| h.join(DEFAULT_HOME_DIR)), true));

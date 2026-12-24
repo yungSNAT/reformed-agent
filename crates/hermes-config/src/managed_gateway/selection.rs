@@ -16,7 +16,7 @@ pub fn is_truthy_str(value: &str) -> bool {
 /// Mirror of Python's `env_var_enabled(name)` — true iff the named env var
 /// is set to a truthy value. Defaults to `false` when unset/empty.
 pub fn env_var_enabled(name: &str) -> bool {
-    std::env::var(name)
+    hermes_core::runtime_env::var(name)
         .ok()
         .map(|v| is_truthy_str(&v))
         .unwrap_or(false)
@@ -162,10 +162,10 @@ pub fn resolve_modal_backend_state(
 /// * `MODAL_TOKEN_ID` AND `MODAL_TOKEN_SECRET` are both set, OR
 /// * `~/.modal.toml` exists.
 pub fn has_direct_modal_credentials() -> bool {
-    let id = std::env::var("MODAL_TOKEN_ID")
+    let id = hermes_core::runtime_env::var("MODAL_TOKEN_ID")
         .ok()
         .filter(|s| !s.is_empty());
-    let secret = std::env::var("MODAL_TOKEN_SECRET")
+    let secret = hermes_core::runtime_env::var("MODAL_TOKEN_SECRET")
         .ok()
         .filter(|s| !s.is_empty());
     if id.is_some() && secret.is_some() {
@@ -194,10 +194,10 @@ pub fn resolve_openai_audio_api_key() -> String {
     if !voice.trim().is_empty() {
         return voice.trim().to_string();
     }
-    std::env::var("HERMES_OPENAI_API_KEY")
+    hermes_core::runtime_env::var("HERMES_OPENAI_API_KEY")
         .ok()
         .filter(|v| !v.trim().is_empty())
-        .or_else(|| std::env::var("OPENAI_API_KEY").ok())
+        .or_else(|| hermes_core::runtime_env::var("OPENAI_API_KEY").ok())
         .unwrap_or_default()
         .trim()
         .to_string()

@@ -442,7 +442,7 @@ pub fn provider_base_url_from_env(provider: &str) -> Option<String> {
             _ => return None,
         },
     };
-    std::env::var(env_var)
+    hermes_core::runtime_env::var(env_var)
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
@@ -506,7 +506,7 @@ fn resolve_api_key_literal_or_env_ref_with_source(
         return None;
     }
     if let Some(env_ref) = trimmed.strip_prefix("${").and_then(|s| s.strip_suffix('}')) {
-        let val = std::env::var(env_ref)
+        let val = hermes_core::runtime_env::var(env_ref)
             .ok()
             .filter(|v| !v.trim().is_empty())?;
         let hydrated = is_hydrated_oauth_env_token(env_ref, &val);
@@ -539,7 +539,7 @@ fn provider_api_key_from_env_with_source(provider: &str) -> Option<(String, bool
     hermes_core::providers::provider_api_key_env_vars(&raw_provider, &provider)
         .iter()
         .find_map(|env_var| {
-            std::env::var(env_var)
+            hermes_core::runtime_env::var(env_var)
                 .ok()
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
@@ -606,7 +606,7 @@ pub fn resolve_provider_api_key_with_env_source(
             let env_name = configured_api_key_env
                 .map(str::trim)
                 .filter(|name| !name.is_empty())?;
-            let val = std::env::var(env_name)
+            let val = hermes_core::runtime_env::var(env_name)
                 .ok()
                 .filter(|v| !v.trim().is_empty())?;
             let hydrated = is_hydrated_oauth_env_token(env_name, &val);

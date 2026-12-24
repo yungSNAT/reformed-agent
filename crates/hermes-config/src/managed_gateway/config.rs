@@ -82,7 +82,7 @@ impl GatewayBuilder for EnvGatewayBuilder {
 /// Errors when `TOOL_GATEWAY_SCHEME` is set to something other than the
 /// two supported values. Mirrors Python's `get_tool_gateway_scheme`.
 pub fn get_tool_gateway_scheme() -> Result<String, GatewaySchemeError> {
-    let raw = std::env::var("TOOL_GATEWAY_SCHEME").unwrap_or_default();
+    let raw = hermes_core::runtime_env::var("TOOL_GATEWAY_SCHEME").unwrap_or_default();
     let scheme = raw.trim().to_ascii_lowercase();
     if scheme.is_empty() {
         return Ok(DEFAULT_TOOL_GATEWAY_SCHEME.to_string());
@@ -103,7 +103,7 @@ pub fn build_vendor_gateway_url(vendor: &str) -> String {
         "{}_GATEWAY_URL",
         vendor.to_ascii_uppercase().replace('-', "_")
     );
-    if let Ok(explicit) = std::env::var(&vendor_key) {
+    if let Ok(explicit) = hermes_core::runtime_env::var(&vendor_key) {
         let trimmed = explicit.trim().trim_end_matches('/');
         if !trimmed.is_empty() {
             return trimmed.to_string();
@@ -117,7 +117,7 @@ pub fn build_vendor_gateway_url(vendor: &str) -> String {
     let scheme =
         get_tool_gateway_scheme().unwrap_or_else(|_| DEFAULT_TOOL_GATEWAY_SCHEME.to_string());
 
-    let shared_domain = std::env::var("TOOL_GATEWAY_DOMAIN")
+    let shared_domain = hermes_core::runtime_env::var("TOOL_GATEWAY_DOMAIN")
         .unwrap_or_default()
         .trim()
         .trim_matches('/')

@@ -19,7 +19,7 @@ use crate::gateway_approval::GatewayApprovalBinding;
 const DEFAULT_FOREGROUND_MAX_TIMEOUT_SECS: u64 = 600;
 
 fn foreground_max_timeout_secs() -> u64 {
-    std::env::var("TERMINAL_MAX_FOREGROUND_TIMEOUT")
+    hermes_core::runtime_env::var("TERMINAL_MAX_FOREGROUND_TIMEOUT")
         .ok()
         .and_then(|v| v.trim().parse::<u64>().ok())
         .filter(|v| *v > 0)
@@ -27,11 +27,11 @@ fn foreground_max_timeout_secs() -> u64 {
 }
 
 fn non_local_terminal_cwd_from_env() -> Option<String> {
-    std::env::var("TERMINAL_ENV")
+    hermes_core::runtime_env::var("TERMINAL_ENV")
         .ok()
         .map(|value| value.trim().to_ascii_lowercase())
         .filter(|value| !value.is_empty() && value != "local")?;
-    std::env::var("TERMINAL_CWD")
+    hermes_core::runtime_env::var("TERMINAL_CWD")
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| {

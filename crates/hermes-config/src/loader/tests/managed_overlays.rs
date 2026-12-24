@@ -19,7 +19,10 @@ fn managed_env_serializes_scalar_lists_and_skips_unsupported_values() {
         json_value_to_env_string(&values).as_deref(),
         Some("first,2,false")
     );
-    assert_eq!(json_value_to_env_string(&serde_json::json!([" ", null])), None);
+    assert_eq!(
+        json_value_to_env_string(&serde_json::json!([" ", null])),
+        None
+    );
 }
 
 #[test]
@@ -50,7 +53,7 @@ fn managed_prefill_bridge_keeps_the_existing_path_for_a_blank_override() {
         };
         let overlay = serde_json::json!({"prefill_messages_file": path});
         bridge_managed_overlay_to_env(&config, &overlay);
-        std::env::var(name)
+        hermes_core::runtime_env::var(name)
     });
 
     match original {
@@ -105,9 +108,12 @@ web:
     assert!(!cfg.display.busy_ack_enabled());
     assert_eq!(cfg.web.backend, "managed-web");
     assert_eq!(cfg.web.search_backend, "user-search");
-    assert_eq!(std::env::var("HERMES_WEB_BACKEND").unwrap(), "managed-web");
     assert_eq!(
-        std::env::var("HERMES_GATEWAY_BUSY_INPUT_MODE").unwrap(),
+        hermes_core::runtime_env::var("HERMES_WEB_BACKEND").unwrap(),
+        "managed-web"
+    );
+    assert_eq!(
+        hermes_core::runtime_env::var("HERMES_GATEWAY_BUSY_INPUT_MODE").unwrap(),
         "steer"
     );
 
@@ -133,8 +139,8 @@ fn managed_vertex_config_overrides_only_declared_keys() {
     set_test_env("VERTEX_REGION", "us-east4");
 
     let result = load_config(Some(home.path().to_string_lossy().as_ref()));
-    let project = std::env::var("VERTEX_PROJECT_ID");
-    let region = std::env::var("VERTEX_REGION");
+    let project = hermes_core::runtime_env::var("VERTEX_PROJECT_ID");
+    let region = hermes_core::runtime_env::var("VERTEX_REGION");
     remove_test_env("VERTEX_PROJECT_ID");
     remove_test_env("VERTEX_REGION");
     clear_managed_scope_test_env();
@@ -161,7 +167,10 @@ fn load_dotenv_managed_env_overrides_user_dotenv_and_shell() {
     let cfg = load_config(Some(home.path().to_string_lossy().as_ref())).unwrap();
 
     assert_eq!(cfg.model.as_deref(), Some("managed/env"));
-    assert_eq!(std::env::var("HERMES_MODEL").unwrap(), "managed/env");
+    assert_eq!(
+        hermes_core::runtime_env::var("HERMES_MODEL").unwrap(),
+        "managed/env"
+    );
 
     clear_managed_scope_test_env();
 }
@@ -197,7 +206,11 @@ fn load_config_managed_overlay_normalizes_root_model_string() {
 fn load_config_managed_model_provider_keeps_the_users_model() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let cases = [
-        ("model: my-model\n", "model:\n  provider: openrouter\n", "openrouter:my-model"),
+        (
+            "model: my-model\n",
+            "model:\n  provider: openrouter\n",
+            "openrouter:my-model",
+        ),
         (
             "model:\n  provider: anthropic\n  default: claude-x\n",
             "model:\n  provider: openrouter\n",
@@ -213,7 +226,11 @@ fn load_config_managed_model_provider_keeps_the_users_model() {
             "model:\n  provider: openrouter\n  default: managed-model\n",
             "openrouter:managed-model",
         ),
-        ("max_turns: 7\n", "model:\n  provider: openrouter\n", "openrouter:"),
+        (
+            "max_turns: 7\n",
+            "model:\n  provider: openrouter\n",
+            "openrouter:",
+        ),
     ];
     let mut models = Vec::new();
     for (user, managed_yaml, _) in cases {
@@ -229,7 +246,10 @@ fn load_config_managed_model_provider_keeps_the_users_model() {
     }
     clear_managed_scope_test_env();
 
-    let expected: Vec<String> = cases.iter().map(|(_, _, model)| model.to_string()).collect();
+    let expected: Vec<String> = cases
+        .iter()
+        .map(|(_, _, model)| model.to_string())
+        .collect();
     assert_eq!(models, expected);
 }
 
@@ -259,7 +279,10 @@ fn effective_config_managed_model_provider_keeps_the_users_model() {
     let block = load_effective_config_yaml_value(&user_config);
     clear_managed_scope_test_env();
 
-    assert_eq!(bare, Some(serde_json::json!({"model": "openrouter:my-model"})));
+    assert_eq!(
+        bare,
+        Some(serde_json::json!({"model": "openrouter:my-model"}))
+    );
     assert_eq!(
         block,
         Some(serde_json::json!({"model": {"provider": "openrouter", "default": "claude-x"}}))
@@ -656,8 +679,7 @@ fn load_json_normalizes_discord_allow_from_alias() {
         std::fs::write(&path, config.to_string()).unwrap();
         let loaded = load_from_json(&path).expect("load Discord config");
         assert_eq!(
-            loaded.platforms["discord"].allowed_users,
-            expected,
+            loaded.platforms["discord"].allowed_users, expected,
             "{discord}"
         );
     }

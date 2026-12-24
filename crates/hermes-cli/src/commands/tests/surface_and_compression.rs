@@ -813,7 +813,7 @@
         let applied = latest_ui_assistant_text(&app);
         assert!(applied.contains("Applied compression policy to runtime env"));
         assert_eq!(
-            std::env::var("HERMES_TUI_MAX_ASSISTANT_RENDER_LINES")
+            hermes_core::runtime_env::var("HERMES_TUI_MAX_ASSISTANT_RENDER_LINES")
                 .ok()
                 .as_deref(),
             Some("320")
@@ -1003,13 +1003,13 @@
             "HERMES_TUI_MAX_TOOL_OUTPUT_LINE_CHARS",
             "HERMES_TUI_MAX_TOOL_OUTPUT_TOTAL_CHARS",
         ];
-        let inherited = keys.map(std::env::var_os);
+        let inherited = keys.map(hermes_core::runtime_env::var_os);
         let tmp = tempdir().expect("tempdir");
         let home_guard = TempHomeGuard::new(tmp.path());
         let mut app = build_test_app_with_stream(tmp.path()).await;
         app.messages.clear();
         let path = tmp.path().join("compression/user-rules.json");
-        let before = keys.map(std::env::var_os);
+        let before = keys.map(hermes_core::runtime_env::var_os);
         let (current, _, _) = merged_compression_policy();
         let limits = [
             current.max_assistant_render_lines,
@@ -1023,7 +1023,7 @@
             .expect("dry-run autotune");
         assert!(latest_ui_assistant_text(&app).contains("Dry-run only"));
         assert!(!path.exists());
-        assert_eq!(keys.map(std::env::var_os), before);
+        assert_eq!(keys.map(hermes_core::runtime_env::var_os), before);
 
         handle_slash_command(
             &mut app,
@@ -1034,7 +1034,7 @@
         .expect("reject unknown rule plane");
         assert!(latest_ui_assistant_text(&app).contains("Plane must be `user` or `project`"));
         assert!(!path.exists());
-        assert_eq!(keys.map(std::env::var_os), before);
+        assert_eq!(keys.map(hermes_core::runtime_env::var_os), before);
 
         handle_slash_command(&mut app, "/compress", &["rules", "autotune", "apply"])
             .await
@@ -1051,7 +1051,7 @@
             limits.map(Some)
         );
         for (key, value) in keys.into_iter().zip(limits) {
-            assert_eq!(std::env::var(key).unwrap(), value.to_string());
+            assert_eq!(hermes_core::runtime_env::var(key).unwrap(), value.to_string());
         }
 
         for expected in ["Cleared user plane rules", "user plane rules already clear"] {
@@ -1063,7 +1063,7 @@
         }
         drop(app);
         drop(home_guard);
-        assert_eq!(keys.map(std::env::var_os), inherited);
+        assert_eq!(keys.map(hermes_core::runtime_env::var_os), inherited);
     }
 
     #[tokio::test]

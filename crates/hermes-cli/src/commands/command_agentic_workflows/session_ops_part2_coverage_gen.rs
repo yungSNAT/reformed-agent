@@ -367,17 +367,17 @@ async fn mouse_status_validation_and_both_setting_forms_update_consistently() {
     for invalid in [&["SET", "invalid"][..], &["invalid"][..]] {
         handled(handle_mouse_command(&mut app, invalid));
         assert!(!app.mouse_enabled());
-        assert_eq!(std::env::var("HERMES_TUI_MOUSE").as_deref(), Ok("0"));
+        assert_eq!(hermes_core::runtime_env::var("HERMES_TUI_MOUSE").as_deref(), Ok("0"));
     }
 
     handled(handle_mouse_command(&mut app, &["SeT", " YeS "]));
     assert!(app.mouse_enabled());
-    assert_eq!(std::env::var("HERMES_TUI_MOUSE").as_deref(), Ok("1"));
+    assert_eq!(hermes_core::runtime_env::var("HERMES_TUI_MOUSE").as_deref(), Ok("1"));
     handled(handle_mouse_command(&mut app, &["STATUS"]));
 
     handled(handle_mouse_command(&mut app, &["toggle"]));
     assert!(!app.mouse_enabled());
-    assert_eq!(std::env::var("HERMES_TUI_MOUSE").as_deref(), Ok("0"));
+    assert_eq!(hermes_core::runtime_env::var("HERMES_TUI_MOUSE").as_deref(), Ok("0"));
 }
 
 /// Re-runs one test of this module alone in a child test process with the isolation marker set,

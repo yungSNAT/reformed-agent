@@ -89,7 +89,9 @@ pub(super) fn managed_config_keys(
 
 /// `var`'s value in the process environment, if set and not blank.
 pub(super) fn env_value(var: &str) -> Option<String> {
-    std::env::var(var).ok().filter(|v| !v.trim().is_empty())
+    hermes_core::runtime_env::var(var)
+        .ok()
+        .filter(|v| !v.trim().is_empty())
 }
 
 /// The names in `home`'s `.env`, as [`env_file_values`] gives them.

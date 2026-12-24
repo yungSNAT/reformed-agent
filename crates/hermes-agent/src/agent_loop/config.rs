@@ -212,7 +212,7 @@ impl CompactionGovernanceMode {
 }
 
 fn compaction_governance_mode_runtime() -> CompactionGovernanceMode {
-    std::env::var("HERMES_CONTEXTLATTICE_COMPACTION_GOVERNANCE")
+    hermes_core::runtime_env::var("HERMES_CONTEXTLATTICE_COMPACTION_GOVERNANCE")
         .ok()
         .as_deref()
         .and_then(CompactionGovernanceMode::parse)
@@ -220,16 +220,16 @@ fn compaction_governance_mode_runtime() -> CompactionGovernanceMode {
 }
 
 fn contextlattice_orchestrator_url_runtime() -> String {
-    std::env::var("CONTEXTLATTICE_ORCHESTRATOR_URL")
-        .or_else(|_| std::env::var("MEMMCP_ORCHESTRATOR_URL"))
+    hermes_core::runtime_env::var("CONTEXTLATTICE_ORCHESTRATOR_URL")
+        .or_else(|_| hermes_core::runtime_env::var("MEMMCP_ORCHESTRATOR_URL"))
         .unwrap_or_else(|_| CONTEXTLATTICE_DEFAULT_ORCHESTRATOR_URL.to_string())
         .trim_end_matches('/')
         .to_string()
 }
 
 fn contextlattice_timeout_runtime() -> Duration {
-    let seconds = std::env::var("HERMES_CONTEXTLATTICE_TIMEOUT_SECS")
-        .or_else(|_| std::env::var("CONTEXTLATTICE_TIMEOUT_SECS"))
+    let seconds = hermes_core::runtime_env::var("HERMES_CONTEXTLATTICE_TIMEOUT_SECS")
+        .or_else(|_| hermes_core::runtime_env::var("CONTEXTLATTICE_TIMEOUT_SECS"))
         .ok()
         .and_then(|raw| raw.parse::<f64>().ok())
         .unwrap_or(10.0)
@@ -254,7 +254,7 @@ fn write_contextlattice_checkpoint(
         .build()
         .map_err(|err| err.to_string())?;
     let mut request = client.post(&url).json(&payload);
-    if let Ok(api_key) = std::env::var("CONTEXTLATTICE_API_KEY") {
+    if let Ok(api_key) = hermes_core::runtime_env::var("CONTEXTLATTICE_API_KEY") {
         if !api_key.trim().is_empty() {
             request = request.bearer_auth(api_key);
         }
@@ -602,7 +602,7 @@ fn default_max_turns() -> u32 {
 }
 
 fn unlimited_turns_enabled() -> bool {
-    std::env::var("HERMES_MAX_TURNS_UNLIMITED")
+    hermes_core::runtime_env::var("HERMES_MAX_TURNS_UNLIMITED")
         .ok()
         .map(|raw| {
             matches!(
@@ -651,7 +651,7 @@ fn parse_delegate_depth(value: &str) -> Option<u32> {
 }
 
 fn delegation_spawning_paused() -> bool {
-    std::env::var("HERMES_DELEGATION_PAUSED")
+    hermes_core::runtime_env::var("HERMES_DELEGATION_PAUSED")
         .ok()
         .map(|raw| {
             matches!(

@@ -16,6 +16,7 @@ pub mod nous_urls;
 pub mod providers;
 pub mod reasoning_recovery;
 pub mod recovery_receipt;
+pub mod runtime_env;
 pub mod runtime_lifecycle;
 pub mod schema_sanitizer;
 pub mod secret_values;

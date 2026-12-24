@@ -14,6 +14,7 @@ use hermes_config::managed_gateway::{
     has_direct_modal_credentials, is_managed_tool_gateway_ready, managed_nous_tools_enabled,
     resolve_modal_backend_state, ModalMode, ResolveOptions, SelectedBackend,
 };
+use hermes_core::runtime_env;
 use hermes_core::subprocess::CommandNoWindowExt;
 
 const REQUIREMENT_COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
@@ -136,7 +137,7 @@ fn requirement_fingerprint() -> String {
         "DOCKER_HOST",
     ]
     .into_iter()
-    .map(|key| format!("{key}={}", env::var(key).unwrap_or_default()))
+    .map(|key| format!("{key}={}", runtime_env::var(key).unwrap_or_default()))
     .collect::<Vec<_>>()
     .join("\n")
 }
@@ -239,7 +240,9 @@ pub fn non_local_terminal_backend() -> Option<String> {
 }
 
 fn env_nonempty(key: &str) -> Option<String> {
-    env::var(key).ok().filter(|value| !value.trim().is_empty())
+    runtime_env::var(key)
+        .ok()
+        .filter(|value| !value.trim().is_empty())
 }
 
 fn find_executable(names: &[&str]) -> Option<PathBuf> {

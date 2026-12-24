@@ -1,16 +1,24 @@
-    /// Runs `body` with `HOME` set to a fresh folder and neither home variable set.
+    /// Run with a disposable home and no inherited or runtime profile selection.
     fn with_clean_home(body: impl FnOnce(&std::path::Path)) {
         let _guard = env_lock();
-        let saved: Vec<(&str, Option<std::ffi::OsString>)> =
-            ["HOME", "HERMES_HOME", "REFORMED_AGENT_HOME"]
-                .into_iter()
-                .map(|key| (key, std::env::var_os(key)))
-                .collect();
+        let profiles = ["HERMES_HOME", "REFORMED_AGENT_HOME", "HERMES_AGENT_ULTRA_HOME"];
+        let saved: Vec<_> = std::iter::once("HOME")
+            .chain(profiles)
+            .map(|key| (key, std::env::var_os(key)))
+            .collect();
         let tmp = tempfile::tempdir().expect("tempdir");
         std::env::set_var("HOME", tmp.path());
-        std::env::remove_var("HERMES_HOME");
-        std::env::remove_var("REFORMED_AGENT_HOME");
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| body(tmp.path())));
+        let _profiles = profiles.map(|key| {
+            std::env::remove_var(key);
+            hermes_core::runtime_env::ScopedOverride::set(key, "")
+        });
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            assert_eq!(
+                hermes_config::hermes_home(),
+                tmp.path().join(".reformed-agent")
+            );
+            body(tmp.path());
+        }));
         for (key, value) in saved {
             match value {
                 Some(value) => std::env::set_var(key, value),

@@ -905,9 +905,9 @@ impl SqliteSessionSearchBackend {
     }
 
     fn summary_client_from_env() -> Option<SessionSummaryClient> {
-        let model = std::env::var("HERMES_SESSION_SEARCH_SUMMARY_MODEL")
+        let model = hermes_core::runtime_env::var("HERMES_SESSION_SEARCH_SUMMARY_MODEL")
             .ok()
-            .or_else(|| std::env::var("HERMES_MODEL").ok())
+            .or_else(|| hermes_core::runtime_env::var("HERMES_MODEL").ok())
             .unwrap_or_else(|| "gpt-4o-mini".to_string());
         let model = model
             .split(':')
@@ -917,21 +917,21 @@ impl SqliteSessionSearchBackend {
             .unwrap_or("gpt-4o-mini")
             .to_string();
 
-        let base_url = std::env::var("HERMES_SESSION_SEARCH_SUMMARY_BASE_URL")
+        let base_url = hermes_core::runtime_env::var("HERMES_SESSION_SEARCH_SUMMARY_BASE_URL")
             .ok()
-            .or_else(|| std::env::var("OPENAI_BASE_URL").ok())
+            .or_else(|| hermes_core::runtime_env::var("OPENAI_BASE_URL").ok())
             .unwrap_or_else(|| "https://api.openai.com/v1".to_string())
             .trim()
             .trim_end_matches('/')
             .to_string();
 
-        let mut api_key = std::env::var("HERMES_SESSION_SEARCH_SUMMARY_API_KEY")
+        let mut api_key = hermes_core::runtime_env::var("HERMES_SESSION_SEARCH_SUMMARY_API_KEY")
             .ok()
-            .or_else(|| std::env::var("HERMES_OPENAI_API_KEY").ok())
-            .or_else(|| std::env::var("OPENAI_API_KEY").ok())
+            .or_else(|| hermes_core::runtime_env::var("HERMES_OPENAI_API_KEY").ok())
+            .or_else(|| hermes_core::runtime_env::var("OPENAI_API_KEY").ok())
             .unwrap_or_default();
         if api_key.trim().is_empty() && base_url.to_lowercase().contains("openrouter.ai") {
-            api_key = std::env::var("OPENROUTER_API_KEY").unwrap_or_default();
+            api_key = hermes_core::runtime_env::var("OPENROUTER_API_KEY").unwrap_or_default();
         }
         if api_key.trim().is_empty() {
             return None;

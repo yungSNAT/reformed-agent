@@ -1062,7 +1062,7 @@
             .await
             .expect("hydrate env");
         assert_eq!(
-            std::env::var("NOUS_API_KEY").as_deref(),
+            hermes_core::runtime_env::var("NOUS_API_KEY").as_deref(),
             Ok("vault-good-key")
         );
 
@@ -1133,7 +1133,7 @@
             .await
             .expect("hydrate env");
         assert_eq!(
-            std::env::var("NOUS_API_KEY").as_deref(),
+            hermes_core::runtime_env::var("NOUS_API_KEY").as_deref(),
             Ok(oauth_token.as_str())
         );
 
@@ -1208,7 +1208,7 @@
             .await
             .expect("hydrate env");
         assert!(
-            std::env::var("NOUS_API_KEY").is_err(),
+            hermes_core::runtime_env::var("NOUS_API_KEY").is_err(),
             "stale vault/env Nous key must not hide an unusable OAuth state"
         );
 
@@ -1259,7 +1259,7 @@
         .expect("save unusable nous oauth state");
 
         scrub_unusable_nous_api_key_for_oauth_state().expect("scrub nous api key");
-        assert!(std::env::var("NOUS_API_KEY").is_err());
+        assert!(hermes_core::runtime_env::var("NOUS_API_KEY").is_err());
 
         match previous_auth_file {
             Some(value) => std::env::set_var("HERMES_AUTH_FILE", value),
@@ -1664,8 +1664,9 @@
         }
 
         let hydrated = hydrate_provider_env_from_vault_for_cli_with_options(&cli, false).await;
-        let values: Vec<_> = rows.map(|(env_var, _)| std::env::var(env_var).ok()).into();
+        let values: Vec<_> = rows.map(|(env_var, _)| hermes_core::runtime_env::var(env_var).ok()).into();
         for ((env_var, _), value) in rows.into_iter().zip(previous) {
+            hermes_core::runtime_env::clear_override(env_var);
             match value {
                 Some(value) => std::env::set_var(env_var, value),
                 None => std::env::remove_var(env_var),

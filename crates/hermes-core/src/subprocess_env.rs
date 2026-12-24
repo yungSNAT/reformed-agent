@@ -129,16 +129,14 @@ pub fn hermes_subprocess_env_with_passthrough(
 ) -> BTreeMap<String, String> {
     let mut env = hermes_subprocess_env(false);
     let mut keys = passthrough.clone();
-    if let Ok(raw) = std::env::var(SUBPROCESS_ENV_PASSTHROUGH_VAR) {
+    if let Ok(raw) = crate::runtime_env::var(SUBPROCESS_ENV_PASSTHROUGH_VAR) {
         keys.extend(parse_subprocess_env_passthrough(&raw));
     }
     for key in keys {
         if is_passthrough_forbidden_key(&key) {
             continue;
         }
-        if let Ok(value) = std::env::var(&key) {
-            env.insert(key, value);
-        }
+        copy_runtime_key(&mut env, &key);
     }
     for (key, value) in std::env::vars_os() {
         let (Some(key), Some(value)) = (key.to_str(), value.to_str()) else {
@@ -328,7 +326,20 @@ pub fn normalize_subprocess_path(path: Option<&str>) -> String {
 }
 
 pub fn hermes_subprocess_env(inherit_credentials: bool) -> BTreeMap<String, String> {
-    hermes_subprocess_env_from(utf8_env_vars(), inherit_credentials)
+    let mut env = hermes_subprocess_env_from(utf8_env_vars(), inherit_credentials);
+    // A child must use the same profile selected at startup, even after home adoption.
+    copy_runtime_key(&mut env, "HERMES_HOME");
+    env
+}
+
+fn copy_runtime_key(env: &mut BTreeMap<String, String>, key: &str) {
+    #[cfg(windows)]
+    env.retain(|name, _| !env_key_eq(name, key));
+    if let Ok(value) = crate::runtime_env::var(key) {
+        env.insert(key.to_owned(), value);
+    } else {
+        env.remove(key);
+    }
 }
 
 /// The process environment's entries whose name and value are both UTF-8;

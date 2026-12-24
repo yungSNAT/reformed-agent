@@ -15,6 +15,7 @@ pub(crate) async fn lock_async() -> MutexGuard<'static, ()> {
 
 /// Restores an environment variable to its previous state.
 pub(crate) fn restore_var(key: &str, prev: Option<std::ffi::OsString>) {
+    hermes_core::runtime_env::clear_override(key);
     if let Some(val) = prev {
         std::env::set_var(key, val);
     } else {

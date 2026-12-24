@@ -9,7 +9,7 @@ use crate::config::GatewayConfig;
 use crate::platform::PlatformConfig;
 
 fn env_nonempty(name: &str) -> Option<String> {
-    std::env::var(name)
+    hermes_core::runtime_env::var(name)
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())

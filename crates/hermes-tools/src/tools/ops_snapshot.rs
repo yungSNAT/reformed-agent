@@ -317,7 +317,7 @@ fn read_json_file(path: &Path) -> Option<Value> {
 }
 
 fn env_nonempty(key: &str) -> Option<String> {
-    std::env::var(key)
+    hermes_core::runtime_env::var(key)
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
