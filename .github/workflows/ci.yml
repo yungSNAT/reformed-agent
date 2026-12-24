@@ -23,6 +23,8 @@ jobs:
   # Classifies changed paths so docs/YAML-only pull requests fast-pass without
   # compiling the workspace. Pushes, manual runs and diff errors fail open.
   changes:
+    # The release checks (release.yml) look for this name.
+    name: ${{ startsWith(github.base_ref, 'release/v') && format('changes into {0}', github.base_ref) || 'changes' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -50,7 +52,8 @@ jobs:
             } >> "$GITHUB_OUTPUT"
           }
 
-          if [ "${GITHUB_EVENT_NAME}" != "pull_request" ]; then
+          # A pull request into a release branch runs everything, so that the release can count it.
+          if [ "${GITHUB_EVENT_NAME}" != "pull_request" ] || [[ "${GITHUB_BASE_REF}" == release/v* ]]; then
             emit_all_true
             exit 0
           fi
