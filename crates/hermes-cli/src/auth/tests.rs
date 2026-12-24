@@ -2331,12 +2331,12 @@ fn gemini_oauth_file_tokens_are_registered_for_masking() {
 }
 
 #[test]
-fn auth_file_tokens_under_keys_the_store_drops_are_registered() {
+fn auth_file_tokens_in_the_upstream_pool_are_registered() {
     let dir = tempfile::tempdir().unwrap();
     let store = dir.path().join("auth.json");
     let access = format!("auth-store-dropped-access-{}", "1".repeat(12));
     let refresh = format!("auth-store-dropped-refresh-{}", "2".repeat(12));
-    // An upstream store's pool, which `AuthStore` does not keep.
+    // The upstream pool is opaque to individual provider updates.
     std::fs::write(
         &store,
         json!({"providers": {}, "credential_pool": {"nous": [

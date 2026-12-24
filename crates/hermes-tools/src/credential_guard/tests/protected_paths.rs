@@ -151,13 +151,21 @@ fn write_deny_protects_the_credential_stores_under_the_hermes_home() {
         "mcp_auth.json",
         "hub_token",
         "auth.json",
+        "auth.json.corrupt",
+        "auth.json.corrupt.1",
+        "Auth.JSON.corrupt.7::$DATA",
         "plugin-provenance.json",
         "plugin-provenance.json.lock",
     ] {
         assert!(denied(&hermes_home.join(rel)), "{rel} was writable");
     }
     // Control files stay writable, as upstream keeps them (#45947).
-    for rel in ["config.yaml", "mcp_servers.json", "authority.md"] {
+    for rel in [
+        "config.yaml",
+        "mcp_servers.json",
+        "authority.md",
+        "auth.json.corrupted",
+    ] {
         assert!(!denied(&hermes_home.join(rel)), "{rel} was denied");
     }
 }

@@ -233,12 +233,18 @@ struct ExternalClaudeOauthState {
 struct AuthStore {
     #[serde(default = "default_auth_store_version")]
     version: u32,
-    #[serde(default)]
+    #[serde(
+        default,
+        deserialize_with = "corrupt_preserve::deserialize_unique_providers"
+    )]
     providers: BTreeMap<String, Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     active_provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     updated_at: Option<String>,
+    /// Sections this program does not use, written back as they were read.
+    #[serde(flatten)]
+    extensions: BTreeMap<String, Value>,
 }
 
 const fn default_auth_store_version() -> u32 {
@@ -252,6 +258,7 @@ impl Default for AuthStore {
             providers: BTreeMap::new(),
             active_provider: None,
             updated_at: None,
+            extensions: BTreeMap::new(),
         }
     }
 }

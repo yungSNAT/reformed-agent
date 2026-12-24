@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use axum::extract::ConnectInfo;
 use axum::http::{Extensions, StatusCode};
+use hermes_config::file_safety::ReadSafetyGuard;
 use rustix::fs::{AtFlags, FileType, Stat, CWD};
 
 use super::fs::{fd_real_path, open_dir_walk};
@@ -22,7 +23,7 @@ pub(crate) use super::roots_refused::{
     blocked_with, normalize_refused_with, trace_path, unresolved_refusal_with, NormalizedRefused,
 };
 pub(crate) use super::sensitive::{
-    sensitive, SENSITIVE_DIRS, SENSITIVE_EXTENSIONS, SENSITIVE_FILES,
+    sensitive, CORRUPT_AUTH_COPY, SENSITIVE_DIRS, SENSITIVE_EXTENSIONS, SENSITIVE_FILES,
 };
 use crate::webapp::api::{ApiError, Caller};
 
@@ -300,6 +301,9 @@ fn resolve_with_mode(
     let refused_case = case_override.or_else(|| icase.then_some(true));
     if blocked_entry(&path, &live_refused, refused_case)
         || any_ancestor_refused_id(&path, Some(&root.path), &live_refused)
+        || ReadSafetyGuard::new()
+            .credential_store_error(&path)
+            .is_some()
     {
         return Err(Refusal::Sensitive);
     }

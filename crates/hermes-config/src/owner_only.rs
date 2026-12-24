@@ -60,7 +60,7 @@ pub fn create_dir_owner_only(dir: &Path) -> io::Result<()> {
 pub mod local_pipe;
 
 #[cfg(windows)]
-pub use windows::{create_new, create_new_or_plain};
+pub use windows::{create_new, create_new_or_plain, is_file_owner_only};
 
 #[cfg(windows)]
 mod windows {
@@ -416,6 +416,10 @@ mod windows {
             .and_then(keeps_acls)
             .map_err(|err| at(path, err))
     }
+
+    #[path = "../../owner_only_windows_check.rs"]
+    mod owner_check;
+    pub use owner_check::is_file_owner_only;
 
     /// A new owner-only file open for writing, as
     /// `OpenOptions::new().write(true).create_new(true)`; a link at `path` is

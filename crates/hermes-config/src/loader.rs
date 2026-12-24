@@ -109,7 +109,8 @@ enum AtomicWriteMode<'a> {
     OwnerOnly,
     NoFollowExisting {
         identity: Option<crate::FileIdentity>,
-        profile: Option<&'a str>,
+        expected_bytes: Option<&'a [u8]>,
+        force_owner_only: bool,
     },
 }
 
@@ -118,23 +119,39 @@ impl AtomicWriteMode<'_> {
         match self {
             Self::OwnerOnly => true,
             Self::PreserveExisting => false,
-            Self::NoFollowExisting { profile, .. } => {
+            Self::NoFollowExisting {
+                expected_bytes,
+                force_owner_only,
+                ..
+            } => {
                 #[cfg(unix)]
-                let private = profile.is_some() && config_chmod_enabled();
+                let private =
+                    force_owner_only || (expected_bytes.is_some() && config_chmod_enabled());
                 #[cfg(not(unix))]
-                let private = profile.is_some();
+                let private = force_owner_only || expected_bytes.is_some();
                 private
             }
         }
     }
 
+    fn enforce_owner_only(self) -> bool {
+        matches!(
+            self,
+            Self::OwnerOnly
+                | Self::NoFollowExisting {
+                    force_owner_only: true,
+                    ..
+                }
+        )
+    }
+
     fn check_profile_bytes(self, path: &Path, mut file: &std::fs::File) -> Result<(), ConfigError> {
         use std::io::{Read, Seek};
-        // An editor outside the profile lock can write in place whilst the
-        // new file is syncing. Recheck the bytes before the final path checks.
-        // Such a writer can still race the last check and the rename.
+        // An editor outside the lock can write in place whilst the new file is
+        // syncing. Recheck the bytes before the final path checks. Such a
+        // writer can still race the last check and the rename.
         if let Self::NoFollowExisting {
-            profile: Some(original),
+            expected_bytes: Some(original),
             ..
         } = self
         {
@@ -143,7 +160,7 @@ impl AtomicWriteMode<'_> {
             file.take(original.len() as u64 + 1)
                 .read_to_end(&mut current)
                 .map_err(io_to_config_error)?;
-            if current != original.as_bytes() {
+            if current != original {
                 return Err(ConfigError::MergeConflict(format!(
                     "{} changed during the update",
                     path.display()
@@ -219,6 +236,28 @@ pub fn atomic_write_owner_only_in_existing_dir(
     atomic_write_bytes_with_parent(path, bytes, AtomicWriteMode::OwnerOnly, None, false)
 }
 
+/// Like [`atomic_write_owner_only`], but refuses to overwrite a target that no
+/// longer matches `expected_id` and `expected_bytes` or follows a leaf symlink.
+pub fn atomic_write_owner_only_if_unchanged(
+    path: &Path,
+    bytes: &[u8],
+    expected_id: crate::FileIdentity,
+    expected_bytes: &[u8],
+    held: std::fs::File,
+) -> Result<(), ConfigError> {
+    atomic_write_bytes_with_parent(
+        path,
+        bytes,
+        AtomicWriteMode::NoFollowExisting {
+            identity: Some(expected_id),
+            expected_bytes: Some(expected_bytes),
+            force_owner_only: true,
+        },
+        Some(held),
+        false,
+    )
+}
+
 /// Atomically write bytes to `path` without following a leaf symlink. When
 /// `expected_existing` is `Some`, also requires the file at `path` to still be
 /// the one that read opened when the write last checks it.
@@ -241,7 +280,8 @@ pub fn atomic_write_bytes_no_follow(
         bytes,
         AtomicWriteMode::NoFollowExisting {
             identity,
-            profile: None,
+            expected_bytes: None,
+            force_owner_only: false,
         },
         open,
     )
@@ -907,7 +947,7 @@ fn atomic_write_bytes_with_parent(
         }
     };
     let target = target_buf.as_path();
-    if matches!(mode, AtomicWriteMode::OwnerOnly) {
+    if mode.enforce_owner_only() {
         check_owner_only_hard_links(path, target)
             .map_err(|e| ConfigError::ParseError(e.to_string()))?;
     }
@@ -921,9 +961,10 @@ fn atomic_write_bytes_with_parent(
     let (tmp_path, mut file) = loop {
         let tmp_path = atomic_temp_path(target)?;
         let created = match mode {
-            AtomicWriteMode::NoFollowExisting { .. } if owner_only => {
-                create_profile_temp_file(&tmp_path, target)
-            }
+            AtomicWriteMode::NoFollowExisting {
+                force_owner_only: false,
+                ..
+            } if owner_only => create_profile_temp_file(&tmp_path, target),
             _ => create_temp_file(&tmp_path, target, owner_only),
         };
         match created {
@@ -963,7 +1004,9 @@ fn atomic_write_bytes_with_parent(
             // The rename below skips ReplaceFileW, which could follow a link,
             // so give the new file the replaced file's access list here.
             #[cfg(windows)]
-            preserve_access_list(target, &tmp_path, &mut held, path)?;
+            if !mode.enforce_owner_only() {
+                preserve_access_list(target, &tmp_path, &mut held, path)?;
+            }
             if let Some(existing) = &held {
                 mode.check_profile_bytes(path, existing)?;
             }
@@ -976,12 +1019,12 @@ fn atomic_write_bytes_with_parent(
             || (cfg!(windows) && matches!(mode, AtomicWriteMode::OwnerOnly));
         replace_temp_file(&tmp_path, target, plain_rename)?;
         #[cfg(unix)]
-        if matches!(mode, AtomicWriteMode::OwnerOnly) {
+        if mode.enforce_owner_only() {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(target, std::fs::Permissions::from_mode(0o600))
                 .map_err(io_to_config_error)?;
         }
-        if matches!(mode, AtomicWriteMode::OwnerOnly) {
+        if mode.enforce_owner_only() {
             let _ = std::fs::File::open(parent).and_then(|dir| dir.sync_all());
         }
         Ok(())

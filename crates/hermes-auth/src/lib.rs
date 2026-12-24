@@ -42,7 +42,7 @@ const TOKEN_STORE_KEY_ENV: &str = "HERMES_TOKEN_STORE_KEY_B64";
 
 type TokenCache = HashMap<String, OAuthCredential>;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OAuthCredential {
     pub provider: String,
     pub access_token: String,
@@ -141,12 +141,55 @@ impl FileTokenStore {
     /// the agent's OAuth refresh takes (`tokens.json.lock` beside the resolved store), so a token
     /// another process saved since this store was opened is kept.
     async fn update(&self, change: impl FnOnce(&mut TokenCache)) -> Result<(), AgentError> {
-        let _lock = lock_store_file(&self.path).await?;
+        let lock = lock_store_file(&self.path).await?;
         let (mut current, _) = load_token_cache(&self.path, &self.key).await?;
         change(&mut current);
+        self.save(current, lock).await
+    }
+
+    /// Takes `tokens.json.lock`, the lock the agent's OAuth refresh takes. Hold it across a refresh
+    /// request, so that a single-use refresh token is sent once.
+    pub async fn lock(&self) -> Result<std::fs::File, AgentError> {
+        lock_store_file(&self.path).await
+    }
+
+    /// Reloads `provider` from disk whilst `_lock`, from [`Self::lock`], is held, so an update
+    /// from another process is visible before its refresh token is spent.
+    pub async fn reload_provider(
+        &self,
+        _lock: &std::fs::File,
+        provider: &str,
+    ) -> Result<Option<OAuthCredential>, AgentError> {
+        let (current, _) = load_token_cache(&self.path, &self.key).await?;
+        Ok(self.adopt_provider(provider, current).await)
+    }
+
+    async fn adopt_provider(&self, provider: &str, current: TokenCache) -> Option<OAuthCredential> {
         register_secrets(&current);
+        let found = current.get(provider).cloned();
         *self.cache.write().await = current;
-        self.flush().await
+        found
+    }
+
+    /// Commits `replacement` for `provider` under `lock`, from [`Self::lock`], only if the
+    /// on-disk entry still matches `expected`, including scope, type and expiry.
+    /// When a writer that takes no lock changed or removed the entry, keeps
+    /// and returns what is on disk.
+    pub async fn compare_and_swap_refresh(
+        &self,
+        lock: std::fs::File,
+        provider: &str,
+        expected: Option<&OAuthCredential>,
+        replacement: OAuthCredential,
+    ) -> Result<Option<OAuthCredential>, AgentError> {
+        let (mut current, _) = load_token_cache(&self.path, &self.key).await?;
+        if current.get(provider) == expected {
+            current.insert(provider.to_string(), replacement.clone());
+            self.save(current, lock).await?;
+            Ok(Some(replacement))
+        } else {
+            Ok(self.adopt_provider(provider, current).await)
+        }
     }
 
     pub async fn list_providers(&self) -> Vec<String> {
@@ -155,13 +198,23 @@ impl FileTokenStore {
         providers
     }
 
-    async fn flush(&self) -> Result<(), AgentError> {
-        let content = {
-            let cache = self.cache.read().await;
-            let envelope = encrypt_token_cache(&self.key, &cache)?;
-            serde_json::to_vec_pretty(&envelope).map_err(|e| AgentError::Config(e.to_string()))?
-        };
-        write_file_private(&self.path, &content).await
+    /// Once the write starts, cancellation must not release the file lock or skip publication.
+    async fn save(&self, current: TokenCache, lock: std::fs::File) -> Result<(), AgentError> {
+        register_secrets(&current);
+        let envelope = encrypt_token_cache(&self.key, &current)?;
+        let content =
+            serde_json::to_vec_pretty(&envelope).map_err(|e| AgentError::Config(e.to_string()))?;
+        let path = self.path.clone();
+        let cache = Arc::clone(&self.cache);
+        tokio::task::spawn_blocking(move || {
+            hermes_config::atomic_write_owner_only(&path, &content)
+                .map_err(|e| AgentError::Io(e.to_string()))?;
+            *cache.blocking_write() = current;
+            drop(lock);
+            Ok(())
+        })
+        .await
+        .map_err(|e| AgentError::Io(e.to_string()))?
     }
 }
 
@@ -196,18 +249,33 @@ pub async fn lock_store_file(path: &Path) -> Result<std::fs::File, AgentError> {
 pub async fn lock_resolved_store(store: &Path) -> std::io::Result<std::fs::File> {
     let mut lock_path = store.as_os_str().to_os_string();
     lock_path.push(".lock");
-    tokio::task::spawn_blocking(move || {
-        let file = std::fs::OpenOptions::new()
+    let file = tokio::task::spawn_blocking(move || {
+        std::fs::OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
-            .open(&lock_path)?;
-        file.lock()?;
-        Ok::<_, std::io::Error>(file)
+            .open(&lock_path)
     })
     .await
-    .map_err(std::io::Error::other)?
+    .map_err(std::io::Error::other)??;
+    wait_for_store_lock(|| file.try_lock()).await?;
+    Ok(file)
+}
+
+// Leave blocking workers free for the lock holder's filesystem calls.
+async fn wait_for_store_lock(
+    mut attempt: impl FnMut() -> Result<(), std::fs::TryLockError>,
+) -> std::io::Result<()> {
+    loop {
+        match attempt() {
+            Ok(()) => return Ok(()),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            Err(std::fs::TryLockError::Error(error)) => return Err(error),
+        }
+    }
 }
 
 /// Fails with the error a save of `path` would hit (unwritable folder, full
@@ -407,7 +475,14 @@ impl AuthManager {
         };
 
         if credential.is_expired(30) {
-            let Some(refresh_token) = credential.refresh_token.clone() else {
+            let lock = self.store.lock().await?;
+            let Some(latest) = self.store.reload_provider(&lock, provider).await? else {
+                return Ok(None);
+            };
+            if !latest.is_expired(30) {
+                return Ok(Some(latest.access_token));
+            }
+            let Some(refresh_token) = latest.refresh_token.clone() else {
                 return Ok(None);
             };
             let handler = self
@@ -419,8 +494,20 @@ impl AuthManager {
                 .ok_or_else(|| {
                     AgentError::AuthFailed(format!("no refresh handler for {}", provider))
                 })?;
-            credential = handler(provider.to_string(), refresh_token).await?;
-            self.store.upsert(credential.clone()).await?;
+            let refreshed = handler(provider.to_string(), refresh_token).await?;
+            let Some(active) = self
+                .store
+                .compare_and_swap_refresh(lock, provider, Some(&latest), refreshed)
+                .await?
+            else {
+                return Ok(None);
+            };
+            if active.is_expired(30) {
+                return Err(AgentError::AuthFailed(format!(
+                    "token for {provider} is still expired after a refresh"
+                )));
+            }
+            credential = active;
         }
 
         Ok(Some(credential.access_token))
@@ -1162,3 +1249,7 @@ mod tests {
         assert!(err.contains("line 1"), "{err}");
     }
 }
+
+#[cfg(test)]
+#[path = "tests/refresh_cas_tests.rs"]
+mod refresh_cas_tests;

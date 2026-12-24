@@ -239,6 +239,7 @@ fn git_pathspecs_and_numstat_filter_sensitive_and_refused_paths() {
         ":(top,exclude,icase,glob)**/.env*",
         ":(top,exclude,icase,glob)**/.aws/**",
         ":(top,exclude,icase,glob)**/id_ed25519",
+        ":(top,exclude,icase,glob)**/auth.json.corrupt*",
     ] {
         assert!(
             specs.iter().any(|s| s.as_os_str() == OsStr::new(want)),

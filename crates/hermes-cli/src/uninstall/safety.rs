@@ -100,6 +100,8 @@ pub(super) fn is_preserved_entry(name: &OsStr) -> bool {
             PRESERVED_USER_DATA_EXACT
                 .iter()
                 .any(|p| s.eq_ignore_ascii_case(p))
+                || s.to_ascii_lowercase()
+                    .starts_with(hermes_config::file_safety::CORRUPT_AUTH_COPY)
         })
 }
 

@@ -468,6 +468,10 @@ impl SearchBackend for LocalSearchBackend {
             )));
         }
 
+        if let Some(error) = found.guard.credential_store_error(path) {
+            return Err(ToolError::ExecutionFailed(error));
+        }
+
         Self::search_dir_content(&re, path, file_glob, context, fetch_limit, &mut found).await;
 
         match output_mode {
@@ -540,9 +544,10 @@ impl SearchBackend for LocalSearchBackend {
 
 const MAX_SEARCH_DEPTH: u32 = 12;
 
-/// What a content search collects as it walks the tree.
+/// What a content search collects as it walks the tree, and the guard that names what it skips.
 #[derive(Default)]
 struct ContentMatches {
+    guard: hermes_config::file_safety::ReadSafetyGuard,
     matches: Vec<Value>,
     files: Vec<String>,
     seen_files: HashSet<String>,
@@ -613,6 +618,10 @@ impl LocalSearchBackend {
                     if !Self::matches_glob(name, glob) {
                         continue;
                     }
+                }
+
+                if found.guard.credential_store_error(&path).is_some() {
+                    continue;
                 }
 
                 // Try to read as text
@@ -974,6 +983,67 @@ mod tests {
         assert_eq!(counts.len(), 1);
         assert!(counts.keys().any(|path| path.ends_with("good.txt")));
         assert!(!counts.keys().any(|path| path.ends_with("bad.txt")));
+    }
+
+    #[test]
+    fn search_content_skips_sign_in_stores_and_keeps_other_matches() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let home = tmp.path().join("home");
+        let private = tmp.path().join("private");
+        std::fs::create_dir_all(home.join("auth")).expect("home");
+        std::fs::create_dir_all(&private).expect("private");
+        for name in [
+            "auth.json",
+            "auth.json.corrupt",
+            "auth.json.corrupt.7",
+            "auth/tokens.json",
+            "notes.md",
+        ] {
+            std::fs::write(home.join(name), "needle\n").expect("home file");
+        }
+        for name in ["login.json", "login.json.corrupt.1", "plan.md"] {
+            std::fs::write(private.join(name), "needle\n").expect("private file");
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(home.join("auth.json"), private.join("alias.txt"))
+            .expect("store link");
+
+        let store = private.join("login.json");
+        let search = |root: &std::path::Path| {
+            crate::test_env::with_env(
+                &[
+                    ("HERMES_HOME", Some(&home)),
+                    ("HERMES_AUTH_FILE", Some(&store)),
+                ],
+                || {
+                    tokio::runtime::Runtime::new().expect("runtime").block_on(
+                        LocalSearchBackend::new().search_content(
+                            "needle",
+                            root.to_str().expect("path str"),
+                            None,
+                            None,
+                            None,
+                            Some("files_only"),
+                            None,
+                        ),
+                    )
+                },
+            )
+        };
+
+        let out = search(tmp.path()).expect("search");
+        let parsed: Value = serde_json::from_str(&out).expect("json");
+        let mut files: Vec<_> = parsed["files"]
+            .as_array()
+            .expect("files")
+            .iter()
+            .map(|file| std::path::Path::new(file.as_str().expect("file")).to_path_buf())
+            .collect();
+        files.sort();
+        assert_eq!(files, [home.join("notes.md"), private.join("plan.md")]);
+
+        let refused = search(&home.join("auth")).expect_err("a store folder");
+        assert!(refused.to_string().contains("credential store"));
     }
 
     #[tokio::test]

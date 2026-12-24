@@ -108,6 +108,20 @@ async fn configured_key_creates_the_store_directory_only_on_first_write() {
 }
 
 #[tokio::test]
+async fn store_lock_does_not_retry_a_filesystem_error() {
+    let attempt = || {
+        let error = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        Err(std::fs::TryLockError::Error(error))
+    };
+    let waiting = wait_for_store_lock(attempt);
+    tokio::pin!(waiting);
+    assert!(matches!(
+        futures::poll!(waiting),
+        std::task::Poll::Ready(Err(error)) if error.kind() == std::io::ErrorKind::PermissionDenied
+    ));
+}
+
+#[tokio::test]
 async fn store_lock_preserves_a_file_in_place_of_the_directory() {
     let dir = tempdir().unwrap();
     let blocked = dir.path().join("auth");

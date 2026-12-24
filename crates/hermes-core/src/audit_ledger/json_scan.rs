@@ -6,7 +6,7 @@ use std::collections::HashSet;
 const MAX_JSON_DEPTH: usize = 32;
 
 /// Scans a raw JSON line to reject duplicate object keys and excessive nesting before `serde_json`.
-pub(super) fn reject_duplicate_json_keys(input: &str) -> Result<(), (&'static str, String)> {
+pub fn reject_duplicate_json_keys(input: &str) -> Result<(), (&'static str, String)> {
     let bytes = input.as_bytes();
     let mut pos = 0;
     scan_value(bytes, &mut pos, 0)?;

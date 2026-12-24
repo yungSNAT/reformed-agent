@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+use hermes_config::file_safety::ReadSafetyGuard;
 use hermes_core::{tool_schema, JsonSchema, ToolError, ToolHandler, ToolSchema};
 
 use std::collections::BTreeSet;
@@ -482,6 +483,7 @@ async fn search_resource(params: Value, state: &UltraFeatureState) -> Result<Str
         .clamp(1, MAX_SEARCH_RESULTS);
     let re = Regex::new(pattern).map_err(|e| ToolError::InvalidParams(e.to_string()))?;
     if let Some(path) = uri_to_local_path(uri, state) {
+        refuse_credential_read(&path)?;
         if path.is_dir() {
             let mut matches = Vec::new();
             for file in collect_text_files(&path, MAX_SCAN_FILES) {
@@ -522,6 +524,9 @@ async fn resolve_resource(uri: &str, state: &UltraFeatureState) -> Result<String
             .await
             .map_err(|e| ToolError::ExecutionFailed(format!("read body failed: {e}")));
     }
+    if let Some(path) = uri_to_local_path(uri, state) {
+        refuse_credential_read(&path)?;
+    }
     if let Some(path) = uri.strip_prefix("file://") {
         return tokio::fs::read_to_string(clean_path(PathBuf::from(path)))
             .await
@@ -551,6 +556,14 @@ async fn resolve_resource(uri: &str, state: &UltraFeatureState) -> Result<String
     tokio::fs::read_to_string(clean_path(PathBuf::from(uri)))
         .await
         .map_err(io_err("read path resource"))
+}
+
+/// Refuses to read a Hermes credential store for the agent.
+fn refuse_credential_read(path: &Path) -> Result<(), ToolError> {
+    match ReadSafetyGuard::new().credential_store_error(path) {
+        Some(error) => Err(ToolError::ExecutionFailed(error)),
+        None => Ok(()),
+    }
 }
 
 fn uri_to_local_path(uri: &str, state: &UltraFeatureState) -> Option<PathBuf> {
@@ -648,10 +661,13 @@ fn github_repo_from_remote(root: &Path) -> Result<(String, String), ToolError> {
 fn read_skill_resource(name: &str) -> Result<String, ToolError> {
     for root in skill_roots() {
         let direct = root.join(name).join("SKILL.md");
-        if direct.is_file() {
-            return fs::read_to_string(direct).map_err(io_err("read skill"));
-        }
-        if let Some(found) = find_named_skill(&root, name) {
+        let found = if direct.is_file() {
+            Some(direct)
+        } else {
+            find_named_skill(&root, name)
+        };
+        if let Some(found) = found {
+            refuse_credential_read(&found)?;
             return fs::read_to_string(found).map_err(io_err("read skill"));
         }
     }
@@ -757,6 +773,7 @@ async fn lsp_inspect(params: Value) -> Result<String, ToolError> {
     let path = clean_path(PathBuf::from(
         params.get("path").and_then(Value::as_str).unwrap_or("."),
     ));
+    refuse_credential_read(&path)?;
     let limit = params
         .get("limit")
         .and_then(Value::as_u64)
@@ -1937,7 +1954,7 @@ fn scan_agent_configs(root: &Path, max_chars: usize) -> Vec<InheritFinding> {
     let mut out = Vec::new();
     for (surface, rel) in candidates {
         let path = root.join(rel);
-        if path.is_file() {
+        if path.is_file() && refuse_credential_read(&path).is_ok() {
             out.push(InheritFinding {
                 surface: surface.into(),
                 path: path.clone(),
@@ -2142,7 +2159,9 @@ fn collect_matching_files(root: &Path, needle: &str, out: &mut Vec<PathBuf>, max
     }
 }
 
+/// The text files under `root`, without any Hermes credential store.
 fn collect_text_files(root: &Path, max: usize) -> Vec<PathBuf> {
+    let guard = ReadSafetyGuard::new();
     let mut out = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
@@ -2155,7 +2174,10 @@ fn collect_text_files(root: &Path, max: usize) -> Vec<PathBuf> {
                 if !should_skip_dir(&path) {
                     stack.push(path);
                 }
-            } else if entry.file_type().is_ok_and(|ft| ft.is_file()) && is_text_path(&path) {
+            } else if entry.file_type().is_ok_and(|ft| ft.is_file())
+                && is_text_path(&path)
+                && guard.credential_store_error(&path).is_none()
+            {
                 out.push(path);
                 if out.len() >= max {
                     break;

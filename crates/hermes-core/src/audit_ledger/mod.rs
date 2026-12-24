@@ -10,6 +10,7 @@ pub mod store;
 pub mod verify;
 
 pub use fs_ops::open_regular_file_nonblocking;
+pub use json_scan::reject_duplicate_json_keys;
 
 use std::collections::BTreeMap;
 

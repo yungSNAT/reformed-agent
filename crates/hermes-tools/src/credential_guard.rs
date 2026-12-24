@@ -730,6 +730,14 @@ fn credential_stores(
             .iter()
             .map(move |folder| home.join(folder))
     });
+    // The copies that a credential save keeps of a damaged `auth.json`, beside the file it leads to.
+    let damaged_copies = hermes_homes
+        .iter()
+        .map(|hermes_home| hermes_home.join("auth.json"))
+        .chain(auth_override.map(Path::to_path_buf))
+        .flat_map(with_link)
+        .flat_map(|store| hermes_config::file_safety::corrupt_copies(&store))
+        .map(|copy| (copy, true));
     let stores = auth_override
         .map(Path::to_path_buf)
         .into_iter()
@@ -753,7 +761,7 @@ fn credential_stores(
         }))
         .flat_map(with_link)
         .map(|source| (source, true));
-    Ok(stores.chain(sources).collect())
+    Ok(stores.chain(damaged_copies).chain(sources).collect())
 }
 
 #[cfg(test)]

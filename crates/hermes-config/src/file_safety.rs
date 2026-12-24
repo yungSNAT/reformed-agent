@@ -44,12 +44,32 @@ const PROJECT_ENV_NAMES: &[&str] = &[
     ".envrc",
 ];
 
+/// Added to a sign-in store's name to name the copies that a credential save keeps of a damaged
+/// store: `<name>.corrupt`, `<name>.corrupt.1` and so on, and `<name>.corrupt.tmp-...` whilst a
+/// copy is written.
+const CORRUPT_SUFFIX: &str = ".corrupt";
+
+/// How the name of every copy of a damaged `auth.json` starts.
+pub const CORRUPT_AUTH_COPY: &str = "auth.json.corrupt";
+
+/// Where a credential save keeps up to 8 copies of a damaged store at `store`, in order of use.
+pub fn corrupt_copies(store: &Path) -> [PathBuf; 8] {
+    std::array::from_fn(|slot| {
+        let mut name = store.as_os_str().to_owned();
+        name.push(CORRUPT_SUFFIX);
+        if slot > 0 {
+            name.push(format!(".{slot}"));
+        }
+        PathBuf::from(name)
+    })
+}
+
 /// Credential files under each Hermes home (the root's and every profile's). From `mcp_auth.json` on they are
 /// this fork's: MCP server tokens, the skills hub token, paired devices' shared
 /// secrets and the memory providers' API keys.
 const CREDENTIAL_FILES: &[&str] = &[
     "auth.json",
-    "auth.json.corrupt",
+    CORRUPT_AUTH_COPY,
     "auth.lock",
     ".anthropic_oauth.json",
     ".env",
@@ -223,19 +243,37 @@ pub struct ReadSafetyGuard {
 
 impl Default for ReadSafetyGuard {
     fn default() -> Self {
-        Self::for_installations(
+        let mut guard = Self::for_installations(
             &crate::paths::hermes_home(),
             crate::paths::protected_agent_homes(&crate::paths::user_home_dir()),
             cfg!(windows),
             cfg!(any(windows, target_os = "macos")),
             &mut DefaultInstallFs,
-        )
+        );
+        if let Some(store) = crate::paths::auth_json_override() {
+            guard.protect_sign_in_store(&store);
+        }
+        guard
     }
 }
 
 impl ReadSafetyGuard {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Adds a sign-in store outside the homes and its damaged copies, which are kept beside the
+    /// file that a linked store leads to. A copy made before `store` became a link is beside `store`.
+    fn protect_sign_in_store(&mut self, store: &Path) {
+        let [first_copy, ..] = corrupt_copies(store);
+        for path in [store, first_copy.as_path()] {
+            if let Some(resolved) = resolve_path_chain(path).pop() {
+                let base = deny_key(&resolved, self.windows, self.fold_case);
+                self.credential_bases
+                    .push(format!("{base}{CORRUPT_SUFFIX}"));
+                self.credential_bases.push(base);
+            }
+        }
     }
 
     #[cfg(test)]
@@ -260,7 +298,12 @@ impl ReadSafetyGuard {
             Vec::with_capacity(homes.len() * (CREDENTIAL_DIRS.len() + CREDENTIAL_FILES.len()));
         for home in homes {
             for name in CREDENTIAL_DIRS.iter().chain(CREDENTIAL_FILES.iter()) {
-                credential_bases.push(resolve_key(&home_path(home, name))?);
+                let base = resolve_key(&home_path(home, name))?;
+                if *name == "auth.json" {
+                    // A linked store's damaged copies are kept beside the file it leads to.
+                    credential_bases.push(format!("{base}{CORRUPT_SUFFIX}"));
+                }
+                credential_bases.push(base);
             }
         }
         Ok((hub_bases, credential_bases))
@@ -381,6 +424,23 @@ impl ReadSafetyGuard {
         self.check_read_chain(path).0
     }
 
+    /// Why `path`, with its links followed, must not be read: it is a Hermes credential store, or
+    /// the stores cannot all be listed. For a route that may read what [`Self::read_block_error`]
+    /// also refuses, such as a file on a network share.
+    pub fn credential_store_error(&self, path: &Path) -> Option<String> {
+        if let Some(error) = &self.incomplete_profiles_error {
+            return Some(error.clone());
+        }
+        let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let target = deny_key(&resolved, self.windows, self.fold_case);
+        matches_any_base(&target, &self.credential_bases, self.windows).then(|| {
+            format!(
+                "Access denied: {} is a Hermes credential store and cannot be read directly.",
+                path.display()
+            )
+        })
+    }
+
     fn classify_read_block(
         &self,
         raw: &str,
@@ -456,13 +516,15 @@ fn read_block_error_in(
     ReadSafetyGuard::for_home(hermes_home, windows, fold_case).read_block_error(path)
 }
 
+/// Whether `target` is one of `bases` or below it. The base for a damaged store's first copy also
+/// stands for the later ones, which add `.` and more to its name.
 fn matches_any_base(target: &str, bases: &[String], windows: bool) -> bool {
     let sep = if windows { '\\' } else { '/' };
     bases.iter().any(|base| {
         target == base
-            || target
-                .strip_prefix(base.as_str())
-                .is_some_and(|rest| rest.starts_with(sep))
+            || target.strip_prefix(base.as_str()).is_some_and(|rest| {
+                rest.starts_with(sep) || (rest.starts_with('.') && base.ends_with(CORRUPT_SUFFIX))
+            })
     })
 }
 

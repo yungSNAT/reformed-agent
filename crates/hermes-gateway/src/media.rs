@@ -12,6 +12,7 @@ use tokio::fs;
 use tokio::io::AsyncWriteExt;
 use tracing::debug;
 
+use hermes_config::file_safety::ReadSafetyGuard;
 use hermes_core::errors::GatewayError;
 use hermes_tools::tools::url_safety::is_safe_url;
 
@@ -125,7 +126,7 @@ const MEDIA_DELIVERY_DENIED_HOME_SUBPATHS: &[&str] = &[
 ];
 
 const MEDIA_DELIVERY_DENIED_HERMES_FILES: &[&str] =
-    &[".env", "auth.json", "credentials", "config.yaml"];
+    &[".env", "auth.json", "auth", "credentials", "config.yaml"];
 
 #[derive(Debug, Clone)]
 struct MediaDeliveryPolicy {
@@ -297,28 +298,28 @@ fn media_delivery_denied_paths(policy: &MediaDeliveryPolicy) -> Vec<PathBuf> {
 }
 
 fn path_under_denied_prefix(resolved: &Path, policy: &MediaDeliveryPolicy) -> bool {
+    // Copies the CLI keeps of a damaged `auth.json` hold its tokens: `auth.json.corrupt`,
+    // `auth.json.corrupt.1` and so on.
+    let name = resolved.file_name().unwrap_or_default().to_string_lossy();
+    if name
+        .to_ascii_lowercase()
+        .starts_with(hermes_config::file_safety::CORRUPT_AUTH_COPY)
+    {
+        return true;
+    }
     let home = policy
         .home
         .as_ref()
         .and_then(|home| canonicalize_or_absolute(home));
 
-    for denied in media_delivery_denied_paths(policy) {
-        let Some(resolved_denied) = canonicalize_or_absolute(&denied) else {
-            continue;
-        };
-        if !(resolved == resolved_denied || resolved.starts_with(&resolved_denied)) {
-            continue;
-        }
+    media_delivery_denied_paths(policy)
+        .iter()
+        .filter_map(|denied| canonicalize_or_absolute(denied))
         // Root-run gateways have $HOME=/root; the home tree itself can contain
         // legitimate deliverables, while credential subpaths remain separate
         // more-specific denylist entries.
-        if home.as_deref() == Some(resolved_denied.as_path()) {
-            continue;
-        }
-        return true;
-    }
-
-    false
+        .filter(|denied| home.as_ref() != Some(denied))
+        .any(|denied| resolved.starts_with(denied))
 }
 
 fn file_is_recently_produced(path: &Path, window: Duration) -> bool {
@@ -344,6 +345,13 @@ fn validate_media_delivery_path_with_policy(
 
     let resolved = std::fs::canonicalize(&expanded).ok()?;
     if !resolved.is_file() {
+        return None;
+    }
+    // Before the allowed folders, one of which may hold a sign-in store.
+    if ReadSafetyGuard::new()
+        .credential_store_error(&resolved)
+        .is_some()
+    {
         return None;
     }
 
@@ -1180,19 +1188,44 @@ mod tests {
     }
 
     #[test]
-    fn media_delivery_blocks_hermes_env_under_home_exception() {
+    fn media_delivery_blocks_hermes_credentials_under_home_exception() {
         let tmp = tempfile::tempdir().unwrap();
         let fake_home = tmp.path().join("root");
         let hermes_home = fake_home.join(".hermes");
-        std::fs::create_dir_all(&hermes_home).unwrap();
-        let env_file = hermes_home.join(".env");
-        std::fs::write(&env_file, b"OPENROUTER_API_KEY=sk-test").unwrap();
+        std::fs::create_dir_all(hermes_home.join("auth")).unwrap();
         let policy = test_media_policy(&fake_home, &hermes_home, vec![fake_home.clone()]);
+        for name in [
+            ".env",
+            "auth.json.corrupt",
+            "Auth.json.corrupt.7",
+            "auth/tokens.json",
+        ] {
+            let file = hermes_home.join(name);
+            std::fs::write(&file, b"test fixture credential marker").unwrap();
+            let sent = validate_media_delivery_path_with_policy(&file.to_string_lossy(), &policy);
+            assert!(sent.is_none(), "{name}");
+        }
+    }
 
-        assert!(
-            validate_media_delivery_path_with_policy(&env_file.to_string_lossy(), &policy)
-                .is_none()
-        );
+    #[test]
+    fn media_delivery_blocks_a_custom_sign_in_store_in_an_allowed_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let mut policy = test_media_policy(&home, &home.join(".hermes"), Vec::new());
+        policy.allowed_roots = vec![tmp.path().to_path_buf()];
+        let sent = |name: &str| {
+            let file = tmp.path().join(name);
+            std::fs::write(&file, b"test fixture credential marker").unwrap();
+            validate_media_delivery_path_with_policy(&file.to_string_lossy(), &policy).is_some()
+        };
+
+        // The store is this test's own file, so a test that runs beside this one is unaffected.
+        std::env::set_var("HERMES_AUTH_FILE", tmp.path().join("login.json"));
+        let stores = ["login.json", "login.json.corrupt", "login.json.corrupt.7"].map(sent);
+        let report = sent("report.pdf");
+        std::env::remove_var("HERMES_AUTH_FILE");
+        assert_eq!(stores, [false; 3]);
+        assert!(report);
     }
 
     #[test]

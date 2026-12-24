@@ -20,6 +20,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 include!("auth/types.rs");
+mod corrupt_preserve;
 
 fn auth_json_path() -> PathBuf {
     hermes_config::paths::auth_json_override().unwrap_or_else(hermes_config::paths::auth_json_path)
@@ -34,15 +35,11 @@ fn load_auth_store(path: &Path) -> Result<AuthStore, AgentError> {
     if raw.trim().is_empty() {
         return Ok(AuthStore::default());
     }
-    // From the whole file, as `AuthStore` drops keys it does not know.
+    // Mask the entire document even when a known field is malformed.
     if let Ok(value) = serde_json::from_str::<Value>(&raw) {
         register_credential_json("auth", &value);
     }
-    // serde's own message would quote a token it could not use.
-    serde_json::from_str(&raw).map_err(|e| {
-        let at = hermes_core::secret_values::json_error_at(&e);
-        AgentError::Config(format!("parse {}: {at}", path.display()))
-    })
+    corrupt_preserve::parse_auth_object_bytes(path, raw.as_bytes())
 }
 
 fn config_error_to_io(e: hermes_core::ConfigError) -> AgentError {
@@ -66,13 +63,24 @@ fn write_owner_only_atomic(path: &Path, raw: &str) -> Result<(), AgentError> {
 pub use hermes_auth::probe_auth_store_write;
 
 fn save_auth_store(path: &Path, store: &AuthStore) -> Result<(), AgentError> {
+    save_auth_store_with_guard(path, store, None)
+}
+
+fn save_auth_store_with_guard(
+    path: &Path,
+    store: &AuthStore,
+    guard: Option<corrupt_preserve::CorruptRebuildGuard>,
+) -> Result<(), AgentError> {
     if let Ok(value) = serde_json::to_value(store) {
         register_credential_json("auth", &value);
     }
     let mut raw = serde_json::to_string_pretty(store)
         .map_err(|e| AgentError::Config(format!("serialize auth store: {}", e)))?;
     raw.push('\n');
-    write_owner_only_atomic(path, &raw)
+    match guard {
+        Some(guard) => guard.write_owner_only(raw.as_bytes()),
+        None => write_owner_only_atomic(path, &raw),
+    }
 }
 
 fn auth_store_lock_path(path: &Path, suffix: &str) -> std::io::Result<PathBuf> {
@@ -180,11 +188,12 @@ fn save_provider_auth_state_at(
     state: Value,
 ) -> Result<PathBuf, AgentError> {
     let provider = provider.trim().to_ascii_lowercase();
-    update_auth_store(path, |store| {
-        store.providers.insert(provider.clone(), state);
-        store.active_provider = Some(provider);
-        true
-    })?;
+    let _lock = lock_auth_store(path)?;
+    let (mut store, guard) = corrupt_preserve::load_auth_store_for_save(path)?;
+    store.providers.insert(provider.clone(), state);
+    store.active_provider = Some(provider);
+    store.updated_at = Some(hermes_core::time::now_rfc3339());
+    save_auth_store_with_guard(path, &store, guard)?;
     Ok(path.to_path_buf())
 }
 
@@ -1395,6 +1404,9 @@ mod tests;
 
 #[cfg(test)]
 mod durability_tests;
+
+#[cfg(test)]
+mod corrupt_preserve_tests;
 
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "auth_coverage_gen.rs"]
