@@ -289,6 +289,7 @@ impl AgentLoop {
             session_budget_root: None,
             last_turn_meter: Arc::new(Mutex::new(None)),
             skill_index_cache: Arc::new(Mutex::new(hermes_skills::SkillIndexCache::default())),
+            subfolder_instructions: Arc::default(),
             compaction_refill_watch: Mutex::default(),
         }
     }
@@ -344,6 +345,7 @@ impl AgentLoop {
             session_budget_root: None,
             last_turn_meter: Arc::new(Mutex::new(None)),
             skill_index_cache: Arc::new(Mutex::new(hermes_skills::SkillIndexCache::default())),
+            subfolder_instructions: Arc::default(),
             compaction_refill_watch: Mutex::default(),
         }
     }
@@ -634,6 +636,7 @@ impl AgentLoop {
             session_budget_root: self.session_budget_root.clone(),
             last_turn_meter: Arc::new(Mutex::new(None)),
             skill_index_cache: Arc::new(Mutex::new(hermes_skills::SkillIndexCache::default())),
+            subfolder_instructions: self.subfolder_instructions.clone(),
             // The CLI narrows tools mid-conversation: keep any pause.
             compaction_refill_watch: Mutex::new(self.refill_watch().clone()),
         }

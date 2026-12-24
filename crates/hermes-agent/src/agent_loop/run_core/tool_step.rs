@@ -409,6 +409,7 @@ impl AgentLoop {
     ) -> bool {
         let stop_after = self.interrupt.take_interrupt_graceful().is_some();
         let lsp_note = self.lsp_context_note(tool_calls, &results);
+        let subfolder_note = self.subfolder_context_note(tool_calls, &results);
         for result in results {
             state.replay.record(
                 "tool_result",
@@ -424,6 +425,9 @@ impl AgentLoop {
                 .add_message(Self::tool_result_message_from_execution(
                     &result, tool_calls,
                 ));
+        }
+        if let Some(note) = subfolder_note {
+            state.ctx.add_message(Message::system(note));
         }
         if let Some(note) = lsp_note {
             state.ctx.add_message(Message::system(note));

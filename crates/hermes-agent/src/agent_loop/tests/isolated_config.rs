@@ -32,6 +32,63 @@
     }
 
     #[test]
+    fn subfolder_notes_follow_local_tool_directories_and_session() {
+        if run_isolated_agent_test(
+            "agent_loop::tests::subfolder_notes_follow_local_tool_directories_and_session",
+        ) {
+            return;
+        }
+        let cwd = std::env::current_dir().unwrap();
+        let _home = EnvVarGuard::set("HOME", cwd.to_str().unwrap());
+        let root = cwd.join("project");
+        let nested = root.join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(nested.join("AGENTS.md"), "nested rules").unwrap();
+        let agent = || {
+            AgentLoop::new(
+                AgentConfig {
+                    workspace_dir: Some(root.clone()),
+                    ..AgentConfig::default()
+                },
+                Arc::new(ToolRegistry::new()),
+                Arc::new(DummyProvider),
+            )
+        };
+        let note = |agent: &AgentLoop, name: &str, params: serde_json::Value| {
+            let call = hermes_core::ToolCall {
+                id: "call".into(),
+                function: hermes_core::FunctionCall {
+                    name: name.into(),
+                    arguments: params.to_string(),
+                },
+                extra_content: None,
+            };
+            agent.subfolder_context_note(&[call], &[hermes_core::ToolResult::ok("call", "ok")])
+        };
+        let read = |agent: &AgentLoop, path: &str| {
+            note(agent, "read_file", serde_json::json!({"path": path}))
+        };
+        assert!(read(&agent(), "nested/file").is_none());
+        let session = agent();
+        assert!(read(&session, "project/nested/file")
+            .unwrap()
+            .contains("nested rules"));
+        let narrowed = session.clone_with_tool_registry(Arc::new(ToolRegistry::new()));
+        assert!(read(&narrowed, "project/nested/file").is_none());
+        let _terminal = EnvVarGuard::set("TERMINAL_CWD", "project");
+        assert!(read(&agent(), "nested/file").is_some());
+        assert!(read(&agent(), "~/project/nested/file").is_some());
+        let search = |params| note(&agent(), "search_files", params);
+        assert!(search(serde_json::json!({"path": "project/nested"})).is_some());
+        assert!(search(serde_json::json!({"path": "nested"})).is_none());
+        // This test runs in its own process, including changes to the working directory.
+        std::env::set_current_dir(&nested).unwrap();
+        assert!(search(serde_json::json!({"pattern": "x"})).is_some());
+        let _remote = EnvVarGuard::set("TERMINAL_ENV", "docker");
+        assert!(read(&agent(), nested.join("file").to_str().unwrap()).is_none());
+    }
+
+    #[test]
     fn context_prompt_reads_workspace_and_profile_files_unless_disabled() {
         if run_isolated_agent_test(
             "agent_loop::tests::context_prompt_reads_workspace_and_profile_files_unless_disabled",

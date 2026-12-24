@@ -1069,6 +1069,30 @@ impl AgentLoop {
         results
     }
 
+    fn subfolder_context_note(
+        &self,
+        tool_calls: &[ToolCall],
+        results: &[ToolResult],
+    ) -> Option<String> {
+        let root = self.context_workspace()?;
+        if !crate::context::tool_result_prune::file_tools_read_this_machine() {
+            return None;
+        }
+        // workspace_dir bounds instruction loading. It does not change local file I/O.
+        let cwd = std::env::current_dir().ok()?;
+        let tool_dir = std::env::var_os("TERMINAL_CWD")
+            .filter(|dir| !dir.is_empty())
+            .map_or_else(|| cwd.clone(), |dir| cwd.join(dir));
+        let mut tracker = self.subfolder_instructions.lock().ok()?;
+        crate::subfolder_context::instructions_for_results(
+            &cwd.join(root),
+            &tool_dir,
+            &mut tracker,
+            tool_calls,
+            results,
+        )
+    }
+
     fn resolve_max_delegate_depth(&self) -> u32 {
         std::env::var("HERMES_MAX_DELEGATE_DEPTH")
             .ok()

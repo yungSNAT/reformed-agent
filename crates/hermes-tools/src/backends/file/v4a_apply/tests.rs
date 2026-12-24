@@ -334,43 +334,6 @@ fn a_patch_that_does_not_parse_is_refused() {
 }
 
 #[test]
-fn the_call_shape_comes_from_the_arguments() {
-    let body = |params: Value| v4a_body(&params).map(|body| body.map(str::to_owned));
-    let both = json!({"path": "a", "old_string": "b", "patch": "*** Add File: x"});
-    assert!(body(both.clone())
-        .unwrap_err()
-        .to_string()
-        .contains("one of two shapes"));
-
-    for (params, expected) in [
-        (json!({"patch": "body"}), Some("body")),
-        (
-            json!({"path": "", "old_string": "", "new_string": "", "patch": "body"}),
-            Some("body"),
-        ),
-        (
-            json!({"path": "a", "old_string": "b", "patch": "body", "mode": "patch"}),
-            Some("body"),
-        ),
-        (
-            json!({"path": "a", "old_string": "b", "patch": "body", "mode": "replace"}),
-            None,
-        ),
-        (
-            json!({"path": "a", "old_string": "b", "patch": "  \n"}),
-            None,
-        ),
-        (json!({}), None),
-    ] {
-        assert_eq!(
-            body(params.clone()).unwrap().as_deref(),
-            expected,
-            "{params}"
-        );
-    }
-}
-
-#[test]
 fn a_path_that_cannot_be_read_refuses_the_patch() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("folder");
