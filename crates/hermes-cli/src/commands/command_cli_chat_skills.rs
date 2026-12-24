@@ -605,36 +605,6 @@ fn skill_dir_to_remove(
     name: &str,
 ) -> Result<std::path::PathBuf, hermes_core::AgentError> {
     let target = skills_dir.join(name);
-    let named = name
-        .split('/')
-        .all(|part| !part.starts_with('.') && skill_snapshot::is_safe_segment(part));
-    // Removing a skill through a linked category would delete from the folder it links to.
-    let linked = target
-        .ancestors()
-        .skip(1)
-        .take_while(|dir| *dir != skills_dir)
-        .any(Path::is_symlink);
-    if named && !linked {
-        Ok(target)
-    } else {
-        Err(hermes_core::AgentError::Config(format!(
-            "Invalid skill name {name:?}: use a folder inside {} that is not hidden or behind a link",
-            skills_dir.display()
-        )))
-    }
-}
-
-/// The folder of skill `name`, which may include its category.
-///
-/// # Errors
-///
-/// Returns an error when `name` could point at the skills folder itself or outside it, or at a
-/// hidden folder such as `.hub`.
-fn skill_dir_to_remove(
-    skills_dir: &Path,
-    name: &str,
-) -> Result<std::path::PathBuf, hermes_core::AgentError> {
-    let target = skills_dir.join(name);
     // Outside Windows a folder may keep an old name such as `essay.`, which must stay removable.
     let named = name.split('/').all(|part| {
         !part.is_empty()
@@ -1457,6 +1427,23 @@ mod cli_chat_skills_extra_tests {
             .contains("Reset by CLI."));
         run("uninstall", true).await.unwrap();
         assert!(!tokio::fs::try_exists(&nested).await.unwrap());
+        // Outside Windows a folder may keep an old name that ends in a dot.
+        #[cfg(unix)]
+        {
+            let old = skills_dir.join("essay.");
+            tokio::fs::create_dir_all(&old).await.unwrap();
+            handle_cli_skills(
+                Some("uninstall".into()),
+                Some("essay.".into()),
+                None,
+                false,
+                true,
+                false,
+            )
+            .await
+            .unwrap();
+            assert!(!tokio::fs::try_exists(&old).await.unwrap());
+        }
 
         std::fs::remove_dir_all(&skills_dir).unwrap();
         std::fs::write(&skills_dir, "blocked").unwrap();
