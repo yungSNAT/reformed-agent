@@ -382,133 +382,133 @@ jobs:
             if ($hadHkcu) { Rename-Item -LiteralPath "HKCU:\Software\Microsoft\EdgeUpdate\Clients\$keyName" -NewName $tempName }
 
             $wvPy = @'
-            import ctypes
-            from ctypes import wintypes
-            import pathlib
-            import subprocess
-            import sys
-            import time
+          import ctypes
+          from ctypes import wintypes
+          import pathlib
+          import subprocess
+          import sys
+          import time
 
-            WM_CLOSE = 0x0010
-            WM_COMMAND = 0x0111
-            IDOK = 1
+          WM_CLOSE = 0x0010
+          WM_COMMAND = 0x0111
+          IDOK = 1
 
-            user32 = ctypes.WinDLL('user32', use_last_error=True)
-            WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+          user32 = ctypes.WinDLL('user32', use_last_error=True)
+          WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
-            user32.EnumWindows.argtypes = [WNDENUMPROC, wintypes.LPARAM]
-            user32.EnumWindows.restype = wintypes.BOOL
-            user32.EnumChildWindows.argtypes = [wintypes.HWND, WNDENUMPROC, wintypes.LPARAM]
-            user32.EnumChildWindows.restype = wintypes.BOOL
-            user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
-            user32.GetWindowThreadProcessId.restype = wintypes.DWORD
-            user32.IsWindowVisible.argtypes = [wintypes.HWND]
-            user32.IsWindowVisible.restype = wintypes.BOOL
-            user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
-            user32.GetClassNameW.restype = ctypes.c_int
-            user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
-            user32.GetWindowTextW.restype = ctypes.c_int
-            user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
-            user32.PostMessageW.restype = wintypes.BOOL
+          user32.EnumWindows.argtypes = [WNDENUMPROC, wintypes.LPARAM]
+          user32.EnumWindows.restype = wintypes.BOOL
+          user32.EnumChildWindows.argtypes = [wintypes.HWND, WNDENUMPROC, wintypes.LPARAM]
+          user32.EnumChildWindows.restype = wintypes.BOOL
+          user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+          user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+          user32.IsWindowVisible.argtypes = [wintypes.HWND]
+          user32.IsWindowVisible.restype = wintypes.BOOL
+          user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+          user32.GetClassNameW.restype = ctypes.c_int
+          user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+          user32.GetWindowTextW.restype = ctypes.c_int
+          user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+          user32.PostMessageW.restype = wintypes.BOOL
 
-            def get_class(hwnd):
-                buf = ctypes.create_unicode_buffer(256)
-                n = user32.GetClassNameW(hwnd, buf, len(buf))
-                return buf.value[:n] if n > 0 else ''
+          def get_class(hwnd):
+              buf = ctypes.create_unicode_buffer(256)
+              n = user32.GetClassNameW(hwnd, buf, len(buf))
+              return buf.value[:n] if n > 0 else ''
 
-            def get_text(hwnd):
-                buf = ctypes.create_unicode_buffer(1024)
-                n = user32.GetWindowTextW(hwnd, buf, len(buf))
-                return buf.value[:n] if n > 0 else ''
+          def get_text(hwnd):
+              buf = ctypes.create_unicode_buffer(1024)
+              n = user32.GetWindowTextW(hwnd, buf, len(buf))
+              return buf.value[:n] if n > 0 else ''
 
-            def enum_windows_for_pid(pid):
-                found = []
-                def cb(hwnd, _lp):
-                    wpid = wintypes.DWORD(0)
-                    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(wpid))
-                    if wpid.value == pid and user32.IsWindowVisible(hwnd):
-                        found.append((hwnd, get_class(hwnd), get_text(hwnd)))
-                    return True
-                proc_cb = WNDENUMPROC(cb)
-                user32.EnumWindows(proc_cb, 0)
-                return found
+          def enum_windows_for_pid(pid):
+              found = []
+              def cb(hwnd, _lp):
+                  wpid = wintypes.DWORD(0)
+                  user32.GetWindowThreadProcessId(hwnd, ctypes.byref(wpid))
+                  if wpid.value == pid and user32.IsWindowVisible(hwnd):
+                      found.append((hwnd, get_class(hwnd), get_text(hwnd)))
+                  return True
+              proc_cb = WNDENUMPROC(cb)
+              user32.EnumWindows(proc_cb, 0)
+              return found
 
-            def enum_child_texts(parent_hwnd):
-                items = []
-                def cb(hwnd, _lp):
-                    items.append((get_class(hwnd), get_text(hwnd)))
-                    return True
-                proc_cb = WNDENUMPROC(cb)
-                user32.EnumChildWindows(parent_hwnd, proc_cb, 0)
-                return items
+          def enum_child_texts(parent_hwnd):
+              items = []
+              def cb(hwnd, _lp):
+                  items.append((get_class(hwnd), get_text(hwnd)))
+                  return True
+              proc_cb = WNDENUMPROC(cb)
+              user32.EnumChildWindows(parent_hwnd, proc_cb, 0)
+              return items
 
-            desk_exe, stdout_path, stderr_path = sys.argv[1], sys.argv[2], sys.argv[3]
-            dialog_seen = False
-            dialog_title = ''
-            dialog_text = ''
-            dismissed_hwnd = None
-            dismissed_at = None
-            idok_sent = False
-            seen_windows = []
+          desk_exe, stdout_path, stderr_path = sys.argv[1], sys.argv[2], sys.argv[3]
+          dialog_seen = False
+          dialog_title = ''
+          dialog_text = ''
+          dismissed_hwnd = None
+          dismissed_at = None
+          idok_sent = False
+          seen_windows = []
 
-            with open(stdout_path, 'wb') as out_f, open(stderr_path, 'wb') as err_f:
-                proc = subprocess.Popen([desk_exe], stdout=out_f, stderr=err_f)
-                deadline = time.monotonic() + 20.0
-                while time.monotonic() < deadline:
-                    if proc.poll() is not None:
-                        break
-                    wins = enum_windows_for_pid(proc.pid)
-                    if wins:
-                        seen_windows = wins
-                    for hwnd, cls, title in wins:
-                        if cls == '#32770' and not dialog_seen:
-                            dialog_seen = True
-                            dialog_title = title
-                            children = enum_child_texts(hwnd)
-                            dialog_text = ' | '.join(f'{c}:{t}' for c, t in children if t)
-                            print(f'NO_WEBVIEW2_DIALOG_TITLE={dialog_title}', flush=True)
-                            print(f'NO_WEBVIEW2_DIALOG_TEXT={dialog_text}', flush=True)
-                            user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
-                            dismissed_hwnd = hwnd
-                            dismissed_at = time.monotonic()
-                    if dismissed_hwnd is not None and not idok_sent and (time.monotonic() - dismissed_at) >= 2.0:
-                        if proc.poll() is None and user32.IsWindowVisible(dismissed_hwnd):
-                            user32.PostMessageW(dismissed_hwnd, WM_COMMAND, IDOK, 0)
-                            idok_sent = True
-                    if dialog_seen and proc.poll() is not None:
-                        break
-                    time.sleep(0.25)
+          with open(stdout_path, 'wb') as out_f, open(stderr_path, 'wb') as err_f:
+              proc = subprocess.Popen([desk_exe], stdout=out_f, stderr=err_f)
+              deadline = time.monotonic() + 20.0
+              while time.monotonic() < deadline:
+                  if proc.poll() is not None:
+                      break
+                  wins = enum_windows_for_pid(proc.pid)
+                  if wins:
+                      seen_windows = wins
+                  for hwnd, cls, title in wins:
+                      if cls == '#32770' and not dialog_seen:
+                          dialog_seen = True
+                          dialog_title = title
+                          children = enum_child_texts(hwnd)
+                          dialog_text = ' | '.join(f'{c}:{t}' for c, t in children if t)
+                          print(f'NO_WEBVIEW2_DIALOG_TITLE={dialog_title}', flush=True)
+                          print(f'NO_WEBVIEW2_DIALOG_TEXT={dialog_text}', flush=True)
+                          user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
+                          dismissed_hwnd = hwnd
+                          dismissed_at = time.monotonic()
+                  if dismissed_hwnd is not None and not idok_sent and (time.monotonic() - dismissed_at) >= 2.0:
+                      if proc.poll() is None and user32.IsWindowVisible(dismissed_hwnd):
+                          user32.PostMessageW(dismissed_hwnd, WM_COMMAND, IDOK, 0)
+                          idok_sent = True
+                  if dialog_seen and proc.poll() is not None:
+                      break
+                  time.sleep(0.25)
 
-                if proc.poll() is None:
-                    try:
-                        proc.wait(timeout=15)
-                    except subprocess.TimeoutExpired:
-                        proc.kill()
-                        proc.wait(timeout=5)
-                        out_txt = pathlib.Path(stdout_path).read_text(encoding='utf-8', errors='replace')
-                        err_txt = pathlib.Path(stderr_path).read_text(encoding='utf-8', errors='replace')
-                        print(f'NO_WEBVIEW2_WINDOWS={seen_windows!r}', flush=True)
-                        print(f'NO_WEBVIEW2_STDOUT={out_txt}', flush=True)
-                        print(f'NO_WEBVIEW2_STDERR={err_txt}', flush=True)
-                        raise RuntimeError('reformed-desktop.exe hung past deadline without WebView2')
+              if proc.poll() is None:
+                  try:
+                      proc.wait(timeout=15)
+                  except subprocess.TimeoutExpired:
+                      proc.kill()
+                      proc.wait(timeout=5)
+                      out_txt = pathlib.Path(stdout_path).read_text(encoding='utf-8', errors='replace')
+                      err_txt = pathlib.Path(stderr_path).read_text(encoding='utf-8', errors='replace')
+                      print(f'NO_WEBVIEW2_WINDOWS={seen_windows!r}', flush=True)
+                      print(f'NO_WEBVIEW2_STDOUT={out_txt}', flush=True)
+                      print(f'NO_WEBVIEW2_STDERR={err_txt}', flush=True)
+                      raise RuntimeError('reformed-desktop.exe hung past deadline without WebView2')
 
-            rc = proc.returncode
-            out_txt = pathlib.Path(stdout_path).read_text(encoding='utf-8', errors='replace')
-            err_txt = pathlib.Path(stderr_path).read_text(encoding='utf-8', errors='replace')
-            print(f'NO_WEBVIEW2_EXIT={rc}', flush=True)
-            print(f'NO_WEBVIEW2_STDERR={err_txt}', flush=True)
-            print(f'NO_WEBVIEW2_STDOUT={out_txt}', flush=True)
-            assert rc != 0, f'Expected non-zero exit without WebView2, got {rc}'
-            assert (dialog_seen and dialog_title == 'Error') or "Couldn't open the window:" in err_txt, (
-                f'Expected Error dialog or startup error text; dialog_seen={dialog_seen}, title={dialog_title!r}'
-            )
-            assert (
-                'WebView2' in dialog_text
-                or 'WebviewRuntimeNotInstalled' in err_txt
-                or 'WebView2' in err_txt
-                or "Couldn't open the window:" in err_txt
-            ), f'Missing WebView2 error detail; dialog_text={dialog_text!r}, stderr={err_txt!r}'
-            '@
+          rc = proc.returncode
+          out_txt = pathlib.Path(stdout_path).read_text(encoding='utf-8', errors='replace')
+          err_txt = pathlib.Path(stderr_path).read_text(encoding='utf-8', errors='replace')
+          print(f'NO_WEBVIEW2_EXIT={rc}', flush=True)
+          print(f'NO_WEBVIEW2_STDERR={err_txt}', flush=True)
+          print(f'NO_WEBVIEW2_STDOUT={out_txt}', flush=True)
+          assert rc != 0, f'Expected non-zero exit without WebView2, got {rc}'
+          assert (dialog_seen and dialog_title == 'Error') or "Couldn't open the window:" in err_txt, (
+              f'Expected Error dialog or startup error text; dialog_seen={dialog_seen}, title={dialog_title!r}'
+          )
+          assert (
+              'WebView2' in dialog_text
+              or 'WebviewRuntimeNotInstalled' in err_txt
+              or 'WebView2' in err_txt
+              or "Couldn't open the window:" in err_txt
+          ), f'Missing WebView2 error detail; dialog_text={dialog_text!r}, stderr={err_txt!r}'
+          '@
             $wvPyPath = Join-Path $env:MSI_WORK 'check_no_webview2.py'
             Set-Content -LiteralPath $wvPyPath -Value $wvPy -Encoding utf8
             python $wvPyPath $deskExe $stdoutFile $stderrFile
