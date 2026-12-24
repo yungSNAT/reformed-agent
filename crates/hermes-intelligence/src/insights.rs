@@ -11,6 +11,36 @@ use jiff::{Timestamp, ToSpan};
 
 use crate::usage::{ModelUsage, UsageSummary, UsageTracker};
 
+const MAX_TREND_DAYS: u32 = 3_650;
+
+fn daily_totals(tracker: &UsageTracker, days: u32) -> Vec<(Date, f64, u64)> {
+    let days = days.min(MAX_TREND_DAYS);
+    if days == 0 {
+        return Vec::new();
+    }
+    let today = hermes_core::time::utc_civil(Timestamp::now()).date();
+    let start = today
+        .checked_sub(i64::from(days - 1).days())
+        .unwrap_or(Date::MIN);
+    let mut totals: HashMap<Date, (f64, u64)> = HashMap::new();
+    for record in &tracker.records {
+        let date = hermes_core::time::utc_civil(record.timestamp).date();
+        if date >= start && date <= today {
+            let entry = totals.entry(date).or_insert((0.0, 0));
+            entry.0 += record.estimated_cost;
+            entry.1 += record.prompt_tokens + record.completion_tokens;
+        }
+    }
+    let mut trend = Vec::with_capacity(days as usize);
+    for i in (0..days).rev() {
+        if let Ok(date) = today.checked_sub(i64::from(i).days()) {
+            let (cost, tokens) = totals.get(&date).copied().unwrap_or((0.0, 0));
+            trend.push((date, cost, tokens));
+        }
+    }
+    trend
+}
+
 // ---------------------------------------------------------------------------
 // Insights
 // ---------------------------------------------------------------------------
@@ -60,41 +90,27 @@ impl Insights {
         }
 
         let mut results: Vec<(String, ModelUsage)> = model_totals.into_iter().collect();
-        results.sort_by(|a, b| {
-            b.1.cost
-                .partial_cmp(&a.1.cost)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
+        results.sort_by(|a, b| b.1.cost.total_cmp(&a.1.cost).then_with(|| a.0.cmp(&b.0)));
         results.truncate(limit);
         results
     }
 
-    /// Get daily cost trend over the last `days` days.
+    /// Get daily cost trend over the last `days` days (clamped to [`MAX_TREND_DAYS`]).
     pub fn cost_trend(&self, days: u32) -> Vec<(Date, f64)> {
         let tracker = self.usage_tracker.lock_or_recover();
-        let today = hermes_core::time::utc_civil(Timestamp::now()).date();
-
-        let mut trend = Vec::new();
-        for i in (0..days).rev() {
-            let date = today - i64::from(i).days();
-            let summary = tracker.get_usage_summary(date);
-            trend.push((date, summary.total_cost));
-        }
-        trend
+        daily_totals(&tracker, days)
+            .into_iter()
+            .map(|(date, cost, _)| (date, cost))
+            .collect()
     }
 
-    /// Get daily total token trend over the last `days` days.
+    /// Get daily total token trend over the last `days` days (clamped to [`MAX_TREND_DAYS`]).
     pub fn token_trend(&self, days: u32) -> Vec<(Date, u64)> {
         let tracker = self.usage_tracker.lock_or_recover();
-        let today = hermes_core::time::utc_civil(Timestamp::now()).date();
-
-        let mut trend = Vec::new();
-        for i in (0..days).rev() {
-            let date = today - i64::from(i).days();
-            let summary = tracker.get_usage_summary(date);
-            trend.push((date, summary.total_tokens));
-        }
-        trend
+        daily_totals(&tracker, days)
+            .into_iter()
+            .map(|(date, _, tokens)| (date, tokens))
+            .collect()
     }
 
     /// Record a usage event (delegates to the inner tracker).
@@ -113,6 +129,7 @@ impl Insights {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::usage::UsageRecord;
 
     #[test]
     fn test_daily_summary() {
@@ -170,5 +187,75 @@ mod tests {
         let week_start = today - i64::from(today.weekday().to_monday_zero_offset()).days();
         let summary = insights.weekly_summary(week_start);
         assert!(summary.total_tokens > 0);
+    }
+
+    #[test]
+    fn test_top_models_tie_breaks_by_name() {
+        let insights = Insights::new(UsageTracker::new());
+        insights.track("zeta-model", 10, 5);
+        insights.track("alpha-model", 10, 5);
+
+        let top = insights.top_models(2);
+        assert_eq!(top.len(), 2);
+        assert_eq!(top[0].0, "alpha-model");
+        assert_eq!(top[1].0, "zeta-model");
+    }
+
+    #[test]
+    fn test_trend_clamps_excessive_days_and_handles_zero() {
+        let insights = Insights::with_default_pricing();
+        insights.track("gpt-4o", 100, 50);
+
+        assert!(insights.cost_trend(0).is_empty());
+        assert!(insights.token_trend(0).is_empty());
+        assert_eq!(insights.cost_trend(u32::MAX).len(), MAX_TREND_DAYS as usize);
+        assert_eq!(
+            insights.token_trend(u32::MAX).len(),
+            MAX_TREND_DAYS as usize
+        );
+    }
+
+    fn push_record(tracker: &mut UsageTracker, timestamp: Timestamp, prompt_tokens: u64) {
+        tracker.records.push(UsageRecord {
+            model: "m".into(),
+            prompt_tokens,
+            completion_tokens: 1,
+            timestamp,
+            estimated_cost: 0.0,
+        });
+    }
+
+    #[test]
+    fn daily_totals_sums_prompt_and_completion_tokens() {
+        let mut tracker = UsageTracker::new();
+        tracker.track("m", 1000, 500);
+        tracker.track("m", 2000, 1000);
+
+        let totals = daily_totals(&tracker, 1);
+        assert_eq!(totals.len(), 1);
+        // (1000 + 500) + (2000 + 1000)
+        assert_eq!(totals[0].2, 4500);
+    }
+
+    #[test]
+    fn daily_totals_skips_records_before_the_window() {
+        // A 2-day window starts yesterday. Adding this record's tokens
+        // (u64::MAX + 1) would overflow, so it must never be summed.
+        let mut tracker = UsageTracker::new();
+        push_record(&mut tracker, Timestamp::now() - 48.hours(), u64::MAX);
+
+        let totals = daily_totals(&tracker, 2);
+        assert_eq!(totals.len(), 2);
+        assert!(totals.iter().all(|&(_, _, tokens)| tokens == 0));
+    }
+
+    #[test]
+    fn daily_totals_skips_records_after_today() {
+        let mut tracker = UsageTracker::new();
+        push_record(&mut tracker, Timestamp::now() + 48.hours(), u64::MAX);
+
+        let totals = daily_totals(&tracker, 2);
+        assert_eq!(totals.len(), 2);
+        assert!(totals.iter().all(|&(_, _, tokens)| tokens == 0));
     }
 }

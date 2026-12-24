@@ -65,7 +65,9 @@ pub use context::{
 };
 
 // Re-export budget enforcement
-pub use budget::{check_aggregate_budget, enforce_budget, truncate_result};
+pub use budget::{
+    check_aggregate_budget, enforce_budget, enforce_budget_for_calls, truncate_result,
+};
 
 // Re-export LLM providers
 pub use api_bridge::CodexProvider;

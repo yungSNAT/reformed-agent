@@ -124,7 +124,7 @@ hermes gateway status       # Check default service status
 hermes gateway status --system         # Linux only: inspect the system service explicitly
 ```
 
-Each profile runs its own gateway. `reformed gateway migrate --multiplex --dry-run` checks, without changing anything, whether your profiles could share the default profile's gateway, for example whether two of them hold the same bot token; see [Profiles](/user-guide/profiles#one-gateway-for-several-profiles).
+Each profile runs its own gateway, either on its own or, with `gateway.multiplex_profiles: true`, started and watched by the default profile's gateway. `reformed gateway migrate --multiplex --dry-run` checks, without changing anything, whether your profiles could share the default profile's gateway, for example whether two of them hold the same bot token; see [Profiles](/user-guide/profiles#one-gateway-for-several-profiles).
 
 ## Chat Commands (Inside Messaging)
 
@@ -139,7 +139,6 @@ Each profile runs its own gateway. `reformed gateway migrate --multiplex --dry-r
 | `/stop` | Stop the running agent |
 | `/approve` | Approve a pending dangerous command |
 | `/deny` | Reject a pending dangerous command |
-| `/sethome` | Set this chat as the home channel |
 | `/compress` | Manually compress conversation context |
 | `/title [name]` | Set or show the session title |
 | `/resume [name]` | Resume a previously named session |
@@ -327,12 +326,12 @@ Background tasks on messaging platforms are fire-and-forget — you don't need t
 
 ## Restarts
 
-A gateway restart does not lose a reply, short of the attempt cap below. Before a turn runs, the gateway writes one private record for that turn under `~/.hermes/gateway/pending-replies/`; when the agent answers, the record saves the reply before sending and goes once the reply is sent. On the next start, before any chat is read, the gateway takes over each record a stopped process left under a lock serialised with new turn records, so later messages in the same chat cannot overwrite it, and then handles each one:
+A gateway restart does not lose a reply, short of the attempt cap below and a send that may have arrived. Before a turn runs, the gateway writes one private record for that turn under `~/.hermes/gateway/pending-replies/`; when the agent answers, the record saves the reply before sending and goes once the reply is sent. On the next start, before any chat is read, the gateway takes over each record a stopped process left under a lock serialised with new turn records, so later messages in the same chat cannot overwrite it, and then handles each one:
 
 - a reply that was ready but not sent is sent, headed 'Reply recovered after a gateway restart:';
 - a turn the restart cut off before it answered gets one notice asking you to send the message again. The turn is not run again, as that could repeat its commands, file writes or messages.
 
-Each send attempt is recorded before it is made, starting with the turn's own live send; a gateway that stops after counting an attempt but before sending still consumes that attempt. Failed recovery sends are retried every minute until delivered or capped, and a record is dropped once 3 attempts have been recorded. Delivery is at least once: a gateway that stops after a send but before deleting the record sends it again on the next start within the cap. A turn that fails deletes its record, as you already got the error. A reply whose own send failed during the turn keeps its own record across later turns in the same chat until a restart sends it.
+Each send attempt is recorded before it is made, starting with the turn's own live send; a gateway that stops after counting an attempt but before sending still consumes that attempt. Failed recovery sends are retried every minute until delivered or capped, and a record is dropped once 3 attempts have been recorded. Delivery is at least once: a gateway that stops after a send but before deleting the record sends it again on the next start within the cap. A reply is not sent again if its send failed but may still have delivered it, such as when the platform gave no answer within an hour or accepted only part of a long reply. A turn that fails deletes its record, as you already got the error. A reply whose own send failed during the turn keeps its own record across later turns in the same chat until a restart sends it.
 
 On Linux and macOS a record whose gateway process is still running (another gateway on the same home, or an old one still finishing a turn) is left to that process, and taken over if that process stops whilst recovery retries or held-record checks are still running; on Linux and macOS a record written before the host last booted is always taken over. On Windows the gateway cannot tell, so it takes over every record a different process wrote.
 

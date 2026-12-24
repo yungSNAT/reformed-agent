@@ -9,26 +9,18 @@ fn role_visuals(
         hermes_core::MessageRole::User => (
             "◆",
             "USER",
-            styles.user_input.bg(role_bg),
-            styles
-                .user_input
-                .remove_modifier(Modifier::BOLD)
-                .bg(role_bg),
+            styles.user_input,
+            styles.user_input.remove_modifier(Modifier::BOLD),
         ),
         hermes_core::MessageRole::Assistant => (
             "●",
             "REFORMED",
-            styles
-                .assistant_response
-                .bg(styles.assistant_response.bg.unwrap_or(role_bg)),
-            styles.assistant_response.bg(role_bg),
+            styles.assistant_label,
+            styles.assistant_response,
         ),
-        hermes_core::MessageRole::System => (
-            "◇",
-            "SYSTEM",
-            styles.system_message.bg(role_bg),
-            styles.system_message.bg(role_bg),
-        ),
+        hermes_core::MessageRole::System => {
+            ("◇", "SYSTEM", styles.system_message, styles.system_message)
+        }
         hermes_core::MessageRole::Tool => (
             "◈",
             "TOOL",
@@ -327,7 +319,7 @@ fn strict_default_language_output_enabled() -> bool {
             raw.trim().to_ascii_lowercase().as_str(),
             "0" | "false" | "no" | "off"
         ),
-        Err(_) => true,
+        Err(_) => false,
     }
 }
 

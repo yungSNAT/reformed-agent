@@ -26,6 +26,7 @@ use crate::engine::Endpoint;
 use crate::engine::EngineState;
 use crate::engine::Supervisor;
 use crate::engine::Token;
+use crate::engine::launch_tests::CHILD_WAIT;
 use crate::engine::launch_tests::FastClock;
 use crate::engine::launch_tests::fake_engine_config;
 use crate::gateway::GATEWAY_PROTOCOL;
@@ -176,7 +177,7 @@ fn install_supervisor_stops_newly_started_supervisor_when_already_stopped() {
 
     let stopped_slot = OwnedGateway::new();
     stopped_slot.shutdown_supervisor();
-    assert!(!stopped_slot.install_supervisor(sup));
+    assert!(!stopped_slot.install_supervisor(|| sup));
     let has_stopped_sup = stopped_slot
         .inner
         .lock()
@@ -195,7 +196,8 @@ fn install_supervisor_stops_newly_started_supervisor_when_already_stopped() {
     let cfg2 = fake_engine_config(temp.path(), "ready", 43222, ver, &[], log);
     let active_slot = OwnedGateway::new();
     let sup2 = Supervisor::start(cfg2, Arc::new(|_: &EngineState| {}));
-    assert!(active_slot.install_supervisor(sup2));
+    assert!(active_slot.install_supervisor(|| sup2));
+    assert!(!active_slot.install_supervisor(|| panic!("live supervisor replaced")));
     assert!(active_slot.inner.lock().expect("lock").supervisor.is_some());
     active_slot.shutdown_supervisor();
 }
@@ -331,12 +333,11 @@ fn finalize_owned_connect_suppresses_events_when_generation_no_longer_installed(
         assert!(!is_active_connected_run(app.handle(), 1, gen1 + 1));
         with_owned_slot(&app, |s| s.stopped = true);
         assert!(!is_active_connected_run(app.handle(), 1, gen1));
+        // The client is still installed, but shutdown won the race to publish.
+        finalize_owned_connect(app.handle(), 1, gen1, outcome1.clone()).await;
+        assert!(app.state::<AppState>().active_client().await.is_err());
+        assert_eq!(*emitted.lock().expect("lock"), 0);
         with_owned_slot(&app, |s| s.stopped = false);
-        assert!(
-            app.state::<AppState>()
-                .close_client_for_generation(gen1)
-                .await
-        );
         finalize_owned_connect(app.handle(), 1, gen1, outcome1).await;
         assert_eq!(*emitted.lock().expect("lock"), 0);
         assert!(try_claim_run_generation(app.handle(), 1, gen1 + 1));
@@ -371,7 +372,7 @@ fn start_connected_owned_app(
         Arc::new(Mutex::new(Vec::new())),
     );
     start_owned_with_clock(app.handle(), cfg, Some(Arc::new(FastClock::default())));
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + CHILD_WAIT;
     while *connected.lock().expect("lock") < 1 && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(15));
     }

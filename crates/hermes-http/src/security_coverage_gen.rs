@@ -55,7 +55,7 @@ fn policy_guard_and_ip_allowlist_from_env() {
                     "::1".parse::<IpAddr>().unwrap(),
                 ]),
             ),
-            Ok("legacy") => ("legacy-token", false, true, &[][..], None),
+            Ok("legacy") => ("legacy-token", false, true, &[][..], Some(Vec::new())),
             _ => {
                 let test = "policy_guard_and_ip_allowlist_from_env";
                 run_env_case(
@@ -152,6 +152,7 @@ async fn rate_limiter_expires_old_entries_without_discarding_recent_ones() {
         .inner
         .lock()
         .await
+        .buckets
         .insert(key.clone(), vec![expired, recent])
         .is_none());
 
@@ -159,7 +160,8 @@ async fn rate_limiter_expires_old_entries_without_discarding_recent_ones() {
     assert!(!limiter.allow(key.clone()).await);
     assert!(limiter.allow("second-client".to_owned()).await);
 
-    let counts = limiter.inner.lock().await;
+    let state = limiter.inner.lock().await;
+    let counts = &state.buckets;
     let first = &counts[&key];
     assert_eq!(first.len(), 2);
     assert_eq!(first[0], recent);
@@ -176,6 +178,7 @@ fn oidc_required_security() -> HttpSecurity {
         dashboard_auth: DashboardAuthConfig {
             mode: crate::dashboard_oidc::DashboardAuthMode::Oidc,
             oidc: None,
+            basic: None,
             config_error: Some("OIDC fixture is not configured".to_owned()),
         },
     }
@@ -202,7 +205,7 @@ fn ip_allowlist_uses_the_connection_ip_without_the_port() {
     let mut security = oidc_required_security();
     let no_peer = guard_request(Method::GET, "/", None, false);
     security.allowed_ips = Some(Vec::new());
-    assert!(ip_allowed(&security, &no_peer));
+    assert!(!ip_allowed(&security, &no_peer));
 
     let allowed: SocketAddr = "[::1]:12345".parse().unwrap();
     let denied: SocketAddr = "192.0.2.5:12345".parse().unwrap();

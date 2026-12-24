@@ -10,6 +10,7 @@ pub mod credits;
 pub mod errors;
 pub mod file_edit;
 pub mod git;
+pub mod html_strip;
 pub mod mcp;
 pub mod model_capabilities;
 pub mod nous_urls;
@@ -27,6 +28,7 @@ pub mod tool_call_parser;
 pub mod tool_schema;
 pub mod traits;
 pub mod types;
+mod url_redaction;
 pub mod version;
 
 // Re-export all error types
@@ -66,3 +68,5 @@ pub use tool_call_parser::{
 
 // Re-export ParseMode from traits
 pub use traits::ParseMode;
+
+pub use url_redaction::{redact_base_url, redact_url_origin};

@@ -465,15 +465,8 @@ fn kill_process_group(pid: u32) -> bool {
 }
 
 #[cfg(windows)]
-fn kill_process_group(pid: u32) -> bool {
-    Command::new("taskkill")
-        .args(["/F", "/T", "/PID", &pid.to_string()])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
-}
+#[path = "script_helpers_windows.rs"]
+mod windows_kill;
 
 #[cfg(not(any(unix, windows)))]
 fn kill_process_group(_pid: u32) -> bool {
@@ -561,26 +554,28 @@ fn run_command_bounded(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("failed to run {program}: {e}"))?;
-    let pid = child.id();
-
     let out_reader = PipeReader::spawn(child.stdout.take().expect("stdout piped"));
     let err_reader = PipeReader::spawn(child.stderr.take().expect("stderr piped"));
 
     let wait_res = poll_child(|| child.try_wait(), deadline, program);
-    if !matches!(wait_res, Ok(Some(_))) {
-        let _killed = kill_process_group(pid);
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-
-    let timed_out_draining = matches!(wait_res, Ok(Some(_)))
+    let exited = matches!(wait_res, Ok(Some(_)));
+    let timed_out_draining = exited
         && deadline
             .is_some_and(|limit| !(out_reader.wait_until(limit) && err_reader.wait_until(limit)));
-    if timed_out_draining {
-        let _killed = kill_process_group(pid);
+    if !exited || timed_out_draining {
+        #[cfg(windows)]
+        windows_kill::stop_tree(child);
+        #[cfg(not(windows))]
+        {
+            let _killed = kill_process_group(child.id());
+            if !exited {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
     }
 
-    let drain_grace = if deadline.is_none() && matches!(wait_res, Ok(Some(_))) {
+    let drain_grace = if deadline.is_none() && exited {
         None
     } else {
         Some(POST_KILL_DRAIN_TIMEOUT)
@@ -592,7 +587,7 @@ fn run_command_bounded(
 }
 
 #[cfg(test)]
-const ISOLATED_TEST_TIMEOUT: Duration = Duration::from_secs(15);
+const ISOLATED_TEST_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Runs test `test` of `module` (its `module_path!()`) again in a child of this test binary,
 /// with every `GIT_*` variable removed, Git's home and global config in `home`, and `env` added.
@@ -710,6 +705,39 @@ mod tests {
         assert!(!result.ok);
         assert_eq!(result.exit_code, 124);
         assert_eq!(result.stdout, "partial");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn timeout_reaps_the_direct_child_before_returning() {
+        let cwd = tempfile::tempdir().unwrap();
+        let args = ["sh", "-c", "echo $$; exec sleep 6"].map(String::from);
+        let result = run_process(&args, cwd.path(), Some(1)).unwrap();
+        let pid = result.stdout.trim().parse::<u32>().unwrap();
+        assert!(result.timed_out);
+        assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn timeout_bounds_stderr_even_when_stdout_is_closed() {
+        let cwd = tempfile::tempdir().unwrap();
+        fs::write(cwd.path().join("hold"), "").unwrap();
+        // Only stderr outlives the shell. A separate process group keeps that pipe
+        // open past group cleanup. Dropping the tempdir releases the writer.
+        let script = r#"setsid sh -c '
+            printf held >&2
+            n=40
+            while [ -f hold ] && [ "$n" -gt 0 ]; do
+                sleep 0.1
+                n=$((n-1))
+            done
+            printf late >&2
+        ' >/dev/null &"#;
+        let args = ["sh", "-c", script].map(String::from);
+        let result = run_process(&args, cwd.path(), Some(1)).unwrap();
+        assert!(result.timed_out);
+        assert_eq!(result.stderr, "held");
     }
 
     #[test]

@@ -37,7 +37,7 @@ fn render_assistant_markdown_lines(
         } else if looks_like_internal_scaffold_line(raw) {
             sanitize_line_to_default_language_ascii(raw, true).unwrap_or_default()
         } else {
-            raw.to_string()
+            raw.replace(char::is_control, " ")
         };
         if normalized.is_empty() {
             continue;
@@ -119,10 +119,7 @@ fn render_assistant_markdown_lines(
         {
             rendered.push(Line::from(vec![
                 Span::styled("    • ", bullet_style),
-                Span::styled(
-                    body.to_string(),
-                    styles.assistant_response.bg(colors.background),
-                ),
+                Span::styled(body.to_string(), styles.assistant_response),
             ]));
             continue;
         }
@@ -178,10 +175,7 @@ fn render_assistant_markdown_lines(
         if let Some((marker, body)) = parse_markdown_numbered_marker(trimmed) {
             rendered.push(Line::from(vec![
                 Span::styled(format!("    {marker} "), bullet_style),
-                Span::styled(
-                    body.to_string(),
-                    styles.assistant_response.bg(colors.background),
-                ),
+                Span::styled(body.to_string(), styles.assistant_response),
             ]));
             continue;
         }

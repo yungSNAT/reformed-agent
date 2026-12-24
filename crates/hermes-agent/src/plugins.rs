@@ -176,6 +176,14 @@ impl PluginDiscoverySource {
     }
 }
 
+/// Whether a plugin inventory can report an exact total.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PluginScan {
+    Complete,
+    EntryLimit,
+    ReadError,
+}
+
 /// A discovered plugin bundle with source metadata.
 #[derive(Debug, Clone)]
 pub struct DiscoveredPlugin {
@@ -334,66 +342,85 @@ pub trait Plugin: Send + Sync {
 // PluginManager
 // ---------------------------------------------------------------------------
 
-/// Plugin manager — central registry for all loaded plugins.
-pub struct PluginManager {
-    plugins: HashMap<String, Arc<dyn Plugin>>,
+struct Registration {
+    name: String,
+    plugin: Arc<dyn Plugin>,
     context: PluginContext,
+}
+
+/// Plugins contribute hooks and middleware in registration order.
+pub struct PluginManager {
+    plugins: Vec<Registration>,
 }
 
 impl PluginManager {
     pub fn new() -> Self {
         Self {
-            plugins: HashMap::new(),
-            context: PluginContext::new(),
+            plugins: Vec::new(),
         }
     }
 
     pub fn register(&mut self, plugin: Arc<dyn Plugin>) {
         let meta = plugin.meta();
-        tracing::info!("Registered plugin: {} v{}", meta.name, meta.version);
-        plugin.register(&mut self.context);
-        self.plugins.insert(meta.name.clone(), plugin);
+        // Publish a complete contribution set together, even on reload.
+        let mut context = PluginContext::new();
+        plugin.register(&mut context);
+        let entry = Registration {
+            name: meta.name,
+            plugin,
+            context,
+        };
+        tracing::info!("Registered plugin: {} v{}", entry.name, meta.version);
+        if let Some(slot) = self.plugins.iter_mut().find(|p| p.name == entry.name) {
+            *slot = entry;
+        } else {
+            self.plugins.push(entry);
+        }
     }
 
     pub async fn initialize_all(&self) -> Result<(), AgentError> {
-        for (name, plugin) in &self.plugins {
-            tracing::info!("Initializing plugin: {}", name);
-            plugin.initialize().await?;
+        for entry in &self.plugins {
+            tracing::info!("Initializing plugin: {}", entry.name);
+            entry.plugin.initialize().await?;
         }
         Ok(())
     }
 
     pub async fn shutdown_all(&self) -> Result<(), AgentError> {
-        for (name, plugin) in &self.plugins {
-            tracing::info!("Shutting down plugin: {}", name);
-            if let Err(e) = plugin.shutdown().await {
-                tracing::warn!("Plugin {} shutdown error: {}", name, e);
+        for entry in &self.plugins {
+            tracing::info!("Shutting down plugin: {}", entry.name);
+            if let Err(e) = entry.plugin.shutdown().await {
+                tracing::warn!("Plugin {} shutdown error: {}", entry.name, e);
             }
         }
         Ok(())
     }
 
     pub fn all_tools(&self) -> Vec<(ToolSchema, Arc<dyn ToolHandler>)> {
-        let mut tools: Vec<_> = self.plugins.values().flat_map(|p| p.tools()).collect();
-        tools.extend(self.context.tools.iter().cloned());
-        tools
+        self.plugins
+            .iter()
+            .flat_map(|p| p.plugin.tools())
+            .chain(self.registered_tools().cloned())
+            .collect()
     }
 
     pub fn list_plugins(&self) -> Vec<PluginMeta> {
-        self.plugins.values().map(|p| p.meta()).collect()
+        self.plugins.iter().map(|p| p.plugin.meta()).collect()
     }
 
     pub fn get(&self, name: &str) -> Option<&Arc<dyn Plugin>> {
-        self.plugins.get(name)
+        self.plugins
+            .iter()
+            .find(|p| p.name == name)
+            .map(|p| &p.plugin)
     }
 
     /// Invoke all registered hooks for the given lifecycle event.
     pub fn invoke_hook(&self, hook: HookType, context: &Value) -> Vec<HookResult> {
-        let Some(callbacks) = self.context.hooks.get(&hook) else {
-            return Vec::new();
-        };
-        callbacks
+        self.plugins
             .iter()
+            .filter_map(|p| p.context.hooks.get(&hook))
+            .flatten()
             .filter_map(|cb| {
                 match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cb(context))) {
                     Ok(result) => Some(result),
@@ -416,7 +443,11 @@ impl PluginManager {
         let mut current_args = args;
         let mut trace = Vec::new();
 
-        for callback in &self.context.tool_request_middleware {
+        for callback in self
+            .plugins
+            .iter()
+            .flat_map(|p| &p.context.tool_request_middleware)
+        {
             let ctx = ToolRequestMiddlewareContext {
                 tool_name: tool_name.to_string(),
                 args: current_args.clone(),
@@ -455,9 +486,8 @@ impl PluginManager {
     where
         F: FnMut(Value) -> ToolResult,
     {
-        fn call_at<F>(
-            callbacks: &[ToolExecutionMiddleware],
-            index: usize,
+        fn call_next<'a, F>(
+            mut callbacks: impl Iterator<Item = &'a ToolExecutionMiddleware> + Clone,
             base_ctx: &ToolExecutionMiddlewareContext,
             payload: Value,
             terminal_call: &mut F,
@@ -465,11 +495,10 @@ impl PluginManager {
         where
             F: FnMut(Value) -> ToolResult,
         {
-            if index >= callbacks.len() {
+            let Some(callback) = callbacks.next() else {
                 return terminal_call(payload);
-            }
+            };
 
-            let callback = callbacks[index].clone();
             let mut call_ctx = base_ctx.clone();
             call_ctx.args = payload.clone();
             let mut next_called = false;
@@ -483,9 +512,10 @@ impl PluginManager {
                         );
                     }
                     next_called = true;
-                    let result = call_at(
-                        callbacks,
-                        index + 1,
+                    // A nested panic can unwind before next_result is set.
+                    // Keep this frame's tail intact for its existing fallback.
+                    let result = call_next(
+                        callbacks.clone(),
                         base_ctx,
                         next_payload.unwrap_or_else(|| call_ctx.args.clone()),
                         terminal_call,
@@ -508,29 +538,35 @@ impl PluginManager {
                     if let Some(result) = next_result {
                         result
                     } else {
-                        call_at(callbacks, index + 1, base_ctx, payload, terminal_call)
+                        call_next(callbacks, base_ctx, payload, terminal_call)
                     }
                 }
             }
         }
 
-        call_at(
-            &self.context.tool_execution_middleware,
-            0,
-            &ctx,
-            ctx.args.clone(),
-            &mut terminal_call,
-        )
+        let callbacks = self
+            .plugins
+            .iter()
+            .flat_map(|p| &p.context.tool_execution_middleware);
+        call_next(callbacks, &ctx, ctx.args.clone(), &mut terminal_call)
+    }
+
+    fn registered_tools(&self) -> impl Iterator<Item = &(ToolSchema, Arc<dyn ToolHandler>)> {
+        self.plugins.iter().flat_map(|p| &p.context.tools)
     }
 
     /// Get all tools registered via plugin contexts.
     pub fn get_plugin_tools(&self) -> Vec<(ToolSchema, Arc<dyn ToolHandler>)> {
-        self.context.tools.clone()
+        self.registered_tools().cloned().collect()
     }
 
     /// Get all CLI commands registered via plugin contexts.
     pub fn get_plugin_cli_commands(&self) -> Vec<PluginCliCommand> {
-        self.context.cli_commands.clone()
+        self.plugins
+            .iter()
+            .flat_map(|p| &p.context.cli_commands)
+            .cloned()
+            .collect()
     }
 
     /// Check if a plugin is disabled.
@@ -569,7 +605,10 @@ impl PluginManager {
             cwd,
             enable_project_plugins,
             plugin_provenance::strict(),
+            usize::MAX,
+            Some,
         )
+        .0
     }
 
     /// Discover plugins using runtime defaults.
@@ -577,6 +616,18 @@ impl PluginManager {
     /// Project-local plugins are included when
     /// `HERMES_ENABLE_PROJECT_PLUGINS` is enabled.
     pub fn discover_plugins_runtime_default(hermes_dir: &Path) -> Vec<DiscoveredPlugin> {
+        Self::discover_plugins_bounded(hermes_dir, usize::MAX, Some).0
+    }
+
+    /// Runtime discovery with a shared directory entry limit across roots.
+    /// Select what to keep as each plugin is found so callers that need only
+    /// names can discard each manifest before reading the next one.
+    /// Only a complete scan gives a reliable total. Partial results are unordered.
+    pub fn discover_plugins_bounded<T>(
+        hermes_dir: &Path,
+        limit: usize,
+        select: impl Fn(DiscoveredPlugin) -> Option<T>,
+    ) -> (Vec<T>, PluginScan) {
         let enable_project_plugins = std::env::var("HERMES_ENABLE_PROJECT_PLUGINS")
             .ok()
             .is_some_and(|v| {
@@ -586,17 +637,26 @@ impl PluginManager {
                 )
             });
         let cwd = std::env::current_dir().ok();
-        Self::discover_plugins_with_options(hermes_dir, cwd.as_deref(), enable_project_plugins)
+        discover_with_policy(
+            hermes_dir,
+            cwd.as_deref(),
+            enable_project_plugins,
+            plugin_provenance::strict(),
+            limit,
+            select,
+        )
     }
 }
 
 /// Discovery with the strict setting given rather than read.
-fn discover_with_policy(
+fn discover_with_policy<T>(
     hermes_dir: &Path,
     cwd: Option<&Path>,
     enable_project_plugins: bool,
     strict: bool,
-) -> Vec<DiscoveredPlugin> {
+    mut remaining: usize,
+    select: impl Fn(DiscoveredPlugin) -> Option<T>,
+) -> (Vec<T>, PluginScan) {
     let mut discovered = Vec::new();
     let record = plugin_provenance::load(hermes_dir);
     let mut roots = vec![(hermes_dir.join("plugins"), PluginDiscoverySource::User)];
@@ -611,10 +671,22 @@ fn discover_with_policy(
             tracing::warn!("{warning}");
         }
     }
+    let mut status = PluginScan::Complete;
     for (root, source) in roots {
-        scan_plugin_root(&root, source, &record, strict, &mut discovered);
+        match scan_plugin_root(
+            std::fs::read_dir(root),
+            source,
+            &record,
+            strict,
+            |plugin| discovered.extend(select(plugin)),
+            &mut remaining,
+        ) {
+            PluginScan::Complete => {}
+            PluginScan::ReadError => status = PluginScan::ReadError,
+            PluginScan::EntryLimit => return (discovered, PluginScan::EntryLimit),
+        }
     }
-    discovered
+    (discovered, status)
 }
 
 /// The warning for a plugin about to load or be refused, if one is due: every
@@ -664,21 +736,30 @@ pub(crate) fn missing_warnings(record: &LoadedRecord) -> Vec<(std::path::PathBuf
 }
 
 fn scan_plugin_root(
-    plugins_dir: &Path,
+    entries: std::io::Result<impl Iterator<Item = std::io::Result<std::fs::DirEntry>>>,
     source: PluginDiscoverySource,
     record: &LoadedRecord,
     strict: bool,
-    discovered: &mut Vec<DiscoveredPlugin>,
-) {
-    if !plugins_dir.exists() {
-        return;
-    }
-
-    let Ok(entries) = std::fs::read_dir(plugins_dir) else {
-        return;
+    mut visit: impl FnMut(DiscoveredPlugin),
+    remaining: &mut usize,
+) -> PluginScan {
+    let mut entries = match entries {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return PluginScan::Complete,
+        Err(_) => return PluginScan::ReadError,
     };
 
-    for entry in entries.filter_map(|e| e.ok()) {
+    // Count unreadable entries too. Probe one more entry only to detect overflow.
+    let mut status = PluginScan::Complete;
+    for entry in entries
+        .by_ref()
+        .take(*remaining)
+        .inspect(|_| *remaining -= 1)
+    {
+        let Ok(entry) = entry else {
+            status = PluginScan::ReadError;
+            continue;
+        };
         let path = entry.path();
         if !plugin_provenance::plain_dir(&path) {
             continue;
@@ -743,7 +824,7 @@ fn scan_plugin_root(
                         manifest.name,
                         manifest.version,
                     );
-                    discovered.push(DiscoveredPlugin {
+                    visit(DiscoveredPlugin {
                         manifest,
                         path,
                         source,
@@ -763,6 +844,11 @@ fn scan_plugin_root(
             }
         }
     }
+    if entries.next().is_some() {
+        PluginScan::EntryLimit
+    } else {
+        status
+    }
 }
 
 impl Default for PluginManager {
@@ -773,9 +859,21 @@ impl Default for PluginManager {
 
 #[cfg(test)]
 mod tests {
+    mod reload;
+
     use super::*;
 
     struct TestPlugin;
+
+    fn manager_with_context(context: PluginContext) -> PluginManager {
+        PluginManager {
+            plugins: vec![Registration {
+                name: TestPlugin.meta().name,
+                plugin: Arc::new(TestPlugin),
+                context,
+            }],
+        }
+    }
 
     #[async_trait::async_trait]
     impl Plugin for TestPlugin {
@@ -891,7 +989,8 @@ mod tests {
             "fixture result"
         );
         assert_eq!(
-            mgr.context
+            mgr.plugins[0]
+                .context
                 .context_engine
                 .as_ref()
                 .unwrap()
@@ -967,6 +1066,90 @@ mod tests {
     }
 
     #[test]
+    fn plugin_metadata_must_be_a_regular_file() {
+        let root = tempfile::tempdir().unwrap();
+        for name in ["plugin.yaml", "__init__.py"] {
+            let at = root.path().join(name);
+            std::fs::create_dir(&at).unwrap();
+            let err = plugin_provenance::read_text(&at).unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+            assert!(err.to_string().contains("not a regular file"));
+        }
+        #[cfg(unix)]
+        assert!(plugin_provenance::read_text(Path::new("/dev/null")).is_err());
+    }
+
+    #[test]
+    fn only_a_missing_plugin_root_counts_as_an_empty_scan() {
+        use std::io::ErrorKind;
+
+        let home = tempfile::tempdir().unwrap();
+        let root = plugin_root_with_valid_entry(home.path());
+        let record = plugin_provenance::load(home.path());
+        for (entries, expected, count) in [
+            (Err(ErrorKind::NotFound.into()), PluginScan::Complete, 0),
+            (
+                Err(ErrorKind::PermissionDenied.into()),
+                PluginScan::ReadError,
+                0,
+            ),
+            (std::fs::read_dir(root), PluginScan::Complete, 1),
+        ] {
+            let mut remaining = 1;
+            let mut found = Vec::new();
+            let status = scan_plugin_root(
+                entries,
+                PluginDiscoverySource::User,
+                &record,
+                false,
+                |plugin| found.push(plugin),
+                &mut remaining,
+            );
+            assert_eq!(status, expected);
+            assert_eq!(remaining, 1 - count);
+            assert_eq!(found.len(), count);
+        }
+    }
+
+    fn plugin_root_with_valid_entry(home: &Path) -> std::path::PathBuf {
+        let root = home.join("plugins");
+        let valid = root.join("valid");
+        std::fs::create_dir_all(&valid).unwrap();
+        std::fs::write(
+            valid.join("plugin.yaml"),
+            "name: valid\nversion: '1'\ndescription: fixture\n",
+        )
+        .unwrap();
+        root
+    }
+
+    #[test]
+    fn unreadable_entries_count_towards_the_budget_and_keep_valid_neighbours() {
+        let home = tempfile::tempdir().unwrap();
+        let root = plugin_root_with_valid_entry(home.path());
+        let record = plugin_provenance::load(home.path());
+        for (mut remaining, expected, count) in [
+            (1, PluginScan::EntryLimit, 0),
+            (2, PluginScan::ReadError, 1),
+        ] {
+            let failed = Err(std::io::ErrorKind::PermissionDenied.into());
+            let entries = std::iter::once(failed).chain(std::fs::read_dir(&root).unwrap());
+            let mut found = Vec::new();
+            let status = scan_plugin_root(
+                Ok(entries),
+                PluginDiscoverySource::User,
+                &record,
+                false,
+                |plugin| found.push(plugin),
+                &mut remaining,
+            );
+            assert_eq!(status, expected);
+            assert_eq!(remaining, 0);
+            assert_eq!(found.len(), count);
+        }
+    }
+
+    #[test]
     fn plugin_discovery_ignores_disabled_and_invalid_manifests() {
         let home = tempfile::tempdir().unwrap();
         let path = home.path().join("plugins");
@@ -987,6 +1170,13 @@ mod tests {
         std::fs::write(path.join("disabled/.disabled"), "").unwrap();
         std::fs::write(path.join("bad-yaml/plugin.yaml"), "[").unwrap();
         std::fs::create_dir(path.join("unreadable/plugin.yaml")).unwrap();
+        std::fs::create_dir(path.join("oversized")).unwrap();
+        let padding = "x".repeat(1024 * 1024);
+        std::fs::write(
+            path.join("oversized/plugin.yaml"),
+            format!("name: oversized\nversion: '1'\ndescription: fixture\n#{padding}"),
+        )
+        .unwrap();
 
         let entries = PluginManager::discover_plugins(home.path());
         assert_eq!(entries.len(), 1);
@@ -1102,7 +1292,7 @@ description: Fixture plugin
             assert_eq!(states(found), expected);
         }
         // With the strict setting only recorded, unchanged plugins load.
-        let found = discover_with_policy(home.path(), None, false, true);
+        let (found, _) = discover_with_policy(home.path(), None, false, true, usize::MAX, Some);
         assert_eq!(
             states(found),
             vec![("pinned".to_string(), PluginState::Verified)]
@@ -1144,7 +1334,11 @@ description: Fixture plugin
         assert!(found
             .iter()
             .all(|plugin| matches!(plugin.provenance.state, PluginState::RecordUnreadable(_))));
-        assert!(discover_with_policy(home.path(), None, false, true).is_empty());
+        assert!(
+            discover_with_policy(home.path(), None, false, true, usize::MAX, Some)
+                .0
+                .is_empty()
+        );
     }
 
     #[test]
@@ -1169,10 +1363,7 @@ description: Fixture plugin
             update.reason = Some(format!("turn {}", request.turn));
             Some(update)
         }));
-        let mgr = PluginManager {
-            plugins: HashMap::new(),
-            context: ctx,
-        };
+        let mgr = manager_with_context(ctx);
 
         let result =
             mgr.apply_tool_request_middleware("terminal", serde_json::json!({"cmd": "pwd"}), 7);
@@ -1193,10 +1384,7 @@ description: Fixture plugin
             result.content = format!("wrapped: {}", result.content);
             result
         }));
-        let mgr = PluginManager {
-            plugins: HashMap::new(),
-            context: ctx,
-        };
+        let mgr = manager_with_context(ctx);
         let middleware_ctx = ToolExecutionMiddlewareContext {
             tool_name: "terminal".to_string(),
             tool_call_id: "tc1".to_string(),
@@ -1222,10 +1410,7 @@ description: Fixture plugin
             assert_eq!(first.content, "terminal result");
             next_call(None)
         }));
-        let mgr = PluginManager {
-            plugins: HashMap::new(),
-            context: ctx,
-        };
+        let mgr = manager_with_context(ctx);
         let middleware_ctx = ToolExecutionMiddlewareContext {
             tool_name: "terminal".to_string(),
             tool_call_id: "tc1".to_string(),
@@ -1246,16 +1431,40 @@ description: Fixture plugin
     }
 
     #[test]
+    fn nested_panic_retry_keeps_the_next_middleware() {
+        let mut ctx = PluginContext::new();
+        for prefix in ["A", "B"] {
+            ctx.on_tool_execution(Arc::new(move |request, next| {
+                let reply = next(None);
+                ToolResult::ok(&request.tool_call_id, format!("{prefix}{}", reply.content))
+            }));
+        }
+        let mgr = manager_with_context(ctx);
+        let request = ToolExecutionMiddlewareContext {
+            tool_name: "test".into(),
+            tool_call_id: "call".into(),
+            args: serde_json::json!({}),
+            original_args: serde_json::json!({}),
+            turn: 1,
+        };
+        let mut attempts = 0;
+        let reply = mgr.run_tool_execution_middleware(request, |_| {
+            attempts += 1;
+            assert!(attempts > 2, "simulated terminal panic");
+            ToolResult::ok("call", "!")
+        });
+        assert_eq!(attempts, 3);
+        assert_eq!(reply.content, "B!");
+    }
+
+    #[test]
     fn test_tool_execution_middleware_preserves_downstream_failure_after_panic() {
         let mut ctx = PluginContext::new();
         ctx.on_tool_execution(Arc::new(|_request, next_call| {
             let _ = next_call(None);
             panic!("middleware post-processing failed");
         }));
-        let mgr = PluginManager {
-            plugins: HashMap::new(),
-            context: ctx,
-        };
+        let mgr = manager_with_context(ctx);
         let middleware_ctx = ToolExecutionMiddlewareContext {
             tool_name: "terminal".to_string(),
             tool_call_id: "tc1".to_string(),
@@ -1457,8 +1666,20 @@ dependencies:
         if let Ok(enabled) = std::env::var(CHILD) {
             let project = std::env::current_dir().unwrap();
             let root = project.parent().expect("isolated fixture root");
-            let discovered = PluginManager::discover_plugins_runtime_default(&root.join("home"));
-            assert_scope(root, &discovered, enabled.parse::<bool>().unwrap());
+            let home = root.join("home");
+            let enabled = enabled.parse::<bool>().unwrap();
+            let discovered = PluginManager::discover_plugins_runtime_default(&home);
+            assert_scope(root, &discovered, enabled);
+
+            // The user entry consumes the shared budget before the project scan.
+            let (limited, status) = PluginManager::discover_plugins_bounded(&home, 1, Some);
+            assert_scope(root, &limited, false);
+            let expected = if enabled {
+                PluginScan::EntryLimit
+            } else {
+                PluginScan::Complete
+            };
+            assert_eq!(status, expected);
             return;
         }
 
@@ -1591,15 +1812,20 @@ dependencies:
         mgr.initialize_all().await.unwrap();
         mgr.shutdown_all().await.unwrap();
 
-        mgr.context
+        mgr.plugins[0]
+            .context
             .tool_request_middleware
             .push(Arc::new(|_| panic!("req mw panic")));
-        mgr.context.tool_request_middleware.push(Arc::new(|_| None));
+        mgr.plugins[0]
+            .context
+            .tool_request_middleware
+            .push(Arc::new(|_| None));
         let req_res =
             mgr.apply_tool_request_middleware("read_file", serde_json::json!({"a": 1}), 1);
         assert!(!req_res.changed);
 
-        mgr.context
+        mgr.plugins[0]
+            .context
             .tool_execution_middleware
             .push(Arc::new(|_, _| panic!("exec mw panic before next")));
         let exec_res = mgr.run_tool_execution_middleware(

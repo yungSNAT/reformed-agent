@@ -110,6 +110,7 @@ fn telegram_gateway_message_preserves_group_topic_in_chat_id() {
     let incoming = IncomingMessage {
         chat_id: -1001,
         user_id: Some(42),
+        sender_chat_id: None,
         username: Some("alice".to_string()),
         text: Some("topic hello".to_string()),
         message_id: 77,
@@ -133,6 +134,7 @@ fn telegram_gateway_message_preserves_group_topic_in_chat_id() {
         message_thread_id: Some(17585),
         chat_type: ChatKind::Supergroup,
         is_group: true,
+        is_forwarded: false,
         callback_query_id: None,
         callback_data: None,
     };
@@ -148,6 +150,7 @@ fn telegram_gateway_message_preserves_private_topic_in_chat_id() {
     let incoming = IncomingMessage {
         chat_id: 208214988,
         user_id: Some(42),
+        sender_chat_id: None,
         username: Some("alice".to_string()),
         text: Some("topic hello".to_string()),
         message_id: 77,
@@ -171,6 +174,7 @@ fn telegram_gateway_message_preserves_private_topic_in_chat_id() {
         message_thread_id: Some(17585),
         chat_type: ChatKind::Private,
         is_group: false,
+        is_forwarded: false,
         callback_query_id: None,
         callback_data: None,
     };
@@ -186,6 +190,7 @@ fn telegram_gateway_message_treats_general_topic_as_root_lobby() {
     let incoming = IncomingMessage {
         chat_id: 208214988,
         user_id: Some(42),
+        sender_chat_id: None,
         username: Some("alice".to_string()),
         text: Some("root lobby".to_string()),
         message_id: 77,
@@ -209,6 +214,7 @@ fn telegram_gateway_message_treats_general_topic_as_root_lobby() {
         message_thread_id: Some(1),
         chat_type: ChatKind::Private,
         is_group: false,
+        is_forwarded: false,
         callback_query_id: None,
         callback_data: None,
     };
@@ -230,6 +236,36 @@ fn telegram_polling_pause_threshold_matches_reconnect_policy() {
     assert!(telegram_polling_should_pause_for_reconnect(
         TELEGRAM_POLLING_RECONNECT_ERROR_THRESHOLD + 1
     ));
+}
+
+// Called in the isolated child, which owns a fresh, temporary home.
+async fn assert_unreadable_checkpoint_blocks_polling(
+    adapter: &TelegramAdapter,
+    gateway: &Gateway,
+    server: &wiremock::MockServer,
+) {
+    let tracker = TelegramPollCheckpointTracker::for_token(&adapter.config().token);
+    let path = tracker.path();
+    assert!(!path.exists());
+    tokio::fs::create_dir_all(path)
+        .await
+        .expect("block checkpoint reads");
+    assert!(adapter.is_running() && adapter.config().polling);
+    tokio::time::pause();
+    let polling = adapter.poll_gateway(gateway);
+    assert!(tokio::time::timeout(Duration::from_secs(11), polling)
+        .await
+        .is_err());
+    tokio::time::resume();
+    assert_eq!(adapter.poll_offset(), 0);
+    assert!(server
+        .received_requests()
+        .await
+        .expect("requests")
+        .is_empty());
+    tokio::fs::remove_dir(path)
+        .await
+        .expect("unblock checkpoint reads");
 }
 
 #[tokio::test]
@@ -420,6 +456,7 @@ async fn gateway_polling_batches_updates_and_pauses_after_repeated_failures() {
         .is_empty());
 
     adapter.config.polling = true;
+    assert_unreadable_checkpoint_blocks_polling(&adapter, &gateway, &server).await;
     let adapter = Arc::new(adapter);
     gateway.register_adapter("telegram", adapter.clone()).await;
     gateway

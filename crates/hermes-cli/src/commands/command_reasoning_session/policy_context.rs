@@ -214,14 +214,14 @@ fn handle_recap_command(app: &mut App, args: &[&str]) -> Result<CommandResult, A
         .rev()
         .find(|m| matches!(m.role, hermes_core::MessageRole::User))
         .and_then(|m| m.content.as_deref())
-        .map(|c| truncate_chars(c.trim(), 120))
+        .map(|c| truncate_chars(sanitize_display_text(c).trim(), 120))
         .unwrap_or_else(|| "(none)".to_string());
     let latest_assistant = window
         .iter()
         .rev()
         .find(|m| matches!(m.role, hermes_core::MessageRole::Assistant))
         .and_then(|m| m.content.as_deref())
-        .map(|c| truncate_chars(c.trim(), 120))
+        .map(|c| truncate_chars(sanitize_display_text(c).trim(), 120))
         .unwrap_or_else(|| "(none)".to_string());
 
     let approx_tokens = (char_count / 4).max(1);

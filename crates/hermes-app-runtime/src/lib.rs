@@ -26,8 +26,8 @@ use serde_json::Value;
 mod tool_wiring;
 pub mod turn_checkpoints;
 pub use tool_wiring::{
-    bind_terminal_approval, bridge_offered_tools_with, bridge_tool_registry_with,
-    bridge_tool_schemas,
+    bind_terminal_approval, bridge_offered_schemas, bridge_offered_tools_with,
+    bridge_tool_registry_with,
 };
 pub use turn_checkpoints::{
     RecoveryAction, RevertJournal, RevertJournalState, RevertOutcome, TurnCheckpointCoordinator,
@@ -215,6 +215,7 @@ pub fn build_agent_config_with_reasoning(
             .filter(|cap| cap.is_finite() && *cap > 0.0),
         max_tokens,
         max_delegate_depth,
+        delegation_max_iterations: config.delegation.max_iterations,
         delegation_model: config
             .delegation
             .model

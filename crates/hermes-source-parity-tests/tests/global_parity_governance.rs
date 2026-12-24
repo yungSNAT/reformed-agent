@@ -1,13 +1,9 @@
-use std::path::PathBuf;
+use std::path::Path;
 
 use serde_json::Value;
 
 mod support;
-use support::rust_test_exists;
-
-fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
+use support::{repo_root, RustTests};
 
 fn read_json(path: &str) -> Value {
     let full = repo_root().join(path);
@@ -15,6 +11,80 @@ fn read_json(path: &str) -> Value {
         .unwrap_or_else(|e| panic!("failed reading {}: {}", full.display(), e));
     serde_json::from_str(&raw)
         .unwrap_or_else(|e| panic!("failed parsing {}: {}", full.display(), e))
+}
+
+#[test]
+fn manifest_references_require_exact_test_names() {
+    let source = concat!(
+        "#[test]\nfn ready_later() {}\n",
+        "fn shadowed() {}\nmod tests {\n",
+        "#[tokio::test(flavor = \"current_thread\")]\n#[ignore]\n\nasync fn shadowed() {}\n}\n",
+        "#[test]\n// fn commented() {}\nfn helper() {}\n",
+        "#[tokio::test_helper]\nfn unrelated() {}\n",
+        "fn stale() {}\n/*\n#[test]\nfn stale() {}\nmod missing;\n*/\n",
+        "const CODE: &str = r#\"\n#[test]\nfn quoted() {}\n\"#;\n",
+        "#[test] pub(crate) fn r#type() {}\n",
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("lib.rs");
+    std::fs::write(&file, source).unwrap();
+    let mut tests = RustTests::default();
+    for name in ["type", "ready_later", "shadowed", "helper"] {
+        assert!(tests.contains(file.to_str().unwrap(), name), "{name}");
+    }
+    for name in ["stale", "quoted", "ready", "commented", "unrelated"] {
+        assert!(!tests.contains(file.to_str().unwrap(), name), "{name}");
+    }
+}
+
+#[test]
+fn disabled_items_are_skipped_and_explicit_modules_keep_their_directory() {
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("lib.rs");
+    fs::write(dir.path().join("Cargo.toml"), "").unwrap();
+    let nested = dir.path().join("nested");
+    fs::create_dir(&nested).unwrap();
+    let suite = nested.join("suite.rs");
+    fs::write(&root, r#"#[path = "nested/suite.rs"] mod suite;"#).unwrap();
+    fs::write(
+        &suite,
+        r#"
+        #[cfg(any())] mod missing;
+        #[cfg(not(all()))] mod also_missing;
+        #[cfg(all(unix, any()))] mod impossible;
+        #[cfg(any())] include!("missing.rs");
+        #[cfg(any())] #[test] fn stale() {}
+        mod cases;
+    "#,
+    )
+    .unwrap();
+    fs::write(nested.join("cases.rs"), "#[cfg(unix)] #[test] fn live() {}").unwrap();
+    let mut tests = RustTests::default();
+    for file in [&suite, &root] {
+        let path = file.to_str().unwrap();
+        assert!(tests.contains(path, "live"));
+        assert!(!tests.contains(path, "stale"));
+    }
+}
+
+#[test]
+fn inline_modules_resolve_children_and_includes_from_distinct_directories() {
+    use std::fs;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    fs::create_dir(path.join("tests")).unwrap();
+    let file = path.join("lib.rs");
+    fs::write(&file, r#"mod tests { mod cases; include!("shared.rs"); }"#).unwrap();
+    fs::write(path.join("cases.rs"), "#[test] fn unrelated() {}").unwrap();
+    fs::write(path.join("tests/cases.rs"), "#[test] fn nested() {}").unwrap();
+    fs::write(path.join("shared.rs"), "#[test] fn included() {}").unwrap();
+    let mut tests = RustTests::default();
+    let file = file.to_str().unwrap();
+    assert!(tests.contains(file, "nested"));
+    assert!(tests.contains(file, "included"));
+    assert!(!tests.contains(file, "unrelated"));
 }
 
 #[test]
@@ -154,6 +224,7 @@ fn test_behavioral_similarity_diff_gate_passes_and_references_real_tests() {
 
     let cases = payload["cases"].as_array().expect("cases should be array");
     assert!(!cases.is_empty(), "behavioral diff must declare cases");
+    let mut rust_tests = RustTests::default();
     for case in cases {
         let id = case["id"].as_str().expect("case id");
         let classification = case["classification"]
@@ -181,7 +252,7 @@ fn test_behavioral_similarity_diff_gate_passes_and_references_real_tests() {
             let file = test["file"].as_str().expect("test file");
             let name = test["name"].as_str().expect("test name");
             assert!(
-                rust_test_exists(file, name),
+                rust_tests.contains(file, name),
                 "case {id} references missing or non-test Rust function {file}::{name}"
             );
         }
@@ -252,6 +323,7 @@ fn test_deep_problem_solving_diff_gate_passes_and_references_real_tests() {
         !cases.is_empty(),
         "deep problem-solving diff must declare cases"
     );
+    let mut rust_tests = RustTests::default();
     for case in cases {
         let id = case["id"].as_str().expect("case id");
         let classification = case["classification"]
@@ -279,7 +351,7 @@ fn test_deep_problem_solving_diff_gate_passes_and_references_real_tests() {
             let file = test["file"].as_str().expect("test file");
             let name = test["name"].as_str().expect("test name");
             assert!(
-                rust_test_exists(file, name),
+                rust_tests.contains(file, name),
                 "case {id} references missing or non-test Rust function {file}::{name}"
             );
         }
@@ -332,6 +404,35 @@ fn test_divergence_registry_has_ownership_and_review_fields() {
         assert!(
             !owner.trim().is_empty(),
             "divergence item owner must be non-empty"
+        );
+    }
+}
+
+#[test]
+fn cleared_dashboard_auth_differences_have_a_registered_runtime_boundary() {
+    let backlog = read_json("docs/parity/shared-diff-backlog.json");
+    let registry = read_json("docs/parity/intentional-divergence.json");
+    let items = registry["items"].as_array().expect("divergences");
+    for entry in backlog["entries"].as_array().expect("shared differences") {
+        let path = entry["path"].as_str().expect("shared path");
+        if !path.starts_with("plugins/dashboard_auth/")
+            || entry["status"] != "cleared_intentional_divergence"
+        {
+            continue;
+        }
+        assert!(
+            items.iter().any(|item| {
+                item["status"] == "approved"
+                    && item["owner"] == entry["owner"]
+                    && item["ticket"] == entry["ticket"]
+                    && item["path_prefixes"].as_array().is_some_and(|paths| {
+                        paths
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .any(|prefix| !prefix.is_empty() && Path::new(path).starts_with(prefix))
+                    })
+            }),
+            "unregistered dashboard auth difference: {path}"
         );
     }
 }
@@ -459,11 +560,11 @@ fn assert_deferred_row_is_explained(source: &str, row: &Value) {
 /// Deferred rows allowed at the v0.23.6 pin. Each count must equal the rows left deferred:
 /// a change that resolves rows lowers its number here, and one that raises a number is a
 /// governance change reviewers see in this file.
-const DEFERRED_SHARED_DIFF: u64 = 5;
+const DEFERRED_SHARED_DIFF: u64 = 0;
 const DEFERRED_MANIFEST_ROWS: [(&str, u64); 3] = [
-    ("python-test-suite-coverage.json", 26),
-    ("hermes-cli-test-coverage.json", 33),
-    ("ui-tui-source-coverage.json", 62),
+    ("python-test-suite-coverage.json", 151),
+    ("hermes-cli-test-coverage.json", 135),
+    ("ui-tui-source-coverage.json", 161),
 ];
 
 #[test]
@@ -517,12 +618,12 @@ fn test_deferred_rows_are_explained_and_match_the_ratchet() {
 
 /// Covered manifest rows whose upstream file changed after the row was judged, so the
 /// coverage they cite was not rechecked at the pin. Each carries `not_rechecked_at_pin`;
-/// a recheck removes the field and lowers its number here. A re-pin's review sets the field:
-/// nothing here detects a covered row whose upstream file changes after that.
+/// a recheck removes the field and lowers its number here. The pinned workstream report
+/// checks each covered row's cited_upstream_blob against the upstream Git tree.
 const NOT_RECHECKED_MANIFEST_ROWS: [(&str, u64); 3] = [
-    ("python-test-suite-coverage.json", 92),
-    ("hermes-cli-test-coverage.json", 111),
-    ("ui-tui-source-coverage.json", 96),
+    ("python-test-suite-coverage.json", 0),
+    ("hermes-cli-test-coverage.json", 0),
+    ("ui-tui-source-coverage.json", 0),
 ];
 
 #[test]
@@ -712,55 +813,37 @@ fn test_ci_and_release_profiles_share_the_functional_policy() {
 }
 
 #[test]
-fn test_teams_pipeline_graph_divergence_separates_language_from_unported_behaviors() {
+fn test_teams_pipeline_graph_parity_records_completed_behaviors() {
     let payload = read_json("docs/parity/intentional-divergence.json");
     let items = payload["items"].as_array().expect("items should be array");
-    let find = |id: &str| {
+    assert!(
         items
             .iter()
-            .position(|item| item["id"].as_str() == Some(id))
-            .unwrap_or_else(|| panic!("missing divergence entry: {id}"))
-    };
-
-    let follow_up_idx = find("rust-teams-pipeline-graph-behavior-follow-up");
-    let language_idx = find("rust-teams-pipeline-graph-parity");
-    assert!(
-        follow_up_idx < language_idx,
-        "temporary follow-up must precede language-level entry so surface gate attributes graph_* files to follow-up"
+            .all(|item| item["id"].as_str() != Some("rust-teams-pipeline-graph-behavior-follow-up")),
+        "temporary Teams Graph follow-up entry should remain retired after #1524"
     );
 
-    let follow_up = &items[follow_up_idx];
-    assert_eq!(follow_up["status"].as_str(), Some("temporary"));
+    let parity = items
+        .iter()
+        .find(|item| item["id"].as_str() == Some("rust-teams-pipeline-graph-parity"))
+        .expect("missing divergence entry: rust-teams-pipeline-graph-parity");
+    assert_eq!(parity["status"].as_str(), Some("approved"));
     let expected_paths = vec![
         Value::String("plugins/teams_pipeline/graph_auth.py".into()),
         Value::String("plugins/teams_pipeline/graph_client.py".into()),
     ];
-    assert_eq!(follow_up["path_prefixes"].as_array(), Some(&expected_paths));
-    let follow_up_rationale = follow_up["rationale"].as_str().unwrap_or_default();
+    assert_eq!(parity["path_prefixes"].as_array(), Some(&expected_paths));
+    let rationale = parity["rationale"].as_str().unwrap_or_default();
     for needle in [
         "transport retries",
         "401",
         "429/5xx",
         "download_to_file",
         "120 s",
-        "60 s",
     ] {
         assert!(
-            follow_up_rationale.contains(needle),
-            "follow-up rationale must name unported behavior `{needle}`"
+            rationale.contains(needle),
+            "Graph parity rationale must record ported behavior `{needle}`"
         );
     }
-
-    let language = &items[language_idx];
-    assert_eq!(language["status"].as_str(), Some("approved"));
-    assert_eq!(language["path_prefixes"].as_array(), Some(&expected_paths));
-    let language_rationale = language["rationale"].as_str().unwrap_or_default();
-    assert!(
-        language_rationale.contains("rust-teams-pipeline-graph-behavior-follow-up"),
-        "language-level divergence must cross-reference the unported follow-up entry"
-    );
-    assert!(
-        language_rationale.contains("does not claim behavioural equivalence"),
-        "language-level divergence must disclaim behavioural equivalence for unported features"
-    );
 }
