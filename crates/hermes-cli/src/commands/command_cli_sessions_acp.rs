@@ -1661,12 +1661,13 @@ pub async fn handle_cli_insights(
 
 /// Handle `hermes whatsapp [action]`.
 pub async fn handle_cli_whatsapp(action: Option<String>) -> Result<(), hermes_core::AgentError> {
+    const API: &str = "https://graph.facebook.com/v21.0";
     match action.as_deref().unwrap_or("status") {
         "setup" => {
-            whatsapp_setup().await?;
+            whatsapp_setup_with_base(API).await?;
         }
         "status" => {
-            whatsapp_status().await?;
+            whatsapp_status(API).await?;
         }
         "qr" => {
             whatsapp_qr().await?;
@@ -1680,10 +1681,6 @@ pub async fn handle_cli_whatsapp(action: Option<String>) -> Result<(), hermes_co
 }
 
 /// Interactive setup: collect credentials, persist to config.yaml, verify.
-async fn whatsapp_setup() -> Result<(), hermes_core::AgentError> {
-    whatsapp_setup_with_base("https://graph.facebook.com/v21.0").await
-}
-
 async fn whatsapp_setup_with_base(api_base: &str) -> Result<(), hermes_core::AgentError> {
     use std::io::{self, BufRead, Write};
 
@@ -1744,7 +1741,10 @@ async fn whatsapp_setup_with_base(api_base: &str) -> Result<(), hermes_core::Age
     }
 
     println!("\nVerifying token against WhatsApp Cloud API...");
-    let url = format!("{api_base}/{}/messages", urlencoding::encode(&phone_number_id));
+    let url = format!(
+        "{api_base}/{}/messages",
+        urlencoding::encode(&phone_number_id)
+    );
     let client = reqwest::Client::new();
     match client
         .get(&url)
@@ -1812,7 +1812,7 @@ async fn whatsapp_setup_with_base(api_base: &str) -> Result<(), hermes_core::Age
 }
 
 /// Check whether WhatsApp is configured and verify connectivity.
-async fn whatsapp_status() -> Result<(), hermes_core::AgentError> {
+async fn whatsapp_status(api_base: &str) -> Result<(), hermes_core::AgentError> {
     let config_path = hermes_config::hermes_home().join("config.yaml");
     if !config_path.exists() {
         println!("WhatsApp: not configured");
@@ -1842,11 +1842,10 @@ async fn whatsapp_status() -> Result<(), hermes_core::AgentError> {
                 .get("enabled")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
-            let has_token = wa_cfg
+            let token = wa_cfg
                 .get("access_token")
-                .and_then(|v| v.as_str())
-                .map(|t| !t.is_empty())
-                .unwrap_or(false);
+                .and_then(serde_yaml::Value::as_str)
+                .filter(|s| !s.is_empty());
 
             println!("WhatsApp Status");
             println!("---------------");
@@ -1855,12 +1854,15 @@ async fn whatsapp_status() -> Result<(), hermes_core::AgentError> {
             println!("  Phone Number ID: {}", phone_id);
             println!(
                 "  Access Token:   {}",
-                if has_token { "present" } else { "missing" }
+                if token.is_some() {
+                    "present"
+                } else {
+                    "missing"
+                }
             );
 
-            if has_token {
-                let token = wa_cfg.get("access_token").unwrap().as_str().unwrap();
-                let url = format!("https://graph.facebook.com/v21.0/{}/messages", phone_id);
+            if let Some(token) = token {
+                let url = format!("{api_base}/{phone_id}/messages");
                 print!("  API Connectivity: ");
                 let connectivity = reqwest::Client::new()
                     .get(&url)

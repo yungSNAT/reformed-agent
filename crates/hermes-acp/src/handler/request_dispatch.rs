@@ -27,7 +27,7 @@ impl AcpHandler for HermesAcpHandler {
                     },
                     auth_methods: Some(build_auth_methods_for_provider(auth_provider.as_deref())),
                 };
-                AcpResponse::success(request.id, serde_json::to_value(&resp).unwrap())
+                serialize_acp_response(request.id, &resp)
             }
 
             AcpMethod::Authenticate => {
@@ -665,5 +665,12 @@ impl AcpHandler for HermesAcpHandler {
                 AcpResponse::error(request.id, -32601, format!("Method not found: {}", method))
             }
         }
+    }
+}
+
+fn serialize_acp_response<T: serde::Serialize>(id: Option<Value>, resp: &T) -> AcpResponse {
+    match serde_json::to_value(resp) {
+        Ok(value) => AcpResponse::success(id, value),
+        Err(err) => AcpResponse::error(id, -32603, err.to_string()),
     }
 }

@@ -307,6 +307,8 @@ fn whatsapp_offline_paths_and_qr_block_art() {
         &[
             "API reachable (HTTP 200 OK).",
             "WhatsApp configuration saved to",
+            "Access Token:   present",
+            "API Connectivity: reachable (HTTP 200 OK)",
         ],
     );
 }
@@ -654,11 +656,12 @@ async fn isolated_worker() {
             Mock::given(method("GET"))
                 .and(path("/fixture-phone/messages"))
                 .respond_with(ResponseTemplate::new(200))
-                .expect(1)
+                .expect(2)
                 .mount(&server)
                 .await;
             whatsapp_setup_with_base(&server.uri()).await.unwrap();
             assert!(home.join("config.yaml").exists());
+            whatsapp_status(&server.uri()).await.unwrap();
         }
         "pairing" => pairing(&home).await,
         "pairing-lifecycle" => pairing_lifecycle(&home).await,
