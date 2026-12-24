@@ -1804,6 +1804,11 @@ async fn gateway_profile_command_applies_profile_yaml_overlay() {
     };
     assert!(gw.route_message(&status).await.is_ok());
 
+    let home = gw.home_for_session("test", "chat1", "user1").await;
+    assert_eq!(home, Some(profile_home.display().to_string()));
+    let other = gw.home_for_session("test", "chat2", "user1").await;
+    assert_eq!(other, None, "a chat that was not moved has no other home");
+
     let msgs = sent.lock().unwrap();
     let profile_reply = msgs
         .iter()

@@ -977,6 +977,10 @@ impl CronRunner {
             tracing::debug!("Suppressing cron delivery due to silent response gate");
             return Ok(());
         }
+        let text = match result.cut_reply_notice() {
+            Some(notice) => format!("{text}\n\n[{notice}]"),
+            None => text,
+        };
 
         match deliver.target {
             DeliverTarget::Origin => {

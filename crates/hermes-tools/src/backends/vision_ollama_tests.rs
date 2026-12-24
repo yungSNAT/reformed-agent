@@ -74,7 +74,9 @@ use crate::cloud_guard::tests::{assert_refused, stand_in, with_cloud_forbidden, 
 async fn ask_about_an_image(backend: OpenAiVisionBackend) -> Result<String, ToolError> {
     let dir = tempfile::tempdir().unwrap();
     let image = dir.path().join("dot.png");
-    std::fs::write(&image, b"\x89PNG\r\n\x1a\n").unwrap();
+    tokio::fs::write(&image, b"\x89PNG\r\n\x1a\n")
+        .await
+        .unwrap();
     backend.analyze(image.to_str().unwrap(), "describe").await
 }
 

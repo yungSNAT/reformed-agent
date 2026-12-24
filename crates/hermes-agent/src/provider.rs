@@ -31,6 +31,7 @@ use hermes_core::{
     StreamChunk, StreamDelta, ToolCall, ToolCallDelta, ToolSchema, UsageStats,
 };
 
+use crate::agent_loop::cut_reply::asks_for_rest;
 use crate::credential_pool::{mark_if_rate_limited, CredentialPool, ReplacedKey};
 use crate::provider_profiles;
 use crate::rate_limit::RateLimitTracker;
@@ -38,6 +39,7 @@ use crate::tool_call_args::arguments_value_to_string;
 
 mod redirect_guard;
 mod strict_tool_call;
+mod think_scrubber;
 pub(crate) use redirect_guard::{format_reqwest_error, CROSS_ORIGIN_REDIRECT_ERR_LOWER};
 
 struct ChatRequestParams<'a> {

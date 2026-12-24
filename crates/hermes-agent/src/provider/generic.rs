@@ -382,7 +382,7 @@ impl GenericProvider {
         profile: Option<&str>,
         extra_body: Option<&Value>,
         request_extra_body: Option<&Value>,
-    ) -> Value {
+    ) -> Vec<Value> {
         let model_supports_vision =
             Self::supports_multimodal_tool_results(profile, effective_model, extra_body);
         // The model on the wire once `chat_request_body` merges `request_extra_body`.
@@ -407,7 +407,7 @@ impl GenericProvider {
             }
             out.push(api_msg);
         }
-        Value::Array(out)
+        out
     }
 
     fn decode_multimodal_content(
@@ -503,6 +503,8 @@ impl GenericProvider {
             extra_body,
             request_extra_body.as_ref(),
         );
+        think_scrubber::drop_refused_reasoning(&self.base_url, &mut api_messages);
+        let mut api_messages = Value::Array(api_messages);
         provider_profiles::normalize_messages_for_profile(profile, &mut api_messages);
         let mut body = serde_json::json!({
             "model": effective_model,
@@ -956,8 +958,9 @@ impl LlmProvider for GenericProvider {
         );
         self.capture_nous_credits_headers(resp.headers());
 
+        let joins = asks_for_rest(messages);
         if let Some(limit) = self.completion_response_limit {
-            return parse_openai_response(&bounded_completion_response(resp, limit).await?);
+            return parse_openai_response(&bounded_completion_response(resp, limit).await?, joins);
         }
         if !resp.status().is_success() {
             let status = resp.status();
@@ -972,7 +975,7 @@ impl LlmProvider for GenericProvider {
             .await
             .map_err(|e| AgentError::LlmApi(format!("Failed to parse response: {e}")))?;
 
-        parse_openai_response(&resp_json)
+        parse_openai_response(&resp_json, joins)
     }
 
     fn chat_completion_stream(
