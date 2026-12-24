@@ -94,7 +94,11 @@ pub use workspace_delegation::{
 
 // Re-export rate limiting, credential pool, and fallback chain
 pub use credential_pool::CredentialPool;
-pub use fallback::FallbackChain;
+pub use fallback::{
+    DefaultCapabilityLookup, FallbackCandidate, FallbackCandidateSource, FallbackChain,
+    FallbackPolicy, FallbackRejection, FallbackRequestRequirements, FreeTierPolicy,
+    ModelCapabilityLookup, ModelCapabilityProfile, StaticCapabilityLookup, UnknownCapabilityPolicy,
+};
 pub use oauth::{OAuthManager, OAuthToken, TokenFetcher};
 pub use rate_limit::RateLimitTracker;
 

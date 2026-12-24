@@ -21,7 +21,7 @@
       "id": "http_5xx_exhaust_then_fallback",
       "seed": 1002,
       "max_retries": 1,
-      "fallback_model": "openrouter:backup-model",
+      "fallback_model": "nous:backup-model",
       "steps": [
         { "kind": "http_5xx", "message": "API error 500 upstream gateway unavailable" },
         { "kind": "http_5xx", "message": "API error 502 upstream retryable" },
@@ -45,7 +45,7 @@
       ],
       "expected": {
         "outcome": "error",
-        "attempts": 3,
+        "attempts": 2,
         "fallback_calls": 0,
         "error_contains": "rate limit"
       }
@@ -88,6 +88,7 @@
       "max_retries": 0,
       "fallback_model": null,
       "include_tool_schema": true,
+      "allow_tool_stripping": true,
       "steps": [
         { "kind": "malformed_tool_payload", "message": "Provider returned error: This request is not valid because tools payload is invalid" },
         { "kind": "success", "message": "ok-no-tools-retry-recovered" }

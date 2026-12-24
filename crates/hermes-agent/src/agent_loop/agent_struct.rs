@@ -41,12 +41,26 @@ pub struct AgentLoop {
     last_turn_meter: Arc<Mutex<Option<crate::resource_meter::TurnResourceMeter>>>,
     /// Cached formatted skill index invalidated whenever `skills_index_desc_limit` or skills change.
     skill_index_cache: Arc<Mutex<hermes_skills::SkillIndexCache>>,
+    /// Dropped when the last clone of this parent loop goes away, so detached
+    /// subagents observe parent drop and terminate.
+    pub(crate) liveness: Arc<()>,
     /// Rapid-refill guard over automatic compaction (per agent, so a rebuilt agent starts unarmed).
     compaction_refill_watch: Mutex<RefillWatch>,
+    /// Policy governing capability and `:free`-tier eligibility for fallback candidates.
+    fallback_policy: crate::fallback::FallbackPolicy,
+    /// Optional capability lookup override for fallback policy evaluation.
+    fallback_capability_lookup: Option<Arc<dyn crate::fallback::ModelCapabilityLookup>>,
+}
+
+#[derive(Debug, Clone)]
+struct GuardTarget {
+    candidate: crate::fallback::FallbackCandidate,
+    use_route: bool,
 }
 
 #[derive(Debug, Clone)]
 struct TurnRuntimeRoute {
+    guard: Option<GuardTarget>,
     model: String,
     provider: Option<String>,
     base_url: Option<String>,
@@ -61,4 +75,3 @@ struct TurnRuntimeRoute {
     routing_reason: Option<String>,
     signature: TurnRouteSignature,
 }
-

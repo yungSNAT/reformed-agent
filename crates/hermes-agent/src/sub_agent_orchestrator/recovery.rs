@@ -241,11 +241,16 @@ fn render_candidates(
             AttemptStep::Resurface => String::new(),
             AttemptStep::FinalAttempt(attempt) => attempts::format_final_attempt_suffix(attempt),
         };
+        let record_id = candidate.record.sub_agent_id.as_str();
+        let child_id = record_id
+            .rsplit_once(".run-")
+            .filter(|(_, run)| uuid::Uuid::parse_str(run).is_ok())
+            .map_or(record_id, |(id, _)| id);
         lines.push(format!(
             "- [{}] {} ({}): {}{}",
             candidate.status,
             defang(&candidate.record.task),
-            candidate.record.sub_agent_id,
+            child_id,
             defang(&outcome),
             suffix
         ));

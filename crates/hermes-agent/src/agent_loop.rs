@@ -95,6 +95,7 @@ include!("agent_loop/methods_oauth_refresh.rs");
 include!("agent_loop/methods_objective_ledger.rs");
 include!("agent_loop/methods_runtime_provider_dispatch.rs");
 include!("agent_loop/methods_runtime_provider.rs");
+include!("agent_loop/fallback_dispatch.rs");
 include!("agent_loop/methods_prompt_llm.rs");
 include!("agent_loop/methods_run_helpers.rs");
 include!("agent_loop/run_core/state.rs");

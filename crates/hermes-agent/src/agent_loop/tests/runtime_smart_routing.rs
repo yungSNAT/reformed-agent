@@ -822,8 +822,8 @@
         config.retry.fallback_model = Some(" fixture:backup ".into());
 
         for (degrade_model, expected) in [
-            (" fixture:cheap ", "fixture:cheap"),
-            (" ", "fixture:backup"),
+            (" fixture:cheap ", Some("fixture:cheap")),
+            (" ", None),
         ] {
             let mut config = config.clone();
             config.cost_guard_degrade_model = Some(degrade_model.into());
@@ -838,9 +838,9 @@
             );
             assert_eq!(
                 agent.resolve_reliability_degrade_model("fixture:primary", None),
-                Some("fixture:backup".into())
+                Some("fixture:Nearby".into())
             );
-            assert_eq!(agent.resolve_cost_degrade_model().as_deref(), Some(expected));
+            assert_eq!(agent.resolve_cost_degrade_model().as_deref(), expected);
         }
     }
 

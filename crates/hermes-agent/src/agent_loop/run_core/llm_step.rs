@@ -56,7 +56,12 @@ impl AgentLoop {
             api_elapsed,
             llm_span,
         );
-        if let Some(capped) = self.check_cost_guard(state, &response.message) {
+        if let Some(capped) = self.check_cost_guard(
+            state,
+            &response.message,
+            &active_model,
+            turn_runtime_route.as_ref(),
+        ) {
             return LlmTurnOutcome::EarlyReturn(Ok(capped));
         }
         LlmTurnOutcome::Response {
@@ -128,10 +133,21 @@ impl AgentLoop {
         {
             return;
         }
-        if let Some(model) =
-            self.resolve_reliability_degrade_model(active_model, turn_runtime_route)
-        {
-            state.forced_runtime_route = Some(self.turn_route_reliability_guard(model.clone()));
+        let requirements = crate::fallback::FallbackRequestRequirements::from_request(
+            state.ctx.get_messages(),
+            &state.tool_schemas,
+        );
+        if let Some(candidate) = self.resolve_reliability_degrade_model_for(
+            active_model,
+            turn_runtime_route,
+            &requirements,
+        ) {
+            let model = candidate.qualified_spec();
+            state.forced_runtime_route = Some(self.turn_route_guard_candidate(
+                &candidate,
+                turn_runtime_route,
+                "reliability_guard",
+            ));
             self.emit_status(
                 "lifecycle",
                 &format!(
@@ -449,14 +465,29 @@ impl AgentLoop {
         &self,
         state: &mut RunLoopState,
         reply_message: &Message,
+        active_model: &str,
+        turn_runtime_route: Option<&TurnRuntimeRoute>,
     ) -> Option<AgentResult> {
         let limit = self.config.max_cost_usd?;
         let total_spent = state.spent_before_run_usd + state.session_cost_usd;
         if !state.cost_warned && total_spent >= limit * self.config.cost_guard_degrade_at_ratio {
             state.cost_warned = true;
             if state.forced_runtime_route.is_none() {
-                if let Some(model) = self.resolve_cost_degrade_model() {
-                    state.forced_runtime_route = Some(self.turn_route_cost_guard(model.clone()));
+                let requirements = crate::fallback::FallbackRequestRequirements::from_request(
+                    state.ctx.get_messages(),
+                    &state.tool_schemas,
+                );
+                if let Some(candidate) = self.resolve_cost_degrade_model_for(
+                    active_model,
+                    turn_runtime_route,
+                    &requirements,
+                ) {
+                    let model = candidate.qualified_spec();
+                    state.forced_runtime_route = Some(self.turn_route_guard_candidate(
+                        &candidate,
+                        turn_runtime_route,
+                        "cost_guard",
+                    ));
                     state.ctx.add_message(Message::system(format!(
                         "Cost guard: session spend is now ${:.4}/${:.4}. Switching to cheaper model `{}`.",
                         total_spent, limit, model

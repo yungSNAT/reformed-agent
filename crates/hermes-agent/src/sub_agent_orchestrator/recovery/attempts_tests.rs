@@ -62,6 +62,29 @@ fn assert_marker(path: &Path, attempts: u32, status: MarkerStatus) {
 }
 
 #[test]
+fn continuation_recovery_displays_the_child_but_acknowledges_the_run() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let session = "continuation";
+    let child = "child.run-resumed";
+    let run = "child.run-resumed.run-82127ce5-1516-47ac-9849-16d1e6467366";
+    write_completed(home, session, child, BASE_TS);
+    write_completed(home, session, run, BASE_TS);
+
+    let (note, ids) = recover(home, session, DEFAULT_LIMIT).unwrap();
+    assert_eq!(note.matches(" (child.run-resumed): ").count(), 2);
+    assert!(ids.iter().any(|id| id == run));
+    mark_delivered(home, session, &HashSet::from([child.to_string()]));
+
+    let (next, ids) = recover(home, session, DEFAULT_LIMIT).unwrap();
+    assert_eq!(ids, [run]);
+    assert!(next.contains(" (child.run-resumed): "));
+    assert_marker(&marker_file(home, session, run), 2, MarkerStatus::Pending);
+    mark_delivered(home, session, &ids.into_iter().collect());
+    assert!(recover(home, session, DEFAULT_LIMIT).is_none());
+}
+
+#[test]
 fn legacy_empty_and_partial_json_markers_deserialize_with_default_attempts() {
     let home = tempfile::tempdir().expect("create tempdir");
     let cases: [(&str, &[u8], u32); 5] = [

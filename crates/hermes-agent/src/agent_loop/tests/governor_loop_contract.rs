@@ -425,16 +425,20 @@ async fn reliability_guard_routes_both_loops_to_backup_after_tool_failures() {
         config.retry.fallback_model = Some(format!("openai:{BACKUP_MODEL}"));
         let notices = Arc::new(std::sync::Mutex::new(Vec::new()));
         let recorded = Arc::clone(&notices);
-        let agent = AgentLoop::new(config, Arc::new(tools), provider.clone()).with_callbacks(
-            AgentCallbacks {
+        let agent = AgentLoop::new(config, Arc::new(tools), provider.clone())
+            .with_fallback_policy(
+                crate::fallback::FallbackPolicy::default().with_unknown_capabilities(
+                    crate::fallback::UnknownCapabilityPolicy::AllowUnknown,
+                ),
+            )
+            .with_callbacks(AgentCallbacks {
                 status_callback: Some(Arc::new(move |kind, message| {
                     if kind == "lifecycle" && message.starts_with("Reliability guard switching") {
                         recorded.lock().unwrap().push(message.to_owned());
                     }
                 })),
                 ..Default::default()
-            },
-        );
+            });
         let input = vec![Message::user("Try the fixture tool.")];
         let result = if streaming {
             agent

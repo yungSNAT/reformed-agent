@@ -110,7 +110,11 @@ impl AgentLoop {
         }
         let canonical = hermes_core::tool_schema::canonical_tool_name(&tc.function.name);
         if self.tool_registry.get(canonical).is_some() {
-            tracing::info!("Resolved v1.0 tool name '{}' → '{}'", tc.function.name, canonical);
+            tracing::info!(
+                "Resolved v1.0 tool name '{}' → '{}'",
+                tc.function.name,
+                canonical
+            );
             tc.function.name = canonical.to_string();
             return true;
         }
@@ -225,11 +229,41 @@ impl AgentLoop {
         }
     }
 
-    fn turn_route_cost_guard(&self, model: String) -> TurnRuntimeRoute {
-        let pri = self.primary_runtime_snapshot();
-        let mut sig = pri.to_signature();
-        sig.model = model.clone();
+    fn turn_route_guard_candidate(
+        &self,
+        cand: &crate::fallback::FallbackCandidate,
+        active: Option<&TurnRuntimeRoute>,
+        reason: &str,
+    ) -> TurnRuntimeRoute {
+        let inherited = active.filter(|rt| self.route_matches_candidate(rt, cand));
+        let mut route = inherited
+            .cloned()
+            .unwrap_or_else(|| self.primary_guard_route(cand.qualified_spec(), reason));
+        let same_primary = crate::fallback::runtime_provider_identity(&cand.provider)
+            == crate::fallback::runtime_provider_identity(
+                route.signature.provider.as_deref().unwrap_or("openai"),
+            );
+        if inherited.is_none() && !same_primary {
+            route.credential_pool = None;
+            route.credential_pool_fallback = false;
+        }
+        route.guard = Some(GuardTarget {
+            candidate: cand.clone(),
+            use_route: inherited.is_some() || same_primary,
+        });
+        route.model = cand.qualified_spec();
+        route.provider = Some(cand.provider.clone());
+        route.signature.model.clone_from(&route.model);
+        route.signature.provider.clone_from(&route.provider);
+        route.routing_reason = Some(reason.to_string());
+        route
+    }
+
+    fn primary_guard_route(&self, model: String, reason: &str) -> TurnRuntimeRoute {
+        let mut signature = self.primary_runtime_snapshot().to_signature();
+        signature.model.clone_from(&model);
         TurnRuntimeRoute {
+            guard: None,
             model,
             provider: None,
             base_url: None,
@@ -240,29 +274,19 @@ impl AgentLoop {
             credential_pool: self.primary_credential_pool.clone(),
             credential_pool_fallback: true,
             route_label: None,
-            routing_reason: Some("cost_guard".to_string()),
-            signature: sig,
+            routing_reason: Some(reason.to_string()),
+            signature,
         }
     }
 
+    #[cfg(test)]
+    fn turn_route_cost_guard(&self, model: String) -> TurnRuntimeRoute {
+        self.primary_guard_route(model, "cost_guard")
+    }
+
+    #[cfg(test)]
     fn turn_route_reliability_guard(&self, model: String) -> TurnRuntimeRoute {
-        let pri = self.primary_runtime_snapshot();
-        let mut sig = pri.to_signature();
-        sig.model = model.clone();
-        TurnRuntimeRoute {
-            model,
-            provider: None,
-            base_url: None,
-            api_key_env: None,
-            api_mode: None,
-            command: None,
-            args: Vec::new(),
-            credential_pool: self.primary_credential_pool.clone(),
-            credential_pool_fallback: true,
-            route_label: None,
-            routing_reason: Some("reliability_guard".to_string()),
-            signature: sig,
-        }
+        self.primary_guard_route(model, "reliability_guard")
     }
 
     /// A route or child that brings its own base URL or key is a runtime
@@ -514,6 +538,7 @@ impl AgentLoop {
                 }
                 let cheap = self.config.smart_model_routing.cheap_model.as_ref()?;
                 Some(TurnRuntimeRoute {
+                    guard: None,
                     model,
                     provider: Some(runtime.provider.clone()),
                     base_url: runtime.base_url.clone(),
@@ -539,21 +564,108 @@ impl AgentLoop {
         }
     }
 
+    /// Reference USD cost for 1M prompt + 1M completion tokens on `(provider, model)`.
+    /// Returns `Some(0.0)` for `:free` models and `None` when pricing is unavailable.
+    fn reference_model_cost_usd(provider: &str, model: &str, is_free: bool) -> Option<f64> {
+        if is_free {
+            return Some(0.0);
+        }
+        let probe = UsageStats {
+            prompt_tokens: 1_000_000,
+            completion_tokens: 1_000_000,
+            ..Default::default()
+        };
+        let cfg = AgentConfig {
+            provider: Some(provider.to_string()),
+            ..Default::default()
+        };
+        estimate_usage_cost_usd(&probe, model, &cfg)
+    }
+
     /// Resolve the model used for automatic degradation when nearing
-    /// `max_cost_usd`.
+    /// `max_cost_usd` under the given request requirements.
+    fn resolve_cost_degrade_model_for(
+        &self,
+        active_model: &str,
+        route: Option<&TurnRuntimeRoute>,
+        reqs: &crate::fallback::FallbackRequestRequirements,
+    ) -> Option<crate::fallback::FallbackCandidate> {
+        let default_provider = self.config.provider.as_deref().unwrap_or("openai");
+        let active_provider = route
+            .and_then(|r| r.provider.as_deref())
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                self.parse_model_spec_for_loop(default_provider, active_model)
+                    .provider
+            });
+        let active_spec = self.parse_model_spec_for_loop(active_provider.as_str(), active_model);
+        let active_key =
+            crate::fallback::model_dedup_key(active_provider.as_str(), &active_spec.model);
+        let active_spec_key =
+            crate::fallback::model_dedup_key(&active_spec.provider, &active_spec.model);
+        let known = self.known_runtime_provider_names();
+        let mut raw = Vec::new();
+        let mut explicit_cost_guard_key = None;
+        if let Some(ref degrade) = self.config.cost_guard_degrade_model {
+            if let Some(cand) = crate::fallback::FallbackCandidate::parse(
+                degrade,
+                active_provider.as_str(),
+                &known,
+                crate::fallback::FallbackCandidateSource::ExplicitSingleton,
+            ) {
+                explicit_cost_guard_key = Some(cand.dedup_key());
+                raw.push(cand);
+            }
+        }
+        raw.extend(self.collect_configured_fallback_candidates(active_provider.as_str()));
+        if let Some(builtin) = Self::builtin_degrade_model(active_provider.as_str(), active_model) {
+            if let Some(cand) = crate::fallback::FallbackCandidate::parse(
+                &builtin,
+                active_provider.as_str(),
+                &known,
+                crate::fallback::FallbackCandidateSource::Dynamic,
+            ) {
+                raw.push(cand);
+            }
+        }
+        raw.retain(|cand| cand.dedup_key() != active_spec_key);
+        let (accepted, _) = crate::fallback::filter_fallback_candidates(
+            raw,
+            &active_key,
+            reqs,
+            &self.fallback_policy,
+            self.fallback_lookup(),
+        );
+        let active_cost = Self::reference_model_cost_usd(
+            active_provider.as_str(),
+            &active_spec.model,
+            active_spec.is_free,
+        );
+        accepted.into_iter().find(|cand| {
+            let cand_cost =
+                Self::reference_model_cost_usd(&cand.provider, &cand.model, cand.is_free);
+            match (active_cost, cand_cost) {
+                (Some(a), Some(c)) => c < a,
+                _ => {
+                    explicit_cost_guard_key
+                        .as_ref()
+                        .is_some_and(|key| key == &cand.dedup_key())
+                        && !active_spec.is_free
+                }
+            }
+        })
+    }
+
+    #[cfg(test)]
     fn resolve_cost_degrade_model(&self) -> Option<String> {
-        if let Some(ref m) = self.config.cost_guard_degrade_model {
-            if !m.trim().is_empty() {
-                return Some(m.trim().to_string());
-            }
-        }
-        if let Some(ref m) = self.config.retry.fallback_model {
-            if !m.trim().is_empty() {
-                return Some(m.trim().to_string());
-            }
-        }
-        let (primary_provider, _) = self.extract_provider_and_model(self.config.model.as_str());
-        Self::builtin_degrade_model(primary_provider.as_str(), self.config.model.as_str())
+        let plain = crate::fallback::FallbackRequestRequirements {
+            requires_tools: false,
+            requires_vision: false,
+        };
+        self.resolve_cost_degrade_model_for(self.config.model.as_str(), None, &plain)
+            .map(|cand| cand.qualified_spec())
     }
 
     const BUILTIN_DEGRADE_MODEL: &'static str = "openai:gpt-4o-mini";
@@ -568,83 +680,67 @@ impl AgentLoop {
     /// a turn, or its credential, to a provider the configuration did not
     /// select (a custom endpoint keeps its turns unless a fallback is set).
     fn builtin_degrade_model(active_provider: &str, active_model: &str) -> Option<String> {
-        if active_provider.trim().eq_ignore_ascii_case("openai")
-            && !active_model
-                .trim()
-                .eq_ignore_ascii_case(Self::BUILTIN_DEGRADE_MODEL)
-        {
+        let is_openai =
+            crate::provider_profiles::normalize_runtime_provider_name(active_provider) == "openai";
+        let trimmed = active_model.trim();
+        let already_target = trimmed.eq_ignore_ascii_case(Self::BUILTIN_DEGRADE_MODEL)
+            || trimmed.eq_ignore_ascii_case("gpt-4o-mini");
+        if is_openai && !already_target {
             Some(Self::BUILTIN_DEGRADE_MODEL.to_string())
         } else {
             None
         }
     }
 
-    fn resolve_reliability_degrade_model(
+    fn resolve_reliability_degrade_model_for(
         &self,
         active_model: &str,
         route: Option<&TurnRuntimeRoute>,
-    ) -> Option<String> {
-        if let Some(ref fallback) = self.config.retry.fallback_model {
-            if !fallback.trim().is_empty() && !fallback.eq_ignore_ascii_case(active_model) {
-                return Some(fallback.trim().to_string());
-            }
-        }
-        // The provider this turn addresses, resolved as the LLM call resolves it.
-        let (inferred_provider, active_model_id) = self.extract_provider_and_model(active_model);
+        reqs: &crate::fallback::FallbackRequestRequirements,
+    ) -> Option<crate::fallback::FallbackCandidate> {
+        let default_provider = self.config.provider.as_deref().unwrap_or("openai");
+        let active_spec = self.parse_model_spec_for_loop(default_provider, active_model);
         let active_provider = route
             .and_then(|r| r.provider.as_deref())
             .map(str::trim)
             .filter(|p| !p.is_empty())
             .map(str::to_string)
-            .unwrap_or(inferred_provider);
-        if let Some(candidate) =
-            preferred_tool_payload_fallback_model(active_provider.as_str(), active_model_id)
-        {
-            let normalized = if candidate.contains(':') {
-                candidate
-            } else {
-                format!("{}:{}", active_provider, candidate)
-            };
-            if !normalized.eq_ignore_ascii_case(active_model) {
-                return Some(normalized);
-            }
-        }
-        Self::builtin_degrade_model(active_provider.as_str(), active_model)
+            .unwrap_or(active_spec.provider);
+        self.resolve_policy_failover_candidates(active_model, active_provider.as_str(), reqs)
+            .into_iter()
+            .next()
     }
 
-    fn resolve_retry_failover_chain(&self, active_model: &str) -> Vec<String> {
-        let mut out = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        let active_lc = active_model.trim().to_ascii_lowercase();
-
-        let mut push_candidate = |candidate: &str| {
-            let trimmed = candidate.trim();
-            if trimmed.is_empty() {
-                return;
-            }
-            let normalized = trimmed.to_ascii_lowercase();
-            if normalized == active_lc {
-                return;
-            }
-            if seen.insert(normalized) {
-                out.push(trimmed.to_string());
-            }
+    #[cfg(test)]
+    fn resolve_reliability_degrade_model(
+        &self,
+        active_model: &str,
+        route: Option<&TurnRuntimeRoute>,
+    ) -> Option<String> {
+        let plain = crate::fallback::FallbackRequestRequirements {
+            requires_tools: false,
+            requires_vision: false,
         };
+        self.resolve_reliability_degrade_model_for(active_model, route, &plain)
+            .map(|cand| cand.qualified_spec())
+    }
 
-        for model in &self.config.retry.fallback_models {
-            push_candidate(model);
-        }
-        if let Some(ref fallback) = self.config.retry.fallback_model {
-            push_candidate(fallback);
-        }
-        match self.resolve_reliability_degrade_model(active_model, None) {
-            Some(dynamic) => push_candidate(&dynamic),
-            // Failover sends these model names to the primary runtime, so the
-            // built-in model stays a last resort whatever the provider.
-            None => push_candidate(Self::BUILTIN_DEGRADE_MODEL),
-        }
-
-        out
+    #[cfg(test)]
+    fn resolve_retry_failover_chain(&self, active_model: &str) -> Vec<String> {
+        let default_provider = self.config.provider.as_deref().unwrap_or("openai");
+        let active_spec = self.parse_model_spec_for_loop(default_provider, active_model);
+        let plain_reqs = crate::fallback::FallbackRequestRequirements {
+            requires_tools: false,
+            requires_vision: false,
+        };
+        self.resolve_policy_failover_candidates(
+            active_model,
+            active_spec.provider.as_str(),
+            &plain_reqs,
+        )
+        .into_iter()
+        .map(|cand| cand.raw)
+        .collect()
     }
 
     /// The reply that took the spend to the cap is paid for: keep its text, without the tool
@@ -843,6 +939,20 @@ impl AgentLoop {
                         continue;
                     }
                 };
+                let turn = crate::sub_agent_orchestrator::live_control::ParentTurn {
+                    tool_schemas,
+                    max_depth: max_delegate_depth,
+                    budget_remaining_usd: parent_budget_remaining_usd,
+                };
+                if let Some(control) = orch.live_control(&parsed, turn) {
+                    let output = tracing::Instrument::instrument(control, orch_span.clone()).await;
+                    otel_genai::record_tool_outcome(&orch_span, output.is_err());
+                    orchestrated.push(match output {
+                        Ok(text) => ToolResult::ok(&tc.id, text),
+                        Err(error) => ToolResult::err(&tc.id, error),
+                    });
+                    continue;
+                }
                 let task = parsed
                     .get("task")
                     .and_then(|v| v.as_str())
@@ -1080,46 +1190,44 @@ impl AgentLoop {
             .unwrap_or_else(|| normalize_delegate_depth(self.config.max_delegate_depth))
     }
 
-    /// Cap concurrent delegate_task calls based on config.
-    fn cap_delegates(&self, tool_calls: &mut Vec<ToolCall>) {
-        if delegation_spawning_paused() {
-            let delegate_count = tool_calls
-                .iter()
-                .filter(|tc| tc.function.name == "delegate_task")
-                .count();
-            if delegate_count > 0 {
-                tracing::warn!(
-                    "Dropping {} delegate_task call(s): delegation spawning is paused",
-                    delegate_count
-                );
-                tool_calls.retain(|tc| tc.function.name != "delegate_task");
+    /// Cap the `delegate_task` calls that start a child run: none while
+    /// delegation spawning is paused, otherwise `max_concurrent_delegates`.
+    /// With an orchestrator, `list`, `steer` and `stop` act on children
+    /// already running and always pass (see
+    /// [`crate::sub_agent_orchestrator::live_control::starts_run`]).
+    pub(crate) fn cap_delegates(&self, tool_calls: &mut Vec<ToolCall>) {
+        let paused = delegation_spawning_paused();
+        let limit = if paused {
+            0
+        } else {
+            self.config.max_concurrent_delegates
+        };
+        let unmanaged = self.sub_agent_orchestrator.is_none();
+        let mut started = self
+            .sub_agent_orchestrator
+            .as_ref()
+            .map_or(0u32, |orch| orch.running_children_count());
+        tool_calls.retain(|tc| {
+            let starts_run = tc.function.name == "delegate_task"
+                && (unmanaged
+                    || crate::sub_agent_orchestrator::live_control::starts_run(
+                        &tc.function.arguments,
+                    ));
+            if !starts_run {
+                return true;
             }
-            return;
-        }
-        let delegate_count = tool_calls
-            .iter()
-            .filter(|tc| tc.function.name == "delegate_task")
-            .count() as u32;
-        if delegate_count > self.config.max_concurrent_delegates {
-            tracing::warn!(
-                "Capping delegate_task calls from {} to {}",
-                delegate_count,
-                self.config.max_concurrent_delegates
-            );
-            let mut kept_delegates = 0u32;
-            tool_calls.retain(|tc| {
-                if tc.function.name == "delegate_task" {
-                    if kept_delegates < self.config.max_concurrent_delegates {
-                        kept_delegates += 1;
-                        true
-                    } else {
-                        false
-                    }
-                } else {
-                    true
-                }
-            });
-        }
+            started += 1;
+            if started > limit {
+                tracing::warn!(
+                    paused,
+                    limit,
+                    "Dropping delegate_task call {}: it would start a child run beyond the limit",
+                    tc.id
+                );
+                return false;
+            }
+            true
+        });
     }
 
     fn emit_background_review_metrics(&self, turn: u32, ctx: &ContextManager) {
