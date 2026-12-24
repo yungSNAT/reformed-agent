@@ -647,7 +647,8 @@ mod unix {
                 whatsapp["business_account_id"].as_str(),
                 Some("fixture-business")
             );
-            assert_eq!(whatsapp["access_token"].as_str(), Some(access));
+            assert_eq!(whatsapp["token"].as_str(), Some(access));
+            assert!(whatsapp.get("access_token").is_none(), "{whatsapp:?}");
 
             let result = cli("status").assert().success();
             let stdout = String::from_utf8_lossy(&result.get_output().stdout);

@@ -335,6 +335,15 @@ async fn whatsapp_status_and_art(home: &Path) {
         )
         .unwrap();
     handle_cli_whatsapp(Some("status".into())).await.unwrap();
+    let legacy: serde_yaml::Value =
+        serde_yaml::from_str("token: '  '\naccess_token: ' legacy-tok '\n").unwrap();
+    assert_eq!(whatsapp_status_token(&legacy), Some("legacy-tok"));
+    let both: serde_yaml::Value =
+        serde_yaml::from_str("token: ' new-tok '\naccess_token: 'legacy-tok'\n").unwrap();
+    assert_eq!(whatsapp_status_token(&both), Some("new-tok"));
+    let neither: serde_yaml::Value =
+        serde_yaml::from_str("token: '  '\naccess_token: ''\n").unwrap();
+    assert_eq!(whatsapp_status_token(&neither), None);
     handle_cli_whatsapp(Some("bogus".into())).await.unwrap();
     render_qr_to_terminal("");
     render_qr_to_terminal("aabbababxx");
@@ -668,6 +677,11 @@ async fn isolated_worker() {
                 .expect(1)
                 .mount(&server)
                 .await;
+            std::fs::write(
+                home.join("config.yaml"),
+                "platforms:\n  whatsapp:\n    access_token: old-fixture-token\n",
+            )
+            .unwrap();
             whatsapp_setup_with_base(&server.uri()).await.unwrap();
             let saved = std::fs::read_to_string(home.join("config.yaml")).unwrap();
             let parsed: serde_yaml::Value = serde_yaml::from_str(&saved).unwrap();
