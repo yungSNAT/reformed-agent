@@ -222,36 +222,40 @@ fn maybe_open_browser(url: &str, enabled: bool) {
     }
 }
 
-fn parse_code_from_manual_input(raw: &str) -> Option<String> {
+/// The code in what the user pasted: the code itself, or an address, with or without its scheme,
+/// or its query, whose `state` must then be the one this sign-in sent.
+fn parse_code_from_manual_input(
+    raw: &str,
+    expected_state: &str,
+) -> Result<Option<String>, AgentError> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
+    let address = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        trimmed.to_string()
+    } else if let Some((_, query)) = trimmed.split_once('?') {
+        format!("http://localhost/?{query}")
+    } else {
+        return Ok((!trimmed.is_empty()).then(|| trimmed.to_string()));
+    };
+    let Ok(parsed) = reqwest::Url::parse(&address) else {
+        return Ok(None);
+    };
+    let param = |name: &str| {
+        parsed
+            .query_pairs()
+            .filter(|(key, _)| key == name)
+            .map(|(_, value)| value.trim().to_string())
+            .find(|value| !value.is_empty())
+    };
+    let Some(code) = param("code") else {
+        return Ok(None);
+    };
+    if param("state").as_deref() != Some(expected_state) {
+        return Err(AgentError::AuthFailed(
+            "The pasted address is not from this Google sign-in (state mismatch). Start again and paste the new address."
+                .into(),
+        ));
     }
-    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-        let parsed = reqwest::Url::parse(trimmed).ok()?;
-        for (k, v) in parsed.query_pairs() {
-            if k == "code" {
-                let code = v.trim().to_string();
-                if !code.is_empty() {
-                    return Some(code);
-                }
-            }
-        }
-        return None;
-    }
-    if let Some(query) = trimmed.strip_prefix('?') {
-        let parsed = reqwest::Url::parse(&format!("http://localhost/?{}", query)).ok()?;
-        for (k, v) in parsed.query_pairs() {
-            if k == "code" {
-                let code = v.trim().to_string();
-                if !code.is_empty() {
-                    return Some(code);
-                }
-            }
-        }
-        return None;
-    }
-    Some(trimmed.to_string())
+    Ok(Some(code))
 }
 
 fn prompt_line_blocking(prompt: &str) -> Result<String, AgentError> {
@@ -344,37 +348,38 @@ fn wait_for_gemini_oauth_callback(
                             state = Some(value);
                         }
                     } else if k == "error" {
-                        let value = v.trim().to_string();
+                        // Printed in the terminal, so without its control characters.
+                        let value: String = v.chars().filter(|c| !c.is_control()).collect();
+                        let value = value.trim().to_string();
                         if !value.is_empty() {
                             error = Some(value);
                         }
                     }
                 }
-                // Google's documented error reply carries no `state`. Only a different
-                // state may replace the provider's reason with a mismatch.
-                let state_matches = state
-                    .as_deref()
-                    .map_or(error.is_some(), |value| value == expected_state);
-                if !state_matches {
-                    respond_oauth_callback(
-                        &mut stream,
-                        "400 Bad Request",
-                        &crate::lumio::error_page("State mismatch"),
-                    );
-                    return Err(AgentError::AuthFailed(
-                        "Google OAuth callback state mismatch".into(),
-                    ));
-                }
+                // Google returns the state when access is denied too. The browser shows an error
+                // without it, but only this sign-in's own reply ends the wait.
+                let state_matches = state.as_deref() == Some(expected_state);
                 if let Some(err) = error {
                     respond_oauth_callback(
                         &mut stream,
                         "400 Bad Request",
                         &crate::lumio::error_page(&format!("Google sign-in failed: {err}")),
                     );
+                    if !state_matches {
+                        continue;
+                    }
                     return Err(AgentError::AuthFailed(format!(
                         "Google OAuth authorization failed: {}",
                         err
                     )));
+                }
+                if !state_matches {
+                    respond_oauth_callback(
+                        &mut stream,
+                        "400 Bad Request",
+                        &crate::lumio::error_page("State mismatch"),
+                    );
+                    continue;
                 }
                 if let Some(code) = code {
                     respond_oauth_callback(
@@ -644,6 +649,7 @@ fn resolve_gemini_project_id_from_env() -> Option<String> {
 
 fn resolve_gemini_oauth_code<F>(
     callback_code: Option<String>,
+    expected_state: &str,
     prompt: F,
 ) -> Result<String, AgentError>
 where
@@ -655,7 +661,7 @@ where
             println!();
             println!("OAuth callback timed out. Paste the full callback URL or the code value:");
             let raw = prompt("Callback URL or code: ")?;
-            parse_code_from_manual_input(&raw).ok_or_else(|| {
+            parse_code_from_manual_input(&raw, expected_state)?.ok_or_else(|| {
                 AgentError::AuthFailed(
                     "No Google OAuth authorization code provided. Aborting.".into(),
                 )
@@ -722,7 +728,7 @@ pub async fn login_google_gemini_cli_oauth(
 
     let callback_code =
         wait_for_gemini_oauth_callback(&listener, &state_token, GEMINI_CALLBACK_WAIT_SECS)?;
-    let code = resolve_gemini_oauth_code(callback_code, prompt_line_blocking)?;
+    let code = resolve_gemini_oauth_code(callback_code, &state_token, prompt_line_blocking)?;
 
     let client = reqwest::Client::builder()
         .user_agent(format!("reformed-agent/{}", env!("CARGO_PKG_VERSION")))

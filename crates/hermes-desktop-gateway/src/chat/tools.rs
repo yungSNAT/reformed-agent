@@ -41,7 +41,9 @@
 //! run and finishing them afterwards in call order; a call's `tool_id` pairs its 2 events by name
 //! in that order. No `duration_s` is sent: a finish is reported only when the whole batch ends.
 //! A call the turn started and never finished (stopped before it ran, or dropped whilst it ran)
-//! gets a `tool.complete` with an `error` when the turn ends ([`Unfinished`]).
+//! gets a `tool.complete` with an `error` when the turn ends ([`Unfinished`]). Any other
+//! `tool.complete` has `is_error`, the agent's own verdict on the call: `summary` can be cut
+//! short, so a client cannot always tell from it.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -279,7 +281,7 @@ fn callbacks(turn: &Turn, session: &Arc<LiveSession>, unfinished: &Unfinished) -
             let payload = json!({"tool_id": id, "name": name, "context": context(arguments)});
             start_turn.emit(&start_session, "tool.start", payload, None);
         })),
-        on_tool_complete: Some(Box::new(move |name: &str, result: &str| {
+        on_tool_outcome: Some(Box::new(move |name: &str, result: &str, failed: bool| {
             let id = {
                 let mut running = lock(&running);
                 running
@@ -288,8 +290,8 @@ fn callbacks(turn: &Turn, session: &Arc<LiveSession>, unfinished: &Unfinished) -
                     .and_then(|at| running.remove(at))
                     .map_or_else(&new_id, |(id, _)| id)
             };
-            let payload =
-                json!({"tool_id": id, "name": name, "summary": shown(result, SUMMARY_CHARS)});
+            let payload = json!({"tool_id": id, "name": name, "is_error": failed,
+                "summary": shown(result, SUMMARY_CHARS)});
             end_turn.emit(&end_session, "tool.complete", payload, None);
         })),
         ..AgentCallbacks::default()

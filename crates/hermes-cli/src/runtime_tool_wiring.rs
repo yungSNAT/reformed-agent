@@ -129,6 +129,36 @@ impl Default for StdioClarifyBackend {
     }
 }
 
+/// The answer `HERMES_CLARIFY_AUTO_ANSWER` gives to every question, if it is set.
+fn clarify_auto_answer() -> Option<String> {
+    std::env::var("HERMES_CLARIFY_AUTO_ANSWER")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// Clarify backend for the terminal interface. Its own key reader holds standard input, so a
+/// question read from there would hang and block Ctrl+C. The model asks in its reply instead.
+struct TuiClarifyBackend;
+
+#[async_trait]
+impl ClarifyBackend for TuiClarifyBackend {
+    async fn ask(
+        &self,
+        question: &str,
+        choices: Option<&[String]>,
+    ) -> Result<String, hermes_core::ToolError> {
+        if clarify_auto_answer().is_some() {
+            return StdioClarifyBackend.ask(question, choices).await;
+        }
+        Err(hermes_core::ToolError::ExecutionFailed(
+            "The terminal interface cannot show a clarify question. Ask it in your reply, with \
+             any choices, and end your turn. The user answers in the next message."
+                .to_string(),
+        ))
+    }
+}
+
 #[async_trait]
 impl ClarifyBackend for StdioClarifyBackend {
     async fn ask(
@@ -137,10 +167,7 @@ impl ClarifyBackend for StdioClarifyBackend {
         choices: Option<&[String]>,
     ) -> Result<String, hermes_core::ToolError> {
         let choices_vec = choices.map(|c| c.to_vec()).unwrap_or_default();
-        let auto_answer = std::env::var("HERMES_CLARIFY_AUTO_ANSWER")
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
+        let auto_answer = clarify_auto_answer();
 
         if auto_answer.is_some() || !std::io::stdin().is_terminal() {
             let answer = auto_answer
@@ -233,8 +260,16 @@ fn read_clarify_answer(
 
 /// Replace `clarify` signal backend with a stdio-backed clarify flow.
 pub fn wire_stdio_clarify_backend(tool_registry: &Arc<ToolRegistry>) {
-    let handler: Arc<dyn ToolHandler> =
-        Arc::new(ClarifyHandler::new(Arc::new(StdioClarifyBackend::new())));
+    wire_clarify_backend(tool_registry, Arc::new(StdioClarifyBackend::new()));
+}
+
+/// Replace `clarify` signal backend with the terminal interface's, which never reads its input.
+pub(crate) fn wire_tui_clarify_backend(tool_registry: &Arc<ToolRegistry>) {
+    wire_clarify_backend(tool_registry, Arc::new(TuiClarifyBackend));
+}
+
+fn wire_clarify_backend(tool_registry: &Arc<ToolRegistry>, backend: Arc<dyn ClarifyBackend>) {
+    let handler: Arc<dyn ToolHandler> = Arc::new(ClarifyHandler::new(backend));
     register_runtime_tool(
         tool_registry,
         "clarify",
@@ -817,6 +852,21 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(&out).expect("json output");
         assert_eq!(parsed["answer"], "from-env");
         std::env::remove_var("HERMES_CLARIFY_AUTO_ANSWER");
+
+        let registry = Arc::new(ToolRegistry::new());
+        let question = serde_json::json!({"question": "Pick", "choices": ["yes"]});
+        wire_stdio_clarify_backend(&registry);
+        let stdio = registry.dispatch_async("clarify", question.clone()).await;
+        let stdio: serde_json::Value = serde_json::from_str(&stdio).expect("stdio clarify json");
+        assert_eq!(stdio["source"], "non_interactive_fallback");
+        assert_eq!(stdio["answer"], "yes");
+
+        wire_tui_clarify_backend(&registry);
+        let tui = registry.dispatch_async("clarify", question).await;
+        assert!(
+            tui.contains("The terminal interface cannot show a clarify question"),
+            "{tui}"
+        );
     }
 
     type StubRequests = Arc<Mutex<Vec<(String, HashMap<String, String>)>>>;

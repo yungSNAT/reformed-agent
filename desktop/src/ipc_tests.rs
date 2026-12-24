@@ -28,7 +28,6 @@ use crate::gateway::GatewayMode;
 use crate::gateway::GatewayStatus;
 use crate::gateway::ValidatedGatewayUrl;
 use crate::markdown::MAX_INPUT_BYTES;
-use crate::markdown::RenderedMarkdown;
 use crate::onboarding::OnboardingStatus;
 use crate::rpc::GatewayNotification;
 use crate::rpc::RpcEvent;
@@ -47,12 +46,11 @@ use crate::sessions::StreamEvent;
 use crate::state::AppInfo;
 use crate::state::AppState;
 use crate::state::FirstFrameAck;
-use crate::state::ThemePreference;
 
 use super::configure_builder;
 use super::forward_rpc_event;
 
-pub(super) fn build_mock_webview(state: AppState) -> tauri::WebviewWindow<MockRuntime> {
+pub(crate) fn build_mock_webview(state: AppState) -> tauri::WebviewWindow<MockRuntime> {
     let app = configure_builder(mock_builder(), state)
         .build(mock_context(noop_assets()))
         .expect("mock tauri app should build");
@@ -131,11 +129,7 @@ fn mock_builder_dispatches_all_core_ipc_commands() {
 
     let info: AppInfo = invoke_ok(&webview, "app_info", json!({}));
     assert_eq!(info.binary, "reformed-desktop");
-    assert_eq!(info.theme, ThemePreference::System);
     assert!(info.attach_gateway);
-
-    let updated: ThemePreference = invoke_ok(&webview, "set_theme", json!({ "theme": "dark" }));
-    assert_eq!(updated, ThemePreference::Dark);
 
     let status: GatewayStatus = invoke_ok(&webview, "gateway_status", json!({}));
     assert_eq!(status.mode, GatewayMode::Attached);
@@ -156,26 +150,7 @@ fn mock_builder_dispatches_all_core_ipc_commands() {
         json!({ "url": "https://example.com" }),
     )
     .expect_err("non-loopback url must fail");
-    assert!(rejected.to_string().contains("loopback"));
-}
-
-#[test]
-fn mock_builder_renders_markdown_and_enforces_size_limit() {
-    let webview = build_mock_webview(AppState::new(false, false, None));
-
-    let rendered: RenderedMarkdown = invoke_ok(
-        &webview,
-        "render_markdown",
-        json!({ "input": "# Hi\n\n[x](javascript:alert(1)) <script>bad</script>" }),
-    );
-    assert!(rendered.html.contains("<h1>Hi</h1>"));
-    assert!(!rendered.html.contains("javascript:"));
-    assert!(!rendered.html.contains("<script>"));
-
-    let oversized = "a".repeat(MAX_INPUT_BYTES + 1);
-    let err = invoke_raw(&webview, "render_markdown", json!({ "input": oversized }))
-        .expect_err("oversized markdown must fail");
-    assert!(err.to_string().contains("byte limit"));
+    assert!(rejected.to_string().contains("on this computer"));
 }
 
 #[test]
@@ -191,12 +166,28 @@ fn mock_builder_handles_first_frame_ready_and_remote_origin_acl() {
     let ack_second: FirstFrameAck = invoke_ok(&smoke, "first_frame_ready", json!({}));
     assert!(!ack_second.will_exit);
 
-    let remote_url = "https://example.com"
+    let remote_url: Url = "https://example.com"
         .parse()
         .expect("remote test url should parse");
-    let err = invoke_with_url(&normal, "app_info", json!({}), remote_url)
-        .expect_err("remote origin must be rejected by Tauri ACL");
-    assert!(err.to_string().contains("not allowed"));
+    // This address would be refused too, so the test never opens a browser.
+    let link = json!({ "address": "file:///etc/passwd" });
+    for (cmd, args) in [("app_info", json!({})), ("open_link", link)] {
+        let err = invoke_with_url(&normal, cmd, args, remote_url.clone())
+            .expect_err("remote origin must be rejected by Tauri ACL");
+        assert!(err.to_string().contains("not allowed"));
+    }
+}
+
+#[test]
+fn open_link_refuses_an_address_that_is_not_for_the_web() {
+    let webview = build_mock_webview(AppState::new(false, false, None));
+    let refused = invoke_raw(
+        &webview,
+        "open_link",
+        json!({ "address": "file:///etc/passwd" }),
+    )
+    .expect_err("only web addresses may open");
+    assert_eq!(refused, json!("Only web links can be opened."));
 }
 
 #[test]
@@ -301,13 +292,17 @@ fn mock_builder_streams_deltas_cancels_turn_and_emits_disconnect() {
     assert!(
         after_drop
             .iter()
-            .any(|ev| matches!(ev, StreamEvent::GatewayDisconnected { .. }))
+            .any(|ev| matches!(ev, StreamEvent::GatewayDisconnected))
     );
     let status: GatewayStatus = invoke_ok(&webview, "gateway_status", json!({}));
     assert_eq!(status.state, "disconnected");
-    assert!(
-        invoke_raw(&webview, "list_sessions", json!({})).is_err(),
-        "genuine disconnect must clear live_client"
+    assert_eq!(
+        status.detail.as_deref(),
+        Some("The connection to the gateway closed.")
+    );
+    assert_eq!(
+        invoke_raw(&webview, "list_sessions", json!({})).expect_err("no live client"),
+        "The app is not connected to a gateway. Try again when it is connected."
     );
 }
 
@@ -322,10 +317,6 @@ fn mock_builder_validates_disconnected_and_malformed_ipc_inputs() {
         ("load_session_history", json!({ "sessionId": "s1" })),
         ("load_session_history", json!({})),
         ("send_message", json!({ "text": "   " })),
-        (
-            "send_message",
-            json!({ "text": "x".repeat(MAX_INPUT_BYTES + 1) }),
-        ),
         ("send_message", json!({ "text": "hi" })),
         ("cancel_turn", json!({ "sessionId": "" })),
         ("cancel_turn", json!({ "sessionId": "s1" })),
@@ -333,6 +324,29 @@ fn mock_builder_validates_disconnected_and_malformed_ipc_inputs() {
     for (cmd, body) in invalid_calls {
         assert!(invoke_raw(&webview, cmd, body).is_err(), "{cmd} must fail");
     }
+
+    let too_long = invoke_raw(
+        &webview,
+        "send_message",
+        json!({ "text": "x".repeat(MAX_INPUT_BYTES + 1) }),
+    )
+    .expect_err("oversized message must be rejected before checking connection")
+    .to_string();
+    assert!(
+        too_long.contains("This message is too long to send."),
+        "{too_long}"
+    );
+    let at_limit = invoke_raw(
+        &webview,
+        "send_message",
+        json!({ "text": "x".repeat(MAX_INPUT_BYTES) }),
+    )
+    .expect_err("disconnected webview still refuses a message at the limit")
+    .to_string();
+    assert!(
+        at_limit.contains("The app is not connected to a gateway."),
+        "{at_limit}"
+    );
 
     let raw_req = InvokeRequest {
         cmd: "list_sessions".to_owned(),
@@ -473,6 +487,8 @@ fn mock_builder_handles_setup_and_session_create_faults() {
             empty_create_id: false,
             ghost_listed_session: true,
             drop_on_resume: false,
+            ignore_submit: false,
+            submitted: None,
             record_at: None,
         },
         false,
@@ -494,6 +510,8 @@ fn mock_builder_handles_setup_and_session_create_faults() {
             empty_create_id: true,
             ghost_listed_session: false,
             drop_on_resume: false,
+            ignore_submit: false,
+            submitted: None,
             record_at: None,
         },
         false,

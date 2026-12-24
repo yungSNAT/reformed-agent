@@ -185,7 +185,10 @@ fn a_reason_leaves_out_only_the_error_code() {
         message: "unknown provider".to_owned(),
     };
     assert_eq!(reason(refused), "unknown provider");
-    assert_eq!(reason(RpcError::Timeout), "Gateway request timed out");
+    assert_eq!(
+        reason(RpcError::Timeout),
+        "The gateway did not answer in time."
+    );
 }
 
 #[test]

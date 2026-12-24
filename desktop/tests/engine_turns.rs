@@ -1,0 +1,255 @@
+//! Real-engine turns: a message from the window to the real gateway, closed whilst the reply
+//! streams and opened again. The model's requests and the tool's effects are counted, so a
+//! message sent twice fails here.
+//!
+//! Finds the engine as `engine_real.rs` does.
+
+use std::env;
+use std::path::Path;
+use std::process::Command;
+use std::process::Stdio;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::thread;
+use std::time::Duration;
+use std::time::Instant;
+
+use serde_json::json;
+use tauri::App;
+use tauri::Listener;
+use tauri::WebviewWindow;
+use tauri::test::MockRuntime;
+use tempfile::TempDir;
+
+use reformed_desktop_tauri::attach;
+use reformed_desktop_tauri::engine;
+use reformed_desktop_tauri::owned;
+use reformed_desktop_tauri::recovery::RecoveryView;
+use reformed_desktop_tauri::sessions::CHAT_STREAM_EVENT;
+use reformed_desktop_tauri::sessions::MessageRole;
+use reformed_desktop_tauri::sessions::SendMessageAck;
+use reformed_desktop_tauri::sessions::SessionHistory;
+use reformed_desktop_tauri::sessions::StreamEvent;
+use reformed_desktop_tauri::state::AppState;
+
+#[path = "support/model.rs"]
+mod model;
+#[path = "support/engine.rs"]
+mod support;
+
+use model::ANSWER;
+use model::Counts;
+use model::Model;
+use model::PREFIX;
+use model::PROMPT;
+use support::ChildGuard;
+use support::Window;
+use support::invoke;
+use support::invoke_raw;
+use support::isolated_config;
+use support::open_owned_window;
+use support::open_window;
+use support::require_or_skip_engine;
+
+const WAIT: Duration = Duration::from_secs(120);
+const PROMPT_LINE: &str = "Your message: Cedar lantern 8129";
+
+fn wait_for(what: &str, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + WAIT;
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        thread::sleep(Duration::from_millis(25));
+    }
+}
+
+type Stream = Arc<Mutex<Vec<StreamEvent>>>;
+
+/// Everything the window is told about its chats from now on.
+fn watch_stream(app: &App<MockRuntime>) -> Stream {
+    let events = Stream::default();
+    let sink = Arc::clone(&events);
+    app.listen(CHAT_STREAM_EVENT, move |event| {
+        let event = serde_json::from_str(event.payload()).expect("a stream event");
+        sink.lock().expect("stream lock").push(event);
+    });
+    events
+}
+
+/// Sends the prompt in a new chat and waits until the window shows the start of the reply.
+fn send_prompt(app: &App<MockRuntime>, webview: &WebviewWindow<MockRuntime>) -> SendMessageAck {
+    let events = watch_stream(app);
+    let body = json!({ "sessionId": null, "text": PROMPT });
+    let ack: SendMessageAck = invoke(webview, "send_message", body);
+    wait_for("the start of the reply", || {
+        let events = events.lock().expect("stream lock");
+        events.iter().any(|event| {
+            matches!(event, StreamEvent::MessageDelta { message_id, delta, .. }
+                if Some(message_id) == ack.admission_id.as_ref() && delta.trim_start() == PREFIX)
+        })
+    });
+    ack
+}
+
+/// Asserts that the window holds back another message until the recorded turn is settled.
+fn assert_sending_is_held(webview: &WebviewWindow<MockRuntime>, session_id: &str) {
+    let body = json!({ "sessionId": session_id, "text": "Another message" });
+    let refused = invoke_raw(webview, "send_message", body).expect_err("the turn is not settled");
+    assert_eq!(
+        refused,
+        "Wait for the previous reply to finish, or dismiss its notice, before you send another message."
+    );
+}
+
+#[test]
+fn a_tool_turn_cut_off_by_closing_the_window_is_reported_and_never_sent_again() {
+    let Some(engine) = require_or_skip_engine() else {
+        return;
+    };
+    let home = TempDir::new().expect("tempdir");
+    let model = Model::serve(home.path(), true);
+    let once = Counts {
+        first_requests: 1,
+        continuations: 1,
+        effects: 1,
+    };
+    let (app, webview, _) = open_owned_window(&engine, home.path());
+    let ack = send_prompt(&app, &webview);
+    let record = home.path().join("desktop-interrupted.json");
+    assert!(record.is_file(), "the turn is recorded before it is sent");
+    assert_eq!(model.counts(), once);
+    owned::shutdown(app.handle());
+
+    for dismissed in [false, true] {
+        let (app, webview, _) = open_owned_window(&engine, home.path());
+        let notice: RecoveryView = invoke(&webview, "recovery_notice", json!({}));
+        assert_eq!(
+            notice.lines[..2],
+            [
+                "The previous reply was interrupted. A tool may already have run.",
+                PROMPT_LINE
+            ]
+        );
+        assert!(notice.dismissible, "{notice:?}");
+        assert_sending_is_held(&webview, &ack.session_id);
+        if dismissed {
+            let left: RecoveryView = invoke(&webview, "dismiss_recovery", json!({}));
+            assert_eq!(left, RecoveryView::default());
+        }
+        assert_eq!(record.exists(), !dismissed);
+        owned::shutdown(app.handle());
+        assert_eq!(model.counts(), once, "reopening sent the message again");
+    }
+}
+
+/// Starts the profile's shared gateway as `reformed gateway run` and waits until it can be joined.
+fn start_shared_gateway(engine: &Path, home: &Path) -> ChildGuard {
+    let config = isolated_config(engine, home, Arc::default());
+    let gateway = Command::new(engine)
+        .args(["gateway", "run", "--quiet"])
+        .env_clear()
+        .envs(engine::child_env(env::vars_os(), home))
+        .envs(config.extra_env)
+        .current_dir(home)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .spawn()
+        .expect("start the shared gateway");
+    let gateway = ChildGuard(gateway);
+    wait_for("the shared gateway", || attach::resolve(home).is_ok());
+    gateway
+}
+
+/// Opens a mock window as `--attach-gateway` does.
+fn open_attached_window(home: &Path) -> Window {
+    let state = AppState::with_home(true, false, None, Some(home.to_path_buf()));
+    open_window(state, owned::start_owned_for_app)
+}
+
+/// The final text of the turn `admission_id`, once the window has it, and whether it was saved.
+fn wait_for_reply(events: &Stream, admission_id: &str) -> (String, bool) {
+    let finished = || {
+        let events = events.lock().expect("stream lock");
+        events.iter().find_map(|event| match event {
+            StreamEvent::MessageComplete {
+                message_id,
+                content,
+                reply_saved,
+                ..
+            } if message_id == admission_id => Some((content.clone(), *reply_saved)),
+            _ => None,
+        })
+    };
+    wait_for("the end of the reply", || finished().is_some());
+    finished().expect("the end of the reply")
+}
+
+/// Asserts that the window shows the message and the reply so far, and waits for the rest.
+fn assert_waiting_for_the_reply(webview: &WebviewWindow<MockRuntime>) {
+    let notice: RecoveryView = invoke(webview, "recovery_notice", json!({}));
+    let streamed = format!("Reply: {PREFIX}");
+    assert_eq!(
+        notice.lines[1..],
+        [
+            PROMPT_LINE,
+            &streamed,
+            "You can send again when the previous reply finishes."
+        ]
+    );
+}
+
+fn assert_saved_once(webview: &WebviewWindow<MockRuntime>, session_id: &str) {
+    let body = json!({ "sessionId": session_id });
+    let saved: SessionHistory = invoke(webview, "load_session_history", body);
+    let saved: Vec<_> = saved
+        .messages
+        .iter()
+        .map(|row| (row.role, row.content.as_str()))
+        .collect();
+    assert_eq!(
+        saved,
+        [
+            (MessageRole::User, PROMPT),
+            (MessageRole::Assistant, ANSWER)
+        ]
+    );
+}
+
+#[test]
+fn a_reopened_window_rejoins_the_turn_that_the_shared_gateway_still_runs() {
+    let Some(engine) = require_or_skip_engine() else {
+        return;
+    };
+    let home = TempDir::new().expect("tempdir");
+    let model = Model::serve(home.path(), false);
+    let once = Counts {
+        first_requests: 1,
+        continuations: 0,
+        effects: 0,
+    };
+    let mut gateway = start_shared_gateway(&engine, home.path());
+    let (app, webview, first) = open_attached_window(home.path());
+    let ack = send_prompt(&app, &webview);
+    let record = home.path().join("desktop-detached.json");
+    assert!(record.is_file(), "the turn is recorded before it is sent");
+    owned::shutdown(app.handle());
+
+    let (app, webview, second) = open_attached_window(home.path());
+    assert_eq!(second.replay_epoch, first.replay_epoch, "the same gateway");
+    let rejoined = second.active_session.expect("the chat that still runs");
+    assert_eq!(rejoined.session_id, ack.session_id);
+    assert!(rejoined.running, "{rejoined:?}");
+    assert_waiting_for_the_reply(&webview);
+    assert_sending_is_held(&webview, &ack.session_id);
+
+    let events = watch_stream(&app);
+    model.release();
+    let admission_id = ack.admission_id.expect("an admission");
+    let reply = wait_for_reply(&events, &admission_id);
+    assert_eq!(reply, (ANSWER.to_owned(), true));
+    assert!(!record.exists(), "a finished turn is no longer recorded");
+    assert_saved_once(&webview, &ack.session_id);
+    owned::shutdown(app.handle());
+    assert_eq!(model.counts(), once);
+    let ended = gateway.0.try_wait().expect("gateway status");
+    assert_eq!(ended, None, "closing a window stopped the shared gateway");
+}

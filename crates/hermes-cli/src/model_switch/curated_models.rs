@@ -107,12 +107,9 @@ const CURATED_PROVIDER_MODELS: &[(&str, &[&str])] = &[
     (
         "deepseek",
         &[
-            "deepseek-chat",
-            "deepseek-reasoner",
+            "deepseek-flash",
             "deepseek-v4-pro",
             "deepseek-v4-flash",
-            "deepseek-v3.2",
-            "deepseek-ai/deepseek-v3-2",
         ],
     ),
     ("xai", &["grok-build-0.1", "grok-4.3", "grok-3-mini"]),
