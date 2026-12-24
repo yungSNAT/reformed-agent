@@ -619,7 +619,12 @@ pub(crate) fn drop_written_default_platform_toolsets(
         return;
     }
     for (platform, defaults) in crate::config::default_platform_toolsets() {
-        if toolsets.get(&platform) == Some(&defaults) {
+        // Those releases gave the command line the full list, not `core`.
+        let written = match platform.as_str() {
+            "cli" | "tui" => vec!["hermes-cli".to_string()],
+            _ => defaults,
+        };
+        if toolsets.get(&platform) == Some(&written) {
             toolsets.remove(&platform);
         }
     }
@@ -1262,6 +1267,7 @@ platform_toolsets:
         for (platform, toolsets) in crate::config::default_platform_toolsets() {
             let toolsets = match platform.as_str() {
                 "telegram" => vec!["web".to_string()],
+                "cli" | "tui" => vec!["hermes-cli".to_string()],
                 _ => toolsets,
             };
             raw.push_str(&format!("  {platform}: [{}]\n", toolsets.join(", ")));
