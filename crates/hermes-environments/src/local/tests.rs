@@ -5,7 +5,7 @@ use tempfile::tempdir;
 
 static ENV_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-fn lock_env() -> std::sync::MutexGuard<'static, ()> {
+pub(crate) fn lock_env() -> std::sync::MutexGuard<'static, ()> {
     ENV_TEST_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
