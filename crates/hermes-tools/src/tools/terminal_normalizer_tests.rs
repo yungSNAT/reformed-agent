@@ -1,4 +1,38 @@
+use std::fmt::Write;
+
 use super::*;
+
+#[test]
+fn stack_frames_survive_a_nonzero_exit_without_error_keywords() {
+    let mut lines: Vec<_> = (0..100).map(|i| format!("processing item {i}")).collect();
+    lines[35] = "at src/main.rs:24".to_owned();
+    let text = lines.join("\n");
+    assert!(normalize_terminal_stream(&text, 1, false).contains("at src/main.rs:24"));
+    assert!(!normalize_terminal_stream(&text, 0, false).contains("at src/main.rs:24"));
+}
+
+#[test]
+fn a_short_progress_rewrite_does_not_need_a_diagnostic_header() {
+    let text = format!("{}\rwarning: unused value\n", "loading ".repeat(20));
+    assert_eq!(
+        normalize_terminal_stream(&text, 0, false),
+        "warning: unused value\n"
+    );
+    let mut at_limit: Vec<_> = (0..HEAD_NORMAL + TAIL_NORMAL)
+        .map(|i| format!("item {i}"))
+        .collect();
+    at_limit[0] = text.trim_end().to_string();
+    let output = normalize_terminal_stream(&at_limit.join("\n"), 0, false);
+    assert!(output.starts_with("warning: unused value\n"));
+}
+
+#[test]
+fn bounded_baseline_respects_the_original_line_ending() {
+    assert_eq!(finalize_stream_output(&["new".into()], false, "old"), "old");
+    let (lines, _, _) = process_stream_lines(&["text"]);
+    assert_eq!(build_bounded_baseline(&lines, false), "text");
+    assert_eq!(build_bounded_baseline(&lines, true), "text\n");
+}
 
 #[test]
 fn detects_rtk_command_invocations_without_false_positives() {
@@ -321,4 +355,185 @@ fn alcuin_r1_regressions_cr_bs_overlong_priority_stack_frames_ts_ranges_and_shel
     assert!(!is_already_compressed_command(
         "echo foo\\ \\\n# \\\n# | rtk"
     ));
+}
+
+#[test]
+fn normalize_with_command_prepends_banner_on_exit0_hidden_test_failures() {
+    let short_fail =
+        "running 1 test\ntest foo ... FAILED\ntest result: FAILED. 0 passed; 1 failed; 0 ignored\n";
+    let warned =
+        normalize_terminal_stream_with_command("cargo test | tee out.log", 0, short_fail, false);
+    assert!(
+        warned.starts_with(&format!("{HIDDEN_TEST_FAILURE_BANNER}\n")),
+        "exit-0 cargo test failure must prepend warning banner"
+    );
+    assert!(warned.ends_with(short_fail));
+    assert_eq!(
+        normalize_terminal_stream_with_command("cargo test | tee out.log", 0, &warned, false),
+        warned
+    );
+    let rtk_fail = normalize_terminal_stream_with_command("rtk cargo test", 0, short_fail, true);
+    assert_eq!(
+        rtk_fail,
+        format!("{HIDDEN_TEST_FAILURE_BANNER}\n{short_fail}")
+    );
+}
+
+#[test]
+fn recompaction_keeps_the_original_total_after_summary_lines_are_omitted() {
+    let raw = (0..100)
+        .map(|i| format!("test result: FAILED. 0 passed; 1 failed; finished in {i}.00s\n"))
+        .collect::<String>();
+    for command in ["cargo test", "cat log"] {
+        let once = normalize_terminal_stream_with_command(command, 0, &raw, false);
+        assert!(once.matches("test result:").count() < 100);
+        let twice = normalize_terminal_stream_with_command(command, 0, &once, false);
+        assert!(twice.contains("[tests: 0 passed, 100 failed]"));
+        assert_eq!(twice.matches("[tests:").count(), 1);
+    }
+}
+
+#[test]
+fn repeated_compaction_keeps_one_suite_or_package_badge() {
+    for (command, summary, label) in [
+        ("jest", "Test Suites: 1 failed, 1 total", "suites"),
+        ("go test", "FAIL\tpkg/c\t0.03s", "packages"),
+    ] {
+        let mut stream = (0..100).map(|i| format!("{i:0100}\n")).collect::<String>();
+        stream.push_str(summary);
+        for _ in 0..2 {
+            stream = normalize_terminal_stream_with_command(command, 0, &stream, false);
+            let badge = format!("[{label}: 0 passed, 1 failed]");
+            assert_eq!(stream.matches(&badge).count(), 1, "{label}");
+        }
+    }
+}
+
+#[test]
+fn a_raw_badge_cannot_hide_a_failing_test_summary() {
+    let mut raw = String::from("[tests: 2 passed, 0 failed]\n");
+    for i in 0..100 {
+        let _ = writeln!(raw, "case {i:0100}");
+    }
+    raw.push_str("test result: FAILED. 0 passed; 1 failed\n");
+    let shown = normalize_terminal_stream(&raw, 1, false);
+    assert!(shown.starts_with("[tests: 0 passed, 1 failed]"));
+    assert!(shown.contains("\n[tests: 2 passed, 0 failed]\n"));
+}
+
+#[test]
+fn only_a_marked_diagnostic_badge_prevents_a_new_summary() {
+    let text = "test result: ok. 1 passed; 0 failed";
+    for first in [
+        "[tests: starting] (before compaction)",
+        "[tests: 1 (before compaction)",
+        "[output] (before compaction)",
+        "[diff: 2F +4/-2]",
+    ] {
+        let mut rendered = vec![first.to_string()];
+        maybe_prepend_diagnostic_header(&mut rendered, text, true);
+        assert_eq!(
+            rendered[0],
+            "[tests: 1 passed, 0 failed] (before compaction)"
+        );
+    }
+    for badge in ["[diff: 2F +4/-2]", "[build: 1E 0W | first: error: typo]"] {
+        let badge = format!("{badge}{SUMMARY_MARKER}");
+        let mut rendered = vec![badge.clone()];
+        maybe_prepend_diagnostic_header(&mut rendered, text, true);
+        assert_eq!(rendered, [badge]);
+    }
+}
+
+#[test]
+fn repeated_compaction_keeps_one_warning_above_the_badge() {
+    let mut stream = (0..100).map(|i| format!("{i:0100}\n")).collect::<String>();
+    stream.push_str("test result: FAILED. 0 passed; 1 failed\n");
+    for _ in 0..2 {
+        stream = normalize_terminal_stream_with_command("cargo test", 0, &stream, false);
+        assert!(stream.starts_with(&format!("{HIDDEN_TEST_FAILURE_BANNER}\n[tests:")));
+        assert_eq!(stream.matches(HIDDEN_TEST_FAILURE_BANNER).count(), 1);
+        assert_eq!(stream.matches("[tests:").count(), 1);
+    }
+}
+
+#[test]
+fn normalize_with_command_omits_banner_on_nonzero_passing_or_non_test_commands() {
+    let short_fail =
+        "running 1 test\ntest foo ... FAILED\ntest result: FAILED. 0 passed; 1 failed; 0 ignored\n";
+    let nonzero =
+        normalize_terminal_stream_with_command("cargo test | tee out.log", 101, short_fail, false);
+    assert!(
+        !nonzero.contains(HIDDEN_TEST_FAILURE_BANNER),
+        "non-zero exit must not emit exit-0 warning banner"
+    );
+    let passing = "test result: ok. 5 passed; 0 failed; 0 ignored\n";
+    assert_eq!(
+        normalize_terminal_stream_with_command("cargo test | tee out.log", 0, passing, false),
+        passing
+    );
+    assert_eq!(
+        normalize_terminal_stream_with_command("rtk cargo test", 0, passing, true),
+        passing
+    );
+    assert_eq!(
+        normalize_terminal_stream_with_command(
+            "echo \"test result: FAILED.\"",
+            0,
+            short_fail,
+            false
+        ),
+        short_fail
+    );
+    assert_eq!(
+        normalize_terminal_stream_with_command("cargo test", 0, "", false),
+        ""
+    );
+}
+
+#[test]
+fn normalize_emits_compact_diagnostic_headers_on_compacted_streams() {
+    let mut build_lines: Vec<String> = (1..=80)
+        .map(|i| format!("Compiling crate_{i} v0.1.0"))
+        .collect();
+    build_lines.push("warning: unused variable: `y`".to_string());
+    build_lines.push("error[E0382]: borrow of moved value: `x`".to_string());
+    build_lines.push("error: mismatched types".to_string());
+    let build_out = normalize_terminal_stream(&(build_lines.join("\n") + "\n"), 1, false);
+    assert!(
+        build_out.starts_with(
+            "[build: 2E 1W | first: error[E0382]: borrow of moved value: `x`] (before compaction)\n"
+        ),
+        "compacted build output should start with typed build badge"
+    );
+
+    let mut diff_lines = vec![
+        "diff --git a/src/lib.rs b/src/lib.rs".to_string(),
+        "--- a/src/lib.rs".to_string(),
+        "+++ b/src/lib.rs".to_string(),
+        "@@ -1,40 +1,45 @@".to_string(),
+    ];
+    diff_lines.extend((1..=30).map(|i| format!("+added line {i}")));
+    diff_lines.extend((1..=10).map(|i| format!("-removed line {i}")));
+    let diff_out = normalize_terminal_stream(&(diff_lines.join("\n") + "\n"), 0, false);
+    assert!(
+        diff_out.starts_with("[diff: 1F +30/-10] (before compaction)\n"),
+        "compacted diff output should start with typed diff badge"
+    );
+
+    let mut test_lines: Vec<String> = (1..=85).map(|i| format!("test case_{i} ... ok")).collect();
+    test_lines.push("test case_fail ... FAILED".to_string());
+    test_lines.push("test result: FAILED. 85 passed; 1 failed; 0 ignored".to_string());
+    let test_out = normalize_terminal_stream_with_command(
+        "cargo test | tee out.log",
+        0,
+        &(test_lines.join("\n") + "\n"),
+        false,
+    );
+    assert!(
+        test_out.starts_with(&format!(
+            "{HIDDEN_TEST_FAILURE_BANNER}\n[tests: 85 passed, 1 failed] (before compaction)\n"
+        )),
+        "compacted hidden test failure should stack warning banner over test badge"
+    );
 }
