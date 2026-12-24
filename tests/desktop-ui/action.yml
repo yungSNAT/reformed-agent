@@ -1,0 +1,35 @@
+name: Test desktop WebView
+description: Run the DOM tests and record the source and test trees for the coverage reader.
+inputs:
+  upload:
+    description: Upload a standalone report for SonarCloud.
+    default: 'true'
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: 26
+    - name: Test the desktop WebView
+      shell: bash
+      working-directory: tests/desktop-ui
+      run: |
+        npm ci --ignore-scripts --no-audit --no-fund
+        rm -f -- lcov.info
+        npm test
+        grep -Fqx 'SF:desktop/ui/app.js' lcov.info
+        grep -Eq '^LH:[1-9][0-9]*$' lcov.info
+    - name: Identify the tested trees
+      if: inputs.upload == 'true'
+      shell: bash
+      run: |
+        mkdir "$RUNNER_TEMP/webview"
+        git ls-tree HEAD -- desktop/ui tests/desktop-ui > "$RUNNER_TEMP/webview/trees"
+        cp tests/desktop-ui/lcov.info "$RUNNER_TEMP/webview/"
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      if: inputs.upload == 'true'
+      with:
+        name: coverage-webview
+        path: ${{ runner.temp }}/webview
+        if-no-files-found: error
+        retention-days: 1

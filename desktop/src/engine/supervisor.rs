@@ -40,7 +40,7 @@ mod attach_loop;
 const POLL: Duration = Duration::from_millis(250);
 
 const STOPPED_CLOSING: &str = "The engine was stopped because the app is closing.";
-const STOPPED_VOLATILE: &str = "The private engine could not claim durable prompt storage and was stopped to avoid dropping queued prompts. Close any other gateway or connect to it directly in Gateway settings.";
+const STOPPED_VOLATILE: &str = "The private engine could not claim durable prompt storage and was stopped to avoid dropping queued prompts. Stop any other gateway for this profile with `reformed gateway stop`, then reopen the app.";
 
 /// Signals delivered to the supervisor thread by the app, output pumps, and readiness probes.
 #[derive(Debug)]
@@ -249,7 +249,8 @@ fn attempt(
     shared: &Shared,
     run: u64,
 ) -> Result<(Outcome, Duration), Outcome> {
-    match probe_version(config).map_err(fatal_start)? {
+    match probe_version(config, inbox).map_err(fatal_start)? {
+        Probe::Stop => return Err(Outcome::Stop),
         Probe::Match => {}
         Probe::Refused(reason) => return Err(Outcome::Fatal(reason)),
         Probe::NoAnswer(reason) => return Ok((Outcome::Exited(reason), Duration::ZERO)),

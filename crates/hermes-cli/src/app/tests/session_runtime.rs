@@ -102,7 +102,8 @@ fn test_persist_session_snapshot_respects_app_state_root() {
 #[test]
 fn app_tracks_actual_usage_from_agent_results_and_resets() {
     let _guard = env_test_lock();
-    let mut app = build_minimal_test_app();
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut app = build_minimal_test_app_with_state_root(tmp.path().to_path_buf());
     let first = hermes_core::UsageStats {
         prompt_tokens: 10,
         completion_tokens: 5,
@@ -623,10 +624,47 @@ fn oneshot_saves_never_evict_interactive_snapshots_under_count_or_size_limits() 
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn a_save_that_cannot_free_enough_disk_space_deletes_no_other_conversation() {
+    let _guard = env_test_lock();
+    let _env = EnvSnapshot::capture(&SNAPSHOT_LIMIT_KEYS);
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (a, old, b) = snapshots_around_a_oneshot(tmp.path());
+
+    // No disk has this much free, so deleting every snapshot could not help.
+    set_snapshot_limits(0, 0, u64::MAX);
+    let error = write_test_snapshot(tmp.path(), "interactive-c")
+        .expect_err("the save reports the shortage")
+        .to_string();
+    assert!(error.contains("blocked by disk guardrail"), "{error}");
+    assert!(a.exists() && old.exists() && b.exists());
+    assert!(a.with_file_name("interactive-c.json").exists());
+}
+
+#[test]
+fn a_new_save_replaces_the_snapshot_file_instead_of_emptying_it() {
+    let _guard = env_test_lock();
+    let _env = EnvSnapshot::capture(&SNAPSHOT_LIMIT_KEYS);
+    set_snapshot_limits(0, 0, 0);
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let path = write_test_snapshot(tmp.path(), "interactive-a").expect("write snapshot");
+    std::fs::write(&path, "first save").expect("mark the first save");
+    // Writing in place would change this second name for the same file too.
+    let first = tmp.path().join("first");
+    std::fs::hard_link(&path, &first).expect("link the first save");
+
+    write_test_snapshot(tmp.path(), "interactive-a").expect("write snapshot");
+    assert_eq!(std::fs::read_to_string(&first).unwrap(), "first save");
+    assert!(std::fs::read_to_string(&path)
+        .unwrap()
+        .contains("snapshot payload"));
+}
+
 // The free-space check reads statvfs, so it has no effect off Unix.
 #[cfg(unix)]
 #[test]
-fn oneshot_saves_never_evict_interactive_snapshots_when_disk_is_low() {
+fn oneshot_saves_remove_only_themselves_when_disk_stays_low() {
     let _guard = env_test_lock();
     let _env = EnvSnapshot::capture(&SNAPSHOT_LIMIT_KEYS);
     let tmp = tempfile::tempdir().expect("tempdir");
@@ -635,8 +673,8 @@ fn oneshot_saves_never_evict_interactive_snapshots_when_disk_is_low() {
     set_snapshot_limits(0, 0, u64::MAX);
     let new = write_test_snapshot(tmp.path(), &oneshot_id(2))
         .expect("a one-shot save does not fail on low disk");
-    assert!(!new.exists() && !old.exists(), "one-shots pruned");
-    assert!(a.exists() && b.exists(), "interactive snapshots kept");
+    assert!(!new.exists(), "the new one-shot is not kept");
+    assert!(a.exists() && old.exists() && b.exists());
 }
 
 #[test]
@@ -691,6 +729,20 @@ fn named_snapshots_cannot_take_a_oneshot_id_but_other_oneshot_names_stay_ordinar
     let new = write_test_snapshot(tmp.path(), &oneshot_id(2)).expect("write snapshot");
     assert!(notes.exists(), "the named session is kept");
     assert!(!new.exists(), "the one-shot is not kept");
+}
+
+#[test]
+fn a_session_name_with_a_folder_in_it_is_refused() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let app = build_minimal_test_app_with_state_root(tmp.path().to_path_buf());
+    for name in ["notes/july", "../notes"] {
+        let err = app
+            .persist_session_snapshot(Some(name))
+            .expect_err("a folder in the name")
+            .to_string();
+        assert!(err.contains("must be a plain file name"), "{err}");
+    }
+    assert!(!tmp.path().join("notes.json").exists());
 }
 
 #[test]
@@ -1192,6 +1244,49 @@ fn runtime_cron_scheduler_bridge_excludes_recursive_cronjob_tool() {
     assert!(!names.contains(&"send_message".to_string()));
     assert!(!names.contains(&"clarify".to_string()));
     assert!(names.contains(&"terminal".to_string()));
+}
+
+#[test]
+fn cron_bridge_checks_only_planned_tools_and_holds_the_registry_weakly() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let tools = ToolRegistry::new();
+    register_test_tool(&tools, "terminal");
+    register_test_tool(&tools, "cronjob");
+    let checks = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&checks);
+    let handler: Arc<dyn hermes_core::ToolHandler> = Arc::new(TestToolHandler {
+        name: "computer_use",
+    });
+    tools.register(
+        "computer_use",
+        "computer_use",
+        handler.schema(),
+        handler,
+        Arc::new(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+            true
+        }),
+        vec![],
+        true,
+        "test tool",
+        "T",
+        None,
+    );
+    let mut config = GatewayConfig::default();
+    config.platform_toolsets.insert(
+        "cron".to_string(),
+        vec!["terminal".to_string(), "cronjob".to_string()],
+    );
+
+    let bridged =
+        bridge_tool_registry_for_cron(&config, &tools, hermes_tools::ToolOverrides::new());
+    assert_eq!(bridged.names(), ["terminal"]);
+    assert_eq!(checks.load(Ordering::SeqCst), 0);
+
+    drop(tools);
+    let terminal = bridged.get("terminal").expect("terminal is bridged");
+    assert!((terminal.handler)(json!({})).is_err());
 }
 
 struct CronReviewMockResponder {

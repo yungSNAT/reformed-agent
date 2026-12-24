@@ -579,6 +579,39 @@ fn confirm_pristine_skill_removal_from(reader: &mut impl std::io::BufRead, count
     matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
 }
 
+/// The folder of skill `name`, which may include its category.
+///
+/// # Errors
+///
+/// Returns an error when `name` could point at the skills folder itself or outside it, or at a
+/// hidden folder such as `.hub`.
+fn skill_dir_to_remove(
+    skills_dir: &Path,
+    name: &str,
+) -> Result<std::path::PathBuf, hermes_core::AgentError> {
+    let target = skills_dir.join(name);
+    // Outside Windows a folder may keep an old name such as `essay.`, which must stay removable.
+    let named = name.split('/').all(|part| {
+        !part.is_empty()
+            && !part.starts_with('.')
+            && (cfg!(unix) || skill_snapshot::is_safe_segment(part))
+    });
+    // Removing a skill through a linked category would delete from the folder it links to.
+    let linked = target
+        .ancestors()
+        .skip(1)
+        .take_while(|dir| *dir != skills_dir)
+        .any(Path::is_symlink);
+    if named && !linked {
+        Ok(target)
+    } else {
+        Err(hermes_core::AgentError::Config(format!(
+            "Invalid skill name {name:?}: use a folder inside {} that is not hidden or behind a link",
+            skills_dir.display()
+        )))
+    }
+}
+
 pub async fn handle_cli_skills(
     action: Option<String>,
     name: Option<String>,
@@ -783,7 +816,7 @@ pub async fn handle_cli_skills(
                     "Missing skill name. Usage: hermes skills reset <name>".into(),
                 )
             })?;
-            let target = skills_dir.join(&skill_name);
+            let target = skill_dir_to_remove(&skills_dir, &skill_name)?;
             if target.exists() {
                 tokio::fs::remove_dir_all(&target).await.map_err(|e| {
                     hermes_core::AgentError::Io(format!("Failed to remove skill dir: {}", e))
@@ -876,7 +909,7 @@ pub async fn handle_cli_skills(
                     "Missing skill name. Usage: hermes skills uninstall <name>".into(),
                 )
             })?;
-            let target = skills_dir.join(&skill_name);
+            let target = skill_dir_to_remove(&skills_dir, &skill_name)?;
             if target.exists() {
                 tokio::fs::remove_dir_all(&target).await.map_err(|e| {
                     hermes_core::AgentError::Io(format!("Failed to remove skill: {}", e))
@@ -1314,6 +1347,62 @@ mod cli_chat_skills_extra_tests {
         )
         .await
         .is_err());
+        let outside = home.join("outside");
+        let nested = skills_dir.join("writing/essay");
+        tokio::fs::create_dir_all(outside.join("essay"))
+            .await
+            .unwrap();
+        #[cfg(unix)]
+        tokio::fs::symlink(&outside, skills_dir.join("linked"))
+            .await
+            .unwrap();
+        tokio::fs::create_dir_all(&nested).await.unwrap();
+        for action in ["reset", "uninstall"] {
+            for name in [
+                "",
+                "..",
+                "../outside",
+                "writing/../..",
+                ".hub",
+                #[cfg(unix)]
+                "linked/essay",
+                outside.to_str().unwrap(),
+            ] {
+                let err = handle_cli_skills(
+                    Some(action.into()),
+                    Some(name.into()),
+                    None,
+                    false,
+                    false,
+                    false,
+                )
+                .await
+                .unwrap_err();
+                assert!(err.to_string().contains("Invalid skill name"), "{err}");
+            }
+        }
+        assert!(tokio::fs::try_exists(outside.join("essay")).await.unwrap());
+        assert!(tokio::fs::try_exists(&nested).await.unwrap());
+        for name in [
+            "writing/essay",
+            #[cfg(unix)]
+            "essay.",
+        ] {
+            let folder = skills_dir.join(name);
+            tokio::fs::create_dir_all(&folder).await.unwrap();
+            handle_cli_skills(
+                Some("uninstall".into()),
+                Some(name.into()),
+                None,
+                false,
+                false,
+                false,
+            )
+            .await
+            .unwrap();
+            assert!(!tokio::fs::try_exists(&folder).await.unwrap(), "{name}");
+        }
+
         std::fs::remove_dir_all(&skills_dir).unwrap();
         std::fs::write(&skills_dir, "blocked").unwrap();
         assert!(handle_cli_skills(

@@ -104,7 +104,9 @@ security:
 
 The guard receives a Claude Code `PreToolUse` event on stdin. A command goes as a `Bash` event with the folder it will run in. A file write or patch goes as a Codex `apply_patch` event with the `--codex` argument and one `*** Update File:` header for the path and another for where it lands once links are followed. Exit 0 with no output allows; a `deny` with a reason refuses and returns the reason to the agent.
 
-Anything else refuses the call: a missing or crashing guard, no answer within `timeout_secs`, an unreadable answer, a `config.yaml` that cannot be read or parsed, or a `tool_guard` with no `command` or with an unknown key.
+Anything else refuses the call: a missing or crashing guard, no answer within `timeout_secs`, an unreadable answer, more than 64 KiB of output, a `config.yaml` that cannot be read or parsed, or a `tool_guard` with no `command` or with an unknown key.
+
+The guard gets only a fixed list of system variables, such as `PATH`, the home and temporary folders and the locale, and those that name the agent's home and profile. It gets no keys, no proxy or certificate settings and no variables of its own, so pass anything else it needs in `args` or a file.
 
 Only the `config.yaml` in the profile home counts, as resolved at the first guarded call: `HERMES_HOME` (which `--config-dir` sets), then `REFORMED_AGENT_HOME`, then the default home. The setting is ignored in `cli-config.yaml` and the managed configuration, and `--ignore-user-config` does not switch it off.
 

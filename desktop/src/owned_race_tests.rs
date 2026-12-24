@@ -26,6 +26,7 @@ use crate::engine::Endpoint;
 use crate::engine::EngineState;
 use crate::engine::Supervisor;
 use crate::engine::Token;
+use crate::engine::launch_tests::CHILD_WAIT;
 use crate::engine::launch_tests::FastClock;
 use crate::engine::launch_tests::fake_engine_config;
 use crate::gateway::GATEWAY_PROTOCOL;
@@ -371,7 +372,7 @@ fn start_connected_owned_app(
         Arc::new(Mutex::new(Vec::new())),
     );
     start_owned_with_clock(app.handle(), cfg, Some(Arc::new(FastClock::default())));
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + CHILD_WAIT;
     while *connected.lock().expect("lock") < 1 && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(15));
     }

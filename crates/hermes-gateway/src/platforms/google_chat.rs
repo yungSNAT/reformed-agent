@@ -315,6 +315,11 @@ impl PlatformAdapter for GoogleChatAdapter {
         } else {
             chat_id
         };
+        // A thread's full name also names its space, so it works as a destination by itself.
+        let (target, thread_id) = match target.split_once("/threads/") {
+            Some((space, _)) => (space, thread_id.or(Some(target))),
+            None => (target, thread_id),
+        };
         let space = validate_space_name(target)?;
         // Gateway replies and edits omit a parse mode. Render both alike.
         let chunks: Vec<String> = if matches!(parse_mode, None | Some(ParseMode::Markdown)) {

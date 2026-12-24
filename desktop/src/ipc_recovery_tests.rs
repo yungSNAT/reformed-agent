@@ -30,16 +30,22 @@ use super::tests::invoke_ok;
 use super::tests::invoke_raw;
 
 const SHARED_RECORD: &str = "desktop-detached.json";
+const OWNED_RECORD: &str = "desktop-interrupted.json";
 const SEEDED_SESSION: &str = "20261218_100000_cedar01";
 
 fn write_record(home: &Path, session_id: &str) {
+    write_record_to(&home.join(SHARED_RECORD), session_id);
+}
+
+fn write_record_to(path: &Path, session_id: &str) {
+    let home = path.parent().expect("a file in the profile home");
     let record = json!({
         "profile": home.to_string_lossy(),
         "session_id": session_id,
         "submission_id": "desktop-sub-old-00000001",
         "gateway_epoch": "epoch-mock-1",
     });
-    fs::write(home.join(SHARED_RECORD), record.to_string()).expect("write record");
+    fs::write(path, record.to_string()).expect("write record");
 }
 
 fn wait_until_absent(path: &Path) {
@@ -150,6 +156,34 @@ fn a_sent_turn_is_recorded_before_submit_and_retired_when_it_completes() {
     );
     assert_eq!(again.status, "started");
     wait_until_absent(&path);
+}
+
+#[test]
+fn a_turn_left_under_the_other_kind_of_gateway_is_reported_too() {
+    for (attach, left_as) in [(true, OWNED_RECORD), (false, SHARED_RECORD)] {
+        let home = TempDir::new().expect("tempdir");
+        let path = home.path().join(left_as);
+        write_record_to(&path, "s-gone");
+        let server =
+            BlockingMockGateway::start(None, SetupMode::Ready, MockFaults::default(), false);
+        let webview = build_mock_webview(AppState::with_home(
+            attach,
+            false,
+            Some(server.url.clone()),
+            Some(home.path().to_path_buf()),
+        ));
+
+        invoke_raw(&webview, "connect_gateway", json!({})).expect("connects");
+        let view = notice(&webview);
+        assert!(view.dismissible, "{left_as} was not read: {view:?}");
+        assert!(view.lines[0].contains("Delivery unknown"), "{view:?}");
+        let message = json!({ "sessionId": null, "text": "hello" });
+        let blocked = invoke_raw(&webview, "send_message", message)
+            .expect_err("nothing is sent over an unknown turn");
+        assert!(blocked.to_string().contains("previous turn"), "{blocked}");
+        assert_eq!(dismiss(&webview), RecoveryView::default());
+        assert!(!path.exists(), "{left_as} stays after it was dismissed");
+    }
 }
 
 #[test]

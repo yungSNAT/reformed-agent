@@ -19,6 +19,11 @@ fn reload_env_drops_a_saved_key_removed_from_a_readable_file() {
     std::fs::write(&path, b"\xff\n").unwrap();
     assert_eq!(chat.reload_env(), 0);
     assert_eq!(chat.keys.value(var).as_deref(), Some("saved-key"));
+    // One over the size limit sets nothing either.
+    let padding = "x".repeat(1024 * 1024);
+    std::fs::write(&path, format!("{var}=large-file-key\n#{padding}\n")).unwrap();
+    assert_eq!(chat.reload_env(), 0);
+    assert_eq!(chat.keys.value(var).as_deref(), Some("saved-key"));
 }
 
 #[test]

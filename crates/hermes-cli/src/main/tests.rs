@@ -785,6 +785,41 @@ mod tests {
     }
 
     #[test]
+    fn cron_uses_the_matrix_room_saved_by_setup() {
+        let _guard = env_lock();
+        let before: std::collections::HashMap<_, _> = std::env::vars_os().collect();
+        for name in cron_home_channel_env_vars("matrix") {
+            std::env::remove_var(name);
+        }
+        let mut config = hermes_config::GatewayConfig::default();
+        config
+            .platforms
+            .entry("matrix".to_string())
+            .or_default()
+            .extra
+            .insert(
+                "room_id".to_string(),
+                serde_json::json!("!saved:example.invalid"),
+            );
+
+        hermes_cli::config_env::hydrate_env_from_config(&config);
+        let saved = cron_home_channel_for_platform("matrix");
+        std::env::set_var("MATRIX_HOME_ROOM", "!chosen:example.invalid");
+        let chosen = cron_home_channel_for_platform("matrix");
+
+        for (name, _) in std::env::vars_os().filter(|(name, _)| !before.contains_key(name)) {
+            std::env::remove_var(name);
+        }
+        for name in cron_home_channel_env_vars("matrix") {
+            if let Some(value) = before.get(std::ffi::OsStr::new(name)) {
+                std::env::set_var(name, value);
+            }
+        }
+        assert_eq!(saved.as_deref(), Some("!saved:example.invalid"));
+        assert_eq!(chosen.as_deref(), Some("!chosen:example.invalid"));
+    }
+
+    #[test]
     fn cron_platform_delivery_text_uses_full_output_and_suppresses_silent() {
         let mut job = hermes_cron::CronJob::new("0 * * * *", "ping");
         job.deliver = Some(hermes_cron::DeliverConfig {

@@ -1247,19 +1247,14 @@
     }
 
     #[test]
-    fn whatsapp_bridge_start_command_prefers_managed_npx() {
-        let _guard = env_test_lock();
-        let tmp = tempdir().expect("tempdir");
-        let _home_guard = TempHomeGuard::new(tmp.path());
-        let _path_guard = EnvVarGuard::set("PATH", "");
-        let npx = tmp.path().join("node").join("bin").join("npx");
-        write_test_executable(&npx);
-
-        let command = whatsapp_bridge_start_command();
-
-        assert_ne!(command, "npx hermes-whatsapp-bridge");
-        assert!(command.contains("npx"));
-        assert!(command.contains("hermes-whatsapp-bridge"));
+    fn whatsapp_bridge_help_says_what_is_needed_and_where_it_looks() {
+        assert_eq!(
+            whatsapp_bridge_help("http://127.0.0.1:3000/qr", Path::new("config.yaml")),
+            "This command needs a WhatsApp Web bridge that you run yourself.\n\
+             Reformed Agent does not include one.\n\
+             The command looks for the QR code at http://127.0.0.1:3000/qr.\n\
+             To use another address, set 'platforms.whatsapp.bridge_url' in config.yaml."
+        );
     }
 
     #[test]

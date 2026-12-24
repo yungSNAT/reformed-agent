@@ -145,9 +145,16 @@ async fn gateway_reports_background_cancellation_and_its_status() {
             }),
         )
         .await;
+    let session = gateway
+        .session_manager
+        .compose_session_key("test", "chat1", "user1");
     gateway
         .background_tasks
-        .submit_with_id("bg-workshop".into(), "Prepare the timetable".into())
+        .submit_with_id(
+            "bg-workshop".into(),
+            &session,
+            "Prepare the timetable".into(),
+        )
         .unwrap();
 
     for command in [
@@ -162,7 +169,7 @@ async fn gateway_reports_background_cancellation_and_its_status() {
     }
 
     assert_eq!(
-        gateway.background_tasks.get_status("bg-workshop"),
+        gateway.background_tasks.get_status(&session, "bg-workshop"),
         Some(TaskStatus::Cancelled)
     );
     let messages = messages.lock().unwrap();
@@ -527,8 +534,16 @@ async fn background_start_does_not_leave_a_running_task_on_error() {
     assert!(
         matches!(error, GatewayError::Platform(message) if message == "No message handler configured")
     );
-    assert!(gateway.background_tasks.list_tasks().is_empty());
-    assert!(messages.lock().unwrap().is_empty());
+    let session = gateway
+        .session_manager
+        .compose_session_key("test", "chat1", "user1");
+    assert!(gateway.background_tasks.list_tasks(&session).is_empty());
+    let notice = "Sorry, something went wrong and I could not finish handling your message. \
+                  Send it again. If this keeps happening, check the gateway log on the host.";
+    assert_eq!(
+        std::mem::take(&mut *messages.lock().unwrap()),
+        [("chat1".to_owned(), notice.to_owned())]
+    );
 
     gateway
         .set_message_handler(Arc::new(|_| {
@@ -546,11 +561,16 @@ async fn background_start_does_not_leave_a_running_task_on_error() {
         .await;
     let error = gateway.route_message(&input).await.unwrap_err();
     assert!(error.to_string().contains("fixture acknowledgement failed"));
-    let tasks = gateway.background_tasks.list_tasks();
+    let tasks = gateway.background_tasks.list_tasks(&session);
     assert_eq!(tasks.len(), 1);
     assert_eq!(tasks[0].1, TaskStatus::Cancelled);
     assert_eq!(tasks[0].2, "prepare timetable");
-    assert!(!messages.lock().unwrap().is_empty());
+    let messages = messages.lock().unwrap();
+    assert!(!messages.is_empty());
+    assert!(
+        messages.iter().all(|(_, text)| text != notice),
+        "a failed send was followed by another"
+    );
 }
 
 #[tokio::test]
