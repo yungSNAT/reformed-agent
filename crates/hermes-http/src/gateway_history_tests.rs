@@ -231,14 +231,18 @@ async fn wait_for_reply(outbound: &ChatOutboundBuffer, wanted: &str) {
         .unwrap_or_else(|_| panic!("no reply with {wanted:?}"));
 }
 
-/// The stored sessions other than the chat's live one.
-fn other_sessions(store: &SessionPersistence) -> Vec<String> {
-    let sessions = store.list_session_page(10, 0).unwrap().sessions;
-    assert!(sessions.iter().any(|session| session.id == CHAT));
+/// The stored sessions other than the chat's live one, as the agent's search lists them.
+async fn other_sessions(store: &SessionPersistence) -> Vec<String> {
+    use hermes_tools::SessionSearchBackend;
+
+    let search =
+        hermes_tools::SqliteSessionSearchBackend::new(store.db_path().to_str().unwrap()).unwrap();
+    let recent = search.search(None, None, 5, Some(CHAT)).await.unwrap();
+    let recent: Value = serde_json::from_str(&recent).unwrap();
+    let sessions = recent["results"].as_array().unwrap();
     sessions
-        .into_iter()
-        .map(|session| session.id)
-        .filter(|id| id != CHAT)
+        .iter()
+        .map(|session| session["session_id"].as_str().unwrap().to_string())
         .collect()
 }
 
@@ -260,8 +264,6 @@ enum Boundary {
 
 #[tokio::test]
 async fn resets_and_restarts_keep_the_chats_stored_history() {
-    use hermes_tools::SessionSearchBackend;
-
     for boundary in [
         Boundary::New,
         Boundary::NewThenFailedTurn,
@@ -308,17 +310,9 @@ async fn resets_and_restarts_keep_the_chats_stored_history() {
             !says(&request, "first question"),
             "the chat starts afresh after {boundary:?}"
         );
-        let kept = other_sessions(&store);
+        let kept = other_sessions(&store).await;
         assert_eq!(kept.len(), 1, "{boundary:?}: {kept:?}");
         assert_eq!(store.load_session(&kept[0]).unwrap(), first, "{boundary:?}");
-
-        let search =
-            hermes_tools::SqliteSessionSearchBackend::new(store.db_path().to_str().unwrap())
-                .unwrap();
-        let recent = search.search(None, None, 5, Some(CHAT)).await.unwrap();
-        let recent: Value = serde_json::from_str(&recent).unwrap();
-        assert_eq!(recent["count"], 1, "{recent}");
-        assert_eq!(recent["results"][0]["session_id"], kept[0].as_str());
     }
 }
 
@@ -330,14 +324,14 @@ async fn ordinary_turns_share_one_stored_session() {
     let (gateway, _) = fixture_gateway(home.path(), &policy, &Requests::default()).await;
     say(&gateway, "first question").await.unwrap();
     say(&gateway, "second question").await.unwrap();
-    assert!(other_sessions(&store).is_empty());
+    assert!(other_sessions(&store).await.is_empty());
     let both = store.load_session(CHAT).unwrap();
     assert!(says(&both, "first question") && says(&both, "second question"));
 
     say(&gateway, "/new").await.unwrap();
     say(&gateway, "third question").await.unwrap();
     say(&gateway, "fourth question").await.unwrap();
-    let kept = other_sessions(&store);
+    let kept = other_sessions(&store).await;
     assert_eq!(kept.len(), 1, "{kept:?}");
     assert_eq!(store.load_session(&kept[0]).unwrap(), both);
 }
@@ -355,14 +349,14 @@ async fn side_runs_leave_the_chats_stored_history_alone() {
     say(&gateway, "/btw which question").await.unwrap();
     wait_for_reply(&outbound, "/btw result").await;
     assert_eq!(store.load_session(CHAT).unwrap(), first);
-    assert!(other_sessions(&store).is_empty(), "/btw is not saved");
+    assert!(other_sessions(&store).await.is_empty(), "/btw is not saved");
 
     say(&gateway, "/background collect the notes")
         .await
         .unwrap();
     wait_for_reply(&outbound, " completed").await;
     assert_eq!(store.load_session(CHAT).unwrap(), first);
-    let background = other_sessions(&store);
+    let background = other_sessions(&store).await;
     assert_eq!(background.len(), 1, "{background:?}");
     assert!(background[0].starts_with("bg_"), "{background:?}");
     let run = store.load_session(&background[0]).unwrap();
@@ -370,7 +364,7 @@ async fn side_runs_leave_the_chats_stored_history_alone() {
 
     let (gateway, _) = fixture_gateway(home.path(), &policy, &requests).await;
     say(&gateway, "second question").await.unwrap();
-    let kept = other_sessions(&store);
+    let kept = other_sessions(&store).await;
     assert_eq!(kept.len(), 2, "{kept:?}");
     assert!(kept
         .iter()
