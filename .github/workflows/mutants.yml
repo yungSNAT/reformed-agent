@@ -156,7 +156,7 @@ jobs:
         with:
           tool: cargo-mutants@27.1.0
           fallback: none
-      # Each shard spends about 8 minutes on its baseline and 1 minute on each
+      # Each shard typically spends 8 minutes on its baseline and 1 minute on each
       # mutation. Aim for 16 per shard, up to 8 shards. Above 512 mutations,
       # add only the shards needed to keep every job within its budget of 64.
       - name: Count the mutants and plan the shards
@@ -189,7 +189,7 @@ jobs:
           echo "shards=${shards}" >> "$GITHUB_OUTPUT"
           echo "${count} mutants on changed lines, in ${n} shards." >> "$GITHUB_STEP_SUMMARY"
 
-  # At 4.7 minutes per mutation plus an 8.5-minute baseline, 64 mutations
+  # At worst, 4.7 minutes per mutation plus an 8.5-minute baseline, 64 mutations
   # leave about 30 minutes for a timeout inside the 340-minute soft limit.
   # Keep the same round-robin denominator across all batches.
   shard:
