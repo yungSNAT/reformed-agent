@@ -250,6 +250,9 @@ impl AgentLoop {
         requested: &str,
         request: impl std::future::Future<Output = Result<LlmResponse, AgentError>>,
     ) -> Result<LlmResponse, AgentError> {
+        if self.interrupt.is_interrupted() {
+            return Err(AgentError::Interrupted { message: None });
+        }
         self.begin_budget_request()?;
         let reply = tokio::select! {
             biased;

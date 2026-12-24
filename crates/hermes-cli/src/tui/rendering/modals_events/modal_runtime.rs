@@ -580,9 +580,7 @@ fn handle_managed_app_run_complete(
     match result {
         Ok(completed_app) => {
             *app = *completed_app;
-            let interrupted = app.ui_messages.last().is_some_and(|entry| {
-                entry.message.content.as_deref() == Some(INTERRUPTED_NOTICE)
-            });
+            let interrupted = app.last_run_interrupted;
             state.finish_processing_cycle(if interrupted {
                 INTERRUPTED_ACTIVITY
             } else {

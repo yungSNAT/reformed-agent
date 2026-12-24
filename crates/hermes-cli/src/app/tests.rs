@@ -145,6 +145,8 @@ mod tests {
             input_history: Vec::new(),
             history_index: 0,
             interrupt_controller: InterruptController::new(),
+            last_run_interrupted: false,
+            preserve_interrupt_on_next_run: false,
             stream_handle: None,
             stream_handle_shared: Arc::new(StdMutex::new(None)),
             mouse_enabled: true,

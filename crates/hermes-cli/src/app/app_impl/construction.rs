@@ -57,7 +57,7 @@ impl App {
         hermes_tools::register_builtin_tools(&tool_registry, terminal_backend, skill_provider);
         let kanban_binding = crate::kanban::KanbanWorkerBinding::from_env();
         crate::kanban::register_kanban_tools(&tool_registry, &config, kanban_binding.clone());
-        wire_tui_clarify_backend(&tool_registry);
+        wire_stdio_clarify_backend(&tool_registry);
         connect_configured_mcp_servers(&config, &state_root, &tool_registry).await;
         let cron_data_dir = state_root.join("cron");
         tokio::fs::create_dir_all(&cron_data_dir)
@@ -138,6 +138,8 @@ impl App {
             input_history: Vec::new(),
             history_index: 0,
             interrupt_controller,
+            last_run_interrupted: false,
+            preserve_interrupt_on_next_run: false,
             stream_handle: None,
             stream_handle_shared,
             mouse_enabled: default_mouse_enabled(),

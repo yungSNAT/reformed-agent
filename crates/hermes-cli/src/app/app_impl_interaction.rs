@@ -745,7 +745,10 @@ impl App {
     /// Sends all messages to the agent loop and appends the result.
     /// An interrupt sent before the run is dropped; one sent at any point during it stops it.
     async fn run_agent(&mut self) -> Result<(), AgentError> {
-        self.interrupt_controller.clear_interrupt();
+        self.last_run_interrupted = false;
+        if !std::mem::take(&mut self.preserve_interrupt_on_next_run) {
+            self.interrupt_controller.clear_interrupt();
+        }
         let run_started_at = Instant::now();
         self.maybe_autopin_contextlattice_topic_from_objective();
         Self::emit_phase_event(
@@ -877,6 +880,7 @@ impl App {
                         handle.send_done();
                     }
                     if interrupted {
+                        self.last_run_interrupted = true;
                         tracing::info!("Agent loop returned interrupted=true (graceful stop)");
                         self.emit_ui_or_stdout("[Agent execution interrupted]");
                     } else if !finished_naturally {
@@ -1009,6 +1013,7 @@ impl App {
         } else {
             tracing::info!("Agent interrupted by user");
         }
+        self.last_run_interrupted = true;
         self.emit_ui_or_stdout("[Agent execution interrupted]");
         true
     }

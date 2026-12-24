@@ -84,6 +84,7 @@ async fn shutdown_event() -> TerminalEvent {
 /// This is the main entry point for the interactive TUI mode.
 /// It sets up the terminal, renders frames, and handles events.
 pub async fn run(mut app: App) -> Result<(), AgentError> {
+    crate::runtime_tool_wiring::wire_tui_clarify_backend(&app.tool_registry);
     let mut tui = Tui::new().map_err(|e| AgentError::Config(e.to_string()))?;
     let mut tab = tab_status::TabStatus::new(std::io::stdout(), |key| std::env::var(key).ok());
     let mut state = TuiState::default();
@@ -99,7 +100,7 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
     // + await hang during TUI shutdown if the task is inside a terminal read.
     let (event_sender, mut terminal_events) = mpsc::unbounded_channel();
     let signal_sender = event_sender.clone();
-    let held_input_sender = event_sender.clone();
+    let mut pending_events = std::collections::VecDeque::new();
     let event_shutdown = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let event_shutdown_for_thread = std::sync::Arc::clone(&event_shutdown);
     let event_thread = std::thread::spawn(move || {
@@ -147,7 +148,7 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
 
         tokio::select! {
             biased;
-            Some(event) = terminal_events.recv() => {
+            Some(event) = next_terminal_event(&mut pending_events, &mut terminal_events) => {
                 match event {
                     TerminalEvent::Paste(text) => {
                         if state.modal_active() {
@@ -234,7 +235,7 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
                                         let session_before_command = app.session_id.clone();
                                         let stop = app.interrupt_controller.clone();
                                         let command = app.handle_input_with_charge_key(&input, prepared_charge_key.as_deref());
-                                        match run_command_until_stopped(command, &stop, &mut terminal_events, &held_input_sender, &mut state.stopped_at).await {
+                                        match run_command_until_stopped(command, &stop, &mut terminal_events, &mut pending_events, &mut state.stopped_at).await {
                                             Ok(_) => {
                                                 state.finish_processing_cycle("✔ completed in");
                                                 if let Some(prefill) =
@@ -275,7 +276,9 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
                                             // behavior remain correct. Run it on a cloned App so the
                                             // render loop can keep drawing live activity while the
                                             // worker mutates/persists the final session state.
+                                            app.interrupt_controller.clear_interrupt();
                                             let mut worker_app = app.clone();
+                                            worker_app.preserve_interrupt_on_next_run = true;
                                             app.push_ui_user(trimmed.clone());
                                             state.begin_processing_cycle(&app.current_model);
                                             state.mark_blocking_action(
@@ -488,6 +491,8 @@ async fn stop_running_turn(
         // The turn was dropped before it could report what it did.
         if let Some(prompt) = state.managed_prompt.take() {
             app.ui_messages.pop();
+            app.input_history.push(prompt.clone());
+            app.history_index = app.input_history.len();
             app.messages.push(Message::user(prompt));
             app.abandon_quorum_turn();
         }
@@ -503,13 +508,24 @@ async fn stop_running_turn(
     true
 }
 
+/// Returns the next held event before reading newer live events from `rx`.
+async fn next_terminal_event(
+    pending: &mut std::collections::VecDeque<TerminalEvent>,
+    rx: &mut mpsc::UnboundedReceiver<TerminalEvent>,
+) -> Option<TerminalEvent> {
+    if let Some(event) = pending.pop_front() {
+        return Some(event);
+    }
+    rx.recv().await
+}
+
 /// Runs a slash command, which holds the event loop, and lets Ctrl+C stop a reply it started.
 /// Other input waits in `held` until the command ends. `stopped_at` is set when Ctrl+C was pressed.
 async fn run_command_until_stopped<T>(
     command: impl std::future::Future<Output = T>,
     stop: &InterruptController,
     input: &mut mpsc::UnboundedReceiver<TerminalEvent>,
-    held: &mpsc::UnboundedSender<TerminalEvent>,
+    held: &mut std::collections::VecDeque<TerminalEvent>,
     stopped_at: &mut Option<Instant>,
 ) -> T {
     tokio::pin!(command);
@@ -537,9 +553,7 @@ async fn run_command_until_stopped<T>(
     if stopped {
         *stopped_at = Some(Instant::now());
     }
-    for event in waiting {
-        let _ = held.send(event);
-    }
+    held.extend(waiting);
     done
 }
 

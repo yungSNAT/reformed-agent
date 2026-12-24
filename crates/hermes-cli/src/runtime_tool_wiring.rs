@@ -852,6 +852,21 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(&out).expect("json output");
         assert_eq!(parsed["answer"], "from-env");
         std::env::remove_var("HERMES_CLARIFY_AUTO_ANSWER");
+
+        let registry = Arc::new(ToolRegistry::new());
+        let question = serde_json::json!({"question": "Pick", "choices": ["yes"]});
+        wire_stdio_clarify_backend(&registry);
+        let stdio = registry.dispatch_async("clarify", question.clone()).await;
+        let stdio: serde_json::Value = serde_json::from_str(&stdio).expect("stdio clarify json");
+        assert_eq!(stdio["source"], "non_interactive_fallback");
+        assert_eq!(stdio["answer"], "yes");
+
+        wire_tui_clarify_backend(&registry);
+        let tui = registry.dispatch_async("clarify", question).await;
+        assert!(
+            tui.contains("The terminal interface cannot show a clarify question"),
+            "{tui}"
+        );
     }
 
     type StubRequests = Arc<Mutex<Vec<(String, HashMap<String, String>)>>>;

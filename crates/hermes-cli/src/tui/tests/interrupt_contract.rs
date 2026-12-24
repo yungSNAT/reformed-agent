@@ -315,6 +315,12 @@ async fn a_clarify_question_never_waits_on_the_interfaces_own_input() {
     let (app, _server) = interrupt_app(vec![interrupt_tool_call()]).await;
     let question = serde_json::json!({"question": "Which one?", "choices": ["a", "b"]});
     std::env::remove_var("HERMES_CLARIFY_AUTO_ANSWER");
+    let non_tui = app.tool_registry.dispatch_async("clarify", question.clone()).await;
+    let non_tui: serde_json::Value = serde_json::from_str(&non_tui).unwrap();
+    assert_eq!(non_tui["source"], "non_interactive_fallback");
+    assert_eq!(non_tui["answer"], "a");
+
+    crate::runtime_tool_wiring::wire_tui_clarify_backend(&app.tool_registry);
     let refused = app.tool_registry.dispatch_async("clarify", question.clone()).await;
     assert!(refused.contains("Ask it in your reply"), "{refused}");
 
@@ -351,6 +357,8 @@ async fn a_dropped_managed_turn_keeps_its_prompt_and_stays_interrupted() {
 
     assert!(stop_running_turn(&mut app, &mut state, &mut task, &mut lane).await);
     assert_eq!(conversation(&app), [(User, "ask the quorum".to_string())]);
+    assert_eq!(app.input_history, ["ask the quorum"]);
+    assert_eq!(app.history_index, 1);
     assert!(!app.quorum_armed_once);
     assert_eq!(std::env::var("HERMES_MODEL").unwrap(), app.current_model);
     let shown: Vec<_> = app
@@ -374,12 +382,9 @@ async fn a_managed_turn_that_ends_on_a_stop_is_labelled_as_interrupted() {
         return;
     }
     let (mut app, _server) = interrupt_app(vec![interrupt_tool_call()]).await;
-    for (reply, label) in [
-        (INTERRUPTED_NOTICE, "interrupted after"),
-        ("Answered", "completed in"),
-    ] {
+    for (interrupted, label) in [(true, "interrupted after"), (false, "completed in")] {
         let mut finished = Box::new(app.clone());
-        finished.push_ui_assistant(reply);
+        finished.last_run_interrupted = interrupted;
         let mut state = TuiState::default();
         state.begin_processing_cycle("fixture");
         let done = Event::ManagedAppRunComplete {
@@ -390,6 +395,48 @@ async fn a_managed_turn_that_ends_on_a_stop_is_labelled_as_interrupted() {
         let activity = state.recent_activity.join("\n");
         assert!(activity.contains(label), "{activity}");
     }
+
+    // A stale interruption notice on ui_messages must not relabel a clean managed turn.
+    let mut finished = Box::new(app.clone());
+    finished.push_ui_assistant(INTERRUPTED_NOTICE);
+    finished.last_run_interrupted = false;
+    let mut state = TuiState::default();
+    state.begin_processing_cycle("fixture");
+    process_stream_lane_event(
+        &mut app,
+        &mut state,
+        Event::ManagedAppRunComplete {
+            result: Ok(finished),
+            elapsed_secs: 0.5,
+        },
+    );
+    let activity = state.recent_activity.join("\n");
+    assert!(activity.contains("completed in"), "{activity}");
+    assert!(!activity.contains("interrupted after"), "{activity}");
+}
+
+#[tokio::test]
+async fn preserve_interrupt_keeps_stop_for_queued_managed_turn_only() {
+    if !crate::isolated_test_profile::enter(
+        "tui::tests::preserve_interrupt_keeps_stop_for_queued_managed_turn_only",
+    ) {
+        return;
+    }
+    let answer = serde_json::json!({"role": "assistant", "content": "Answered"});
+    let (mut app, server) = interrupt_app(vec![interrupt_reply(answer, "stop")]).await;
+
+    app.preserve_interrupt_on_next_run = true;
+    app.interrupt_controller.interrupt(None);
+    app.submit_user_message("queued stop").await.unwrap();
+    assert!(app.last_run_interrupted);
+    assert!(!app.preserve_interrupt_on_next_run);
+    assert!(server.received_requests().await.unwrap().is_empty());
+
+    app.interrupt_controller.clear_interrupt();
+    app.interrupt_controller.interrupt(None);
+    app.submit_user_message("fresh turn").await.unwrap();
+    assert!(!app.last_run_interrupted);
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -410,19 +457,29 @@ async fn ctrl_c_during_a_slash_command_stops_it_and_keeps_other_input() {
         stop.interrupted().await;
         "stopped"
     };
+    let mut held = std::collections::VecDeque::new();
     let mut stopped_at = None;
     let done = tokio::time::timeout(
         Duration::from_secs(5),
-        run_command_until_stopped(command, &stop, &mut input, &sender, &mut stopped_at),
+        run_command_until_stopped(command, &stop, &mut input, &mut held, &mut stopped_at),
     )
     .await
     .expect("Ctrl+C reaches the command");
     assert_eq!(done, "stopped");
+    assert!(sender.send(key(KeyCode::Char('c'), KeyModifiers::NONE)).is_ok());
     assert!(matches!(
-        input.try_recv(),
-        Ok(TerminalEvent::Key(KeyEvent { code: KeyCode::Char('a'), .. }))
+        next_terminal_event(&mut held, &mut input).await,
+        Some(TerminalEvent::Key(KeyEvent { code: KeyCode::Char('a'), .. }))
     ));
-    assert!(matches!(input.try_recv(), Ok(TerminalEvent::Paste(text)) if text == "b"));
+    assert!(matches!(
+        next_terminal_event(&mut held, &mut input).await,
+        Some(TerminalEvent::Paste(text)) if text == "b"
+    ));
+    assert!(matches!(
+        next_terminal_event(&mut held, &mut input).await,
+        Some(TerminalEvent::Key(KeyEvent { code: KeyCode::Char('c'), .. }))
+    ));
+    assert!(held.is_empty());
     assert!(input.try_recv().is_err(), "the second press has done its work");
     assert!(stopped_at.is_some());
 
@@ -433,8 +490,9 @@ async fn ctrl_c_during_a_slash_command_stops_it_and_keeps_other_input() {
         }
         let mut stopped_at = None;
         let ready = std::future::ready(());
-        run_command_until_stopped(ready, &stop, &mut input, &sender, &mut stopped_at).await;
+        run_command_until_stopped(ready, &stop, &mut input, &mut held, &mut stopped_at).await;
         assert_eq!(stopped_at.is_some(), expected);
+        assert!(held.is_empty());
         assert!(input.try_recv().is_err());
     }
 }
