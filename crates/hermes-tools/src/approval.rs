@@ -977,49 +977,43 @@ fn hardline_text_reason(
     None
 }
 
-fn detect_dangerous_command_detail(command: &str) -> Option<DangerousCommandFinding> {
+/// Every danger in `command`, once each, as approving one says nothing about the others.
+fn dangerous_command_findings(command: &str) -> Vec<DangerousCommandFinding> {
     // Text the lines cannot read is refused by the hardline check before this one;
     // text they may not fully show asks (`ask`), after the patterns have looked.
     let read = pipe_shell::command_lines::command_lines(command).unwrap_or_default();
-    std::iter::once(command.to_string())
-        .chain(read.lines)
-        .find_map(|text| dangerous_text_finding(&text))
-        .or_else(|| {
-            read.ask.map(|reason| DangerousCommandFinding {
-                pattern_key: reason.to_string(),
-                description: reason.to_string(),
-            })
-        })
-}
-
-fn dangerous_text_finding(command: &str) -> Option<DangerousCommandFinding> {
-    let normalized = collapse_command(command);
-    if delete_without_where(&normalized) {
-        return Some(DangerousCommandFinding {
-            pattern_key: "SQL DELETE without WHERE".to_string(),
-            description: "SQL DELETE without WHERE".to_string(),
-        });
-    }
-    for rule in DANGEROUS_COMMAND_RULES.iter() {
-        if rule.is_match(command, &normalized) {
-            return Some(DangerousCommandFinding {
-                pattern_key: rule.key.to_string(),
-                description: rule.description.to_string(),
+    let mut findings: Vec<DangerousCommandFinding> = Vec::new();
+    let mut add = |key: &str, description: &str| {
+        if !findings.iter().any(|finding| finding.pattern_key == key) {
+            findings.push(DangerousCommandFinding {
+                pattern_key: key.to_string(),
+                description: description.to_string(),
             });
         }
+    };
+    for text in std::iter::once(command.to_string()).chain(read.lines) {
+        let normalized = collapse_command(&text);
+        if delete_without_where(&normalized) {
+            add("SQL DELETE without WHERE", "SQL DELETE without WHERE");
+        }
+        for rule in DANGEROUS_COMMAND_RULES.iter() {
+            if rule.is_match(&text, &normalized) {
+                add(rule.key, rule.description);
+            }
+        }
+        if let Some((target, desc)) = authority_guards::detect_windows_dangerous_command(&text) {
+            add(target.as_str(), desc);
+        }
     }
-    if let Some((target, desc)) = authority_guards::detect_windows_dangerous_command(command) {
-        return Some(DangerousCommandFinding {
-            pattern_key: target.as_str().to_string(),
-            description: desc.to_string(),
-        });
+    if let Some(reason) = read.ask {
+        add(reason, reason);
     }
-    None
+    findings
 }
 
 /// Detect recoverable dangerous commands that require approval.
 pub fn detect_dangerous_command(command: &str) -> Option<DangerousCommandFinding> {
-    detect_dangerous_command_detail(command)
+    dangerous_command_findings(command).into_iter().next()
 }
 
 fn tirith_pattern_key(result: &TirithResult) -> String {
@@ -1197,7 +1191,7 @@ pub fn check_all_command_guards_with_authority(
 
     if let Some(ref auth) = context.authority {
         if auth.is_unattended() {
-            if let Some(finding) = detect_dangerous_command_detail(command) {
+            if let Some(finding) = detect_dangerous_command(command) {
                 let allowed_cron_recoverable = auth.allows_cron_recoverable_approve()
                     && context.cron_session
                     && !context.cron_approval_deny;
@@ -1218,7 +1212,7 @@ pub fn check_all_command_guards_with_authority(
 
     if context.cron_session {
         if context.cron_approval_deny {
-            if let Some(finding) = detect_dangerous_command_detail(command) {
+            if let Some(finding) = detect_dangerous_command(command) {
                 return Ok(CommandGuardResult::blocked(
                     format!(
                         "BLOCKED: Command flagged as dangerous ({}) but cron jobs run without a user present to approve it.",
@@ -1243,7 +1237,7 @@ pub fn check_all_command_guards_with_authority(
             ));
         }
         if context.authority.is_some() {
-            if let Some(finding) = detect_dangerous_command_detail(command) {
+            if let Some(finding) = detect_dangerous_command(command) {
                 return Ok(CommandGuardResult::blocked(
                     format!(
                         "BLOCKED: Interactive execution authority requires an interactive confirmation surface for dangerous command ({}).",
@@ -1286,7 +1280,7 @@ pub fn check_all_command_guards_with_authority(
         }
     }
 
-    if let Some(finding) = detect_dangerous_command_detail(command) {
+    for finding in dangerous_command_findings(command) {
         if !is_approved(&session_key, &finding.pattern_key) {
             warnings.push(GuardWarning {
                 pattern_key: finding.pattern_key,
