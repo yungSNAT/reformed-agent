@@ -142,7 +142,7 @@ cached tokens and skips the browser flow entirely.
 
 Run the shell commands below through the `terminal` tool on the gateway host and
 do the Python steps (PKCE generation, token exchange, file writes) via
-`execute_code` or a `terminal` python3 invocation — file writes must happen in
+a `terminal` python3 invocation — file writes must happen in
 the SAME code block as the token exchange (see pitfall 16).
 
 ### 1. Confirm it's a remote gateway

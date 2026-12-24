@@ -2,25 +2,34 @@ impl AgentLoop {
     /// Handles a turn whose assistant response has no tool calls.
     /// Returns `Some(AgentResult)` when the loop finishes naturally, or `None`
     /// when a continuation / finalizer / objective-guard retry was injected.
+    /// A `cut` reply, one still stopped by the output limit, is kept and marked instead: the
+    /// retries judge a whole answer.
     async fn handle_no_tool_calls_turn(
         &self,
         state: &mut RunLoopState,
         mode: &RunMode,
         assistant_msg: &Message,
         history_includes_tool: bool,
+        cut: bool,
     ) -> Option<AgentResult> {
-        if self.maybe_retry_codex_ack(state, assistant_msg, history_includes_tool) {
+        if !cut && self.maybe_retry_codex_ack(state, assistant_msg, history_includes_tool) {
             return None;
         }
         Self::restore_fallback_visible_text(state, assistant_msg);
-        if self.maybe_retry_finalizers(state, assistant_msg) {
+        if !cut && self.maybe_retry_finalizers(state, assistant_msg) {
             return None;
         }
         state.reset_finalizer_retries();
-        if self.maybe_retry_objective_guard(state, assistant_msg) {
+        if !cut && self.maybe_retry_objective_guard(state, assistant_msg) {
             return None;
         }
-        Some(self.finish_naturally(state, mode, assistant_msg).await)
+        let mut result = self.finish_naturally(state, mode, assistant_msg).await;
+        if cut {
+            result.finished_naturally = false;
+            result.reply_cut_off = true;
+            self.emit_status("lifecycle", AgentResult::CUT_REPLY_NOTICE);
+        }
+        Some(result)
     }
 
     fn maybe_retry_codex_ack(

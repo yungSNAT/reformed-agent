@@ -311,8 +311,8 @@ impl OpenRouterProvider {
     }
 
     /// Parse an OpenRouter response, extracting reasoning_details if present.
-    fn parse_openrouter_response(json: &Value) -> Result<LlmResponse, AgentError> {
-        let mut response = parse_openai_response(json)?;
+    fn parse_openrouter_response(json: &Value, joins: bool) -> Result<LlmResponse, AgentError> {
+        let mut response = parse_openai_response(json, joins)?;
 
         // Extract reasoning_content from various locations
         if let Some(reasoning) = crate::reasoning::parse_reasoning(json) {
@@ -355,6 +355,7 @@ impl OpenRouterProvider {
         url: &str,
         api_key: &str,
         body: &Value,
+        joins: bool,
     ) -> Result<LlmResponse, AgentError> {
         let resp = provider
             .send_with_dead_connection_recovery(url, api_key, body)
@@ -381,7 +382,7 @@ impl OpenRouterProvider {
             .json()
             .await
             .map_err(|e| AgentError::LlmApi(format!("Failed to parse response: {e}")))?;
-        Self::parse_openrouter_response(&resp_json)
+        Self::parse_openrouter_response(&resp_json, joins)
             .map_err(|error| mask_key_in_error(error, api_key))
     }
 }
@@ -432,7 +433,9 @@ impl LlmProvider for OpenRouterProvider {
             }
         }
 
-        let parsed = Self::send_and_parse_chat_completion(&provider, &url, &api_key, &body).await?;
+        let joins = asks_for_rest(messages);
+        let parsed =
+            Self::send_and_parse_chat_completion(&provider, &url, &api_key, &body, joins).await?;
         if let Some(key) = cache_key {
             Self::response_cache_insert(key, &parsed, cache_control.ttl_secs);
         }

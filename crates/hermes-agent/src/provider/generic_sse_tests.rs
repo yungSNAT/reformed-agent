@@ -492,3 +492,130 @@ fn typed_sse_tool_call_delta_coalesces_call_id_and_drops_blank_ids() {
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].id, None);
 }
+
+fn content_event(content: &str) -> String {
+    let chunk = serde_json::json!({ "choices": [{ "delta": { "content": content } }] });
+    format!("data: {chunk}\n\n")
+}
+
+/// Streams `events` through a provider and returns the totals and each content chunk.
+async fn stream_events(events: Vec<String>) -> (StreamSummary, Vec<String>) {
+    let parts = events.into_iter().map(String::into_bytes).collect();
+    let (base_url, _request) = spawn_chunked_sse_server(parts).await;
+    let provider = GenericProvider::new(base_url, "test-key", "test-model");
+    let mut stream =
+        provider.chat_completion_stream(&[Message::user("hi")], &[], None, None, None, None);
+    let mut summary = StreamSummary::default();
+    let mut contents = Vec::new();
+    while let Some(item) = stream.next().await {
+        let chunk = item.expect("valid stream chunk");
+        contents.extend(chunk.delta.as_ref().and_then(|delta| delta.content.clone()));
+        record_chunk(&mut summary, chunk);
+    }
+    (summary, contents)
+}
+
+const STOP_EVENT: &str = "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n";
+const DONE_EVENT: &str = "data: [DONE]\n\n";
+
+#[tokio::test]
+async fn generic_sse_stream_moves_split_inline_reasoning_to_thinking() {
+    let mut events: Vec<_> = ["<thi", "nk>plan", "</th", "ink>\n\nDone"]
+        .map(content_event)
+        .into();
+    events.push(STOP_EVENT.into());
+    events.push(DONE_EVENT.into());
+    let (summary, contents) = stream_events(events).await;
+    assert_eq!(contents, ["Done"]);
+    assert_eq!(summary.thinking, "plan");
+    assert_eq!(summary.finish_reason.as_deref(), Some("stop"));
+
+    let events = vec![
+        content_event("\n<think>plan</think>\n\n"),
+        STOP_EVENT.into(),
+        DONE_EVENT.into(),
+    ];
+    let (summary, contents) = stream_events(events).await;
+    assert!(contents.is_empty(), "{contents:?}");
+    assert_eq!(summary.thinking, "plan");
+}
+
+#[tokio::test]
+async fn generic_sse_stream_waits_for_a_real_finish_reason() {
+    let mut events: Vec<_> = ["<think>plan</thi", "nk>Done"]
+        .map(|content| {
+            let choice =
+                serde_json::json!({ "delta": { "content": content }, "finish_reason": "" });
+            format!("data: {}\n\n", serde_json::json!({ "choices": [choice] }))
+        })
+        .into();
+    events.push(STOP_EVENT.into());
+    let (summary, contents) = stream_events(events).await;
+    assert_eq!(contents, ["Done"]);
+    assert_eq!(summary.thinking, "plan");
+}
+
+#[tokio::test]
+async fn generic_sse_stream_does_not_repeat_native_reasoning() {
+    let both = r#"{"choices":[{"delta":{"reasoning_content":"plan","content":"<think>plan"}}]}"#;
+    let events = vec![
+        format!("data: {both}\n\n"),
+        content_event("</think>Done"),
+        STOP_EVENT.into(),
+        DONE_EVENT.into(),
+    ];
+    let (summary, contents) = stream_events(events).await;
+    assert_eq!(contents, ["Done"]);
+    assert_eq!(summary.thinking, "plan");
+}
+
+#[tokio::test]
+async fn generic_sse_stream_returns_an_answer_that_starts_with_a_tag_name() {
+    let native = r#"{"choices":[{"delta":{"reasoning_content":"plan"}}]}"#;
+    for (parts, answer) in [
+        (["<think", "ing> opens it"], "<thinking> opens it"),
+        // Guard: a repeat of the server's reasoning stays hidden.
+        (["<think>", "plan"], ""),
+    ] {
+        for ending in [STOP_EVENT, DONE_EVENT] {
+            let mut events = vec![format!("data: {native}\n\n")];
+            events.extend(parts.map(content_event));
+            events.push(ending.into());
+            let (summary, _) = stream_events(events).await;
+            assert_eq!(summary.content, answer);
+            assert_eq!(summary.thinking, "plan");
+        }
+    }
+}
+
+#[tokio::test]
+async fn generic_sse_stream_shows_inline_reasoning_once_when_the_server_sends_its_own_later() {
+    let native = r#"{"choices":[{"delta":{"reasoning_content":"other"}}]}"#;
+    let events = vec![
+        content_event("<think>plan"),
+        format!("data: {native}\n\n"),
+        STOP_EVENT.into(),
+        DONE_EVENT.into(),
+    ];
+    let (summary, contents) = stream_events(events).await;
+    assert_eq!(contents, [""; 0]);
+    assert_eq!(summary.thinking, "plan");
+}
+
+/// Guard: text held as a possible tag is returned however the stream ends.
+#[tokio::test]
+async fn generic_sse_stream_returns_held_text_at_the_end() {
+    let finish = r#"{"choices":[{"delta":{"content":"<"},"finish_reason":"stop"}]}"#;
+    for (ending, finish_reason) in [
+        (vec![format!("data: {finish}\n\n")], Some("stop")),
+        (vec![content_event("<"), STOP_EVENT.into()], Some("stop")),
+        (vec![content_event("<"), DONE_EVENT.into()], None),
+        (vec![content_event("<")], None),
+    ] {
+        let mut events = vec![content_event("\n")];
+        events.extend(ending);
+        let (summary, _) = stream_events(events).await;
+        assert_eq!(summary.content, "\n<");
+        assert_eq!(summary.finish_reason.as_deref(), finish_reason);
+    }
+}

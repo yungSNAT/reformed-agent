@@ -354,8 +354,8 @@ async fn run_job_with_model_and_local_delivery() {
 }
 
 #[tokio::test]
-async fn run_job_can_complete_with_invalid_runtime_configuration() {
-    if run_isolated("run_job_can_complete_with_invalid_runtime_configuration") {
+async fn run_job_refuses_an_invalid_runtime_configuration() {
+    if run_isolated("run_job_refuses_an_invalid_runtime_configuration") {
         return;
     }
 
@@ -370,11 +370,13 @@ async fn run_job_can_complete_with_invalid_runtime_configuration() {
     let job = CronJob::new("* * * * *", "Report status.").with_owner(
         crate::owner::CronJobOwner::local_cli(vec!["read_file".into()]),
     );
-    let result = runner().run_job(&job).await.expect("agent result");
-    assert!(result
-        .messages
-        .iter()
-        .any(|message| message.content.as_deref() == Some("done")));
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let provider = MockLlmProvider::CaptureMessages(seen.clone());
+    let runner = CronRunner::new(Arc::new(provider), Arc::new(ToolRegistry::new()));
+    // Default settings would also drop the profile's own limits, such as its cloud rule.
+    let refusal = runner.run_job(&job).await.unwrap_err().to_string();
+    assert!(refusal.contains("max_turns"), "{refusal}");
+    assert!(seen.lock().unwrap().is_empty(), "the model was asked");
 }
 
 #[tokio::test]

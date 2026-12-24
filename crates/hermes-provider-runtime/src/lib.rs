@@ -29,7 +29,6 @@ use serde_json::Value;
 
 pub mod handoff_switch;
 pub mod key_verify;
-pub mod local_policy;
 pub mod routing_policy;
 pub mod zdr_policy;
 
@@ -39,6 +38,7 @@ pub use handoff_switch::{
     MAX_CONTEXT_EXHAUSTION_RETRIES,
 };
 pub use hermes_agent::local_backends::LocalBackendSpec;
+pub use hermes_agent::local_policy;
 pub use hermes_agent::provider_profiles::{
     normalize_runtime_provider_name, provider_api_key_from_env, provider_base_url_from_env,
     provider_default_base_url, AI_GATEWAY_BASE_URL, ALIBABA_CODING_PLAN_BASE_URL, ARCEE_BASE_URL,
@@ -642,6 +642,12 @@ pub fn select_startup_model_with_policy(
     policy: CloudEscalationPolicy,
 ) -> StartupModelSelection {
     let effective_policy = CloudEscalationPolicy::effective(policy);
+    // The profile's rule skips a fallback. It refuses the requested model when that is built, so
+    // that no other model answers in its place.
+    let fallback_policy = match CloudEscalationPolicy::from_config(config) {
+        Ok(CloudEscalationPolicy::Allow) => effective_policy,
+        Ok(CloudEscalationPolicy::Never) | Err(_) => CloudEscalationPolicy::Never,
+    };
     let requested = requested_model.trim();
     let requested = if requested.is_empty() {
         "gpt-5.5"
@@ -667,7 +673,7 @@ pub fn select_startup_model_with_policy(
             config,
             &fallback,
             oauth_token_resolver,
-            effective_policy,
+            fallback_policy,
         ) {
             tracing::warn!(
                 "startup provider for '{}' has no configured credentials; using fallback model '{}'",
@@ -872,6 +878,16 @@ pub(crate) fn build_provider_with_managed_policy(
         .or_else(|| provider_base_url_from_env(runtime_provider.as_str()))
         .or_else(|| default_base_url.map(ToString::to_string));
 
+    let policy = match CloudEscalationPolicy::from_config(config) {
+        Ok(CloudEscalationPolicy::Allow) => policy,
+        Ok(CloudEscalationPolicy::Never) => CloudEscalationPolicy::Never,
+        Err(reason) => {
+            return Arc::new(CloudEscalationBlockedProvider {
+                model: model.to_string(),
+                reason,
+            });
+        }
+    };
     let effective_policy = CloudEscalationPolicy::effective(policy);
     let effective_base_url = base_url.as_deref().or_else(|| {
         local_backends::local_backend_spec(runtime_provider.as_str())
