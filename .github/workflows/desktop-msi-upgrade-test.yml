@@ -16,6 +16,11 @@ on:
         required: false
         default: "v0.25.2"
         type: string
+      expected_new_version:
+        description: Expected semantic version of the candidate MSI binaries
+        required: false
+        default: "0.25.3"
+        type: string
 
 permissions: {}
 
@@ -30,6 +35,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       MSI_RUN_ID: ${{ inputs.msi_run_id || '51638768038' }}
       OLD_TAG: ${{ inputs.old_tag || 'v0.25.2' }}
+      EXPECTED_NEW_VERSION: ${{ inputs.expected_new_version || '0.25.3' }}
       REPO: ${{ github.repository }}
     steps:
       - name: Download earlier and candidate Windows MSIs
@@ -38,6 +44,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           if ($env:MSI_RUN_ID -notmatch '^[0-9]+$') { throw "Invalid msi_run_id: $env:MSI_RUN_ID" }
           if ($env:OLD_TAG -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') { throw "Invalid old_tag: $env:OLD_TAG" }
+          if ($env:EXPECTED_NEW_VERSION -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw "Invalid expected_new_version: $env:EXPECTED_NEW_VERSION" }
           $work = Join-Path $env:RUNNER_TEMP 'msi-upgrade'
           $oldDir = Join-Path $work 'old'
           $newDir = Join-Path $work 'new'
@@ -73,7 +80,7 @@ jobs:
           Write-Host "Installed earlier $oldEngineVer (reformed-desktop.exe: $oldBytes bytes)"
 
           $py = @'
-          import base64, hashlib, http.server, json, os, secrets, socket, sqlite3, struct, subprocess, sys, threading, time
+          import base64, http.server, json, os, queue, secrets, socket, sqlite3, struct, subprocess, sys, threading, time
 
           home = sys.argv[1]
           install_dir = sys.argv[2]
@@ -193,17 +200,29 @@ jobs:
           try:
               proc.stdin.write(token + '\n')
               proc.stdin.flush()
+              out_q = queue.Queue()
+              def _pump():
+                  for line in proc.stdout:
+                      out_q.put(line)
+                  out_q.put(None)
+              threading.Thread(target=_pump, daemon=True).start()
               gw_port = None
               deadline = time.time() + 30
-              while time.time() < deadline:
-                  line = proc.stdout.readline()
-                  if not line:
+              while True:
+                  remaining = deadline - time.time()
+                  if remaining <= 0:
+                      proc.kill()
+                      raise RuntimeError('gateway did not announce ready port within 30 s')
+                  try:
+                      line = out_q.get(timeout=remaining)
+                  except queue.Empty:
+                      proc.kill()
+                      raise RuntimeError('gateway did not announce ready port within 30 s')
+                  if line is None:
                       raise RuntimeError(f'gateway exited early: {proc.stderr.read()}')
                   if line.startswith('HERMES_BACKEND_READY port='):
                       gw_port = int(line.strip().split('=', 1)[1])
                       break
-              if gw_port is None:
-                  raise RuntimeError('gateway did not announce ready port')
 
               sock = socket.create_connection(('127.0.0.1', gw_port), timeout=15)
               key = base64.b64encode(os.urandom(16)).decode('ascii')
@@ -229,7 +248,7 @@ jobs:
               assert b'101' in hdr.splitlines()[0], f'unexpected handshake: {hdr!r}'
 
               def recv_exact(n):
-                  nonlocal buf
+                  global buf
                   while len(buf) < n:
                       chunk = sock.recv(65536)
                       if not chunk:
@@ -290,8 +309,11 @@ jobs:
               resumed = rpc(2, 'session.resume', {'session_id': session_id})
               msgs = resumed['messages']
               assert len(msgs) == msg_count, f'expected {msg_count} messages, got {len(msgs)}'
-              assert 'Synthetic message #1:' in json.dumps(msgs[0])
-              assert f'Synthetic message #{msg_count}:' in json.dumps(msgs[-1])
+              for i, msg in enumerate(msgs):
+                  exp_role = 'user' if i % 2 == 0 else 'assistant'
+                  exp_content = f'Synthetic message #{i + 1}: cedar lantern upgrade verification'
+                  assert msg.get('role') == exp_role, f'message {i} role mismatch: {msg!r}'
+                  assert msg.get('content') == exp_content, f'message {i} content mismatch: {msg!r}'
               assert not hits, f'model endpoint was called during reopen: {hits}'
               print(f'UPGRADE_OK: listed {len(ids)} session(s), reopened {len(msgs)} messages, 0 model requests')
               sock.close()
@@ -300,7 +322,11 @@ jobs:
                   proc.stdin.close()
               except Exception:
                   pass
-              proc.wait(timeout=15)
+              try:
+                  proc.wait(timeout=15)
+              except subprocess.TimeoutExpired:
+                  proc.kill()
+                  proc.wait(timeout=5)
               server.shutdown()
           '@
           $pyPath = Join-Path $env:MSI_WORK 'check_upgrade.py'
@@ -315,14 +341,20 @@ jobs:
           $newBytes = (Get-Item -LiteralPath (Join-Path $installDir 'reformed-desktop.exe')).Length
           if ($newBytes -ge 8MB) { throw "Expected Tauri reformed-desktop.exe < 8 MiB after upgrade, got $newBytes bytes" }
           $newDeskVer = & (Join-Path $installDir 'reformed-desktop.exe') --version | Out-String
+          if ($LASTEXITCODE -ne 0 -or $newDeskVer -notmatch [regex]::Escape($env:EXPECTED_NEW_VERSION) -or $newDeskVer -match [regex]::Escape($oldVer)) {
+            throw "Unexpected upgraded desktop version: $newDeskVer"
+          }
           $newEngVer = & (Join-Path $installDir 'reformed.exe') --version
+          if ($LASTEXITCODE -ne 0 -or $newEngVer -notmatch [regex]::Escape($env:EXPECTED_NEW_VERSION) -or $newEngVer -match [regex]::Escape($oldVer)) {
+            throw "Unexpected upgraded engine version: $newEngVer"
+          }
           Write-Host "Upgraded to desktop='$($newDeskVer.Trim())' ($newBytes bytes), engine='$newEngVer'"
 
           $env:PHASE = 'verify'
           python $pyPath $homeDir $installDir
           if ($LASTEXITCODE -ne 0) { throw "Upgrade history verification failed" }
 
-      - name: Verify missing-WebView2 startup failure and MSI refusal on disposable runner
+      - name: Verify missing-WebView2 startup failure and uninstall on disposable runner
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'

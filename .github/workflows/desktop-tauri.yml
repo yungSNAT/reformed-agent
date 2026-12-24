@@ -214,14 +214,12 @@ jobs:
           } >> "${GITHUB_STEP_SUMMARY}"
 
   # Uploads the Linux library and webview coverage under one flag, so the required
-  # codecov/patch check counts desktop/ lines. Isolated from the test job as in
-  # ci-ready.yml; drafts skip, as the other coverage uploads do.
+  # codecov/patch check counts desktop/ lines (including on drafts so promotion
+  # needs no rebuild). Isolated from the test job as in ci-ready.yml.
   codecov:
     name: upload desktop coverage to Codecov
     needs: [linux]
-    if: >-
-      !cancelled() && needs.linux.result == 'success' &&
-      (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    if: !cancelled() && needs.linux.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
