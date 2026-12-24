@@ -436,6 +436,11 @@ fn build_provider_kimi_and_moonshot() {
         let config = config_with_key(provider, Some("http://127.0.0.1:9/kimi"));
         let p = build_provider(&config, &format!("{provider}:kimi-k2"));
         assert_real_backend(&p);
+        // Without this address the key would go to OpenAI's.
+        assert_eq!(
+            provider_default_base_url(provider),
+            Some(KIMI_LEGACY_BASE_URL)
+        );
     }
 }
 

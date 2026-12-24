@@ -21,6 +21,7 @@ use super::SHARED_RECORD;
 use super::Saved;
 use super::Target;
 use super::TurnLedger;
+use super::TurnRecord;
 use super::assess::Running;
 use super::read_saved;
 
@@ -124,7 +125,7 @@ fn a_held_or_existing_record_blocks_the_next_turn() {
     let err = ledger
         .begin(&state, "s-1", "desktop-sub-2", Some("e"))
         .expect_err("one turn at a time");
-    assert!(err.contains("previous turn"), "{err}");
+    assert!(err.contains("previous reply"), "{err}");
 
     let path = home.path().join(OWNED_RECORD);
     let before = fs::read(&path).expect("record");
@@ -132,7 +133,10 @@ fn a_held_or_existing_record_blocks_the_next_turn() {
     let err = fresh
         .begin(&state, "s-9", "desktop-sub-9", Some("e"))
         .expect_err("an existing record is never replaced");
-    assert!(err.contains("Could not record"), "{err}");
+    assert!(
+        err.contains("could not write to the profile folder"),
+        "{err}"
+    );
     assert_eq!(fs::read(&path).expect("record"), before);
     assert!(!is_held(&fresh));
 }
@@ -347,13 +351,13 @@ fn settle(home: &Path, outcome: Outcome) -> (TurnLedger, RecoveryView) {
         Some("s-1".to_owned()),
         (outcome, None),
     );
-    let view = ledger.view();
+    let view = ledger.view(true);
     (ledger, view)
 }
 
 fn kept_line(home: &Path) -> String {
     format!(
-        "Sending waits whilst this turn's record exists: {}",
+        "You cannot send a message whilst this file exists: {}",
         home.join(OWNED_RECORD).display()
     )
 }
@@ -367,7 +371,7 @@ fn settled_outcomes_retire_the_record_and_report_once() {
     assert!(!path.exists() && !is_held(&ledger));
 
     let (ledger, view) = settle(home.path(), Outcome::Unsaved(Some("kept".to_owned())));
-    let unsaved = "The previous turn finished, but its reply was not saved.";
+    let unsaved = "The previous reply finished but was not saved.";
     assert_eq!(view.lines, [unsaved, "Reply: kept"]);
     assert!(view.dismissible && !path.exists());
     let later = Target::new(home.path(), false);
@@ -378,9 +382,9 @@ fn settled_outcomes_retire_the_record_and_report_once() {
         None,
         (Outcome::Settled, None),
     );
-    assert_eq!(ledger.view(), view, "shown until dismissed");
+    assert_eq!(ledger.view(true), view, "shown until dismissed");
     ledger.dismiss().expect("dismissal hides it");
-    assert_eq!(ledger.view(), RecoveryView::default());
+    assert_eq!(ledger.view(true), RecoveryView::default());
 
     let (_, view) = settle(home.path(), Outcome::Failed);
     assert!(view.lines[0].contains("failed") && view.dismissible);
@@ -400,8 +404,8 @@ fn sending_is_never_blocked_without_a_visible_reason() {
     };
     assert_eq!(running.running_admission().as_deref(), Some("adm-1"));
     let (ledger, view) = settle(home.path(), running);
-    let interrupted = "The previous turn was interrupted. A tool may already have run.";
-    let waiting = "Sending resumes when the previous turn finishes.";
+    let interrupted = "The previous reply was interrupted. A tool may already have run.";
+    let waiting = "You can send again when the previous reply finishes.";
     assert_eq!(
         view.lines,
         [
@@ -416,7 +420,7 @@ fn sending_is_never_blocked_without_a_visible_reason() {
     assert!(path.exists(), "a running turn stays recorded until it ends");
     ledger.complete(&complete("s-1", Some("adm-1")));
     assert!(!path.exists());
-    let view = ledger.view();
+    let view = ledger.view(true);
     assert!(view.dismissible && view.lines.len() == 3);
 
     for outcome in [
@@ -432,7 +436,7 @@ fn sending_is_never_blocked_without_a_visible_reason() {
         assert!(view.dismissible && path.exists());
         ledger.dismiss().expect("dismissal removes the record");
         assert!(!path.exists() && !is_held(&ledger));
-        assert_eq!(ledger.view(), RecoveryView::default());
+        assert_eq!(ledger.view(true), RecoveryView::default());
     }
 }
 
@@ -456,6 +460,72 @@ fn a_record_that_cannot_be_dismissed_names_its_file() {
     ledger
         .begin(&owned_state(home.path()), "s-1", "sub-1", Some("e"))
         .expect("records");
-    let waiting = "Sending resumes when the previous turn finishes.";
-    assert_eq!(ledger.view().lines, [waiting], "a turn in flight says why");
+    let waiting = "You can send again when the previous reply finishes.";
+    assert_eq!(
+        ledger.view(true).lines,
+        [waiting],
+        "a turn in flight says why"
+    );
+}
+
+#[test]
+fn a_turn_the_gateway_did_not_accept_in_time_never_blocks_for_good() {
+    let running = |id: &str| Outcome::Interrupted {
+        prompt: "hello".to_owned(),
+        running: Some(Running {
+            admission_id: id.to_owned(),
+            streamed: None,
+        }),
+    };
+    let begun = || {
+        let home = TempDir::new().expect("tempdir");
+        let ledger = TurnLedger::default();
+        ledger
+            .begin(&owned_state(home.path()), "s-1", "sub-1", Some("e"))
+            .expect("records");
+        (home, ledger)
+    };
+    let sent = |submission_id: &str| TurnRecord {
+        profile: String::new(),
+        session_id: "s-1".to_owned(),
+        submission_id: submission_id.to_owned(),
+        gateway_epoch: Some("e".to_owned()),
+    };
+
+    // The gateway runs it, so its reply finishes it, whether that comes later or came before.
+    let (_home, ledger) = begun();
+    ledger.settle_unanswered(&sent("sub-1"), running("adm-1"));
+    assert!(!ledger.view(true).dismissible);
+    ledger.complete(&complete("s-1", Some("adm-1")));
+    assert!(!is_held(&ledger));
+
+    let (_home, ledger) = begun();
+    ledger.complete(&complete("s-1", Some("adm-1")));
+    ledger.settle_unanswered(&sent("sub-1"), running("adm-1"));
+    assert!(!is_held(&ledger));
+
+    // It has finished.
+    let (_home, ledger) = begun();
+    ledger.settle_unanswered(&sent("sub-1"), Outcome::Settled);
+    assert!(!is_held(&ledger) && ledger.view(true).lines.is_empty());
+
+    // It has finished, but its reply was not saved.
+    let (_home, ledger) = begun();
+    ledger.settle_unanswered(&sent("sub-1"), Outcome::Unsaved(Some("kept".to_owned())));
+    assert!(!is_held(&ledger));
+    let view = ledger.view(true);
+    assert!(view.dismissible && view.lines[0].contains("was not saved"));
+
+    // The gateway cannot say.
+    let (_home, ledger) = begun();
+    ledger.settle_unanswered(&sent("another"), Outcome::Unconfirmed);
+    assert!(
+        !ledger.view(true).dismissible,
+        "another message changed this one"
+    );
+    ledger.settle_unanswered(&sent("sub-1"), Outcome::Unconfirmed);
+    let view = ledger.view(true);
+    assert!(view.dismissible && view.lines[0].contains("could not tell"));
+    ledger.dismiss().expect("dismisses");
+    assert!(!is_held(&ledger));
 }

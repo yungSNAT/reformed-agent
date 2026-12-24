@@ -174,7 +174,6 @@ fn builtin_dispatch_default_base_url(provider: &str, normalized: &str) -> Option
         "openai" => Some("https://api.openai.com/v1"),
         "anthropic" => Some("https://api.anthropic.com"),
         "nous" => Some(DEFAULT_NOUS_INFERENCE_URL),
-        "minimax" => Some("https://api.minimax.chat/v1"),
         _ if canonical_provider_profile_id(provider) == Some("openrouter") => {
             Some(OPENROUTER_DEFAULT_BASE_URL)
         }

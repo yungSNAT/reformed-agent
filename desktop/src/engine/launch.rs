@@ -87,12 +87,12 @@ pub(super) fn resolve_relative_env_path(
 pub(super) fn describe_admissions_lock_error(path: &Path, err: &io::Error) -> String {
     if err.kind() == io::ErrorKind::WouldBlock {
         format!(
-            "Another gateway already owns this profile's prompt store (lock {}). Stop it with `reformed gateway stop`, then reopen the app.",
+            "Another gateway is already using this profile (lock file {}). Stop it with `reformed gateway stop`, or close `hermes-desktop-gateway` if you started that, then reopen the app.",
             path.display()
         )
     } else {
         format!(
-            "Cannot verify prompt-store ownership ({}): {err}. Stop any other gateway for this profile with `reformed gateway stop`, then reopen the app.",
+            "The app could not check whether another gateway is using this profile ({}): {err}. Stop any other gateway for this profile with `reformed gateway stop`, or close `hermes-desktop-gateway` if you started that, then reopen the app.",
             path.display()
         )
     }
@@ -144,11 +144,15 @@ pub(super) fn probe_version(config: &Config, inbox: &Receiver<Event>) -> io::Res
     let command = command(config, &["--version"]);
     let bytes = match capture::run(command, inbox, MAX_LINE, config.probe_deadline)? {
         Reply::Stop => return Ok(Probe::Stop),
-        Reply::Refused => return Ok(Probe::Refused("The engine version check failed.".into())),
+        Reply::Refused => {
+            return Ok(Probe::Refused(
+                "The app could not check the version of the gateway.".into(),
+            ));
+        }
         Reply::Output(bytes) => bytes,
         Reply::Timeout => {
             return Ok(Probe::NoAnswer(format!(
-                "The engine did not answer its version check within {}",
+                "The gateway did not answer its version check within {}",
                 span(config.probe_deadline)
             )));
         }

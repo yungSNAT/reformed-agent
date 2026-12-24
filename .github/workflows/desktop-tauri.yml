@@ -312,6 +312,13 @@ jobs:
             throw "reformed-desktop.exe requires VC++ runtime DLLs: $($runtime -join ', ')"
           }
 
+          # A console program would open a console window beside the app.
+          $headers = & $dumpbin /NOLOGO /HEADERS $exe
+          if ($LASTEXITCODE -ne 0) { throw "dumpbin failed ($LASTEXITCODE)" }
+          if (-not ($headers -match 'subsystem \(Windows GUI\)')) {
+            throw 'reformed-desktop.exe is not linked as a Windows GUI program'
+          }
+
           $verOut = (& $exe --version | Out-String).Trim()
           if ($LASTEXITCODE -ne 0 -or -not $verOut.StartsWith('reformed-desktop ')) {
             throw "Unexpected --version output: $verOut"
@@ -337,8 +344,11 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Force -Path $env:HERMES_HOME | Out-Null
-          & desktop\target\x86_64-pc-windows-msvc\release\reformed-desktop.exe --exit-after-first-frame
+          # PowerShell waits for a GUI program, and sets its exit code, only when it reads the output.
+          $output = & desktop\target\x86_64-pc-windows-msvc\release\reformed-desktop.exe --exit-after-first-frame 2>&1 | Out-String
+          Write-Host $output
           if ($LASTEXITCODE -ne 0) { throw "First-frame smoke failed ($LASTEXITCODE)" }
+          if ($output -notmatch 'first frame ready') { throw 'The app exited without a first frame' }
 
   macos:
     name: desktop-tauri (macos-latest)

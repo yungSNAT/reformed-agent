@@ -15,6 +15,12 @@ const BLOCKED: &str =
 /// A call the rule refuses: the reason word of `setup.status`, and the text to show.
 pub(super) type Refusal = (&'static str, String);
 
+/// The refusal whilst a settings file cannot be read, which `error` says.
+pub(super) fn unreadable(error: impl std::fmt::Display) -> Refusal {
+    let text = format!("{error}, so nothing was sent. Correct the file, then try again.");
+    ("policy_unreadable", text)
+}
+
 /// The rule for a call to `model`, or why the call must not be made. `config` is the turn's
 /// ([`Chat::turn_config`](super::Chat::turn_config)), which holds what the settings files say now,
 /// so 1 reading decides the check, the call and each route the agent loop builds. A settings file
@@ -23,10 +29,7 @@ pub(super) fn for_call(
     config: &GatewayConfig,
     model: &str,
 ) -> Result<CloudEscalationPolicy, Refusal> {
-    let allowed = config.safety.allows_cloud().map_err(|error| {
-        let text = format!("{error}, so nothing was sent. Correct the file, then try again.");
-        ("policy_unreadable", text)
-    })?;
+    let allowed = config.safety.allows_cloud().map_err(unreadable)?;
     let policy = if allowed {
         CloudEscalationPolicy::from_env()
     } else {

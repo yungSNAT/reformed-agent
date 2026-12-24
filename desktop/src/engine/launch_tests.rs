@@ -327,7 +327,9 @@ fn supervisor_stops_after_seven_quick_exits() {
     );
     let (_sup, rx) = start_with_channel(early, Some(Arc::clone(&clock) as Arc<dyn Clock>));
     let given_up = wait_state(&rx, |s| matches!(s, EngineState::Stopped { .. }));
-    assert!(given_up.message().contains("7 times"));
+    assert!(given_up.message().starts_with(
+        "The gateway stopped 7 times in a row, so the app did not start it again. Last problem: "
+    ));
     assert_eq!(clock.waits.lock().expect("waits").len(), 6);
 }
 
