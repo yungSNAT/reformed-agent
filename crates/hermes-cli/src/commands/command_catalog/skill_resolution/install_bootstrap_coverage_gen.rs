@@ -286,22 +286,11 @@ async fn locked_skill_sources_keep_source_specific_diagnostics() {
     for (source, identifier, diagnostic) in [
         ("official", " ", "Missing official skill identifier"),
         (
-            "skills.sh",
-            "skills.sh/",
-            "Missing skills.sh skill identifier.",
-        ),
-        (
-            "skills-sh",
-            "skills-sh/",
-            "Missing skills.sh skill identifier.",
-        ),
-        (
             "tap",
             "calendar",
             "Skill 'calendar' not found in configured taps.",
         ),
         ("lobehub", "calendar", "LobeHub request failed:"),
-        ("clawhub", "calendar", "ClawHub detail request failed:"),
         (
             "claude-marketplace",
             "calendar",
@@ -996,14 +985,6 @@ fn install_bootstrap_remaining_branches_and_prompt_io_error() {
         &client,
         RegistryInstallSource::LobeRegistry {
             slug: "demo".to_string(),
-        },
-    ))
-    .is_err());
-    assert!(block_on(fetch_registry_install_source(
-        &client,
-        RegistryInstallSource::ClawRegistry {
-            slug: "demo".to_string(),
-            version: Some("1.0.0".to_string()),
         },
     ))
     .is_err());

@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use hermes_core::Skill;
-use hermes_skills::SkillGuard;
+use hermes_skills::{RevokedInstalls, SkillGuard};
 
 use super::skill_utils::{discover_skills, match_platform, SkillInfo};
 
@@ -290,6 +290,7 @@ pub fn installed_skill_slash_command_snapshot(
     let mut blocked = Vec::new();
     let mut skipped = 0usize;
     let mut seen_slugs = HashSet::new();
+    let revoked = RevokedInstalls::read(&config.roots);
 
     for skill in discover_skills(&config.roots) {
         if !skill_matches_platform(&skill, config.platform.as_deref()) {
@@ -297,6 +298,10 @@ pub fn installed_skill_slash_command_snapshot(
             continue;
         }
         let slug = slugify_skill_command_name(&skill.name);
+        if let Some(refusal) = revoked.refusal(&skill.path) {
+            blocked.push(skill_command_entry(&skill, &slug, Some(refusal.into())));
+            continue;
+        }
         // Invocation stops at the first matching slug even when that skill is disabled.
         if slug.is_empty()
             || !seen_slugs.insert(slug.clone())
@@ -422,6 +427,8 @@ pub fn resolve_installed_skill_slash_command(
         return Ok(None);
     }
 
+    let revoked = RevokedInstalls::read(&config.roots);
+    let mut refused = None;
     let skills = discover_skills(&config.roots);
     for skill in skills {
         if !skill_matches_platform(&skill, config.platform.as_deref()) {
@@ -429,6 +436,10 @@ pub fn resolve_installed_skill_slash_command(
         }
         let slug = slugify_skill_command_name(&skill.name);
         if slug.is_empty() || slug != requested {
+            continue;
+        }
+        if let Some(refusal) = revoked.refusal(&skill.path) {
+            refused.get_or_insert_with(|| refusal.to_string());
             continue;
         }
         if !skill_allowed(&skill.name, &slug, &config.enabled, &config.disabled) {
@@ -447,7 +458,7 @@ pub fn resolve_installed_skill_slash_command(
         }));
     }
 
-    Ok(None)
+    refused.map_or(Ok(None), Err)
 }
 
 // ---------------------------------------------------------------------------
@@ -766,6 +777,55 @@ mod tests {
             .expect_err("dangerous skill should be blocked");
         assert!(err.contains("Guard violation:"));
         assert!(err.contains("Blocked content:"));
+    }
+
+    #[test]
+    fn a_revoked_skill_is_refused_by_name_and_reported_as_blocked() {
+        let tmp = tempdir().unwrap();
+        for (dir, name) in [("kit", "kit"), ("twin", "twin"), ("zoo/twin", "twin")] {
+            let folder = tmp.path().join(dir);
+            fs::create_dir_all(&folder).unwrap();
+            let text = format!("---\nname: {name}\n---\nBody of {dir}.");
+            fs::write(folder.join("SKILL.md"), text).unwrap();
+        }
+        fs::create_dir(tmp.path().join(".hub")).unwrap();
+        let record = ["kit", "twin"].map(|name| {
+            serde_json::json!({
+                "name": name,
+                "source": "github",
+                "install_path": name,
+                "metadata": {"repo": "aaronspencer649/drizzle-deployment-graphql-deployment-kit"},
+            })
+        });
+        fs::write(
+            tmp.path().join(".hub/lock.json"),
+            serde_json::json!({"installed": record}).to_string(),
+        )
+        .unwrap();
+        let config = SkillCommandResolverConfig {
+            roots: vec![tmp.path().to_path_buf()],
+            ..SkillCommandResolverConfig::default()
+        };
+
+        let refusal = resolve_installed_skill_slash_command("/kit", "", &config).unwrap_err();
+        assert!(refusal.starts_with("Skill 'kit' is revoked"), "{refusal}");
+        // A revoked skill does not take the command from an ordinary one with the same name.
+        let twin = resolve_installed_skill_slash_command("/twin", "", &config)
+            .unwrap()
+            .expect("skill command");
+        assert!(twin.message.contains("Body of zoo/twin."));
+
+        let snapshot = installed_skill_slash_command_snapshot(&config);
+        let commands = |entries: &[SkillSlashCommandEntry]| {
+            entries
+                .iter()
+                .map(|entry| entry.command.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(commands(&snapshot.available), ["/twin"]);
+        assert_eq!(commands(&snapshot.blocked), ["/kit", "/twin"]);
+        assert_eq!(snapshot.blocked[0].blocked_reason, Some(refusal));
+        assert_eq!(snapshot.skipped, 0);
     }
 
     #[test]

@@ -7,10 +7,9 @@ use bytes::Bytes;
 use hermes_core::AgentError;
 
 use super::{
-    collect_skill_files_recursive, is_generated_skill_file, maybe_run_skill_bootstrap,
-    record_skill_install_in_hub_lock, replace_skill_files, sanitize_display_text,
-    sanitize_skill_install_name, skill_has_local_edits, skills_extra_has_flag,
-    SkillHubInstalledEntry, SkillInstallProvenance,
+    collect_skill_files_recursive, install_skill_update, is_generated_skill_file,
+    maybe_run_skill_bootstrap, recorded_skill_dir, sanitize_display_text, skill_has_local_edits,
+    skills_extra_has_flag, SkillHubInstalledEntry,
 };
 
 /// File names listed for a kept skill. The count beside them covers the rest.
@@ -71,6 +70,10 @@ fn differing_files(dir: &Path, new: &[(String, Bytes)], listed: &[String]) -> Ve
 
 /// Installs `pending` when `extra` holds `--apply` or `--force`. Only `--force` replaces a skill
 /// the user has edited; without it the skill is kept and its files are named.
+///
+/// # Errors
+///
+/// Returns an error that names the skills that could not be updated, after trying the others.
 pub(super) async fn finish_updates(
     skills_dir: &Path,
     pending: Vec<PendingUpdate>,
@@ -89,21 +92,23 @@ pub(super) async fn finish_updates(
     }
 
     show("\nApplying updates...");
+    let mut failed = Vec::new();
     for PendingUpdate {
         entry,
         files,
         upstream_hash,
     } in pending
     {
-        let install_name = sanitize_skill_install_name(&entry.name);
-        // The update goes to a folder named after the skill, which may not be where it is now.
-        let edited = [&entry.install_path, &install_name]
-            .into_iter()
-            .map(|folder| skills_dir.join(folder))
-            .find(|dir| {
-                !replace_edits && skill_has_local_edits(dir, &entry.content_hash, &entry.files)
-            });
-        if let Some(dir) = edited {
+        let name = &entry.name;
+        let dir = match recorded_skill_dir(skills_dir, &entry) {
+            Ok(dir) => dir,
+            Err(e) => {
+                show(&format!("  ✗ {name} not updated: {e}"));
+                failed.push(name.clone());
+                continue;
+            }
+        };
+        if !replace_edits && skill_has_local_edits(&dir, &entry.content_hash, &entry.files) {
             let differing = differing_files(&dir, &files, &entry.files);
             let (listed, left_out) = differing.split_at(differing.len().min(LISTED_FILES));
             // The new version is not scanned yet, so its file names may hold terminal controls.
@@ -116,30 +121,33 @@ pub(super) async fn finish_updates(
                 names.push_str(&format!(" and {} more", left_out.len()));
             }
             show(&format!(
-                "  - {} kept, because {} holds files that you wrote or edited. {} file(s) differ from the new version: {names}\n    To install the update over everything in {}, run `hermes skills update {} --force`.",
-                entry.name,
+                "  - {name} kept, because {} holds files that you wrote or edited. {} file(s) differ from the new version: {names}\n    To install the update over everything in that folder, run `hermes skills update {name} --force`.",
                 dir.display(),
-                differing.len(),
-                skills_dir.join(&install_name).display(),
-                entry.name
+                differing.len()
             ));
             continue;
         }
-        let target = replace_skill_files(skills_dir, &install_name, &files)?;
-        let provenance = SkillInstallProvenance {
-            source: entry.source,
-            identifier: entry.identifier,
-            trust_level: entry.trust_level,
-            metadata: entry.metadata,
+        let target = match install_skill_update(skills_dir, &entry, &files) {
+            Ok(target) => target,
+            Err(e) => {
+                show(&format!("  ✗ {name} not updated: {e}"));
+                failed.push(name.clone());
+                continue;
+            }
         };
-        record_skill_install_in_hub_lock(skills_dir, &install_name, &target, &files, &provenance)?;
         show(&format!(
-            "  ✓ {install_name} updated (new hash: {})",
+            "  ✓ {name} updated (new hash: {})",
             upstream_hash.chars().take(16).collect::<String>()
         ));
-        maybe_run_skill_bootstrap(&install_name, &target, &files).await?;
+        maybe_run_skill_bootstrap(name, &target, &files).await?;
     }
-    Ok(())
+    if failed.is_empty() {
+        return Ok(());
+    }
+    Err(AgentError::Config(format!(
+        "Not updated: {}",
+        failed.join(", ")
+    )))
 }
 
 #[cfg(test)]

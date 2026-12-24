@@ -1,6 +1,7 @@
 use super::*;
 use crate::commands::{
     hash_installed_skill_dir, hash_skill_bundle, install_skill_files, read_skills_hub_lock,
+    record_skill_install_in_hub_lock, SkillInstallProvenance,
 };
 
 fn bundle(markdown: &str) -> Vec<(String, Bytes)> {
@@ -24,7 +25,7 @@ fn install_bundle(skills: &Path, name: &str, files: &[(String, Bytes)]) -> Skill
         metadata: serde_json::Value::Null,
     };
     record_skill_install_in_hub_lock(skills, name, &target, files, &provenance).unwrap();
-    let installed = read_skills_hub_lock(skills).installed;
+    let installed = read_skills_hub_lock(skills).unwrap().installed;
     tracked_skills(installed, Some(name)).unwrap().remove(0)
 }
 
@@ -101,7 +102,7 @@ async fn an_update_keeps_and_names_edited_files_until_told_to_replace_them() {
     assert_eq!(read(skills.join("heron/local.txt")).await, "Mine\n");
     assert_eq!(read(skills.join("wren/SKILL.md")).await, "# Version 2\n");
     let recorded = |name| {
-        let installed = read_skills_hub_lock(skills).installed;
+        let installed = read_skills_hub_lock(skills).unwrap().installed;
         tracked_skills(installed, Some(name)).unwrap().remove(0)
     };
     assert_eq!(recorded("heron").content_hash, entries[0].content_hash);
@@ -122,7 +123,7 @@ async fn an_update_keeps_and_names_edited_files_until_told_to_replace_them() {
 }
 
 #[tokio::test]
-async fn an_update_checks_both_the_recorded_folder_and_the_one_it_writes_to() {
+async fn an_update_stays_in_the_recorded_folder() {
     let root = tempfile::tempdir().unwrap();
     let skills = root.path();
     let mut entry = install(skills, "essay");
@@ -131,36 +132,23 @@ async fn an_update_checks_both_the_recorded_folder_and_the_one_it_writes_to() {
     tokio::fs::rename(skills.join("essay"), skills.join("writing/essay"))
         .await
         .unwrap();
-
-    // Another skill has the folder the update would write to.
-    tokio::fs::create_dir(skills.join("essay")).await.unwrap();
-    tokio::fs::write(skills.join("essay/SKILL.md"), "# My own\n")
-        .await
-        .unwrap();
+    // The user's own skill has the same folder name outside the category.
+    write(&skills.join("essay"), "SKILL.md", "# My own\n").await;
     let entries = [entry];
-    let shown = update(skills, &entries, Some("--apply")).await;
-    let kept = |folder: &str| {
-        let folder = skills.join(folder);
-        format!("essay kept, because {} holds", folder.display())
-    };
-    assert!(shown.contains(&kept("essay")), "{shown}");
-    assert_eq!(read(skills.join("essay/SKILL.md")).await, "# My own\n");
 
-    // The recorded folder holds the edits.
-    tokio::fs::remove_dir_all(skills.join("essay"))
-        .await
-        .unwrap();
-    tokio::fs::write(skills.join("writing/essay/SKILL.md"), "# Edited\n")
-        .await
-        .unwrap();
+    write(&skills.join("writing/essay"), "SKILL.md", "# Edited\n").await;
     let shown = update(skills, &entries, Some("--apply")).await;
-    assert!(shown.contains(&kept("writing/essay")), "{shown}");
-    let target = skills.join("essay").display().to_string();
+    let folder = skills.join("writing/essay").display().to_string();
     assert!(
-        shown.contains(&format!("over everything in {target}, run")),
+        shown.contains(&format!("essay kept, because {folder} holds")),
         "{shown}"
     );
-    assert!(!tokio::fs::try_exists(skills.join("essay")).await.unwrap());
+
+    let shown = update(skills, &entries, Some("--force")).await;
+    assert!(shown.contains("essay updated"), "{shown}");
+    let text = read(skills.join("writing/essay/SKILL.md")).await;
+    assert_eq!(text, "# Version 2\n");
+    assert_eq!(read(skills.join("essay/SKILL.md")).await, "# My own\n");
 }
 
 #[tokio::test]

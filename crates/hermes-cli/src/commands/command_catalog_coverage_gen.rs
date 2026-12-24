@@ -126,10 +126,10 @@ fn distinguishes_explicit_github_skills_from_repos_and_registry_keys() {
         );
     }
 
-    assert_eq!(parse_registry_prefixed_skill(" Skills-Sh / \t"), None);
+    assert_eq!(parse_registry_prefixed_skill(" LobeHub / \t"), None);
     assert_eq!(
-        parse_registry_prefixed_skill(" Skills-Sh / owner/helper "),
-        Some(("skills.sh".into(), "owner/helper".into()))
+        parse_registry_prefixed_skill(" LobeHub / owner/helper "),
+        Some(("lobehub".into(), "owner/helper".into()))
     );
 }
 
@@ -203,9 +203,7 @@ fn assigns_source_priority_and_default_trust() {
 
     for (source, priority, trust) in [
         ("official", 0, "builtin"),
-        ("skills.sh", 1, "trusted"),
         ("github", 4, "trusted"),
-        ("clawhub", 5, "community"),
         ("lobehub", 7, "community"),
         ("unknown", 99, "community"),
     ] {
@@ -228,15 +226,8 @@ fn resolves_registry_specific_install_sources() {
         ));
     }
 
-    let claw = index_entry(json!({"source": "ClawHub", "identifier": " calendar "}));
-    assert!(matches!(
-        resolved_source_from_index(&claw),
-        Some(RegistryInstallSource::ClawRegistry { slug, version: None }) if slug == "calendar"
-    ));
-
     for value in [
         json!({"source": "lobehub", "identifier": "lobehub/ "}),
-        json!({"source": "clawhub", "identifier": " "}),
         json!({"source": "official", "path": " /// "}),
         json!({"source": "github", "resolved_github_id": "owner/repo"}),
         json!({}),
@@ -264,7 +255,7 @@ fn resolves_index_git_sources_in_precedence_order() {
         ),
         (
             json!({
-                "source": "skills.sh",
+                "source": "community",
                 "resolved_github_id": "https://github.com/owner/preferred/tree/dev/library/helper",
                 "repo": "other/repo",
                 "path": "ignored"
@@ -351,8 +342,10 @@ fn renders_lobehub_fallbacks_and_omits_blank_metadata() {
 }
 
 #[test]
-fn reads_hub_lock_defaults_for_missing_legacy_and_malformed_files() {
-    if run_isolated("reads_hub_lock_defaults_for_missing_legacy_and_malformed_files") {
+fn reads_hub_lock_defaults_for_missing_and_legacy_files_and_reports_malformed_ones() {
+    if run_isolated(
+        "reads_hub_lock_defaults_for_missing_and_legacy_files_and_reports_malformed_ones",
+    ) {
         return;
     }
 
@@ -363,18 +356,20 @@ fn reads_hub_lock_defaults_for_missing_legacy_and_malformed_files() {
     assert_eq!(skills_hub_lock_path(&skills), state.join("lock.json"));
     assert_eq!(skills_hub_audit_path(&skills), state.join("audit.log"));
 
-    let missing = read_skills_hub_lock(&skills);
+    let missing = read_skills_hub_lock(&skills).unwrap();
     assert_eq!(missing.version, 1);
     assert!(missing.installed.is_empty());
     assert!(!state.exists());
 
     fs::create_dir_all(&state).unwrap();
-    for (body, version) in [("{}", 1), ("{", 1), (r#"{"version":42}"#, 42)] {
+    for (body, version) in [("{}", 1), (r#"{"version":42}"#, 42)] {
         fs::write(state.join("lock.json"), body).unwrap();
-        let lock = read_skills_hub_lock(&skills);
+        let lock = read_skills_hub_lock(&skills).unwrap();
         assert_eq!(lock.version, version, "{body}");
         assert!(lock.installed.is_empty());
     }
+    fs::write(state.join("lock.json"), "{").unwrap();
+    assert!(read_skills_hub_lock(&skills).is_err());
 }
 
 include!("command_catalog_part2_coverage_gen.rs");

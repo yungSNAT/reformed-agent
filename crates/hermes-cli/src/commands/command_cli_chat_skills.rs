@@ -598,18 +598,19 @@ fn confirm_skill_removal_from(
 ///
 /// # Errors
 ///
-/// Returns an error when `name` could point at the skills folder itself or outside it, or at a
-/// hidden folder such as `.hub`.
+/// Returns an error when `name` could point at the skills folder itself or outside it, at a hidden
+/// folder such as `.hub`, or at a category that holds other skills.
 fn skill_dir_to_remove(
     skills_dir: &Path,
     name: &str,
 ) -> Result<std::path::PathBuf, hermes_core::AgentError> {
     let target = skills_dir.join(name);
     // Outside Windows a folder may keep an old name such as `essay.`, which must stay removable.
+    // On Windows a short name such as `HUB~1` can stand for a folder with another name.
     let named = name.split('/').all(|part| {
         !part.is_empty()
             && !part.starts_with('.')
-            && (cfg!(unix) || skill_snapshot::is_safe_segment(part))
+            && (cfg!(unix) || (skill_snapshot::is_safe_segment(part) && !part.contains('~')))
     });
     // Removing a skill through a linked category would delete from the folder it links to.
     let linked = target
@@ -617,14 +618,134 @@ fn skill_dir_to_remove(
         .skip(1)
         .take_while(|dir| *dir != skills_dir)
         .any(Path::is_symlink);
-    if named && !linked {
-        Ok(target)
-    } else {
-        Err(hermes_core::AgentError::Config(format!(
+    if !named || linked {
+        return Err(hermes_core::AgentError::Config(format!(
             "Invalid skill name {name:?}: use a folder inside {} that is not hidden or behind a link",
             skills_dir.display()
-        )))
+        )));
     }
+    if !target.join("SKILL.md").is_file()
+        && !hermes_skills::discover_bundled_skills(&target).is_empty()
+    {
+        return Err(hermes_core::AgentError::Config(format!(
+            "{} is a category that holds other skills, so it was left alone",
+            target.display()
+        )));
+    }
+    Ok(target)
+}
+
+/// The folder that the record `entry` names.
+///
+/// # Errors
+///
+/// Returns an error when that folder is not the skill's own, by its folder name or the name in its
+/// `SKILL.md`, because a record can be edited or imported and could name another skill's folder.
+fn recorded_skill_dir(
+    skills_dir: &Path,
+    entry: &SkillHubInstalledEntry,
+) -> Result<PathBuf, AgentError> {
+    let target = skill_dir_to_remove(skills_dir, &entry.install_path)?;
+    let folder = target.file_name().unwrap_or_default().to_string_lossy();
+    let declared = hermes_skills::read_skill_name(&target.join("SKILL.md"), &folder);
+    if !target.exists() || folder == entry.name || declared == entry.name {
+        return Ok(target);
+    }
+    Err(AgentError::Config(format!(
+        "The record of skill '{}' names the folder of another skill, {}, so it was left alone. If that folder is this skill's own, remove it with `hermes skills uninstall {}`",
+        entry.name,
+        target.display(),
+        entry.install_path
+    )))
+}
+
+/// Removes the folder of each record named `name`, or `<skills_dir>/<name>` when there is none, and
+/// returns what to tell the user. A record that cannot be read or updated does not stop the removal.
+/// Asks before it deletes anything, unless `yes` already answers that.
+fn uninstall_skill(skills_dir: &Path, name: &str, yes: bool) -> Result<String, AgentError> {
+    let recorded = read_skills_hub_lock(skills_dir)
+        .unwrap_or_default()
+        .installed;
+    let mut targets = recorded
+        .iter()
+        .filter(|entry| entry.name == name)
+        .map(|entry| recorded_skill_dir(skills_dir, entry))
+        .collect::<Result<Vec<_>, _>>()?;
+    if targets.is_empty() {
+        targets.push(skill_dir_to_remove(skills_dir, name)?);
+    }
+    let mut present = Vec::new();
+    let mut deletes = Vec::new();
+    for target in targets {
+        // 2 records may name the same folder.
+        if present.contains(&target) {
+            continue;
+        }
+        let is_link = target.is_symlink();
+        let exists = target.try_exists();
+        if is_link || exists.map_err(|e| skill_io_err("Failed to check", &target, e))? {
+            let what = if is_link {
+                "only the link"
+            } else {
+                "everything in"
+            };
+            deletes.push(format!("{what} {}", target.display()));
+            present.push(target);
+        }
+    }
+    if !present.is_empty() {
+        let question = format!(
+            "Uninstall '{name}'? This deletes {}.",
+            deletes.join(" and ")
+        );
+        confirm_skill_removal(yes, &question)?;
+    }
+    for target in &present {
+        remove_skill_folder(target)
+            .map_err(|e| AgentError::Io(format!("Failed to remove skill: {e}")))?;
+    }
+    let (removed, warning) = match record_skill_uninstall_in_hub_lock(skills_dir, name) {
+        Ok(removed) => (removed, String::new()),
+        Err(e) => {
+            let path = skills_hub_lock_path(skills_dir);
+            let path = path.display();
+            let warning = format!("\nWarning: the record at {path} could not be updated. {e}");
+            (Vec::new(), warning)
+        }
+    };
+    let outcome = match (!present.is_empty(), removed.first()) {
+        (true, Some(entry)) => format!(
+            "Skill '{name}' uninstalled (source={}, id={}).",
+            entry.source, entry.identifier
+        ),
+        (true, None) => format!("Skill '{name}' uninstalled."),
+        (false, Some(entry)) => format!(
+            "Skill '{name}' not found locally, but removed stale lock entry (source={}, id={}).",
+            entry.source, entry.identifier
+        ),
+        (false, None) => format!("Skill '{name}' not found."),
+    };
+    Ok(outcome + &warning)
+}
+
+/// Replaces the installed skill `entry` with `files`, in the folder its record names.
+fn install_skill_update(
+    skills_dir: &Path,
+    entry: &SkillHubInstalledEntry,
+    files: &[(String, Bytes)],
+) -> Result<PathBuf, AgentError> {
+    let target = recorded_skill_dir(skills_dir, entry)?;
+    let category = target.parent().unwrap_or(skills_dir);
+    std::fs::create_dir_all(category).map_err(|e| skill_io_err("Failed to create", category, e))?;
+    let target = replace_skill_files(skills_dir, &entry.install_path, files)?;
+    let provenance = SkillInstallProvenance {
+        source: entry.source.clone(),
+        identifier: entry.identifier.clone(),
+        trust_level: entry.trust_level.clone(),
+        metadata: entry.metadata.clone(),
+    };
+    record_skill_install_in_hub_lock(skills_dir, &entry.name, &target, files, &provenance)?;
+    Ok(target)
 }
 
 pub async fn handle_cli_skills(
@@ -820,7 +941,6 @@ pub async fn handle_cli_skills(
                 [
                     HERMES_SKILLS_INDEX_URL,
                     "https://skills.hermes.run/api/search",
-                    SKILLS_SH_SEARCH_URL,
                 ],
                 reqwest::Client::new,
                 reqwest::Client::clone,
@@ -866,6 +986,7 @@ pub async fn handle_cli_skills(
                     "Missing source. Usage: hermes skills subscribe <name-or-url>".into(),
                 )
             })?;
+            skill_sources::check_source(&source)?;
             tokio::fs::create_dir_all(&skills_dir)
                 .await
                 .map_err(|e| hermes_core::AgentError::Io(e.to_string()))?;
@@ -933,41 +1054,7 @@ pub async fn handle_cli_skills(
                     "Missing skill name. Usage: hermes skills uninstall <name>".into(),
                 )
             })?;
-            let target = skill_dir_to_remove(&skills_dir, &skill_name)?;
-            let is_link = target.is_symlink();
-            if is_link || target.exists() {
-                let deleted = if is_link {
-                    "only the link"
-                } else {
-                    "everything in"
-                };
-                let question = format!(
-                    "Uninstall '{skill_name}'? This deletes {deleted} {}.",
-                    target.display()
-                );
-                confirm_skill_removal(yes, &question)?;
-                remove_skill_folder(&target).map_err(|e| {
-                    hermes_core::AgentError::Io(format!("Failed to remove skill: {}", e))
-                })?;
-                let removed = record_skill_uninstall_in_hub_lock(&skills_dir, &skill_name)?;
-                if let Some(entry) = removed {
-                    println!(
-                        "Skill '{}' uninstalled (source={}, id={}).",
-                        skill_name, entry.source, entry.identifier
-                    );
-                } else {
-                    println!("Skill '{}' uninstalled.", skill_name);
-                }
-            } else if let Some(entry) =
-                record_skill_uninstall_in_hub_lock(&skills_dir, &skill_name)?
-            {
-                println!(
-                    "Skill '{}' not found locally, but removed stale lock entry (source={}, id={}).",
-                    skill_name, entry.source, entry.identifier
-                );
-            } else {
-                println!("Skill '{}' not found.", skill_name);
-            }
+            println!("{}", uninstall_skill(&skills_dir, &skill_name, yes)?);
         }
         "check" => {
             let skill_name = name.unwrap_or_default();
@@ -1068,6 +1155,10 @@ mod skill_update;
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "command_cli_chat_skills_coverage_gen.rs"]
 mod coverage_gen_commands_command_cli_chat_skills;
+
+#[cfg(test)]
+#[path = "command_cli_chat_skills/install_record_tests.rs"]
+mod install_record_tests;
 
 #[cfg(test)]
 mod cli_chat_skills_extra_tests {

@@ -5,7 +5,7 @@
                 return Ok(());
             }
 
-            let lock = read_skills_hub_lock(&skills_dir);
+            let lock = read_skills_hub_lock(&skills_dir)?;
             if lock.installed.is_empty() {
                 println!(
                     "No hub-installed skills tracked in {}.",
@@ -38,6 +38,18 @@
                 let local_dir = skills_dir.join(&entry.install_path);
                 let local_hash = hash_installed_skill_dir(&local_dir, &entry.files)
                     .unwrap_or_else(|_| entry.content_hash.clone());
+
+                if let Some(reason) = skill_sources::installed_refusal(&entry) {
+                    println!(
+                        "{:28} {:14} {:14} {:16} skipped: {}",
+                        entry.name,
+                        entry.source,
+                        local_hash.chars().take(14).collect::<String>(),
+                        "-",
+                        reason
+                    );
+                    continue;
+                }
 
                 match fetch_bundle_for_lock_entry(&client, &entry, &merged_taps).await {
                     Ok(files) => {

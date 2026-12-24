@@ -10,6 +10,7 @@ mod hub;
 pub mod index_desc;
 pub mod proposals;
 mod provenance;
+mod revocation;
 mod skill;
 mod store;
 mod sync;
@@ -33,11 +34,7 @@ pub use guard::{
     SkillScanFinding, SkillScanReport, SkillScanVerdict, SkillTrustLevel,
     MAX_SINGLE_SKILL_FILE_BYTES, MAX_SKILL_FILE_COUNT,
 };
-pub use hub::{
-    clawhub_file_refs, clawhub_finalize_search_results, clawhub_latest_version,
-    clawhub_meta_from_payload, clawhub_metas_from_listing, ClawHubBundle, ClawHubFileRef,
-    RegistrySkillMeta, SkillsHubClient,
-};
+pub use hub::SkillsHubClient;
 pub use index_desc::{
     clamp_index_desc_limit, effective_index_desc_limit, truncate_skill_description,
     SkillIndexCache, SkillIndexCacheKey, DEFAULT_INDEX_DESC_LIMIT, MAX_INDEX_DESC_LIMIT,
@@ -52,6 +49,10 @@ pub use proposals::{
 pub use provenance::{
     get_current_write_origin, is_background_review, normalize_write_origin,
     set_current_write_origin, WriteOriginGuard, ASSISTANT_TOOL, BACKGROUND_REVIEW, FOREGROUND,
+};
+pub use revocation::{
+    installed_entries, read_install_record, revoked_install, revoked_install_refusal, revoked_repo,
+    revoked_repo_refusal, RevokedInstalls,
 };
 pub use skill::{SkillError, SkillManager, MAX_SKILL_CONTENT_CHARS};
 pub use store::{FileSkillStore, SkillStore, MAX_SKILL_NAME_LENGTH};

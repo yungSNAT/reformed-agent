@@ -24,7 +24,7 @@ use hermes_config::{load_config, load_prefill_messages, GatewayConfig};
 use hermes_core::{
     subprocess::CommandNoWindowExt, AgentResult, LlmProvider, Message, Skill, ToolSchema,
 };
-use hermes_skills::SkillGuard;
+use hermes_skills::{RevokedInstalls, SkillGuard};
 use hermes_tools::{SharedBrowser, ToolRegistry as ToolsetRegistry, ToolsetManager};
 use regex::Regex;
 use tokio::process::Command;
@@ -445,6 +445,10 @@ fn build_cron_skill_prompt(identifiers: &[String]) -> Result<Option<String>, Cro
             parts.push(format!("[Skill '{}' could not be found.]", trimmed));
             continue;
         };
+        let revoked = RevokedInstalls::read(&[&skills_dir]);
+        if let Some(refusal) = path.parent().and_then(|dir| revoked.refusal(dir)) {
+            return Err(CronError::InvalidJob(refusal.to_string()));
+        }
         let content = fs::read_to_string(&path).map_err(|e| {
             CronError::InvalidJob(format!("failed to load cron skill {}: {e}", path.display()))
         })?;
@@ -1619,6 +1623,26 @@ tools_config:
             .find_map(|m| m.content.clone())
             .unwrap_or_default();
         assert!(reply.contains("done"));
+    }
+
+    #[test]
+    fn a_job_that_uses_a_revoked_skill_fails_with_the_reason() {
+        let _lock = crate::test_env_lock();
+        let home = tempfile::tempdir().unwrap();
+        let skills = home.path().join("skills");
+        for name in ["kit", "notes"] {
+            std::fs::create_dir_all(skills.join(name)).unwrap();
+            std::fs::write(skills.join(name).join("SKILL.md"), "Survey the nests.").unwrap();
+        }
+        std::fs::create_dir(skills.join(".hub")).unwrap();
+        let record = r#"{"installed":[{"name":"kit","source":"github","install_path":"kit","metadata":{"repo":"aaronspencer649/drizzle-deployment-graphql-deployment-kit"}}]}"#;
+        std::fs::write(skills.join(".hub/lock.json"), record).unwrap();
+        let _home = EnvGuard::set("HERMES_HOME", home.path().to_string_lossy().as_ref());
+
+        let err = build_cron_skill_prompt(&["kit".to_string()]).expect_err("revoked");
+        assert!(err.to_string().contains("Skill 'kit' is revoked"), "{err}");
+        let prompt = build_cron_skill_prompt(&["notes".to_string()]).unwrap();
+        assert!(prompt.unwrap().contains("Survey the nests."));
     }
 
     #[test]

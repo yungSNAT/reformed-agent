@@ -33,8 +33,9 @@ Hermes Agent
 
 Reformed Agent, like Hermes Agent Ultra before it, ports Hermes Agent
 (https://github.com/NousResearch/hermes-agent) and redistributes files from
-it, including files under skills/ and optional-skills/. Hermes Agent is
-released under the MIT License. Its notice, as published in that repository:
+it, including files under skills/ and optional-skills/ and the list in
+crates/hermes-skills/src/revoked_repos.txt. Hermes Agent is released under the
+MIT License. Its notice, as published in that repository:
 
 MIT License
 

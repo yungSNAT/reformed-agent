@@ -110,15 +110,22 @@ struct SkillHubInstalledEntry {
     name: String,
     source: String,
     identifier: String,
+    // An older Hermes Agent record may lack any field from here on.
+    #[serde(default)]
     trust_level: String,
+    #[serde(default)]
     scan_verdict: String,
+    #[serde(default)]
     content_hash: String,
+    #[serde(default)]
     install_path: String,
     #[serde(default)]
     files: Vec<String>,
     #[serde(default)]
     metadata: Value,
+    #[serde(default)]
     installed_at: String,
+    #[serde(default)]
     updated_at: String,
 }
 
@@ -126,7 +133,7 @@ struct SkillHubInstalledEntry {
 struct SkillsHubLockFile {
     #[serde(default = "default_lock_version")]
     version: u32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::revocation::installed_entries")]
     installed: Vec<SkillHubInstalledEntry>,
 }
 
@@ -603,17 +610,12 @@ fn skills_hub_lock_path(skills_dir: &Path) -> PathBuf {
     skills_dir.join(".hub").join("lock.json")
 }
 
-fn read_hub_lock(skills_dir: &Path) -> SkillsHubLockFile {
-    let Ok(raw) = fs::read_to_string(skills_hub_lock_path(skills_dir)) else {
-        return SkillsHubLockFile {
-            version: 1,
-            installed: Vec::new(),
-        };
-    };
-    serde_json::from_str::<SkillsHubLockFile>(&raw).unwrap_or(SkillsHubLockFile {
+fn read_hub_lock(skills_dir: &Path) -> Result<SkillsHubLockFile, SkillError> {
+    let lock = crate::revocation::read_install_record(skills_dir)?;
+    Ok(lock.unwrap_or(SkillsHubLockFile {
         version: 1,
         installed: Vec::new(),
-    })
+    }))
 }
 
 fn write_hub_lock(skills_dir: &Path, lock: &SkillsHubLockFile) -> Result<(), SkillError> {
@@ -621,8 +623,8 @@ fn write_hub_lock(skills_dir: &Path, lock: &SkillsHubLockFile) -> Result<(), Ski
     fs::create_dir_all(skills_dir.join(".hub"))?;
     let raw = serde_json::to_string_pretty(lock)
         .map_err(|e| SkillError::Parse(format!("Failed to encode hub lock: {e}")))?;
-    fs::write(path, raw)?;
-    Ok(())
+    hermes_config::atomic_write_bytes(&path, raw.as_bytes())
+        .map_err(|e| SkillError::Io(e.to_string()))
 }
 
 fn record_official_lock(
@@ -631,10 +633,14 @@ fn record_official_lock(
     rel_dest: &Path,
     skill_dir: &Path,
 ) -> Result<(), SkillError> {
-    let mut lock = read_hub_lock(&config.skills_dir);
+    let mut lock = read_hub_lock(&config.skills_dir)?;
     let install_path = rel_dest.to_string_lossy().replace('\\', "/");
     let now = hermes_core::time::now_rfc3339();
-    lock.installed.retain(|entry| entry.name != name);
+    // A record stays whilst its folder is on disk, because the revoked check needs it.
+    let on_disk = |path: &str| config.skills_dir.join(path).exists();
+    lock.installed.retain(|entry| {
+        entry.install_path != install_path && (entry.name != name || on_disk(&entry.install_path))
+    });
     lock.installed.push(SkillHubInstalledEntry {
         name: name.to_string(),
         source: "official".to_string(),
@@ -657,7 +663,13 @@ fn backfill_optional_provenance(config: &SkillSyncConfig) -> Result<Vec<String>,
     if !config.optional_dir.exists() {
         return Ok(out);
     }
-    let lock = read_hub_lock(&config.skills_dir);
+    let lock = match read_hub_lock(&config.skills_dir) {
+        Ok(lock) => lock,
+        Err(e) => {
+            tracing::warn!("Optional skills were not recorded: {e}");
+            return Ok(out);
+        }
+    };
     let existing: BTreeSet<String> = lock.installed.into_iter().map(|entry| entry.name).collect();
     for skill in discover_bundled_skills(&config.optional_dir) {
         if existing.contains(&skill.name) {
@@ -925,11 +937,59 @@ mod tests {
         )
         .unwrap();
 
-        let lock = read_hub_lock(root.path());
+        let lock = read_hub_lock(root.path()).unwrap();
         assert_eq!(lock.version, 1);
         assert_eq!(lock.installed.len(), 1);
         assert_eq!(lock.installed[0].identifier, "official/utility/review");
         assert_eq!(lock.installed[0].install_path, "utility/review");
+    }
+
+    #[test]
+    fn recording_an_official_skill_keeps_earlier_records_or_stops() {
+        let root = tempdir().unwrap();
+        let cfg = config(root.path(), setup_bundled(root.path()));
+        let path = skills_hub_lock_path(&cfg.skills_dir);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let record = || record_official_lock(&cfg, "calendar", Path::new("calendar"), root.path());
+
+        // A home migrated from Hermes Agent keeps its records as a map by name.
+        let migrated = r#"{"installed": {"review": {
+            "source": "github", "identifier": "example/skills/review", "trust_level": "trusted",
+            "scan_verdict": "clean", "content_hash": "sha256:0", "install_path": "review",
+            "installed_at": "2026-11-28T12:00:00Z", "updated_at": "2026-11-28T12:00:00Z"
+        }}}"#;
+        fs::write(&path, migrated).unwrap();
+        record().unwrap();
+        let installed = read_hub_lock(&cfg.skills_dir).unwrap().installed;
+        let names: Vec<_> = installed.iter().map(|entry| entry.name.as_str()).collect();
+        assert_eq!(names, ["calendar", "review"]);
+        assert_eq!(installed[1].identifier, "example/skills/review");
+
+        // A skill in another folder keeps its record until that folder is gone.
+        let older = r#"{"installed": {"calendar": {
+            "source": "github", "identifier": "example/skills/calendar",
+            "install_path": "research/calendar"
+        }}}"#;
+        fs::write(&path, older).unwrap();
+        let elsewhere = cfg.skills_dir.join("research/calendar");
+        fs::create_dir_all(&elsewhere).unwrap();
+        let recorded = || {
+            record().unwrap();
+            let installed = read_hub_lock(&cfg.skills_dir).unwrap().installed;
+            let paths = installed.into_iter().map(|entry| entry.install_path);
+            paths.collect::<Vec<_>>()
+        };
+        assert_eq!(recorded(), ["research/calendar", "calendar"]);
+        assert_eq!(recorded(), ["research/calendar", "calendar"]);
+        fs::remove_dir(&elsewhere).unwrap();
+        assert_eq!(recorded(), ["calendar"]);
+
+        fs::write(&path, "{").unwrap();
+        assert!(record().is_err());
+        // Syncing carries on without the record and leaves it alone.
+        fs::create_dir_all(&cfg.optional_dir).unwrap();
+        assert!(backfill_optional_provenance(&cfg).unwrap().is_empty());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{");
     }
 
     #[test]
@@ -1417,7 +1477,7 @@ mod tests {
         let backfill = restore_official_optional_skill(&cfg, "optional-folder", false).unwrap();
         assert_eq!(backfill.backfilled, ["optional-folder"]);
         assert!(backfill.restored.is_empty() && backfill.backed_up.is_empty());
-        let lock = read_hub_lock(&cfg.skills_dir);
+        let lock = read_hub_lock(&cfg.skills_dir).unwrap();
         assert_eq!(lock.installed.len(), 1);
         assert_eq!(lock.installed[0].name, "optional-fixture");
         assert_eq!(
