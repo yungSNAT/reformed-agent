@@ -435,85 +435,10 @@ struct LoadedImageSource {
 }
 
 async fn load_image_source_bytes(
-    client: &Client,
+    _client: &Client,
     source: &str,
 ) -> Result<LoadedImageSource, ToolError> {
-    let source = source.trim();
-    if source.is_empty() {
-        return Err(ToolError::InvalidParams(
-            "image source must be a non-empty URL, data URI, or local path".into(),
-        ));
-    }
-    if source.starts_with("http://") || source.starts_with("https://") {
-        let resp = client.get(source).send().await.map_err(|e| {
-            ToolError::ExecutionFailed(format!("Could not download source image {source}: {e}"))
-        })?;
-        let status = resp.status();
-        let content_type = resp
-            .headers()
-            .get("content-type")
-            .and_then(|value| value.to_str().ok())
-            .map(ToOwned::to_owned);
-        if !status.is_success() {
-            return Err(ToolError::ExecutionFailed(format!(
-                "Could not download source image {source}: HTTP {status}"
-            )));
-        }
-        let bytes = resp.bytes().await.map_err(|e| {
-            ToolError::ExecutionFailed(format!("Could not read source image {source}: {e}"))
-        })?;
-        let filename = url::Url::parse(source)
-            .ok()
-            .and_then(|url| {
-                Path::new(url.path())
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .map(ToOwned::to_owned)
-            })
-            .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| "image.png".to_string());
-        let mime = extension_for_mime(content_type.as_deref());
-        return Ok(LoadedImageSource {
-            bytes: bytes.to_vec(),
-            filename,
-            mime: mime_to_content_type(mime),
-        });
-    }
-    if source.starts_with("data:") {
-        let (header, encoded) = source.split_once(',').ok_or_else(|| {
-            ToolError::InvalidParams("image data URI did not contain base64 data".into())
-        })?;
-        let mime = header
-            .strip_prefix("data:")
-            .and_then(|value| value.split_once(';').map(|(mime, _)| mime))
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or("image/png");
-        let bytes = STANDARD.decode(encoded.trim()).map_err(|e| {
-            ToolError::InvalidParams(format!("image data URI was not valid base64: {e}"))
-        })?;
-        return Ok(LoadedImageSource {
-            bytes,
-            filename: format!("image.{}", extension_for_mime(Some(mime))),
-            mime: mime_to_content_type(extension_for_mime(Some(mime))),
-        });
-    }
-    let path = Path::new(source);
-    let bytes = tokio::fs::read(path).await.map_err(|e| {
-        ToolError::ExecutionFailed(format!(
-            "Could not read source image {}: {e}",
-            path.display()
-        ))
-    })?;
-    let filename = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .map(ToOwned::to_owned)
-        .unwrap_or_else(|| "image.png".to_string());
-    Ok(LoadedImageSource {
-        bytes,
-        filename,
-        mime: mime_type_for_path(path),
-    })
+    http_ops::load_image_source_bytes(source).await
 }
 
 fn mime_to_content_type(ext: &str) -> &'static str {

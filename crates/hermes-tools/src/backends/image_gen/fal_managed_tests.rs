@@ -917,6 +917,8 @@ async fn openai_image_generate_posts_images_api_and_saves_b64() {
     assert_eq!(payload["transport"], "direct");
     assert_eq!(payload["model"], "gpt-image-2-low");
     assert_eq!(payload["api_model"], OPENAI_IMAGE_API_MODEL);
+    assert_eq!(payload["modality"], "text");
+    assert_eq!(payload["source_images"], 0);
     assert_eq!(payload["quality"], "low");
     assert_eq!(
         payload["revised_prompt"],

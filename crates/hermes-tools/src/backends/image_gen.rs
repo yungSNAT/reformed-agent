@@ -39,6 +39,9 @@ use hermes_config::managed_gateway::{
 };
 use hermes_core::ToolError;
 
+mod http_ops;
+mod response_format;
+
 /// Default fal.ai model when running through direct mode. Same default as the
 /// current upstream `image_generation_tool.py`.
 const DEFAULT_FAL_MODEL_PATH: &str = "fal-ai/flux-2/klein/9b";
@@ -332,7 +335,7 @@ pub struct KreaImageGenConfig {
 /// `image_generation` tool.
 #[derive(Debug)]
 pub struct OpenAICodexImageGenBackend {
-    client: Client,
+    client: Result<Client, String>,
     config: OpenAICodexImageGenConfig,
 }
 
@@ -340,7 +343,7 @@ pub struct OpenAICodexImageGenBackend {
 /// `/images/edits`.
 #[derive(Debug)]
 pub struct OpenAiImageGenBackend {
-    client: Client,
+    client: Result<Client, String>,
     config: OpenAiImageGenConfig,
 }
 
@@ -351,7 +354,7 @@ pub struct OpenAiImageGenBackend {
 /// generated image URLs under `choices[].message.images`.
 #[derive(Debug)]
 pub struct OpenRouterCompatImageGenBackend {
-    client: Client,
+    client: Result<Client, String>,
     config: OpenRouterCompatImageGenConfig,
 }
 
@@ -360,7 +363,7 @@ pub struct OpenRouterCompatImageGenBackend {
 /// behind the synchronous `ImageGenBackend::generate` contract.
 #[derive(Debug)]
 pub struct KreaImageGenBackend {
-    client: Client,
+    client: Result<Client, String>,
     config: KreaImageGenConfig,
 }
 
@@ -368,7 +371,7 @@ pub struct KreaImageGenBackend {
 /// `/images/edits`.
 #[derive(Debug)]
 pub struct XaiImageGenBackend {
-    client: Client,
+    client: Result<Client, String>,
     config: XaiImageGenConfig,
 }
 
@@ -387,7 +390,7 @@ pub struct XaiImageGenConfig {
 /// gateway).
 #[derive(Debug)]
 pub struct FalImageGenBackend {
-    client: OnceLock<Client>,
+    client: OnceLock<Result<Client, String>>,
     transport: FalTransport,
     model_path: String,
 }
@@ -421,8 +424,15 @@ impl FalImageGenBackend {
         }
     }
 
-    fn http_client(&self) -> &Client {
-        self.client.get_or_init(Client::new)
+    fn http_client(&self) -> Result<&Client, ToolError> {
+        let endpoint = match &self.transport {
+            FalTransport::Direct { .. } => "https://fal.run",
+            FalTransport::Managed { gateway_origin, .. } => gateway_origin.as_str(),
+        };
+        let cell = self.client.get_or_init(|| {
+            http_ops::build_image_api_client(endpoint, http_ops::FAL_IMAGE_TIMEOUT_SECS)
+        });
+        crate::backends::browser::http_guard::require_client(cell)
     }
 
     /// Resolve the best-available transport.
@@ -462,44 +472,7 @@ impl FalImageGenBackend {
         &self,
         request: &ImageGenerateRequest,
     ) -> Result<FalPreparedRequest, ToolError> {
-        if request.prompt.trim().is_empty() {
-            return Err(ToolError::InvalidParams(
-                "Prompt is required and must be a non-empty string.".into(),
-            ));
-        }
-
-        let source_images = request.source_image_urls();
-        if source_images.is_empty() {
-            return Ok(FalPreparedRequest {
-                endpoint: self.model_path.clone(),
-                body: build_fal_text_payload(&self.model_path, request),
-                modality: "text",
-                source_image_count: 0,
-            });
-        }
-
-        let spec = fal_model_spec(&self.model_path).ok_or_else(|| {
-            ToolError::InvalidParams(format!(
-                "FAL model '{}' is not declared as image-to-image capable. Omit image_url/reference_image_urls, or switch to an edit-capable model.",
-                self.model_path
-            ))
-        })?;
-        let edit_endpoint = spec.edit_endpoint.ok_or_else(|| {
-            ToolError::InvalidParams(format!(
-                "Model '{}' ({}) is not capable of image-to-image / editing. Omit image_url/reference_image_urls, or switch to an edit-capable FAL model.",
-                spec.display, spec.id
-            ))
-        })?;
-        let clamped_sources: Vec<String> = source_images
-            .into_iter()
-            .take(spec.max_reference_images)
-            .collect();
-        Ok(FalPreparedRequest {
-            endpoint: edit_endpoint.to_string(),
-            body: build_fal_edit_payload(spec, request, &clamped_sources),
-            modality: "image",
-            source_image_count: clamped_sources.len(),
-        })
+        http_ops::prepare_fal_request(&self.model_path, request)
     }
 }
 
@@ -549,23 +522,14 @@ impl OpenAICodexImageGenConfig {
     }
 }
 
-fn build_image_http_client(timeout_secs: u64) -> Client {
-    Client::builder()
-        .timeout(Duration::from_secs(timeout_secs))
-        .build()
-        .expect("image HTTP client builder with timeout")
-}
-
 impl OpenAICodexImageGenBackend {
     pub fn new(access_token: String) -> Self {
         Self::from_config(OpenAICodexImageGenConfig::new(Some(access_token)))
     }
 
     pub fn from_config(config: OpenAICodexImageGenConfig) -> Self {
-        Self {
-            client: build_image_http_client(300),
-            config,
-        }
+        let client = http_ops::build_image_api_client(&config.base_url, 300);
+        Self { client, config }
     }
 
     pub fn from_env_or_auth_store() -> Result<Self, ToolError> {
@@ -628,10 +592,8 @@ impl OpenAiImageGenBackend {
     }
 
     pub fn from_config(config: OpenAiImageGenConfig) -> Self {
-        Self {
-            client: build_image_http_client(300),
-            config,
-        }
+        let client = http_ops::build_image_api_client(&config.base_url, 300);
+        Self { client, config }
     }
 
     pub fn from_env_or_config() -> Result<Self, ToolError> {
@@ -709,10 +671,9 @@ impl OpenRouterCompatImageGenConfig {
 
 impl OpenRouterCompatImageGenBackend {
     pub fn from_config(config: OpenRouterCompatImageGenConfig) -> Self {
-        Self {
-            client: build_image_http_client(OPENROUTER_COMPAT_TIMEOUT_SECS),
-            config,
-        }
+        let client =
+            http_ops::build_image_api_client(&config.base_url, OPENROUTER_COMPAT_TIMEOUT_SECS);
+        Self { client, config }
     }
 
     pub fn from_env_or_config(
@@ -828,10 +789,9 @@ impl KreaImageGenBackend {
     }
 
     pub fn from_config(config: KreaImageGenConfig) -> Self {
-        Self {
-            client: build_image_http_client(KREA_SUBMIT_TIMEOUT_SECS),
-            config,
-        }
+        let client =
+            http_ops::build_image_api_client(config.transport.origin(), KREA_SUBMIT_TIMEOUT_SECS);
+        Self { client, config }
     }
 
     pub fn from_env_or_managed() -> Result<Self, ToolError> {
@@ -908,10 +868,8 @@ impl XaiImageGenBackend {
     }
 
     pub fn from_config(config: XaiImageGenConfig) -> Self {
-        Self {
-            client: build_image_http_client(XAI_IMAGE_TIMEOUT_SECS),
-            config,
-        }
+        let client = http_ops::build_image_api_client(&config.base_url, XAI_IMAGE_TIMEOUT_SECS);
+        Self { client, config }
     }
 
     pub fn from_env_or_auth_store() -> Result<Self, ToolError> {
@@ -1084,3 +1042,6 @@ mod xai_storage_tests;
 
 #[cfg(test)]
 mod xai_storage_request_tests;
+
+#[cfg(test)]
+mod http_guard_tests;

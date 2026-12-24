@@ -383,7 +383,7 @@ async fn managed_browser_session_reuses_attempt_id_until_creation_is_rejected() 
         managed_mode: true,
         task_id: "fixture-task".into(),
     });
-    backend.client = reqwest::Client::builder().no_proxy().build().unwrap();
+    backend.client = Ok(reqwest::Client::builder().no_proxy().build().unwrap());
     tokio::time::timeout(Duration::from_secs(10), async {
         for (context, detail) in [
             ("503", "fixture service unavailable"),
@@ -529,7 +529,7 @@ async fn browser_use_close_session_sends_stop_patch() {
     let backend = BrowserUseBrowserBackend::new(cfg);
 
     assert!(BrowserUseBrowserBackend::request_close(
-        &backend.client,
+        backend.client.as_ref().unwrap(),
         &backend.config,
         "bu_local_session_close"
     )
@@ -692,7 +692,7 @@ async fn firecrawl_browser_close_session_uses_delete_endpoint() {
     let backend = FirecrawlBrowserBackend::new(cfg);
 
     assert!(FirecrawlBrowserBackend::request_close(
-        &backend.client,
+        backend.client.as_ref().unwrap(),
         &backend.config,
         "fc_session_close"
     )

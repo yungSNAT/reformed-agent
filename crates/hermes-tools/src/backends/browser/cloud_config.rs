@@ -22,7 +22,7 @@ struct BrowserbaseSession {
 /// Browser Use, matching the current provider contract.
 pub struct BrowserbaseBrowserBackend {
     config: BrowserbaseConfig,
-    client: reqwest::Client,
+    client: Result<reqwest::Client, String>,
     session: Mutex<Option<BrowserbaseSession>>,
     cdp: CloudCdpConnection,
 }
@@ -48,7 +48,7 @@ struct BrowserUseSession {
 /// in-flight or retryable session creation.
 pub struct BrowserUseBrowserBackend {
     config: BrowserUseConfig,
-    client: reqwest::Client,
+    client: Result<reqwest::Client, String>,
     session: Mutex<Option<BrowserUseSession>>,
     pending_create_key: Mutex<Option<String>>,
     cdp: CloudCdpConnection,
@@ -75,7 +75,7 @@ struct FirecrawlBrowserSession {
 /// commands to the returned CDP URL.
 pub struct FirecrawlBrowserBackend {
     config: FirecrawlBrowserConfig,
-    client: reqwest::Client,
+    client: Result<reqwest::Client, String>,
     session: Mutex<Option<FirecrawlBrowserSession>>,
     cdp: CloudCdpConnection,
 }

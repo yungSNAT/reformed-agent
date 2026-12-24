@@ -15,11 +15,11 @@ fn storage_backend(server: &MockServer, home: &Path, yaml: &str) -> XaiImageGenB
         output_dir: home.join("cache"),
         storage: storage_from(yaml),
     });
-    backend.client = Client::builder()
+    backend.client = Ok(Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(5))
         .build()
-        .unwrap();
+        .unwrap());
     backend
 }
 
@@ -429,7 +429,7 @@ fn layered_backend(server: &MockServer) -> XaiImageGenBackend {
     let mut config = XaiImageGenConfig::new(Some("local-image-fixture".into()), "env");
     config.base_url = format!("{}/v1", server.uri());
     let mut backend = XaiImageGenBackend::new(config);
-    backend.client = Client::builder().no_proxy().build().unwrap();
+    backend.client = Ok(Client::builder().no_proxy().build().unwrap());
     backend
 }
 

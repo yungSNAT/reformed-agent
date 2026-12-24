@@ -514,11 +514,11 @@ async fn browserbase_retries_with_fewer_optional_features_and_reuses_the_session
     config.advanced_stealth = false;
     config.session_timeout_secs = Some(300);
     let mut backend = BrowserbaseBrowserBackend::new(config);
-    backend.client = reqwest::Client::builder()
+    backend.client = Ok(reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(5))
         .build()
-        .unwrap();
+        .unwrap());
     for (_, expected) in rejected {
         let result = backend.session_cdp_url().await;
         assert!(
@@ -613,11 +613,11 @@ async fn firecrawl_retries_session_creation_after_invalid_responses() {
         ttl_secs: 300,
         task_id: "fixture-task".into(),
     });
-    backend.client = reqwest::Client::builder()
+    backend.client = Ok(reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(5))
         .build()
-        .unwrap();
+        .unwrap());
     for (_, _, expected) in rejected {
         let result = backend.session_cdp_url().await;
         assert!(
@@ -647,11 +647,11 @@ async fn cloud_browser_actions_report_session_start_failures_for_each_provider()
             .mount(&server)
             .await;
     }
-    let client = reqwest::Client::builder()
+    let client = Ok(reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(5))
         .build()
-        .unwrap();
+        .unwrap());
     let mut config =
         BrowserbaseConfig::new("fixture-browserbase-key".into(), "fixture-project".into());
     config.base_url = server.uri();
@@ -763,10 +763,7 @@ async fn cdp_client_and_browser_edge_paths() {
             Err(ToolError::ExecutionFailed("release boom".into()))
         }
     }
-    let failing = FailingRelease(CloudCdpConnection {
-        connection: Mutex::new(None),
-        client: reqwest::Client::new(),
-    });
+    let failing = FailingRelease(CloudCdpConnection::default());
     let _ = failing.cdp();
     let _ = failing.session_cdp_url().await;
     release_lost_session(&failing).await;

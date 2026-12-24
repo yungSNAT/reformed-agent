@@ -4,11 +4,11 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn backend(base_url: String, cache: PathBuf) -> OpenAiImageGenBackend {
     OpenAiImageGenBackend {
-        client: Client::builder()
+        client: Ok(Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(5))
             .build()
-            .unwrap(),
+            .unwrap()),
         config: OpenAiImageGenConfig {
             api_key: Some("local-image-fixture".into()),
             base_url,
@@ -84,11 +84,11 @@ fn krea_error_bodies_keep_messages_and_bound_unstructured_fallbacks() {
 
 fn compatible_backend(base_url: String, cache: PathBuf) -> OpenRouterCompatImageGenBackend {
     OpenRouterCompatImageGenBackend {
-        client: Client::builder()
+        client: Ok(Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(5))
             .build()
-            .unwrap(),
+            .unwrap()),
         config: OpenRouterCompatImageGenConfig {
             provider: OpenRouterCompatImageProviderKind::Nous,
             api_key: Some("local-compatible-fixture".into()),
@@ -164,11 +164,11 @@ async fn compatible_image_diagnostics_distinguish_timeout_and_connection_failure
     let directory = tempfile::tempdir().unwrap();
     let cache = directory.path().join("compatible-cache");
     let mut backend = compatible_backend(server.uri(), cache.clone());
-    backend.client = Client::builder()
+    backend.client = Ok(Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(1))
         .build()
-        .unwrap();
+        .unwrap());
     Mock::given(method("POST"))
         .and(path("/chat/completions"))
         .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(3)))
@@ -205,9 +205,9 @@ async fn image_provider_timeouts_identify_the_operation() {
         .build()
         .unwrap();
     let mut openai = backend(server.uri(), cache.clone());
-    openai.client = client.clone();
+    openai.client = Ok(client.clone());
     let mut xai = xai_backend(server.uri(), cache.clone());
-    xai.client = client.clone();
+    xai.client = Ok(client.clone());
     let mut krea = krea_backend(
         KreaTransport::Direct {
             api_key: "local-krea-fixture".into(),
@@ -215,7 +215,7 @@ async fn image_provider_timeouts_identify_the_operation() {
         },
         cache.clone(),
     );
-    krea.client = client;
+    krea.client = Ok(client);
 
     for endpoint in [
         "/images/generations",
@@ -319,9 +319,9 @@ async fn image_provider_failures_distinguish_credentials_and_connection_errors()
     }
     let image_url = format!("{unavailable}/result.png");
     assert!(matches!(
-        save_openrouter_compat_remote_image(&openai.client, &image_url, &cache, "openai").await,
+        save_openrouter_compat_remote_image(openai.client.as_ref().unwrap(), &image_url, &cache, "openai").await,
         Err(ToolError::ExecutionFailed(detail))
-            if detail.starts_with(&format!("Could not download generated image {image_url}:"))
+            if detail.starts_with("Could not download generated image:") && !detail.contains(&image_url)
     ));
     krea.config.poll_timeout = Duration::ZERO;
     assert!(matches!(
@@ -438,9 +438,9 @@ async fn image_providers_report_incomplete_response_bodies_without_caching() {
     }
     let image_url = format!("{base_url}/result.png");
     assert!(matches!(
-        save_openrouter_compat_remote_image(&krea_poll.client, &image_url, &cache, "openai").await,
+        save_openrouter_compat_remote_image(krea_poll.client.as_ref().unwrap(), &image_url, &cache, "openai").await,
         Err(ToolError::ExecutionFailed(detail))
-            if detail.starts_with(&format!("Could not read generated image {image_url}:"))
+            if detail.starts_with("Could not read generated image:") && !detail.contains(&image_url)
     ));
     assert!(matches!(
         krea_poll.poll_krea_job("fixture-job").await,
@@ -567,11 +567,11 @@ async fn compatible_image_edits_forward_the_reference_and_cache_the_download() {
 
 fn krea_backend(transport: KreaTransport, cache: PathBuf) -> KreaImageGenBackend {
     KreaImageGenBackend {
-        client: Client::builder()
+        client: Ok(Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(5))
             .build()
-            .unwrap(),
+            .unwrap()),
         config: KreaImageGenConfig {
             transport,
             model: "krea-2-medium".into(),
@@ -825,14 +825,12 @@ async fn managed_image_generation_normalises_images_and_reports_rejected_respons
     let server = MockServer::start().await;
     let image_url = format!("{}/fixture-artifact.png", server.uri());
     let provider = FalImageGenBackend {
-        client: OnceLock::from(
-            Client::builder()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .timeout(Duration::from_secs(5))
-                .build()
-                .unwrap(),
-        ),
+        client: OnceLock::from(Ok(Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap())),
         transport: FalTransport::Managed {
             gateway_origin: server.uri(),
             nous_token: "fixture-managed-image".into(),
@@ -1043,11 +1041,11 @@ async fn codex_generation_reports_failures_without_creating_an_image() {
     let directory = tempfile::tempdir().unwrap();
     let cache = directory.path().join("codex-cache");
     let mut backend = OpenAICodexImageGenBackend {
-        client: Client::builder()
+        client: Ok(Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(5))
             .build()
-            .unwrap(),
+            .unwrap()),
         config: OpenAICodexImageGenConfig {
             access_token: None,
             base_url: server.uri(),
@@ -1198,11 +1196,11 @@ fn xai_backend(base_url: String, cache: PathBuf) -> XaiImageGenBackend {
         storage: XaiImagineStorage { plan: Ok(None) },
         output_dir: cache,
     });
-    backend.client = Client::builder()
+    backend.client = Ok(Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(5))
         .build()
-        .unwrap();
+        .unwrap());
     backend
 }
 

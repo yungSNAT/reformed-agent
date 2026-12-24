@@ -5,11 +5,12 @@
 
 use async_trait::async_trait;
 use serde_json::Value;
-use std::time::Duration;
 
 use crate::media_input::{audio_block_token_estimate, is_audio_content_block};
 use crate::model_metadata::estimate_tokens_rough;
 pub use crate::model_metadata::IMAGE_TOKEN_ESTIMATE;
+
+mod summary_http;
 
 // ---------------------------------------------------------------------------
 // Error type
@@ -109,38 +110,8 @@ impl DefaultContextEngine {
         removed_count: usize,
         removed_tokens: u64,
     ) -> Option<String> {
-        let endpoint = std::env::var("HERMES_CONTEXT_SUMMARY_URL").ok()?;
-        if endpoint.trim().is_empty() {
-            return None;
-        }
-
-        let timeout_secs = std::env::var("HERMES_CONTEXT_SUMMARY_TIMEOUT_SECS")
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
-            .unwrap_or(8)
-            .clamp(1, 60);
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(timeout_secs))
-            .build()
-            .ok()?;
-        let payload = serde_json::json!({
-            "messages": removed_messages,
-            "removed_count": removed_count,
-            "removed_tokens": removed_tokens,
-            "format": "concise-bullets"
-        });
-        let response = client.post(endpoint).json(&payload).send().await.ok()?;
-        if !response.status().is_success() {
-            return None;
-        }
-        let value = response.json::<Value>().await.ok()?;
-        let summary = value.get("summary").and_then(|v| v.as_str())?;
-        let summary = summary.trim();
-        if summary.is_empty() {
-            None
-        } else {
-            Some(summary.to_string())
-        }
+        summary_http::request_summary_from_env(removed_messages, removed_count, removed_tokens)
+            .await
     }
 
     fn heuristic_summary(
@@ -564,6 +535,9 @@ fn message_payload_tokens(msg: &Value) -> u64 {
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod summary_http_tests;
 
 #[cfg(test)]
 mod tests {

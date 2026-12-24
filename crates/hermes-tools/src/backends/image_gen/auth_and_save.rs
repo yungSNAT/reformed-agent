@@ -10,17 +10,29 @@ fn scale_duration(value: Duration, factor: f64, max: Duration) -> Duration {
     }
 }
 
-async fn save_openrouter_compat_generated_image(
-    client: &Client,
+async fn save_generated_image_url(
     image_url: &str,
     output_dir: &Path,
     provider: &str,
 ) -> Result<PathBuf, ToolError> {
-    if image_url.trim_start().starts_with("data:") {
-        save_openrouter_compat_data_uri(image_url, output_dir, provider)
+    let trimmed = image_url.trim_start();
+    if trimmed
+        .get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:"))
+    {
+        save_openrouter_compat_data_uri(trimmed, output_dir, provider)
     } else {
-        save_openrouter_compat_remote_image(client, image_url, output_dir, provider).await
+        http_ops::save_remote_image(image_url, output_dir, provider).await
     }
+}
+
+async fn save_openrouter_compat_generated_image(
+    _client: &Client,
+    image_url: &str,
+    output_dir: &Path,
+    provider: &str,
+) -> Result<PathBuf, ToolError> {
+    save_generated_image_url(image_url, output_dir, provider).await
 }
 
 async fn save_provider_image_from_response(
@@ -71,7 +83,7 @@ fn save_openrouter_compat_data_uri(
         ToolError::ExecutionFailed("Generated image data URI did not contain base64 data".into())
     })?;
     let mime = header
-        .strip_prefix("data:")
+        .get(5..)
         .and_then(|value| value.split_once(';').map(|(mime, _)| mime))
         .filter(|value| !value.trim().is_empty());
     let bytes = STANDARD.decode(encoded.trim()).map_err(|e| {
@@ -87,34 +99,14 @@ fn save_openrouter_compat_data_uri(
     )
 }
 
+#[cfg(test)]
 async fn save_openrouter_compat_remote_image(
-    client: &Client,
+    _client: &Client,
     image_url: &str,
     output_dir: &Path,
     provider: &str,
 ) -> Result<PathBuf, ToolError> {
-    let resp = client.get(image_url).send().await.map_err(|e| {
-        ToolError::ExecutionFailed(format!(
-            "Could not download generated image {image_url}: {e}"
-        ))
-    })?;
-    let status = resp.status();
-    let content_type = resp
-        .headers()
-        .get("content-type")
-        .and_then(|value| value.to_str().ok())
-        .map(ToOwned::to_owned);
-    if !status.is_success() {
-        return Err(ToolError::ExecutionFailed(format!(
-            "Could not download generated image {image_url}: HTTP {status}"
-        )));
-    }
-    let ext = url_extension(image_url)
-        .unwrap_or_else(|| extension_for_mime(content_type.as_deref()).to_string());
-    let bytes = resp.bytes().await.map_err(|e| {
-        ToolError::ExecutionFailed(format!("Could not read generated image {image_url}: {e}"))
-    })?;
-    write_openrouter_compat_image_bytes(output_dir, provider, ext.as_str(), bytes.as_ref())
+    http_ops::save_remote_image(image_url, output_dir, provider).await
 }
 
 fn write_openrouter_compat_image_bytes(
