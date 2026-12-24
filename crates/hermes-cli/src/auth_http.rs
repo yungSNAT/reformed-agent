@@ -10,11 +10,11 @@ use tokio::time::Instant;
 
 mod validate;
 
-pub(crate) use validate::validate_local_catalog_url;
 pub use validate::{
     host_matches_allowlist, join_endpoint_path, validate_display_url, validate_http_url,
     validate_https_host, validate_relative_path, validate_terminal_text, ValidatedHttpEndpoint,
 };
+pub(crate) use validate::{validate_local_catalog_url, validate_local_override_url};
 
 const PREALLOC_CAP_BYTES: usize = 64 * 1024;
 

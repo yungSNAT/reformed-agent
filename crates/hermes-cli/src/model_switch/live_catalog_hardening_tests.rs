@@ -132,12 +132,14 @@ async fn live_nous_catalog_fetches_loopback_and_falls_back_when_unconfigured_or_
     let _guard = crate::test_env_lock::lock_async().await;
     let sandbox = tempfile::tempdir().unwrap();
     let _env = crate::test_env_lock::EnvGuard::capture(&[
+        "HOME",
         "HERMES_HOME",
         "HERMES_AUTH_FILE",
         "HERMES_NOUS_OAUTH_FILE",
         "NOUS_API_KEY",
         "NOUS_INFERENCE_BASE_URL",
     ]);
+    std::env::set_var("HOME", sandbox.path());
     std::env::set_var("HERMES_HOME", sandbox.path());
     std::env::set_var("HERMES_AUTH_FILE", sandbox.path().join("missing-auth.json"));
     std::env::remove_var("HERMES_NOUS_OAUTH_FILE");
@@ -167,7 +169,135 @@ async fn live_nous_catalog_fetches_loopback_and_falls_back_when_unconfigured_or_
         .await;
     std::env::set_var("NOUS_INFERENCE_BASE_URL", format!("{}/v1", server.uri()));
     assert_eq!(fetch_nous_live_models().await, vec!["nous-live-1"]);
+    // Outside a temporary home the test build stops before any sign-in is read.
+    std::env::set_var("HOME", "/");
+    assert!(fetch_nous_live_models().await.is_empty());
     server.verify().await;
+}
+
+#[tokio::test]
+async fn local_override_endpoint_refuses_only_metadata_and_link_local_hosts() {
+    for base_url in [
+        "http://100.101.102.103:8000/v1",
+        "http://0.0.0.0:8000/v1",
+        "http://1.1.1.1:8000/v1",
+        "http://127.1:8000/v1",
+    ] {
+        let endpoint = local_override_models_endpoint(base_url).await.unwrap();
+        assert!(endpoint
+            .as_str()
+            .ends_with(":8000/v1/models?output_modalities=all"));
+    }
+    for base_url in [
+        "http://169.254.169.254/v1",
+        "http://0xa9fea9fe/v1",
+        "http://100.100.100.200/v1",
+        "http://metadata.google.internal/v1",
+        "http://[fd00:ec2::254]/v1",
+        "http://[::ffff:169.254.169.254]/v1",
+        "http://[fe80::1]:8000/v1",
+    ] {
+        assert!(
+            local_override_models_endpoint(base_url).await.is_err(),
+            "accepted {base_url}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn vllm_variable_lists_its_server_and_test_builds_ask_only_this_machine() {
+    let _guard = crate::test_env_lock::lock_async().await;
+    let _env =
+        crate::test_env_lock::EnvGuard::capture(&["HERMES_HOME", "VLLM_BASE_URL", "VLLM_API_KEY"]);
+    std::env::remove_var("VLLM_API_KEY");
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"data": [{"id": "served-model"}]})),
+        )
+        .mount(&server)
+        .await;
+    // Unix also reaches a loopback server through 0.0.0.0.
+    for (host, requests) in [("0.0.0.0", 0), ("127.1", 1)] {
+        let home = tempfile::tempdir().unwrap();
+        std::env::set_var("HERMES_HOME", home.path());
+        let port = server.address().port();
+        std::env::set_var("VLLM_BASE_URL", format!("http://{host}:{port}/v1"));
+        let client = ModelsDevClient::new(
+            "http://127.0.0.1:9/unreachable",
+            home.path().join("models-dev.json"),
+        );
+        let models = provider_model_ids_with_client("vllm", &client).await;
+        assert_eq!(server.received_requests().await.unwrap().len(), requests);
+        assert_eq!(
+            models.iter().any(|model| model == "served-model"),
+            requests == 1
+        );
+    }
+}
+
+#[tokio::test]
+async fn refused_local_base_urls_are_reported_without_credentials() {
+    use tracing::instrument::WithSubscriber as _;
+
+    let _guard = crate::test_env_lock::lock_async().await;
+    let _env = crate::test_env_lock::EnvGuard::capture(&["VLLM_BASE_URL"]);
+    let password = concat!("fixture", "-only");
+    let refused = format!("http://user:{password}@gpu-box:8000/v1");
+    std::env::set_var("VLLM_BASE_URL", &refused);
+
+    let dir = tempfile::tempdir().unwrap();
+    let log_path = dir.path().join("catalog.log");
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(std::fs::File::create(&log_path).unwrap())
+        .finish();
+    let models = fetch_local_override_live_models("vllm", &refused, None)
+        .with_subscriber(subscriber)
+        .await;
+    assert!(models.is_empty());
+    let log = std::fs::read_to_string(&log_path).unwrap();
+    assert!(
+        log.contains("refused the base URL for vllm: invalid endpoint URL: forbidden character"),
+        "{log}"
+    );
+    assert!(!log.contains(password), "{log}");
+
+    let with_url = |base_url: &str| {
+        let mut config = GatewayConfig::default();
+        config.llm_providers.insert(
+            "vllm".into(),
+            LlmProviderConfig {
+                base_url: Some(base_url.into()),
+                ..Default::default()
+            },
+        );
+        config
+    };
+    let from_variable = "Live model discovery refused VLLM_BASE_URL: \
+                         invalid endpoint URL: forbidden character in authority.";
+    let from_config = "Live model discovery refused base_url: \
+                       invalid endpoint URL: host not allowed for a local provider.";
+    for (provider, config, expected) in [
+        ("vllm", GatewayConfig::default(), Some(from_variable)),
+        ("vllm", with_url(""), Some(from_variable)),
+        (
+            "vllm",
+            with_url("http://gpu-box:8000/v1"),
+            Some(from_config),
+        ),
+        (
+            "ollvm",
+            with_url("http://gpu-box:8000/v1"),
+            Some(from_config),
+        ),
+        ("vllm", with_url("http://192.168.1.50:8000/v1"), None),
+        ("bf16", GatewayConfig::default(), None),
+    ] {
+        let refusal = local_base_url_refusal(provider, &config).await;
+        assert_eq!(refusal.as_deref(), expected, "{provider}");
+    }
 }
 
 #[tokio::test]

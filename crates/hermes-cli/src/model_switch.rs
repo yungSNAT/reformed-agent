@@ -557,7 +557,8 @@ pub async fn provider_model_ids_with_client(
             .flatten()
         {
             let live =
-                fetch_openai_compatible_live_models("", base_url.as_str(), token.as_deref()).await;
+                fetch_openai_compatible_live_models(catalog_provider, &base_url, token.as_deref())
+                    .await;
             for model in live.into_iter().take(huggingface_catalog_limit()) {
                 let key = model.to_ascii_lowercase();
                 if seen.insert(key) {
@@ -591,7 +592,7 @@ pub async fn provider_model_ids_with_client(
     {
         let mut seen: HashSet<String> = HashSet::new();
         let mut merged: Vec<String> = Vec::new();
-        let live = fetch_openai_compatible_live_models(
+        let live = fetch_local_override_live_models(
             catalog_provider,
             base_url.as_str(),
             local_provider_api_key(catalog_provider).as_deref(),
@@ -736,6 +737,13 @@ mod tests {
         "XIAOMI_BASE_URL",
         "TOKENHUB_API_KEY",
         "TOKENHUB_BASE_URL",
+        "COREWEAVE_API_KEY",
+        "TOGETHER_API_KEY",
+        "TOGETHER_BASE_URL",
+        "REKA_API_KEY",
+        "REKA_BASE_URL",
+        "BF16_API_KEY",
+        "BF16_BASE_URL",
     ];
 
     struct ScopedCatalogEnv {
@@ -745,6 +753,7 @@ mod tests {
     impl ScopedCatalogEnv {
         fn new(home: &std::path::Path) -> Self {
             let mut keys = vec![
+                "HOME",
                 "HERMES_HOME",
                 "HERMES_AUTH_FILE",
                 "HERMES_NOUS_OAUTH_FILE",
@@ -754,6 +763,8 @@ mod tests {
             keys.extend_from_slice(LOCAL_PROVIDER_BASE_URL_ENVS);
             keys.extend_from_slice(CATALOG_CLEARED_ENVS);
             let guard = test_env_lock::EnvGuard::capture(&keys);
+            // Sign-in discovery also reads HOME, whatever the other variables say.
+            std::env::set_var("HOME", home);
             std::env::set_var("HERMES_HOME", home);
             std::env::set_var("HERMES_AUTH_FILE", home.join("auth.json"));
             std::env::set_var("HERMES_NOUS_OAUTH_FILE", home.join("nous-oauth.json"));
@@ -766,6 +777,31 @@ mod tests {
                 std::env::remove_var(key);
             }
             Self { _guard: guard }
+        }
+    }
+
+    #[test]
+    fn scoped_catalog_env_hides_the_real_home_and_every_direct_provider_key() {
+        const KEYS: [&str; 4] = [
+            "COREWEAVE_API_KEY",
+            "TOGETHER_API_KEY",
+            "REKA_API_KEY",
+            "BF16_API_KEY",
+        ];
+        let _guard = env_guard();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let _keys = test_env_lock::EnvGuard::capture(&KEYS);
+        for key in KEYS {
+            std::env::set_var(key, concat!("fixture", "-only"));
+        }
+        let _env = ScopedCatalogEnv::new(tmp.path());
+        assert_eq!(crate::login_home().as_deref(), Some(tmp.path()));
+        for provider in curated_provider_slugs() {
+            assert_eq!(
+                super::openai_compatible_catalog_credentials(provider),
+                None,
+                "{provider}"
+            );
         }
     }
 
@@ -816,6 +852,8 @@ mod tests {
             std::env::remove_var(name);
         }
         std::env::set_var("HERMES_AUTH_FILE", &auth_path);
+        let _home = test_env_lock::EnvGuard::capture(&["HOME"]);
+        std::env::set_var("HOME", tmp.path());
 
         let endpoint = resolve_nous_catalog_endpoint_and_token().await;
 

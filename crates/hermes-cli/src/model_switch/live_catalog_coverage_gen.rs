@@ -550,6 +550,15 @@ async fn catalog_cache_and_nous_fallback_cover_edge_branches() {
     }
 
     let sandbox = tempfile::tempdir().unwrap();
+    // Nous sign-in discovery reads all three.
+    let _sign_ins = crate::test_env_lock::EnvGuard::capture(&[
+        "HOME",
+        "HERMES_AUTH_FILE",
+        "HERMES_NOUS_OAUTH_FILE",
+    ]);
+    set_env("HOME", sandbox.path().to_str().unwrap());
+    remove_env("HERMES_AUTH_FILE");
+    remove_env("HERMES_NOUS_OAUTH_FILE");
     let prev_home = std::env::var("HERMES_HOME").ok();
     let prev_key = std::env::var("HERMES_PROVENANCE_SIGNING_KEY").ok();
     let prev_nous_key = std::env::var("NOUS_API_KEY").ok();

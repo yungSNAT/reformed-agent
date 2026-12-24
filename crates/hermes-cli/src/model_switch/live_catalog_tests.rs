@@ -220,6 +220,22 @@ fn configured_catalog_url_policy_enforces_https_and_exempts_local_or_loopback() 
         "custom-gw",
         "https://1.1.1.1/v1"
     ));
+    for loopback in [
+        "http://127.0.0.2:8080/v1",
+        "http://127.1:8080/v1",
+        "http://localhost.:8080/v1",
+        "http://[::ffff:127.0.0.1]:8080/v1",
+    ] {
+        assert!(is_safe_configured_catalog_base_url("custom-gw", loopback));
+        assert!(openai_compatible_models_endpoint("custom-gw", loopback).is_ok());
+        for hosted in ["bf16", "huggingface"] {
+            assert!(!is_safe_configured_catalog_base_url(hosted, loopback));
+            assert!(openai_compatible_models_endpoint(hosted, loopback).is_err());
+        }
+    }
+    let padded = " http://127.0.0.1:8080/v1";
+    assert!(!is_safe_configured_catalog_base_url("custom-gw", padded));
+    assert!(openai_compatible_models_endpoint("custom-gw", padded).is_err());
     assert!(!is_safe_configured_catalog_base_url(
         "custom-gw",
         "http://1.1.1.1/v1"

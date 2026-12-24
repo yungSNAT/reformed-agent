@@ -21,6 +21,36 @@ fn local_catalog_aliases_do_not_change_the_auth_policy() {
 }
 
 #[test]
+fn local_override_accepts_any_host_but_an_ipv6_link_local_address() {
+    for (raw, host, loopback) in [
+        ("http://gpu-box:8000/v1", "gpu-box", false),
+        ("http://vllm.corp.internal/v1", "vllm.corp.internal", false),
+        ("https://vllm.corp.internal/v1", "vllm.corp.internal", false),
+        ("http://ollama.example:11434/v1", "ollama.example", false),
+        ("http://100.101.102.103:8000/v1", "100.101.102.103", false),
+        ("http://0.0.0.0:8000/v1", "0.0.0.0", false),
+        ("http://0xc0a80132/v1", "192.168.1.50", false),
+        ("http://[fe7f::1]:8000/v1", "[fe7f::1]", false),
+        ("http://[fec0::1]:8000/v1", "[fec0::1]", false),
+        ("http://localhost:8000/v1", "localhost", true),
+        ("http://127.1:8000/v1", "127.0.0.1", true),
+        ("http://127.0.0.2:8000/v1", "127.0.0.2", true),
+        ("http://[::ffff:127.0.0.1]/v1", "[::ffff:7f00:1]", true),
+    ] {
+        let endpoint = validate_local_override_url(raw).unwrap();
+        assert_eq!(endpoint.host_str(), host, "{raw}");
+        assert_eq!(endpoint.is_loopback(), loopback, "{raw}");
+    }
+    for raw in ["http://[fe80::1]:8000/v1", "http://[febf::1]:8000/v1"] {
+        assert_eq!(
+            validate_local_override_url(raw).unwrap_err(),
+            AuthHttpError::InvalidUrl("host not allowed for a local provider"),
+            "{raw}"
+        );
+    }
+}
+
+#[test]
 fn error_display_transient_and_endpoint_debug_redact_queries() {
     for (err, transient) in [
         (AuthHttpError::InvalidUrl("bad"), false),

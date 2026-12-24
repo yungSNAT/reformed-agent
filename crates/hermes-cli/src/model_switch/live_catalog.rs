@@ -215,31 +215,17 @@ fn is_safe_remote_catalog_base_url(url: &str) -> bool {
         && hermes_tools::tools::url_safety::is_safe_url(url)
 }
 
-fn parse_http_catalog_host(url: &str) -> Option<String> {
-    reqwest::Url::parse(url)
+/// A custom provider's base URL when it names this machine, in any spelling.
+fn custom_loopback_endpoint(
+    catalog_provider: &str,
+    base_url: &str,
+) -> Option<crate::auth_http::ValidatedHttpEndpoint> {
+    let is_remote_builtin = curated_provider_slugs()
+        .iter()
+        .any(|slug| slug.eq_ignore_ascii_case(catalog_provider));
+    crate::auth_http::validate_local_override_url(base_url)
         .ok()
-        .filter(|parsed| matches!(parsed.scheme(), "http" | "https"))
-        .and_then(|parsed| parsed.host_str().map(str::to_string))
-}
-
-fn is_loopback_catalog_base_url(url: &str) -> bool {
-    let Some(host) = parse_http_catalog_host(url) else {
-        return false;
-    };
-    if host.eq_ignore_ascii_case("localhost") || host.eq_ignore_ascii_case("localhost.") {
-        return true;
-    }
-    let bare_host = host
-        .strip_prefix('[')
-        .and_then(|rest| rest.strip_suffix(']'))
-        .unwrap_or(host.as_str());
-    match bare_host.parse::<std::net::IpAddr>() {
-        Ok(std::net::IpAddr::V4(ip)) => ip.is_loopback(),
-        Ok(std::net::IpAddr::V6(ip)) => {
-            ip.is_loopback() || ip.to_ipv4().is_some_and(|v4| v4.is_loopback())
-        }
-        Err(_) => false,
-    }
+        .filter(|base| !is_remote_builtin && base.is_loopback())
 }
 
 fn is_safe_configured_catalog_base_url(catalog_provider: &str, base_url: &str) -> bool {
@@ -249,10 +235,7 @@ fn is_safe_configured_catalog_base_url(catalog_provider: &str, base_url: &str) -
     if is_local_openai_compatible_provider(catalog_provider) {
         return crate::auth_http::validate_local_catalog_url(base_url).is_ok();
     }
-    let is_remote_builtin = curated_provider_slugs()
-        .iter()
-        .any(|slug| slug.eq_ignore_ascii_case(catalog_provider));
-    !is_remote_builtin && is_loopback_catalog_base_url(base_url)
+    custom_loopback_endpoint(catalog_provider, base_url).is_some()
 }
 
 fn openai_compatible_catalog_credentials(provider: &str) -> Option<(String, String)> {
@@ -316,7 +299,55 @@ fn openai_compatible_models_endpoint(
         let base = crate::auth_http::validate_local_catalog_url(base_url)?;
         return crate::auth_http::join_endpoint_path(&base, "/models", query);
     }
+    if let Some(base) = custom_loopback_endpoint(provider, base_url) {
+        return crate::auth_http::join_endpoint_path(&base, "/models", query);
+    }
     validated_catalog_endpoint(base_url, query)
+}
+
+/// The listing of the server a local provider's own variable names: any host,
+/// over plain HTTP too, except cloud metadata and link-local addresses.
+async fn local_override_models_endpoint(
+    base_url: &str,
+) -> Result<crate::auth_http::ValidatedHttpEndpoint, crate::auth_http::AuthHttpError> {
+    let base = crate::auth_http::validate_local_override_url(base_url)?;
+    let url = base_url.to_owned();
+    // A name can resolve to a blocked address, and the lookup blocks its thread.
+    let lookup = tokio::task::spawn_blocking(move || {
+        hermes_tools::tools::url_safety::is_always_blocked_url(&url)
+    });
+    let blocked = tokio::time::timeout(live_catalog_http_policy().connect_timeout, lookup).await;
+    if !matches!(blocked, Ok(Ok(false))) {
+        return Err(crate::auth_http::AuthHttpError::InvalidUrl(
+            "cloud metadata or link-local host, or its lookup timed out",
+        ));
+    }
+    crate::auth_http::join_endpoint_path(&base, "/models", &[("output_modalities", "all")])
+}
+
+/// Why live discovery refused a local provider's base URL. Names the setting
+/// and never the URL, which may hold a password.
+pub(crate) async fn local_base_url_refusal(
+    provider: &str,
+    config: &GatewayConfig,
+) -> Option<String> {
+    let catalog_provider = canonical_provider_id(provider);
+    let variable = local_provider_base_url_env_var(&catalog_provider)?;
+    let configured = configured_llm_provider(config, provider)
+        .or_else(|| configured_llm_provider(config, &catalog_provider))
+        .and_then(|(_, cfg)| cfg.base_url.as_deref())
+        .filter(|url| !url.is_empty());
+    let (setting, err) = match configured {
+        Some(url) => (
+            "base_url",
+            openai_compatible_models_endpoint(&catalog_provider, url).err()?,
+        ),
+        None => {
+            let url = local_provider_resolved_base_url(&catalog_provider)?;
+            (variable, local_override_models_endpoint(&url).await.err()?)
+        }
+    };
+    Some(format!("Live model discovery refused {setting}: {err}."))
 }
 
 #[cfg(test)]
@@ -345,11 +376,34 @@ async fn fetch_openai_compatible_live_models(
     base_url: &str,
     api_key: Option<&str>,
 ) -> Vec<String> {
-    let Ok(endpoint) = openai_compatible_models_endpoint(provider, base_url) else {
-        return Vec::new();
-    };
-    fetch_model_catalog_ids_with_policy(provider, &endpoint, api_key, &live_catalog_http_policy())
-        .await
+    let endpoint = openai_compatible_models_endpoint(provider, base_url);
+    fetch_validated_live_models(provider, endpoint, api_key).await
+}
+
+async fn fetch_local_override_live_models(
+    provider: &str,
+    base_url: &str,
+    api_key: Option<&str>,
+) -> Vec<String> {
+    let endpoint = local_override_models_endpoint(base_url).await;
+    fetch_validated_live_models(provider, endpoint, api_key).await
+}
+
+async fn fetch_validated_live_models(
+    provider: &str,
+    endpoint: Result<crate::auth_http::ValidatedHttpEndpoint, crate::auth_http::AuthHttpError>,
+    api_key: Option<&str>,
+) -> Vec<String> {
+    match endpoint {
+        Ok(endpoint) => {
+            let policy = live_catalog_http_policy();
+            fetch_model_catalog_ids_with_policy(provider, &endpoint, api_key, &policy).await
+        }
+        Err(err) => {
+            tracing::warn!("Live model discovery refused the base URL for {provider}: {err}");
+            Vec::new()
+        }
+    }
 }
 
 async fn fetch_model_catalog_ids_with_policy(
@@ -358,6 +412,11 @@ async fn fetch_model_catalog_ids_with_policy(
     api_key: Option<&str>,
     policy: &crate::auth_http::AuthHttpPolicy,
 ) -> Vec<String> {
+    // Tests list every provider, so only a server on this machine may answer.
+    #[cfg(test)]
+    if !endpoint.is_loopback() {
+        return Vec::new();
+    }
     let Ok(bearer) = validated_bearer_token(api_key) else {
         return Vec::new();
     };
@@ -535,19 +594,16 @@ async fn resolve_nous_catalog_endpoint_and_token() -> Option<(String, String)> {
 }
 
 async fn fetch_nous_live_models() -> Vec<String> {
+    // Tests list every provider, so a developer's saved sign-in must stay unread.
+    #[cfg(test)]
+    if crate::login_home().is_none_or(|home| !home.starts_with(std::env::temp_dir())) {
+        return Vec::new();
+    }
     let Some((base_url, token)) = resolve_nous_catalog_endpoint_and_token().await else {
         return Vec::new();
     };
-    let Ok(endpoint) = validated_catalog_endpoint(&base_url, &[]) else {
-        return Vec::new();
-    };
-    fetch_model_catalog_ids_with_policy(
-        "nous",
-        &endpoint,
-        Some(token.as_str()),
-        &live_catalog_http_policy(),
-    )
-    .await
+    let endpoint = validated_catalog_endpoint(&base_url, &[]);
+    fetch_validated_live_models("nous", endpoint, Some(token.as_str())).await
 }
 
 #[cfg(test)]

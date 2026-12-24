@@ -155,11 +155,31 @@ const METADATA_IPV6: [std::net::Ipv6Addr; 3] = [
     std::net::Ipv6Addr::new(0xfd20, 0x00ce, 0, 0, 0, 0, 0, 0x0254),
 ];
 
+/// Judges the raw and parsed host of a local provider's URL: whether it is
+/// loopback, or `None` to refuse it.
+type LocalHostRule = fn(&str, &str) -> Option<bool>;
+
 /// Only explicitly local catalogue providers may use a private LAN over HTTP.
 pub(crate) fn validate_local_catalog_url(
     raw: &str,
 ) -> Result<ValidatedHttpEndpoint, AuthHttpError> {
-    validate_endpoint(raw, false, true)
+    validate_endpoint(raw, false, Some(local_catalog_host))
+}
+
+/// A base URL the user set for their own server may name any host over HTTP.
+/// The caller must still refuse cloud metadata hosts, which can need a lookup.
+pub(crate) fn validate_local_override_url(
+    raw: &str,
+) -> Result<ValidatedHttpEndpoint, AuthHttpError> {
+    validate_endpoint(raw, false, Some(local_override_host))
+}
+
+fn local_override_host(_raw: &str, host: &str) -> Option<bool> {
+    let link_local = host
+        .trim_matches(['[', ']'])
+        .parse::<Ipv6Addr>()
+        .is_ok_and(|ip| ip.is_unicast_link_local());
+    (!link_local).then(|| local_catalog_host(host, host) == Some(true))
 }
 
 fn local_catalog_host(raw: &str, host: &str) -> Option<bool> {
@@ -199,13 +219,13 @@ pub fn validate_http_url(
     raw: &str,
     allow_query: bool,
 ) -> Result<ValidatedHttpEndpoint, AuthHttpError> {
-    validate_endpoint(raw, allow_query, false)
+    validate_endpoint(raw, allow_query, None)
 }
 
 fn validate_endpoint(
     raw: &str,
     allow_query: bool,
-    local_catalog: bool,
+    local_host: Option<LocalHostRule>,
 ) -> Result<ValidatedHttpEndpoint, AuthHttpError> {
     if raw.is_empty() || raw.trim() != raw || has_control_or_backslash(raw) {
         return Err(AuthHttpError::InvalidUrl("whitespace or control character"));
@@ -235,9 +255,10 @@ fn validate_endpoint(
     let parsed_host = url.host_str().unwrap_or("");
     let default_port = if is_https { 443 } else { 80 };
     let port = raw_port.unwrap_or(default_port);
-    if local_catalog && parsed_host != "localhost" {
-        let loopback = local_catalog_host(raw_host, parsed_host)
-            .ok_or(AuthHttpError::InvalidUrl("expected a local catalogue host"))?;
+    if let Some(rule) = local_host.filter(|_| parsed_host != "localhost") {
+        let loopback = rule(raw_host, parsed_host).ok_or(AuthHttpError::InvalidUrl(
+            "host not allowed for a local provider",
+        ))?;
         let pin_localhost = (parsed_host == "localhost.").then_some(port);
         return Ok(ValidatedHttpEndpoint {
             url,
