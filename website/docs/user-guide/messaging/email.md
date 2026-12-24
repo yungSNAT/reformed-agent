@@ -171,6 +171,9 @@ Email access follows the same pattern as all other Hermes platforms:
 - Set `EMAIL_ALLOWED_USERS` to restrict who can interact with the agent
 - The password is stored in `~/.hermes/.env` — protect this file (`chmod 600`)
 - IMAP uses SSL (port 993) and SMTP uses STARTTLS (port 587) by default — connections are encrypted
+- SMTP on port 465 uses TLS from the start. On any other port, the server must offer STARTTLS, or the email isn't sent
+- The mail server's certificate must be trusted by this computer and match `smtp_host`
+- An SMTP server at a loopback address, such as a mail bridge on `127.0.0.1`, is used without encryption unless the port is 465
 
 ---
 

@@ -37,7 +37,6 @@ use tokio_tungstenite::tungstenite::http::StatusCode;
 use reformed_desktop_tauri::gateway::GATEWAY_PROTOCOL;
 use reformed_desktop_tauri::gateway::ValidatedGatewayUrl;
 use reformed_desktop_tauri::ipc;
-use reformed_desktop_tauri::markdown::RenderedMarkdown;
 use reformed_desktop_tauri::onboarding::OnboardingStatus;
 use reformed_desktop_tauri::rpc::TOKEN_FILE_NAME;
 use reformed_desktop_tauri::sessions::CHAT_STREAM_EVENT;
@@ -260,7 +259,7 @@ async fn emit_test_turn_stream(
 }
 
 #[test]
-fn ipc_round_trip_enforces_markdown_sanitisation_and_loopback_pinning() {
+fn ipc_round_trip_enforces_loopback_pinning() {
     let app = ipc::configure_builder(mock_builder(), AppState::new(false, false, None))
         .build(mock_context(noop_assets()))
         .expect("mock tauri app should build");
@@ -274,20 +273,6 @@ fn ipc_round_trip_enforces_markdown_sanitisation_and_loopback_pinning() {
         .expect("valid AppInfo");
     assert_eq!(info.license, "MIT");
     assert_eq!(info.version, env!("CARGO_PKG_VERSION"));
-
-    let rendered: RenderedMarkdown = get_ipc_response(
-        &webview,
-        make_request(
-            &webview,
-            "render_markdown",
-            json!({ "input": "[bad](vbscript:msgbox(1)) [ok](https://example.test)" }),
-        ),
-    )
-    .expect("render_markdown must succeed")
-    .deserialize()
-    .expect("valid RenderedMarkdown");
-    assert!(!rendered.html.contains("vbscript:"));
-    assert!(rendered.html.contains("https://example.test"));
 
     let validated: ValidatedGatewayUrl = get_ipc_response(
         &webview,

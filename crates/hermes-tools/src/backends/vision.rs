@@ -9,6 +9,7 @@ use async_trait::async_trait;
 use reqwest::Client;
 use serde_json::{json, Value};
 
+use crate::cloud_guard::{client_for, is_strict_loopback_url, parse_checked_http_url};
 use crate::tools::vision::VisionBackend;
 use hermes_core::ToolError;
 
@@ -16,8 +17,8 @@ use hermes_core::ToolError;
 mod guard;
 
 use guard::{
-    exec_err, extract_url_scheme, invalid, is_strict_loopback_vision_url, parse_checked_http_url,
-    read_local_image_data_url, validate_remote_image_url_content, MAX_LOCAL_IMAGE_BYTES,
+    exec_err, extract_url_scheme, invalid, read_local_image_data_url,
+    validate_remote_image_url_content, MAX_LOCAL_IMAGE_BYTES,
 };
 
 const VISION_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -52,14 +53,8 @@ fn client_setup_err(err: impl std::fmt::Display) -> ToolError {
     exec_err(format!("Vision client setup failed: {err}"))
 }
 
-fn validate_vision_base_url(base_url: &str, provider: Option<&str>) -> Result<bool, ToolError> {
-    let loopback = is_strict_loopback_vision_url(base_url);
-    if cloud_escalation_is_never() && !loopback {
-        let scope = provider.map_or_else(String::new, |p| format!(" for provider `{p}`"));
-        return Err(exec_err(format!(
-            "Vision endpoint{scope} blocked by cloud_escalation=never: non-loopback base_url is not allowed"
-        )));
-    }
+fn validate_vision_base_url(base_url: &str) -> Result<bool, ToolError> {
+    let loopback = is_strict_loopback_url(base_url);
     if loopback {
         return Ok(true);
     }
@@ -73,7 +68,7 @@ fn validate_vision_base_url(base_url: &str, provider: Option<&str>) -> Result<bo
 
 #[cfg(test)]
 fn build_vision_http_client(base_url: &str) -> Result<Client, ToolError> {
-    let is_loopback = validate_vision_base_url(base_url, None)?;
+    let is_loopback = validate_vision_base_url(base_url)?;
     build_vision_http_client_for(base_url, is_loopback, false)
 }
 
@@ -120,7 +115,7 @@ fn has_proxy_env() -> bool {
 }
 
 fn init_vision_client(base_url: &str) -> Result<VisionClientState, ToolError> {
-    let is_loopback = validate_vision_base_url(base_url, None)?;
+    let is_loopback = validate_vision_base_url(base_url)?;
     let client = OnceLock::new();
     if has_proxy_env() {
         let built = build_vision_http_client_for(base_url, is_loopback, false)?;
@@ -270,7 +265,7 @@ impl VisionEndpointConfig {
         };
         let provider = canonical_vision_provider(&raw_provider);
         let base_url = resolve_vision_base_url(&provider, explicit)?;
-        validate_vision_base_url(&base_url, Some(&provider))?;
+        validate_vision_base_url(&base_url)?;
         let api_key = resolve_vision_api_key(&provider)?;
         let model = resolve_vision_model(&provider)?;
         Ok(Self {
@@ -302,15 +297,6 @@ fn canonical_vision_provider(raw: &str) -> String {
         "ollama" | "ollama-local" => "ollama".to_string(),
         other => other.to_string(),
     }
-}
-
-fn cloud_escalation_is_never() -> bool {
-    env_nonempty(&["HERMES_CLOUD_ESCALATION"]).is_some_and(|raw| {
-        matches!(
-            raw.to_ascii_lowercase().as_str(),
-            "never" | "ask" | "off" | "disabled" | "false" | "0"
-        )
-    })
 }
 
 const DEFAULT_VISION_BASE_URLS: &[(&str, &str)] = &[
@@ -430,7 +416,10 @@ async fn read_bounded_response(
 #[async_trait]
 impl VisionBackend for OpenAiVisionBackend {
     async fn analyze(&self, image_url: &str, question: &str) -> Result<String, ToolError> {
-        let client = self.http_client()?;
+        let url = format!("{}/chat/completions", self.base_url);
+        let timeout = Some(VISION_REQUEST_TIMEOUT);
+        let models = [self.model.as_str()];
+        let client = client_for("Image reading", &url, &models, self.http_client()?, timeout)?;
         let image_content = self.encode_image_if_local(image_url).await?;
         let body = json!({
             "model": self.model,
@@ -438,7 +427,7 @@ impl VisionBackend for OpenAiVisionBackend {
             "max_tokens": 1024,
         });
         let resp = client
-            .post(format!("{}/chat/completions", self.base_url))
+            .post(url)
             .header("Authorization", format!("Bearer {}", self.api_key))
             .json(&body)
             .send()

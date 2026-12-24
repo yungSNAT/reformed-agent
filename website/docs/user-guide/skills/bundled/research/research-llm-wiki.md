@@ -343,7 +343,7 @@ When the user asks to lint, health-check, or audit the wiki:
 
 ① **Orphan pages:** Find pages with no inbound `[[wikilinks]]` from other pages.
 ```python
-# Use execute_code for this — programmatic scan across all wiki pages
+# Run this with python3 through the terminal tool — programmatic scan across all wiki pages
 import os, re
 from collections import defaultdict
 wiki = "<WIKI_PATH>"

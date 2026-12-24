@@ -9,6 +9,7 @@ use serde_yaml::Value;
 
 pub const DEFAULT_HOST: &str = "127.0.0.1";
 pub const DEFAULT_PORT: u16 = 9120;
+const MAX_CONFIG_BYTES: usize = 1024 * 1024;
 
 /// Why a bind that upstream serves behind its sign-in gate stays off here.
 pub const NEEDS_SIGN_IN: &str = "needs the sign-in gate (dashboard.basic_auth), which this build \
@@ -50,7 +51,7 @@ impl Settings {
 /// The `webapp:` block of `<home>/config.yaml`.
 pub fn read(home: &Path) -> Settings {
     let path = home.join("config.yaml");
-    let text = match std::fs::read_to_string(&path) {
+    let text = match crate::bounded_read::read_bounded_string(&path, MAX_CONFIG_BYTES) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Settings::default(),
         Err(e) => {
@@ -159,12 +160,42 @@ fn is_wildcard(host: &str) -> bool {
     matches!(host, "0.0.0.0" | "::")
 }
 
+pub(super) fn parse_nonzero_port(port: &str) -> Option<u16> {
+    if !port.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    port.parse::<u16>().ok().filter(|&value| value != 0)
+}
+
+fn valid_public_authority(authority: &str) -> bool {
+    if let Some(rest) = authority.strip_prefix('[') {
+        return rest.split_once(']').is_some_and(|(addr, tail)| {
+            addr.parse::<Ipv6Addr>().is_ok()
+                && (tail.is_empty()
+                    || tail
+                        .strip_prefix(':')
+                        .and_then(parse_nonzero_port)
+                        .is_some())
+        });
+    }
+    if authority.contains(['[', ']']) {
+        return false;
+    }
+    match authority.split_once(':') {
+        Some((host, port)) => !host.is_empty() && parse_nonzero_port(port).is_some(),
+        None => !authority.is_empty(),
+    }
+}
+
 /// `webapp.public_url` without a trailing slash; None when malformed.
 fn public_url(value: &str) -> Option<String> {
     if value.is_empty() {
         return Some(String::new());
     }
-    if value.chars().any(|c| "\"'<> \t\r\n?#@\\".contains(c)) {
+    if value
+        .chars()
+        .any(|c| c.is_control() || "\"'<> ?#@\\".contains(c))
+    {
         return None;
     }
     let url = value.trim_end_matches('/');
@@ -172,12 +203,7 @@ fn public_url(value: &str) -> Option<String> {
         .strip_prefix("http://")
         .or_else(|| url.strip_prefix("https://"))?;
     let authority = rest.split('/').next().unwrap_or_default();
-    let (host, port) = match authority.rsplit_once(':') {
-        Some((host, port)) if !port.contains(']') => (host, Some(port)),
-        _ => (authority, None),
-    };
-    let port_ok = port.is_none_or(|p| p.parse::<u16>().is_ok_and(|p| p != 0));
-    (!host.is_empty() && port_ok).then(|| url.to_string())
+    valid_public_authority(authority).then(|| url.to_string())
 }
 
 /// The address the listener binds for a local-only `host`. `localhost` binds 127.0.0.1, so the
@@ -330,5 +356,73 @@ mod tests {
     fn origins_bracket_ipv6() {
         assert_eq!(origin_of(bind_ip("::1"), 9), "http://[::1]:9");
         assert_eq!(origin_of(bind_ip("localhost"), 9), "http://127.0.0.1:9");
+    }
+
+    #[test]
+    fn public_url_rejects_control_chars_and_malformed_ipv6_brackets() {
+        assert_eq!(
+            public_url("http://[::1]:8443/"),
+            Some("http://[::1]:8443".into())
+        );
+        assert_eq!(public_url("https://[::1]"), Some("https://[::1]".into()));
+        for bad in [
+            "http://[::1",
+            "http://[::1]extra",
+            "http://[::1]:0",
+            "http://[::1]:+80",
+            "http://hermes.example:+80",
+            "http://[127.0.0.1]",
+            "http://[]",
+            "http://foo]bar",
+            "http://foo[bar",
+            "http://::1",
+            "http:///a",
+            "http://hermes.example:0",
+            "http://:8080",
+            "https://hermes.example\u{0000}",
+            "https://hermes.example\u{0007}",
+            "https://hermes.example\u{001f}",
+            "https://hermes.example\u{007f}",
+        ] {
+            assert_eq!(public_url(bad), None, "{bad:?} should be rejected");
+        }
+    }
+
+    #[test]
+    fn read_rejects_oversized_and_follows_symlinked_config() {
+        let oversized = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            oversized.path().join("config.yaml"),
+            " ".repeat(MAX_CONFIG_BYTES + 1),
+        )
+        .expect("write oversized");
+        let off = read(oversized.path());
+        assert!(!off.enabled);
+        assert!(
+            off.reason
+                .as_deref()
+                .is_some_and(|r| r.contains("could not be read")),
+            "{off:?}"
+        );
+
+        let linked = tempfile::tempdir().expect("tempdir");
+        let target = linked.path().join("real.yaml");
+        std::fs::write(&target, "webapp:\n  enabled: true\n").expect("write target");
+        std::os::unix::fs::symlink(&target, linked.path().join("config.yaml")).expect("symlink");
+        let on = read(linked.path());
+        assert!(on.enabled && on.reason.is_none(), "{on:?}");
+    }
+
+    #[test]
+    fn read_accepts_a_config_of_many_kib() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let padding = "x".repeat(64 * 1024);
+        std::fs::write(
+            home.path().join("config.yaml"),
+            format!("webapp:\n  enabled: true\n# {padding}\n"),
+        )
+        .expect("write config");
+        let on = read(home.path());
+        assert!(on.enabled && on.reason.is_none(), "{on:?}");
     }
 }

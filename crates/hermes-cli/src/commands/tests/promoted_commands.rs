@@ -310,7 +310,10 @@
         let second = tempfile::tempdir().unwrap();
         let first_path = first.path().canonicalize().unwrap();
         let second_path = second.path().canonicalize().unwrap();
-        let config = GatewayConfig::default();
+        let mut config = GatewayConfig::default();
+        config
+            .platform_toolsets
+            .insert("desktop".into(), Vec::new());
         let backend = crate::terminal_backend::build_terminal_backend(&config);
         let tool_registry = Arc::new(hermes_tools::ToolRegistry::new());
         let skill_store = Arc::new(hermes_skills::FileSkillStore::new(first_path.join("skills")));
@@ -333,6 +336,9 @@
             second_path.to_str().unwrap().to_owned(),
         );
         let tools = executor.current_tool_schemas();
+        // Editors keep tools the command line leaves out by default, whatever
+        // the desktop app's own list says.
+        assert!(tools.iter().any(|tool| tool.name == "project_tree"));
         let first_tools = executor.tools_for_prompt(&first_session, &tools);
         let second_tools = executor.tools_for_prompt(&second_session, &tools);
         let first_call = &first_tools.get("terminal").unwrap().handler;
@@ -1143,6 +1149,7 @@
                 ..Default::default()
             }),
             interrupted: false,
+            reply_cut_off: false,
             session_cost_usd: Some(0.0123),
             session_started_hooks_fired: false,
             compressed_transcripts: Vec::new(),
@@ -1246,19 +1253,14 @@
     }
 
     #[test]
-    fn whatsapp_bridge_start_command_prefers_managed_npx() {
-        let _guard = env_test_lock();
-        let tmp = tempdir().expect("tempdir");
-        let _home_guard = TempHomeGuard::new(tmp.path());
-        let _path_guard = EnvVarGuard::set("PATH", "");
-        let npx = tmp.path().join("node").join("bin").join("npx");
-        write_test_executable(&npx);
-
-        let command = whatsapp_bridge_start_command();
-
-        assert_ne!(command, "npx hermes-whatsapp-bridge");
-        assert!(command.contains("npx"));
-        assert!(command.contains("hermes-whatsapp-bridge"));
+    fn whatsapp_bridge_help_says_what_is_needed_and_where_it_looks() {
+        assert_eq!(
+            whatsapp_bridge_help("http://127.0.0.1:3000/qr", Path::new("config.yaml")),
+            "This command needs a WhatsApp Web bridge that you run yourself.\n\
+             Reformed Agent does not include one.\n\
+             The command looks for the QR code at http://127.0.0.1:3000/qr.\n\
+             To use another address, set 'platforms.whatsapp.bridge_url' in config.yaml."
+        );
     }
 
     #[test]

@@ -267,12 +267,10 @@ impl GenericProvider {
     }
 
     fn effective_transport_policy(&self) -> HttpTransportPolicy {
-        if self.transport_policy == HttpTransportPolicy::LocalOnly {
-            HttpTransportPolicy::LocalOnly
-        } else if self.direct_endpoint {
-            HttpTransportPolicy::NoRedirectNoProxy
-        } else {
-            self.transport_policy
+        match self.transport_policy {
+            HttpTransportPolicy::LocalOnly | HttpTransportPolicy::Loopback => self.transport_policy,
+            _ if self.direct_endpoint => HttpTransportPolicy::NoRedirectNoProxy,
+            policy => policy,
         }
     }
 
@@ -384,7 +382,7 @@ impl GenericProvider {
         profile: Option<&str>,
         extra_body: Option<&Value>,
         request_extra_body: Option<&Value>,
-    ) -> Value {
+    ) -> Vec<Value> {
         let model_supports_vision =
             Self::supports_multimodal_tool_results(profile, effective_model, extra_body);
         // The model on the wire once `chat_request_body` merges `request_extra_body`.
@@ -396,9 +394,21 @@ impl GenericProvider {
         let mut out = Vec::with_capacity(messages.len());
         let keep_empty_reasoning =
             provider_profiles::echoes_empty_reasoning(profile, effective_model);
+        let needs_reasoning = effective_model
+            .rsplit('/')
+            .next()
+            .is_some_and(provider_profiles::is_deepseek_thinking_model);
         for msg in messages {
             let mut api_msg = serde_json::to_value(msg).unwrap_or_else(|_| serde_json::json!({}));
-            if !keep_empty_reasoning && msg.reasoning_content.as_deref() == Some("") {
+            let reasoning = msg.reasoning_content.as_deref();
+            if needs_reasoning
+                && msg.role == MessageRole::Assistant
+                && reasoning.is_none_or(|text| text.trim().is_empty())
+            {
+                // DeepSeek refuses a request with tools when an earlier reply has no reasoning,
+                // as replies from another model do. Upstream sends a space: `""` is refused too.
+                api_msg["reasoning_content"] = serde_json::json!(" ");
+            } else if !keep_empty_reasoning && reasoning == Some("") {
                 if let Some(obj) = api_msg.as_object_mut() {
                     obj.remove("reasoning_content");
                 }
@@ -409,7 +419,7 @@ impl GenericProvider {
             }
             out.push(api_msg);
         }
-        Value::Array(out)
+        out
     }
 
     fn decode_multimodal_content(
@@ -505,6 +515,8 @@ impl GenericProvider {
             extra_body,
             request_extra_body.as_ref(),
         );
+        think_scrubber::drop_refused_reasoning(&self.base_url, &mut api_messages);
+        let mut api_messages = Value::Array(api_messages);
         provider_profiles::normalize_messages_for_profile(profile, &mut api_messages);
         let mut body = serde_json::json!({
             "model": effective_model,
@@ -633,6 +645,7 @@ impl GenericProvider {
         api_key: &str,
         body: &Value,
     ) -> Result<reqwest::Response, AgentError> {
+        refuse_ollama_cloud_model(self.transport_policy, body)?;
         self.maybe_refresh_stale_client(url).await;
         let client = self.current_client();
         match self.build_request(&client, url, api_key, body).send().await {
@@ -927,11 +940,7 @@ impl LlmProvider for GenericProvider {
         self.check_rate_limit().await;
 
         let api_key = self.effective_api_key();
-        let effective_model = resolve_openai_compatible_dynamic_wire_model(
-            model.unwrap_or(&self.model),
-            &api_key,
-            &self.base_url,
-        );
+        let effective_model = self.wire_model(model, &api_key);
         let body = self.chat_request_body(ChatRequestParams {
             messages,
             tools,
@@ -957,8 +966,9 @@ impl LlmProvider for GenericProvider {
         );
         self.capture_nous_credits_headers(resp.headers());
 
+        let joins = asks_for_rest(messages);
         if let Some(limit) = self.completion_response_limit {
-            return parse_openai_response(&bounded_completion_response(resp, limit).await?);
+            return parse_openai_response(&bounded_completion_response(resp, limit).await?, joins);
         }
         if !resp.status().is_success() {
             let status = resp.status();
@@ -973,7 +983,7 @@ impl LlmProvider for GenericProvider {
             .await
             .map_err(|e| AgentError::LlmApi(format!("Failed to parse response: {e}")))?;
 
-        parse_openai_response(&resp_json)
+        parse_openai_response(&resp_json, joins)
     }
 
     fn chat_completion_stream(

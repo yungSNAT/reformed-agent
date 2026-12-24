@@ -236,37 +236,15 @@ async fn collect_boot_readiness_checks(app: &App, quick: bool) -> Vec<ReadinessC
                 .to_string(),
         });
 
-        let cl_url = std::env::var("CONTEXTLATTICE_ORCHESTRATOR_URL")
-            .ok()
-            .or_else(|| std::env::var("MEMMCP_ORCHESTRATOR_URL").ok())
-            .unwrap_or_else(|| "http://127.0.0.1:8075".to_string());
-        let health_url = format!("{}/health", cl_url.trim_end_matches('/'));
-        let probe_res: Result<reqwest::Response, reqwest::Error> = async {
-            let client = reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(2))
-                .build()?;
-            client.get(&health_url).send().await
-        }
-        .await;
-        let memory_state = match probe_res {
-            Ok(resp) if resp.status().is_success() => (ReadinessState::Pass, health_url),
-            Ok(resp) => (
-                ReadinessState::Warn,
-                format!("{} status={}", health_url, resp.status()),
-            ),
-            Err(err) => (
-                ReadinessState::Warn,
-                format!(
-                    "{} error={}",
-                    health_url,
-                    truncate_chars(&err.to_string(), 120)
-                ),
-            ),
-        };
+        let memory = probe_memory_health().await;
         checks.push(ReadinessCheck {
             name: "ContextLattice probe".to_string(),
-            state: memory_state.0,
-            detail: memory_state.1,
+            state: if memory.healthy {
+                ReadinessState::Pass
+            } else {
+                ReadinessState::Warn
+            },
+            detail: memory.detail,
             remediation:
                 "Start local ContextLattice orchestrator or set CONTEXTLATTICE_ORCHESTRATOR_URL."
                     .to_string(),

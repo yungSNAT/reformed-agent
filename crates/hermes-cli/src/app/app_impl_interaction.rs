@@ -381,9 +381,10 @@ impl App {
 impl App {
     /// Switch the active model transactionally.
     ///
-    /// The new provider/agent is built before mutating `current_model`, runtime
-    /// env, or session persistence so a failed rebuild is a no-op for the
-    /// current conversation.
+    /// The new provider/agent and tool list are built before mutating
+    /// `current_model`, runtime env, or session persistence so a failed rebuild
+    /// is a no-op for the current conversation. A virtual MoA model keeps both:
+    /// each model it runs is switched to in turn.
     pub fn try_switch_model(&mut self, provider_model: &str) -> Result<(), AgentError> {
         let next_model = provider_model.trim();
         if next_model.is_empty() {
@@ -405,10 +406,13 @@ impl App {
             return Ok(());
         }
 
-        let next_agent = self.build_agent_for_model(next_model)?;
+        let next_schemas = self.plan_tool_schemas(next_model);
+        let next_agent = self.build_agent_for_model_with_schemas(next_model, &next_schemas)?;
         self.current_model = next_model.to_string();
         sync_runtime_model_env(&self.config, &self.current_model);
         self.agent = next_agent;
+        self.tool_schemas = next_schemas;
+        self.tool_snapshot_sync_error = None;
         self.persist_session_model_switch("model switch");
 
         tracing::info!("Switched model to: {}", provider_model);
@@ -500,13 +504,17 @@ impl App {
             let provider = build_provider(&self.config, provider_model);
             let mut agent_config = build_agent_config(&self.config, provider_model);
             agent_config.session_id = Some(self.session_id.clone());
-            let agent_tool_registry =
-                Arc::new(bridge_offered_tools(&self.tool_registry, tool_schemas));
+            let agent_tool_registry = Arc::new(bridge_stoppable_tools(
+                &self.tool_registry,
+                tool_schemas,
+                &self.interrupt_controller,
+            ));
 
-            let agent_inner = hermes_agent::attach_discovered_memory(AgentLoop::new(
+            let agent_inner = hermes_agent::attach_discovered_memory(AgentLoop::with_interrupt(
                 agent_config,
                 agent_tool_registry,
                 provider,
+                self.interrupt_controller.clone(),
             ))
             .with_session_budget_root(self.state_root.clone())
             .with_callbacks(Self::stream_callbacks(self.stream_handle_shared.clone()));
@@ -563,13 +571,23 @@ impl App {
         }
     }
 
-    pub fn refresh_agent_tool_snapshot(&mut self) -> AgentToolSnapshotRefresh {
-        let before = sorted_tool_schema_names(&self.tool_schemas);
-        let next_schemas = hermes_tool_planning::resolve_platform_tool_schemas(
-            &self.config,
+    /// The tools this session offers `model`.
+    fn plan_tool_schemas(&self, model: &str) -> Vec<ToolSchema> {
+        let mut schemas = hermes_tool_planning::resolve_platform_tool_schemas(
+            &crate::app::with_active_model(&self.config, model),
             "cli",
             &self.tool_registry,
         );
+        crate::kanban::offer_kanban_worker_tools(
+            &mut schemas,
+            crate::kanban::KanbanWorkerBinding::from_env().as_ref(),
+        );
+        schemas
+    }
+
+    pub fn refresh_agent_tool_snapshot(&mut self) -> AgentToolSnapshotRefresh {
+        let before = sorted_tool_schema_names(&self.tool_schemas);
+        let next_schemas = self.plan_tool_schemas(&self.current_model);
         let rebuild_error =
             match self.build_agent_for_model_with_schemas(&self.current_model, &next_schemas) {
                 Ok(agent) => {
@@ -725,8 +743,12 @@ impl App {
     /// Run the agent on the current message history.
     ///
     /// Sends all messages to the agent loop and appends the result.
-    /// Checks the interrupt controller before running and clears it after.
+    /// An interrupt sent before the run is dropped; one sent at any point during it stops it.
     async fn run_agent(&mut self) -> Result<(), AgentError> {
+        self.last_run_interrupted = false;
+        if !std::mem::take(&mut self.preserve_interrupt_on_next_run) {
+            self.interrupt_controller.clear_interrupt();
+        }
         let run_started_at = Instant::now();
         self.maybe_autopin_contextlattice_topic_from_objective();
         Self::emit_phase_event(
@@ -749,10 +771,12 @@ impl App {
         if let Some(policy) = self.quorum_mode_armed_for_turn() {
             self.quorum_armed_once = false;
             self.clear_quorum_system_hints_inplace();
-            self.interrupt_controller.clear_interrupt();
             match self.run_quorum_fanout_turn(run_started_at, policy).await {
                 Ok(true) => return Ok(()),
                 Ok(false) => {}
+                Err(err) if self.handle_agent_interrupted_error(run_started_at, &err) => {
+                    return Ok(());
+                }
                 Err(err) => return Err(err),
             }
         }
@@ -762,7 +786,6 @@ impl App {
             "dispatching model request",
             15,
         );
-        self.interrupt_controller.clear_interrupt();
         let mut remediation_attempted = false;
         let mut auth_refresh_attempts = 0usize;
         let auth_refresh_retry_limit = Self::auth_refresh_retry_limit();
@@ -800,7 +823,10 @@ impl App {
                     let total_turns = result.total_turns;
                     let interrupted = result.interrupted;
                     let finished_naturally = result.finished_naturally;
-                    if objective_continuation_attempts < objective_continuation_limit {
+                    let cut_notice = result.cut_reply_notice();
+                    if !interrupted
+                        && objective_continuation_attempts < objective_continuation_limit
+                    {
                         if let Some(reason) = self
                             .should_force_objective_continuation(&result, baseline_len)
                             .await
@@ -854,6 +880,7 @@ impl App {
                         handle.send_done();
                     }
                     if interrupted {
+                        self.last_run_interrupted = true;
                         tracing::info!("Agent loop returned interrupted=true (graceful stop)");
                         self.emit_ui_or_stdout("[Agent execution interrupted]");
                     } else if !finished_naturally {
@@ -861,7 +888,9 @@ impl App {
                             "Agent stopped after {} turns (did not finish naturally)",
                             total_turns
                         );
-                        if let Some(note) = self.cost_guard_note().map(str::to_string) {
+                        if let Some(note) =
+                            self.cost_guard_note().or(cut_notice).map(str::to_string)
+                        {
                             self.emit_ui_or_stdout(format!("[{note}]"));
                         }
                     }
@@ -984,6 +1013,7 @@ impl App {
         } else {
             tracing::info!("Agent interrupted by user");
         }
+        self.last_run_interrupted = true;
         self.emit_ui_or_stdout("[Agent execution interrupted]");
         true
     }

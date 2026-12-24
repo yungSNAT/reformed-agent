@@ -89,6 +89,38 @@ impl AgentLoop {
         messages
     }
 
+    /// Adds [`COMPLETION_REMINDER`] to the last user or tool message of an outgoing copy, unless
+    /// an answer follows it. A provider may leave a reasoning-only reply out of the request,
+    /// which without the reminder would repeat the one before it.
+    fn add_completion_reminder(messages: &mut [Message]) {
+        let Some(tail) = messages
+            .iter_mut()
+            .rfind(|m| match m.role {
+                MessageRole::System => false,
+                MessageRole::Assistant => Self::assistant_visible_text(m),
+                MessageRole::User | MessageRole::Tool => true,
+            })
+            .filter(|m| m.role != MessageRole::Assistant)
+        else {
+            return;
+        };
+        let content = tail.content.take().unwrap_or_default();
+        let reminder = format!("\n\n{COMPLETION_REMINDER}");
+        tail.content = Some(
+            match crate::provider::parse_acp_multimodal_parts(&content) {
+                Some(mut parts) => {
+                    parts.push(json!({ "type": "text", "text": reminder }));
+                    format!(
+                        "{}{}",
+                        crate::provider::ACP_MULTIMODAL_PREFIX,
+                        Value::Array(parts)
+                    )
+                }
+                None => content + &reminder,
+            },
+        );
+    }
+
     fn tool_schemas_for_turn(&self, tools: Option<Vec<ToolSchema>>) -> Vec<ToolSchema> {
         let mut schemas = tools.unwrap_or_else(|| {
             let mut registered = self.tool_registry.schemas();
@@ -667,14 +699,17 @@ impl AgentLoop {
             let result = loop {
                 let sent = target.provider.active_credential();
                 let result = self
-                    .metered_completion(target.provider.chat_completion(
-                        &api_messages,
-                        tool_schemas,
-                        effective_max_tokens,
-                        self.config.temperature,
-                        Some(&target.wire_model),
-                        target.extra_body.as_ref(),
-                    ))
+                    .metered_completion(
+                        &target.wire_model,
+                        target.provider.chat_completion(
+                            &api_messages,
+                            tool_schemas,
+                            effective_max_tokens,
+                            self.config.temperature,
+                            Some(&target.wire_model),
+                            target.extra_body.as_ref(),
+                        ),
+                    )
                     .await;
                 if let Err(ref e) = result {
                     if unauthorized_retry.can_attempt() && is_unauthorized_error(&e.to_string()) {
@@ -780,14 +815,17 @@ impl AgentLoop {
                                         };
                                         let fallback_with_tools = match built {
                                             Ok((provider, extra_body_for_call)) => {
-                                                self.metered_completion(provider.chat_completion(
-                                                    &api_messages,
-                                                    tool_schemas,
-                                                    effective_max_tokens,
-                                                    self.config.temperature,
-                                                    Some(&fallback_model_name),
-                                                    extra_body_for_call.as_ref(),
-                                                ))
+                                                self.metered_completion(
+                                                    &fallback_model_name,
+                                                    provider.chat_completion(
+                                                        &api_messages,
+                                                        tool_schemas,
+                                                        effective_max_tokens,
+                                                        self.config.temperature,
+                                                        Some(&fallback_model_name),
+                                                        extra_body_for_call.as_ref(),
+                                                    ),
+                                                )
                                                 .await
                                             }
                                             Err(build_err) => Err(build_err),
@@ -817,14 +855,17 @@ impl AgentLoop {
                                     "LLM rejected tool payload; retrying once without tools"
                                 );
                                 let no_tools_result = self
-                                    .metered_completion(target.provider.chat_completion(
-                                        &api_messages,
-                                        &[],
-                                        effective_max_tokens,
-                                        self.config.temperature,
-                                        Some(&target.wire_model),
-                                        target.extra_body.as_ref(),
-                                    ))
+                                    .metered_completion(
+                                        &target.wire_model,
+                                        target.provider.chat_completion(
+                                            &api_messages,
+                                            &[],
+                                            effective_max_tokens,
+                                            self.config.temperature,
+                                            Some(&target.wire_model),
+                                            target.extra_body.as_ref(),
+                                        ),
+                                    )
                                     .await;
                                 match no_tools_result {
                                     Ok(resp) => {
@@ -899,14 +940,17 @@ impl AgentLoop {
                                                 fallback_model_name,
                                             );
                                         let fallback_result = self
-                                            .metered_completion(self.llm_provider.chat_completion(
-                                                &api_messages,
-                                                tool_schemas,
-                                                effective_max_tokens,
-                                                self.config.temperature,
-                                                Some(&fallback_wire_model_name),
-                                                default_extra_body.as_ref(),
-                                            ))
+                                            .metered_completion(
+                                                &fallback_wire_model_name,
+                                                self.llm_provider.chat_completion(
+                                                    &api_messages,
+                                                    tool_schemas,
+                                                    effective_max_tokens,
+                                                    self.config.temperature,
+                                                    Some(&fallback_wire_model_name),
+                                                    default_extra_body.as_ref(),
+                                                ),
+                                            )
                                             .await;
                                         match fallback_result {
                                             Ok(resp) => {
@@ -953,7 +997,10 @@ impl AgentLoop {
                                     delay_ms, next_attempt, effective_max_retries
                                 ),
                             );
-                            sleep(delay).await;
+                            tokio::select! {
+                                () = sleep(delay) => {}
+                                () = self.interrupt.interrupted() => {}
+                            }
                             attempt += 1;
                         }
                     }
@@ -1145,10 +1192,7 @@ impl AgentLoop {
                             if should_retry_for_partial_tool {
                                 on_chunk(StreamChunk {
                                     delta: Some(hermes_core::StreamDelta {
-                                        content: Some(
-                                            "\n\n[connection dropped mid tool-call; reconnecting...]\n\n"
-                                                .to_string(),
-                                        ),
+                                        content: Some(STREAM_RECONNECT_MARKER.to_string()),
                                         tool_calls: None,
                                         extra: None,
                                     }),
@@ -1329,6 +1373,9 @@ impl AgentLoop {
         }
     }
 }
+
+/// Shown in the stream when a dropped connection is retried. It is not part of the reply.
+const STREAM_RECONNECT_MARKER: &str = "\n\n[connection dropped mid tool-call; reconnecting...]\n\n";
 
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "methods_prompt_llm_coverage_gen.rs"]

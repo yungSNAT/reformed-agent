@@ -14,6 +14,10 @@ use super::MockBehavior;
 use super::MockSession;
 use super::ServerState;
 use super::SetupMode;
+use super::settings::reply_model_options;
+use super::settings::reply_provider_key;
+use super::settings::reply_session_defaults;
+use super::settings::unset_defaults;
 
 pub(super) async fn handle_rpc_call(
     ws: &mut WebSocketStream<TcpStream>,
@@ -23,18 +27,36 @@ pub(super) async fn handle_rpc_call(
     params: &Value,
 ) -> bool {
     match method {
-        "setup.status" => reply_setup_status(ws, state.setup_mode, id).await,
+        "setup.status" => reply_setup_status(ws, state, id).await,
         "session.list" => reply_session_list(ws, state, id, params).await,
         "session.create" => reply_session_create(ws, state, id).await,
         "session.resume" => return reply_session_resume(ws, state, id, params).await,
         "prompt.submit" => reply_prompt_submit(ws, state, id, params).await,
         "session.interrupt" => reply_interrupt(ws, id, params).await,
+        "model.options" => reply_model_options(ws, id).await,
+        "session.defaults.get" | "session.defaults.update" => {
+            reply_session_defaults(ws, state, id, method, params).await;
+        }
+        "provider.verify_key" | "model.save_key" => {
+            reply_provider_key(ws, state, id, method, params).await;
+        }
         _ => return handle_special_test_method(ws, id, method).await,
     }
     false
 }
 
-async fn reply_setup_status(ws: &mut WebSocketStream<TcpStream>, mode: SetupMode, id: u64) {
+async fn reply_setup_status(ws: &mut WebSocketStream<TcpStream>, state: &ServerState, id: u64) {
+    let key_saved = state
+        .key_calls
+        .lock()
+        .expect("key calls should lock")
+        .iter()
+        .any(|(method, _)| method == "model.save_key");
+    let mode = if key_saved {
+        SetupMode::Ready
+    } else {
+        state.setup_mode
+    };
     let reply = match mode {
         SetupMode::Ready => json!({
             "jsonrpc": "2.0", "id": id,
@@ -178,6 +200,7 @@ async fn reply_session_create(ws: &mut WebSocketStream<TcpStream>, state: &Serve
         id: sid.clone(),
         title: String::new(),
         messages: Vec::new(),
+        defaults: unset_defaults(),
     });
     let reply = json!({
         "jsonrpc": "2.0",
@@ -206,7 +229,7 @@ async fn reply_session_resume(
     }
     let target_id = params["session_id"].as_str().unwrap_or_default();
     let guard = state.sessions.lock().await;
-    let reply = match guard.iter().find(|sess| sess.id == target_id) {
+    let mut reply = match guard.iter().find(|sess| sess.id == target_id) {
         Some(sess) => {
             let messages: Vec<Value> = sess
                 .messages
@@ -230,6 +253,22 @@ async fn reply_session_resume(
             "error": { "code": 4001, "message": "session_not_found" }
         }),
     };
+    if let Some(submitted) = state.faults.submitted {
+        let input = &params["submission_id"];
+        let started = submitted == "started";
+        let admission = json!({
+            "admission_id": "adm-1", "input_id": input, "status": "started", "text": "hello"
+        });
+        reply["result"]["replay_epoch"] = json!("epoch-mock-1");
+        reply["result"]["pending"] = json!(Vec::from_iter(started.then_some(admission)));
+        reply["result"]["submission"] = json!({
+            "input_id": input,
+            "admission_id": "adm-1",
+            "ref": { "session_id": target_id },
+            "status": if started { "started" } else { "terminal" },
+            "outcome": submitted,
+        });
+    }
     let _ = ws.send(Message::text(reply.to_string())).await;
     false
 }
@@ -242,6 +281,9 @@ async fn reply_prompt_submit(
 ) {
     if let Some(record) = state.faults.record_at {
         assert!(record.exists(), "prompt.submit came before its record");
+    }
+    if state.faults.ignore_submit {
+        return;
     }
     let sid = params["session_id"].as_str().unwrap_or_default().to_owned();
     let text = params["text"].as_str().unwrap_or_default().to_owned();

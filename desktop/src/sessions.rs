@@ -21,6 +21,11 @@ pub const DEFAULT_SESSION_LIMIT: u32 = 50;
 pub const MAX_SESSION_LIMIT: u32 = 200;
 
 const MAX_ACTIVE_STREAMS: usize = 32;
+const MAX_TOOL_ID_BYTES: usize = 128;
+const MAX_TOOL_NAME_BYTES: usize = 64;
+// The gateway sends at most 200 and 400 characters, of up to 4 bytes each.
+const MAX_TOOL_CONTEXT_BYTES: usize = 800;
+const MAX_TOOL_RESULT_BYTES: usize = 1600;
 
 /// Summary row for one stored session returned by `session.list`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,12 +91,16 @@ pub struct SessionHistory {
     pub running: bool,
 }
 
+/// The status of a message whose arrival the gateway did not confirm.
+pub(crate) const UNCONFIRMED: &str = "unconfirmed";
+
 /// Receipt returned by `send_message`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SendMessageAck {
     pub session_id: String,
     pub submission_id: String,
     pub admission_id: Option<String>,
+    /// The gateway's own status, or `unconfirmed`.
     pub status: String,
 }
 
@@ -111,6 +120,15 @@ pub struct ConnectOutcome {
     pub next_offset: Option<usize>,
     pub active_session: Option<SessionHistory>,
     pub onboarding: OnboardingStatus,
+}
+
+/// Progress of one tool call, as far as the gateway reported it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ToolCallState {
+    Running,
+    Done,
+    Failed,
 }
 
 /// Live streaming event emitted over Tauri IPC (`CHAT_STREAM_EVENT`).
@@ -140,9 +158,16 @@ pub enum StreamEvent {
         reply_saved: bool,
         seq: Option<u64>,
     },
-    GatewayDisconnected {
-        reason: String,
+    ToolCall {
+        session_id: String,
+        message_id: String,
+        tool_id: String,
+        name: String,
+        context: String,
+        state: ToolCallState,
+        result: String,
     },
+    GatewayDisconnected,
 }
 
 /// Clamps an optional `session.list` page size into `1..=MAX_SESSION_LIMIT`.
@@ -155,7 +180,8 @@ pub fn clamp_session_limit(limit: Option<u32>) -> u32 {
 
 /// Parses a `session.list` JSON-RPC result into a typed page.
 pub fn parse_session_list(value: Value) -> Result<SessionListPage, String> {
-    serde_json::from_value(value).map_err(|err| format!("invalid session.list payload: {err}"))
+    serde_json::from_value(value)
+        .map_err(|err| format!("The gateway sent a list of chats that this app cannot read: {err}"))
 }
 
 /// Parses a `session.resume` or `session.create` JSON-RPC result and renders every message
@@ -169,7 +195,7 @@ pub fn parse_session_history(fallback_id: &str, value: Value) -> Result<SessionH
     let running = value["running"].as_bool().unwrap_or(false);
     let raw_messages = value["messages"]
         .as_array()
-        .ok_or_else(|| "session history missing messages array".to_owned())?;
+        .ok_or_else(|| "The gateway opened this chat but did not send its messages.".to_owned())?;
 
     let mut messages = Vec::with_capacity(raw_messages.len());
     for (idx, row) in raw_messages.iter().enumerate() {
@@ -266,6 +292,7 @@ impl StreamAccumulator {
             "message.start" => Some(self.on_start(note)),
             "message.delta" => Some(self.on_delta(note)),
             "message.complete" => Some(self.on_complete(note)),
+            "tool.start" | "tool.complete" => self.on_tool(note),
             _ => None,
         }
     }
@@ -354,6 +381,54 @@ impl StreamAccumulator {
             seq: note.seq,
         }
     }
+
+    /// Returns `None` for a call that names no reply or has no id to pair its 2 events.
+    fn on_tool(&self, note: &GatewayNotification) -> Option<StreamEvent> {
+        let session_id = note.session_id.clone().unwrap_or_default();
+        let message_id =
+            explicit_message_id(note).or_else(|| self.active_turns.get(&session_id).cloned())?;
+        let field = |name: &str, max_bytes: usize| {
+            note.payload[name]
+                .as_str()
+                .map(|text| bound_utf8(text, max_bytes).to_owned())
+        };
+        let tool_id = field("tool_id", MAX_TOOL_ID_BYTES).filter(|id| !id.is_empty())?;
+        let (state, result) = if note.kind == "tool.start" {
+            (ToolCallState::Running, String::new())
+        } else if let Some(error) = field("error", MAX_TOOL_RESULT_BYTES) {
+            (ToolCallState::Failed, error)
+        } else {
+            let summary = field("summary", MAX_TOOL_RESULT_BYTES).unwrap_or_default();
+            let failed = note.payload["is_error"].as_bool();
+            let state = if failed.unwrap_or_else(|| reports_failure(&summary)) {
+                ToolCallState::Failed
+            } else {
+                ToolCallState::Done
+            };
+            (state, summary)
+        };
+        Some(StreamEvent::ToolCall {
+            session_id,
+            message_id,
+            tool_id,
+            name: field("name", MAX_TOOL_NAME_BYTES).unwrap_or_default(),
+            context: field("context", MAX_TOOL_CONTEXT_BYTES).unwrap_or_default(),
+            state,
+            result,
+        })
+    }
+}
+
+/// Whether the result of a finished tool call says that the tool failed, for a gateway that does
+/// not send `is_error`.
+///
+/// The result can be cut short, so this looks for the text of an `error` key instead of parsing
+/// JSON. Quotation marks inside a JSON string are escaped, so quoted text cannot match.
+fn reports_failure(summary: &str) -> bool {
+    summary.starts_with("Error:")
+        || (summary.starts_with('{')
+            && summary.contains(r#""error":""#)
+            && !summary.contains(r#""error":"""#))
 }
 
 pub(crate) fn explicit_message_id(note: &GatewayNotification) -> Option<String> {

@@ -172,7 +172,7 @@ journalctl -u hermes-agent -f
 
 # If addToSystemPackages is true, test the CLI
 hermes version
-hermes config       # shows the generated config
+hermes config       # shows the generated config, with secret values as ***
 ```
 
 ### Choosing a Deployment Mode

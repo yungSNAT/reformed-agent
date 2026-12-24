@@ -2128,9 +2128,8 @@ Compose this skill with other Hermes skills for specific phases:
 
 | Tool | Usage in This Pipeline |
 |------|----------------------|
-| **`terminal`** | LaTeX compilation (`latexmk -pdf`), git operations, launching experiments (`nohup python run.py &`), process checks |
+| **`terminal`** | LaTeX compilation (`latexmk -pdf`), git operations, launching experiments (`nohup python run.py &`), process checks, Python scripts for citation verification, statistical analysis and data aggregation |
 | **`process`** | Background experiment management: `process("start", ...)`, `process("poll", pid)`, `process("log", pid)`, `process("kill", pid)` |
-| **`execute_code`** | Run Python for citation verification, statistical analysis, data aggregation. Has tool access via RPC. |
 | **`read_file`** / **`write_file`** / **`patch`** | Paper editing, experiment scripts, result files. Use `patch` for targeted edits to large .tex files. |
 | **`web_search`** | Literature discovery: `web_search("transformer attention mechanism 2024")` |
 | **`web_extract`** | Fetch paper content, verify citations: `web_extract("https://arxiv.org/abs/2303.17651")` |
@@ -2148,7 +2147,7 @@ Compose this skill with other Hermes skills for specific phases:
 terminal("ps aux | grep <pattern>")
 → terminal("tail -30 <logfile>")
 → terminal("ls results/")
-→ execute_code("analyze results JSON, compute metrics")
+→ terminal("python3 <script that analyses the results JSON and computes metrics>")
 → terminal("git add -A && git commit -m '<descriptive message>' && git push")
 → send_message("Experiment complete: <summary>")
 ```
@@ -2168,9 +2167,8 @@ delegate_task("Draft the Experiments section. Read all result files in results/.
 
 Each delegate runs as a **fresh subagent** with no shared context — provide all necessary information in the prompt. Collect outputs and integrate.
 
-**Citation verification** (using execute_code):
+**Citation verification** (a Python script run through `terminal`):
 ```python
-# In execute_code:
 from semanticscholar import SemanticScholar
 import requests
 

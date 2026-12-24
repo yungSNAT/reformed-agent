@@ -29,6 +29,7 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 use crate::engine::Clock;
 use crate::engine::EngineState;
 use crate::engine::Supervisor;
+use crate::engine::launch_tests::CHILD_WAIT;
 use crate::engine::launch_tests::FastClock;
 use crate::engine::launch_tests::fake_engine_config;
 use crate::gateway::GATEWAY_PROTOCOL;
@@ -95,7 +96,7 @@ pub(super) fn collect_owned_events(app: &tauri::App<MockRuntime>) -> (StatusLog,
 }
 
 fn wait_for_connect_count(connected: &OutcomeLog, count: usize) {
-    let deadline = Instant::now() + Duration::from_secs(4);
+    let deadline = Instant::now() + CHILD_WAIT;
     while connected.lock().expect("conn lock").len() < count && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(15));
     }
@@ -103,7 +104,7 @@ fn wait_for_connect_count(connected: &OutcomeLog, count: usize) {
 }
 
 fn wait_until_status(app: &tauri::App<MockRuntime>, pred: impl Fn(&GatewayStatus) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(4);
+    let deadline = Instant::now() + CHILD_WAIT;
     while !pred(&app.state::<AppState>().gateway_status()) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(15));
     }
@@ -206,6 +207,55 @@ fn assert_seen_states(statuses: &StatusLog, expected: &[&str]) {
     }
 }
 
+fn assert_reconnects_by_itself(statuses: &StatusLog) {
+    let seen = statuses.lock().expect("lock");
+    let closed = Some("The connection to the gateway closed.");
+    assert!(!seen.iter().any(|s| s.state == "disconnected"), "{seen:?}");
+    assert!(
+        seen.iter()
+            .any(|s| s.state == "restarting" && s.detail.as_deref() == closed),
+        "{seen:?}"
+    );
+}
+
+#[test]
+fn unverified_shared_startup_uses_the_normal_private_supervisor() {
+    let temp = TempDir::new().expect("profile");
+    let server = BlockingMockGateway::start(None, SetupMode::Ready, MockFaults::default(), true);
+    let mut state = AppState::with_home(true, false, None, Some(temp.path().to_owned()));
+    state.background = Some(crate::background::Choice::Keep);
+    let app = build_app(state);
+    let (_, connected) = collect_owned_events(&app);
+    start_owned_with_discovery(app.handle(), &mut |_| Err("missing engine".to_owned()));
+    let missing = app.state::<AppState>().gateway_status();
+    assert_eq!(missing.state, "stopped");
+    assert!(!missing.can_reattach, "Connect has nothing to start again");
+    start_owned_with_discovery(app.handle(), &mut |home| {
+        Ok(fake_engine_config(
+            home,
+            "ready",
+            port_from_ws_url(&server.url),
+            env!("CARGO_PKG_VERSION"),
+            &[],
+            Arc::new(Mutex::new(Vec::new())),
+        ))
+    });
+    wait_for_connect_count(&connected, 1);
+    let state = app.state::<AppState>();
+    assert!(state.is_owned_mode());
+    assert!(
+        state
+            .gateway_status()
+            .background_error
+            .expect("reason")
+            .contains("could not check")
+    );
+    assert!(!state.gateway_status().can_reattach);
+    assert!(super::attach_loop_takes_connect(app.handle()).is_none());
+    assert!(with_owned_slot(&app, |slot| slot.attach.is_none()));
+    shutdown(app.handle());
+}
+
 #[test]
 fn owned_lifecycle_auto_connects_restarts_on_disconnect_and_shuts_down_cleanly() {
     let temp = TempDir::new().expect("tempdir");
@@ -247,6 +297,7 @@ fn owned_lifecycle_auto_connects_restarts_on_disconnect_and_shuts_down_cleanly()
     wait_for_connect_count(&connected, 2);
     app.state::<AppState>().close_active_client_now();
     wait_for_connect_count(&connected, 3);
+    assert_reconnects_by_itself(&statuses);
     shutdown(app.handle());
     handle_engine_state(app.handle(), &EngineState::Starting);
     assert_ne!(app.state::<AppState>().gateway_status().state, "starting");
@@ -281,10 +332,10 @@ fn notify_connection_lost_guards_stopped_zero_and_mismatched_generations() {
             let _ = tx.send(s.clone());
         }),
     );
-    let deadline = Instant::now() + Duration::from_secs(4);
+    let deadline = Instant::now() + CHILD_WAIT;
     while Instant::now() < deadline {
         if matches!(
-            rx.recv_timeout(Duration::from_secs(4)).expect("state"),
+            rx.recv_timeout(CHILD_WAIT).expect("state"),
             EngineState::Running(_)
         ) {
             break;
@@ -296,13 +347,31 @@ fn notify_connection_lost_guards_stopped_zero_and_mismatched_generations() {
         s.connected_gen = 0;
         s.stopped = false;
     });
-    notify_connection_lost(app.handle(), 0);
+    notify_connection_lost(app.handle(), 0, "closed".to_owned());
     with_owned_slot(&app, |s| s.connected_gen = 5);
-    notify_connection_lost(app.handle(), 4);
+    notify_connection_lost(app.handle(), 4, "closed".to_owned());
     with_owned_slot(&app, |s| s.stopped = true);
-    notify_connection_lost(app.handle(), 5);
+    notify_connection_lost(app.handle(), 5, "closed".to_owned());
     assert!(rx.recv_timeout(Duration::from_millis(120)).is_err());
     shutdown(app.handle());
+}
+
+#[test]
+fn a_lost_connection_says_why_unless_the_gateway_has_already_stopped() {
+    let app = build_app(AppState::new(false, false, None));
+    let state = app.state::<AppState>();
+    let address = Some("ws://127.0.0.1:9120/api/ws".to_owned());
+    for (before, after, detail) in [
+        ("connected", "disconnected", "closed"),
+        ("stopped", "stopped", "gave up"),
+    ] {
+        state.update_owned_status(before, address.clone(), Some("gave up".to_owned()));
+        notify_connection_lost(app.handle(), 1, "closed".to_owned());
+        let status = state.gateway_status();
+        assert_eq!(status.state, after);
+        assert_eq!(status.detail.as_deref(), Some(detail));
+        assert_eq!(status.endpoint, address, "Connect tries this address again");
+    }
 }
 
 #[test]

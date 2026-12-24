@@ -4,11 +4,13 @@
 //! line 1 of the child's stdin pipe, keeping the pipe open so EOF stops the gateway cleanly on
 //! both Unix and Windows without requiring `unsafe` code.
 
+mod capture;
 pub mod durable;
+mod ensure;
 pub mod env;
 pub mod find;
 mod launch;
-mod platform;
+pub(crate) mod platform;
 mod policy;
 mod supervisor;
 mod token;
@@ -149,13 +151,13 @@ impl EngineState {
     #[must_use]
     pub fn message(&self) -> String {
         match self {
-            Self::Starting => "Starting the engine".to_owned(),
-            Self::Running(_) => "The engine is running".to_owned(),
+            Self::Starting => "Starting the gateway".to_owned(),
+            Self::Running(_) => "The gateway is running".to_owned(),
             Self::Attached(_) => "Found the shared gateway".to_owned(),
             Self::Restarting { retry_in, reason } => {
                 let seconds = retry_in.as_secs();
                 let unit = if seconds == 1 { "second" } else { "seconds" };
-                format!("{reason}. Starting it again in {seconds} {unit}.")
+                format!("{reason}. Trying again in {seconds} {unit}.")
             }
             Self::Stopped { reason } => reason.clone(),
         }

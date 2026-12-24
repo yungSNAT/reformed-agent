@@ -262,7 +262,7 @@ pub async fn handle_cli_chat_with_output(
         };
         register_cronjob_tool(&tool_registry, cron_backend);
         let mut schemas = hermes_tool_planning::resolve_query_tool_schemas(
-            &config,
+            &crate::app::with_active_model(&config, &current_model),
             &tool_registry,
             query.as_deref(),
         );
@@ -391,13 +391,13 @@ pub async fn handle_cli_chat_with_output(
 }
 
 /// The exit code and stderr line when a limit set by `--max-turns` or `--max-cost` stopped the
-/// run (3), when `--max-cost` could not stop it because the run was priced at $0 (1), or when a
-/// cost cap set only in config stopped it (0, with the guard's note, as the reply printed may be
-/// partial). The
-/// loop's own checks stop it; this reads which one did. A flag replaces the config value, so a
-/// set flag is the limit the loop enforced. The turn stop is known by the notice it adds, so a
-/// run another guard ended on the same turn count (invalid tools, the tool-loop guard) keeps
-/// its old exit code.
+/// run (3), when `--max-cost` could not stop it because the run was priced at $0 (1), when the
+/// model finished without any reply text (1), or when a cost cap set only in config stopped it
+/// (0, with the guard's note, as the reply printed may be partial). A reply still cut off at the
+/// output limit, even before any text, is also a limit stop (3). The loop's own checks stop
+/// it; this reads which one did. A flag replaces the config value, so a set flag is the limit the
+/// loop enforced. The turn stop is known by the notice it adds, so a run another guard ended on
+/// the same turn count (invalid tools, the tool-loop guard) keeps its old exit code.
 fn run_limit_stop(
     limits: crate::cli::RunLimitArgs,
     result: &hermes_core::AgentResult,
@@ -412,8 +412,18 @@ fn run_limit_stop(
             ),
         ));
     }
-    if result.finished_naturally || result.interrupted {
+    if result.interrupted {
         return None;
+    }
+    if result.finished_naturally {
+        let blank = result
+            .messages
+            .iter()
+            .rev()
+            .find(|message| message.role == hermes_core::MessageRole::Assistant)
+            .and_then(|message| message.content.as_deref())
+            .is_none_or(|text| text.trim().is_empty());
+        return blank.then(|| (1, "Error: the model returned no reply text.".to_string()));
     }
     let turn_notice = Some(hermes_agent::AgentLoop::MAX_TURNS_NOTICE);
     if result.messages.iter().any(|message| {
@@ -429,6 +439,9 @@ fn run_limit_stop(
             3,
             format!("Stopped: --max-cost {usd} reached (estimated spend ${spent:.4})."),
         ));
+    }
+    if let Some(notice) = result.cut_reply_notice() {
+        return Some((3, notice.to_string()));
     }
     result
         .messages
@@ -564,6 +577,39 @@ fn confirm_pristine_skill_removal_from(reader: &mut impl std::io::BufRead, count
         return false;
     }
     matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+}
+
+/// The folder of skill `name`, which may include its category.
+///
+/// # Errors
+///
+/// Returns an error when `name` could point at the skills folder itself or outside it, or at a
+/// hidden folder such as `.hub`.
+fn skill_dir_to_remove(
+    skills_dir: &Path,
+    name: &str,
+) -> Result<std::path::PathBuf, hermes_core::AgentError> {
+    let target = skills_dir.join(name);
+    // Outside Windows a folder may keep an old name such as `essay.`, which must stay removable.
+    let named = name.split('/').all(|part| {
+        !part.is_empty()
+            && !part.starts_with('.')
+            && (cfg!(unix) || skill_snapshot::is_safe_segment(part))
+    });
+    // Removing a skill through a linked category would delete from the folder it links to.
+    let linked = target
+        .ancestors()
+        .skip(1)
+        .take_while(|dir| *dir != skills_dir)
+        .any(Path::is_symlink);
+    if named && !linked {
+        Ok(target)
+    } else {
+        Err(hermes_core::AgentError::Config(format!(
+            "Invalid skill name {name:?}: use a folder inside {} that is not hidden or behind a link",
+            skills_dir.display()
+        )))
+    }
 }
 
 pub async fn handle_cli_skills(
@@ -770,7 +816,7 @@ pub async fn handle_cli_skills(
                     "Missing skill name. Usage: hermes skills reset <name>".into(),
                 )
             })?;
-            let target = skills_dir.join(&skill_name);
+            let target = skill_dir_to_remove(&skills_dir, &skill_name)?;
             if target.exists() {
                 tokio::fs::remove_dir_all(&target).await.map_err(|e| {
                     hermes_core::AgentError::Io(format!("Failed to remove skill dir: {}", e))
@@ -863,7 +909,7 @@ pub async fn handle_cli_skills(
                     "Missing skill name. Usage: hermes skills uninstall <name>".into(),
                 )
             })?;
-            let target = skills_dir.join(&skill_name);
+            let target = skill_dir_to_remove(&skills_dir, &skill_name)?;
             if target.exists() {
                 tokio::fs::remove_dir_all(&target).await.map_err(|e| {
                     hermes_core::AgentError::Io(format!("Failed to remove skill: {}", e))
@@ -1301,6 +1347,62 @@ mod cli_chat_skills_extra_tests {
         )
         .await
         .is_err());
+        let outside = home.join("outside");
+        let nested = skills_dir.join("writing/essay");
+        tokio::fs::create_dir_all(outside.join("essay"))
+            .await
+            .unwrap();
+        #[cfg(unix)]
+        tokio::fs::symlink(&outside, skills_dir.join("linked"))
+            .await
+            .unwrap();
+        tokio::fs::create_dir_all(&nested).await.unwrap();
+        for action in ["reset", "uninstall"] {
+            for name in [
+                "",
+                "..",
+                "../outside",
+                "writing/../..",
+                ".hub",
+                #[cfg(unix)]
+                "linked/essay",
+                outside.to_str().unwrap(),
+            ] {
+                let err = handle_cli_skills(
+                    Some(action.into()),
+                    Some(name.into()),
+                    None,
+                    false,
+                    false,
+                    false,
+                )
+                .await
+                .unwrap_err();
+                assert!(err.to_string().contains("Invalid skill name"), "{err}");
+            }
+        }
+        assert!(tokio::fs::try_exists(outside.join("essay")).await.unwrap());
+        assert!(tokio::fs::try_exists(&nested).await.unwrap());
+        for name in [
+            "writing/essay",
+            #[cfg(unix)]
+            "essay.",
+        ] {
+            let folder = skills_dir.join(name);
+            tokio::fs::create_dir_all(&folder).await.unwrap();
+            handle_cli_skills(
+                Some("uninstall".into()),
+                Some(name.into()),
+                None,
+                false,
+                false,
+                false,
+            )
+            .await
+            .unwrap();
+            assert!(!tokio::fs::try_exists(&folder).await.unwrap(), "{name}");
+        }
+
         std::fs::remove_dir_all(&skills_dir).unwrap();
         std::fs::write(&skills_dir, "blocked").unwrap();
         assert!(handle_cli_skills(

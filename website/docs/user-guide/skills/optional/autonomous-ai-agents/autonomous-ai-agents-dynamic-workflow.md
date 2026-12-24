@@ -57,18 +57,18 @@ for serial chains. For a refactor or fix campaign on hermes-agent itself, load
 - A writable run directory resolved from the terminal environment's temp dir (`$TMPDIR`, else the platform temp dir). Never a literal `/tmp`:
   Termux has no such directory and native Windows breaks on it. Use `<tmp>/wf_<name>_<uuid>/`, unique per
   run, so an interrupted earlier run cannot leave stale outputs to be misread.
-- `execute_code` for the deterministic layer (only `web_search`, `web_extract`,
-  `read_file`, `write_file`, `search_files`, `terminal`, `patch` exist inside it).
+- `terminal` for the deterministic layer: a script written with `write_file` and
+  run there. No Hermes tool can be called from inside it.
 
 ## How to Run
 
 Two layers, split by a real capability boundary:
 
-| | Layer A - `execute_code` script | Layer B - `delegate_task` batch |
+| | Layer A - script run through `terminal` | Layer B - `delegate_task` batch |
 |---|---|---|
 | Use for | DETERMINISTIC work: fetch N URLs, parse N files, run N commands, template N outputs, build manifests, merge outputs | LLM-JUDGMENT work: classify, review, decide, write, refute, refactor one unit |
 | Holds | loop, branching, intermediate variables | nothing; one call with `tasks=[...]`, each task its own isolated agent |
-| Tools | the sandbox set above; it can NOT call `delegate_task` | the parent's toolsets, inherited unchanged (no per-task narrowing); children lose `delegate_task`, `clarify`, `memory`, `send_message`, `cronjob_manage` |
+| Tools | whatever the script itself can run; it can NOT call `delegate_task` or any other Hermes tool | the parent's toolsets, inherited unchanged (no per-task narrowing); children lose `delegate_task`, `clarify`, `memory`, `send_message`, `cronjob_manage` |
 | Concurrency | yours (`ThreadPoolExecutor`, batches) | bounded by `delegation.max_concurrent_children` |
 | Cost | tool calls only | one full agent tree per task; multiplies linearly |
 
@@ -179,7 +179,7 @@ The one-shot recipe does not scale to a whole-codebase pass. What did:
 
 ## Pitfalls
 
-- Calling `delegate_task` inside an `execute_code` script: not in the sandbox.
+- Calling `delegate_task` inside a script: Hermes tools do not exist there.
 - Synthesizing on the same turn as the fan-out call: the files do not exist yet.
 - Promising background-durable-for-days from `delegate_task`: it is turn-scoped
   and dies with the process. Durable graph = kanban swarm; one-off = `cronjob`.

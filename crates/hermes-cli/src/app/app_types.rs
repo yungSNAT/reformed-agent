@@ -270,6 +270,10 @@ pub struct App {
 
     /// Interrupt controller for stopping agent execution.
     pub interrupt_controller: InterruptController,
+    /// Whether the most recent `run_agent` invocation ended on an interrupt.
+    pub(crate) last_run_interrupted: bool,
+    /// Preserves a stop already requested for the next managed `run_agent` call.
+    pub(crate) preserve_interrupt_on_next_run: bool,
 
     /// Optional TUI streaming sink for incremental chunks.
     pub stream_handle: Option<StreamHandle>,
@@ -363,6 +367,8 @@ impl Clone for App {
             input_history: self.input_history.clone(),
             history_index: self.history_index,
             interrupt_controller: self.interrupt_controller.clone(),
+            last_run_interrupted: self.last_run_interrupted,
+            preserve_interrupt_on_next_run: self.preserve_interrupt_on_next_run,
             stream_handle: self.stream_handle.clone(),
             stream_handle_shared: self.stream_handle_shared.clone(),
             mouse_enabled: self.mouse_enabled,

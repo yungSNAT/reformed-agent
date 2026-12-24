@@ -10,7 +10,7 @@ use hermes_core::{
     AgentError, LlmProvider, LlmResponse, Message, StreamChunk, ToolSchema, UsageStats,
 };
 use serde_json::json;
-use wiremock::matchers::{method, path};
+use wiremock::matchers::{body_partial_json, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::agent_loop::delegation_origin::INVALID_DELEGATION_BASE_URL_ERR;
@@ -415,6 +415,301 @@ fn same_origin_default_port_inherits_oauth_and_custom_without_baseline_fails_clo
     drop(env_guard);
     assert!(std::env::var(CUSTOM_ENV).as_deref() == Ok("prior-custom-env"));
     std::env::remove_var(CUSTOM_ENV);
+}
+
+/// Builds a subagent client for each MiniMax name at `<server><saved>`.
+fn minimax_subagents(server: &MockServer, saved: &str, key: &str) -> Vec<Arc<dyn LlmProvider>> {
+    let home = tempfile::tempdir().expect("tempdir");
+    [
+        "minimax",
+        "mini-max",
+        "minimax-cn",
+        "minimax_cn",
+        "minimax-china",
+        "minimax-oauth",
+        "minimax_oauth",
+    ]
+    .map(|provider| {
+        make_single_provider_agent(
+            home.path(),
+            provider,
+            RuntimeProviderConfig {
+                base_url: Some(format!("{}{saved}", server.uri())),
+                api_key: Some(key.to_string()),
+                ..Default::default()
+            },
+            None,
+        )
+        .build_delegation_runtime_provider(provider, "MiniMax-M3", None, None)
+        .expect("subagent client builds")
+    })
+    .into()
+}
+
+#[tokio::test]
+async fn minimax_subagent_at_a_saved_anthropic_address_sends_messages_requests() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/anthropic/v1/messages"))
+        .and(body_partial_json(json!({"stream": true})))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            concat!(
+                "event: content_block_delta\n",
+                "data: {\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\n",
+                "event: message_stop\n",
+                "data: {\"type\":\"message_stop\"}\n\n"
+            ),
+            "text/event-stream",
+        ))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/anthropic/v1/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "role": "assistant",
+            "model": "MiniMax-M3",
+            "content": [{"type": "text", "text": "ok"}],
+            "stop_reason": "end_turn"
+        })))
+        .with_priority(2)
+        .mount(&server)
+        .await;
+    let key = dyn_secret("minimax");
+
+    let mut clients = minimax_subagents(&server, "/anthropic", &key);
+    clients.extend(minimax_subagents(&server, "/anthropic/v1", &key));
+    let extra = json!({"reasoning_effort": "high"});
+    for built in clients {
+        let messages = [Message::user("hi")];
+        let reply = built
+            .chat_completion(&messages, &[], None, None, None, Some(&extra))
+            .await
+            .expect("subagent chat succeeds");
+        assert_eq!(reply.message.content.as_deref(), Some("ok"));
+        let streamed: String = built
+            .chat_completion_stream(&messages, &[], None, None, None, Some(&extra))
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .filter_map(|chunk| chunk.expect("stream chunk").delta?.content)
+            .collect();
+        assert_eq!(streamed, "ok");
+    }
+
+    let requests = server.received_requests().await.expect("requests");
+    assert_eq!(requests.len(), 28);
+    for request in requests {
+        assert_eq!(request.url.path(), "/anthropic/v1/messages");
+        assert_eq!(
+            request.headers["authorization"].to_str().ok(),
+            Some(format!("Bearer {key}").as_str())
+        );
+        // The key goes out once, as the bearer token.
+        assert!(!request.headers.contains_key("x-api-key"));
+        // Anthropic's format requires `max_tokens`.
+        let body: serde_json::Value = request.body_json().expect("json body");
+        assert!(body["max_tokens"].is_u64());
+        // M3 thinks in this format only when `thinking` asks for it.
+        assert_eq!(body["thinking"], json!({"type": "adaptive"}));
+        assert!(body.get("reasoning_effort").is_none());
+    }
+}
+
+#[tokio::test]
+async fn minimax_subagent_at_a_saved_v1_address_keeps_chat_completions() {
+    let server = MockServer::start().await;
+    mount_chat_ok(&server, "/v1/chat/completions").await;
+
+    for built in minimax_subagents(&server, "/v1", &dyn_secret("minimax")) {
+        let reply = built
+            .chat_completion(&[Message::user("hi")], &[], None, None, None, None)
+            .await
+            .expect("subagent chat succeeds");
+        assert_eq!(reply.message.content.as_deref(), Some("ok"));
+    }
+}
+
+#[test]
+fn minimax_subagent_without_a_saved_address_uses_the_documented_host() {
+    let _env_lock = super::tests::env_test_lock();
+    let _env = ScopedEnvVars::apply(&["MINIMAX_BASE_URL", "MINIMAX_CN_BASE_URL"], &[]);
+    let agent = make_agent(AgentConfig::default(), None);
+    for (provider, url) in [
+        ("minimax", "https://api.minimax.io/anthropic"),
+        ("mini-max", "https://api.minimax.io/anthropic"),
+        ("minimax-cn", "https://api.minimaxi.com/anthropic"),
+        ("minimax_cn", "https://api.minimaxi.com/anthropic"),
+        ("minimax-china", "https://api.minimaxi.com/anthropic"),
+    ] {
+        assert_eq!(
+            agent.resolve_runtime_base_url(provider, None).as_deref(),
+            Some(url),
+            "{provider}"
+        );
+    }
+}
+
+#[test]
+fn minimax_and_minimax_china_never_borrow_each_others_key() {
+    let _env_lock = super::tests::env_test_lock();
+    let _env = ScopedEnvVars::apply(
+        &["MINIMAX_BASE_URL", "MINIMAX_CN_BASE_URL"],
+        &[
+            ("MINIMAX_API_KEY", "global-variable"),
+            ("MINIMAX_CN_API_KEY", "china-variable"),
+        ],
+    );
+    // The other service's entry holds a key, with or without an address.
+    for (saved, asked, url, key) in [
+        (
+            "minimax",
+            "minimax-cn",
+            "https://api.minimaxi.com/anthropic",
+            "china-variable",
+        ),
+        (
+            "minimax-cn",
+            "minimax",
+            "https://api.minimax.io/anthropic",
+            "global-variable",
+        ),
+    ] {
+        for address in [None, Some("https://other-service.example/anthropic")] {
+            let agent = agent_with_other_services_key(saved, address);
+            assert_eq!(
+                agent.resolve_runtime_base_url(asked, None).as_deref(),
+                Some(url),
+                "{asked} {address:?}"
+            );
+            assert_eq!(
+                agent.resolve_runtime_api_key(asked, None, None).as_deref(),
+                Some(key),
+                "{asked} {address:?}"
+            );
+        }
+    }
+}
+
+/// An agent whose only entry, `saved`, holds a key and maybe an address.
+fn agent_with_other_services_key(saved: &str, address: Option<&str>) -> AgentLoop {
+    let entry = RuntimeProviderConfig {
+        api_key: Some("other-service".to_string()),
+        base_url: address.map(str::to_string),
+        ..Default::default()
+    };
+    make_agent(
+        AgentConfig {
+            runtime_providers: HashMap::from([(saved.to_string(), entry)]),
+            ..AgentConfig::default()
+        },
+        None,
+    )
+}
+
+#[test]
+fn a_minimax_name_with_no_key_never_takes_the_other_services() {
+    let _env_lock = super::tests::env_test_lock();
+    let _env = ScopedEnvVars::apply(&["MINIMAX_API_KEY", "MINIMAX_CN_API_KEY"], &[]);
+    // `minimax-oauth` shares the profile that both services have.
+    for (saved, asked) in [
+        ("minimax", "minimax-cn"),
+        ("minimax", "minimax-oauth"),
+        ("minimax-cn", "minimax-oauth"),
+    ] {
+        for address in [None, Some("https://other-service.example/anthropic")] {
+            let agent = agent_with_other_services_key(saved, address);
+            assert_eq!(
+                agent.resolve_runtime_api_key(asked, None, None),
+                None,
+                "{asked} {address:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn minimax_oauth_uses_its_own_entry_at_the_documented_address() {
+    let _env_lock = super::tests::env_test_lock();
+    // These two variables belong to `minimax`.
+    let _env = ScopedEnvVars::apply(
+        &[],
+        &[
+            ("MINIMAX_API_KEY", "global-variable"),
+            ("MINIMAX_BASE_URL", "https://global-variable.example/v1"),
+        ],
+    );
+    for (saved, asked) in [
+        ("minimax-oauth", "minimax-oauth"),
+        ("minimax-oauth", "minimax_oauth"),
+        ("minimax_oauth", "minimax-oauth"),
+        ("minimax-oauth", "minimax-portal"),
+        ("minimax-oauth", "minimax-global"),
+    ] {
+        let agent = agent_with_other_services_key(saved, None);
+        assert_eq!(
+            agent.resolve_runtime_api_key(asked, None, None).as_deref(),
+            Some("other-service"),
+            "{asked} with {saved}"
+        );
+        assert_eq!(
+            agent.resolve_runtime_base_url(asked, None).as_deref(),
+            Some("https://api.minimax.io/anthropic"),
+            "{asked} with {saved}"
+        );
+    }
+}
+
+#[test]
+fn minimax_china_subagent_never_uses_the_global_address_or_its_key() {
+    let _env_lock = super::tests::env_test_lock();
+    let china_key = dyn_secret("minimax-china");
+    let _env = ScopedEnvVars::apply(
+        &["MINIMAX_CN_BASE_URL"],
+        &[
+            ("MINIMAX_BASE_URL", "https://global-variable.example/v1"),
+            ("MINIMAX_CN_API_KEY", china_key.as_str()),
+        ],
+    );
+    let entry = |url: &str, key: &str| RuntimeProviderConfig {
+        base_url: Some(url.to_string()),
+        api_key: Some(key.to_string()),
+        ..Default::default()
+    };
+    let global = entry("https://global.example/anthropic", "global-fixture");
+    let own = entry("https://own.example/anthropic", "own-fixture");
+    for (own, url, key) in [
+        (
+            None,
+            "https://api.minimaxi.com/anthropic",
+            china_key.as_str(),
+        ),
+        (Some(own), "https://own.example/anthropic", "own-fixture"),
+    ] {
+        let mut runtime_providers = HashMap::from([("minimax".to_string(), global.clone())]);
+        runtime_providers.extend(own.map(|own| ("minimax-cn".to_string(), own)));
+        let agent = make_agent(
+            AgentConfig {
+                runtime_providers,
+                ..AgentConfig::default()
+            },
+            None,
+        );
+        for provider in ["minimax-cn", "minimax_cn", "minimax-china"] {
+            assert_eq!(
+                agent.resolve_runtime_base_url(provider, None).as_deref(),
+                Some(url),
+                "{provider}"
+            );
+            assert_eq!(
+                agent
+                    .resolve_runtime_api_key(provider, None, None)
+                    .as_deref(),
+                Some(key),
+                "{provider}"
+            );
+        }
+    }
 }
 
 #[tokio::test]

@@ -7,6 +7,21 @@
     <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
+    <!-- The 2 registry values that show WebView2 on 64-bit Windows, for the computer and for the user:
+         https://learn.microsoft.com/microsoft-edge/webview2/concepts/distribution#detect-if-a-webview2-runtime-is-already-installed
+         Secure hands the values found by the installer window to the part that runs as administrator. -->
+    <Property Id="WEBVIEW2MACHINE" Secure="yes">
+      <RegistrySearch Id="WebView2Machine" Root="HKLM" Name="pv" Type="raw"
+                      Key="SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" />
+    </Property>
+    <Property Id="WEBVIEW2USER" Secure="yes">
+      <RegistrySearch Id="WebView2User" Root="HKCU" Name="pv" Type="raw"
+                      Key="Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" />
+    </Property>
+    <!-- Installed keeps repair and removal working after the runtime is gone. -->
+    <Launch Condition="Installed OR (WEBVIEW2MACHINE AND WEBVIEW2MACHINE &lt;&gt; &quot;0.0.0.0&quot;) OR (WEBVIEW2USER AND WEBVIEW2USER &lt;&gt; &quot;0.0.0.0&quot;)"
+            Message="[ProductName] needs the Microsoft Edge WebView2 Runtime, which is not on this computer. Get it from https://developer.microsoft.com/microsoft-edge/webview2/ and install it, then run this installer again. Nothing on this computer has changed." />
+
     <Icon Id="AppIcon.exe" SourceFile="$(var.StageDir)\icon.ico" />
     <Property Id="ARPPRODUCTICON" Value="AppIcon.exe" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/yungSNAT/reformed-agent" />

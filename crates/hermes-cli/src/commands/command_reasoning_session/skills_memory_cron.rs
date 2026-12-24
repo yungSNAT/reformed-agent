@@ -602,27 +602,16 @@ fn blueprint_deliver_config(raw: &str) -> Option<DeliverConfig> {
         .trim()
         .to_ascii_lowercase()
         .replace(['-', '_'], "");
-    let target = match normalized.as_str() {
-        "origin" => DeliverTarget::Origin,
-        "local" => DeliverTarget::Local,
-        "telegram" => DeliverTarget::Telegram,
-        "discord" => DeliverTarget::Discord,
-        "slack" => DeliverTarget::Slack,
-        "email" => DeliverTarget::Email,
-        "whatsapp" => DeliverTarget::WhatsApp,
-        "signal" => DeliverTarget::Signal,
-        "matrix" => DeliverTarget::Matrix,
-        "mattermost" => DeliverTarget::Mattermost,
-        "dingtalk" => DeliverTarget::DingTalk,
-        "feishu" => DeliverTarget::Feishu,
-        "wecom" => DeliverTarget::WeCom,
-        "weixin" | "wechat" | "wx" => DeliverTarget::Weixin,
-        "bluebubbles" | "imessage" => DeliverTarget::BlueBubbles,
-        "sms" => DeliverTarget::Sms,
-        "homeassistant" | "ha" => DeliverTarget::HomeAssistant,
-        "ntfy" => DeliverTarget::Ntfy,
-        _ => return None,
+    let name = match normalized.as_str() {
+        "wechat" | "wx" => "weixin",
+        "imessage" => "bluebubbles",
+        "ha" => "homeassistant",
+        "googlechat" => "google_chat",
+        "whatsappcloud" => "whatsapp_cloud",
+        "inbox" => return None,
+        name => name,
     };
+    let target = DeliverTarget::from_name(name)?;
     Some(DeliverConfig {
         target,
         platform: platform.filter(|value| !value.trim().is_empty()),
@@ -1059,6 +1048,9 @@ async fn schedule_filled_blueprint(
     Ok(())
 }
 
+#[cfg(test)]
+#[path = "blueprint_destination_tests.rs"]
+mod blueprint_destination_tests;
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "skills_memory_cron_coverage_gen.rs"]
 mod coverage_gen_commands_command_reasoning_session_skills_memory_cron;

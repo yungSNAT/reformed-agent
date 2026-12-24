@@ -206,6 +206,8 @@ pub struct AnthropicProvider {
     replaced_api_key: ReplacedKey,
     /// Whether `api_key` was loaded from the OAuth token store.
     credential_from_oauth_store: bool,
+    /// Whether this client talks to MiniMax, whatever its address.
+    minimax: bool,
 }
 
 impl AnthropicProvider {
@@ -228,7 +230,15 @@ impl AnthropicProvider {
             credential_pool: None,
             replaced_api_key: ReplacedKey::default(),
             credential_from_oauth_store: false,
+            minimax: false,
         }
+    }
+
+    /// Send what MiniMax documents: the key as a bearer token and its own
+    /// reasoning fields. The address alone cannot tell, as it may be a proxy.
+    pub(crate) fn for_minimax(mut self) -> Self {
+        self.minimax = true;
+        self
     }
 
     /// Record whether this provider's credential came from the OAuth store.
@@ -386,7 +396,7 @@ impl AnthropicProvider {
     ) -> reqwest::RequestBuilder {
         let base_url = self.base_url.as_str();
         let native_oauth = !is_third_party_endpoint(Some(base_url)) && is_oauth_token(api_key);
-        let bearer_auth = native_oauth || requires_bearer_auth(Some(base_url));
+        let bearer_auth = self.minimax || native_oauth || requires_bearer_auth(Some(base_url));
         let beta_header = default_anthropic_beta_header_value(Some(base_url), native_oauth);
 
         let mut request = client
@@ -462,6 +472,7 @@ impl AnthropicProvider {
         api_key: &str,
         body: &Value,
     ) -> Result<reqwest::Response, AgentError> {
+        refuse_ollama_cloud_model(self.transport_policy, body)?;
         self.maybe_refresh_stale_client(url).await;
         let client = self.current_client();
         match self.build_request(&client, url, api_key, body).send().await {
@@ -709,6 +720,7 @@ impl AnthropicProvider {
             .map(|s| match s {
                 "end_turn" => "stop".to_string(),
                 "tool_use" => "tool_calls".to_string(),
+                "max_tokens" => "length".to_string(),
                 other => other.to_string(),
             });
 
@@ -810,6 +822,13 @@ impl LlmProvider for AnthropicProvider {
             body["tools"] = serde_json::json!(Self::convert_tools(tools));
         }
         GenericProvider::merge_extra_body_fields(&mut body, extra_body);
+        if self.minimax {
+            provider_profiles::apply_minimax_messages_reasoning(
+                &mut body,
+                effective_model,
+                extra_body,
+            );
+        }
         if cache {
             add_anthropic_cache_breakpoints(&mut body, messages, extra_body);
             apply_anthropic_cache_ttl(&mut body, extra_body);
@@ -886,6 +905,13 @@ impl LlmProvider for AnthropicProvider {
                 body["tools"] = serde_json::json!(AnthropicProvider::convert_tools(&tools));
             }
             GenericProvider::merge_extra_body_fields(&mut body, extra_body.as_ref());
+            if provider.minimax {
+                provider_profiles::apply_minimax_messages_reasoning(
+                    &mut body,
+                    effective_model,
+                    extra_body.as_ref(),
+                );
+            }
             if cache {
                 add_anthropic_cache_breakpoints(&mut body, &messages, extra_body.as_ref());
                 apply_anthropic_cache_ttl(&mut body, extra_body.as_ref());
@@ -1036,6 +1062,7 @@ impl LlmProvider for AnthropicProvider {
                             .map(|s| match s {
                                 "end_turn" => "stop".to_string(),
                                 "tool_use" => "tool_calls".to_string(),
+                                "max_tokens" => "length".to_string(),
                                 other => other.to_string(),
                             });
                         let usage = json

@@ -83,10 +83,10 @@ impl SessionPersistence {
         })
     }
 
-    /// Persist a finished agent run as session `session_id`, as the gateway
-    /// and HTTP API do: the session keeps the run's leading system prompt for
-    /// continuation, and the turns its compressions replaced stay searchable
-    /// as in [`Self::persist_session_after_compression`].
+    /// Persist a finished agent run as session `session_id`: the session keeps
+    /// the run's leading system prompt for continuation, and the turns its
+    /// compressions replaced stay searchable as in
+    /// [`Self::persist_session_after_compression`].
     pub fn persist_agent_result(
         &self,
         session_id: &str,
@@ -102,6 +102,92 @@ impl SessionPersistence {
             platform,
             leading_system_prompt_for_persist(&result.messages).as_deref(),
         )
+    }
+
+    /// Persist a chat run as [`Self::persist_agent_result`] does, in the live
+    /// session `session_key`. Rows an earlier conversation left there first
+    /// become a session of their own, and a late run of a conversation already
+    /// moved is saved to that session.
+    fn persist_conversation_result(
+        &self,
+        session_key: &str,
+        conversation: &str,
+        result: &AgentResult,
+        model: &str,
+        platform: &str,
+    ) -> Result<(), AgentError> {
+        let system_prompt = leading_system_prompt_for_persist(&result.messages);
+        let failed = |e: rusqlite::Error| {
+            AgentError::Io(format!("Failed to keep the earlier conversation: {e}"))
+        };
+        self.write_session(|tx| {
+            let session_id =
+                Self::conversation_row(tx, session_key, conversation).map_err(failed)?;
+            Self::upsert_session(
+                tx,
+                session_id,
+                &result.messages,
+                Some(model),
+                Some(platform),
+                None,
+                system_prompt.as_deref(),
+            )?;
+            for transcript in &result.compressed_transcripts {
+                Self::insert_compressed_parent(tx, session_id, transcript)?;
+            }
+            // Last, because insert_compressed_parent clears model_config.
+            tx.execute(
+                "UPDATE sessions SET model_config = json_set(
+                     CASE WHEN json_valid(model_config) THEN model_config ELSE '{}' END,
+                     '$._conversation', ?2)
+                 WHERE id = ?1",
+                [session_id, conversation],
+            )
+            .map_err(failed)?;
+            Ok(())
+        })
+    }
+
+    /// The session that holds `conversation`, after moving any other
+    /// conversation out of the live session `session_key`.
+    fn conversation_row<'a>(
+        tx: &rusqlite::Transaction<'_>,
+        session_key: &'a str,
+        conversation: &'a str,
+    ) -> rusqlite::Result<&'a str> {
+        use rusqlite::OptionalExtension;
+        if conversation != session_key && Self::holds_session(tx, conversation)? {
+            return Ok(conversation);
+        }
+        let live = tx
+            .query_row(
+                "SELECT CASE WHEN json_valid(model_config)
+                             THEN json_extract(model_config, '$._conversation') END
+                 FROM sessions WHERE id = ?1",
+                [session_key],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?;
+        let Some(earlier) = live.filter(|id| id.as_deref() != Some(conversation)) else {
+            return Ok(session_key);
+        };
+        // A row an older version saved names no conversation.
+        let mut moved = earlier.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        if Self::holds_session(tx, &moved)? {
+            moved = uuid::Uuid::new_v4().to_string();
+        }
+        // The messages reference the row being renamed, so the foreign key is
+        // checked at commit, which also turns this setting off again.
+        tx.execute_batch("PRAGMA defer_foreign_keys = ON")?;
+        for sql in [
+            "UPDATE sessions SET id = ?1, end_reason = COALESCE(end_reason, 'session_reset'),
+                 ended_at = COALESCE(ended_at, updated_at) WHERE id = ?2",
+            "UPDATE messages SET session_id = ?1 WHERE session_id = ?2",
+            "UPDATE sessions SET parent_session_id = ?1 WHERE parent_session_id = ?2",
+        ] {
+            tx.execute(sql, [moved.as_str(), session_key])?;
+        }
+        Ok(session_key)
     }
 
     /// Run `write` in one transaction: readers never see a half-written

@@ -26,6 +26,7 @@ use crate::engine::Endpoint;
 use crate::engine::EngineState;
 use crate::engine::Supervisor;
 use crate::engine::Token;
+use crate::engine::launch_tests::CHILD_WAIT;
 use crate::engine::launch_tests::FastClock;
 use crate::engine::launch_tests::fake_engine_config;
 use crate::gateway::GATEWAY_PROTOCOL;
@@ -110,10 +111,18 @@ fn handle_connect_failure_and_is_active_run_enforce_stopped_and_run_guards() {
     assert_eq!(app.state::<AppState>().gateway_status().state, "standby");
 
     with_owned_slot(&app, |s| s.stopped = false);
+    let state = app.state::<AppState>();
+    state.update_owned_status("connecting", None, None);
     handle_connect_failure(app.handle(), 5, "active failure".to_owned());
-    let st = app.state::<AppState>().gateway_status();
-    assert_eq!(st.state, "disconnected");
+    let st = state.gateway_status();
+    assert_eq!(st.state, "restarting");
     assert_eq!(st.detail.as_deref(), Some("active failure"));
+
+    state.update_owned_status("stopped", None, Some("gave up".to_owned()));
+    handle_connect_failure(app.handle(), 5, "late failure".to_owned());
+    let st = state.gateway_status();
+    assert_eq!(st.state, "stopped");
+    assert_eq!(st.detail.as_deref(), Some("gave up"));
 }
 
 #[test]
@@ -371,7 +380,7 @@ fn start_connected_owned_app(
         Arc::new(Mutex::new(Vec::new())),
     );
     start_owned_with_clock(app.handle(), cfg, Some(Arc::new(FastClock::default())));
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + CHILD_WAIT;
     while *connected.lock().expect("lock") < 1 && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(15));
     }
