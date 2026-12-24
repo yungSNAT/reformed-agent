@@ -705,6 +705,49 @@ prompt_caching:
     }
 
     #[test]
+    fn prompt_caching_offers_the_auto_tier_as_an_opt_in() {
+        let cfg: GatewayConfig =
+            serde_yaml::from_str("prompt_caching:\n  cache_ttl: auto\n").expect("auto");
+        assert_eq!(cfg.prompt_caching.cache_ttl, PromptCacheTtl::Auto);
+        assert_eq!(cfg.prompt_caching.cache_ttl.seconds(), 300);
+        // 5m stays the default, so a saved config keeps an explicit auto.
+        assert!(serde_yaml::to_string(&cfg).expect("serialize").contains("cache_ttl: auto"));
+        assert!(serde_yaml::from_str::<GatewayConfig>("prompt_caching:\n  cache_ttl: Auto\n").is_err());
+    }
+
+    #[test]
+    fn delegation_max_iterations_reads_like_upstream_turn_limit() {
+        let read = |raw: &str| {
+            serde_yaml::from_str::<GatewayConfig>(&format!("delegation:\n  max_iterations: {raw}\n"))
+                .expect("delegation section")
+                .delegation
+                .max_iterations
+        };
+        assert_eq!(GatewayConfig::default().delegation.max_iterations, None);
+        assert_eq!(read("7"), Some(7));
+        assert_eq!(read("7.9"), Some(7));
+        assert_eq!(read("\" 9 \""), Some(9));
+        assert_eq!(read("\"4.5\""), Some(4));
+        assert_eq!(read("99999999999"), Some(u32::MAX));
+        for sub_turn in ["0.5", "0.999", "1e-6", "\"0.01\"", "\" 0.5 \""] {
+            assert_eq!(read(sub_turn), None, "{sub_turn} must keep the default cap");
+        }
+        // An explicit opt-out is `Some(0)`: no turn cap.
+        for unlimited in ["null", "0", "\"0\"", "-1", "-1.5", "unlimited", "\" Unlimited \""] {
+            assert_eq!(read(unlimited), Some(0), "{unlimited}");
+        }
+        // A typo is unset, so the default cap still holds.
+        for unreadable in [
+            "1e-999", "\"1e-999\"", "0.0", "\"0.0\"", "-1e999", "\"-1e999\"", "-.inf", "\"-inf\"",
+            "30x", "\"\"", "true", "[1]", ".nan", "\"NaN\"", ".inf", "\"inf\"",
+        ] {
+            assert_eq!(read(unreadable), None, "{unreadable}");
+        }
+        let cfg: GatewayConfig = serde_yaml::from_str("delegation:\n  max_iterations: 5\n").unwrap();
+        assert!(serde_yaml::to_string(&cfg).unwrap().contains("max_iterations: 5"));
+    }
+
+    #[test]
     fn prompt_profile_and_hashline_edit_config_defaults_and_roundtrips() {
         let def = GatewayConfig::default();
         assert_eq!(def.prompt.profile, PromptProfile::Standard);

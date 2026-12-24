@@ -738,6 +738,31 @@ fn branch_checkpoint_name(session_id: &str, label: Option<&str>) -> String {
     )
 }
 
+fn resolve_snapshot_or_report<'a>(
+    app: &mut App,
+    entries: &'a [(String, PathBuf, std::time::SystemTime)],
+    name: &str,
+) -> Option<&'a (String, PathBuf, std::time::SystemTime)> {
+    match resolve_saved_session_entry(entries, name) {
+        Ok(entry) => Some(entry),
+        Err(err) if err.starts_with("not_found:") => {
+            emit_command_output(app, format!("Snapshot '{}' not found.", name));
+            None
+        }
+        Err(err) => {
+            emit_command_output(
+                app,
+                format!(
+                    "Snapshot '{}' is ambiguous. Matches: {}",
+                    name,
+                    err.trim_start_matches("ambiguous: ")
+                ),
+            );
+            None
+        }
+    }
+}
+
 fn handle_branch_command(app: &mut App, args: &[&str]) -> Result<CommandResult, AgentError> {
     let sessions_dir = hermes_config::hermes_home().join("sessions");
     let entries = enumerate_saved_sessions(&sessions_dir);
@@ -802,45 +827,16 @@ fn handle_branch_command(app: &mut App, args: &[&str]) -> Result<CommandResult, 
                 return Ok(CommandResult::Handled);
             };
             let right_name = args.get(2).copied().unwrap_or("latest");
-            let left_entry = match resolve_saved_session_entry(&entries, left_name) {
-                Ok(entry) => entry,
-                Err(err) if err.starts_with("not_found:") => {
-                    emit_command_output(app, format!("Snapshot '{}' not found.", left_name));
-                    return Ok(CommandResult::Handled);
-                }
-                Err(err) => {
-                    emit_command_output(
-                        app,
-                        format!(
-                            "Snapshot '{}' is ambiguous. Matches: {}",
-                            left_name,
-                            err.trim_start_matches("ambiguous: ")
-                        ),
-                    );
-                    return Ok(CommandResult::Handled);
-                }
+            let Some(left_entry) = resolve_snapshot_or_report(app, &entries, left_name) else {
+                return Ok(CommandResult::Handled);
             };
             let right_entry = if right_name.eq_ignore_ascii_case("latest") {
                 &entries[0]
             } else {
-                match resolve_saved_session_entry(&entries, right_name) {
-                    Ok(entry) => entry,
-                    Err(err) if err.starts_with("not_found:") => {
-                        emit_command_output(app, format!("Snapshot '{}' not found.", right_name));
-                        return Ok(CommandResult::Handled);
-                    }
-                    Err(err) => {
-                        emit_command_output(
-                            app,
-                            format!(
-                                "Snapshot '{}' is ambiguous. Matches: {}",
-                                right_name,
-                                err.trim_start_matches("ambiguous: ")
-                            ),
-                        );
-                        return Ok(CommandResult::Handled);
-                    }
-                }
+                let Some(entry) = resolve_snapshot_or_report(app, &entries, right_name) else {
+                    return Ok(CommandResult::Handled);
+                };
+                entry
             };
             let left_messages = load_messages_from_snapshot(&left_entry.1)?;
             let right_messages = load_messages_from_snapshot(&right_entry.1)?;
@@ -860,45 +856,16 @@ fn handle_branch_command(app: &mut App, args: &[&str]) -> Result<CommandResult, 
                 emit_command_output(app, "Usage: /branch merge <source> [target]");
                 return Ok(CommandResult::Handled);
             };
-            let source_entry = match resolve_saved_session_entry(&entries, source_name) {
-                Ok(entry) => entry,
-                Err(err) if err.starts_with("not_found:") => {
-                    emit_command_output(app, format!("Snapshot '{}' not found.", source_name));
-                    return Ok(CommandResult::Handled);
-                }
-                Err(err) => {
-                    emit_command_output(
-                        app,
-                        format!(
-                            "Snapshot '{}' is ambiguous. Matches: {}",
-                            source_name,
-                            err.trim_start_matches("ambiguous: ")
-                        ),
-                    );
-                    return Ok(CommandResult::Handled);
-                }
+            let Some(source_entry) = resolve_snapshot_or_report(app, &entries, source_name) else {
+                return Ok(CommandResult::Handled);
             };
 
             let mut target_label = "current".to_string();
             let mut merged_messages = app.messages.clone();
             if let Some(target_name) = args.get(2).copied() {
-                let target_entry = match resolve_saved_session_entry(&entries, target_name) {
-                    Ok(entry) => entry,
-                    Err(err) if err.starts_with("not_found:") => {
-                        emit_command_output(app, format!("Snapshot '{}' not found.", target_name));
-                        return Ok(CommandResult::Handled);
-                    }
-                    Err(err) => {
-                        emit_command_output(
-                            app,
-                            format!(
-                                "Snapshot '{}' is ambiguous. Matches: {}",
-                                target_name,
-                                err.trim_start_matches("ambiguous: ")
-                            ),
-                        );
-                        return Ok(CommandResult::Handled);
-                    }
+                let Some(target_entry) = resolve_snapshot_or_report(app, &entries, target_name)
+                else {
+                    return Ok(CommandResult::Handled);
                 };
                 target_label = target_entry.0.clone();
                 merged_messages = load_messages_from_snapshot(&target_entry.1)?;
