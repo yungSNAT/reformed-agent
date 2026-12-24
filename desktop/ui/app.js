@@ -9,39 +9,40 @@ const CHAT_STREAM_EVENT = "desktop://chat-stream";
 const GATEWAY_STATUS_EVENT = "desktop://gateway-status";
 const GATEWAY_CONNECTED_EVENT = "desktop://gateway-connected";
 const SESSION_PAGE_SIZE = 50;
+// The most that the gateway gives in one call.
+const MAX_SESSION_PAGE_SIZE = 200;
 const MAX_BUFFERED_SESSIONS = 64;
 const MAX_BUFFERED_EVENTS_PER_SESSION = 512;
-const SAMPLE_MARKDOWN = [
-  "# Reformed Agent Desktop",
-  "",
-  "Assistant output is **sanitised in Rust** with `strict CSP` and zero inline scripts.",
-  "",
-  "> Loopback gateway tokens remain in Rust memory.",
-  "",
-  "- Headings, *emphasis*, `inline code` and lists",
-  "- Safe links like [Reformed Agent](https://github.com/yungSNAT/reformed-agent)",
-  "- Blocked payloads like [blocked](javascript:alert(1))",
-  "",
-  "| Surface | Policy |",
-  "| --- | --- |",
-  "| WebView CSP | connect-src 'none' |",
-  "| Gateway | 127.0.0.1 / [::1] / localhost |",
-  "",
-  "```rust",
-  "fn main() {",
-  "    println!(\"Reformed Agent Desktop\");",
-  "}",
-  "```",
-].join("\n");
+const MAX_TOOL_CALLS = 100;
+// How far from its end, in pixels, the transcript still follows new text.
+const FOLLOW_DISTANCE = 24;
+const REOPEN_APP = "To try again, close the app and open it again.";
+const CHOOSE_CONNECT = "To try again, choose Connect in Gateway.";
+const COPY_FAILED = "Could not copy. Select the text and copy it instead.";
+// How long, in milliseconds, a copy button says that it copied.
+const COPIED_TIME = 2000;
+// Offered until a chat exists and the gateway can say which levels its model supports.
+const NEW_CHAT_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+const ROLE_LABELS = { user: "You", assistant: "Assistant", system: "Notice", error: "Error" };
 
 /**
  * @typedef {{
  *   id: string;
  *   title?: string;
- *   preview?: string;
- *   message_count: number;
+ *   preview: string;
+ *   started_at: number;
  *   source?: string;
  * }} SessionSummary
+ */
+
+/**
+ * @typedef {{
+ *   tool_id: string;
+ *   name: string;
+ *   context: string;
+ *   state: "running" | "done" | "failed";
+ *   result: string;
+ * }} ToolCall
  */
 
 /**
@@ -51,6 +52,10 @@ const SAMPLE_MARKDOWN = [
  *   content: string;
  *   blocks?: Array<Record<string, unknown>>;
  *   status?: string;
+ *   toolCalls?: ToolCall[];
+ *   el?: HTMLElement;
+ *   drawn?: unknown[];
+ *   drawnCalls?: unknown[];
  * }} ChatMessage
  */
 
@@ -59,8 +64,22 @@ const SAMPLE_MARKDOWN = [
  *   targetSessionId: string | null;
  *   bufferedBySession: Map<string, Array<Record<string, unknown>>>;
  *   priorMessageIds: Set<string>;
+ *   message: ChatMessage;
  *   completed: boolean;
  * }} PendingSendContext
+ */
+
+/**
+ * @typedef {{
+ *   providers: Array<{ slug: string; source: string; models: string[] }>;
+ *   provider: string;
+ *   model: string;
+ *   session: {
+ *     session_id: string;
+ *     override: { model: string | null; reasoning_effort: string | null };
+ *     supported_efforts: string[];
+ *   } | null;
+ * }} ChatSettings
  */
 
 /**
@@ -71,7 +90,9 @@ const SAMPLE_MARKDOWN = [
  *   mottoBuffer: string;
  *   tauriAvailable: boolean;
  *   gatewayConnected: boolean;
+ *   connectionLost: boolean;
  *   gatewayEventEpoch: number;
+ *   gatewayResultGeneration: number;
  *   onboardingEpoch: number;
  *   recoveryNoticeGen: number;
  *   onboarding: { visible: boolean; blocking: boolean; reason: string; dismissed?: boolean };
@@ -80,11 +101,22 @@ const SAMPLE_MARKDOWN = [
  *   sessionsLoadingMore: boolean;
  *   sessionsRefreshing: boolean;
  *   sessionsGeneration: number;
+ *   sessionsShown: number;
+ *   sessionsTarget: number;
+ *   loadMoreFocused: boolean;
  *   selectionGen: number;
+ *   openingGen: number | null;
  *   activeSessionId: string | null;
  *   messages: ChatMessage[];
+ *   transcriptTop: number;
+ *   drawnTop: number;
  *   streaming: boolean;
  *   pendingSend: PendingSendContext | null;
+ *   chatSettings: ChatSettings | null;
+ *   chatSettingsBusy: string;
+ *   nextChoice: string | null;
+ *   chatSettingsGen: number;
+ *   linkDialogGen: number;
  * }} AppState
  */
 
@@ -96,7 +128,10 @@ const appState = {
   mottoBuffer: "",
   tauriAvailable: false,
   gatewayConnected: false,
+  // Until the next connection, which then keeps the chat that is on screen.
+  connectionLost: false,
   gatewayEventEpoch: 0,
+  gatewayResultGeneration: 0,
   onboardingEpoch: 0,
   recoveryNoticeGen: 0,
   onboarding: { visible: false, blocking: false, reason: "ready" },
@@ -105,11 +140,30 @@ const appState = {
   sessionsLoadingMore: false,
   sessionsRefreshing: false,
   sessionsGeneration: 0,
+  // How many chats to draw when nothing is typed in the search field.
+  sessionsShown: SESSION_PAGE_SIZE,
+  // How many chats the person asked to load, until a load ends.
+  sessionsTarget: 0,
+  // Load more chats had the focus when it was turned off, until it is on again.
+  loadMoreFocused: false,
   selectionGen: 0,
+  // The selection that is still loading. It ends when a newer one begins.
+  openingGen: null,
   activeSessionId: null,
   messages: [],
+  // Scroll position to restore, or Infinity to follow the end.
+  transcriptTop: Infinity,
+  // Where the page last put the transcript. Any other position is the person's own.
+  drawnTop: 0,
   streaming: false,
   pendingSend: null,
+  chatSettings: null,
+  // "loading", "saving", or the id of the list whose choice is being saved.
+  chatSettingsBusy: "",
+  // The newest choice made in that list, to save next.
+  nextChoice: null,
+  chatSettingsGen: 0,
+  linkDialogGen: 0,
 };
 let pendingSendSeq = 0;
 
@@ -124,7 +178,7 @@ function hasTauriIpc() {
 
 async function invokeCommand(command, args = {}) {
   if (!hasTauriIpc()) {
-    throw new Error("Tauri IPC is unavailable outside the desktop shell.");
+    throw new Error("This works only in the Reformed Agent Desktop app.");
   }
   return window.__TAURI_INTERNALS__.invoke(command, args);
 }
@@ -134,30 +188,19 @@ async function listenTauriEvent(eventName, onPayload) {
     !hasTauriIpc() ||
     typeof window.__TAURI_INTERNALS__.transformCallback !== "function"
   ) {
-    return () => {};
+    return;
   }
   const handlerId = window.__TAURI_INTERNALS__.transformCallback((event) => {
     if (event && typeof event === "object" && "payload" in event) {
       onPayload(event.payload);
     }
   }, false);
-  const eventId = await window.__TAURI_INTERNALS__.invoke("plugin:event|listen", {
+  // These listeners live for the page. Tauri removes them on navigation or reload.
+  await window.__TAURI_INTERNALS__.invoke("plugin:event|listen", {
     event: eventName,
     target: { kind: "Any" },
     handler: handlerId,
   });
-  return async () => {
-    try {
-      await window.__TAURI_INTERNALS__.invoke("plugin:event|unlisten", {
-        event: eventName,
-        eventId,
-      });
-    } finally {
-      if (typeof window.__TAURI_INTERNALS__.unregisterCallback === "function") {
-        window.__TAURI_INTERNALS__.unregisterCallback(handlerId);
-      }
-    }
-  };
 }
 
 function announce(message) {
@@ -165,6 +208,45 @@ function announce(message) {
   if (live) {
     live.textContent = message;
   }
+}
+
+// `shown` names what the button copies, so that a late answer about something else is dropped.
+function wireCopyButton(button, text, errorEl, report, shown = () => null) {
+  const label = button.textContent;
+  let timer;
+  button.addEventListener("click", async () => {
+    const copying = shown();
+    let copied = true;
+    try {
+      await navigator.clipboard.writeText(text());
+    } catch {
+      copied = false;
+    }
+    if (copying !== shown()) return;
+    if (!copied) {
+      errorEl.textContent = COPY_FAILED;
+      errorEl.hidden = false;
+      return;
+    }
+    if (errorEl.textContent === COPY_FAILED) errorEl.hidden = true;
+    report("Copied.");
+    button.textContent = "Copied";
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      button.textContent = label;
+    }, COPIED_TIME);
+  });
+}
+
+function copyButton(label, text) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "btn-secondary";
+  button.textContent = label;
+  // The transcript would otherwise read the button out with every reply.
+  button.setAttribute("aria-live", "off");
+  wireCopyButton(button, () => text, document.getElementById("chat-error"), announce);
+  return button;
 }
 
 function setBadge(el, text, variant) {
@@ -184,7 +266,16 @@ function setTheme(theme) {
   }
 }
 
+function savedTheme() {
+  try {
+    return localStorage.getItem("theme");
+  } catch {
+    return "system";
+  }
+}
+
 function switchView(targetView) {
+  readTranscriptScroll();
   appState.view = targetView;
   appState.mottoBuffer = "";
 
@@ -195,6 +286,7 @@ function switchView(targetView) {
       panel.hidden = name !== targetView;
     }
   }
+  applyTranscriptScroll();
 
   const navButtons = document.querySelectorAll(".nav-btn");
   for (const btn of navButtons) {
@@ -207,6 +299,7 @@ function switchView(targetView) {
 
   const main = document.getElementById("main-content");
   if (main) {
+    main.prepend(document.getElementById("gateway-notice"));
     main.focus();
   }
 }
@@ -238,6 +331,12 @@ function appendInlineNodes(parent, nodes) {
       case "link": {
         const el = document.createElement("a");
         el.setAttribute("href", node.href);
+        // On Windows the page is on http, so a relative address would pass a test of `el.protocol`.
+        if (!/^https?:\/\//i.test(node.href) || !el.host) {
+          appendInlineNodes(parent, node.children);
+          parent.append(` (${node.href})`);
+          break;
+        }
         el.setAttribute("rel", "noopener noreferrer");
         el.setAttribute("target", "_blank");
         appendInlineNodes(el, node.children);
@@ -247,6 +346,44 @@ function appendInlineNodes(parent, nodes) {
       default:
         break;
     }
+  }
+}
+
+// `address` must be a full web address. The window shows the exact text that Open sends.
+function showLinkDialog(address) {
+  const { host, href } = new URL(address);
+  appState.linkDialogGen += 1;
+  document.getElementById("link-site").textContent = `Site: ${host}`;
+  document.getElementById("link-address").textContent = href;
+  document.getElementById("link-error").hidden = true;
+  document.getElementById("link-status").textContent = "";
+  document.getElementById("link-copy-btn").textContent = "Copy address";
+  document.getElementById("link-open-btn").disabled = false;
+  document.getElementById("link-dialog").showModal();
+  // Not on a button, so a held Enter key cannot choose Open.
+  document.getElementById("link-address").focus();
+}
+
+async function openLink() {
+  const generation = appState.linkDialogGen;
+  const addressEl = document.getElementById("link-address");
+  const errorEl = document.getElementById("link-error");
+  const openBtn = document.getElementById("link-open-btn");
+  errorEl.hidden = true;
+  // A button that is turned off loses focus, and the errors say to select the address.
+  addressEl.focus();
+  openBtn.disabled = true;
+  try {
+    await invokeCommand("open_link", { address: addressEl.textContent });
+    if (generation !== appState.linkDialogGen) return;
+    // An open window hides the live region from screen readers.
+    document.getElementById("link-dialog").close();
+    announce("Opened outside the app.");
+  } catch (err) {
+    if (generation !== appState.linkDialogGen) return;
+    errorEl.textContent = String(err);
+    errorEl.hidden = false;
+    openBtn.disabled = false;
   }
 }
 
@@ -340,15 +477,20 @@ function renderBlocksInto(container, blocks) {
 function formatOnboardingReason(reason) {
   switch (reason) {
     case "no_config":
-      return "No provider configuration was found in your profile. Navigation, About, Gateway settings and saved sessions remain fully accessible.";
+      return "This profile has no model provider yet. Set one up to start a chat.";
     case "no_key":
-      return "A model is configured, but its provider key is missing. You can still browse About, Gateway settings and saved sessions.";
+      return "A model is set, but its provider has no key. Add the key under Model provider in Gateway.";
     case "key_removed":
-      return "The configured provider key was removed. Update your provider or inspect Gateway and About without interruption.";
+      return "The key for your model provider was removed. Add a key under Model provider in Gateway.";
+    case "cloud_blocked":
+      return "This profile does not allow cloud providers, and its default model needs one. Messages to that model are not sent. Use Ollama on this computer: choose it and name its model under Model provider in Gateway. To allow the cloud, change safety.cloud_escalation in config.yaml.";
+    case "config_unreadable":
+    case "policy_unreadable":
+      return "The app cannot tell whether this profile allows cloud providers, because config.yaml or another settings file has an error or cannot be read. No message is sent until you correct the file. If this stays after that, close the app and open it again.";
     case "no_model":
-      return "Select or configure a default model before sending live prompts. Navigation remains unlocked.";
+      return "No default model is set. Run reformed model in a terminal to set one for every new chat, or name a model under Model provider in Gateway for the current chat only.";
     default:
-      return "Complete provider setup before starting a live chat. Navigation, About and saved sessions remain accessible.";
+      return "Finish setting up a model provider before you start a chat.";
   }
 }
 
@@ -388,10 +530,10 @@ async function dismissOnboardingBanner() {
     try {
       const updated = await invokeCommand("dismiss_onboarding", {});
       renderOnboardingBanner(updated);
-      announce("Onboarding notice dismissed.");
+      announce("Setup notice dismissed.");
       return;
     } catch (err) {
-      announce(`Could not dismiss notice: ${String(err)}`);
+      announce(`Could not dismiss the setup notice: ${String(err)}`);
     }
   }
   renderOnboardingBanner({ ...appState.onboarding, visible: false, dismissed: true });
@@ -424,65 +566,143 @@ function invalidateSessionRequests() {
   appState.sessionsGeneration += 1;
   appState.sessionsLoadingMore = false;
   appState.sessionsRefreshing = false;
+  appState.sessionsTarget = 0;
   setSessionsLoading(false);
   renderSessionPagination();
+}
+
+function sessionName(session) {
+  return session.title || session.preview || session.id;
+}
+
+function searchWords() {
+  return document.getElementById("sessions-search").value.toLowerCase().split(/\s+/).filter(Boolean);
+}
+
+function hasEvery(words, text) {
+  const lower = text.toLowerCase();
+  return words.every((word) => lower.includes(word));
+}
+
+function formatCount(count) {
+  return count.toLocaleString("en-AU");
+}
+
+function chatCount(count) {
+  return `${formatCount(count)} ${count === 1 ? "chat" : "chats"}`;
+}
+
+function searchStatus(matches) {
+  const loaded = appState.sessions.length;
+  let status = "No match in names or the start of first messages.";
+  if (matches > SESSION_PAGE_SIZE) {
+    status = `Showing the first ${SESSION_PAGE_SIZE} of ${formatCount(matches)} matches. Type more to narrow the list.`;
+  } else if (matches > 0) {
+    status = `Showing ${matches} of ${chatCount(loaded)}.`;
+  }
+  return appState.sessionsNextOffset === null
+    ? status
+    : `${status} Only the ${formatCount(loaded)} newest chats are loaded.`;
 }
 
 function renderSessionPagination() {
   const paginationEl = document.getElementById("sessions-pagination");
   const loadMoreBtn = document.getElementById("sessions-load-more-btn");
+  const olderBtn = document.getElementById("sessions-older-btn");
+  const searching = searchWords().length > 0;
+  const olderExist = appState.gatewayConnected && appState.sessionsNextOffset !== null;
+  olderBtn.hidden = !searching || !olderExist;
+  olderBtn.disabled = appState.sessionsLoadingMore || appState.sessionsRefreshing;
   if (paginationEl) {
-    paginationEl.hidden = !appState.gatewayConnected || appState.sessionsNextOffset === null;
+    paginationEl.hidden =
+      searching || (!olderExist && appState.sessions.length <= appState.sessionsShown);
   }
   if (loadMoreBtn) {
-    loadMoreBtn.disabled = appState.sessionsLoadingMore || appState.sessionsRefreshing;
+    appState.loadMoreFocused ||= document.activeElement === loadMoreBtn;
+    loadMoreBtn.disabled = olderBtn.disabled;
     loadMoreBtn.textContent = appState.sessionsLoadingMore
       ? "Loading more..."
-      : "Load more sessions";
+      : "Load more chats";
+    if (appState.loadMoreFocused && !loadMoreBtn.disabled) {
+      appState.loadMoreFocused = false;
+      if ([document.body, loadMoreBtn].includes(document.activeElement)) {
+        const last = document.querySelector("#session-list li:last-child button");
+        (paginationEl.hidden ? last : loadMoreBtn)?.focus({ preventScroll: true });
+      }
+    }
   }
+}
+
+// `startedAt` is in seconds, or 0 when the gateway does not know it.
+function startedLabel(startedAt) {
+  if (!startedAt) return "";
+  const date = new Date(startedAt * 1000).toLocaleDateString("en-AU", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
+  return `Started ${date}`;
 }
 
 function renderSessionSidebar() {
   const listEl = document.getElementById("session-list");
   const emptyEl = document.getElementById("sessions-empty");
   const countEl = document.getElementById("sessions-count");
+  const findEl = document.getElementById("sessions-find");
+  const searchEl = document.getElementById("sessions-search");
   if (!listEl) return;
 
   if (countEl) {
     countEl.textContent =
-      appState.sessionsNextOffset === null
-        ? String(appState.sessions.length)
-        : `${appState.sessions.length}+`;
+      formatCount(appState.sessions.length) + (appState.sessionsNextOffset === null ? "" : "+");
   }
 
-  listEl.replaceChildren();
-  if (appState.sessions.length === 0) {
-    if (emptyEl) emptyEl.hidden = false;
-    renderSessionPagination();
-    return;
-  }
-  if (emptyEl) emptyEl.hidden = true;
+  const words = searchWords();
+  const matches = appState.sessions.filter((session) =>
+    hasEvery(words, `${sessionName(session)}\n${session.preview}`)
+  );
+  const statusEl = document.getElementById("sessions-search-status");
+  const status = words.length > 0 ? searchStatus(matches.length) : "";
+  // Writing the same words again could make a screen reader repeat them.
+  if (statusEl.textContent !== status) statusEl.textContent = status;
+  findEl.hidden = appState.sessions.length === 0;
+  if (emptyEl) emptyEl.hidden = !findEl.hidden;
 
+  // The row that has the focus is replaced, so give the focus to the same chat's new row.
+  const focusedId = listEl.contains(document.activeElement)
+    ? document.activeElement.dataset.sessionId
+    : null;
+  let focusTarget = findEl.hidden ? document.getElementById("new-chat-btn") : searchEl;
+  const limit = words.length > 0 ? SESSION_PAGE_SIZE : appState.sessionsShown;
   const fragment = document.createDocumentFragment();
-  for (const session of appState.sessions) {
+  for (const session of matches.slice(0, limit)) {
     const li = document.createElement("li");
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "session-item";
+    btn.dataset.sessionId = session.id;
+    if (session.id === focusedId) focusTarget = btn;
     if (session.id === appState.activeSessionId) {
       btn.setAttribute("aria-current", "true");
     }
 
     const titleSpan = document.createElement("span");
     titleSpan.className = "session-item-title";
-    titleSpan.textContent = session.title || session.preview || session.id;
+    titleSpan.textContent = sessionName(session);
 
     const metaSpan = document.createElement("span");
     metaSpan.className = "session-item-meta tabular";
-    const countLabel = session.message_count === 1 ? "1 msg" : `${session.message_count} msgs`;
-    metaSpan.textContent = session.source ? `${countLabel} | ${session.source}` : countLabel;
+    metaSpan.textContent = [startedLabel(session.started_at), session.source]
+      .filter(Boolean)
+      .join(", ");
 
     btn.appendChild(titleSpan);
+    if (!hasEvery(words, titleSpan.textContent)) {
+      const previewSpan = document.createElement("span");
+      previewSpan.className = "session-item-meta";
+      previewSpan.textContent = session.preview;
+      btn.appendChild(previewSpan);
+    }
     btn.appendChild(metaSpan);
     btn.addEventListener("click", () => {
       void handleSelectSession(session.id);
@@ -490,8 +710,14 @@ function renderSessionSidebar() {
     li.appendChild(btn);
     fragment.appendChild(li);
   }
-  listEl.appendChild(fragment);
+  listEl.replaceChildren(fragment);
+  // Scrolling to the row would take the reader away from the reply.
+  if (focusedId !== null) focusTarget.focus({ preventScroll: true });
   renderSessionPagination();
+}
+
+function openingChat() {
+  return appState.openingGen === appState.selectionGen;
 }
 
 function updateStreamingControls(isStreaming) {
@@ -499,33 +725,295 @@ function updateStreamingControls(isStreaming) {
   const badge = document.getElementById("chat-stream-badge");
   const stopBtn = document.getElementById("chat-stop-btn");
   if (stopBtn) {
+    const focused = document.activeElement === stopBtn;
     stopBtn.disabled = !isStreaming || !appState.activeSessionId;
+    // A button that turns off loses the focus, so give it to the message box, as Send does.
+    if (focused && stopBtn.disabled) document.getElementById("chat-input").focus();
   }
-  if (isStreaming) {
-    setBadge(badge, "Streaming", "badge-external");
+  if (openingChat()) {
+    setBadge(badge, "Opening", "badge-neutral");
+  } else if (isStreaming) {
+    setBadge(badge, "Replying", "badge-external");
   } else if (appState.gatewayConnected) {
     setBadge(badge, "Connected", "badge-ok");
   } else {
-    setBadge(badge, "Idle", "badge-neutral");
+    setBadge(badge, "Not connected", "badge-neutral");
+  }
+  document.getElementById("sessions-empty").textContent = appState.gatewayConnected
+    ? "No saved chats to show."
+    : "No saved chats to show. They appear here when the app is connected to a gateway.";
+  document.getElementById("chat-empty").textContent = appState.gatewayConnected
+    ? "Type a message below to start a chat, or choose a saved chat from the list."
+    : "You can start a chat when the app is connected to a gateway.";
+  syncChatSettings();
+}
+
+// The gateway reads the text before the first colon as the provider, so `llama3:8b` needs one.
+function qualifiedModel(provider, model) {
+  return model.startsWith(`${provider}:`) ? model : `${provider}:${model}`;
+}
+
+function fillChatSelect(select, defaultLabel, values, chosen) {
+  const options = [["", defaultLabel]];
+  for (const value of new Set(chosen ? [...values, chosen] : values)) {
+    options.push([value, value]);
+  }
+  select.replaceChildren(
+    ...options.map(([value, label]) => {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = label;
+      return option;
+    })
+  );
+  select.value = chosen || "";
+  // A closed list can cut a long name short.
+  select.title = select.selectedOptions[0].textContent;
+}
+
+// Rebuilding closes an open list, so call this only after a load or a save.
+function renderChatSettings(error = "") {
+  const settings = appState.chatSettings;
+  const own = settings?.session?.override;
+  const providers = settings?.providers ?? [];
+  fillChatSelect(
+    document.getElementById("chat-model"),
+    settings?.model ? `Default (${qualifiedModel(settings.provider, settings.model)})` : "Default",
+    providers.flatMap(({ slug, models }) => models.map((model) => qualifiedModel(slug, model))),
+    own?.model
+  );
+  fillChatSelect(
+    document.getElementById("chat-effort"),
+    "Automatic",
+    settings?.session?.supported_efforts ?? NEW_CHAT_EFFORTS,
+    own?.reasoning_effort
+  );
+  const hints = [];
+  if (settings && !providers.some(({ models }) => models.length)) {
+    hints.push("To use another model in this chat, name it under Model provider in Gateway.");
+  }
+  if (settings?.session?.supported_efforts.length === 0 && (own.model || settings.model)) {
+    hints.push("This model reports no effort levels.");
+  }
+  const hintEl = document.getElementById("chat-settings-hint");
+  hintEl.textContent = hints.join(" ");
+  hintEl.hidden = hints.length === 0;
+  const errorEl = document.getElementById("chat-settings-error");
+  errorEl.textContent = error;
+  errorEl.hidden = !error;
+  const providerEl = document.getElementById("provider-select");
+  const listed = new Set(Array.from(providerEl.options, ({ value }) => value));
+  for (const { slug, source } of providers) {
+    if (source === "configured" && !listed.has(slug)) {
+      const option = document.createElement("option");
+      option.value = slug;
+      option.textContent = slug;
+      providerEl.append(option);
+    }
   }
 }
 
-function renderTranscript() {
+// Gateway errors end with or without a full stop.
+function sentence(text) {
+  return text.replace(/\.?$/, ".");
+}
+
+function savingChatSetting() {
+  return !["", "loading"].includes(appState.chatSettingsBusy);
+}
+
+function syncChatSettings() {
+  const { chatSettings, chatSettingsBusy: busy, gatewayConnected, pendingSend } = appState;
+  const off = !gatewayConnected || !chatSettings || Boolean(pendingSend);
+  const model = document.getElementById("chat-model");
+  const effort = document.getElementById("chat-effort");
+  // A list stays on during its own save, or the next key press would miss it.
+  model.disabled = off || !["", model.id].includes(busy);
+  effort.disabled = off || !["", effort.id].includes(busy) || effort.options.length === 1;
+  // Whilst a chat opens, a message would go to the one still on screen.
+  document.getElementById("chat-send-btn").disabled =
+    !gatewayConnected || Boolean(pendingSend) || savingChatSetting() || openingChat();
+}
+
+// Shows `error` from an earlier step until the next load. Resolves to the text shown,
+// or to null when a later load or save took over.
+async function loadChatSettings(error = "") {
+  const generation = ++appState.chatSettingsGen;
+  appState.chatSettings = null;
+  appState.chatSettingsBusy = appState.gatewayConnected ? "loading" : "";
+  // The last chat's choices must not show whilst this chat's load.
+  renderChatSettings(error);
+  syncChatSettings();
+  if (appState.gatewayConnected) {
+    try {
+      const settings = await invokeCommand("session_settings", {
+        sessionId: appState.activeSessionId,
+      });
+      if (generation !== appState.chatSettingsGen) return null;
+      appState.chatSettings = settings;
+    } catch (err) {
+      if (generation !== appState.chatSettingsGen) return null;
+      error +=
+        (error && " ") +
+        `Could not load the model settings: ${sentence(String(err))} ` +
+        "Open the chat again or choose New chat to retry.";
+    }
+  }
+  appState.chatSettingsBusy = "";
+  renderChatSettings(error);
+  syncChatSettings();
+  return error;
+}
+
+// Resolves to the error shown, empty when the gateway applied the change, or to null when
+// another chat is on screen by then. `source` is the id of the list that made the choice.
+async function changeChatSetting(setting, value, source = "saving") {
+  appState.nextChoice = value;
+  if (savingChatSetting()) return null;
+  const generation = ++appState.chatSettingsGen;
+  // A choice in a new chat makes that chat, so a saved chat still loading must not replace it.
+  if (appState.activeSessionId === null) appState.selectionGen += 1;
+  // Loading the settings again after a failure turns the list off, which drops its focus.
+  const focused = document.activeElement;
+  let error;
+  appState.chatSettingsBusy = source;
+  // This also takes 'Opening' off the badge when the load was dropped above.
+  updateStreamingControls(appState.streaming);
+  while (appState.nextChoice !== null) {
+    const choice = appState.nextChoice || null;
+    appState.nextChoice = null;
+    error = "";
+    try {
+      const update = await invokeCommand("update_session_settings", {
+        sessionId: appState.activeSessionId,
+        setting,
+        value: choice,
+      });
+      if (generation !== appState.chatSettingsGen) return null;
+      appState.activeSessionId = update.session.session_id;
+      appState.chatSettings.session = update.session;
+      if (update.error) {
+        error = `Could not change this setting: ${sentence(update.error)}`;
+        if (setting === "model" && update.session.override.reasoning_effort) {
+          error += " Set Effort to Automatic, then choose the model again.";
+        }
+      }
+    } catch (err) {
+      if (generation !== appState.chatSettingsGen) return null;
+      // The gateway may hold the change even so. Show what it holds.
+      error = await loadChatSettings(`Could not change this setting: ${sentence(String(err))}`);
+      if (document.activeElement === document.body) focused.focus();
+      return error;
+    }
+  }
+  appState.chatSettingsBusy = "";
+  renderChatSettings(error);
+  syncChatSettings();
+  return error;
+}
+
+// In another view the transcript has no layout, so its last known position stands. It also
+// stands when only the sizes changed, or a notice above the chat would stop it following a reply.
+function readTranscriptScroll(moved = false) {
+  if (appState.view !== "workspace") return;
+  const transcriptEl = document.getElementById("chat-transcript");
+  const { clientHeight, scrollHeight, scrollTop } = transcriptEl;
+  if (!moved && scrollTop === appState.drawnTop) return;
+  appState.drawnTop = scrollTop;
+  appState.transcriptTop =
+    scrollHeight - scrollTop - clientHeight <= FOLLOW_DISTANCE ? Infinity : scrollTop;
+  anchorTranscript(transcriptEl);
+}
+
+function applyTranscriptScroll() {
+  const transcriptEl = document.getElementById("chat-transcript");
+  transcriptEl.scrollTop = Math.min(appState.transcriptTop, transcriptEl.scrollHeight);
+  appState.drawnTop = transcriptEl.scrollTop;
+  anchorTranscript(transcriptEl);
+}
+
+// When the width changes, the browser moves the messages to keep the same words in view. That
+// helps someone who scrolled up, but at the end it would look like their own scrolling.
+function anchorTranscript(transcriptEl) {
+  transcriptEl.style.overflowAnchor = appState.transcriptTop === Infinity ? "none" : "auto";
+}
+
+function toolCallLabel(msg, { state }) {
+  if (state === "failed") return "Failed";
+  if (state === "done") return "Done";
+  return msg.status === "streaming" && appState.gatewayConnected ? "Running" : "No result";
+}
+
+function messageStatusLabel({ role, status }, ended) {
+  if (status === "streaming") return ended ? "Not finished" : "Replying";
+  if (status === "interrupted") return "Stopped";
+  if (status !== "failed" || role === "error") return "";
+  // The gateway may have received a message even when sending it reported an error.
+  return role === "user" ? "May not have been sent" : "Failed";
+}
+
+function renderToolCalls(msg) {
+  let details = msg.el.querySelector(".tool-calls");
+  if (!details) {
+    details = document.createElement("details");
+    details.className = "tool-calls";
+    details.setAttribute("aria-live", "off");
+    details.append(document.createElement("summary"), document.createElement("ol"));
+    // The next piece of a reply must not scroll past a list that was just opened.
+    details.addEventListener("toggle", () => readTranscriptScroll(true));
+    msg.el.append(details);
+  }
+  const calls = msg.toolCalls;
+  const [summary, list] = details.children;
+  const failed = calls.filter(({ state }) => state === "failed").length;
+  summary.textContent =
+    `Tool calls: ${calls.length < MAX_TOOL_CALLS ? "" : "first "}${calls.length}` +
+    (failed ? `, ${failed} failed` : "");
+  for (const [index, call] of calls.entries()) {
+    const item = document.createElement("li");
+    const lines = [
+      `${call.name}: ${toolCallLabel(msg, call)}`,
+      call.context,
+      call.result && `Result: ${call.result}`,
+    ];
+    for (const text of lines.filter(Boolean)) {
+      const line = document.createElement("p");
+      line.textContent = text;
+      item.append(line);
+    }
+    // Replacing a call that is the same would clear any text selected in it.
+    const shown = list.children[index];
+    if (!shown) list.append(item);
+    else if (!shown.isEqualNode(item)) shown.replaceWith(item);
+  }
+}
+
+function sameParts(parts, last) {
+  return Boolean(last) && parts.every((part, index) => part === last[index]);
+}
+
+function renderHeading() {
+  const active = appState.sessions.find((s) => s.id === appState.activeSessionId);
+  document.getElementById("workspace-heading").textContent = active
+    ? sessionName(active)
+    : appState.activeSessionId
+      ? "Chat"
+      : "New chat";
+}
+
+function renderTranscript(toEnd = false) {
   const transcriptEl = document.getElementById("chat-transcript");
   const emptyEl = document.getElementById("chat-empty");
-  const titleEl = document.getElementById("workspace-heading");
   if (!transcriptEl) return;
 
-  if (titleEl) {
-    const active = appState.sessions.find((s) => s.id === appState.activeSessionId);
-    titleEl.textContent = active
-      ? active.title || active.id
-      : appState.activeSessionId
-        ? `Session ${appState.activeSessionId}`
-        : "Conversation";
-  }
+  renderHeading();
 
-  transcriptEl.replaceChildren();
+  if (toEnd) appState.transcriptTop = Infinity;
+  else readTranscriptScroll();
+  const kept = new Set(appState.messages.map(({ el }) => el));
+  for (const el of Array.from(transcriptEl.children)) {
+    if (!kept.has(el)) el.remove();
+  }
   if (appState.messages.length === 0) {
     transcriptEl.hidden = true;
     if (emptyEl) emptyEl.hidden = false;
@@ -535,58 +1023,79 @@ function renderTranscript() {
   if (emptyEl) emptyEl.hidden = true;
   transcriptEl.hidden = false;
 
-  const fragment = document.createDocumentFragment();
   for (const msg of appState.messages) {
-    const article = document.createElement("article");
-    article.className =
-      msg.status === "failed"
-        ? `chat-message role-${msg.role} status-failed`
-        : `chat-message role-${msg.role}`;
+    // Moving a tool list would drop its focus and any click under way, so its message stays put.
+    msg.el ??= document.createElement("article");
+    const article = msg.el;
 
-    const head = document.createElement("div");
-    head.className = "chat-message-head";
-    const roleLabel = document.createElement("span");
-    roleLabel.textContent = msg.role.toUpperCase();
-    const statusLabel = document.createElement("span");
-    statusLabel.textContent = msg.status || "complete";
-    head.appendChild(roleLabel);
-    head.appendChild(statusLabel);
+    // Drawing the same text again would drop the focus on a link in it.
+    // Each piece of a running reply redraws it, which would drop a click on a button in it.
+    const canCopy = msg.status !== "streaming" || !appState.streaming;
+    const drawn = [msg.status, msg.content, canCopy];
+    if (!sameParts(drawn, msg.drawn)) {
+      msg.drawn = drawn;
+      article.className =
+        msg.status === "failed"
+          ? `chat-message role-${msg.role} status-failed`
+          : `chat-message role-${msg.role}`;
+      const head = document.createElement("div");
+      head.className = "chat-message-head";
+      const roleLabel = document.createElement("span");
+      roleLabel.textContent = ROLE_LABELS[msg.role];
+      const statusLabel = document.createElement("span");
+      statusLabel.textContent = messageStatusLabel(msg, canCopy);
+      head.appendChild(roleLabel);
+      if (statusLabel.textContent) head.appendChild(statusLabel);
+      if (canCopy && msg.content) head.appendChild(copyButton("Copy message", msg.content));
 
-    const body = document.createElement("div");
-    body.className = "prose";
-    if (Array.isArray(msg.blocks) && msg.blocks.length > 0) {
-      renderBlocksInto(body, msg.blocks);
-    } else {
-      const p = document.createElement("p");
-      p.textContent = msg.content || "";
-      body.appendChild(p);
+      const body = document.createElement("div");
+      body.className = "prose";
+      if (Array.isArray(msg.blocks) && msg.blocks.length > 0) {
+        renderBlocksInto(body, msg.blocks);
+        for (const pre of canCopy ? body.querySelectorAll("pre") : []) {
+          pre.before(copyButton("Copy code", pre.textContent));
+        }
+      } else {
+        const p = document.createElement("p");
+        p.textContent = msg.content || "";
+        body.appendChild(p);
+      }
+
+      if (article.isConnected) {
+        article.children[0].replaceWith(head);
+        article.children[1].replaceWith(body);
+      } else {
+        article.replaceChildren(head, body);
+        transcriptEl.appendChild(article);
+      }
     }
-
-    article.appendChild(head);
-    article.appendChild(body);
-    fragment.appendChild(article);
+    // A call that starts or ends makes a new list, so the same list needs no comparison.
+    const drawnCalls = [msg.toolCalls, msg.status, appState.gatewayConnected];
+    if (msg.toolCalls && !sameParts(drawnCalls, msg.drawnCalls)) {
+      msg.drawnCalls = drawnCalls;
+      renderToolCalls(msg);
+    }
   }
-  transcriptEl.appendChild(fragment);
-  transcriptEl.scrollTop = transcriptEl.scrollHeight;
+  applyTranscriptScroll();
 }
 
-function applySessionHistory(history) {
+function applySessionHistory(history, toEnd = true) {
   appState.pendingSend = null;
-  const sendBtn = document.getElementById("chat-send-btn");
-  if (sendBtn) sendBtn.disabled = false;
   if (!history) {
     appState.activeSessionId = null;
     appState.messages = [];
     updateStreamingControls(false);
     renderSessionSidebar();
-    renderTranscript();
+    renderTranscript(true);
+    void loadChatSettings();
     return;
   }
   appState.activeSessionId = history.session_id;
   appState.messages = Array.isArray(history.messages) ? history.messages : [];
   updateStreamingControls(Boolean(history.running));
   renderSessionSidebar();
-  renderTranscript();
+  renderTranscript(toEnd);
+  void loadChatSettings();
 }
 
 function bufferPendingStreamEvent(event) {
@@ -670,6 +1179,22 @@ function applyMessageStreamEvent(event, options = {}) {
       renderTranscript();
       break;
     }
+    case "tool_call": {
+      const starts = event.state === "running";
+      // A finish that arrives without its start must not create an empty reply.
+      const target = starts
+        ? getOrCreateAssistantMessage(event.message_id, "streaming")
+        : appState.messages.find((m) => m.id === event.message_id);
+      const known = target?.toolCalls?.find((call) => call.tool_id === event.tool_id);
+      if (!starts && known) {
+        const ended = { ...known, state: event.state, result: event.result };
+        target.toolCalls = target.toolCalls.map((call) => (call === known ? ended : call));
+      } else if (starts && !known && (target.toolCalls?.length ?? 0) < MAX_TOOL_CALLS) {
+        target.toolCalls = [...(target.toolCalls ?? []), { ...event }];
+      }
+      renderTranscript();
+      break;
+    }
     case "message_complete": {
       const target = getOrCreateAssistantMessage(
         event.message_id,
@@ -697,7 +1222,7 @@ function applyMessageStreamEvent(event, options = {}) {
       const persistenceWarning =
         event.warning ||
         (event.reply_saved === false
-          ? "The reply is visible, but could not be saved to session history."
+          ? "This reply was not saved. Copy it now if you want to keep it."
           : "");
       if (persistenceWarning) {
         appState.messages.push({
@@ -716,9 +1241,12 @@ function applyMessageStreamEvent(event, options = {}) {
       }
       break;
     }
-    default:
-      break;
   }
+}
+
+function setGatewayConnected(connected) {
+  if (!connected && appState.gatewayConnected) appState.connectionLost = true;
+  appState.gatewayConnected = connected;
 }
 
 function handleStreamEvent(event) {
@@ -728,7 +1256,8 @@ function handleStreamEvent(event) {
   switch (event.kind) {
     case "message_start":
     case "message_delta":
-    case "message_complete": {
+    case "message_complete":
+    case "tool_call": {
       // A recovered turn may finish in a session this window is not showing.
       if (event.kind === "message_complete") {
         void refreshRecoveryNotice();
@@ -741,19 +1270,16 @@ function handleStreamEvent(event) {
     }
     case "gateway_disconnected": {
       appState.gatewayEventEpoch += 1;
-      appState.gatewayConnected = false;
+      setGatewayConnected(false);
+      // The gateway may have received the message, so do not offer it for sending again.
+      if (appState.pendingSend) appState.pendingSend.message.status = "failed";
       appState.pendingSend = null;
-      const sendBtn = document.getElementById("chat-send-btn");
-      if (sendBtn) sendBtn.disabled = false;
       appState.selectionGen += 1;
       invalidateSessionRequests();
       updateStreamingControls(false);
       renderSessionSidebar();
-      const stateEl = document.getElementById("gw-state");
-      if (stateEl) stateEl.textContent = "disconnected";
-      const headerStatus = document.getElementById("header-status");
-      setBadge(headerStatus, "Disconnected", "badge-error");
-      announce(`Gateway disconnected: ${event.reason || "connection closed"}`);
+      renderTranscript();
+      // A status event says why, and whether the app connects again by itself.
       break;
     }
     default:
@@ -768,7 +1294,11 @@ async function refreshSessions() {
   const requestGen = ++appState.sessionsGeneration;
   appState.sessionsLoadingMore = false;
   appState.sessionsRefreshing = true;
-  const targetCount = Math.max(SESSION_PAGE_SIZE, appState.sessions.length);
+  const targetCount = Math.max(
+    appState.sessionsShown,
+    appState.sessions.length,
+    appState.sessionsTarget
+  );
   const errorEl = document.getElementById("sessions-error");
   if (errorEl) {
     errorEl.hidden = true;
@@ -786,8 +1316,9 @@ async function refreshSessions() {
     let nextOffset = null;
 
     while (offset !== null && collected.length < targetCount) {
+      const wanted = Math.max(SESSION_PAGE_SIZE, targetCount - collected.length);
       const page = await invokeCommand("list_sessions", {
-        limit: SESSION_PAGE_SIZE,
+        limit: Math.min(MAX_SESSION_PAGE_SIZE, wanted),
         offset,
       });
       if (requestGen !== appState.sessionsGeneration) {
@@ -800,13 +1331,11 @@ async function refreshSessions() {
       offset = nextOffset;
     }
 
-    if (requestGen !== appState.sessionsGeneration) {
-      return;
-    }
     appState.sessions = collected;
     appState.sessionsNextOffset = nextOffset;
     appState.sessionsLoadingMore = false;
     renderSessionSidebar();
+    renderHeading();
   } catch (err) {
     if (requestGen === appState.sessionsGeneration && errorEl) {
       errorEl.textContent = String(err);
@@ -815,6 +1344,7 @@ async function refreshSessions() {
   } finally {
     if (requestGen === appState.sessionsGeneration) {
       appState.sessionsRefreshing = false;
+      appState.sessionsTarget = 0;
       setSessionsLoading(false);
       renderSessionPagination();
     }
@@ -822,13 +1352,15 @@ async function refreshSessions() {
 }
 
 async function loadMoreSessions() {
+  const loaded = appState.sessions.length;
+  appState.sessionsShown = Math.min(appState.sessionsShown, loaded) + SESSION_PAGE_SIZE;
   if (
-    !appState.tauriAvailable ||
+    loaded >= appState.sessionsShown ||
     !appState.gatewayConnected ||
-    appState.sessionsLoadingMore ||
-    appState.sessionsRefreshing ||
     appState.sessionsNextOffset === null
   ) {
+    renderSessionSidebar();
+    announce(`Showing ${Math.min(appState.sessionsShown, loaded)} of ${loaded} loaded chats.`);
     return;
   }
   const requestGen = appState.sessionsGeneration;
@@ -853,7 +1385,7 @@ async function loadMoreSessions() {
     appState.sessions = mergeSessionsDeduplicated(appState.sessions, rows);
     const candidate = normalizeNextOffset(page.next_offset);
     appState.sessionsNextOffset = candidate !== null && candidate > offset ? candidate : null;
-    announce(`Loaded ${appState.sessions.length} session(s).`);
+    announce(`Loaded ${chatCount(appState.sessions.length)}.`);
   } catch (err) {
     if (requestGen === appState.sessionsGeneration && errorEl) {
       errorEl.textContent = String(err);
@@ -867,8 +1399,19 @@ async function loadMoreSessions() {
   }
 }
 
-async function handleSelectSession(sessionId) {
+function searchOlderSessions() {
+  // The button turns off whilst it loads, which would drop its focus.
+  document.getElementById("sessions-search").focus();
+  appState.sessionsTarget = Infinity;
+  void refreshSessions();
+}
+
+// `returning` loads the chat that is on screen again, after the connection was lost.
+async function handleSelectSession(sessionId, returning = false) {
   const requestGen = ++appState.selectionGen;
+  appState.openingGen = requestGen;
+  updateStreamingControls(appState.streaming);
+  announce("Opening chat.");
   const errorEl = document.getElementById("chat-error");
   if (errorEl) {
     errorEl.hidden = true;
@@ -879,12 +1422,23 @@ async function handleSelectSession(sessionId) {
     if (requestGen !== appState.selectionGen) {
       return;
     }
-    applySessionHistory(history);
-    announce(`Loaded session ${history.session_id}.`);
+    appState.openingGen = null;
+    if (returning) keepUnsentMessages(history);
+    applySessionHistory(history, !returning);
+    announce("Chat opened.");
   } catch (err) {
     if (requestGen !== appState.selectionGen) {
       return;
     }
+    appState.openingGen = null;
+    // A restarted gateway does not keep a chat that has no message.
+    const gone = String(err).includes("session_not_found");
+    const unsent = ({ role, status }) => role === "user" && status === "failed";
+    if (returning && gone && appState.messages.every(unsent)) {
+      await replaceEmptyChat();
+      return;
+    }
+    updateStreamingControls(appState.streaming);
     if (errorEl) {
       errorEl.textContent = String(err);
       errorEl.hidden = false;
@@ -892,14 +1446,80 @@ async function handleSelectSession(sessionId) {
   }
 }
 
+// A message that was on its way when the connection closed stays, unless the gateway has it.
+// Messages with the same text are counted, so an earlier one does not stand for a lost one.
+function keepUnsentMessages({ messages }) {
+  const copies = new Map();
+  const count = (content, by) => copies.set(content, (copies.get(content) ?? 0) + by);
+  for (const { role, content } of messages) {
+    if (role === "user") count(content, 1);
+  }
+  const mine = appState.messages.filter(({ role }) => role === "user");
+  for (const { content, status } of mine) {
+    if (status !== "failed") count(content, -1);
+  }
+  for (const { id, role, content, status } of mine) {
+    if (status !== "failed") continue;
+    if (copies.get(content) > 0) count(content, -1);
+    else messages.push({ id, role, content, status });
+  }
+}
+
+// Starts a new chat with the model and effort that the person chose in the empty one. Send
+// waits for them, or the message could go to the default model.
+async function replaceEmptyChat() {
+  const { chatSettings } = appState;
+  const own = chatSettings?.session?.override;
+  const unsent = { messages: [] };
+  keepUnsentMessages(unsent);
+  applySessionHistory(null);
+  appState.messages = unsent.messages;
+  renderTranscript(true);
+  appState.chatSettings = chatSettings;
+  for (const setting of ["model", "reasoning_effort"]) {
+    if (own?.[setting] && (await changeChatSetting(setting, own[setting])) !== "") return;
+  }
+}
+
+// Keeps a message that failed after the person left its chat. It stays through later chats and
+// messages, because the chat on screen is not the one it was written for.
+function showUnsentMessage(sessionId, text, reason) {
+  const chat = appState.sessions.find(({ id }) => id === sessionId);
+  const name = chat ? `\u2018${sessionName(chat)}\u2019` : sessionId ? "an earlier chat" : "a new chat";
+  const box = document.createElement("div");
+  box.className = "field-error unsent-message";
+  const reasonEl = document.createElement("p");
+  reasonEl.setAttribute("role", "alert");
+  reasonEl.textContent = `Your message to ${name} may not have been sent. ${sentence(reason)}`;
+  const textEl = document.createElement("p");
+  textEl.tabIndex = 0;
+  textEl.textContent = text;
+  const dismissBtn = document.createElement("button");
+  dismissBtn.type = "button";
+  dismissBtn.className = "btn-secondary";
+  dismissBtn.textContent = "Dismiss";
+  dismissBtn.addEventListener("click", () => {
+    box.remove();
+    document.getElementById("chat-input").focus();
+  });
+  const row = document.createElement("div");
+  row.className = "action-row";
+  row.append(copyButton("Copy message", text), dismissBtn);
+  box.append(reasonEl, textEl, row);
+  document.getElementById("unsent-messages").append(box);
+}
+
+// What a command answers when the connection closes under it (`RpcError::Closed` in the app).
+const CONNECTION_CLOSED = "The connection to the gateway closed.";
+const UNCONFIRMED = "The gateway did not confirm that it arrived.";
+
 async function handleSendMessage(event) {
   event.preventDefault();
-  if (appState.pendingSend) {
+  if (appState.pendingSend || savingChatSetting() || openingChat()) {
     return;
   }
   const inputEl = document.getElementById("chat-input");
   const errorEl = document.getElementById("chat-error");
-  const sendBtn = document.getElementById("chat-send-btn");
   const text = inputEl ? inputEl.value.trim() : "";
 
   if (errorEl) {
@@ -915,7 +1535,6 @@ async function handleSendMessage(event) {
   }
 
   const targetSessionId = appState.activeSessionId;
-  appState.selectionGen += 1;
   const priorMessageIds = new Set(appState.messages.map((m) => m.id));
   const optimisticMsg = {
     id: `pending-user-${++pendingSendSeq}`,
@@ -928,19 +1547,30 @@ async function handleSendMessage(event) {
     targetSessionId,
     bufferedBySession: new Map(),
     priorMessageIds,
+    message: optimisticMsg,
     completed: false,
   };
   appState.pendingSend = sendContext;
   appState.messages.push(optimisticMsg);
-  if (inputEl) inputEl.value = "";
-  renderTranscript();
+  if (inputEl) {
+    inputEl.value = "";
+    // Send turns off until the gateway answers, which would drop its focus.
+    inputEl.focus();
+  }
+  renderTranscript(true);
+  syncChatSettings();
 
-  if (sendBtn) sendBtn.disabled = true;
+  // The chat of a message that the gateway may hold.
+  let sentTo = null;
   try {
     const ack = await invokeCommand("send_message", {
       sessionId: targetSessionId,
       text,
     });
+    if (ack.status === "unconfirmed") {
+      sentTo = ack.session_id;
+      throw new Error(UNCONFIRMED);
+    }
     optimisticMsg.id = `user-${ack.submission_id}`;
     if (claimPendingSend(sendContext)) {
       appState.activeSessionId = ack.session_id;
@@ -958,6 +1588,7 @@ async function handleSendMessage(event) {
         ? appState.messages.find((m) => m.id === ack.admission_id)
         : null;
       const alreadyDone =
+        ack.status === "terminal" ||
         sendContext.completed ||
         Boolean(ackedReply && ackedReply.status && ackedReply.status !== "streaming");
       if (!alreadyDone) {
@@ -965,11 +1596,36 @@ async function handleSendMessage(event) {
       }
       renderSessionSidebar();
       renderTranscript();
+      if (targetSessionId === null) void loadChatSettings();
     }
     void refreshSessions();
   } catch (err) {
-    const ownsSend = claimPendingSend(sendContext);
-    if (ownsSend) {
+    // Whilst another chat opens, the message box already belongs to that chat.
+    const here = claimPendingSend(sendContext) && !openingChat();
+    // The page may hear of the failed send before it hears that the connection closed.
+    if (here && (sentTo || String(err) === CONNECTION_CLOSED)) optimisticMsg.status = "failed";
+    const stillHere = here && optimisticMsg.status !== "failed";
+    // A message that may have arrived stays in the chat, marked as failed.
+    const kept =
+      optimisticMsg.status === "failed" &&
+      appState.messages.some(({ id }) => id === optimisticMsg.id);
+    if (!stillHere && !kept) {
+      appState.messages = appState.messages.filter((msg) => msg !== optimisticMsg);
+      renderTranscript();
+      showUnsentMessage(targetSessionId, text, sentTo ? UNCONFIRMED : String(err));
+    }
+    if (kept) {
+      // A first message made its chat; reopen it if reconnect already passed by.
+      const created = appState.activeSessionId === null && sentTo;
+      appState.activeSessionId ??= sentTo;
+      renderTranscript();
+      if (created && appState.gatewayConnected) {
+        if (here) void loadChatSettings();
+        else void handleSelectSession(sentTo, true);
+        void refreshSessions();
+      }
+    }
+    if (stillHere) {
       if (inputEl && !inputEl.value) {
         const idx = appState.messages.indexOf(optimisticMsg);
         if (idx !== -1) {
@@ -986,7 +1642,7 @@ async function handleSendMessage(event) {
       }
     }
   } finally {
-    if (sendBtn) sendBtn.disabled = Boolean(appState.pendingSend);
+    syncChatSettings();
     void refreshRecoveryNotice();
   }
 }
@@ -996,7 +1652,7 @@ async function handleCancelTurn() {
   const errorEl = document.getElementById("chat-error");
   try {
     await invokeCommand("cancel_turn", { sessionId: appState.activeSessionId });
-    announce("Requested turn stop.");
+    announce("Stopping the reply.");
   } catch (err) {
     if (errorEl) {
       errorEl.textContent = String(err);
@@ -1005,31 +1661,28 @@ async function handleCancelTurn() {
   }
 }
 
-function gatewayBadgeForState(state, version) {
+function gatewayBadgeForState(state) {
   switch (state) {
     case "connected":
       return { text: "Connected", variant: "badge-ok" };
     case "starting":
-      return { text: "Starting engine", variant: "badge-neutral" };
+      return { text: "Starting", variant: "badge-neutral" };
     case "connecting":
       return { text: "Connecting", variant: "badge-neutral" };
     case "restarting":
-      return { text: "Restarting", variant: "badge-external" };
+      return { text: "Reconnecting", variant: "badge-external" };
     case "stopped":
       return { text: "Stopped", variant: "badge-error" };
     case "disconnected":
       return { text: "Disconnected", variant: "badge-error" };
     default:
-      return {
-        text: typeof version === "string" && version ? `Ready v${version}` : "Standby",
-        variant: "badge-neutral",
-      };
+      return { text: "Not connected", variant: "badge-neutral" };
   }
 }
 
 function applyConnectOutcome(outcome) {
   if (!outcome || typeof outcome !== "object") {
-    return;
+    return false;
   }
   appState.gatewayEventEpoch += 1;
   appState.gatewayConnected = true;
@@ -1041,12 +1694,28 @@ function applyConnectOutcome(outcome) {
   if (outcome.onboarding && typeof outcome.onboarding === "object") {
     renderOnboardingBanner(outcome.onboarding);
   }
-  appState.sessions = Array.isArray(outcome.sessions) ? outcome.sessions : [];
+  const openId = appState.activeSessionId;
+  const draft = openId === null && document.getElementById("chat-input").value;
+  const stay = appState.connectionLost || Boolean(draft);
+  appState.connectionLost = false;
+  // An older chat is not among the newest ones, so keep its name.
+  const open = stay ? appState.sessions.filter(({ id }) => id === openId) : [];
+  const newest = Array.isArray(outcome.sessions) ? outcome.sessions : [];
+  appState.sessions = mergeSessionsDeduplicated(newest, open);
+  appState.sessionsShown = SESSION_PAGE_SIZE;
   appState.sessionsNextOffset = normalizeNextOffset(outcome.next_offset);
-  applySessionHistory(outcome.active_session || null);
+  if (!stay) {
+    applySessionHistory(outcome.active_session || null);
+  } else {
+    renderSessionSidebar();
+    updateStreamingControls(false);
+    if (openId === null) void loadChatSettings();
+    else void handleSelectSession(openId, true);
+  }
   void refreshRecoveryNotice();
   const statusBadge = document.getElementById("header-status");
   setBadge(statusBadge, "Connected", "badge-ok");
+  return true;
 }
 
 function handleGatewayStatusEvent(status) {
@@ -1055,30 +1724,32 @@ function handleGatewayStatusEvent(status) {
   }
   appState.gatewayEventEpoch += 1;
   const isConnected = status.state === "connected";
-  appState.gatewayConnected = isConnected;
+  setGatewayConnected(isConnected);
   updateGatewayCard(status);
   const statusBadge = document.getElementById("header-status");
-  const badge = gatewayBadgeForState(status.state, null);
+  const badge = gatewayBadgeForState(status.state);
   setBadge(statusBadge, badge.text, badge.variant);
   if (!isConnected) {
     appState.selectionGen += 1;
     invalidateSessionRequests();
     updateStreamingControls(false);
     renderSessionSidebar();
+    renderTranscript();
+    void refreshRecoveryNotice();
   }
-  if (typeof status.detail === "string" && status.detail) {
+  const explained = !document.getElementById("gateway-notice").hidden;
+  if (!explained && typeof status.detail === "string" && status.detail) {
     announce(status.detail);
   }
 }
 
 function handleGatewayConnectedEvent(outcome) {
-  if (!outcome || typeof outcome !== "object") {
-    return;
+  if (applyConnectOutcome(outcome)) {
+    announce("Connected to the gateway.");
   }
-  applyConnectOutcome(outcome);
-  announce("Connected to managed local gateway.");
 }
 
+// Resolves to the state it read, or to nothing when it could not or an event was newer.
 async function reconcileGatewayStatus() {
   const statusBadge = document.getElementById("header-status");
   if (!appState.tauriAvailable) {
@@ -1096,7 +1767,7 @@ async function reconcileGatewayStatus() {
       return;
     }
     const isConnected = liveStatus.state === "connected";
-    appState.gatewayConnected = isConnected;
+    setGatewayConnected(isConnected);
     updateGatewayCard(liveStatus);
     if (isConnected) {
       setBadge(statusBadge, "Connected", "badge-ok");
@@ -1105,24 +1776,28 @@ async function reconcileGatewayStatus() {
       appState.selectionGen += 1;
       invalidateSessionRequests();
       updateStreamingControls(false);
-      const badge = gatewayBadgeForState(liveStatus.state, null);
+      const badge = gatewayBadgeForState(liveStatus.state);
       setBadge(statusBadge, badge.text, badge.variant);
+      renderTranscript();
     }
     renderSessionSidebar();
+    return liveStatus.state;
   } catch {
     if (appState.gatewayEventEpoch !== epochBeforeStatus) {
       return;
     }
-    appState.gatewayConnected = false;
+    setGatewayConnected(false);
     appState.selectionGen += 1;
     invalidateSessionRequests();
     updateStreamingControls(false);
     setBadge(statusBadge, "Disconnected", "badge-error");
     renderSessionSidebar();
+    renderTranscript();
   }
 }
 
 async function handleConnectGateway(explicitUrl) {
+  const generation = ++appState.gatewayResultGeneration;
   const inputEl = document.getElementById("gateway-url-input");
   const resultEl = document.getElementById("gateway-url-result");
   const connectBtn = document.getElementById("gateway-connect-btn");
@@ -1133,91 +1808,239 @@ async function handleConnectGateway(explicitUrl) {
     const outcome = await invokeCommand("connect_gateway", {
       url: url || null,
     });
-    applyConnectOutcome(outcome);
-    if (resultEl && explicitUrl === undefined) {
+    if (!applyConnectOutcome(outcome)) {
+      throw new Error("The gateway did not confirm the connection. Try again.");
+    }
+    if (resultEl && explicitUrl === undefined && generation === appState.gatewayResultGeneration) {
       resultEl.hidden = false;
       resultEl.classList.remove("is-invalid");
       resultEl.classList.add("is-valid");
-      resultEl.textContent = `Connected to ${outcome.status.endpoint} (${appState.sessions.length} session(s)).`;
+      resultEl.textContent = `Connected to ${outcome.status.endpoint}. Loaded ${chatCount(appState.sessions.length)}.`;
     }
-    announce("Connected to loopback gateway.");
+    announce("Connected to the gateway.");
   } catch (err) {
-    await reconcileGatewayStatus();
-    if (resultEl) {
+    // In standby nothing else tries to connect or says why there is no gateway.
+    if ((await reconcileGatewayStatus()) === "standby") setGatewayNotice(String(err), CHOOSE_CONNECT);
+    if (resultEl && generation === appState.gatewayResultGeneration) {
       resultEl.hidden = false;
       resultEl.classList.remove("is-valid");
       resultEl.classList.add("is-invalid");
-      resultEl.textContent = `Connection failed: ${String(err)}`;
+      resultEl.textContent = String(err);
     }
   } finally {
     if (connectBtn) connectBtn.disabled = false;
   }
 }
 
-async function handleRenderMarkdown() {
-  const inputEl = document.getElementById("md-input");
-  const errorEl = document.getElementById("md-error");
-  const emptyEl = document.getElementById("md-empty");
-  const loadingEl = document.getElementById("md-loading");
-  const renderedEl = document.getElementById("md-rendered");
-  const renderBtn = document.getElementById("md-render-btn");
-
-  const text = inputEl ? inputEl.value : "";
-  errorEl.hidden = true;
-  errorEl.textContent = "";
-
-  if (!text.trim()) {
-    renderedEl.hidden = true;
-    renderedEl.replaceChildren();
-    emptyEl.hidden = false;
-    return;
-  }
-
-  emptyEl.hidden = true;
-  loadingEl.hidden = false;
-  renderBtn.disabled = true;
-
-  try {
-    const result = await invokeCommand("render_markdown", { input: text });
-    renderBlocksInto(renderedEl, result.blocks || []);
-    renderedEl.hidden = false;
-    announce("Markdown rendered safely.");
-  } catch (err) {
-    renderedEl.hidden = true;
-    errorEl.textContent = String(err);
-    errorEl.hidden = false;
-  } finally {
-    loadingEl.hidden = true;
-    renderBtn.disabled = false;
-  }
-}
-
 async function handleGatewayValidate(event) {
   event.preventDefault();
+  const generation = ++appState.gatewayResultGeneration;
   const inputEl = document.getElementById("gateway-url-input");
   const resultEl = document.getElementById("gateway-url-result");
   const url = inputEl ? inputEl.value.trim() : "";
 
   resultEl.hidden = false;
   resultEl.classList.remove("is-valid", "is-invalid");
+  resultEl.textContent = "";
 
   if (!url) {
     resultEl.classList.add("is-invalid");
-    resultEl.textContent = "Enter a loopback gateway URL to validate.";
+    resultEl.textContent = "Enter a gateway address to check.";
     return;
   }
 
   try {
     const validated = await invokeCommand("validate_gateway_url", { url });
+    if (generation !== appState.gatewayResultGeneration) return;
     resultEl.classList.add("is-valid");
-    resultEl.textContent = `Valid loopback endpoint: ${validated.normalized_url} (host ${validated.host}, port ${validated.port}).`;
+    resultEl.textContent = `This address is on this computer: ${validated.normalized_url}. Choose Connect to try it.`;
   } catch (err) {
+    if (generation !== appState.gatewayResultGeneration) return;
     resultEl.classList.add("is-invalid");
-    resultEl.textContent = `Rejected: ${String(err)}`;
+    resultEl.textContent = String(err);
+  }
+}
+
+function showProviderResult(text, variant) {
+  const resultEl = document.getElementById("provider-result");
+  resultEl.classList.remove("is-valid", "is-invalid");
+  if (variant) resultEl.classList.add(variant);
+  resultEl.textContent = text;
+  resultEl.hidden = !text;
+  // In a small window the result sits below the edge.
+  if (text) resultEl.scrollIntoView({ block: "nearest" });
+}
+
+function handleProviderChange() {
+  const keyEl = document.getElementById("provider-key");
+  keyEl.value = "";
+  keyEl.disabled = document.getElementById("provider-select").value === "ollama";
+  document.getElementById("provider-key-hint").textContent = keyEl.disabled
+    ? "Ollama on this computer needs no key."
+    : "Saved in this profile on this computer. The check sends one short message to the provider.";
+  showProviderResult("");
+}
+
+function openProviderCard() {
+  switchView("gateway");
+  const providerEl = document.getElementById("provider-select");
+  const needed = appState.chatSettings?.provider;
+  if (
+    !providerEl.disabled &&
+    providerEl.value !== needed &&
+    Array.from(providerEl.options).some(({ value }) => value === needed)
+  ) {
+    providerEl.value = needed;
+    handleProviderChange();
+  }
+  providerEl.focus();
+}
+
+async function handleProviderCheck(event) {
+  event.preventDefault();
+  const providerEl = document.getElementById("provider-select");
+  const keyEl = document.getElementById("provider-key");
+  const checkBtn = document.getElementById("provider-check-btn");
+  const provider = providerEl.value;
+  const keyless = keyEl.disabled;
+  const typed = document.getElementById("provider-model").value.trim();
+  const model = typed && qualifiedModel(provider, typed);
+  const sessionId = appState.activeSessionId;
+  // Disabling the button for the check drops its focus.
+  const focused = document.activeElement;
+  // The key goes straight into the call, so nothing here holds it during the check.
+  const check = invokeCommand("save_provider_key", {
+    provider,
+    apiKey: keyEl.value,
+    model: model.slice(provider.length + 1) || null,
+  });
+  keyEl.value = "";
+  providerEl.disabled = checkBtn.disabled = true;
+  showProviderResult("Checking...");
+  try {
+    const { valid, onboarding } = await check;
+    renderOnboardingBanner(onboarding);
+    if (!valid) {
+      showProviderResult(
+        keyless
+          ? "Ollama refused the check. Nothing was saved."
+          : "The provider refused this key. Nothing was saved.",
+        "is-invalid"
+      );
+      return;
+    }
+    const checked = keyless ? "Ollama answered. No key is needed." : "Key checked and saved.";
+    const advice =
+      onboarding.reason === "no_model"
+        ? " New chats still need a default model: run reformed model in a terminal."
+        : "";
+    if (!model) {
+      showProviderResult(checked + advice, "is-valid");
+      return;
+    }
+    let reason = appState.chatSettings ? "" : await loadChatSettings();
+    // The list is off whilst the chat cannot take a change, such as before its message is accepted.
+    const ready =
+      appState.activeSessionId === sessionId &&
+      !document.getElementById("chat-model").disabled &&
+      !savingChatSetting();
+    if (ready) reason = await changeChatSetting("model", model);
+    if (ready && !reason) {
+      // A null reason means that another chat is on screen, so this one cannot be named.
+      const used = reason === null ? "" : ` This chat now uses ${model}.`;
+      showProviderResult(checked + used + advice, "is-valid");
+    } else {
+      showProviderResult(
+        `${checked} The chat's model did not change. ${reason ?? ""}`.trim(),
+        "is-invalid"
+      );
+    }
+  } catch (err) {
+    showProviderResult(String(err), "is-invalid");
+  } finally {
+    providerEl.disabled = checkBtn.disabled = false;
+    if (document.activeElement === document.body) focused.focus();
+  }
+}
+
+function setupBackgroundChoice(choice) {
+  if (!choice) return;
+  const panel = document.getElementById("background-choice");
+  const result = document.getElementById("background-result");
+  const saved = document.getElementById("background-saved");
+  const keep = document.getElementById("background-keep");
+  const stop = document.getElementById("background-stop");
+  function showSaved(value) {
+    document.getElementById("view-gateway").prepend(panel);
+    result.textContent =
+      (value ? keep.textContent : stop.textContent) +
+      " applies the next time you open the app" +
+      (value ? "." : ", unless this profile\u2019s shared gateway is already running then.");
+    keep.setAttribute("aria-pressed", String(value));
+    stop.setAttribute("aria-pressed", String(!value));
+  }
+  async function save(value) {
+    // Turning the buttons off, or moving them to Gateway, drops the focus.
+    const focused = document.activeElement;
+    keep.disabled = stop.disabled = true;
+    try {
+      await invokeCommand("save_background", { keep: value });
+      showSaved(value);
+      saved.textContent = result.textContent + " You can change this in Gateway. Nothing changes in this window.";
+      saved.hidden = false;
+    } catch {
+      saved.hidden = true;
+      result.textContent = "Could not save this choice. Check that you can write to the profile folder, then try again.";
+    } finally {
+      keep.disabled = stop.disabled = false;
+      if (document.activeElement === document.body) {
+        const target = panel.closest("[hidden]") ? document.getElementById("main-content") : focused;
+        target.focus({ preventScroll: true });
+      }
+    }
+  }
+  if (choice !== "ask") showSaved(choice === "keep");
+  keep.addEventListener("click", () => save(true));
+  stop.addEventListener("click", () => save(false));
+  panel.hidden = false;
+}
+
+// Says why the app has no gateway, or clears the notice when there is no reason to give.
+function setGatewayNotice(reason, nextStep) {
+  const notice = document.getElementById("gateway-notice");
+  const reasonEl = document.getElementById("gateway-reason");
+  const nextStepEl = document.getElementById("gateway-next-step");
+  const text = reason && sentence(reason);
+  if (reasonEl.textContent === text && nextStepEl.textContent === nextStep) return;
+  const focused = document.activeElement;
+  const box = focused.getBoundingClientRect();
+  if (notice.hidden) {
+    // Someone who is writing a message in a small window does not see the top of the page.
+    const place = focused.closest("#chat-form") ?? document.getElementById("main-content").firstElementChild;
+    place.before(notice);
+  }
+  reasonEl.textContent = text;
+  nextStepEl.textContent = nextStep;
+  notice.hidden = !text;
+  if (text) announce(`${text} ${nextStep}`);
+  // The notice moves what is below it, so keep the text being typed on screen.
+  if (focused.matches("input, textarea") && box.bottom > 0 && box.top < window.innerHeight) {
+    focused.scrollIntoView({ block: "nearest" });
   }
 }
 
 function updateGatewayCard(status) {
+  if (!["stopped", "disconnected"].includes(status.state)) {
+    setGatewayNotice("", "");
+  } else {
+    const reopen = status.state === "stopped" && !status.can_reattach;
+    setGatewayNotice(status.detail, reopen ? REOPEN_APP : CHOOSE_CONNECT);
+  }
+  if (status.background_error) {
+    const notice = document.getElementById("background-error");
+    notice.textContent = status.background_error + " The app tried a private gateway instead. The shared gateway may still be running.";
+    notice.hidden = false;
+  }
   const modeEl = document.getElementById("gw-mode");
   const stateEl = document.getElementById("gw-state");
   const protoEl = document.getElementById("gw-protocol");
@@ -1225,14 +2048,16 @@ function updateGatewayCard(status) {
   const endpointEl = document.getElementById("gw-endpoint");
   const inputEl = document.getElementById("gateway-url-input");
 
-  if (modeEl) modeEl.textContent = status.mode;
-  if (stateEl) stateEl.textContent = status.state;
+  // A shared gateway outlives the app, so opening the app again does not load new settings.
+  document.getElementById("endpoint-restart").hidden = status.mode !== "attached";
+  if (modeEl) modeEl.textContent = status.mode === "attached" ? "Automatically" : "Not automatically";
+  if (stateEl) stateEl.textContent = gatewayBadgeForState(status.state).text;
   if (protoEl) protoEl.textContent = status.protocol;
   if (boundaryEl) {
-    boundaryEl.textContent = status.loopback_only ? "Loopback only" : "Unrestricted";
+    boundaryEl.textContent = status.loopback_only ? "This computer only" : "Any computer";
   }
   if (endpointEl) {
-    endpointEl.textContent = status.endpoint || "None configured";
+    endpointEl.textContent = status.endpoint || "None set";
   }
   if (inputEl && status.endpoint && !inputEl.value) {
     inputEl.value = status.endpoint;
@@ -1248,10 +2073,21 @@ function updateAboutCard(info) {
   if (licEl) licEl.textContent = info.license;
   if (repoEl) repoEl.textContent = info.repository;
   appState.motto = info.motto || "";
+  document.getElementById("about-release-btn").addEventListener("click", () => {
+    showLinkDialog(`${info.repository}/releases/latest`);
+  });
+  document.getElementById("about-release").hidden = false;
 }
 
 function handleGlobalKeydown(event) {
+  // The page also receives the Escape that closes a window.
+  if (document.querySelector("dialog[open]")) return;
   if (event.key === "Escape") {
+    if (event.target.id === "sessions-search" && event.target.value) {
+      event.target.value = "";
+      renderSessionSidebar();
+      return;
+    }
     if (appState.onboarding.visible) {
       void dismissOnboardingBanner();
       return;
@@ -1288,23 +2124,23 @@ function wireEvents() {
 
   const themeBtn = document.getElementById("theme-toggle");
   if (themeBtn) {
-    themeBtn.addEventListener("click", async () => {
+    themeBtn.addEventListener("click", () => {
       const idx = THEME_ORDER.indexOf(appState.theme);
       const next = THEME_ORDER[(idx + 1) % THEME_ORDER.length];
       setTheme(next);
-      if (appState.tauriAvailable) {
-        try {
-          await invokeCommand("set_theme", { theme: next });
-        } catch (err) {
-          announce(`Theme update failed: ${String(err)}`);
-        }
+      const errorEl = document.getElementById("theme-error");
+      try {
+        localStorage.setItem("theme", next);
+        errorEl.hidden = true;
+      } catch {
+        errorEl.hidden = false;
       }
     });
   }
 
   const obGatewayBtn = document.getElementById("onboarding-gateway-btn");
   if (obGatewayBtn) {
-    obGatewayBtn.addEventListener("click", () => switchView("gateway"));
+    obGatewayBtn.addEventListener("click", openProviderCard);
   }
   const obAboutBtn = document.getElementById("onboarding-about-btn");
   if (obAboutBtn) {
@@ -1327,7 +2163,7 @@ function wireEvents() {
       applySessionHistory(null);
       const chatInput = document.getElementById("chat-input");
       if (chatInput) chatInput.focus();
-      announce("Started new conversation draft.");
+      announce("New chat started.");
     });
   }
   const refreshBtn = document.getElementById("sessions-refresh-btn");
@@ -1343,6 +2179,9 @@ function wireEvents() {
     });
   }
 
+  document.getElementById("sessions-search").addEventListener("input", renderSessionSidebar);
+  document.getElementById("sessions-older-btn").addEventListener("click", searchOlderSessions);
+
   const chatForm = document.getElementById("chat-form");
   if (chatForm) {
     chatForm.addEventListener("submit", (event) => {
@@ -1352,10 +2191,12 @@ function wireEvents() {
   const chatInput = document.getElementById("chat-input");
   if (chatInput) {
     chatInput.addEventListener("keydown", (event) => {
-      if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
-        event.preventDefault();
-        void handleSendMessage(event);
-      }
+      // Enter also picks a word in an input method. WebKit then reports only the old key code, 229.
+      const composing = event.isComposing || event.keyCode === 229;
+      if (event.key !== "Enter" || event.shiftKey || event.altKey || composing) return;
+      event.preventDefault();
+      // A key held down would send a message again as soon as it came back to the box.
+      if (!event.repeat) void handleSendMessage(event);
     });
   }
   const stopBtn = document.getElementById("chat-stop-btn");
@@ -1365,29 +2206,29 @@ function wireEvents() {
     });
   }
 
-  const renderBtn = document.getElementById("md-render-btn");
-  if (renderBtn) {
-    renderBtn.addEventListener("click", () => {
-      void handleRenderMarkdown();
-    });
-  }
-  const sampleBtn = document.getElementById("md-sample-btn");
-  if (sampleBtn) {
-    sampleBtn.addEventListener("click", () => {
-      const inputEl = document.getElementById("md-input");
-      if (inputEl) inputEl.value = SAMPLE_MARKDOWN;
-      void handleRenderMarkdown();
-    });
-  }
-  const clearBtn = document.getElementById("md-clear-btn");
-  if (clearBtn) {
-    clearBtn.addEventListener("click", () => {
-      const inputEl = document.getElementById("md-input");
-      if (inputEl) inputEl.value = "";
-      void handleRenderMarkdown();
-    });
-  }
+  const transcriptEl = document.getElementById("chat-transcript");
+  transcriptEl.addEventListener("scroll", () => readTranscriptScroll());
+  new ResizeObserver(() => {
+    readTranscriptScroll();
+    applyTranscriptScroll();
+  }).observe(transcriptEl);
 
+  document.getElementById("chat-model").addEventListener("change", (event) => {
+    void changeChatSetting("model", event.target.value, event.target.id);
+  });
+  document.getElementById("chat-effort").addEventListener("change", (event) => {
+    void changeChatSetting("reasoning_effort", event.target.value, event.target.id);
+  });
+
+  document.getElementById("provider-select").addEventListener("change", handleProviderChange);
+  document.getElementById("provider-form").addEventListener("submit", (event) => {
+    void handleProviderCheck(event);
+  });
+
+  document.getElementById("gateway-url-input")?.addEventListener("input", () => {
+    appState.gatewayResultGeneration += 1;
+    document.getElementById("gateway-url-result").hidden = true;
+  });
   const gatewayForm = document.getElementById("gateway-form");
   if (gatewayForm) {
     gatewayForm.addEventListener("submit", (event) => {
@@ -1406,13 +2247,45 @@ function wireEvents() {
     backBtn.addEventListener("click", () => switchView("workspace"));
   }
 
+  const linkDialog = document.getElementById("link-dialog");
+  document.getElementById("link-open-btn").addEventListener("click", (event) => {
+    // The second click of a double-click on a link can land here, before the address is read.
+    if (event.detail > 1) return;
+    void openLink();
+  });
+  const linkStatus = document.getElementById("link-status");
+  wireCopyButton(
+    document.getElementById("link-copy-btn"),
+    () => document.getElementById("link-address").textContent,
+    document.getElementById("link-error"),
+    (text) => {
+      linkStatus.textContent = text;
+    },
+    () => appState.linkDialogGen
+  );
+  document.getElementById("link-cancel-btn").addEventListener("click", () => linkDialog.close());
+  linkDialog.addEventListener("close", () => {
+    appState.linkDialogGen += 1;
+    // The browser returns focus to the link, unless the link was drawn again meanwhile.
+    if (document.activeElement === document.body) {
+      document.getElementById("main-content").focus({ preventScroll: true });
+    }
+  });
+  document.addEventListener("click", (event) => {
+    const link = event.target.closest('a[target="_blank"]');
+    if (!link) return;
+    event.preventDefault();
+    showLinkDialog(link.href);
+  });
+  // The web view's own link menu can download an address before the person has seen it.
+  document.addEventListener("contextmenu", (event) => {
+    if (event.target.closest('a[target="_blank"]')) event.preventDefault();
+  });
+
   document.addEventListener("keydown", handleGlobalKeydown);
 }
 
 function signalFirstFrame() {
-  if (!appState.tauriAvailable) {
-    return;
-  }
   window.requestAnimationFrame(() => {
     window.requestAnimationFrame(() => {
       void invokeCommand("first_frame_ready", {}).catch(() => {});
@@ -1421,6 +2294,7 @@ function signalFirstFrame() {
 }
 
 async function bootstrap() {
+  setTheme(savedTheme());
   wireEvents();
   const statusBadge = document.getElementById("header-status");
   const banner = document.getElementById("runtime-banner");
@@ -1429,7 +2303,7 @@ async function bootstrap() {
   if (!appState.tauriAvailable) {
     if (statusBadge) statusBadge.textContent = "Preview mode";
     if (banner) {
-      banner.textContent = "Opened outside Tauri; native Rust IPC commands are inactive.";
+      banner.textContent = "This page works only in the Reformed Agent Desktop app. Open the app to use it.";
       banner.hidden = false;
     }
     return;
@@ -1448,42 +2322,41 @@ async function bootstrap() {
       invokeCommand("gateway_status", {}),
       invokeCommand("onboarding_status", {}),
     ]);
-    setTheme(info.theme);
     updateAboutCard(info);
+    setupBackgroundChoice(info.background);
     if (appState.onboardingEpoch === preBootstrapOnboardingEpoch) {
       renderOnboardingBanner(obStatus);
     }
     if (appState.gatewayEventEpoch === preBootstrapGatewayEpoch) {
       updateGatewayCard(gwStatus);
-      const initialBadge =
-        gwStatus.state === "standby"
-          ? { text: `Ready v${info.version}`, variant: "badge-ok" }
-          : gatewayBadgeForState(gwStatus.state, info.version);
+      const initialBadge = gatewayBadgeForState(gwStatus.state);
       setBadge(statusBadge, initialBadge.text, initialBadge.variant);
 
       if (gwStatus.state === "connected") {
         appState.gatewayConnected = true;
         updateStreamingControls(false);
+        void loadChatSettings();
         void refreshRecoveryNotice();
         await refreshSessions();
         if (
           appState.gatewayConnected &&
           appState.gatewayEventEpoch === preBootstrapGatewayEpoch &&
           appState.sessions.length > 0 &&
-          appState.activeSessionId === null
+          appState.activeSessionId === null &&
+          !appState.pendingSend &&
+          !document.getElementById("chat-input").value &&
+          !savingChatSetting()
         ) {
           await handleSelectSession(appState.sessions[0].id);
         }
       } else if (gwStatus.endpoint && gwStatus.state === "standby") {
+        setBadge(statusBadge, "Connecting", "badge-neutral");
         await handleConnectGateway(gwStatus.endpoint);
       }
     }
   } catch (err) {
-    setBadge(statusBadge, "IPC error", "badge-error");
-    if (banner) {
-      banner.textContent = `Failed to load desktop state: ${String(err)}`;
-      banner.hidden = false;
-    }
+    setBadge(statusBadge, "Could not start", "badge-error");
+    setGatewayNotice(`The app could not finish starting. ${String(err)}`, REOPEN_APP);
   } finally {
     signalFirstFrame();
   }

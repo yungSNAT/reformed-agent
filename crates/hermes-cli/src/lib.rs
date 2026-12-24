@@ -17,12 +17,14 @@ pub mod auth;
 pub mod banner;
 pub mod battery;
 pub mod billing;
+pub mod bot_token_check;
 pub mod checklist;
 pub mod claw_migrate;
 pub mod cli;
 pub mod cloudflare;
 pub mod commands;
 pub mod config_env;
+pub mod config_view;
 pub mod copilot_auth;
 pub mod fs_bounded;
 pub mod gateway_launchd;
@@ -37,6 +39,7 @@ pub mod policy_cli;
 pub mod profiles;
 pub mod providers;
 pub mod runtime_tool_wiring;
+pub mod setup_key_check;
 pub mod skin_engine;
 pub(crate) mod source_tree;
 pub mod systems;
@@ -111,7 +114,9 @@ pub fn browser_open_disabled() -> bool {
     })
 }
 
-fn browser_open_command(url: &str) -> std::process::Command {
+/// Build the platform launcher after the caller has checked the browser preference.
+#[must_use]
+pub fn browser_open_command(url: &str) -> std::process::Command {
     #[cfg(target_os = "macos")]
     let mut cmd = std::process::Command::new("open");
     #[cfg(target_os = "linux")]

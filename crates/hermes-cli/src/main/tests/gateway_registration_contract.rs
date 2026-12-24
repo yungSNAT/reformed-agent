@@ -55,9 +55,11 @@ async fn gateway_registration_skips_incomplete_configs_and_keeps_configured_adap
             "discord",
             "slack",
             "matrix",
+            "irc",
             "mattermost",
             "signal",
             "whatsapp",
+            "whatsapp_cloud",
             "dingtalk",
             "feishu",
             "wecom",
@@ -69,6 +71,7 @@ async fn gateway_registration_skips_incomplete_configs_and_keeps_configured_adap
             "homeassistant",
             "line",
             "ntfy",
+            "google_chat",
             "webhook",
         ]
         .into_iter()
@@ -147,6 +150,20 @@ async fn gateway_registration_skips_incomplete_configs_and_keeps_configured_adap
             }),
         ),
         (
+            "irc",
+            "irc",
+            cfg!(feature = "gateway-irc"),
+            serde_json::json!({
+                "extra": {
+                    "server": "127.0.0.1",
+                    "port": 6667,
+                    "nickname": "hermes-fixture",
+                    "channel": "#fixture",
+                    "use_tls": false,
+                },
+            }),
+        ),
+        (
             "mattermost",
             "mattermost",
             cfg!(feature = "gateway-mattermost"),
@@ -172,6 +189,18 @@ async fn gateway_registration_skips_incomplete_configs_and_keeps_configured_adap
             "whatsapp",
             "whatsapp",
             cfg!(feature = "gateway-whatsapp"),
+            serde_json::json!({
+                "token": value,
+                "extra": {
+                    "phone_number_id": "12345",
+                    "api_base_url": loopback,
+                },
+            }),
+        ),
+        (
+            "whatsapp_cloud",
+            "whatsapp_cloud",
+            cfg!(feature = "gateway-whatsapp-cloud"),
             serde_json::json!({
                 "token": value,
                 "extra": {
@@ -232,6 +261,15 @@ async fn gateway_registration_skips_incomplete_configs_and_keeps_configured_adap
             serde_json::json!({
                 "token": value,
                 "extra": {"server": loopback, "topic": "fixture-topic"},
+            }),
+        ),
+        (
+            "google_chat",
+            "google_chat",
+            cfg!(feature = "gateway-google-chat"),
+            serde_json::json!({
+                "token": value,
+                "extra": {"api_base_url": loopback},
             }),
         ),
         (
@@ -377,6 +415,7 @@ async fn gateway_registration_skips_incomplete_configs_and_keeps_configured_adap
             + usize::from(cfg!(feature = "gateway-api-server"))
             + usize::from(cfg!(feature = "gateway-dingtalk"))
             + usize::from(cfg!(feature = "gateway-homeassistant"))
+            + usize::from(cfg!(feature = "gateway-irc"))
             + usize::from(cfg!(feature = "gateway-ntfy"))
             + usize::from(cfg!(feature = "gateway-telegram"))
             + usize::from(cfg!(feature = "gateway-weixin"))

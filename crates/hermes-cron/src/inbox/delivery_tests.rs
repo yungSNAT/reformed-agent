@@ -148,6 +148,32 @@ fn assistant_result(body: &str) -> AgentResult {
     }
 }
 
+#[tokio::test]
+async fn a_delivered_reply_says_when_it_is_cut_off() {
+    let dir = tempdir().unwrap();
+    let cfg = inbox_config_in(dir.path(), "prof-a", InboxLimits::default());
+    let (runner, _) = counted_inbox_runner(&cfg);
+    let owner = tg_owner("chat-1", "user-1");
+    let job = CronJob::new("0 9 * * *", "check status").with_owner(owner.clone());
+    let cut = AgentResult {
+        reply_cut_off: true,
+        ..assistant_result("part one")
+    };
+    runner
+        .deliver_result(&job, "run-cut", &cut, &inbox_deliver(), Some(&owner))
+        .await
+        .unwrap();
+
+    let store = CronInboxStore::open(&cfg.db_path, cfg.limits).unwrap();
+    let scope = InboxOwnerScope::from_validated_owner("prof-a", &owner).unwrap();
+    let items = store.list_for_owner(&scope, 10).unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(
+        items[0].output,
+        format!("part one\n\n[{}]", AgentResult::CUT_REPLY_NOTICE)
+    );
+}
+
 fn counted_inbox_runner(cfg: &InboxDeliveryConfig) -> (CronRunner, Arc<AtomicUsize>) {
     let ack_calls = Arc::new(AtomicUsize::new(0));
     let ack_counter = Arc::clone(&ack_calls);
@@ -296,6 +322,62 @@ async fn runner_rejects_ownerless_overrides_and_overflow_on_inbox_delivery() {
         .await
         .unwrap_err();
     assert!(matches!(err, CronError::Persistence(_)));
+}
+
+#[tokio::test]
+async fn platform_delivery_logs_leave_out_the_destination_and_the_result() {
+    let dir = tempdir().unwrap();
+    let log_path = dir.path().join("runner.log");
+    let log_file = std::sync::Mutex::new(std::fs::File::create(&log_path).unwrap());
+    // Other tests can register the same callsites without a subscriber.
+    let _keep_multi = tracing::Dispatch::new(tracing_subscriber::registry());
+    let _guard = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::INFO)
+            .with_ansi(false)
+            .with_writer(log_file)
+            .finish(),
+    );
+    tracing::callsite::rebuild_interest_cache();
+
+    let chat = "+61400000000";
+    let mut owner = tg_owner(chat, "user-1");
+    owner.platform = "whatsapp_cloud".into();
+    let deliver = DeliverConfig {
+        target: DeliverTarget::WhatsAppCloud,
+        platform: Some(chat.into()),
+    };
+    let job = CronJob::new("0 9 * * *", "ping").with_owner(owner.clone());
+    let result = AgentResult {
+        messages: vec![Message::assistant("private report")],
+        ..AgentResult::default()
+    };
+    let runner = CronRunner::new(
+        Arc::new(MockLlmProvider::Success),
+        Arc::new(ToolRegistry::new()),
+    );
+    runner
+        .deliver_result(&job, "r1", &result, &deliver, Some(&owner))
+        .await
+        .unwrap();
+    runner
+        .deliver_error(&job, "r2", "model timed out", &deliver, Some(&owner))
+        .await
+        .unwrap();
+
+    let log = std::fs::read_to_string(&log_path).unwrap();
+    for line in [
+        format!(
+            "Cron job {} has a result of 14 characters for whatsapp_cloud",
+            job.id
+        ),
+        format!("Cron job {} has an error for whatsapp_cloud:", job.id),
+        "model timed out".into(),
+    ] {
+        assert!(log.contains(&line), "{line} is not in: {log}");
+    }
+    assert!(!log.contains("61400000000"), "{log}");
+    assert!(!log.contains("private report"), "{log}");
 }
 
 #[tokio::test]

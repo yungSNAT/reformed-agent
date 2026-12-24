@@ -23,11 +23,11 @@ mod tests_reload;
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::path::Path;
 
-use hermes_agent::provider_profiles::canonical_provider_profile_id;
+use hermes_agent::provider_profiles::{canonical_provider_profile_id, is_minimax, minimax_entry};
 use hermes_config::loader::{
-    dotenv_values_in, env_name_key, env_name_writable, env_value_round_trips, set_env_file_value,
+    dotenv_values_in, env_name_key, env_name_writable, env_value_round_trips, project_env_values,
+    set_env_file_value,
 };
 use hermes_config::{GatewayConfig, LlmProviderConfig};
 use hermes_core::providers::{canonical_provider_id, provider_api_key_env_vars, KNOWN_PROVIDERS};
@@ -36,7 +36,6 @@ use serde_json::{json, Map, Value};
 pub(super) use keys::Keys;
 use keys::{
     config_keys, env_file_values, env_value, env_write, home_env_names, managed_config_keys,
-    PROJECT,
 };
 pub(super) use options::parse_switch;
 use options::{key_vars, literal_source, option_rows, reference, row, sets_key};
@@ -171,7 +170,7 @@ impl Chat {
     /// value the process environment does not. A route that reads an entry whose key is
     /// already set here, the turn provider's first, leaves that key, and is dropped when its
     /// own key differs; a later route to an entry taken out follows the first route to it. One
-    /// turn reads one copy of the keys.
+    /// turn reads one copy of the keys. The cloud rule is the one its settings files hold now.
     pub(super) fn turn_config(&self, model: &str) -> Result<Cow<'_, GatewayConfig>, String> {
         let keys = self.keys.snapshot();
         let resolve = |config: &GatewayConfig| {
@@ -186,7 +185,7 @@ impl Chat {
         };
         let mut config = Cow::Borrowed(&self.config);
         // The entries whose key is set here, the turn provider's first. A route that reads one
-        // (`minimax-cn` reads `minimax`'s) leaves it: its variables, in another order, may give
+        // (`kimi-coding-cn` reads `kimi`'s) leaves it: its variables, in another order, may give
         // another region's key, and then the route is dropped.
         let mut taken = vec![self
             .slug_entry(&provider)
@@ -237,15 +236,22 @@ impl Chat {
                             let slug = route_provider.trim();
                             let canonical = canonical_provider_id(slug);
                             let profile = canonical_provider_profile_id(slug);
-                            let serving: Vec<&String> = config
-                                .llm_providers
-                                .keys()
-                                .filter(|n| {
-                                    canonical_provider_id(n) == canonical
-                                        || profile.is_some()
-                                            && canonical_provider_profile_id(n) == profile
-                                })
-                                .collect();
+                            let serving: Vec<&String> = if is_minimax(slug) {
+                                // The agent loop has its own rule for these names.
+                                minimax_entry(config.llm_providers.keys(), slug)
+                                    .into_iter()
+                                    .collect()
+                            } else {
+                                config
+                                    .llm_providers
+                                    .keys()
+                                    .filter(|n| {
+                                        canonical_provider_id(n) == canonical
+                                            || profile.is_some()
+                                                && canonical_provider_profile_id(n) == profile
+                                    })
+                                    .collect()
+                            };
                             let keep = match serving.as_slice() {
                                 [] => {
                                     key_vars(slug).into_iter().flatten().find_map(env_value)
@@ -272,7 +278,7 @@ impl Chat {
                         .is_some_and(|c| c.api_key.as_deref() != Some(key.as_str()))
                     {
                         // The route's entry holds a key set here first: with another key
-                        // (`minimax`'s for a `minimax-cn` route), the route would send that one.
+                        // (`kimi`'s for a `kimi-coding-cn` route), the route would send that one.
                         // A route whose entry was taken out follows the first route to it.
                         drop_route(config.to_mut(), route);
                     }
@@ -294,6 +300,10 @@ impl Chat {
             .is_some_and(|var| keys.value(var) != env_value(var));
         if stale {
             config.to_mut().smart_model_routing.cheap_model = None;
+        }
+        let rule = hermes_config::files_allow_cloud(self.home());
+        if config.safety.allows_cloud() != rule {
+            config.to_mut().safety.hold(rule);
         }
         Ok(config)
     }
@@ -464,8 +474,15 @@ impl Chat {
         // gained since takes over at the next restart. Any entry a turn may pick for `slug` counts.
         let trimmed = slug.trim();
         let runtime = hermes_provider_runtime::normalize_runtime_provider_name(trimmed);
+        let picked = |name: &str| {
+            if is_minimax(trimmed) {
+                canonical_provider_id(name) == canonical_provider_id(trimmed)
+            } else {
+                name.eq_ignore_ascii_case(trimmed) || name.eq_ignore_ascii_case(&runtime)
+            }
+        };
         if managed_keys.iter().any(|(name, key, env)| {
-            (name.eq_ignore_ascii_case(trimmed) || name.eq_ignore_ascii_case(&runtime))
+            picked(name)
                 && (sets_key(key, texts.get(name).map(String::as_str), vars)
                     || env.as_deref().is_some_and(|env| !vars.contains(&env)))
         }) {
@@ -551,6 +568,9 @@ impl Chat {
             ));
         }
         let _write = env_write();
+        // Before the write: a tool may read the file at once, and a write that fails may still
+        // have replaced it.
+        hermes_core::secret_values::register(var, key);
         set_env_file_value(&self.home.join(".env"), var, Some(key)).map_err(|_| {
             (
                 SAVE_FAILED,
@@ -609,18 +629,21 @@ impl Chat {
     /// managed `.env` last, names compared as [`env_name_key`]); the number changed. A key this
     /// gateway has seen in the home `.env` and now gone from it and from what a reload reads is
     /// removed, as upstream removes a known key gone from a readable home `.env`, or takes the
-    /// value a fresh start would give it from the shell or the project `.env` (upstream drops
-    /// it); one only the shell or the project `.env` set stays. Other variables and a value
-    /// that would not read back as itself take effect at the next start.
+    /// value a fresh start would give it from the shell or, if start-up loads one, the project
+    /// `.env` (upstream drops it); one only the shell or the project `.env` set stays. Other
+    /// variables and a value that would not read back as itself take effect at the next start. A
+    /// home `.env` that cannot be read, or is over the size limit, changes nothing: its names
+    /// could not be recorded, so a key it set could never be removed.
     fn reload_env(&self) -> usize {
         let _write = env_write();
-        let home_names = home_env_names(&self.home);
-        // After the read that sanitises the project file, as at start-up.
+        let Some(home_names) = home_env_names(&self.home) else {
+            return 0;
+        };
         let values: HashMap<String, String> = dotenv_values_in(&self.home)
             .into_iter()
             .map(|(name, value)| (env_name_key(&name), value))
             .collect();
-        let project = env_file_values(Path::new(PROJECT));
+        let project = project_env_values(&self.home);
         let changed = self
             .key_variables()
             .iter()
@@ -631,15 +654,13 @@ impl Chat {
                 // Gone from the home `.env`, or read only as a value that would not read back
                 // as itself: what a fresh start would read.
                 _ => {
-                    home_names
-                        .as_ref()
-                        .is_some_and(|names| !names.contains(&env_name_key(var)))
+                    !home_names.contains(&env_name_key(var))
                         && self.keys.came_from_home_file(var)
                         && self.keys.drop_home_value(var, project.as_ref())
                 }
             })
             .count();
-        self.keys.saw_in_home_file(home_names.unwrap_or_default());
+        self.keys.saw_in_home_file(home_names);
         if changed > 0 {
             self.catalog_watchers
                 .notify(self.replay_epoch(), "env_reloaded", None, Some(changed));

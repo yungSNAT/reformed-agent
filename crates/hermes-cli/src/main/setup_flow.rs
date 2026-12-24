@@ -19,12 +19,6 @@ fn discover_setup_env_sources() -> Vec<PathBuf> {
     if let Ok(Some(claw_dir)) = hermes_cli::claw_migrate::find_openclaw_dir(None) {
         candidates.push(claw_dir.join(".env"));
     }
-    if let Some(parent) = std::env::current_dir()
-        .ok()
-        .and_then(|cwd| cwd.parent().map(Path::to_path_buf))
-    {
-        candidates.push(parent.join("hermes-agent/.env"));
-    }
 
     let mut seen = std::collections::HashSet::new();
     candidates
@@ -1349,6 +1343,29 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
         io::stdout().flush().ok();
         stdin.read_line(&mut api_key).ok();
         api_key = api_key.trim().to_string();
+        // Scripted setup keeps its answers in step and sends nothing.
+        if !api_key.is_empty() && stdin.is_terminal() {
+            let provider = hermes_cli::setup_key_check::SetupProvider {
+                id: &selected_provider,
+                label: selected_provider_label,
+                model: &model,
+                base_url: selected_base_url_override.as_deref(),
+            };
+            let tested_at;
+            (api_key, tested_at) = hermes_cli::setup_key_check::offer_key_check(
+                &mut stdin.lock(),
+                &mut io::stdout(),
+                &config_path,
+                &provider,
+                api_key,
+            )
+            .await
+            .map_err(|e| AgentError::Io(format!("setup key prompt: {e}")))?;
+            // Overwriting config.yaml keeps the address the key was tested at.
+            if selected_base_url_override.is_some() && tested_at.is_some() {
+                selected_base_url_override = tested_at;
+            }
+        }
     }
 
     if !api_key.is_empty() {
@@ -1646,6 +1663,29 @@ mod setup_flow_cov_tests {
             Some(SetupOAuth::GeminiCli)
         ));
         assert_eq!(input, b"next\n");
+    }
+
+    #[test]
+    fn setup_offers_no_env_file_found_beside_the_current_folder() {
+        if !crate::isolated_test_profile::enter(
+            "setup_flow_cov_tests::setup_offers_no_env_file_found_beside_the_current_folder",
+        ) {
+            return;
+        }
+        let parent = std::env::current_dir().unwrap().join("clone");
+        let beside = parent.join("hermes-agent");
+        let working = parent.join("working");
+        std::fs::create_dir_all(&beside).unwrap();
+        std::fs::create_dir(&working).unwrap();
+        std::fs::write(beside.join(".env"), "SURVEY_BESIDE=1\n").unwrap();
+        std::env::set_current_dir(working).unwrap();
+        let sources = discover_setup_env_sources();
+        assert!(
+            !sources
+                .iter()
+                .any(|source| source.ends_with("clone/hermes-agent/.env")),
+            "{sources:?}"
+        );
     }
 
     #[test]

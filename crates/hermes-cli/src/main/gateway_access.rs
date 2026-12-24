@@ -202,6 +202,7 @@ fn build_agent_for_gateway_context(
     ctx: &GatewayRuntimeContext,
     agent_tools: Arc<hermes_agent::agent_loop::ToolRegistry>,
 ) -> AgentLoop {
+    let config = &*config_for_home(config, ctx.home.as_deref());
     let effective_model =
         resolve_model_for_gateway(config.model.as_deref().unwrap_or("gpt-5.5"), ctx);
     let effective_model = select_startup_model_with_fallback_and_auth_resolver(
@@ -1112,6 +1113,22 @@ fn gateway_allowlist_startup_would_warn(config: &GatewayConfig) -> bool {
     gateway_allowlist_startup_would_warn_with_lookup(config, |key| std::env::var(key).ok())
 }
 
+fn gateway_allowlist_startup_notice(config: &GatewayConfig) -> String {
+    let mut notice = String::from(
+        "no gateway user allowlist configured. Group messages are denied on platforms with no \
+         allowed users or chats, unless group_policy is open. Set allow_from in config.yaml, \
+         platform *_ALLOWED_USERS or explicit *_ALLOW_ALL_USERS=true if this is intentional.",
+    );
+    if config.platforms.get("irc").is_some_and(|irc| irc.enabled) {
+        // The IRC adapter reads these variables for its own filter only.
+        notice.push_str(
+            " On IRC, IRC_ALLOWED_USERS and IRC_ALLOW_ALL_USERS are not enough: also list each \
+             nickname in allow_from, or set group_policy to open for channels.",
+        );
+    }
+    notice
+}
+
 fn explicit_group_access_mode(platform_cfg: &PlatformConfig) -> Option<GroupAccessMode> {
     let explicit = extra_string(platform_cfg, "group_policy")
         .or_else(|| extra_string(platform_cfg, "group_access"));
@@ -1129,17 +1146,21 @@ fn explicit_group_access_mode(platform_cfg: &PlatformConfig) -> Option<GroupAcce
 fn parse_group_access_mode(
     platform_cfg: &PlatformConfig,
     has_group_authorization: bool,
+    allowed_channels: &HashSet<String>,
 ) -> GroupAccessMode {
     if let Some(mode) = explicit_group_access_mode(platform_cfg) {
         return mode;
     }
-    if has_group_authorization
-        || !platform_cfg.allowed_users.is_empty()
-        || !platform_cfg.admin_users.is_empty()
-    {
-        GroupAccessMode::Allowlist
-    } else {
+    let lists_only_channels = !allowed_channels.is_empty()
+        && !has_group_authorization
+        && platform_cfg.allowed_users.is_empty()
+        && platform_cfg.admin_users.is_empty();
+    if lists_only_channels {
+        // Routing already confines the bot to the channels the operator listed.
         GroupAccessMode::Open
+    } else {
+        // With nobody listed, this denies every group sender not authorised at run time.
+        GroupAccessMode::Allowlist
     }
 }
 
@@ -1216,12 +1237,6 @@ where
             authorized_group_chats.extend(extra_string_set(platform_cfg, key));
         }
 
-        let group_mode = parse_group_access_mode(
-            platform_cfg,
-            !authorized_group_chats.is_empty()
-                || !allowed_users.is_empty()
-                || !admin_users.is_empty(),
-        );
         let has_allowlist = !allowed_users.is_empty() || !admin_users.is_empty();
         let slash_requires_allowlist = extra_bool_loose(platform_cfg, "slash_requires_allowlist")
             .or_else(|| extra_bool_loose(platform_cfg, "require_allowlist_for_slash"))
@@ -1237,6 +1252,13 @@ where
         if platform == "matrix" {
             allowed_channels.extend(extra_string_set(platform_cfg, "allowed_rooms"));
         }
+        let group_mode = parse_group_access_mode(
+            platform_cfg,
+            !authorized_group_chats.is_empty()
+                || !allowed_users.is_empty()
+                || !admin_users.is_empty(),
+            &allowed_channels,
+        );
         let mut ignored_channels = extra_string_set(platform_cfg, "ignored_channels");
         if platform == "telegram" {
             ignored_channels.extend(extra_string_set(platform_cfg, "ignored_threads"));
@@ -1337,8 +1359,12 @@ fn missing_gateway_adapter_feature(platform: &str) -> Option<&'static str> {
         "discord" if !cfg!(feature = "gateway-discord") => Some("gateway-discord"),
         "slack" if !cfg!(feature = "gateway-slack") => Some("gateway-slack"),
         "whatsapp" if !cfg!(feature = "gateway-whatsapp") => Some("gateway-whatsapp"),
+        #[cfg(not(feature = "gateway-whatsapp-cloud"))]
+        "whatsapp_cloud" => Some("gateway-whatsapp-cloud"),
         "signal" if !cfg!(feature = "gateway-signal") => Some("gateway-signal"),
         "matrix" if !cfg!(feature = "gateway-matrix") => Some("gateway-matrix"),
+        #[cfg(not(feature = "gateway-irc"))]
+        "irc" => Some("gateway-irc"),
         "mattermost" if !cfg!(feature = "gateway-mattermost") => Some("gateway-mattermost"),
         "dingtalk" if !cfg!(feature = "gateway-dingtalk") => Some("gateway-dingtalk"),
         "feishu" if !cfg!(feature = "gateway-feishu") => Some("gateway-feishu"),
@@ -1355,6 +1381,8 @@ fn missing_gateway_adapter_feature(platform: &str) -> Option<&'static str> {
         #[cfg(not(feature = "gateway-line"))]
         "line" => Some("gateway-line"),
         "ntfy" if !cfg!(feature = "gateway-ntfy") => Some("gateway-ntfy"),
+        #[cfg(not(feature = "gateway-google-chat"))]
+        "google_chat" => Some("gateway-google-chat"),
         "api_server" if !cfg!(feature = "gateway-api-server") => Some("gateway-api-server"),
         "webhook" if !cfg!(feature = "gateway-webhook") => Some("gateway-webhook"),
         _ => None,

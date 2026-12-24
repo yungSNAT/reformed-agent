@@ -99,6 +99,8 @@ pub enum MessageType {
     Unsupported,
 }
 
+const FORWARDED_KEY: &str = "is_forwarded";
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct MessageEvent {
     pub text: String,
@@ -117,6 +119,16 @@ impl MessageEvent {
             message_id: None,
             metadata: BTreeMap::new(),
         }
+    }
+
+    /// Record that the user forwarded this text, so a replay does not run it.
+    pub(crate) fn mark_forwarded(&mut self) {
+        self.metadata
+            .insert(FORWARDED_KEY.to_string(), Value::Bool(true));
+    }
+
+    pub(crate) fn is_forwarded(&self) -> bool {
+        self.metadata.contains_key(FORWARDED_KEY)
     }
 
     pub fn is_command(&self) -> bool {
@@ -854,7 +866,7 @@ impl BusySessionCoordinator {
     fn handle_active_queued_at(
         &mut self,
         session_key: &str,
-        queued: QueuedEvent,
+        mut queued: QueuedEvent,
         mode: BusyInputMode,
         now: Instant,
     ) -> BusyMessageDecision {
@@ -875,6 +887,12 @@ impl BusySessionCoordinator {
                     return self.queue_with_ack(session_key, queued, now);
                 }
                 if let Some(active) = self.active.get_mut(session_key) {
+                    // Undelivered steers join into one text, so a forwarded part marks it all.
+                    if let Some(earlier) = &active.steered {
+                        if earlier.event.is_forwarded() {
+                            queued.event.mark_forwarded();
+                        }
+                    }
                     active.steered = Some(queued);
                 }
                 BusyMessageDecision {
@@ -1053,6 +1071,35 @@ mod tests {
         assert_eq!(next.source, source("10"));
         assert_eq!(coord.pending(&key).unwrap().text, "queued");
         assert!(control.leftover_steer.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn steers_joined_with_forwarded_text_stay_marked_as_forwarded() {
+        let mut forwarded = event("/stop", "10");
+        forwarded.mark_forwarded();
+        for (first, joined_is_forwarded) in [(forwarded, true), (event("use tabs", "10"), false)] {
+            let mut coord = BusySessionCoordinator::default();
+            let key = build_session_key(&source("10"));
+            let control = Arc::new(MockControl {
+                steer_accepts: true,
+                ..MockControl::default()
+            });
+            coord.mark_active(&key, Some(control.clone()));
+            *control.leftover_steer.lock().unwrap() = Some(format!("{}\nhello", first.text));
+            coord.handle_active_queued_at(
+                &key,
+                QueuedEvent {
+                    event: first,
+                    origin_generation: None,
+                },
+                BusyInputMode::Steer,
+                Instant::now(),
+            );
+            coord.handle_busy_message(&key, event("hello", "10"), BusyInputMode::Steer);
+
+            let next = coord.finish(&key, ProcessingOutcome::Success).unwrap();
+            assert_eq!(next.is_forwarded(), joined_is_forwarded, "{}", next.text);
+        }
     }
 
     #[test]

@@ -32,12 +32,16 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures::StreamExt;
 use hermes_agent::agent_loop::ToolRegistry as AgentToolRegistry;
+use hermes_agent::local_policy::{config_for_home, CloudEscalationPolicy};
+use hermes_agent::provider_profiles::{is_minimax, resolve_api_key_literal_or_env_ref};
 use hermes_agent::session_persistence::{persist_gateway_result, SessionPersistence};
 use hermes_agent::smart_model_routing::ApiMode;
 use hermes_agent::{
-    build_auxiliary_client_with_main_runtime, run_oneshot_with_client, AgentConfig, AgentLoop,
-    AuxiliaryConfig, AuxiliaryMainRuntime, OneShotError, OneShotRequest,
+    build_auxiliary_client_with_main_runtime, build_auxiliary_client_with_provider,
+    run_oneshot_with_client, AgentConfig, AgentLoop, AuxiliaryClient, AuxiliaryConfig,
+    AuxiliaryMainRuntime, OneShotError, OneShotRequest,
 };
+use hermes_config::managed_policy::{load_managed_policy, ManagedPolicy, ManagedPolicyError};
 use hermes_config::GatewayConfig;
 use hermes_core::errors::GatewayError;
 use hermes_core::traits::{ParseMode, PlatformAdapter};
@@ -45,7 +49,9 @@ use hermes_core::{AgentError, LlmProvider, Message, MessageRole, StreamChunk};
 use hermes_gateway::gateway::{GatewayConfig as RuntimeGatewayConfig, IncomingMessage};
 use hermes_gateway::{DmManager, Gateway, GatewayRuntimeContext, SessionManager};
 use hermes_provider_runtime::{
-    build_provider as build_runtime_provider, select_startup_model_with_fallback,
+    active_llm_provider_config, build_provider as build_runtime_provider,
+    provider_runtime_diagnostic, resolve_provider_and_model, select_startup_model_with_fallback,
+    validate_cloud_escalation, validate_zdr_provider, ProviderRuntimeDiagnostic, ZdrPolicy,
 };
 use hermes_tools::ToolRegistry;
 use serde::{Deserialize, Serialize};
@@ -668,7 +674,31 @@ fn rpc_harness_autonomy_payload(params: &Value) -> Value {
     .expect("autonomy is a built-in cockpit action")
 }
 
-fn main_runtime_from_model(model: Option<String>) -> Option<AuxiliaryMainRuntime> {
+/// Whether the cloud and data retention limits, with those of the `managed` policy, let a turn use
+/// `target`. A policy that cannot be read allows nothing.
+fn turn_limits_allow(
+    managed: Result<Option<ManagedPolicy>, ManagedPolicyError>,
+    target: &ProviderRuntimeDiagnostic,
+) -> bool {
+    let Ok(managed) = managed else {
+        return false;
+    };
+    let provider = target.requested_provider.as_str();
+    let runtime = target.runtime_provider.as_str();
+    let base_url = target.base_url.as_deref();
+    let cloud = CloudEscalationPolicy::effective(CloudEscalationPolicy::Allow);
+    let retention = ZdrPolicy::effective(managed.as_ref(), ZdrPolicy::Allow);
+    validate_cloud_escalation(cloud, provider, runtime, base_url).is_ok()
+        && validate_zdr_provider(retention, provider, runtime, base_url).is_ok()
+}
+
+/// The session's provider and model for helper calls. A MiniMax session also
+/// brings the key and address saved in its entry, which a turn uses before any
+/// environment variable, unless a limit would stop that turn.
+fn main_runtime_from_model(
+    config: &GatewayConfig,
+    model: Option<String>,
+) -> Option<AuxiliaryMainRuntime> {
     let model = model?;
     let (provider, model_part) = model.split_once(':')?;
     let provider = provider.trim();
@@ -676,7 +706,34 @@ fn main_runtime_from_model(model: Option<String>) -> Option<AuxiliaryMainRuntime
     if provider.is_empty() || model_part.is_empty() {
         return None;
     }
-    Some(AuxiliaryMainRuntime::new(provider, model_part))
+    let target = provider_runtime_diagnostic(config, &model);
+    let entry = if is_minimax(provider) && turn_limits_allow(load_managed_policy(), &target) {
+        active_llm_provider_config(config, provider, &target.runtime_provider)
+    } else {
+        None
+    };
+    Some(AuxiliaryMainRuntime {
+        base_url: entry.and_then(|entry| entry.base_url.clone()),
+        api_key: entry
+            .and_then(|entry| entry.api_key.as_deref())
+            .and_then(resolve_api_key_literal_or_env_ref),
+        api_key_env: entry.and_then(|entry| entry.api_key_env.clone()),
+        ..AuxiliaryMainRuntime::new(provider, model_part)
+    })
+}
+
+/// The client of a one-shot request. Where the cloud is forbidden it calls the main model alone,
+/// as the other candidates are cloud providers named by keys in the environment.
+fn oneshot_client(config: &GatewayConfig, model: Option<String>) -> AuxiliaryClient {
+    let rule = CloudEscalationPolicy::from_config(config).unwrap_or(CloudEscalationPolicy::Never);
+    let auxiliary = AuxiliaryConfig::default();
+    if CloudEscalationPolicy::effective(rule).is_never() {
+        let model = model.or_else(|| config.model.clone()).unwrap_or_default();
+        let provider = build_provider(config, &model);
+        let (_, model) = resolve_provider_and_model(config, &model);
+        return build_auxiliary_client_with_provider(auxiliary, &model, provider);
+    }
+    build_auxiliary_client_with_main_runtime(auxiliary, main_runtime_from_model(config, model)).0
 }
 
 async fn exec_rpc(
@@ -741,17 +798,18 @@ async fn exec_rpc(
             let session_id = rpc_param_str(&params, "session_id")
                 .or_else(|| rpc_param_str(&params, "session_key"));
             let user_id = http_user_id(rpc_param_str(&params, "user_id"));
-            let main_runtime = match session_id.as_deref() {
-                Some(session_id) => main_runtime_from_model(
-                    state
-                        .gateway
-                        .effective_model_for_session(HTTP_PLATFORM, session_id, &user_id)
+            let gateway = &state.gateway;
+            let (model, home) = match session_id.as_deref() {
+                Some(id) => (
+                    gateway
+                        .effective_model_for_session(HTTP_PLATFORM, id, &user_id)
                         .await,
+                    gateway.home_for_session(HTTP_PLATFORM, id, &user_id).await,
                 ),
-                None => main_runtime_from_model(state.config.model.clone()),
+                None => (state.config.model.clone(), None),
             };
-            let (client, _summary) =
-                build_auxiliary_client_with_main_runtime(AuxiliaryConfig::default(), main_runtime);
+            let config = config_for_home(&state.config, home.as_deref());
+            let client = oneshot_client(&config, model);
             let request = OneShotRequest {
                 instructions,
                 user_input,
@@ -975,6 +1033,8 @@ pub fn build_agent_config(config: &GatewayConfig, model: &str) -> AgentConfig {
         harness_profile: config.harness.profile,
         turn_resource_meter: config.display.turn_resource_meter,
         prompt_caching: config.prompt_caching,
+        cloud_escalation: CloudEscalationPolicy::from_config(config)
+            .unwrap_or(CloudEscalationPolicy::Never),
         ..AgentConfig::default()
     }
 }
@@ -1027,6 +1087,7 @@ fn build_agent_for_gateway_context(
     ctx: &GatewayRuntimeContext,
     agent_tools: Arc<hermes_agent::agent_loop::ToolRegistry>,
 ) -> AgentLoop {
+    let config = &*config_for_home(config, ctx.home.as_deref());
     let effective_model =
         resolve_model_for_gateway(config.model.as_deref().unwrap_or("dynamic"), ctx);
     let effective_model =
@@ -1073,9 +1134,11 @@ fn finish_gateway_run(
         GatewayError::Platform(e.to_string())
     })?;
     ctx.add_session_spent_usd(result.session_cost_usd);
+    let (session_key, conversation) = ctx.stored_session();
     persist_gateway_result(
         ctx.home.as_deref().or(config.home_dir.as_deref()),
-        &ctx.session_key,
+        session_key,
+        conversation,
         &result,
         &agent.config.model,
         &ctx.platform,
@@ -1148,6 +1211,99 @@ mod tests {
         for (alias, canonical, base_url) in cases {
             assert_eq!(normalize_runtime_provider_name(alias), canonical);
             assert_eq!(provider_default_base_url(canonical), Some(base_url));
+        }
+    }
+
+    /// A key, its variable and an address saved for each of `names`.
+    fn config_with_saved_keys(names: &[&str]) -> GatewayConfig {
+        let mut config = GatewayConfig::default();
+        for name in names {
+            config.llm_providers.insert(
+                name.to_string(),
+                LlmProviderConfig {
+                    api_key: Some(format!("{name}-key")),
+                    api_key_env: Some(format!("{name}-key-env")),
+                    base_url: Some(format!("https://{name}.example/anthropic")),
+                    ..Default::default()
+                },
+            );
+        }
+        config
+    }
+
+    #[test]
+    fn helper_calls_leave_other_providers_saved_entries_alone() {
+        let names = ["kimi-coding-cn", "qwen", "gemini", "anthropic"];
+        let config = config_with_saved_keys(&names);
+        for provider in names {
+            assert_eq!(
+                main_runtime_from_model(&config, Some(format!("{provider}:some-model"))),
+                Some(AuxiliaryMainRuntime::new(provider, "some-model"))
+            );
+        }
+    }
+
+    #[test]
+    fn helper_calls_never_use_a_saved_key_that_a_limit_keeps_from_a_turn() {
+        const CHILD: &str = "HERMES_HTTP_TEST_HELPER_KEY_LIMIT";
+        if std::env::var_os(CHILD).is_some() {
+            let config = config_with_saved_keys(&["minimax", "minimax-cn"]);
+            for provider in ["minimax", "minimax-cn"] {
+                assert_eq!(
+                    main_runtime_from_model(&config, Some(format!("{provider}:MiniMax-M3"))),
+                    Some(AuxiliaryMainRuntime::new(provider, "MiniMax-M3"))
+                );
+            }
+            return;
+        }
+
+        // The limits are process-wide variables, so each runs in its own process.
+        let qualified = concat!(
+            module_path!(),
+            "::helper_calls_never_use_a_saved_key_that_a_limit_keeps_from_a_turn"
+        );
+        let (_, name) = qualified.split_once("::").unwrap();
+        for (limit, value) in [
+            ("HERMES_CLOUD_ESCALATION", "never"),
+            ("HERMES_REQUIRE_ZDR", "1"),
+        ] {
+            let run = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", name])
+                .env_remove("HERMES_CLOUD_ESCALATION")
+                .env_remove("HERMES_REQUIRE_ZDR")
+                .env(CHILD, "1")
+                .env(limit, value)
+                .output()
+                .unwrap();
+            let passed = String::from_utf8_lossy(&run.stdout).contains("1 passed");
+            assert!(run.status.success() && passed, "{limit}: {run:?}");
+        }
+    }
+
+    #[test]
+    fn a_policy_that_cannot_be_read_keeps_a_saved_key_from_helper_calls() {
+        let config = config_with_saved_keys(&["minimax"]);
+        let target = provider_runtime_diagnostic(&config, "minimax:MiniMax-M3");
+        let broken = ManagedPolicyError::InvalidJson("broken".into());
+
+        assert!(turn_limits_allow(Ok(None), &target));
+        assert!(!turn_limits_allow(Err(broken), &target));
+    }
+
+    #[test]
+    fn helper_calls_use_the_key_and_address_saved_for_the_model() {
+        let config = config_with_saved_keys(&["minimax", "minimax-cn"]);
+
+        for (provider, saved) in [("minimax", "minimax"), ("minimax_cn", "minimax-cn")] {
+            assert_eq!(
+                main_runtime_from_model(&config, Some(format!("{provider}:MiniMax-M3"))),
+                Some(
+                    AuxiliaryMainRuntime::new(provider, "MiniMax-M3")
+                        .with_api_key(format!("{saved}-key"))
+                        .with_api_key_env(format!("{saved}-key-env"))
+                        .with_base_url(format!("https://{saved}.example/anthropic"))
+                )
+            );
         }
     }
 

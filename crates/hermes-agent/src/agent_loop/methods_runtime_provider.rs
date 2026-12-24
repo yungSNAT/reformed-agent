@@ -85,8 +85,14 @@ impl AgentLoop {
         if provider.is_empty() {
             return None;
         }
-        let canonical = hermes_core::providers::canonical_provider_id(provider);
         let profile = crate::provider_profiles::canonical_provider_profile_id(provider);
+        // The MiniMax names share a profile, but each service has its own keys.
+        if profile == Some("minimax") {
+            let entries = &self.config.runtime_providers;
+            return crate::provider_profiles::minimax_entry(entries.keys(), provider)
+                .and_then(|name| entries.get(name));
+        }
+        let canonical = hermes_core::providers::canonical_provider_id(provider);
         self.runtime_provider_config_direct(provider, canonical.as_str(), profile)
             .or_else(|| self.runtime_provider_config_scan(provider, canonical.as_str(), profile))
     }
@@ -386,6 +392,9 @@ impl AgentLoop {
         &self,
         req: RuntimeProviderBuildRequest<'_>,
     ) -> Result<Arc<dyn LlmProvider>, AgentError> {
+        if CloudEscalationPolicy::effective(self.config.cloud_escalation).is_never() {
+            return self.build_local_runtime_provider(&req);
+        }
         if delegation_origin::is_vertex_provider(req.provider) {
             return Ok(self.build_vertex_runtime_provider(req.provider, req.model_name));
         }
@@ -427,6 +436,59 @@ impl AgentLoop {
             credential_pool: req.credential_pool,
             credential_policy: req.credential_policy,
         }))
+    }
+
+    /// [`Self::build_runtime_provider`] where the cloud is forbidden: a model on this computer,
+    /// reached with no proxy and no redirect.
+    ///
+    /// # Errors
+    ///
+    /// Fails for any other endpoint, so that the caller skips the route.
+    fn build_local_runtime_provider(
+        &self,
+        req: &RuntimeProviderBuildRequest<'_>,
+    ) -> Result<Arc<dyn LlmProvider>, AgentError> {
+        let provider = req.provider;
+        let runtime = crate::provider_profiles::normalize_runtime_provider_name(provider);
+        let base_url = self.resolve_runtime_base_url(provider, req.route_base_url);
+        let never = CloudEscalationPolicy::Never;
+        validate_cloud_escalation(never, provider, &runtime, base_url.as_deref())
+            .map_err(AgentError::Config)?;
+        let Some(url) = base_url.filter(|url| is_strict_loopback_url(url)) else {
+            return Err(AgentError::Config(format!(
+                "cloud escalation blocked by policy (cloud_escalation=never): provider '{provider}' has no local endpoint"
+            )));
+        };
+        let api_key = self
+            .resolve_runtime_api_key_for_policy(
+                provider,
+                req.api_key_env_override,
+                req.explicit_api_key,
+                req.credential_policy,
+            )
+            .map_or_else(|| "local-no-key".to_owned(), |(key, _)| key);
+        let model = crate::model_normalize::normalize_model_for_provider(req.model_name, provider);
+        let model = Self::runtime_wire_model_for_provider(provider, &model);
+        let timeout = self.resolve_runtime_request_timeout_seconds(provider);
+        if runtime == "anthropic" {
+            let mut p = AnthropicProvider::new(&api_key)
+                .with_model(model.as_str())
+                .with_optional_request_timeout_seconds(timeout)
+                .with_base_url(url)
+                .with_transport_policy(HttpTransportPolicy::LocalOnly)?;
+            if let Some(pool) = req.credential_pool {
+                p = p.with_credential_pool(pool.clone());
+            }
+            return Ok(Arc::new(p));
+        }
+        let mut p = GenericProvider::new(url, &api_key, model.as_str())
+            .with_optional_request_timeout_seconds(timeout)
+            .with_provider_profile(provider)
+            .with_transport_policy(HttpTransportPolicy::LocalOnly)?;
+        if let Some(pool) = req.credential_pool {
+            p = p.with_credential_pool(pool.clone());
+        }
+        Ok(Arc::new(p))
     }
 
     pub(crate) fn build_delegation_runtime_provider(

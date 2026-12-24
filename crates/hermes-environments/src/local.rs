@@ -20,6 +20,7 @@ use hermes_core::{subprocess::CommandNoWindowExt, AgentError, CommandOutput, Ter
 
 #[cfg(target_os = "macos")]
 mod macos_pty;
+pub mod piped;
 pub mod process_tree;
 use process_tree::ProcessTree;
 
@@ -1330,4 +1331,4 @@ impl TerminalBackend for LocalBackend {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

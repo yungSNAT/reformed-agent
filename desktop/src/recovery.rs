@@ -5,6 +5,8 @@
 //! that submission and never sends the prompt again: the gateway is authoritative for the
 //! outcome. A turn whose outcome is unknown stays recorded until the user dismisses its notice,
 //! and no new turn is recorded or sent over it.
+//! Private and shared gateways each have their own record. If both exist, the second is reported
+//! on the next connect.
 
 mod assess;
 mod platform;
@@ -41,19 +43,20 @@ const MAX_ID_BYTES: usize = 128;
 /// How many completions in the session are remembered before the acknowledgement arrives.
 const EARLY_COMPLETIONS: usize = 8;
 
-const READ_ERROR: &str = "Could not verify the previous turn. A tool may already have run. \
-                          Check the saved turn in this profile before reconnecting.";
-const RESUME_ERROR: &str = "Could not confirm the previous session. A tool may already have \
+const READ_ERROR: &str = "Could not check the previous reply. A tool may already have run. \
+                          Open the chat and check what happened before you connect again.";
+const RESUME_ERROR: &str = "Could not check the previous chat. A tool may already have \
                             run. Reconnect to check again.";
-const UNKNOWN: &str = "Delivery unknown. A tool may already have run.";
-const INTERRUPTED: &str = "The previous turn was interrupted. A tool may already have run.";
-const FAILED: &str = "The previous turn failed. A tool may already have run.";
-const UNSAVED: &str = "The previous turn finished, but its reply was not saved.";
-const SAVE_ERROR: &str = "Could not record the turn. Check the profile folder before sending.";
-const HELD_ERROR: &str =
-    "Wait for the previous turn to finish, or dismiss its notice, before sending another.";
-const WAITING: &str = "Sending resumes when the previous turn finishes.";
-const KEPT: &str = "Sending waits whilst this turn's record exists: ";
+const UNKNOWN: &str = "The app could not tell whether your last message arrived. A tool may already have run. \
+                       Check the chat before you send the message again.";
+const INTERRUPTED: &str = "The previous reply was interrupted. A tool may already have run.";
+const FAILED: &str = "The previous reply failed. A tool may already have run.";
+const UNSAVED: &str = "The previous reply finished but was not saved.";
+const SAVE_ERROR: &str = "The message was not sent because the app could not write to the profile folder. Check the folder, then try again.";
+const HELD_ERROR: &str = "Wait for the previous reply to finish, or dismiss its notice, before you send another message.";
+const WAITING: &str = "You can send again when the previous reply finishes.";
+const PAUSED: &str = "The app will check the previous reply when it connects again.";
+const KEPT: &str = "You cannot send a message whilst this file exists: ";
 
 /// The recovery notice as the window shows it, and whether Dismiss can clear it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -139,6 +142,19 @@ impl Target {
     }
 }
 
+/// This window's record, or else one that a window left under the other kind of gateway. Only 1
+/// of the 2 kinds can serve a profile at a time, so no other window answers for that turn.
+fn saved_for(state: &AppState) -> Option<(Target, Saved)> {
+    let own = Target::for_state(state)?;
+    let saved = read_saved(&own);
+    if !matches!(saved, Saved::Absent) {
+        return Some((own, saved));
+    }
+    let other = Target::new(&state.home_dir()?, !own.shared);
+    let saved = read_saved(&other);
+    Some((other, saved))
+}
+
 enum Saved {
     Absent,
     Valid { record: TurnRecord, bytes: Vec<u8> },
@@ -213,6 +229,12 @@ struct Held {
     completed: Vec<String>,
 }
 
+impl Held {
+    fn is_live(&self, submission_id: &str) -> bool {
+        self.live && self.submission_id.as_deref() == Some(submission_id)
+    }
+}
+
 /// Clears the held record. A record that changed on disk stays held, so nothing is sent over it.
 fn retire(held: &mut Option<Held>) {
     let cleared = held.as_ref().is_none_or(|turn| {
@@ -253,7 +275,7 @@ impl TurnLedger {
     }
 
     /// The notice's lines, and why sending waits whilst a record is held.
-    pub(crate) fn view(&self) -> RecoveryView {
+    pub(crate) fn view(&self, connected: bool) -> RecoveryView {
         let held = self.lock();
         let mut lines = self
             .shown()
@@ -261,7 +283,7 @@ impl TurnLedger {
             .map_or_else(Vec::new, RecoveryNotice::lines);
         let dismissible = match held.as_ref() {
             Some(turn) if turn.live => {
-                lines.push(WAITING.to_owned());
+                lines.push(if connected { WAITING } else { PAUSED }.to_owned());
                 false
             }
             Some(turn) => {
@@ -316,10 +338,7 @@ impl TurnLedger {
     /// the outcome unknown, so the record stays.
     pub(crate) fn settle_submit(&self, submission_id: &str, reply: &Result<Value, RpcError>) {
         let mut held = self.lock();
-        let Some(turn) = held
-            .as_mut()
-            .filter(|turn| turn.live && turn.submission_id.as_deref() == Some(submission_id))
-        else {
+        let Some(turn) = held.as_mut().filter(|turn| turn.is_live(submission_id)) else {
             return;
         };
         let settled = match reply {
@@ -334,6 +353,60 @@ impl TurnLedger {
         if settled {
             retire(&mut held);
         }
+    }
+
+    /// Asks about a message that the gateway did not accept in time, on the connection that sent
+    /// it, and returns the acknowledgement when the gateway holds the message. Without an
+    /// admission, nothing that arrives could finish its turn.
+    pub(crate) async fn check_unanswered(
+        &self,
+        client: &RpcClient,
+        session_id: String,
+        submission_id: String,
+    ) -> Option<Value> {
+        let params = json!({ "session_id": session_id, "submission_id": submission_id });
+        let reply = client.request::<Value>("session.resume", params).await;
+        if matches!(reply, Err(RpcError::Closed)) {
+            // The next connection asks again.
+            return None;
+        }
+        let epoch = client.replay_epoch();
+        let sent = TurnRecord {
+            profile: String::new(),
+            session_id,
+            submission_id,
+            gateway_epoch: Some(epoch.to_owned()),
+        };
+        self.settle_unanswered(&sent, assess::classify(&sent, reply, epoch).0)
+    }
+
+    /// A turn that the gateway knows goes on as if it had been accepted in time, and the notice
+    /// says when its reply failed or was not saved. For any other turn, the notice says that the
+    /// outcome is unknown, and Dismiss clears it.
+    fn settle_unanswered(&self, sent: &TurnRecord, outcome: Outcome) -> Option<Value> {
+        let ack = match outcome.running_admission() {
+            Some(id) => json!({ "status": "started", "admission_id": id }),
+            None if outcome.is_settled() => {
+                if let Some(notice) = notice_for(outcome) {
+                    *self.shown() = Some(notice);
+                }
+                json!({ "status": "terminal" })
+            }
+            None => {
+                let mut held = self.lock();
+                if let Some(turn) = held
+                    .as_mut()
+                    .filter(|turn| turn.is_live(&sent.submission_id))
+                {
+                    turn.live = false;
+                    *self.shown() = notice_for(Outcome::Unknown);
+                }
+                return None;
+            }
+        };
+        let ack = Ok(ack);
+        self.settle_submit(&sent.submission_id, &ack);
+        ack.ok()
     }
 
     /// Retires the record when its turn's `message.complete` arrives. Before the acknowledgement
@@ -386,15 +459,15 @@ impl TurnLedger {
         state: &AppState,
         client: &RpcClient,
     ) -> Option<SessionHistory> {
-        let target = Target::for_state(state)?;
-        let (record, bytes) = {
+        let (target, record, bytes) = {
             let mut held = self.lock();
-            match read_saved(&target) {
+            let (target, saved) = saved_for(state)?;
+            match saved {
                 Saved::Absent => {
                     *held = None;
                     return None;
                 }
-                Saved::Valid { record, bytes } => (record, bytes),
+                Saved::Valid { record, bytes } => (target, record, bytes),
                 Saved::Invalid { bytes } => {
                     return self.settle(
                         &mut held,

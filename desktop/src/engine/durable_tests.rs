@@ -25,6 +25,7 @@ use super::durable::is_admissions_lock_held;
 use super::durable::probe_durable_store;
 use super::durable::read_http_200;
 use super::launch::ADMISSIONS_LOCK_FILE;
+use super::launch_tests::CHILD_WAIT;
 use super::launch_tests::FastClock;
 use super::launch_tests::fake_engine_config;
 use super::supervisor::Outcome;
@@ -227,7 +228,7 @@ fn await_ready_ignores_premature_or_duplicate_events_and_times_out_on_store_init
     let store_timed_out = await_ready_noop(&mut child, Duration::from_millis(10), grace, &rx, 6);
     assert!(matches!(
         store_timed_out,
-        Err(Outcome::Exited(msg)) if msg.contains("initialize its prompt store")
+        Err(Outcome::Exited(msg)) if msg.contains("set up storage for your messages")
     ));
 }
 
@@ -253,7 +254,9 @@ fn await_ready_rejects_volatile_and_unready_durable_status() {
         .expect("volatile durable");
     let mut c1 = FakeChild::new(10);
     let r1 = await_ready_noop(&mut c1, Duration::from_secs(1), grace, &rx1, 1);
-    assert!(matches!(r1, Err(Outcome::Fatal(ref m)) if m.contains("durable prompt storage")));
+    assert!(
+        matches!(r1, Err(Outcome::Fatal(ref m)) if m.contains("safe storage for your messages"))
+    );
     assert!(c1.stopped);
 
     let (tx2, rx2) = channel();
@@ -290,7 +293,9 @@ fn await_ready_drains_queued_volatile_stop_and_close_after_durable_ack() {
         .expect("queued volatile on same run");
     let mut c3 = FakeChild::new(10);
     let r3 = await_ready_noop(&mut c3, Duration::from_secs(1), grace, &rx3, 3);
-    assert!(matches!(r3, Err(Outcome::Fatal(ref m)) if m.contains("durable prompt storage")));
+    assert!(
+        matches!(r3, Err(Outcome::Fatal(ref m)) if m.contains("safe storage for your messages"))
+    );
     assert!(c3.stopped);
 
     let (tx4, rx4) = channel();
@@ -336,7 +341,7 @@ fn supervisor_never_publishes_running_when_durable_store_probe_reports_volatile(
         }),
     );
 
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + CHILD_WAIT;
     let mut seen = Vec::new();
     let reason = loop {
         let left = deadline.saturating_duration_since(Instant::now());
@@ -346,6 +351,6 @@ fn supervisor_never_publishes_running_when_durable_store_probe_reports_volatile(
             break reason;
         }
     };
-    assert!(reason.contains("durable prompt storage"));
+    assert!(reason.contains("safe storage for your messages"));
     assert!(!seen.iter().any(|s| matches!(s, EngineState::Running(_))));
 }

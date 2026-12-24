@@ -111,7 +111,7 @@ fn test_openrouter_parse_response_with_reasoning() {
             "total_tokens": 80
         }
     });
-    let resp = OpenRouterProvider::parse_openrouter_response(&json).unwrap();
+    let resp = OpenRouterProvider::parse_openrouter_response(&json, false).unwrap();
     assert_eq!(resp.message.content.as_deref(), Some("The answer is 42."));
     assert_eq!(
         resp.message.reasoning_content.as_deref(),
@@ -135,7 +135,7 @@ fn test_openrouter_parse_response_with_reasoning_details() {
         }],
         "model": "openai/o1-preview"
     });
-    let resp = OpenRouterProvider::parse_openrouter_response(&json).unwrap();
+    let resp = OpenRouterProvider::parse_openrouter_response(&json, false).unwrap();
     let reasoning = resp.message.reasoning_content.as_deref().unwrap();
     assert!(reasoning.contains("Step 1"));
     assert!(reasoning.contains("Step 2"));
@@ -155,7 +155,7 @@ fn test_openrouter_parse_response_null_content_preserves_reasoning() {
         "model": "deepseek/deepseek-r1"
     });
 
-    let resp = OpenRouterProvider::parse_openrouter_response(&json)
+    let resp = OpenRouterProvider::parse_openrouter_response(&json, false)
         .expect("reasoning-only OpenRouter response should parse");
 
     assert_eq!(resp.message.content.as_deref(), Some(""));
@@ -236,13 +236,13 @@ async fn openrouter_sends_cache_controls_and_reuses_successful_replies() {
     provider.inner = provider
         .inner
         .with_base_url(format!("{}/api/v1", server.uri()));
-    provider.inner.client = Arc::new(Mutex::new(
+    provider.inner.client = Arc::new(Mutex::new(Some(
         reqwest::Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(5))
             .build()
             .unwrap(),
-    ));
+    )));
 
     let model = "openai/gpt-4o";
     let messages = [Message::user(format!("Survey {}", uuid::Uuid::new_v4()))];
@@ -581,7 +581,7 @@ async fn anthropic_provider_covers_rate_limit_stale_refresh_messages_and_parse_e
     .unwrap();
     assert_eq!(multi.message.content.as_deref(), Some("line1\nline2"));
     assert_eq!(multi.message.reasoning_content.as_deref(), Some("t1\nt2"));
-    assert_eq!(multi.finish_reason.as_deref(), Some("max_tokens"));
+    assert_eq!(multi.finish_reason.as_deref(), Some("length"));
     let empty_resp = AnthropicProvider::parse_response(&serde_json::json!({"model": "m"})).unwrap();
     assert_eq!(empty_resp.message.content.as_deref(), Some(""));
 
