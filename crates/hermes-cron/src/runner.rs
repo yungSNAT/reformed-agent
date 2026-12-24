@@ -969,11 +969,10 @@ impl CronRunner {
                 // Platform delivery requires a platform adapter, which is not
                 // directly available in the runner. This would be wired up
                 // through the gateway crate. For now, log the intended delivery.
+                let (characters, target) = (text.chars().count(), deliver.target.name());
                 tracing::info!(
-                    "Cron job {} has a result of {} characters for {}",
-                    job.id,
-                    text.chars().count(),
-                    deliver.target.name()
+                    "Cron job {} has a result of {characters} characters for {target}",
+                    job.id
                 );
             }
         }
@@ -1011,12 +1010,8 @@ impl CronRunner {
                 self.publish_inbox_request(validated_owner, deliver, &req)?;
             }
             _ => {
-                tracing::warn!(
-                    "Cron job {} has an error for {}:\n{}",
-                    job.id,
-                    deliver.target.name(),
-                    text
-                );
+                let target = deliver.target.name();
+                tracing::warn!("Cron job {} has an error for {target}:\n{text}", job.id);
             }
         }
         Ok(())
