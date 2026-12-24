@@ -40,17 +40,17 @@ const NO_REASONING_HOSTS: [&str; 5] = [
     "hunyuan.cloud.tencent.com",
 ];
 
-/// Start and end of each tag in `lower`. The end is `None` when the text stops
-/// part way through what may be a tag.
+/// Start of each tag in `lower`, and its index in `tags`. The index is `None` when the text
+/// stops part way through what may be a tag.
 fn find_tags<'a>(
     lower: &'a str,
     tags: &'static [&'static str],
 ) -> impl Iterator<Item = (usize, Option<usize>)> + 'a {
     lower.match_indices('<').filter_map(move |(start, _)| {
         let rest = &lower[start..];
-        tags.iter().find_map(|&tag| {
+        tags.iter().enumerate().find_map(|(index, &tag)| {
             if rest.starts_with(tag) {
-                Some((start, Some(start + tag.len())))
+                Some((start, Some(index)))
             } else {
                 tag.starts_with(rest).then_some((start, None))
             }
@@ -117,10 +117,13 @@ impl ThinkScrubber {
         let (mut visible, mut hidden) = (String::new(), String::new());
         let mut at = 0;
         loop {
+            let tags = self
+                .open
+                .map_or(OPENING_TAGS, |tag| &CLOSING_TAGS[tag..=tag]);
             let found = match self.open {
-                Some(tag) => find_tags(&lower[at..], &CLOSING_TAGS[tag..=tag]).next(),
+                Some(_) => find_tags(&lower[at..], tags).next(),
                 None if self.shown => None,
-                None => find_tags(&lower[at..], OPENING_TAGS)
+                None => find_tags(&lower[at..], tags)
                     .next()
                     .filter(|(start, _)| work[at..at + start].trim().is_empty()),
             };
@@ -132,19 +135,17 @@ impl ThinkScrubber {
             } else {
                 visible.push_str(&self.show(text));
             }
-            let Some((_, Some(end))) = found else {
+            let Some((_, Some(tag))) = found else {
                 self.held = work[start..].to_string();
                 return (visible, hidden);
             };
-            at += end;
+            at = start + tags[tag].len();
             self.block.clear();
             self.open = if self.open.is_some() {
                 None
             } else {
                 self.block.push_str(&work[start..at]);
-                OPENING_TAGS
-                    .iter()
-                    .position(|&tag| tag == &lower[start..at])
+                Some(tag)
             };
             self.hid = true;
         }
