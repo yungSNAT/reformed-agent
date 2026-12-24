@@ -6,6 +6,8 @@ use jiff_cron::{Schedule, TimeUnitSpec};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+pub use crate::deliver_target::DeliverTarget;
+
 // ---------------------------------------------------------------------------
 // JobStatus
 // ---------------------------------------------------------------------------
@@ -51,52 +53,8 @@ pub struct ModelConfig {
 }
 
 // ---------------------------------------------------------------------------
-// DeliverTarget / DeliverConfig
+// DeliverConfig
 // ---------------------------------------------------------------------------
-
-/// Target platform for delivering cron job results.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DeliverTarget {
-    /// Return results to the origin (caller).
-    Origin,
-    /// Deliver locally (e.g. write to file, log).
-    Local,
-    /// Deliver into the durable owner-scoped profile Inbox.
-    Inbox,
-    /// Deliver via Telegram.
-    Telegram,
-    /// Deliver via Discord.
-    Discord,
-    /// Deliver via Slack.
-    Slack,
-    /// Deliver via Email.
-    Email,
-    /// Deliver via WhatsApp.
-    WhatsApp,
-    /// Deliver via Signal.
-    Signal,
-    /// Deliver via Matrix.
-    Matrix,
-    /// Deliver via Mattermost.
-    Mattermost,
-    /// Deliver via DingTalk.
-    DingTalk,
-    /// Deliver via Feishu.
-    Feishu,
-    /// Deliver via WeCom.
-    WeCom,
-    /// Deliver via WeChat.
-    Weixin,
-    /// Deliver via BlueBubbles (iMessage).
-    BlueBubbles,
-    /// Deliver via SMS.
-    Sms,
-    /// Deliver via Home Assistant.
-    HomeAssistant,
-    /// Deliver via ntfy push notifications.
-    Ntfy,
-}
 
 /// Delivery configuration for a cron job's results.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
