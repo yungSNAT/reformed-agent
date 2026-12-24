@@ -338,7 +338,7 @@
         let tools = executor.current_tool_schemas();
         // Editors keep tools the command line leaves out by default, whatever
         // the desktop app's own list says.
-        assert!(tools.iter().any(|tool| tool.name == "execute_code"));
+        assert!(tools.iter().any(|tool| tool.name == "project_tree"));
         let first_tools = executor.tools_for_prompt(&first_session, &tools);
         let second_tools = executor.tools_for_prompt(&second_session, &tools);
         let first_call = &first_tools.get("terminal").unwrap().handler;
