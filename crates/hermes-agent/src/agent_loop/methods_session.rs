@@ -334,7 +334,9 @@ impl AgentLoop {
         let reply = tokio::select! {
             biased;
             reply = request => reply,
-            () = self.interrupt.interrupted() => Err(AgentError::Interrupted { message: None }),
+            () = self.interrupt.interrupted() => {
+                return Err(AgentError::Interrupted { message: None });
+            }
         };
         let mut response = match reply {
             Ok(response) => response,

@@ -333,7 +333,6 @@ async fn call_blocking_attempt(
     let response = tokio::select! {
         biased;
         () = agent.interrupt.interrupted() => {
-            agent.interrupt.take_interrupt_graceful();
             Err(AgentError::Interrupted { message: None })
         }
         response = call => response,
