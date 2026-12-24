@@ -122,6 +122,30 @@ async fn parts_of_a_long_message_wait_their_turn_in_one_thread() {
 }
 
 #[tokio::test]
+async fn a_thread_name_is_a_destination_by_itself() {
+    let server = accepting_server().await;
+    let adapter = quick_adapter(&server);
+    let other = "spaces/AAA/threads/T2";
+    for thread_id in [None, Some(other)] {
+        adapter
+            .send_message_threaded(THREAD, "report", None, thread_id)
+            .await
+            .expect("send to a thread");
+    }
+    assert!(adapter
+        .send_message("spaces/AAA/threads/", "report", None)
+        .await
+        .is_err());
+
+    let requests = requests(&server).await;
+    assert_eq!(requests.len(), 2);
+    for (request, thread) in requests.iter().zip([THREAD, other]) {
+        assert_eq!(request.url.path(), "/v1/spaces/AAA/messages");
+        assert_eq!(body(request)["thread"], json!({"name": thread}));
+    }
+}
+
+#[tokio::test]
 async fn later_parts_follow_the_thread_google_used() {
     let moved = "spaces/AAA/threads/T2";
     let named = |name: &str| json!({"thread": {"name": name}}).to_string();
