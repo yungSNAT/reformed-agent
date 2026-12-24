@@ -227,64 +227,22 @@ async fn fetch_github_skill_entries(
 ) -> Result<Vec<(String, Bytes)>, AgentError> {
     let tree = tree.await?;
     let prefix = format!("{}/", source.skill_dir.trim_matches('/'));
+    let endpoints = GitHubSkillFetchEndpoints {
+        raw_base,
+        api_base,
+        api_request,
+    };
     let mut files = Vec::new();
-
     for entry in tree {
         if entry.kind != "blob" || !entry.path.starts_with(&prefix) {
             continue;
         }
         let rel_path = entry.path[prefix.len()..].to_string();
         ensure_safe_relative_path(&rel_path)?;
-        let encoded_path = entry
-            .path
-            .split('/')
-            .map(urlencoding::encode)
-            .collect::<Vec<_>>()
-            .join("/");
-        let raw_url = format!(
-            "{raw_base}/{}/{}/{encoded_path}",
-            source.repo, source.branch
-        );
-        let bytes = match client
-            .get(&raw_url)
-            .header("User-Agent", "reformed-agent")
-            .timeout(std::time::Duration::from_secs(25))
-            .send()
-            .await
-        {
-            Ok(resp) if resp.status().is_success() => resp
-                .bytes()
-                .await
-                .map_err(|e| AgentError::Config(format!("Invalid file payload: {}", e)))?,
-            _ => {
-                let api_url = format!(
-                    "{api_base}/repos/{}/contents/{encoded_path}?ref={}",
-                    source.repo,
-                    urlencoding::encode(&source.branch)
-                );
-                let resp = api_request(client, &api_url, "application/vnd.github.v3.raw")
-                    .timeout(std::time::Duration::from_secs(25))
-                    .send()
-                    .await
-                    .map_err(|e| {
-                        AgentError::Config(format!("GitHub file download failed: {}", e))
-                    })?;
-                if !resp.status().is_success() {
-                    let status = resp.status();
-                    let body = resp.text().await.unwrap_or_default();
-                    return Err(AgentError::Config(format!(
-                        "Failed to download {} from {} ({}): {}",
-                        rel_path, source.repo, status, body
-                    )));
-                }
-                resp.bytes()
-                    .await
-                    .map_err(|e| AgentError::Config(format!("Invalid file payload: {}", e)))?
-            }
-        };
+        let bytes =
+            fetch_github_skill_file(client, source, &endpoints, &entry.path, &rel_path).await?;
         files.push((rel_path, bytes));
     }
-
     if !files.iter().any(|(path, _)| path == "SKILL.md") {
         return Err(AgentError::Config(format!(
             "Resolved source {}/{} is missing SKILL.md",
@@ -304,22 +262,23 @@ async fn fetch_lobehub_skill_files(
         .get(&url)
         .header("Accept", "application/json,text/plain,*/*")
         .header("User-Agent", "Mozilla/5.0 reformed-agent")
-        .timeout(std::time::Duration::from_secs(25))
+        .timeout(REGISTRY_DEFAULT_TIMEOUT)
         .send()
         .await
-        .map_err(|e| AgentError::Config(format!("LobeHub request failed: {}", e)))?;
+        .map_err(|e| AgentError::Config(format!("LobeHub request failed: {e}")))?;
     if !resp.status().is_success() {
         let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
+        let body = read_bounded_http_error_body(resp, REGISTRY_ERROR_BODY_MAX_BYTES).await;
         return Err(AgentError::Config(format!(
-            "LobeHub lookup failed for '{}' ({}): {}",
-            slug, status, body
+            "LobeHub lookup failed for '{slug}' ({status}): {body}"
         )));
     }
-    let payload = resp
-        .json::<LobeHubAgentResponse>()
-        .await
-        .map_err(|e| AgentError::Config(format!("Invalid LobeHub payload: {}", e)))?;
+    let payload = read_bounded_registry_json::<LobeHubAgentResponse>(
+        resp,
+        REGISTRY_MANIFEST_MAX_BYTES,
+        "Invalid LobeHub payload",
+    )
+    .await?;
     let md = build_lobehub_skill_markdown(&payload, slug);
     Ok(vec![("SKILL.md".to_string(), Bytes::from(md))])
 }
