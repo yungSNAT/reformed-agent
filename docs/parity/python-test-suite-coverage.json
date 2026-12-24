@@ -2,7 +2,7 @@
   "generated_at_utc": "2026-07-02T18:14:12Z",
   "source_backlog": "docs/parity/shared-diff-backlog.json",
   "summary": {
-    "covered_paths": 10,
+    "covered_paths": 13,
     "required_backlog_classification_paths": [
       "tests",
       "tests/agent",
@@ -20,7 +20,7 @@
     "guard_test": "crates/hermes-source-parity-tests/tests/python_test_suite_coverage_contract.rs",
     "coverage_kind": "rust_test_suite_contract_or_documented_divergence",
     "rust_only_runtime": true,
-    "deferred_paths": 154,
+    "deferred_paths": 151,
     "not_rechecked_paths": 0
   },
   "entries": [
@@ -312,7 +312,7 @@
         "test_direct_provider_url_detection",
         "repin_v0_23_2"
       ],
-      "rationale": "Whilst smart_model_routing.rs::detect_api_mode_for_url checks exact host api.openai.com and rejects api.openai.com.example, the agent provider helper crates/hermes-agent/src/provider.rs::is_native_openai_base_url still uses substring matching (base_url.contains(\"api.openai.com\")) which falsely accepts api.openai.com.example, and AIAgent._is_direct_openai_url() max_completion_tokens selection is unported.",
+      "rationale": "The exact host check is ported and tested: crates/hermes-agent/src/provider.rs::is_native_openai_base_url accepts api.openai.com and rejects lookalikes such as api.openai.com.example (crates/hermes-agent/src/provider/native_url_tests.rs). However, its only production caller rewrites the dynamic model alias, and it also accepts chatgpt.com/backend-api/codex. AIAgent._is_direct_openai_url() max_completion_tokens selection is unported: crates/hermes-agent/src/provider/generic.rs writes max_tokens for every base URL, including api.openai.com.",
       "rust_tests": [],
       "ticket": 3524,
       "ledger": "R2338",
@@ -467,7 +467,7 @@
         "rust_contracts",
         "tests_agent"
       ],
-      "rationale": "crates/hermes-intelligence/src/model_metadata.rs implements is_local_endpoint for localhost, loopback, private/CGNAT IPv4, .docker.internal and .containers.internal, but omits .lima.internal and its unit tests do not cover .docker.internal, .containers.internal, .lima.internal, 0.0.0.0, [::1] or https://evil.docker.internal.example.com.",
+      "rationale": "The classifier is ported and tested but not wired. crates/hermes-intelligence/src/model_metadata.rs::is_local_endpoint accepts all 10 upstream local addresses, including .lima.internal, and rejects all 4 upstream remote addresses (crates/hermes-intelligence/tests/local_endpoint_parity.rs). However, no provider or timeout code calls it, so the stream read timeout is not adjusted for local providers: crates/hermes-agent/src/provider.rs applies one 900 s STREAM_IDLE_TIMEOUT to every endpoint.",
       "rust_tests": [],
       "ticket": 924,
       "ledger": "docs/upstream-sync.md#subsystem-refresh-for-v0236",
@@ -716,7 +716,7 @@
         "rust_contracts",
         "tests_agent"
       ],
-      "rationale": "The agent-stream StreamingThinkScrubber (all 10 reasoning tag variants including Chinese tags and mm:think, split open/close tags across deltas, orphan closing tags, unterminated stream-start tags, and reset/flush boundaries for agent stream callbacks) is not ported to hermes-agent; Rust currently has only TTS-scoped <think> streaming stripping (crates/hermes-tools/src/tts_streaming/sanitizer.rs) and non-streaming closed-block stripping in hermes-desktop-gateway oneshot.",
+      "rationale": "crates/hermes-agent/src/provider/think_scrubber.rs hides all 10 reasoning tag variants at the start of a reply in streamed and whole OpenAI-style replies, including tags split across deltas and unterminated blocks. The upstream cases are not mapped one to one: orphan closing tags and blocks after the first visible text stay visible here, and there is no reset method because each stream has its own scrubber.",
       "rust_tests": [],
       "ticket": 924,
       "ledger": "docs/upstream-sync.md#subsystem-refresh-for-v0236",
@@ -1163,7 +1163,7 @@
         "skills",
         "tests_skills"
       ],
-      "rationale": "Both pieces exist locally: skills/productivity/google-workspace/SKILL.md declares required_credential_files (google_token.json and google_client_secret.json), and crates/hermes-tools/src/tools/credential_files.rs implements credential_file_mounts (tested with synthetic entries including google_token.json). However, no Rust test parses skills/productivity/google-workspace/SKILL.md frontmatter to guard against regressions dropping required_credential_files.",
+      "rationale": "The declaration and the mount helper are tested but not wired. skills/productivity/google-workspace/SKILL.md declares required_credential_files, and crates/hermes-tools/src/tools/credential_files.rs::credential_file_mounts resolves those entries to /root/.hermes mounts (crates/hermes-tools/tests/terminal_and_credential_parity.rs). However, no skill loader registers the declared files and no Docker or Modal backend calls credential_file_mounts, so google_token.json and google_client_secret.json are not mounted automatically into remote containers.",
       "rust_tests": [],
       "ticket": 924,
       "ledger": "docs/upstream-sync.md#subsystem-refresh-for-v0236",
@@ -2490,17 +2490,24 @@
     {
       "path": "tests/tools/test_parse_env_var.py",
       "classification_path": "tests/tools",
-      "status": "deferred_not_covered",
-      "coverage_kind": "none",
+      "status": "covered_by_rust_test_suite_contracts",
+      "coverage_kind": "rust_contract_or_documented_divergence",
       "coverage_tags": [
         "test_parse_env_var",
-        "repin_v0_23_2"
+        "terminal_env_parsing"
       ],
-      "rationale": "2 of 3 upstream tests (TERMINAL_TIMEOUT integer parsing and TERMINAL_DOCKER_FORWARD_ENV JSON list parsing) are covered by crates/hermes-config/src/loader/tests/terminal_bridge_contract.rs::terminal_and_display_settings_round_trip. The 3rd test's production logic (TERMINAL_MAX_FOREGROUND_TIMEOUT falling back to default 600s when set to an invalid value such as '5m') is implemented in crates/hermes-tools/src/tools/terminal.rs::foreground_max_timeout_secs(), but existing tests (test_terminal_handler_rejects_foreground_timeout_above_cap) only unset the variable rather than testing an invalid string value.",
-      "rust_tests": [],
-      "ticket": 3524,
-      "ledger": "R2338",
-      "review_date": "2027-02-18"
+      "rationale": "Covers all 3 upstream cases: valid integer TERMINAL_TIMEOUT=300 parsing and TERMINAL_DOCKER_FORWARD_ENV JSON list parsing in terminal_and_display_settings_round_trip, plus invalid TERMINAL_MAX_FOREGROUND_TIMEOUT=5m falling back to the 600s default in invalid_foreground_max_timeout_env_falls_back_to_default_600s.",
+      "rust_tests": [
+        {
+          "file": "crates/hermes-config/src/loader/tests/terminal_bridge_contract.rs",
+          "name": "terminal_and_display_settings_round_trip"
+        },
+        {
+          "file": "crates/hermes-tools/tests/terminal_invalid_timeout_env.rs",
+          "name": "invalid_foreground_max_timeout_env_falls_back_to_default_600s"
+        }
+      ],
+      "cited_upstream_blob": "427c62930c6be387bace64f7d173d1f2c068b112"
     },
     {
       "path": "tests/tools/test_patch_parser.py",
@@ -2571,17 +2578,20 @@
     {
       "path": "tests/tools/test_terminal_none_command_guard.py",
       "classification_path": "tests/tools",
-      "status": "deferred_not_covered",
-      "coverage_kind": "none",
+      "status": "covered_by_rust_test_suite_contracts",
+      "coverage_kind": "rust_contract_or_documented_divergence",
       "coverage_tags": [
         "test_terminal_none_command_guard",
-        "repin_v0_23_2"
+        "terminal_guard"
       ],
-      "rationale": "crates/hermes-tools/src/tools/terminal.rs::TerminalHandler::execute rejects both missing and null 'command' parameters cleanly via params.get(\"command\").and_then(|v| v.as_str()).ok_or_else(|| ToolError::InvalidParams(...)). Existing test edge_cases_for_bg_operator_task_cwd_coercion_env_guard_and_mock_backends asserts json!({}) returns ToolError::InvalidParams, but does not explicitly test json!({\"command\": null}).",
-      "rust_tests": [],
-      "ticket": 3524,
-      "ledger": "R2338",
-      "review_date": "2027-02-18"
+      "rationale": "TerminalHandler::execute rejects both {command: null} and {} with a non-empty ToolError::InvalidParams error.",
+      "rust_tests": [
+        {
+          "file": "crates/hermes-tools/tests/terminal_and_credential_parity.rs",
+          "name": "terminal_tool_null_and_missing_command_return_clean_invalid_params_error"
+        }
+      ],
+      "cited_upstream_blob": "9e86a85f130adc1eaa9f62bc2eaaa558e838e2b3"
     },
     {
       "path": "tests/tools/test_terminal_output_transform_hook.py",
@@ -2847,17 +2857,32 @@
     {
       "path": "tests/utils/test_ansi_strip.py",
       "classification_path": "tests",
-      "status": "deferred_not_covered",
-      "coverage_kind": "none",
+      "status": "covered_by_rust_test_suite_contracts",
+      "coverage_kind": "rust_contract_or_documented_divergence",
       "coverage_tags": [
         "test_ansi_strip",
         "repin_v0_23_6"
       ],
-      "rationale": "18 of 21 upstream tests (all strip_ansi ECMA-48 CSI/SGR/colon-truecolor/private/intermediate/OSC/hyperlink/DEC-private/Fe/nF/DCS/8-bit-C1/real-world/passthrough cases, including test_dcs) are fully ported and tested in crates/hermes-tools/src/ansi_strip.rs (removes_every_kind_of_escape_sequence and leaves_clean_text_alone). However, the 3 TestSanitizeDisplayText cases (sanitize_display_text stripping both ANSI escapes and bare C0/DEL control chars whilst preserving \\t and \\n, e.g. the codex#31494 fixture) are not ported in ansi_strip.rs (crates/hermes-cli/src/checklist.rs::sanitize_display_text does not strip CSI/OSC escape sequences and collapses \\t/\\n to spaces).",
-      "rust_tests": [],
-      "ticket": 924,
-      "ledger": "docs/upstream-sync.md#tests-moved-in-v0236",
-      "review_date": "2027-02-18"
+      "rationale": "Every kind of escape sequence in the upstream cases is removed, clean text is unchanged, and the recap uses the function when it prints stored messages.",
+      "rust_tests": [
+        {
+          "file": "crates/hermes-tools/src/ansi_strip.rs",
+          "name": "removes_every_kind_of_escape_sequence"
+        },
+        {
+          "file": "crates/hermes-tools/src/ansi_strip.rs",
+          "name": "leaves_clean_text_alone"
+        },
+        {
+          "file": "crates/hermes-tools/src/ansi_strip.rs",
+          "name": "display_text_keeps_no_escape_or_control_but_tab_and_newline"
+        },
+        {
+          "file": "crates/hermes-cli/src/commands/tests/policy_context_contract.rs",
+          "name": "recap_prints_stored_messages_without_terminal_controls"
+        }
+      ],
+      "cited_upstream_blob": "d9e087e2ba47a9b899cb2839b6428edf8f5c21b8"
     },
     {
       "path": "tests/website/test_generate_skill_docs.py",

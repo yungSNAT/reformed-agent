@@ -2,9 +2,12 @@
 
 #[path = "mock_replies.rs"]
 mod replies;
+#[path = "mock_settings.rs"]
+mod settings;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::Mutex as StdMutex;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -69,13 +72,19 @@ pub(super) struct ServerState {
     pub(super) setup_mode: SetupMode,
     pub(super) faults: MockFaults,
     pub(super) sessions: Arc<Mutex<Vec<MockSession>>>,
+    pub(super) key_calls: KeyCalls,
 }
+
+/// The method and parameters of each provider key request, in order.
+pub(super) type KeyCalls = Arc<StdMutex<Vec<(String, Value)>>>;
 
 #[derive(Clone)]
 pub(super) struct MockSession {
     pub(super) id: String,
     pub(super) title: String,
     pub(super) messages: Vec<(String, String)>,
+    /// The chat's own model and effort, as `session.defaults.get` reports them.
+    pub(super) defaults: Value,
 }
 
 /// Async loopback mock gateway running on an ephemeral `127.0.0.1` port.
@@ -113,13 +122,14 @@ impl MockGateway {
 
 impl Drop for MockGateway {
     fn drop(&mut self) {
-        self.shutdown.notify_waiters();
+        self.shutdown.notify_one();
     }
 }
 
 /// Thread-isolated loopback mock gateway for synchronous `tauri::test` IPC tests.
 pub(crate) struct BlockingMockGateway {
     pub(crate) url: String,
+    key_calls: KeyCalls,
     shutdown: Arc<Notify>,
     thread: Option<JoinHandle<()>>,
 }
@@ -151,6 +161,7 @@ impl BlockingMockGateway {
         let shutdown = Arc::new(Notify::new());
         let stop_signal = Arc::clone(&shutdown);
         let state = build_state(behavior, expected_token, setup_mode, faults, seed_imported);
+        let key_calls = Arc::clone(&state.key_calls);
         let thread = std::thread::spawn(move || {
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -168,15 +179,25 @@ impl BlockingMockGateway {
         let url = ready_rx.recv().expect("mock gateway should announce url");
         Self {
             url,
+            key_calls,
             shutdown,
             thread: Some(thread),
         }
+    }
+
+    /// Returns the provider key requests received so far.
+    pub(crate) fn key_calls(&self) -> Vec<(String, Value)> {
+        self.key_calls
+            .lock()
+            .expect("key calls should lock")
+            .clone()
     }
 }
 
 impl Drop for BlockingMockGateway {
     fn drop(&mut self) {
-        self.shutdown.notify_waiters();
+        // Kept for a loop that is busy with a new connection, which `notify_waiters` would miss.
+        self.shutdown.notify_one();
         let handle = self.thread.take().expect("mock thread handle must exist");
         let _ = handle.join();
     }
@@ -201,6 +222,7 @@ fn build_state(
                     "Cedar **reply** 4242 <script>alert(1)</script>".to_owned(),
                 ),
             ],
+            defaults: settings::unset_defaults(),
         });
     }
     ServerState {
@@ -209,6 +231,7 @@ fn build_state(
         setup_mode,
         faults,
         sessions: Arc::new(Mutex::new(sessions)),
+        key_calls: KeyCalls::default(),
     }
 }
 

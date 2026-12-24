@@ -425,17 +425,24 @@
     {
       "path": "tests/hermes_cli/test_config_env_refs.py",
       "classification_path": "tests/hermes_cli",
-      "status": "deferred_not_covered",
-      "coverage_kind": "none",
+      "status": "covered_by_rust_contracts",
+      "coverage_kind": "rust_contract_or_documented_divergence",
       "coverage_tags": [
         "test_config_env_refs",
         "repin_v0_23_2"
       ],
-      "rationale": "Rust `load_user_config_file` / `UserConfigEdit` preserve unresolved `${...}` env-ref templates in raw YAML across unrelated edits (`load_from_yaml_keeps_unresolved_env_refs_verbatim` tests load; `switch_does_not_transfer_endpoint_configuration_or_touch_future_settings` confirms `${TARGET_KEY}` survives model switch; `setup_cannot_report_success_when_a_legacy_value_still_wins` confirms intentional `api_key` replacement on `llm_providers`). Missing a dedicated `UserConfigEdit::save` test covering an unresolved `${MISSING_SECRET}` inside `custom_providers` across an unrelated edit and intentional replacement of a resolved `${ENV}` ref in `custom_providers`.",
-      "rust_tests": [],
-      "ticket": 3524,
-      "ledger": "R2338",
-      "review_date": "2027-02-18"
+      "rationale": "An unrelated edit keeps an unset ${...} key reference in custom_providers, and setting a new key replaces the reference.",
+      "rust_tests": [
+        {
+          "file": "crates/hermes-config/src/loader/config_update/edit_tests.rs",
+          "name": "an_unrelated_edit_keeps_an_unset_key_reference_in_custom_providers"
+        },
+        {
+          "file": "crates/hermes-config/src/loader/tests/user_config_patch.rs",
+          "name": "config_set_replaces_a_custom_provider_key_reference_with_the_new_key"
+        }
+      ],
+      "cited_upstream_blob": "d06cf00f605856fb891feeea531ad7ddfce79cab"
     },
     {
       "coverage_kind": "none",
@@ -623,7 +630,7 @@
       "coverage_tags": [
         "model/provider/api_mode"
       ],
-      "rationale": "crates/hermes-agent/src/smart_model_routing.rs::detect_api_mode_for_url covers api.openai.com/api.x.ai -> CodexResponses, */anthropic path suffix -> AnthropicMessages and localhost/lookalike rejection, but direct host == api.anthropic.com mapping to AnthropicMessages is not yet ported.",
+      "rationale": "The helper is ported and tested but its AnthropicMessages result is not wired to provider selection. crates/hermes-agent/src/smart_model_routing.rs::detect_api_mode_for_url maps api.anthropic.com and */anthropic gateways to AnthropicMessages and api.openai.com and api.x.ai to CodexResponses. It returns None for a lookalike host (api.anthropic.com.attacker.test), for a URL with the name only in its path (proxy.example.test/api.anthropic.com) and for localhost (crates/hermes-agent/tests/detect_api_mode_parity.rs). However, the main provider builder in crates/hermes-provider-runtime/src/lib.rs never calls it, and the cheap-model and delegation callers pass the mode to dispatch_runtime_provider, which acts only on CodexResponses. A custom provider with one of these Anthropic base URLs therefore still posts to /chat/completions instead of /v1/messages.",
       "status": "deferred_not_covered",
       "path": "tests/hermes_cli/test_detect_api_mode_for_url.py",
       "rust_tests": [],
@@ -1147,17 +1154,24 @@
     {
       "path": "tests/hermes_cli/test_nous_hermes_non_agentic.py",
       "classification_path": "tests/hermes_cli",
-      "status": "deferred_not_covered",
-      "coverage_kind": "none",
+      "status": "covered_by_rust_contracts",
+      "coverage_kind": "rust_contract_or_documented_divergence",
       "coverage_tags": [
         "test_nous_hermes_non_agentic",
         "repin_v0_23_2"
       ],
-      "rationale": "No `is_nous_hermes_non_agentic` detector or `_HERMES_MODEL_WARNING` message exists in Rust.",
-      "rust_tests": [],
-      "ticket": 3524,
-      "ledger": "R2338",
-      "review_date": "2027-02-18"
+      "rationale": "The warning about tool use covers only the Nous Hermes 3 and 4 chat models, and the /model command shows it on a switch.",
+      "rust_tests": [
+        {
+          "file": "crates/hermes-cli/src/commands/tests/skill_model_policy.rs",
+          "name": "hermes_warning_covers_only_the_nous_hermes_3_and_4_models"
+        },
+        {
+          "file": "crates/hermes-cli/src/commands/tests/skill_model_policy.rs",
+          "name": "model_switch_command_warns_about_a_nous_hermes_chat_model"
+        }
+      ],
+      "cited_upstream_blob": "a86dd163dc6a13d7be835d226e9b7b21e12ca245"
     },
     {
       "coverage_kind": "none",
@@ -1202,17 +1216,24 @@
     {
       "path": "tests/hermes_cli/test_openai_codex_model_validation_fallback.py",
       "classification_path": "tests/hermes_cli",
-      "status": "deferred_not_covered",
-      "coverage_kind": "none",
+      "status": "covered_by_rust_contracts",
+      "coverage_kind": "rust_contract_or_documented_divergence",
       "coverage_tags": [
         "test_openai_codex_model_validation_fallback",
         "repin_v0_23_2"
       ],
-      "rationale": "The guard accepts an unlisted model with a warning. No cited test checks the switch result, provider and warning together.",
-      "rust_tests": [],
-      "ticket": 924,
-      "ledger": "docs/upstream-sync.md#subsystem-refresh-for-v0236",
-      "review_date": "2027-03-22"
+      "rationale": "An unlisted Codex model is accepted with a warning, and the /model command switches to it and saves it.",
+      "rust_tests": [
+        {
+          "file": "crates/hermes-cli/src/commands/tests/skill_model_policy.rs",
+          "name": "model_switch_command_accepts_and_saves_an_unlisted_codex_model"
+        },
+        {
+          "file": "crates/hermes-cli/src/commands/tests/runtime_parity_ops.rs",
+          "name": "guard_provider_model_selection_soft_accepts_unlisted_codex_models"
+        }
+      ],
+      "cited_upstream_blob": "2e2f79401bb7fe749536b2eacb71b9f72cec3dc3"
     },
     {
       "path": "tests/hermes_cli/test_opencode_go_flat_namespace.py",
@@ -1245,17 +1266,24 @@
     {
       "path": "tests/hermes_cli/test_opencode_go_validation_fallback.py",
       "classification_path": "tests/hermes_cli",
-      "status": "deferred_not_covered",
-      "coverage_kind": "none",
+      "status": "covered_by_rust_contracts",
+      "coverage_kind": "rust_contract_or_documented_divergence",
       "coverage_tags": [
         "test_opencode_go_validation_fallback",
         "repin_v0_23_2"
       ],
-      "rationale": "`guard_provider_model_selection_for_config` (`model_capabilities.rs:508-515`) hard-rejects unknown models whenever the provider catalog is non-empty; only `openai-codex`/`codex` soft-accepts. It does not soft-accept unknown `opencode-go` models when `/models` is unreachable.",
-      "rust_tests": [],
-      "ticket": 3524,
-      "ledger": "R2338",
-      "review_date": "2027-02-18"
+      "rationale": "An unlisted OpenCode model is accepted with a warning instead of being refused or replaced by a close match, including when only the built-in catalogue is available.",
+      "rust_tests": [
+        {
+          "file": "crates/hermes-cli/src/commands/tests/skill_model_policy.rs",
+          "name": "guard_keeps_an_unlisted_opencode_model_instead_of_a_close_match"
+        },
+        {
+          "file": "crates/hermes-cli/src/commands/tests/skill_model_policy.rs",
+          "name": "opencode_go_switches_and_saves_with_only_the_built_in_catalogue"
+        }
+      ],
+      "cited_upstream_blob": "4afd5edd79c2d8da464ce243569894f7b7b31a96"
     },
     {
       "coverage_kind": "none",
@@ -2004,11 +2032,11 @@
   "schema_version": 1,
   "source_backlog": "docs/parity/shared-diff-backlog.json",
   "summary": {
-    "covered_paths": 5,
+    "covered_paths": 9,
     "guard_test": "crates/hermes-source-parity-tests/tests/hermes_cli_test_coverage_contract.rs",
     "provider_api_mode_bridge_added": true,
     "required_backlog_classification_path": "tests/hermes_cli",
-    "deferred_paths": 139,
+    "deferred_paths": 135,
     "not_rechecked_paths": 0
   }
 }

@@ -131,9 +131,8 @@ pub fn scoped_mcp_gateway_handler(
         return None;
     }
     let schema = registry
-        .get_definitions()
-        .into_iter()
-        .find(|schema| schema.name == MCP_GATEWAY_TOOL)?;
+        .get_definitions_for_names(&HashSet::from([MCP_GATEWAY_TOOL.to_string()]))
+        .pop()?;
     Some(Arc::new(McpGateway {
         registry: registry.downgrade(),
         scope,

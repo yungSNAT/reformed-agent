@@ -82,6 +82,8 @@ pub mod webhook_auth;
 pub mod webhook_replay;
 
 pub mod helpers;
+pub(crate) mod send_limit;
+pub(crate) mod unconfirmed;
 
 #[cfg(any(
     feature = "bluebubbles",
@@ -96,3 +98,7 @@ mod remote_image;
 
 #[cfg(any(feature = "webhook", feature = "wecom-callback"))]
 mod listener;
+
+#[cfg(test)]
+#[cfg(any(feature = "email", feature = "irc"))]
+mod tls_fixture;

@@ -1,5 +1,5 @@
-use super::SessionPersistence;
-use hermes_core::{AgentError, FunctionCall, Message, MessageRole, ToolCall};
+use super::{persist_gateway_result, SessionPersistence};
+use hermes_core::{AgentError, AgentResult, FunctionCall, Message, MessageRole, ToolCall};
 use rusqlite::Connection;
 
 const TRIGRAM_AND_AUDIT_SQL: &str = "
@@ -444,4 +444,49 @@ fn incremental_flush_propagates_read_and_delete_errors() {
     conn.execute_batch("DROP TRIGGER block_delete").unwrap();
     assert_eq!(store.load_session("err").unwrap(), initial);
     assert_eq!(session_message_count(&conn, "err"), 2);
+}
+
+/// A chat's turns reuse its stored rows. After a reset the earlier conversation keeps those rows
+/// in a session of its own, even when the next one starts with the same message.
+#[test]
+fn incremental_flush_keeps_each_conversation_of_a_chat() {
+    let (dir, store, conn) = setup_store();
+    let save_turn = |conversation: &str, messages: &[Message]| {
+        let result = AgentResult {
+            messages: messages.to_vec(),
+            ..AgentResult::default()
+        };
+        let home = dir.path().to_str();
+        persist_gateway_result(home, "chat", Some(conversation), &result, "m", "telegram");
+    };
+    let mut first = vec![
+        Message::user("hello"),
+        Message::assistant("alpha"),
+        Message::user("again"),
+        Message::assistant("bravo"),
+    ];
+    save_turn("c1", &first[..2]);
+    let opening_ids = active_ids(&conn, "chat");
+    reset_audit(&conn);
+    save_turn("c1", &first);
+    assert_eq!(audit_counts(&conn), (2, 0));
+    let first_ids = active_ids(&conn, "chat");
+    assert_eq!(&first_ids[..2], opening_ids.as_slice());
+
+    reset_audit(&conn);
+    let second = vec![Message::user("hello"), Message::assistant("charlie")];
+    save_turn("c2", &second);
+    assert_eq!(audit_counts(&conn), (2, 0));
+    assert_eq!(active_ids(&conn, "c1"), first_ids);
+    assert_eq!(store.load_session("c1").unwrap(), first);
+    assert_eq!(store.load_session("chat").unwrap(), second);
+
+    // A turn that finishes after the reset adds to its own conversation.
+    reset_audit(&conn);
+    first.push(Message::user("late"));
+    save_turn("c1", &first);
+    assert_eq!(audit_counts(&conn), (1, 0));
+    assert_eq!(store.load_session("c1").unwrap(), first);
+    assert_eq!(store.load_session("chat").unwrap(), second);
+    assert_fts_integrity(&conn);
 }

@@ -20,6 +20,9 @@ pub const SUPPORTED_MESSAGING_PLATFORMS: &[&str] = &[
     "sms",
     "matrix",
     "mattermost",
+    "google_chat",
+    "line",
+    "irc",
     "dingtalk",
     "homeassistant",
     "feishu",
@@ -165,6 +168,29 @@ mod tests {
     async fn test_send_message_schema() {
         let handler = SendMessageHandler::new(Arc::new(MockMessagingBackend));
         assert_eq!(handler.schema().name, "send_message");
+    }
+
+    #[tokio::test]
+    async fn new_chat_platforms_are_offered_and_keep_their_recipients() {
+        let handler = SendMessageHandler::new(Arc::new(MockMessagingBackend));
+        let properties = handler.schema().parameters.properties.unwrap();
+        let platforms = properties["platform"]["enum"].as_array().unwrap();
+        for (platform, recipient) in [
+            ("google_chat", "spaces/AAAA/threads/T1"),
+            ("line", "U4af4980629"),
+            ("whatsapp_cloud", "+61400000000"),
+            ("irc", "#agents"),
+        ] {
+            assert!(
+                platforms.contains(&json!(platform)),
+                "{platform} is not offered"
+            );
+            let sent = handler
+                .execute(json!({"platform": platform, "recipient": recipient, "message": "Hi"}))
+                .await
+                .unwrap();
+            assert_eq!(sent, format!("Sent to {recipient} on {platform}: Hi"));
+        }
     }
 
     #[tokio::test]

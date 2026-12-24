@@ -202,7 +202,7 @@ pub(super) fn check_loopback_addresses(
     Ok(())
 }
 
-const HTTP_FORBIDDEN: super::HttpStatus = super::HttpStatus {
+pub(super) const HTTP_FORBIDDEN: super::HttpStatus = super::HttpStatus {
     code: 403,
     reason: "Forbidden",
 };

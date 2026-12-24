@@ -173,12 +173,10 @@ impl BackendManager {
             ),
             #[cfg(feature = "singularity")]
             TerminalBackendType::Singularity => (
-                Arc::new(SingularityBackend::new(
-                    None,
-                    None,
-                    config.timeout,
-                    config.max_output_size,
-                )),
+                Arc::new(
+                    SingularityBackend::new(None, None, config.timeout, config.max_output_size)
+                        .with_env_passthrough(config.env_passthrough.clone()),
+                ),
                 TerminalBackendType::Singularity,
             ),
             #[allow(unreachable_patterns)]

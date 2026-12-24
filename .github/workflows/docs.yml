@@ -2,15 +2,16 @@ name: Docs
 
 # Builds the documentation site in website/. A pull request only builds it; a
 # push to main or a manual run on main also deploys it to GitHub Pages. The
-# prebuild step copies scripts/install.sh and install.ps1 into the site with
-# their SHA-256 files. No npm cache is restored, so nothing another workflow
-# cached can reach the published site.
+# prebuild step copies llms.txt into the site, and scripts/install.sh and
+# install.ps1 with their SHA-256 files. No npm cache is restored, so nothing
+# another workflow cached can reach the published site.
 on:
   push:
     branches: ["main"]
     paths:
       - .github/workflows/docs.yml
       - website/**
+      - llms.txt
       - docs/architecture/documented-settings-exceptions.txt
       - plugins/platforms/photon/sidecar/domutils-compat/**
       - scripts/install.sh
@@ -22,6 +23,7 @@ on:
     paths:
       - .github/workflows/docs.yml
       - website/**
+      - llms.txt
       - docs/architecture/documented-settings-exceptions.txt
       - plugins/platforms/photon/sidecar/domutils-compat/**
       - scripts/install.sh
@@ -71,7 +73,7 @@ jobs:
         run: node --test tests/site.test.mjs
       - name: Upload the site
         if: github.event_name != 'pull_request'
-        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: website/build
 

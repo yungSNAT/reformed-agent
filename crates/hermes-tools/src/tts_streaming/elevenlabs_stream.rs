@@ -20,6 +20,7 @@ use futures::{Stream, StreamExt};
 use reqwest::Client;
 use serde_json::json;
 
+use crate::cloud_guard::client_for;
 use hermes_core::ToolError;
 
 use super::http_guard::{
@@ -189,8 +190,14 @@ impl StreamingTtsBackend for ElevenLabsStreamingClient {
 
         let endpoint = validate_endpoint_url(&config.base_url, "ElevenLabs base")?;
         let url = build_stream_url(&endpoint, &config.voice_id)?;
-        let client = self.resolve_http_client(&endpoint)?;
 
+        let client = client_for(
+            "Speech",
+            &url,
+            &[&config.model_id],
+            self.resolve_http_client(&endpoint)?,
+            Some(DEFAULT_REQUEST_TIMEOUT),
+        )?;
         let mut req = client
             .post(url)
             .header("xi-api-key", api_key)

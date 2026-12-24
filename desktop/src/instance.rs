@@ -101,17 +101,14 @@ pub fn acquire(home: &Path) -> Result<InstanceLock, LockError> {
     Ok(InstanceLock { file })
 }
 
-#[cfg(unix)]
 fn create_dir_owner_only(dir: &Path) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-
     fs::create_dir_all(dir)?;
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
-}
-
-#[cfg(not(unix))]
-fn create_dir_owner_only(dir: &Path) -> io::Result<()> {
-    fs::create_dir_all(dir)
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -125,7 +125,11 @@ fn prune_old_debug_reports_handles_missing_and_old_files() {
 #[test]
 fn sweep_pending_pastes_paths() {
     let tmp = tempfile::tempdir().unwrap();
-    assert_eq!(sweep_expired_pending_pastes(tmp.path(), 100).unwrap(), 0);
+    let nothing = Vec::<String>::new();
+    assert_eq!(
+        sweep_expired_pending_pastes(tmp.path(), 100).unwrap(),
+        nothing
+    );
 
     let store = debug_pending_pastes_path(tmp.path());
     let entries = vec![PendingPasteDelete {
@@ -133,12 +137,18 @@ fn sweep_pending_pastes_paths() {
         expires_at_unix: 200,
     }];
     std::fs::write(&store, serde_json::to_string(&entries).unwrap()).unwrap();
-    assert_eq!(sweep_expired_pending_pastes(tmp.path(), 100).unwrap(), 0);
+    assert_eq!(
+        sweep_expired_pending_pastes(tmp.path(), 100).unwrap(),
+        nothing
+    );
     let kept: Vec<PendingPasteDelete> =
         serde_json::from_str(&std::fs::read_to_string(&store).unwrap()).unwrap();
     assert_eq!(kept, entries);
 
-    assert_eq!(sweep_expired_pending_pastes(tmp.path(), 300).unwrap(), 1);
+    assert_eq!(
+        sweep_expired_pending_pastes(tmp.path(), 300).unwrap(),
+        ["https://paste.rs/a"]
+    );
     assert!(!store.exists());
 }
 

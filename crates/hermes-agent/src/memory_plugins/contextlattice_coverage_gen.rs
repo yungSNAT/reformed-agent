@@ -269,8 +269,8 @@ fn pressure_cache_ignores_disabled_and_expired_status() {
 
     let error =
         ContextLatticeMemoryPlugin::send_no_body(&cfg, Method::GET, "//v1/info").unwrap_err();
-    let prefix = format!("ContextLattice request GET {OFFLINE_URL}/v1/info failed: ");
-    assert!(error.starts_with(&prefix), "{error}");
+    let prefix = "ContextLattice request GET <invalid-url>/v1/info failed: ";
+    assert!(error.starts_with(prefix), "{error}");
 }
 
 #[test]
@@ -508,7 +508,7 @@ fn tools_validate_arguments_and_report_local_request_errors() {
     ] {
         let result = call(tool, &args);
         let error = result["error"].as_str().unwrap();
-        let prefix = format!("ContextLattice request POST {OFFLINE_URL}/{path} failed: ");
+        let prefix = format!("ContextLattice request POST <invalid-url>/{path} failed: ");
         assert!(error.starts_with(&prefix), "{tool}: {error}");
     }
 }
@@ -584,7 +584,7 @@ fn background_workers_report_failed_requests() {
         );
         expect_log(
             &receiver,
-            &format!("ContextLattice prefetch failed: ContextLattice request POST {OFFLINE_URL}/memory/search failed: "),
+            "ContextLattice prefetch failed: ContextLattice request POST <invalid-url>/memory/search failed: ",
         );
         assert_eq!(
             plugin.prefetch("needle", "stored-session"),
@@ -596,7 +596,7 @@ fn background_workers_report_failed_requests() {
         plugin.sync_turn(" question ", " answer ", session);
         expect_log(
             &receiver,
-            &format!("ContextLattice sync_turn write failed: ContextLattice request POST {OFFLINE_URL}/memory/write failed: "),
+            "ContextLattice sync_turn write failed: ContextLattice request POST <invalid-url>/memory/write failed: ",
         );
     }
 

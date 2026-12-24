@@ -408,12 +408,7 @@ fn benchmark_ledger() -> String {
             "ultra-feature-12",
             "implemented",
         ),
-        (
-            12,
-            "Persistent eval kernel",
-            "ultra-feature-13",
-            "implemented_js_shell_no_python",
-        ),
+        (12, "Persistent eval kernel", "ultra-feature-13", "withheld"),
         (
             13,
             "Tool output minimizer",

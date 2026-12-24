@@ -79,7 +79,7 @@ these tools. No benchmark yet shows that they improve task results.
 | `ultra-feature-10` | Checks text you pass against saved regular expression rules and returns a verdict: allow, warn, inject, retry or abort. |
 | `ultra-feature-11` | Reports blockers, risks and missing verification. |
 | `ultra-feature-12` | Creates subagent workspaces and optional Git worktrees. |
-| `ultra-feature-13` | Keeps a JavaScript, TypeScript or shell session. Python is not supported. |
+| `ultra-feature-13` | Withheld in this release: it is not offered and refuses every call. |
 | `ultra-feature-14` | Shortens output to errors, warnings, changed files and the last lines. |
 | `ultra-feature-15` | Imports rules from other coding agents. |
 | `ultra-feature-16` | Runs the [smoke checks](ultra-feature-benchmarks.md). |

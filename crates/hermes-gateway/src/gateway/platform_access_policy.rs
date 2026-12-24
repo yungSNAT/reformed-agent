@@ -9,22 +9,30 @@ impl PlatformAccessPolicy {
         self.has_allowlist()
             || !self.allowed_channels.is_empty()
             || !self.authorized_group_chats.is_empty()
-            || !self.ignored_channels.is_empty()
     }
 
-    pub(super) fn fail_closed_default_warning(&self, platform: &str) -> Option<&'static str> {
-        if !platform.eq_ignore_ascii_case("discord")
-            || self.group_mode != GroupAccessMode::Allowlist
-            || self.has_any_access_configuration()
-        {
+    pub(super) fn fail_closed_default_warning(&self, platform: &str) -> Option<String> {
+        if self.group_mode != GroupAccessMode::Allowlist || self.has_any_access_configuration() {
             return None;
         }
+        if platform.eq_ignore_ascii_case("discord") {
+            return Some(
+                "Discord messages are being denied because no allowlist is configured. Set \
+                 DISCORD_ALLOWED_USERS, DISCORD_ALLOWED_ROLES, or DISCORD_ALLOWED_CHANNELS, \
+                 or set DISCORD_ALLOW_ALL_USERS=true for open access."
+                    .to_string(),
+            );
+        }
 
-        Some(
-            "Discord messages are being denied because no allowlist is configured. Set \
-             DISCORD_ALLOWED_USERS, DISCORD_ALLOWED_ROLES, or DISCORD_ALLOWED_CHANNELS, \
-             or set DISCORD_ALLOW_ALL_USERS=true for open access.",
-        )
+        let platform = platform.trim().to_ascii_lowercase();
+        Some(format!(
+            "{platform} group messages are being denied because no allowed users or chats are \
+             configured. In config.yaml, in the block that already holds your {platform} settings \
+             (or platforms.{platform} if there is none), list user IDs in allow_from, or set \
+             group_policy to open to let every group member use the agent. A platforms.{platform} \
+             entry replaces a root-level {platform} block instead of merging with it. Keys under \
+             a nested extra or under gateway.platforms are not read. Then restart the gateway."
+        ))
     }
 
     pub(super) fn user_matches_any(user_id: &str, set: &HashSet<String>) -> bool {

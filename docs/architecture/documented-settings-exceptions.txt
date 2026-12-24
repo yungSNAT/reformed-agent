@@ -46,12 +46,12 @@ any|NEWPLAT_*|The made-up platform in the platform adapter guide.
 any|NEWPLAT_ALLOWED_USERS|The made-up platform in the platform adapter guide.
 any|NEWPLAT_ALLOW_ALL_USERS|The made-up platform in the platform adapter guide.
 any|NEWPLAT_TOKEN|The made-up platform in the platform adapter guide.
+any|NPM_TOKEN|Credential that npm configurations use, shown as an example.
 any|OLLAMA_CONTEXT_LENGTH|Setting of the Ollama server.
 any|OLLAMA_HOST|Setting of the Ollama server.
 any|OLLAMA_KEEP_ALIVE|Setting of the Ollama server.
 any|OPENAI_API_BASE_URL|Setting of Open WebUI.
 any|OPENAI_API_CONFIGS|Setting of Open WebUI.
-any|PASTED_URL|Placeholder for the address that the user pastes.
 any|RAM_PCT|Shell variable that the example script sets.
 any|SERPAPI_KEY|Example key in the profile distribution guide.
 any|SERP_API_KEY|Example key in the tools guide.
@@ -139,7 +139,6 @@ wrong|website/docs/user-guide/messaging/feishu.md|HERMES_FEISHU_TEXT_BATCH_DELAY
 wrong|website/docs/user-guide/messaging/feishu.md|HERMES_FEISHU_TEXT_BATCH_MAX_CHARS
 wrong|website/docs/user-guide/messaging/feishu.md|HERMES_FEISHU_TEXT_BATCH_MAX_MESSAGES
 wrong|website/docs/user-guide/messaging/index.md|HERMES_BACKGROUND_NOTIFICATIONS
-wrong|website/docs/user-guide/messaging/index.md|WECOM_CALLBACK_ALLOWED_USERS
 wrong|website/docs/user-guide/messaging/mattermost.md|MATTERMOST_FREE_RESPONSE_CHANNELS
 wrong|website/docs/user-guide/messaging/mattermost.md|MATTERMOST_REPLY_MODE
 wrong|website/docs/user-guide/messaging/mattermost.md|MATTERMOST_REQUIRE_MENTION
@@ -178,7 +177,6 @@ wrong|website/docs/user-guide/messaging/wecom.md|WECOM_BOT_ID
 wrong|website/docs/user-guide/messaging/wecom.md|WECOM_GROUP_POLICY
 wrong|website/docs/user-guide/messaging/wecom.md|WECOM_SECRET
 wrong|website/docs/user-guide/messaging/wecom.md|WECOM_WEBSOCKET_URL
-wrong|website/docs/user-guide/messaging/whatsapp.md|WHATSAPP_DEBUG
 wrong|website/docs/user-guide/messaging/yuanbao.md|DM_POLICY
 wrong|website/docs/user-guide/messaging/yuanbao.md|GROUP_POLICY
 wrong|website/docs/user-guide/messaging/yuanbao.md|HERMES_LOG_LEVEL

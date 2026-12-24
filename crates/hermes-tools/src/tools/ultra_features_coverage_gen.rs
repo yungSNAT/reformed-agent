@@ -45,7 +45,7 @@ fn benchmark_ledger_lists_all_items() {
     let items = v["items"].as_array().unwrap();
     assert_eq!(items.len(), 15);
     assert_eq!(items[0]["id"], 1);
-    assert_eq!(items[11]["status"], "implemented_js_shell_no_python");
+    assert_eq!(items[11]["status"], "withheld");
 }
 
 #[tokio::test]

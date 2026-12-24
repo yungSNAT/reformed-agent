@@ -113,7 +113,7 @@ cronjob(
 When `workdir` is set:
 
 - `AGENTS.md`, `CLAUDE.md`, and `.cursorrules` from that directory are injected into the system prompt (same discovery order as the interactive CLI)
-- `terminal`, `read_file`, `write_file`, `patch`, `search_files`, and `execute_code` all use that directory as their working directory
+- `terminal`, `read_file`, `write_file`, `patch` and `search_files` all use that directory as their working directory
 - The path must be an absolute directory that exists — relative paths and missing directories are rejected at create / update time
 - Pass `--workdir ""` (or `workdir=""` via the tool) on edit to clear it and restore the old behaviour
 
@@ -177,6 +177,8 @@ hermes cron run <job_id>
 hermes cron remove <job_id>
 hermes cron status
 hermes cron tick
+hermes cron inbox
+hermes cron inbox <result_id>
 ```
 
 What they do:
@@ -185,6 +187,7 @@ What they do:
 - `resume` — re-enable the job and compute the next future run
 - `run` — trigger the job on the next scheduler tick
 - `remove` — delete it entirely
+- `inbox`: list the results of jobs created with `--deliver inbox`, newest first, each marked read or unread. Add a result's ID to print its saved text and mark it read. The Inbox saves at most the first 65,536 bytes of each result and does not mark where it cut a longer one. It keeps the newest 200 results, or fewer if they take up more than 4 MiB in total, and deletes older ones. Each profile has its own Inbox.
 
 ## How it works
 
@@ -221,6 +224,7 @@ When scheduling jobs, you specify where the output goes:
 |--------|-------------|---------|
 | `"origin"` | Back to where the job was created | Default on messaging platforms |
 | `"local"` | Save to local files only (`~/.hermes/cron/output/`) | Default on CLI |
+| `"inbox"` | Save to the profile's Inbox | Read it with `hermes cron inbox` |
 | `"telegram"` | Telegram home channel | Uses `TELEGRAM_HOME_CHANNEL` |
 | `"telegram:123456"` | Specific Telegram chat by ID | Direct delivery |
 | `"telegram:-100123:17585"` | Specific Telegram topic | `chat_id:thread_id` format |

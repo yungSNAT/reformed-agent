@@ -44,7 +44,7 @@ Commands:
   dashboard               Serve the read-only web dashboard on this machine (127.0.0.1:9119 by default)
   serve                   Alias of `dashboard`
   desktop-gateway         Serve the desktop gateway as the private child of a desktop app
-  debug                   Debug diagnostics and support report helpers
+  debug                   Save a debug report on this computer, or share it on a public page
   logs                    Show recent logs
   profile                 Profile management (list, switch, create)
   auth                    Authentication management

@@ -121,7 +121,7 @@ A subagent gets the tools that the parent has in that turn.
 
 ## Max Iterations
 
-Each child has **no turn cap** by default, matching upstream v1.0. The parent's `max_turns` does not limit its children. A turn spent only on `execute_code` does not count towards a configured cap unless you enable `agent.count_execute_code_turns`. **An uncapped child can make many model calls and incur unbounded spend unless capped.**
+Each child has **no turn cap** by default, matching upstream v1.0. The parent's `max_turns` does not limit its children. **An uncapped child can make many model calls and incur unbounded spend unless capped.**
 
 Set `delegation.max_iterations` in `config.yaml` to restore a turn cap for every child. Passing `max_iterations` to `delegate_task` has no effect.
 
@@ -185,6 +185,8 @@ For **durable long-running work** that must survive interrupts or outlive the cu
 
 ## Delegation vs execute_code
 
+`execute_code` is [withheld in this release](code-execution.md). For mechanical work, the agent runs a script through `terminal`.
+
 | Factor | delegate_task | execute_code |
 |--------|--------------|-------------|
 | **Reasoning** | Full LLM reasoning loop | Just Python code execution |
@@ -195,7 +197,7 @@ For **durable long-running work** that must survive interrupts or outlive the cu
 | **Token cost** | Higher (full LLM loop) | Lower (only stdout returned) |
 | **User interaction** | None (subagents can't clarify) | None |
 
-**Rule of thumb:** Use `delegate_task` when the subtask requires reasoning, judgment, or multi-step problem solving. Use `execute_code` when you need mechanical data processing or scripted workflows.
+**Rule of thumb:** Use `delegate_task` when the subtask requires reasoning, judgment, or multi-step problem solving. Use a script run through `terminal` when you need mechanical data processing or scripted workflows.
 
 ## Configuration
 

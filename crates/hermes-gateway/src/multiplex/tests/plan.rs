@@ -568,6 +568,9 @@ fn child_admission_uses_all_gateway_files_in_startup_order() {
     fs::write(&base, yaml).unwrap();
     fs::write(&cli, other).unwrap();
     assert!(!held());
+    // A file that names no token leaves the bot of the file below it running.
+    fs::write(&cli, "platforms: {telegram: {home_channel: ops}}").unwrap();
+    assert!(held());
     fs::write(&cli, "[").unwrap();
     assert!(held());
     fs::remove_file(&cli).unwrap();
