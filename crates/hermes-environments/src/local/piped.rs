@@ -10,7 +10,8 @@ use super::process_tree::{self, ProcessTree};
 
 #[cfg(unix)]
 mod interrupt;
-#[cfg(all(test, unix))]
+#[cfg(test)]
+#[cfg(unix)]
 mod tests;
 
 /// Owns the process group on Unix or the job on Windows until the command is reaped.
