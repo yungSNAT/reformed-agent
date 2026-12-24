@@ -139,6 +139,11 @@ fn run_file_fixture(fixture: &str, event: &str) -> bool {
         "environment" => {
             assert!(std::env::var_os("OPENAI_API_KEY").is_none());
             assert!(std::env::var_os("GH_TOKEN").is_none());
+            assert!(std::env::var_os("HOOK_WITHHELD_TOKEN").is_none());
+            assert_eq!(
+                std::env::var("HOOK_PASSED_TOKEN").expect("HOOK_PASSED_TOKEN"),
+                "passed"
+            );
             assert_eq!(
                 std::env::var("SAFE_HOOK_VAR").expect("SAFE_HOOK_VAR"),
                 "keep-me"

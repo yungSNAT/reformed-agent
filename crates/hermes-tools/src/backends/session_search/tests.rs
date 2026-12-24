@@ -537,6 +537,42 @@ mod tests {
         assert!(!truncated.contains(LONG_ENDING));
     }
 
+    /// Searches with a summary service at `address`, on a profile that forbids the cloud.
+    fn summary_under_a_forbidden_cloud(address: &str, model: &str) -> String {
+        let vars = [
+            ("HERMES_SESSION_SEARCH_SUMMARY_BASE_URL", address),
+            ("HERMES_SESSION_SEARCH_SUMMARY_API_KEY", "fixture"),
+            ("HERMES_SESSION_SEARCH_SUMMARY_MODEL", model),
+        ];
+        crate::cloud_guard::tests::with_cloud_forbidden(&vars, async {
+            let (tmp, backend) = backend_with_db();
+            let conn = db_conn(&tmp);
+            insert_session(&conn, "old", None, None, None, None, "2026-01-01T00:00:00Z");
+            insert_message(&conn, "old", "user", "fixturetopic is private");
+            let started = std::time::Instant::now();
+            let found = backend.search(Some("fixturetopic"), None, 5, None).await.unwrap();
+            // The waits between the tries of a summary that fails add up to 3 seconds.
+            assert!(started.elapsed() < std::time::Duration::from_secs(3));
+            let found: Value = serde_json::from_str(&found).unwrap();
+            found["results"][0]["summary"].as_str().unwrap().to_string()
+        })
+    }
+
+    #[test]
+    fn chat_search_shows_plain_extracts_when_the_cloud_is_forbidden() {
+        let shown = summary_under_a_forbidden_cloud(crate::cloud_guard::tests::ELSEWHERE, "gemma4");
+        assert!(shown.starts_with("[Raw preview"), "{shown}");
+        assert!(shown.contains("fixturetopic is private"), "{shown}");
+    }
+
+    #[test]
+    fn chat_search_keeps_its_summaries_from_a_service_on_this_computer() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let reply = serde_json::json!({"choices": [{"message": {"content": "A summary."}}]});
+        let server = runtime.block_on(crate::cloud_guard::tests::stand_in(reply));
+        assert_eq!(summary_under_a_forbidden_cloud(&server.uri(), "gemma4"), "A summary.");
+    }
+
     #[tokio::test]
     async fn damaged_ranked_index_falls_back_to_active_messages_with_the_requested_role() {
         let (tmp, backend) = backend_with_db();

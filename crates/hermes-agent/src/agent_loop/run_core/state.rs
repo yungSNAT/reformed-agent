@@ -47,6 +47,9 @@ struct RunLoopState {
     finalizer_task_focus_retries: u32,
     finalizer_repo_research_plan_retries: u32,
     governor_window_limit: usize,
+    /// A text reply cut at the output limit whilst its rest is asked for. The last 2 history
+    /// rows are then this reply and that request.
+    cut_reply: Option<LlmResponse>,
 }
 
 struct RunLoopInit {
@@ -117,10 +120,56 @@ impl RunLoopState {
             finalizer_task_focus_retries: 0,
             finalizer_repo_research_plan_retries: 0,
             governor_window_limit: governor_window_size(),
+            cut_reply: None,
+        }
+    }
+
+    /// Take back the reply being continued, dropping it and the request for its rest from the
+    /// history.
+    fn take_cut_reply(&mut self) -> Option<LlmResponse> {
+        let cut = self.cut_reply.take()?;
+        let messages = self.ctx.get_messages_mut();
+        messages.truncate(messages.len().saturating_sub(2));
+        Some(cut)
+    }
+
+    /// Put the reply being continued, if any, in front of `message`. Returns whether there was
+    /// one. Nothing goes between the texts: the limit can cut inside a word, number or JSON string,
+    /// and the user has already seen them streamed that way.
+    fn join_cut_reply(&mut self, message: &mut Message) -> bool {
+        let Some(LlmResponse { message: cut, .. }) = self.take_cut_reply() else {
+            return false;
+        };
+        let head = cut.content.unwrap_or_default();
+        // Signed thinking is refused once an earlier row is gone, as the request for the rest is.
+        message.anthropic_content_blocks = None;
+        let rest = message.content.as_deref().unwrap_or_default();
+        message.content = Some(head + rest);
+        if let Some(reasoning) = cut.reasoning_content {
+            // Each request reasons afresh, so these are 2 thoughts, not one that was cut.
+            message.reasoning_content = Some(match message.reasoning_content.take() {
+                Some(rest) => format!("{reasoning}\n{rest}"),
+                None => reasoning,
+            });
+        }
+        true
+    }
+
+    /// Add what the user saw of a failed request for the rest to the reply being continued.
+    fn extend_cut_reply(&mut self, seen: &str) {
+        if let Some(cut) = self.cut_reply.as_mut() {
+            cut.message
+                .content
+                .get_or_insert_with(String::new)
+                .push_str(seen);
         }
     }
 
     fn graceful_interrupt(&mut self, agent: &AgentLoop) -> AgentResult {
+        let mut reply = Message::assistant("");
+        if self.join_cut_reply(&mut reply) {
+            self.ctx.add_message(reply);
+        }
         agent.graceful_interrupt_result(
             &mut self.ctx,
             self.total_turns,

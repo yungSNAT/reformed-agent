@@ -1723,7 +1723,8 @@ mod tests {
     #[test]
     fn app_reset_session_invokes_session_lifecycle_hooks() {
         let _lock = env_test_lock();
-        let mut app = build_minimal_test_app();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut app = build_minimal_test_app_with_state_root(tmp.path().to_path_buf());
         let seen = Arc::new(StdMutex::new(Vec::new()));
         attach_lifecycle_recorder(&mut app, seen.clone());
         let session_id = app.session_id.clone();

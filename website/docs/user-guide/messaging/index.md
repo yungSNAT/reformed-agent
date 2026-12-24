@@ -1,12 +1,12 @@
 ---
 sidebar_position: 1
 title: "Messaging Gateway"
-description: "Chat with Hermes from Telegram, Discord, Slack, WhatsApp, Signal, SMS, Email, Home Assistant, Mattermost, Matrix, DingTalk, Yuanbao, Microsoft Teams, ntfy, Webhooks, or any OpenAI-compatible frontend via the API server — architecture and setup overview"
+description: "Chat with Hermes from Telegram, Discord, Slack, WhatsApp, Signal, SMS, Email, Home Assistant, Mattermost, Matrix, DingTalk, Yuanbao, Microsoft Teams, ntfy, IRC, Webhooks, or any OpenAI-compatible frontend via the API server — architecture and setup overview"
 ---
 
 # Messaging Gateway
 
-Chat with Hermes from Telegram, Discord, Slack, WhatsApp, Signal, SMS, Email, Home Assistant, Mattermost, Matrix, DingTalk, Feishu/Lark, WeCom, Weixin, BlueBubbles (iMessage), QQ, Yuanbao, Microsoft Teams, ntfy, or your browser. The gateway is a single background process that connects to all your configured platforms, handles sessions, runs cron jobs, and delivers voice messages.
+Chat with Hermes from Telegram, Discord, Slack, WhatsApp, Signal, SMS, Email, Home Assistant, Mattermost, Matrix, DingTalk, Feishu/Lark, WeCom, Weixin, BlueBubbles (iMessage), QQ, Yuanbao, Microsoft Teams, ntfy, IRC, or your browser. [Google Chat](google_chat.md), [LINE](line.md) and [WhatsApp Cloud](whatsapp-cloud.md) can only send: the gateway does not receive messages from them, so you cannot chat with the agent there. The gateway is a single background process that connects to all your configured platforms, handles sessions, runs cron jobs, and delivers voice messages.
 
 For the full voice feature set — including CLI microphone mode, spoken replies in messaging, and Discord voice-channel conversations — see [Voice Mode](/user-guide/features/voice-mode) and [Use Voice Mode with Hermes](/guides/use-voice-mode-with-hermes).
 
@@ -17,8 +17,10 @@ For the full voice feature set — including CLI microphone mode, spoken replies
 | Telegram | ✅ | ✅ | ✅ | ✅ | — | ✅ | ✅ |
 | Discord | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Slack | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Google Chat | — | ✅ | ✅ | ✅ | — | ✅ | — |
+| Google Chat (send only) | — | — | — | ✅ | — | — | — |
+| LINE (send only) | — | ✅ | — | — | — | — | — |
 | WhatsApp | — | ✅ | ✅ | — | — | ✅ | ✅ |
+| WhatsApp Cloud (send only) | — | ✅ | — | — | — | — | — |
 | Signal | — | ✅ | ✅ | — | — | ✅ | ✅ |
 | SMS | — | — | — | — | — | — | — |
 | Email | — | ✅ | ✅ | ✅ | — | — | — |
@@ -35,6 +37,7 @@ For the full voice feature set — including CLI microphone mode, spoken replies
 | Yuanbao | ✅ | ✅ | ✅ | — | — | ✅ | ✅ |
 | Microsoft Teams | — | ✅ | — | ✅ | — | ✅ | — |
 | ntfy | — | — | — | — | — | — | — |
+| IRC | — | — | — | — | — | — | — |
 
 **Voice** = TTS audio replies and/or voice message transcription. **Images** = send/receive images. **Files** = send/receive file attachments. **Threads** = threaded conversations. **Reactions** = emoji reactions on messages. **Typing** = typing indicator while processing. **Streaming** = progressive message updates via editing.
 
@@ -49,6 +52,9 @@ flowchart TB
             wa[WhatsApp]
             sl[Slack]
             gc[Google Chat]
+            ln[LINE]
+            wac[WhatsApp Cloud]
+            irc[IRC]
             sig[Signal]
             sms[SMS]
             em[Email]
@@ -77,7 +83,10 @@ flowchart TB
     dc --> store
     wa --> store
     sl --> store
-    gc --> store
+    agent --> gc
+    agent --> ln
+    agent --> wac
+    irc --> store
     sig --> store
     sms --> store
     em --> store
@@ -99,7 +108,7 @@ flowchart TB
     cron --> store
 ```
 
-Each platform adapter receives messages, routes them through a per-chat session store, and dispatches them to the AIAgent for processing. The gateway also runs the cron scheduler, ticking every 60 seconds to execute any due jobs.
+Each platform adapter that can receive takes in messages, routes them through a per-chat session store, and dispatches them to the AIAgent for processing. The gateway also runs the cron scheduler, ticking every 60 seconds to execute any due jobs.
 
 ## Quick Setup
 
@@ -159,6 +168,8 @@ Each profile runs its own gateway, either on its own or, with `gateway.multiplex
 
 Sessions persist across messages until they reset. The agent remembers your conversation context.
 
+After a reset (`/new`, a reset policy or a gateway restart) the chat starts afresh. The earlier conversation stays in `sessions.db` as a session of its own, and session search can find it from any chat on the same gateway. In the same chat it can be found once the first reply after the reset has been saved. To delete it, take its ID from the search results and run `hermes sessions delete <id>`. If the conversation was compressed, its older turns are stored as separate sessions. Search again after each deletion and delete those IDs too.
+
 ### Reset Policies
 
 Sessions reset based on configurable policies:
@@ -196,7 +207,6 @@ MATRIX_ALLOWED_USERS=@alice:matrix.org
 DINGTALK_ALLOWED_USERS=user-id-1
 FEISHU_ALLOWED_USERS=ou_xxxxxxxx,ou_yyyyyyyy
 WECOM_ALLOWED_USERS=user-id-1,user-id-2
-WECOM_CALLBACK_ALLOWED_USERS=user-id-1,user-id-2
 TEAMS_ALLOWED_USERS=aad-object-id-1,aad-object-id-2
 
 # Or allow
@@ -205,6 +215,8 @@ GATEWAY_ALLOWED_USERS=123456789,987654321
 # Or explicitly allow all users (NOT recommended for bots with terminal access):
 GATEWAY_ALLOW_ALL_USERS=true
 ```
+
+On IRC, `IRC_ALLOWED_USERS` only filters senders by `nick!user@host` mask. Also list each nickname in `platforms.irc.allow_from` in `config.yaml`, or set `platforms.irc.group_policy: open` to answer everyone in the channel who matches a mask. See the [IRC guide](irc.md).
 
 ### DM Pairing (Alternative to Allowlists)
 
@@ -264,7 +276,6 @@ When enabled, the bot sends status messages as it works:
 💻 `ls -la`...
 🔍 web_search...
 📄 web_extract...
-🐍 execute_code...
 ```
 
 ## Background Sessions
@@ -401,7 +412,6 @@ Each platform has its own toolset:
 | Discord | `hermes-discord` | Full tools including terminal |
 | WhatsApp | `hermes-whatsapp` | Full tools including terminal |
 | Slack | `hermes-slack` | Full tools including terminal |
-| Google Chat | `hermes-google_chat` | Full tools including terminal |
 | Signal | `hermes-signal` | Full tools including terminal |
 | SMS | `hermes-sms` | Full tools including terminal |
 | Email | `hermes-email` | Full tools including terminal |
@@ -439,6 +449,10 @@ Each platform has its own toolset:
 - [Weixin Setup (WeChat)](weixin.md)
 - [BlueBubbles Setup (iMessage)](bluebubbles.md)
 - [QQBot Setup](qqbot.md)
+- [IRC Setup](irc.md)
+- [Google Chat Setup (send only)](google_chat.md)
+- [LINE Setup (send only)](line.md)
+- [WhatsApp Cloud Setup (send only)](whatsapp-cloud.md)
 - [Teams Meetings Pipeline](teams-meetings.md)
 - [Open WebUI + API Server](open-webui.md)
 - [Webhooks](webhooks.md)

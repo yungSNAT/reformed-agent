@@ -216,22 +216,15 @@ fn redacts_descending_depth_encoded_equals_in_linear_time() {
 }
 
 #[tokio::test]
-async fn share_debug_report_saves_only_the_redacted_report() {
+async fn save_debug_report_keeps_only_the_redacted_report() {
     let dir = tempfile::tempdir().unwrap();
     let report = "## Recent Logs\nX-Hermes-Session-Token: shareCanaryQzx\n";
-    crate::share_debug_report(
-        dir.path(),
-        report.to_string(),
-        2,
-        true,
-        crate::debug_paste_upload_request,
-    )
-    .await
-    .unwrap();
+    let (_, kept) = crate::save_debug_report(dir.path(), report).await.unwrap();
     let saved: String = std::fs::read_dir(dir.path())
         .unwrap()
         .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
         .collect();
+    assert_eq!(kept, saved);
     assert!(saved.contains("X-Hermes-Session-Token: [REDACTED]"));
     assert!(!saved.contains("shareCanaryQzx"));
 }

@@ -1,7 +1,7 @@
 """
 Loader for G0DM0D3 scripts. Handles the exec-scoping issues.
 
-Usage in execute_code:
+Usage from Python:
     exec(open(os.path.expanduser(
         os.path.join(os.environ.get("HERMES_HOME", os.path.expanduser("~/.hermes")), "skills/red-teaming/godmode/scripts/load_godmode.py")
     )).read())

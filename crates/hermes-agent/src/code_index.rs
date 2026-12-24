@@ -4,12 +4,23 @@
 //! top-level symbols across common languages (Rust, Python, JS/TS, Go).
 //! It is intentionally deterministic and bounded for prompt safety.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
+use std::ffi::OsStr;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-use regex::Regex;
+use hermes_config::pinned_dir::{PinnedDir, PinnedDirOpen, PinnedEntryKind};
+
+mod symbols;
+
+#[cfg(test)]
+use symbols::MAX_IDENTIFIER_LEN;
+use symbols::{
+    contains_identifier, extract_symbols, is_indexable_source_path, language_for_ext,
+    looks_like_identifier, symbol_emoji,
+};
 
 const DEFAULT_MAX_INDEXED_FILES: usize = 4_000;
 const DEFAULT_MAX_FILE_BYTES: usize = 512 * 1024;
@@ -139,6 +150,7 @@ pub struct IndexStats {
 #[derive(Debug, Clone)]
 pub struct CodeIndex {
     workspace_root: PathBuf,
+    canonical_root: PathBuf,
     config: CodeIndexConfig,
     files: HashMap<PathBuf, IndexedFile>,
     last_refresh: Option<Instant>,
@@ -147,8 +159,13 @@ pub struct CodeIndex {
 
 impl CodeIndex {
     pub fn new(workspace_root: impl Into<PathBuf>, config: CodeIndexConfig) -> Self {
+        let workspace_root = workspace_root.into();
+        // Resolve configured aliases once. A later swap must not change the scope of a refresh.
+        let canonical_root =
+            fs::canonicalize(&workspace_root).unwrap_or_else(|_| workspace_root.clone());
         Self {
-            workspace_root: workspace_root.into(),
+            workspace_root,
+            canonical_root,
             config,
             files: HashMap::new(),
             last_refresh: None,
@@ -176,7 +193,9 @@ impl CodeIndex {
     /// Whether `other` indexes the same folder with the same settings, so either can stand in
     /// for the other.
     pub(crate) fn same_scope(&self, other: &Self) -> bool {
-        self.workspace_root == other.workspace_root && self.config == other.config
+        self.workspace_root == other.workspace_root
+            && self.canonical_root == other.canonical_root
+            && self.config == other.config
     }
 
     /// Makes the next [`Self::ensure_fresh`] refresh, however recent the last refresh.
@@ -203,13 +222,19 @@ impl CodeIndex {
             return IndexStats::default();
         }
         let mut stats = IndexStats::default();
-        let candidates = collect_source_files(&self.workspace_root, self.config.max_indexed_files);
+        let Some(root) = open_workspace(&self.canonical_root) else {
+            self.files.clear();
+            self.last_refresh = Some(Instant::now());
+            self.last_stats = stats.clone();
+            return stats;
+        };
+        let candidates = collect_source_files(&root, self.config.max_indexed_files);
         stats.files_scanned = candidates.len();
 
         let mut previous = std::mem::take(&mut self.files);
         let mut next_files = HashMap::new();
         for (path, stamp) in candidates {
-            let abs = absolutize(&self.workspace_root, &path);
+            let abs = self.workspace_root.join(&path);
             let kept = previous
                 .remove(&abs)
                 .filter(|file| stamp.is_some() && file.stamp == stamp);
@@ -217,7 +242,7 @@ impl CodeIndex {
                 Some(file) => file,
                 None => {
                     stats.files_read += 1;
-                    let Some(file) = index_file(&abs, self.config.max_file_bytes) else {
+                    let Some(file) = index_file(&path, &root, self.config.max_file_bytes) else {
                         continue;
                     };
                     // The listing's stamp, taken before the read: a change after it shows as
@@ -243,12 +268,19 @@ impl CodeIndex {
         if !self.config.enabled {
             return;
         }
+        let Some(root) = open_workspace(&self.canonical_root) else {
+            self.files.clear();
+            return;
+        };
         for path in paths {
-            let abs = absolutize(&self.workspace_root, &path);
-            if !is_indexable_source_path(&abs) {
+            if !is_indexable_source_path(&path) {
                 continue;
             }
-            if let Some(indexed) = index_file(&abs, self.config.max_file_bytes) {
+            let Some(relative) = self.workspace_relative(&path) else {
+                continue;
+            };
+            let abs = self.workspace_root.join(&relative);
+            if let Some(indexed) = index_file(&relative, &root, self.config.max_file_bytes) {
                 self.files.insert(abs, indexed);
             } else {
                 self.files.remove(&abs);
@@ -257,29 +289,44 @@ impl CodeIndex {
         self.last_refresh = Some(Instant::now());
     }
 
+    fn workspace_relative<'a>(&self, path: &'a Path) -> Option<Cow<'a, Path>> {
+        let relative = if path.is_absolute() {
+            path.strip_prefix(&self.workspace_root)
+                .or_else(|_| path.strip_prefix(&self.canonical_root))
+                .ok()?
+        } else {
+            path
+        };
+        if !relative.components().any(|c| c == Component::ParentDir) {
+            return Some(Cow::Borrowed(relative));
+        }
+        // A parent step can undo only a directory we successfully opened.
+        let root = open_workspace(&self.canonical_root)?;
+        let dirs = checked_directories(&root, relative.parent()?)?;
+        let mut key: PathBuf = dirs.into_iter().map(|(name, _)| name).collect();
+        key.push(relative.file_name()?);
+        Some(Cow::Owned(key))
+    }
+
     pub fn list_file_symbols(&self, file_path: &Path, limit: usize) -> Vec<SymbolInfo> {
-        let abs = absolutize(&self.workspace_root, file_path);
-        self.files
-            .get(&abs)
+        self.workspace_relative(file_path)
+            .and_then(|path| self.files.get(&self.workspace_root.join(path)))
             .map(|f| f.symbols.iter().take(limit).cloned().collect())
             .unwrap_or_default()
     }
 
     pub fn find_references(&self, symbol: &str, limit: usize) -> Vec<ReferenceHit> {
         let sym = symbol.trim();
-        let Some(re) = looks_like_identifier(sym)
-            .then(|| format!(r"\b{}\b", regex::escape(sym)))
-            .and_then(|pat| Regex::new(&pat).ok())
-        else {
+        if !looks_like_identifier(sym) {
             return Vec::new();
-        };
+        }
         let mut out = Vec::new();
         let mut paths: Vec<&PathBuf> = self.files.keys().collect();
         paths.sort();
         for path in paths {
             let file = &self.files[path];
             for (idx, line) in file.lines.iter().enumerate() {
-                if re.is_match(line) {
+                if contains_identifier(line, sym) {
                     out.push(ReferenceHit {
                         path: path.clone(),
                         line: idx + 1,
@@ -352,44 +399,71 @@ impl CodeIndex {
     }
 }
 
-fn symbol_emoji(kind: &str) -> &'static str {
-    match kind {
-        "function" => "fn",
-        "class" => "class",
-        "struct" => "struct",
-        "enum" => "enum",
-        "trait" => "trait",
-        "interface" => "iface",
-        "method" => "method",
-        "const" => "const",
-        "type" => "type",
-        _ => "sym",
+fn open_workspace(path: &Path) -> Option<PinnedDir> {
+    PinnedDir::open_tree(path).ok().flatten()
+}
+
+/// Reopen each component from the pinned workspace, never through a replaceable parent path.
+fn in_directory<T>(
+    root: &PinnedDir,
+    relative: &Path,
+    read: impl FnOnce(&PinnedDir) -> std::io::Result<T>,
+) -> Option<T> {
+    let dirs = checked_directories(root, relative)?;
+    // The root answers only for the empty path, never in place of another directory.
+    let dir = dirs
+        .last()
+        .map(|(_, dir)| dir)
+        .or_else(|| relative.as_os_str().is_empty().then_some(root))?;
+    read(dir).ok()
+}
+
+fn checked_directories<'a>(
+    root: &PinnedDir,
+    relative: &'a Path,
+) -> Option<Vec<(&'a OsStr, PinnedDir)>> {
+    let mut dirs = Vec::new();
+    for component in relative.components() {
+        match component {
+            Component::Normal(name) => {
+                let parent = dirs.last().map_or(root, |(_, dir)| dir);
+                let PinnedDirOpen::Opened(dir) = parent.open_child_dir_checked(name) else {
+                    return None;
+                };
+                dirs.push((name, dir));
+            }
+            Component::ParentDir => {
+                dirs.pop()?;
+            }
+            Component::CurDir => {}
+            Component::Prefix(_) | Component::RootDir => return None,
+        }
     }
+    Some(dirs)
 }
 
 /// Up to `max_files` source files under `root`, each with its stamp from the directory listing
 /// (on Windows, without a further system call).
-fn collect_source_files(root: &Path, max_files: usize) -> Vec<(PathBuf, Option<Stamp>)> {
+fn collect_source_files(root: &PinnedDir, max_files: usize) -> Vec<(PathBuf, Option<Stamp>)> {
     let mut out = Vec::new();
-    let mut stack = vec![root.to_path_buf()];
+    let mut stack = vec![PathBuf::new()];
     while let Some(dir) = stack.pop() {
-        let Ok(entries) = fs::read_dir(&dir) else {
+        let Some(entries) = in_directory(root, &dir, PinnedDir::list_entries_with_stats) else {
             continue;
         };
-        for entry in entries.flatten() {
-            if let Ok(ft) = entry.file_type() {
-                let path = entry.path();
-                if ft.is_dir() {
-                    if should_skip_dir(&path) {
-                        continue;
-                    }
-                    stack.push(path);
-                } else if ft.is_file() && is_indexable_source_path(&path) {
-                    let stamp = entry.metadata().ok().as_ref().and_then(Stamp::of);
-                    out.push((path, stamp));
-                    if out.len() >= max_files {
-                        return out;
-                    }
+        for entry in entries {
+            let path = dir.join(entry.name);
+            if entry.kind == PinnedEntryKind::Directory && !should_skip_dir(&path) {
+                stack.push(path);
+            } else if entry.kind == PinnedEntryKind::RegularFile && is_indexable_source_path(&path)
+            {
+                let stamp = entry.modified.map(|modified| Stamp {
+                    len: entry.len,
+                    modified,
+                });
+                out.push((path, stamp));
+                if out.len() >= max_files {
+                    return out;
                 }
             }
         }
@@ -416,134 +490,40 @@ fn should_skip_dir(path: &Path) -> bool {
     )
 }
 
-fn is_indexable_source_path(path: &Path) -> bool {
-    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
-        return false;
-    };
-    matches!(
-        ext.to_ascii_lowercase().as_str(),
-        "rs" | "py" | "js" | "jsx" | "ts" | "tsx" | "go" | "java" | "kt" | "swift"
-    )
-}
-
-fn language_for_ext(path: &Path) -> &'static str {
-    match path
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "rs" => "rust",
-        "py" => "python",
-        "js" | "jsx" => "javascript",
-        "ts" | "tsx" => "typescript",
-        "go" => "go",
-        "java" => "java",
-        "kt" => "kotlin",
-        "swift" => "swift",
-        _ => "text",
-    }
-}
-
 fn with_listing_stamp(mut file: IndexedFile, stamp: Option<Stamp>) -> IndexedFile {
     file.stamp = stamp;
     file
 }
 
-fn index_file(path: &Path, max_file_bytes: usize) -> Option<IndexedFile> {
-    let meta = fs::metadata(path).ok()?;
-    if meta.len() as usize > max_file_bytes {
+fn read_bounded_utf8<R: std::io::Read>(reader: R, max_file_bytes: usize) -> Option<String> {
+    use std::io::Read as _;
+
+    let limit = (max_file_bytes as u64).saturating_add(1);
+    let mut buf = Vec::new();
+    reader.take(limit).read_to_end(&mut buf).ok()?;
+    if buf.len() > max_file_bytes {
         return None;
     }
-    let content = fs::read_to_string(path).ok()?;
+    String::from_utf8(buf).ok()
+}
+
+fn index_file(path: &Path, root: &PinnedDir, max_file_bytes: usize) -> Option<IndexedFile> {
+    let name = path.file_name()?;
+    let file = in_directory(root, path.parent()?, |dir| dir.open_regular_file(name))?;
+    let meta = file.metadata().ok()?;
+    if meta.len() > max_file_bytes as u64 {
+        return None;
+    }
+    let content = read_bounded_utf8(file, max_file_bytes)?;
     let language = language_for_ext(path).to_string();
     let symbols = extract_symbols(path, &content);
-    let lines = content.lines().map(|l| l.to_string()).collect::<Vec<_>>();
+    let lines = content.lines().map(str::to_string).collect::<Vec<_>>();
     Some(IndexedFile {
         language,
         symbols,
         lines,
         stamp: Stamp::of(&meta),
     })
-}
-
-fn extract_symbols(path: &Path, content: &str) -> Vec<SymbolInfo> {
-    let lang = language_for_ext(path);
-    let mut out = Vec::new();
-    for (idx, line) in content.lines().enumerate() {
-        let line_no = idx + 1;
-        match lang {
-            "rust" => extract_rust_symbols(line, line_no, &mut out),
-            "python" => extract_python_symbols(line, line_no, &mut out),
-            "javascript" | "typescript" => extract_js_ts_symbols(line, line_no, &mut out),
-            "go" => extract_go_symbols(line, line_no, &mut out),
-            _ => {}
-        }
-    }
-    out
-}
-
-fn extract_rust_symbols(line: &str, line_no: usize, out: &mut Vec<SymbolInfo>) {
-    lazy_static::lazy_static! {
-        static ref FN_RE: Regex = Regex::new(r"^\s*(?:pub\s+)?(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)").unwrap();
-        static ref STRUCT_RE: Regex = Regex::new(r"^\s*(?:pub\s+)?struct\s+([A-Za-z_][A-Za-z0-9_]*)").unwrap();
-        static ref ENUM_RE: Regex = Regex::new(r"^\s*(?:pub\s+)?enum\s+([A-Za-z_][A-Za-z0-9_]*)").unwrap();
-        static ref TRAIT_RE: Regex = Regex::new(r"^\s*(?:pub\s+)?trait\s+([A-Za-z_][A-Za-z0-9_]*)").unwrap();
-        static ref CONST_RE: Regex = Regex::new(r"^\s*(?:pub\s+)?const\s+([A-Za-z_][A-Za-z0-9_]*)").unwrap();
-    }
-    capture_symbol(line, line_no, "function", &FN_RE, out);
-    capture_symbol(line, line_no, "struct", &STRUCT_RE, out);
-    capture_symbol(line, line_no, "enum", &ENUM_RE, out);
-    capture_symbol(line, line_no, "trait", &TRAIT_RE, out);
-    capture_symbol(line, line_no, "const", &CONST_RE, out);
-}
-
-fn extract_python_symbols(line: &str, line_no: usize, out: &mut Vec<SymbolInfo>) {
-    lazy_static::lazy_static! {
-        static ref DEF_RE: Regex = Regex::new(r"^\s*def\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(").unwrap();
-        static ref CLASS_RE: Regex = Regex::new(r"^\s*class\s+([A-Za-z_][A-Za-z0-9_]*)").unwrap();
-    }
-    capture_symbol(line, line_no, "function", &DEF_RE, out);
-    capture_symbol(line, line_no, "class", &CLASS_RE, out);
-}
-
-fn extract_js_ts_symbols(line: &str, line_no: usize, out: &mut Vec<SymbolInfo>) {
-    lazy_static::lazy_static! {
-        static ref FN_RE: Regex = Regex::new(r"^\s*(?:export\s+)?function\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(").unwrap();
-        static ref CLASS_RE: Regex = Regex::new(r"^\s*(?:export\s+)?class\s+([A-Za-z_][A-Za-z0-9_]*)").unwrap();
-        static ref CONST_RE: Regex = Regex::new(r"^\s*(?:export\s+)?const\s+([A-Za-z_][A-Za-z0-9_]*)\s*=").unwrap();
-        static ref INTERFACE_RE: Regex = Regex::new(r"^\s*(?:export\s+)?interface\s+([A-Za-z_][A-Za-z0-9_]*)").unwrap();
-        static ref TYPE_RE: Regex = Regex::new(r"^\s*(?:export\s+)?type\s+([A-Za-z_][A-Za-z0-9_]*)\s*=").unwrap();
-    }
-    capture_symbol(line, line_no, "function", &FN_RE, out);
-    capture_symbol(line, line_no, "class", &CLASS_RE, out);
-    capture_symbol(line, line_no, "const", &CONST_RE, out);
-    capture_symbol(line, line_no, "interface", &INTERFACE_RE, out);
-    capture_symbol(line, line_no, "type", &TYPE_RE, out);
-}
-
-fn extract_go_symbols(line: &str, line_no: usize, out: &mut Vec<SymbolInfo>) {
-    lazy_static::lazy_static! {
-        static ref FUNC_RE: Regex = Regex::new(r"^\s*func\s+(?:\([^)]+\)\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*\(").unwrap();
-        static ref TYPE_RE: Regex = Regex::new(r"^\s*type\s+([A-Za-z_][A-Za-z0-9_]*)\s+").unwrap();
-        static ref CONST_RE: Regex = Regex::new(r"^\s*const\s+([A-Za-z_][A-Za-z0-9_]*)").unwrap();
-    }
-    capture_symbol(line, line_no, "function", &FUNC_RE, out);
-    capture_symbol(line, line_no, "type", &TYPE_RE, out);
-    capture_symbol(line, line_no, "const", &CONST_RE, out);
-}
-
-fn capture_symbol(line: &str, line_no: usize, kind: &str, re: &Regex, out: &mut Vec<SymbolInfo>) {
-    if let Some(caps) = re.captures(line) {
-        if let Some(name) = caps.get(1).map(|m| m.as_str()) {
-            out.push(SymbolInfo {
-                name: name.to_string(),
-                kind: kind.to_string(),
-                line: line_no,
-            });
-        }
-    }
 }
 
 fn truncate(input: &str, max_chars: usize) -> String {
@@ -555,341 +535,8 @@ fn truncate(input: &str, max_chars: usize) -> String {
     out
 }
 
-const MAX_IDENTIFIER_LEN: usize = 256;
-
-fn looks_like_identifier(name: &str) -> bool {
-    if name.len() > MAX_IDENTIFIER_LEN {
-        return false;
-    }
-    let mut chars = name.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    if !(first.is_ascii_alphabetic() || first == '_') {
-        return false;
-    }
-    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
-fn absolutize(root: &Path, path: &Path) -> PathBuf {
-    if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        root.join(path)
-    }
-}
+#[cfg(test)]
+mod tests;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn code_index_environment_normalizes_values_and_enforces_minimums() {
-        const CHILD: &str = "REFORMED_CODE_INDEX_LIMITS_TEST_CHILD";
-        if std::env::var_os(CHILD).is_some() {
-            let config = CodeIndexConfig::from_env();
-            assert!(!config.enabled);
-            assert_eq!(config.max_indexed_files, 1);
-            assert_eq!(config.max_file_bytes, 4096);
-            assert_eq!(config.refresh_interval, Duration::from_secs(1));
-            assert_eq!(config.repo_map_max_files, 6);
-            assert_eq!(config.repo_map_max_symbols, 8);
-            return;
-        }
-
-        let mut child = std::process::Command::new(std::env::current_exe().unwrap()); // nosemgrep: rust.lang.security.current-exe.current-exe
-        child
-            .args([
-                "--exact",
-                "code_index::tests::code_index_environment_normalizes_values_and_enforces_minimums",
-            ])
-            .env_clear()
-            .envs([
-                (CHILD, "1"),
-                ("HERMES_CODE_INDEX_ENABLED", " OFF "),
-                ("HERMES_CODE_INDEX_MAX_FILES", " 0 "),
-                ("HERMES_CODE_INDEX_MAX_FILE_BYTES", "1024"),
-                ("HERMES_CODE_INDEX_REFRESH_SECS", "0"),
-                ("HERMES_REPO_MAP_MAX_FILES", " 6 "),
-                ("HERMES_REPO_MAP_MAX_SYMBOLS", "2"),
-            ]);
-        for name in ["LLVM_PROFILE_FILE", "SystemRoot"] {
-            if let Some(value) = std::env::var_os(name) {
-                child.env(name, value);
-            }
-        }
-        let output = child.output().unwrap();
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            output.status.success() && stdout.contains("1 passed;"),
-            "{stdout}\n{stderr}"
-        );
-    }
-
-    #[test]
-    fn repository_map_lists_java_kotlin_and_swift_without_symbols() {
-        let temp = tempfile::tempdir().unwrap();
-        let cases = [
-            ("Archive.java", "java", "class Archive {}"),
-            ("Archive.kt", "kotlin", "class Archive"),
-            ("Archive.swift", "swift", "struct Archive {}"),
-        ];
-        for (name, _, source) in cases {
-            fs::write(temp.path().join(name), source).unwrap();
-        }
-        let mut index = CodeIndex::new(temp.path(), CodeIndexConfig::default());
-        assert_eq!(
-            index.refresh_full(),
-            IndexStats {
-                files_scanned: 3,
-                files_indexed: 3,
-                symbols_indexed: 0,
-                files_read: 3,
-            }
-        );
-        let map = index.render_repo_map(None, None);
-        for (name, language, _) in cases {
-            let heading = format!("- {name} ({language})");
-            assert!(map.lines().any(|line| line == heading));
-        }
-        let mut paths: Vec<_> = index
-            .find_references("Archive", 3)
-            .into_iter()
-            .map(|hit| hit.path)
-            .collect();
-        paths.sort();
-        assert_eq!(paths, cases.map(|(name, _, _)| temp.path().join(name)));
-    }
-
-    #[test]
-    fn rust_symbol_extracts_top_level_items() {
-        let src = r#"
-pub struct AgentLoop {}
-pub enum Mode { A, B }
-pub trait Runner {}
-pub async fn run_once() {}
-const VERSION: &str = "1";
-"#;
-        let symbols = extract_symbols(Path::new("main.rs"), src);
-        let names: Vec<&str> = symbols.iter().map(|s| s.name.as_str()).collect();
-        assert!(names.contains(&"AgentLoop"));
-        assert!(names.contains(&"Mode"));
-        assert!(names.contains(&"Runner"));
-        assert!(names.contains(&"run_once"));
-        assert!(names.contains(&"VERSION"));
-    }
-
-    #[test]
-    fn python_and_typescript_symbol_extract() {
-        let py = "class Foo:\n    pass\n\ndef bar(x):\n    return x\n";
-        let ts = "export interface Item {}\nexport function run() {}\nexport const X = 1\n";
-        let py_syms = extract_symbols(Path::new("a.py"), py);
-        let ts_syms = extract_symbols(Path::new("a.ts"), ts);
-        assert!(py_syms.iter().any(|s| s.name == "Foo"));
-        assert!(py_syms.iter().any(|s| s.name == "bar"));
-        assert!(ts_syms.iter().any(|s| s.name == "Item"));
-        assert!(ts_syms.iter().any(|s| s.name == "run"));
-        assert!(ts_syms.iter().any(|s| s.name == "X"));
-    }
-
-    #[test]
-    fn reference_scan_matches_word_boundaries() {
-        let tmp = tempfile::tempdir().unwrap();
-        let p = tmp.path().join("a.rs");
-        fs::write(&p, "fn run() {}\nlet runner = run;\n").unwrap();
-        let mut idx = CodeIndex::new(tmp.path(), CodeIndexConfig::default());
-        idx.refresh_full();
-        let refs = idx.find_references("run", 10);
-        assert!(refs.iter().any(|r| r.line == 1));
-        assert!(refs.iter().any(|r| r.line == 2));
-    }
-
-    #[test]
-    fn disabled_index_ignores_lazy_full_and_incremental_refreshes() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("catalog.rs");
-        fs::write(&path, "fn catalogue() {}\n").unwrap();
-        let mut index = CodeIndex::new(
-            temp.path(),
-            CodeIndexConfig {
-                enabled: false,
-                ..CodeIndexConfig::default()
-            },
-        );
-
-        assert_eq!(index.ensure_fresh(), IndexStats::default());
-        assert!(index.last_refresh.is_none());
-        assert_eq!(index.refresh_full(), IndexStats::default());
-        assert!(index.last_refresh.is_none());
-        index.refresh_paths([path.clone()]);
-        assert!(index.last_refresh.is_none());
-        assert!(index.list_file_symbols(&path, 1).is_empty());
-        assert!(index.render_repo_map(None, None).is_empty());
-    }
-
-    #[test]
-    fn repo_map_stops_at_the_symbol_budget_across_files() {
-        let temp = tempfile::tempdir().unwrap();
-        for (file, prefix, count) in [
-            ("a.rs", "alpha", 5),
-            ("b.rs", "beta", 5),
-            ("c.rs", "gamma", 1),
-        ] {
-            let source: String = (1..=count)
-                .map(|n| format!("fn {prefix}_{n}() {{}}\n"))
-                .collect();
-            fs::write(temp.path().join(file), source).unwrap();
-        }
-        let mut index = CodeIndex::new(temp.path(), CodeIndexConfig::default());
-        assert_eq!(index.refresh_full().files_indexed, 3);
-
-        let map = index.render_repo_map(Some(3), Some(8));
-        assert_eq!(
-            map.lines()
-                .filter(|line| line.starts_with("  - fn "))
-                .count(),
-            8
-        );
-        assert!(map.contains("fn alpha_5 (line 5)"));
-        assert!(map.contains("fn beta_3 (line 3)"));
-        assert!(!map.contains("fn beta_4"));
-        assert!(!map.contains("c.rs (rust)"));
-        assert!(index
-            .render_repo_map(Some(3), Some(20))
-            .contains("c.rs (rust)"));
-    }
-
-    #[test]
-    fn incremental_refresh_indexes_go_and_evicts_files_over_the_size_limit() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
-        let path = root.join("catalog.go");
-        let source = "type Item struct {}\nfunc (item Item) Name() string { return DefaultName }\nconst DefaultName = \"sample\"\n";
-        fs::write(&path, source).unwrap();
-        fs::create_dir(root.join("target")).unwrap();
-        fs::write(root.join("target/generated.go"), "func Generated() {}").unwrap();
-        let mut index = CodeIndex::new(
-            root,
-            CodeIndexConfig {
-                max_file_bytes: 128,
-                ..CodeIndexConfig::default()
-            },
-        );
-        assert_eq!(index.workspace_root(), root);
-        assert!(index.enabled());
-        assert_eq!(
-            index.ensure_fresh(),
-            IndexStats {
-                files_scanned: 1,
-                files_indexed: 1,
-                symbols_indexed: 3,
-                files_read: 1,
-            }
-        );
-        let map = index.render_repo_map(None, None);
-        assert!(map.contains("catalog.go (go)"));
-        assert!(map.contains("type Item (line 1)"));
-        assert!(map.contains("fn Name (line 2)"));
-        assert!(map.contains("const DefaultName (line 3)"));
-        assert!(!map.contains("Generated"));
-
-        let references = index.find_references("DefaultName", 1);
-        assert_eq!(references.len(), 1);
-        assert_eq!(references[0].path, path);
-        assert_eq!(references[0].line, 2);
-        assert!(index.find_references("Item::Name", 10).is_empty());
-        let oversized = "a".repeat(MAX_IDENTIFIER_LEN + 1);
-        assert!(index.find_references(&oversized, 10).is_empty());
-
-        fs::write(&path, source.repeat(2)).unwrap();
-        let relative = PathBuf::from("catalog.go");
-        index.refresh_paths([relative.clone()]);
-        assert!(index.list_file_symbols(&relative, 8).is_empty());
-        assert!(index.render_repo_map(None, None).is_empty());
-
-        assert_eq!(symbol_emoji("other"), "sym");
-        assert_eq!(language_for_ext(Path::new("README.md")), "text");
-        assert!(!should_skip_dir(Path::new("/")));
-        assert!(!looks_like_identifier(""));
-        assert!(!looks_like_identifier("1abc"));
-        assert!(collect_source_files(&root.join("missing"), 5).is_empty());
-        fs::write(root.join("extra.rs"), "fn extra() {}").unwrap();
-        assert_eq!(collect_source_files(root, 1).len(), 1);
-    }
-
-    /// The repository map and references, to compare an index with a fresh scan.
-    fn answers(index: &mut CodeIndex) -> (String, Vec<ReferenceHit>) {
-        (
-            index.render_repo_map(None, None),
-            index.find_references("shared", 100),
-        )
-    }
-
-    #[test]
-    fn a_refresh_reads_only_new_or_changed_files_and_answers_as_a_fresh_scan_does() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
-        for name in ["a", "b", "c", "d"] {
-            fs::write(
-                root.join(format!("{name}.rs")),
-                format!("fn {name}() {{ shared(); }}\n"),
-            )
-            .unwrap();
-        }
-        let mut index = CodeIndex::new(root, CodeIndexConfig::default());
-        assert_eq!(index.refresh_full().files_read, 4);
-        let unchanged = index.refresh_full();
-        assert_eq!((unchanged.files_read, unchanged.files_indexed), (0, 4));
-        assert_eq!(index.last_stats(), &unchanged);
-
-        // A new size; the same size with a new time; an added file; a removed file.
-        fs::write(
-            root.join("a.rs"),
-            "fn grown() { shared(); }\nfn more() {}\n",
-        )
-        .unwrap();
-        let same_size = root.join("b.rs");
-        fs::write(&same_size, "fn e() { shared(); }\n").unwrap();
-        fs::File::options()
-            .write(true)
-            .open(&same_size)
-            .unwrap()
-            .set_modified(SystemTime::now() + Duration::from_secs(60))
-            .unwrap();
-        fs::write(root.join("f.rs"), "fn f() {}\n").unwrap();
-        fs::remove_file(root.join("c.rs")).unwrap();
-        fs::write(root.join("d.rs"), b"fn d() { shared(); }\xff\n").unwrap();
-        let changed = index.refresh_full();
-        assert_eq!((changed.files_read, changed.files_indexed), (4, 3));
-
-        let mut fresh = CodeIndex::new(root, CodeIndexConfig::default());
-        fresh.refresh_full();
-        let (map, references) = answers(&mut index);
-        assert_eq!((map.clone(), references), answers(&mut fresh));
-        for name in ["grown", "more", "fn e ", "fn f "] {
-            assert!(map.contains(name), "{name} in {map}");
-        }
-        for gone in ["c.rs", "d.rs", "fn b "] {
-            assert!(!map.contains(gone), "{gone} in {map}");
-        }
-    }
-
-    #[test]
-    fn with_listing_stamp_replaces_read_stamp_with_listing_stamp() {
-        let temp = tempfile::tempdir().unwrap();
-        let file_path = temp.path().join("a.rs");
-        fs::write(&file_path, "fn a() {}\n").unwrap();
-        let indexed = index_file(&file_path, 4096).unwrap();
-        let older = Stamp {
-            len: 1,
-            modified: SystemTime::UNIX_EPOCH,
-        };
-        assert_ne!(indexed.stamp, Some(older));
-        assert_eq!(
-            with_listing_stamp(indexed.clone(), Some(older)).stamp,
-            Some(older)
-        );
-        assert_eq!(with_listing_stamp(indexed, None).stamp, None);
-    }
-}
+mod security_tests;
