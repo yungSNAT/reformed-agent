@@ -17,6 +17,7 @@ pub enum BotPlatform {
     Slack,
 }
 
+#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 enum TokenCheck {
     /// The token works, and belongs to this bot.
     Accepted(String),
@@ -319,11 +320,13 @@ mod tests {
     async fn a_telegram_token_cannot_change_the_request() {
         let server = MockServer::start().await;
         for token in ["1:fixture/deleteWebhook?x=", "1:fixture#", "1:fixture%2F"] {
-            let TokenCheck::Unconfirmed(reason) = check_token(&server.uri(), Telegram, token).await
-            else {
-                panic!("{token} was sent");
-            };
-            assert_eq!(reason, "It has characters that no token has.");
+            assert_eq!(
+                (token, check_token(&server.uri(), Telegram, token).await),
+                (
+                    token,
+                    TokenCheck::Unconfirmed("It has characters that no token has.".into()),
+                ),
+            );
         }
         assert!(server.received_requests().await.unwrap().is_empty());
         check_token(&server.uri(), Telegram, "1:Fix-ture_2").await;
