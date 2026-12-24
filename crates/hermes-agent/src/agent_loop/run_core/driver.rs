@@ -81,8 +81,9 @@ impl AgentLoop {
             mode.is_streaming(),
         );
         if tool_calls.is_empty() {
+            let cut = response.finish_reason.as_deref() == Some("length");
             return self
-                .handle_no_tool_calls_turn(state, mode, &assistant_msg, history_includes_tool)
+                .handle_no_tool_calls_turn(state, mode, &assistant_msg, history_includes_tool, cut)
                 .await
                 .map(Ok);
         }
@@ -135,8 +136,12 @@ impl AgentLoop {
             "Max turns ({}) exceeded, requesting final summary",
             max_turns
         );
-        if let Some(msg) = self.handle_max_iterations(&mut state.ctx).await? {
-            state.ctx.add_message(msg);
+        match self.handle_max_iterations(&mut state.ctx).await? {
+            Some(msg) => state.ctx.add_message(msg),
+            None if self.interrupt.take_interrupt_graceful().is_some() => {
+                return Ok(Some(state.graceful_interrupt(self)));
+            }
+            None => {}
         }
         self.memory_on_session_end(state.ctx.get_messages());
         state.replay.record(

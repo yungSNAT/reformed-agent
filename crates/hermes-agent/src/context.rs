@@ -163,7 +163,8 @@ impl ContextCompressor {
 
     /// Build a plain-text summary string from a slice of messages.
     fn build_summary(messages: &[Message], previous: &[Message], focus: &str) -> String {
-        const MAX_SUMMARY_CHARS: usize = 2048;
+        // Room for every section when full: tool results come last.
+        const MAX_SUMMARY_CHARS: usize = 4096;
         const MAX_ITEMS_PER_SECTION: usize = 5;
         const MAX_ITEM_CHARS: usize = 180;
         const MAX_ARCHIVES_LISTED: usize = 20;
@@ -203,7 +204,12 @@ impl ContextCompressor {
                     }
                 }
             }
-            let concise = Self::truncate_item(&compact, MAX_ITEM_CHARS);
+            // The summary lists each archive's path in full; do not also cut it here.
+            let item = match compact.split_once(tool_result_prune::ARCHIVE_POINTER_SEP) {
+                Some((stub, _)) if msg.role == MessageRole::Tool => stub,
+                _ => compact.as_str(),
+            };
+            let concise = Self::truncate_item(item, MAX_ITEM_CHARS);
 
             match msg.role {
                 MessageRole::User
@@ -328,17 +334,10 @@ impl ContextCompressor {
     }
 
     fn truncate_item(input: &str, max_chars: usize) -> String {
-        let mut clipped = input.to_string();
-        if let Some((idx, _)) = input
-            .char_indices()
-            .find(|(_, c)| matches!(c, '.' | '!' | '?' | '\n'))
-        {
-            clipped = input[..=idx].to_string();
+        if input.chars().count() <= max_chars {
+            return input.to_string();
         }
-        if clipped.chars().count() <= max_chars {
-            return clipped;
-        }
-        clipped.chars().take(max_chars).collect::<String>() + "..."
+        input.chars().take(max_chars).collect::<String>() + "..."
     }
 }
 

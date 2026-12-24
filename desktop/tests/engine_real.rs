@@ -19,24 +19,12 @@ use std::time::Instant;
 
 use serde_json::Value;
 use serde_json::json;
-use tauri::Listener;
-use tauri::WebviewWindowBuilder;
-use tauri::ipc::CallbackFn;
-use tauri::ipc::InvokeBody;
-use tauri::test::INVOKE_KEY;
-use tauri::test::get_ipc_response;
-use tauri::test::mock_builder;
-use tauri::test::mock_context;
-use tauri::test::noop_assets;
-use tauri::webview::InvokeRequest;
 use tempfile::TempDir;
 
-use reformed_desktop_tauri::engine::Config;
 use reformed_desktop_tauri::engine::Endpoint;
 use reformed_desktop_tauri::engine::EngineState;
 use reformed_desktop_tauri::engine::Supervisor;
 use reformed_desktop_tauri::gateway::GATEWAY_PROTOCOL;
-use reformed_desktop_tauri::ipc;
 use reformed_desktop_tauri::owned;
 use reformed_desktop_tauri::rpc::GatewayToken;
 use reformed_desktop_tauri::rpc::LoopbackTarget;
@@ -44,55 +32,22 @@ use reformed_desktop_tauri::rpc::RpcClient;
 use reformed_desktop_tauri::rpc::RpcConfig;
 use reformed_desktop_tauri::rpc::RpcError;
 use reformed_desktop_tauri::rpc::resolve_loopback_target;
-use reformed_desktop_tauri::sessions::ConnectOutcome;
 use reformed_desktop_tauri::sessions::SessionListPage;
 use reformed_desktop_tauri::sessions::parse_session_list;
-use reformed_desktop_tauri::state::AppState;
+
+#[path = "support/engine.rs"]
+mod support;
+
+use support::ChildGuard;
+use support::built_engine;
+use support::invoke;
+use support::invoke_raw;
+use support::isolated_config;
+use support::open_owned_window;
+use support::require_or_skip_engine;
 
 const CRASH_OUT_ENV: &str = "REFORMED_TAURI_CRASH_OWNER_OUT";
 const CRASH_HOME_ENV: &str = "REFORMED_TAURI_CRASH_OWNER_HOME";
-
-fn built_engine() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let debug = exe.parent()?.parent()?;
-    let suffix = std::env::consts::EXE_SUFFIX;
-    let candidate = debug.join(format!("reformed{suffix}"));
-    candidate.is_file().then_some(candidate)
-}
-
-fn require_or_skip_engine() -> Option<PathBuf> {
-    let engine = built_engine();
-    if engine.is_none() {
-        assert!(
-            std::env::var_os("REFORMED_TEST_REQUIRE_ENGINE").is_none(),
-            "REFORMED_TEST_REQUIRE_ENGINE is set but no reformed binary was found beside target"
-        );
-        eprintln!("skipped: reformed binary not present beside desktop target");
-    }
-    engine
-}
-
-fn isolated_config(engine: &Path, home: &Path, logs: Arc<Mutex<Vec<String>>>) -> Config {
-    let mut cfg = Config::new(engine.to_owned(), home.to_owned());
-    cfg.ready_deadline = Duration::from_secs(120);
-    cfg.probe_deadline = Duration::from_secs(120);
-    for key in [
-        "HOME",
-        "USERPROFILE",
-        "APPDATA",
-        "LOCALAPPDATA",
-        "XDG_CONFIG_HOME",
-        "XDG_DATA_HOME",
-    ] {
-        cfg.extra_env.push((key.into(), home.into()));
-    }
-    cfg.extra_env
-        .push(("NO_PROXY".into(), "127.0.0.1,localhost".into()));
-    cfg.log = Arc::new(move |line: &str| {
-        logs.lock().expect("log lock").push(line.to_owned());
-    });
-    cfg
-}
 
 fn wait_for_running(rx: &std::sync::mpsc::Receiver<EngineState>) -> Endpoint {
     let end = Instant::now() + Duration::from_secs(120);
@@ -125,7 +80,7 @@ async fn verify_private_rpc_session(target: &LoopbackTarget, bearer: &GatewayTok
 
     let second = RpcClient::connect(target, Some(bearer), RpcConfig::default()).await;
     assert!(
-        matches!(second, Err(RpcError::Connect(ref msg)) if msg == "HTTP 409"),
+        matches!(second, Err(RpcError::Connect(ref msg)) if msg.ends_with("HTTP 409")),
         "second dial to private child gateway must get HTTP 409"
     );
 
@@ -198,66 +153,81 @@ fn real_engine_handshake_sessions_409_redaction_and_clean_stop() {
     );
 }
 
-fn wait_owned_outcome(slot: &Arc<Mutex<Option<ConnectOutcome>>>) -> ConnectOutcome {
-    let deadline = Instant::now() + Duration::from_secs(120);
-    while slot.lock().expect("conn lock").is_none() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(25));
-    }
-    slot.lock()
-        .expect("conn lock")
-        .clone()
-        .expect("owned lifecycle should connect to real engine")
-}
-
 #[test]
 fn real_engine_runs_through_tauri_owned_lifecycle_and_shuts_down_on_exit() {
     let Some(engine) = require_or_skip_engine() else {
         return;
     };
     let home = TempDir::new().expect("tempdir");
-    let cfg = isolated_config(&engine, home.path(), Arc::new(Mutex::new(Vec::new())));
-    let state = AppState::with_home(false, false, None, Some(home.path().to_path_buf()));
-    let app = ipc::configure_builder(mock_builder(), state)
-        .build(mock_context(noop_assets()))
-        .expect("mock tauri app");
-    let webview = WebviewWindowBuilder::new(&app, "main", tauri::WebviewUrl::default())
-        .build()
-        .expect("mock webview");
-
-    let connected = Arc::new(Mutex::new(None::<ConnectOutcome>));
-    let conn_sink = Arc::clone(&connected);
-    app.handle()
-        .listen(owned::GATEWAY_CONNECTED_EVENT, move |evt| {
-            if let Ok(outcome) = serde_json::from_str::<ConnectOutcome>(evt.payload()) {
-                *conn_sink.lock().expect("conn lock") = Some(outcome);
-            }
-        });
-
-    owned::start_owned_with_config(app.handle(), cfg);
-    let outcome = wait_owned_outcome(&connected);
+    let (app, webview, outcome) = open_owned_window(&engine, home.path());
     assert_eq!(outcome.status.state, "connected");
     assert_eq!(outcome.status.protocol, GATEWAY_PROTOCOL);
     let addr = resolve_loopback_target(outcome.status.endpoint.as_deref().expect("endpoint"))
         .expect("valid endpoint")
         .addr;
 
-    let req = InvokeRequest {
-        cmd: "list_sessions".to_owned(),
-        callback: CallbackFn(0),
-        error: CallbackFn(1),
-        url: webview.url().expect("webview url"),
-        body: InvokeBody::Json(json!({})),
-        headers: Default::default(),
-        invoke_key: INVOKE_KEY.to_owned(),
-    };
-    let page: SessionListPage = get_ipc_response(&webview, req)
-        .expect("list_sessions IPC must succeed")
-        .deserialize()
-        .expect("valid SessionListPage");
+    let page: SessionListPage = invoke(&webview, "list_sessions", json!({}));
     assert!(page.sessions.is_empty());
 
     owned::shutdown(app.handle());
     assert_port_closes_within_10s(addr);
+}
+
+#[test]
+fn real_engine_sets_and_clears_the_model_of_a_new_chat() {
+    const MODEL: &str = "ollama:llama3:8b";
+    let Some(engine) = require_or_skip_engine() else {
+        return;
+    };
+    let home = TempDir::new().expect("tempdir");
+    let (app, webview, _) = open_owned_window(&engine, home.path());
+
+    let fresh: Value = invoke(&webview, "session_settings", json!({ "sessionId": null }));
+    assert_eq!(fresh["session"], Value::Null);
+
+    let chosen: Value = invoke(
+        &webview,
+        "update_session_settings",
+        json!({ "sessionId": null, "setting": "model", "value": MODEL }),
+    );
+    assert_eq!(chosen["error"], Value::Null);
+    assert_eq!(chosen["session"]["override"]["model"], MODEL);
+
+    let sid = &chosen["session"]["session_id"];
+    let cleared: Value = invoke(
+        &webview,
+        "update_session_settings",
+        json!({ "sessionId": sid, "setting": "model", "value": null }),
+    );
+    assert_eq!(cleared["error"], Value::Null);
+    let settings: Value = invoke(&webview, "session_settings", json!({ "sessionId": sid }));
+    assert_eq!(&settings["session"]["session_id"], sid);
+    assert_eq!(settings["session"]["override"]["model"], Value::Null);
+
+    owned::shutdown(app.handle());
+}
+
+/// An accepted key needs a provider that answers, so this covers only the refusal of an empty one.
+#[test]
+fn real_engine_refuses_to_check_an_empty_provider_key() {
+    let Some(engine) = require_or_skip_engine() else {
+        return;
+    };
+    let home = TempDir::new().expect("tempdir");
+    let (app, webview, _) = open_owned_window(&engine, home.path());
+
+    let refused = invoke_raw(
+        &webview,
+        "save_provider_key",
+        json!({ "provider": "openai", "apiKey": "", "model": null }),
+    )
+    .expect_err("OpenAI needs a key");
+    assert_eq!(
+        refused,
+        "Could not finish the check: api_key is required for this provider"
+    );
+
+    owned::shutdown(app.handle());
 }
 
 #[test]
@@ -279,21 +249,6 @@ fn crash_owner_helper() {
     fs::write(out_path, endpoint.addr.to_string()).expect("write ready addr");
     loop {
         std::thread::sleep(Duration::from_secs(60));
-    }
-}
-
-struct ChildGuard(std::process::Child);
-
-impl ChildGuard {
-    fn kill_and_reap(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-impl Drop for ChildGuard {
-    fn drop(&mut self) {
-        self.kill_and_reap();
     }
 }
 
@@ -383,7 +338,10 @@ fn real_engine_refuses_auto_spawn_when_admissions_lock_is_already_held() {
             ),
         }
     };
-    assert!(stopped_reason.contains("prompt store"));
+    assert!(
+        stopped_reason.starts_with("Another gateway is already using this profile"),
+        "{stopped_reason}"
+    );
     drop(lock_file);
 }
 
@@ -418,5 +376,5 @@ fn real_engine_refuses_corrupt_admissions_db_before_publishing_running() {
         }
     };
     assert!(!seen_running);
-    assert!(stopped_reason.contains("durable prompt storage"));
+    assert!(stopped_reason.contains("safe storage for your messages"));
 }

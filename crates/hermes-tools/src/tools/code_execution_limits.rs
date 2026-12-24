@@ -102,6 +102,21 @@ impl ToolCallBudget {
         self.refusal_summary().map(|(_, warning)| warning)
     }
 
+    pub(super) fn decorate_error(&self, mut error: ToolError) -> ToolError {
+        if let Some(warning) = self.incomplete_batch_warning() {
+            let message = match &mut error {
+                ToolError::ExecutionFailed(message)
+                | ToolError::InvalidParams(message)
+                | ToolError::NotFound(message)
+                | ToolError::Timeout(message)
+                | ToolError::SchemaViolation(message) => message,
+            };
+            message.push('\n');
+            message.push_str(&warning);
+        }
+        error
+    }
+
     fn insert_refusal_fields(&self, obj: &mut Map<String, Value>, limit: usize, warning: String) {
         obj.insert("tool_call_limit_refused".into(), Value::Bool(true));
         obj.insert("incomplete_batch_warning".into(), Value::String(warning));

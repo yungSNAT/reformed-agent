@@ -1,10 +1,11 @@
 #[test]
 fn auxiliary_main_runtime_requires_a_provider_and_model() {
-    assert!(main_runtime_from_model(None).is_none());
+    let config = GatewayConfig::default();
+    assert!(main_runtime_from_model(&config, None).is_none());
     for invalid in ["plain-model", " :model", "provider: ", ":"] {
-        assert!(main_runtime_from_model(Some(invalid.into())).is_none());
+        assert!(main_runtime_from_model(&config, Some(invalid.into())).is_none());
     }
-    assert!(main_runtime_from_model(Some(" openai : model:version ".into())).is_some());
+    assert!(main_runtime_from_model(&config, Some(" openai : model:version ".into())).is_some());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

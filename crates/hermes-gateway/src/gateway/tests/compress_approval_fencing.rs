@@ -174,6 +174,33 @@ async fn approve_does_not_steer_into_active_turn_and_runs_exclusively() {
 }
 
 #[tokio::test]
+async fn forwarded_text_queued_behind_a_turn_reaches_the_agent() {
+    let (gw, _, _) = setup_fencing_gateway("queue").await;
+    let calls = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (entered, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    install_hold_handler(&gw, calls.clone(), entered.clone(), release.clone()).await;
+
+    let gw_t1 = gw.clone();
+    let turn = tokio::spawn(async move {
+        gw_t1
+            .route_message(&chat_msg("fwd-queue", "hold-turn", true))
+            .await
+    });
+    entered.notified().await;
+    let forwarded = IncomingSender {
+        is_forwarded: true,
+        ..IncomingSender::human()
+    };
+    gw.route_message_from_sender(&chat_msg("fwd-queue", "/version", true), forwarded)
+        .await
+        .unwrap();
+    assert_eq!(*calls.lock().unwrap(), ["hold-turn"]);
+    release.notify_one();
+    turn.await.unwrap().unwrap();
+    assert_eq!(*calls.lock().unwrap(), ["hold-turn", "/version"]);
+}
+
+#[tokio::test]
 async fn approve_cancelled_before_agent_turn_revokes_unused_grant_both_paths() {
     for (chat, hold_busy) in [("app-revoke-sync", false), ("app-revoke-async", true)] {
         let (gw, sessions, _) = setup_fencing_gateway("queue").await;

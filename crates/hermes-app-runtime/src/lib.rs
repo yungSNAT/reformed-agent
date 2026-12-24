@@ -12,6 +12,7 @@ use hermes_agent::agent_loop::{
     CheapModelRouteConfig, RetryConfig, RuntimeProviderConfig, SmartModelRoutingConfig,
     ToolRegistry as AgentToolRegistry,
 };
+use hermes_agent::local_policy::CloudEscalationPolicy;
 use hermes_agent::provider::is_openai_dynamic_model_alias;
 use hermes_agent::smart_model_routing::ApiMode;
 use hermes_agent::{AgentCallbacks, AgentConfig, AgentLoop};
@@ -26,8 +27,8 @@ use serde_json::Value;
 mod tool_wiring;
 pub mod turn_checkpoints;
 pub use tool_wiring::{
-    bind_terminal_approval, bridge_offered_tools_with, bridge_tool_registry_with,
-    bridge_tool_schemas,
+    bind_terminal_approval, bridge_offered_schemas, bridge_offered_tools_with,
+    bridge_tool_registry_with,
 };
 pub use turn_checkpoints::{
     RecoveryAction, RevertJournal, RevertJournalState, RevertOutcome, TurnCheckpointCoordinator,
@@ -300,6 +301,8 @@ pub fn build_agent_config_with_reasoning(
         harness_profile: config.harness.profile,
         turn_resource_meter: config.display.turn_resource_meter,
         prompt_caching: config.prompt_caching,
+        cloud_escalation: CloudEscalationPolicy::from_config(config)
+            .unwrap_or(CloudEscalationPolicy::Never),
         ..AgentConfig::default()
     }
 }

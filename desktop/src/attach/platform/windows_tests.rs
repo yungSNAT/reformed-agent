@@ -15,6 +15,8 @@ use tokio::io::AsyncWriteExt;
 use tokio::io::BufReader;
 
 use super::resolve;
+use crate::attach::OTHER_VERSION;
+use crate::attach::health::tests as health_server;
 use crate::rpc::GatewayToken;
 
 const TICKET: &str = "abcdefghijklmnopqrstuvwxyz0123456789-_AB";
@@ -54,9 +56,9 @@ fn canonical(temp: &TempDir) -> PathBuf {
     local_pipe::canonical_home(temp.path()).expect("canonical home")
 }
 
-fn identify(home: &Path, pid: u32) -> String {
+fn identify(home: &Path, pid: u32, origin: &str) -> String {
     let reply = json!({"protocol": 1, "ok": true, "id": 1, "result": {
-        "runtime_protocol": 1, "state": "ready", "api_origin": "http://127.0.0.1:9191",
+        "runtime_protocol": 1, "state": "ready", "api_origin": origin,
         "instance_id": "ours", "hermes_home": home.to_str().expect("utf-8 home"), "pid": pid
     }});
     format!("{reply}\n")
@@ -74,12 +76,12 @@ fn ticket(home: &Path) -> String {
 fn resolves_the_profile_gateway_and_its_ticket() {
     let temp = TempDir::new().expect("tempdir");
     let home = canonical(&temp);
-    let server = serve(
-        home.clone(),
-        vec![identify(&home, std::process::id()), ticket(&home)],
-    );
+    let version = json!({"version": env!("CARGO_PKG_VERSION")});
+    let (web, _health) = health_server::serve(health_server::ok(&version));
+    let status = identify(&home, std::process::id(), &format!("http://{web}"));
+    let server = serve(home.clone(), vec![status, ticket(&home)]);
     let (addr, token) = resolve(temp.path()).expect("attach target");
-    assert_eq!(addr, "127.0.0.1:9191".parse().expect("addr"));
+    assert_eq!(addr, web);
     assert_eq!(
         token,
         GatewayToken::ticket(TICKET.to_owned()).expect("valid")
@@ -94,13 +96,26 @@ fn resolves_the_profile_gateway_and_its_ticket() {
 }
 
 #[test]
+fn a_gateway_of_another_version_is_refused_before_any_ticket() {
+    let temp = TempDir::new().expect("tempdir");
+    let home = canonical(&temp);
+    let (web, _health) = health_server::serve(health_server::ok(&json!({"version": "0.0.1"})));
+    let status = identify(&home, std::process::id(), &format!("http://{web}"));
+    let server = serve(home.clone(), vec![status]);
+    let err = resolve(temp.path()).expect_err("another version");
+    assert!(err.starts_with(OTHER_VERSION), "{err}");
+    assert_eq!(server.join().expect("server").len(), 1);
+}
+
+#[test]
 fn a_gateway_naming_another_process_is_refused_before_any_ticket() {
     let temp = TempDir::new().expect("tempdir");
     let home = canonical(&temp);
-    let server = serve(home.clone(), vec![identify(&home, std::process::id() + 1)]);
+    let status = identify(&home, std::process::id() + 1, "http://127.0.0.1:9191");
+    let server = serve(home.clone(), vec![status]);
     assert_eq!(
         resolve(temp.path()).map(|_| ()),
-        Err("permanent: gateway process identity mismatch".to_owned())
+        Err("permanent: The program that answered is not the shared gateway, so the app did not connect".to_owned())
     );
     assert_eq!(server.join().expect("server").len(), 1);
 }
@@ -110,13 +125,13 @@ fn no_gateway_missing_home_and_malformed_replies_are_errors() {
     let temp = TempDir::new().expect("tempdir");
     let err = resolve(temp.path()).expect_err("no gateway");
     assert!(
-        err.starts_with("cannot contact the local gateway: "),
+        err.starts_with("The app could not connect to the shared gateway: "),
         "{err}"
     );
 
     let err = resolve(&temp.path().join("absent")).expect_err("missing home");
     assert!(
-        err.starts_with("cannot resolve local gateway home: "),
+        err.starts_with("The app could not open the profile folder: "),
         "{err}"
     );
 
@@ -124,7 +139,7 @@ fn no_gateway_missing_home_and_malformed_replies_are_errors() {
     let server = serve(home, vec!["not json\n".to_owned()]);
     assert_eq!(
         resolve(temp.path()).map(|_| ()),
-        Err("malformed gateway control reply".to_owned())
+        Err("The shared gateway sent an answer that this app cannot read".to_owned())
     );
     assert_eq!(server.join().expect("server").len(), 1);
 }

@@ -8,7 +8,7 @@
 //! simplified but fully functional alternative.
 
 use hermes_core::sync::MutexExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use rusqlite::{params_from_iter, Connection, Row};
@@ -19,6 +19,9 @@ use crate::memory_manager::MemoryProviderPlugin;
 mod entities;
 #[cfg(test)]
 mod entities_tests;
+mod fts;
+#[cfg(test)]
+mod fts_tests;
 
 #[cfg(test)]
 use entities::extract_entities;
@@ -26,6 +29,7 @@ use entities::{
     add_fact_tx, escape_like, increment_retrieval_counts, list_facts_query, record_feedback_tx,
     remove_fact_tx, update_fact_tx, FactUpdate,
 };
+use fts::{ensure_fts_schema, with_fts_repair};
 
 // ---------------------------------------------------------------------------
 // SQLite schema
@@ -62,30 +66,6 @@ CREATE INDEX IF NOT EXISTS idx_facts_trust    ON facts(trust_score DESC);
 CREATE INDEX IF NOT EXISTS idx_facts_category ON facts(category);
 CREATE INDEX IF NOT EXISTS idx_entities_name  ON entities(name);
 CREATE INDEX IF NOT EXISTS idx_entities_name_lower ON entities(LOWER(name));
-";
-
-const FTS_SCHEMA: &str = "
-CREATE VIRTUAL TABLE IF NOT EXISTS facts_fts
-    USING fts5(content, tags, content=facts, content_rowid=fact_id);
-
-CREATE TRIGGER IF NOT EXISTS facts_ai AFTER INSERT ON facts BEGIN
-    INSERT INTO facts_fts(rowid, content, tags)
-    VALUES (new.fact_id, new.content, new.tags);
-END;
-
-DROP TRIGGER IF EXISTS facts_ad;
-CREATE TRIGGER facts_ad AFTER DELETE ON facts BEGIN
-    INSERT INTO facts_fts(facts_fts, rowid, content, tags)
-    VALUES ('delete', old.fact_id, old.content, old.tags);
-END;
-
-DROP TRIGGER IF EXISTS facts_au;
-CREATE TRIGGER facts_au AFTER UPDATE ON facts BEGIN
-    INSERT INTO facts_fts(facts_fts, rowid, content, tags)
-    VALUES ('delete', old.fact_id, old.content, old.tags);
-    INSERT INTO facts_fts(rowid, content, tags)
-    VALUES (new.fact_id, new.content, new.tags);
-END;
 ";
 
 const FTS_STOPWORDS: &[&str] = &[
@@ -365,9 +345,82 @@ impl HolographicMemoryPlugin {
         }
     }
 
+    fn schema_err(err: rusqlite::Error) -> String {
+        format!("Holographic memory schema init failed: {err}")
+    }
+
+    fn base_schema_ready(conn: &Connection) -> rusqlite::Result<bool> {
+        let objects: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE \
+             (type = 'table' AND name IN ('facts', 'entities', 'fact_entities')) \
+             OR (type = 'index' AND name IN \
+                 ('idx_facts_trust', 'idx_facts_category', 'idx_entities_name', 'idx_entities_name_lower'))",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(objects == 7)
+    }
+
+    fn open_connection(db_path: &Path) -> Result<(Connection, bool), String> {
+        let conn = Connection::open(db_path)
+            .map_err(|e| format!("Failed to open holographic memory DB: {e}"))?;
+        if !Self::base_schema_ready(&conn).map_err(Self::schema_err)? {
+            let _ = conn.execute_batch("PRAGMA journal_mode=WAL;");
+            conn.execute_batch(SCHEMA).map_err(Self::schema_err)?;
+        }
+        let fts_enabled = match ensure_fts_schema(&conn) {
+            Ok(enabled) => enabled,
+            Err(e) => {
+                tracing::warn!("Holographic memory FTS schema init failed: {}", e);
+                false
+            }
+        };
+        Ok((conn, fts_enabled))
+    }
+
+    fn has_missing_db(&self, guard: &Option<Connection>) -> bool {
+        guard.is_none()
+            && self
+                .db_path
+                .lock_or_recover()
+                .as_ref()
+                .is_some_and(|path| !path.exists())
+    }
+
+    fn ensure_conn_locked<'a>(
+        &self,
+        guard: &'a mut Option<Connection>,
+    ) -> Result<&'a mut Connection, String> {
+        match guard {
+            Some(conn) => Ok(conn),
+            slot => {
+                let db_path = self
+                    .db_path
+                    .lock_or_recover()
+                    .clone()
+                    .ok_or_else(|| "Not initialized".to_string())?;
+                let (conn, fts_enabled) =
+                    Self::open_connection(&db_path).inspect_err(|e| tracing::warn!("{e}"))?;
+                *self.fts_enabled.lock_or_recover() = fts_enabled;
+                Ok(slot.insert(conn))
+            }
+        }
+    }
+
+    #[cfg(test)]
     fn with_conn<R>(&self, f: impl FnOnce(&Connection) -> R) -> Option<R> {
-        let guard = self.conn.lock().ok()?;
-        guard.as_ref().map(f)
+        let mut guard = self.conn.lock().ok()?;
+        let conn = self.ensure_conn_locked(&mut guard).ok()?;
+        Some(f(conn))
+    }
+
+    fn with_existing_conn<R>(&self, f: impl FnOnce(&Connection) -> R) -> Option<R> {
+        let mut guard = self.conn.lock().ok()?;
+        if self.has_missing_db(&guard) {
+            return None;
+        }
+        let conn = self.ensure_conn_locked(&mut guard).ok()?;
+        Some(f(conn))
     }
 
     fn with_conn_mut<R>(
@@ -375,40 +428,12 @@ impl HolographicMemoryPlugin {
         f: impl FnOnce(&mut Connection) -> Result<R, String>,
     ) -> Result<R, String> {
         let mut guard = self.conn.lock().map_err(|e| e.to_string())?;
-        let conn = guard.as_mut().ok_or("Not initialized")?;
+        let conn = self.ensure_conn_locked(&mut guard)?;
         f(conn)
     }
 
     fn add_fact(&self, content: &str, category: &str, tags: &str) -> Result<i64, String> {
         self.with_conn_mut(|conn| add_fact_tx(conn, content, category, tags, self.default_trust))
-    }
-
-    fn classify_fts_init_result(res: rusqlite::Result<()>) -> Result<bool, String> {
-        match res {
-            Ok(()) => Ok(true),
-            Err(err) if hermes_core::is_fts5_unavailable_message(&err.to_string()) => {
-                tracing::warn!(
-                    "SQLite FTS5 unavailable for holographic memory; falling back to LIKE search: {}",
-                    err
-                );
-                Ok(false)
-            }
-            Err(err) => Err(err.to_string()),
-        }
-    }
-
-    fn finish_fts_init(conn: &Connection, res: rusqlite::Result<()>) -> Result<bool, String> {
-        if !Self::classify_fts_init_result(res)? {
-            return Ok(false);
-        }
-        if let Err(err) = conn.execute("INSERT INTO facts_fts(facts_fts) VALUES('rebuild')", []) {
-            tracing::debug!("Holographic memory FTS rebuild skipped: {}", err);
-        }
-        Ok(true)
-    }
-
-    fn ensure_fts_schema(conn: &Connection) -> Result<bool, String> {
-        Self::finish_fts_init(conn, conn.execute_batch(FTS_SCHEMA))
     }
 
     fn search_facts(
@@ -421,16 +446,19 @@ impl HolographicMemoryPlugin {
         let Ok(mut guard) = self.conn.lock() else {
             return Vec::new();
         };
-        let Some(conn) = guard.as_mut() else {
-            return Vec::new();
-        };
-        if query.trim().is_empty() || limit == 0 {
+        if query.trim().is_empty() || limit == 0 || self.has_missing_db(&guard) {
             return Vec::new();
         }
+        let Ok(conn) = self.ensure_conn_locked(&mut guard) else {
+            return Vec::new();
+        };
 
         let fts_enabled = self.fts_enabled.lock().map(|g| *g).unwrap_or(false);
         let mut results = if fts_enabled {
-            self.search_facts_fts(conn, query, category, min_trust, limit * 3)
+            with_fts_repair(conn, |conn| {
+                self.search_facts_fts(conn, query, category, min_trust, limit * 3)
+            })
+            .unwrap_or_default()
         } else {
             Vec::new()
         };
@@ -454,9 +482,9 @@ impl HolographicMemoryPlugin {
         category: Option<&str>,
         min_trust: f64,
         limit: usize,
-    ) -> Vec<Value> {
+    ) -> rusqlite::Result<Vec<Value>> {
         let Some(match_query) = sanitize_fts5_query(query) else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         let mut values = vec![
             rusqlite::types::Value::Text(match_query),
@@ -481,18 +509,16 @@ impl HolographicMemoryPlugin {
              LIMIT ?{}",
             category_clause, limit_placeholder
         );
-        let mut stmt = match conn.prepare(&sql) {
-            Ok(stmt) => stmt,
-            Err(_) => return Vec::new(),
-        };
-        stmt.query_map(params_from_iter(values.iter()), |row| {
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(values.iter()), |row| {
             let mut fact = row_to_fact(row)?;
             let raw_rank = row.get::<_, f64>(9).unwrap_or(0.0).abs();
             fact["fts_rank"] = json!(1.0 / (1.0 + raw_rank));
             Ok(fact)
-        })
-        .map(|rows| rows.flatten().collect())
-        .unwrap_or_default()
+        })?;
+        // Skip a fact whose columns cannot be read, but report a search that failed.
+        rows.filter(|row| !matches!(row, Err(e) if e.sqlite_error().is_none()))
+            .collect()
     }
 
     fn search_facts_like(
@@ -557,7 +583,7 @@ impl HolographicMemoryPlugin {
     }
 
     fn fact_count(&self) -> i64 {
-        self.with_conn(|conn| {
+        self.with_existing_conn(|conn| {
             conn.query_row("SELECT COUNT(*) FROM facts", [], |row| row.get::<_, i64>(0))
                 .unwrap_or(0)
         })
@@ -581,36 +607,22 @@ impl MemoryProviderPlugin for HolographicMemoryPlugin {
     fn initialize(&self, session_id: &str, hermes_home: &str) {
         let db_path = PathBuf::from(hermes_home).join("memory_store.db");
         if let Some(parent) = db_path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-
-        match Connection::open(&db_path) {
-            Ok(conn) => {
-                let _ = conn.execute_batch("PRAGMA journal_mode=WAL;");
-                if let Err(e) = conn.execute_batch(SCHEMA) {
-                    tracing::warn!("Holographic memory schema init failed: {}", e);
-                    return;
-                }
-                let fts_enabled = match Self::ensure_fts_schema(&conn) {
-                    Ok(enabled) => enabled,
-                    Err(e) => {
-                        tracing::warn!("Holographic memory FTS schema init failed: {}", e);
-                        false
-                    }
-                };
-                *self.db_path.lock_or_recover() = Some(db_path);
-                *self.conn.lock_or_recover() = Some(conn);
-                *self.fts_enabled.lock_or_recover() = fts_enabled;
-                *self.session_id.lock_or_recover() = session_id.to_string();
-                tracing::info!(
-                    "Holographic memory plugin initialized for session {}",
-                    session_id
-                );
-            }
-            Err(e) => {
-                tracing::warn!("Failed to open holographic memory DB: {}", e);
+            if let Err(e) = std::fs::create_dir_all(parent) {
+                tracing::warn!("Failed to create holographic memory dir: {}", e);
+                return;
             }
         }
+        {
+            let mut conn = self.conn.lock_or_recover();
+            *conn = None;
+            *self.fts_enabled.lock_or_recover() = false;
+            *self.db_path.lock_or_recover() = Some(db_path);
+            *self.session_id.lock_or_recover() = session_id.to_string();
+        }
+        tracing::info!(
+            "Holographic memory plugin initialized for session {}",
+            session_id
+        );
     }
 
     fn system_prompt_block(&self) -> String {
@@ -681,8 +693,12 @@ impl MemoryProviderPlugin for HolographicMemoryPlugin {
     }
 
     fn shutdown(&self) {
-        *self.conn.lock_or_recover() = None;
-        *self.fts_enabled.lock_or_recover() = false;
+        {
+            let mut conn = self.conn.lock_or_recover();
+            *conn = None;
+            *self.db_path.lock_or_recover() = None;
+            *self.fts_enabled.lock_or_recover() = false;
+        }
         tracing::debug!("Holographic memory plugin shutdown");
     }
 
@@ -783,8 +799,13 @@ impl HolographicMemoryPlugin {
             .and_then(|m| m.as_f64())
             .unwrap_or(0.0);
         let limit = args.get("limit").and_then(|l| l.as_u64()).unwrap_or(10) as i64;
-        let facts =
-            self.with_conn_mut(|conn| list_facts_query(conn, category, min_trust, limit))?;
+        let mut guard = self.conn.lock().map_err(|e| e.to_string())?;
+        let facts = if self.has_missing_db(&guard) {
+            Vec::new()
+        } else {
+            let conn = self.ensure_conn_locked(&mut guard)?;
+            list_facts_query(conn, category, min_trust, limit)?
+        };
         Ok(json!({"facts": facts, "count": facts.len()}))
     }
 
@@ -1006,15 +1027,110 @@ mod tests {
 
     #[test]
     fn test_classify_fts_init_result_handles_missing_fts5_module() {
-        let conn = Connection::open_in_memory().unwrap();
         let missing = rusqlite::Error::SqliteFailure(
             rusqlite::ffi::Error::new(1),
             Some("no such module: fts5".to_string()),
         );
+        assert_eq!(fts::classify_fts_init_result(Err(missing)), Ok(false));
+    }
+
+    #[test]
+    fn test_initialize_defers_db_open_until_first_write() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db_path = tmp.path().join("memory_store.db");
+        let plugin = HolographicMemoryPlugin::new();
+        plugin.initialize("lazy-session", tmp.path().to_str().unwrap());
+
+        assert!(!db_path.exists());
+        assert!(plugin.conn.lock().unwrap().is_none());
+        assert!(plugin.system_prompt_block().contains("Empty fact store"));
+        assert_eq!(plugin.fact_count(), 0);
+        assert!(plugin.prefetch("rust", "lazy-session").is_empty());
         assert_eq!(
-            HolographicMemoryPlugin::finish_fts_init(&conn, Err(missing)),
-            Ok(false)
+            plugin.handle_fact_list(&json!({})),
+            Ok(json!({"facts": [], "count": 0}))
         );
+        assert!(!db_path.exists());
+
+        plugin
+            .add_fact("Lazy open fact", "project", "lazy")
+            .unwrap();
+        assert!(db_path.is_file());
+        assert_eq!(plugin.fact_count(), 1);
+    }
+
+    #[test]
+    fn test_warm_reopen_skips_ddl_and_recreation_reinitializes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().to_str().unwrap();
+        let db_path = tmp.path().join("memory_store.db");
+
+        let first = HolographicMemoryPlugin::new();
+        first.initialize("s1", home);
+        first
+            .add_fact("Persisted across turns", "project", "warm")
+            .unwrap();
+        let v1 = first
+            .with_conn(|c| {
+                c.query_row("PRAGMA schema_version", [], |r| r.get::<_, i64>(0))
+                    .unwrap()
+            })
+            .unwrap();
+        drop(first);
+
+        let warm = HolographicMemoryPlugin::new();
+        warm.initialize("s2", home);
+        assert!(warm.conn.lock().unwrap().is_none());
+        assert_eq!(warm.fact_count(), 1);
+        assert_eq!(warm.search_facts("Persisted", None, 0.0, 5).len(), 1);
+        let v2 = warm
+            .with_conn(|c| {
+                c.query_row("PRAGMA schema_version", [], |r| r.get::<_, i64>(0))
+                    .unwrap()
+            })
+            .unwrap();
+        assert_eq!(v1, v2);
+        drop(warm);
+
+        std::fs::remove_file(&db_path).unwrap();
+        let _ = std::fs::remove_file(tmp.path().join("memory_store.db-wal"));
+        let _ = std::fs::remove_file(tmp.path().join("memory_store.db-shm"));
+
+        let recreated = HolographicMemoryPlugin::new();
+        recreated.initialize("s3", home);
+        recreated
+            .add_fact("Recreated store fact", "project", "fresh")
+            .unwrap();
+        assert_eq!(recreated.fact_count(), 1);
+        assert!(recreated.search_facts("Persisted", None, 0.0, 5).is_empty());
+        assert_eq!(recreated.search_facts("Recreated", None, 0.0, 5).len(), 1);
+    }
+
+    #[test]
+    fn test_failed_open_reports_its_error_and_is_retried() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db_path = tmp.path().join("memory_store.db");
+        std::fs::create_dir(&db_path).unwrap();
+        let plugin = HolographicMemoryPlugin::new();
+        plugin.initialize("dir-session", tmp.path().to_str().unwrap());
+
+        for _ in 0..2 {
+            let err = plugin.add_fact("Blocked", "general", "").unwrap_err();
+            assert!(err.contains("Failed to open holographic memory DB"));
+        }
+        std::fs::remove_dir(&db_path).unwrap();
+        plugin.add_fact("Unblocked", "general", "").unwrap();
+        assert_eq!(plugin.fact_count(), 1);
+    }
+
+    #[test]
+    fn test_base_schema_ready_detects_missing_object() {
+        let conn = Connection::open_in_memory().unwrap();
+        assert!(!HolographicMemoryPlugin::base_schema_ready(&conn).unwrap());
+        conn.execute_batch(SCHEMA).unwrap();
+        assert!(HolographicMemoryPlugin::base_schema_ready(&conn).unwrap());
+        conn.execute("DROP INDEX idx_facts_trust", []).unwrap();
+        assert!(!HolographicMemoryPlugin::base_schema_ready(&conn).unwrap());
     }
 }
 

@@ -5,11 +5,11 @@ use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::{
-    build_no_redirect_client_from_builder, deliver_cron_completion_to_webhooks, save_webhook_store,
-    send_signed_webhook_test, send_signed_webhook_test_with_client, webhook_http_client,
-    webhook_test_http_client, WebhookRecord, WebhookStore, MAX_WEBHOOK_TEST_RESPONSE_BYTES,
-    WEBHOOK_CONNECT_TIMEOUT, WEBHOOK_REQUEST_TIMEOUT, WEBHOOK_TEST_CONNECT_TIMEOUT,
-    WEBHOOK_TEST_REQUEST_TIMEOUT,
+    build_no_redirect_client_from_builder, deliver_cron_completion_to_webhooks, load_webhook_store,
+    save_webhook_store, send_signed_webhook_test, send_signed_webhook_test_with_client,
+    webhook_http_client, webhook_test_http_client, WebhookRecord, WebhookStore,
+    MAX_WEBHOOK_TEST_RESPONSE_BYTES, WEBHOOK_CONNECT_TIMEOUT, WEBHOOK_REQUEST_TIMEOUT,
+    WEBHOOK_TEST_CONNECT_TIMEOUT, WEBHOOK_TEST_REQUEST_TIMEOUT,
 };
 
 const WEBHOOK_PROXY_CHILD_ENV: &str = "HERMES_WEBHOOK_TEST_PROXY_CHILD";
@@ -89,6 +89,108 @@ async fn cron_webhook_delivery_refuses_redirects_with_webhook_http_client() {
 }
 
 #[tokio::test]
+async fn webhook_store_parse_errors_give_only_the_position() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store_path = dir.path().join("webhooks.json");
+    let raw = r#"{"webhooks":["https://hook.example.com/secret-token"]}"#;
+    std::fs::write(&store_path, raw).expect("write webhooks");
+
+    let job = CronJob::new("0 * * * *", "check");
+    let event = CronCompletionEvent::new(&job, "schedule", Err("fail".into()));
+    let client = webhook_http_client().expect("build webhook client");
+    let delivered = deliver_cron_completion_to_webhooks(&store_path, &event, &client).await;
+    for err in [
+        load_webhook_store(&store_path).expect_err("load must fail"),
+        delivered.expect_err("delivery must fail"),
+    ] {
+        let msg = err.to_string();
+        assert!(msg.contains("data error at line 1, column "), "{msg}");
+        assert!(!msg.contains("hook.example.com"), "{msg}");
+    }
+}
+
+#[tokio::test]
+async fn cron_webhook_delivery_logs_the_origin_but_no_secrets() {
+    use tracing::instrument::WithSubscriber as _;
+
+    let server = MockServer::start().await;
+    for (route, status) in [("/ok/secret-token", 200), ("/bad/secret-token", 500)] {
+        Mock::given(method("POST"))
+            .and(path(route))
+            .respond_with(ResponseTemplate::new(status))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    let reserved = tokio::net::TcpSocket::new_v4().expect("socket");
+    reserved
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("bind");
+    let refused = reserved.local_addr().expect("addr");
+    // macOS drops, not refuses, a connection to a port that is not listening.
+    #[cfg(target_os = "macos")]
+    drop(reserved);
+
+    let served = *server.address();
+    let cases = [
+        ("ok", served, "INFO", "webhook delivered"),
+        ("bad", served, "WARN", "non-success response"),
+        ("refused", refused, "WARN", "webhook request failed: "),
+    ];
+    let store = WebhookStore {
+        webhooks: cases
+            .iter()
+            .map(|(id, addr, _, _)| WebhookRecord {
+                id: (*id).into(),
+                url: [
+                    "http",
+                    "://acct:sample@",
+                    &format!("{addr}/{id}/secret-token?key=xyz"),
+                ]
+                .concat(),
+                created_at: String::new(),
+            })
+            .collect(),
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store_path = dir.path().join("webhooks.json");
+    save_webhook_store(&store_path, &store).expect("save webhooks");
+    let log_path = dir.path().join("delivery.log");
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::INFO)
+        .with_ansi(false)
+        .with_writer(std::fs::File::create(&log_path).expect("create log"))
+        .finish();
+
+    let job = CronJob::new("0 * * * *", "check");
+    let event = CronCompletionEvent::new(&job, "schedule", Err("fail".into()));
+    let client = build_no_redirect_client_from_builder(
+        reqwest::Client::builder(),
+        Duration::from_secs(2),
+        Duration::from_secs(5),
+        true,
+    )
+    .expect("build webhook client");
+    deliver_cron_completion_to_webhooks(&store_path, &event, &client)
+        .with_subscriber(subscriber)
+        .await
+        .expect("delivery loop finishes");
+    server.verify().await;
+
+    let log = std::fs::read_to_string(&log_path).expect("read log");
+    for (id, addr, level, message) in cases {
+        let line = log
+            .lines()
+            .find(|line| line.contains(&format!("url=http://{addr} id={id}")))
+            .unwrap_or_else(|| panic!("no line for {id} in {log}"));
+        assert!(line.contains(level) && line.contains(message), "{line}");
+    }
+    for leaked in ["acct", "sample", "secret-token", "key=xyz"] {
+        assert!(!log.contains(leaked), "leaked {leaked:?} in {log}");
+    }
+}
+
+#[tokio::test]
 async fn signed_webhook_test_refuses_redirects() {
     let (origin, trap) = mount_redirect_trap(302, "/webhooks/redir", Some("sha256=deadbeef")).await;
     let redir_err = send_signed_webhook_test(
@@ -165,7 +267,10 @@ async fn signed_webhook_test_enforces_timeout_on_stalled_server() {
     .expect("send must end through its own request timeout")
     .expect_err("stalled webhook test must time out");
     let msg = err.to_string();
-    assert!(msg.contains("webhook test send:"), "{msg}");
+    assert!(
+        msg.contains(&format!("webhook test send to http://{addr}: ")),
+        "{msg}"
+    );
     assert!(
         !msg.contains("fixture-query-param"),
         "transport error must strip URL via without_url(): {msg}"
@@ -225,11 +330,14 @@ async fn signed_webhook_test_caps_oversized_and_truncated_responses() {
     let (tr_url, tr_task) = spawn_raw_http_reply(truncated).await;
     let tr_err = send_signed_webhook_test(&tr_url, "sha256=0123", "{}".to_string())
         .await
-        .expect_err("truncated response body must report read error");
+        .expect_err("truncated response body must report read error")
+        .to_string();
+    let tr_origin = tr_url.trim_end_matches("/webhooks/raw");
     assert!(
-        tr_err.to_string().contains("webhook test response read:"),
+        tr_err.contains(&format!("webhook test response read from {tr_origin}: ")),
         "{tr_err}"
     );
+    assert!(!tr_err.contains("/webhooks/raw"), "{tr_err}");
     tr_task.await.expect("tr task");
 }
 

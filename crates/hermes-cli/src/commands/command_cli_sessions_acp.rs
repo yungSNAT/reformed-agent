@@ -1302,13 +1302,18 @@ pub async fn handle_cli_sessions(
                     "Missing session ID. Usage: hermes sessions delete --id <id>".into(),
                 )
             })?;
-            let Some(resolved) = resolve_unique_session_snapshot(&sessions_dir, &session_id)?
-            else {
-                println!("Session '{}' not found.", session_id);
-                return Ok(());
+            let store = SessionPersistence::new(&home);
+            let resolved_id = match resolve_unique_session_snapshot(&sessions_dir, &session_id)? {
+                Some(snapshot) => snapshot.id,
+                // Conversations held through the gateway have no snapshot, only rows in sessions.db.
+                None if store.has_session(&session_id)? => session_id,
+                None => {
+                    println!("Session '{}' not found.", session_id);
+                    return Ok(());
+                }
             };
             if !prompt_session_confirmation(
-                &format!("Delete session '{}'? This cannot be undone.", resolved.id),
+                &format!("Delete session '{}'? This cannot be undone.", resolved_id),
                 yes,
             ) {
                 println!("Cancelled.");
@@ -1318,12 +1323,11 @@ pub async fn handle_cli_sessions(
             // find it. The store goes first, so a failure leaves the snapshot
             // that lets the user run the command again. The desktop's prompts recorded for the
             // session go with it.
-            let home = hermes_config::hermes_home();
-            hermes_desktop_gateway::chat::forget_admissions(&home, &resolved.id)
+            hermes_desktop_gateway::chat::forget_admissions(&home, &resolved_id)
                 .map_err(hermes_core::AgentError::Io)?;
-            SessionPersistence::new(home).delete_session(&resolved.id)?;
-            let deleted = delete_session_snapshot_by_query(&sessions_dir, &resolved.id)?
-                .unwrap_or_else(|| resolved.id.clone());
+            store.delete_session(&resolved_id)?;
+            let deleted = delete_session_snapshot_by_query(&sessions_dir, &resolved_id)?
+                .unwrap_or(resolved_id);
             println!("Deleted session '{}'.", deleted);
         }
         "stats" => {
@@ -1809,7 +1813,7 @@ async fn whatsapp_setup_with_base(api_base: &str) -> Result<(), hermes_core::Age
         config_path.display()
     );
     println!("Phone Number ID: {}", phone_number_id);
-    println!("\nRun `hermes whatsapp status` to verify.");
+    println!("\nRun `reformed whatsapp status` to verify.");
     Ok(())
 }
 
@@ -1818,7 +1822,7 @@ async fn whatsapp_status() -> Result<(), hermes_core::AgentError> {
     let config_path = hermes_config::hermes_home().join("config.yaml");
     if !config_path.exists() {
         println!("WhatsApp: not configured");
-        println!("Run `hermes whatsapp setup` to configure.");
+        println!("Run `reformed whatsapp setup` to configure.");
         return Ok(());
     }
 
@@ -1833,7 +1837,7 @@ async fn whatsapp_status() -> Result<(), hermes_core::AgentError> {
     match wa {
         None => {
             println!("WhatsApp: not configured");
-            println!("Run `hermes whatsapp setup` to configure.");
+            println!("Run `reformed whatsapp setup` to configure.");
         }
         Some(wa_cfg) => {
             let phone_id = wa_cfg
@@ -1916,39 +1920,25 @@ async fn whatsapp_qr() -> Result<(), hermes_core::AgentError> {
             println!("  WhatsApp → Settings → Linked Devices → Link a Device");
         }
         Ok(resp) => {
-            println!(
-                "Bridge returned HTTP {}. Is the bridge server running?",
-                resp.status()
-            );
-            println!("Start it with: {}", whatsapp_bridge_start_command());
+            println!("Bridge returned HTTP {}.", resp.status());
+            println!("\n{}", whatsapp_bridge_help(&qr_url, &config_path));
         }
         Err(e) => {
             println!("Could not connect to bridge at {}: {}", bridge_url, e);
-            println!("\nMake sure the WhatsApp Web bridge is running:");
-            println!("  {}", whatsapp_bridge_start_command());
-            println!("  # or: docker run -p 3000:3000 hermes/whatsapp-bridge");
+            println!("\n{}", whatsapp_bridge_help(&qr_url, &config_path));
         }
     }
     Ok(())
 }
 
-fn whatsapp_bridge_start_command() -> String {
-    find_node_executable("npx")
-        .map(|path| format!("{} hermes-whatsapp-bridge", quote_shell_arg(&path)))
-        .unwrap_or_else(|| "npx hermes-whatsapp-bridge".to_string())
-}
-
-fn quote_shell_arg(path: &Path) -> String {
-    let value = path.display().to_string();
-    if !value.is_empty()
-        && value
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "@%_+=:,./-\\".contains(c))
-    {
-        value
-    } else {
-        format!("'{}'", value.replace('\'', "'\\''"))
-    }
+fn whatsapp_bridge_help(qr_url: &str, config_path: &Path) -> String {
+    format!(
+        "This command needs a WhatsApp Web bridge that you run yourself.\n\
+         Reformed Agent does not include one.\n\
+         The command looks for the QR code at {qr_url}.\n\
+         To use another address, set 'platforms.whatsapp.bridge_url' in {}.",
+        config_path.display()
+    )
 }
 
 /// Print `data` as a scannable QR code in Unicode half-blocks.

@@ -8,7 +8,7 @@ description: "Environment variables that this version of Reformed Agent reads"
 
 This page lists environment variables that this version of Reformed Agent reads. It does not name every one. Other settings live in `config.yaml`: see [Configuration](../user-guide/configuration.md).
 
-Put variables in `~/.reformed-agent/.env`, or export them in the shell that starts Reformed Agent. When both set the same variable, the file wins. Run `reformed config env-path` to print the path of the file.
+Put variables in `~/.reformed-agent/.env`, or export them in the shell that starts Reformed Agent. When both set the same variable, the file wins. Run `reformed config env-path` to print the path of the file. A `.env` file in the folder you start from is ignored unless `HERMES_ENABLE_PROJECT_ENV` is on.
 
 `reformed config set NAME value` saves API keys and tokens to that file: names that end in `_API_KEY` or `_TOKEN`, and a few others. It saves most other names to `config.yaml`, where they do not act as environment variables, so add those to the file by hand.
 
@@ -48,8 +48,8 @@ Azure AI Foundry has no variables of its own. For an OpenAI-style endpoint, set 
 | `GMI_API_KEY` | GMI Cloud API key ([gmicloud.ai](https://www.gmicloud.ai/)) |
 | `GMI_BASE_URL` | Override GMI Cloud base URL (default: `https://api.gmi-serving.com/v1`) |
 | `MINIMAX_API_KEY` | MiniMax API key for the global endpoint and for text-to-speech ([minimax.io](https://www.minimax.io)) |
-| `MINIMAX_BASE_URL` | Override MiniMax base URL (default: `https://api.minimax.chat/v1`). MiniMax text-to-speech reads the same variable as its full endpoint URL (default: `https://api.minimax.io/v1/t2a_v2`) |
-| `MINIMAX_CN_API_KEY` | MiniMax API key for the China endpoint ([minimaxi.com](https://www.minimaxi.com)). The `minimax-cn` provider uses `MINIMAX_API_KEY` when this is not set. If you set both, also set `llm_providers.minimax-cn.api_key_env` to `MINIMAX_CN_API_KEY` in `config.yaml`; otherwise `MINIMAX_API_KEY` is used |
+| `MINIMAX_BASE_URL` | Override MiniMax base URL (default: `https://api.minimax.io/anthropic`). MiniMax text-to-speech reads the same variable as its full endpoint URL (default: `https://api.minimax.io/v1/t2a_v2`) |
+| `MINIMAX_CN_API_KEY` | MiniMax API key for the China endpoint ([minimaxi.com](https://www.minimaxi.com)). The `minimax-cn` provider uses `MINIMAX_API_KEY` when this is not set. The standalone HTTP server and desktop gateway do not read this key from the vault, so there a key saved only in the vault counts as not set |
 | `MINIMAX_CN_BASE_URL` | Override MiniMax China base URL (default: `https://api.minimaxi.com/anthropic`) |
 | `KILOCODE_API_KEY` | Kilo Code API key ([kilo.ai](https://kilo.ai)) |
 | `KILOCODE_BASE_URL` | Override Kilo Code base URL (default: `https://api.kilo.ai/api/gateway`) |
@@ -313,6 +313,8 @@ DingTalk, Home Assistant and Weixin also need `enabled: true` under `platforms.<
 
 Credentials for the Microsoft Graph REST client used by `reformed teams-pipeline`. See [Register a Microsoft Graph application](/guides/microsoft-graph-app-registration) for the Azure portal walkthrough and the exact API permissions required.
 
+Commands that the agent runs do not inherit `MSGRAPH_ACCESS_TOKEN`, `MSGRAPH_CLIENT_SECRET` or `TEAMS_GRAPH_ACCESS_TOKEN`. `reformed teams-pipeline` reads them from the profile's `.env`. If you set them only in the agent's environment, for example with `docker run -e`, add their names to `terminal.env_passthrough` in `config.yaml`.
+
 | Variable | Description |
 |----------|-------------|
 | `MSGRAPH_TENANT_ID` | Azure AD tenant ID (directory GUID) for the Graph app registration. |
@@ -362,6 +364,7 @@ The Telegram adapter waits briefly so that it can join text messages sent close 
 | `HERMES_IGNORE_RULES` | Skip the project instruction files, such as `AGENTS.md`, `CLAUDE.md` and `.cursorrules`, and the files in `~/.reformed-agent/context/`. `SOUL.md` and memory still load. Equivalent to `--ignore-rules`. |
 | `HERMES_STREAM_RETRIES` | Number of reconnect attempts after a transient network error in a stream (default: `2`, maximum: `10`). |
 | `HERMES_EXEC_ASK` | Set to `1` to mark a session as attended, which means that a person is there to supervise it. Commands that are refused in unattended sessions, such as `git push`, can then run. Set it only for a session that you supervise. |
+| `HERMES_ENABLE_PROJECT_ENV` | Load the `.env` file in the folder you start from (`1`/`true`/`yes`/`on`, default: off). It works only from the environment that Reformed Agent starts with: no `.env` file and no `reformed config set` can set it. The file only fills in variables that are not set and is never rewritten. It cannot set variables that `reformed config set` refuses, such as `HERMES_YOLO_MODE` or `PATH`, or those that choose shell start-up files, approval, tool policy, credential passthrough names, the dashboard's sign-in or the HTTP server's address, keys and limits. It can still choose the server your keys are sent to, change how commands run and loosen some safety checks, so set this for one run in a folder you trust: an export in a shell profile opts in every folder. |
 | `HERMES_ENABLE_PROJECT_PLUGINS` | Set to `true` to include plugins from `./.hermes/plugins/` when a desktop gateway client looks up the installed plugins (default: `false`). |
 | `HERMES_PREFILL_MESSAGES_FILE` | Path to a JSON file of ephemeral prefill messages injected at API-call time. |
 | `HERMES_ALLOW_PRIVATE_URLS` | `true`/`false`: allow tools to fetch localhost and private-network URLs (default: `false`). Overrides `security.allow_private_urls` in `config.yaml`. |
@@ -369,6 +372,7 @@ The Telegram adapter waits briefly so that it can join text messages sent close 
 | `HERMES_DISABLE_FILE_STATE_GUARD` | Set to `1` to let `write_file` replace a file that the session has not read in full, or that has changed since it was read. By default, `write_file` refuses to do this. |
 | `HERMES_BUNDLED_SKILLS` | Folder that holds the bundled skills, used by `reformed skills sync`, `opt-out` and `opt-in` (default: `skills` in the source checkout). |
 | `HERMES_OPTIONAL_SKILLS` | Folder that holds the optional skills. `reformed skills sync` uses it to recognise the ones you have installed (default: `optional-skills` in the source checkout). |
+| `HERMES_SKILL_BOOTSTRAP_TIMEOUT_SECS` | Seconds a skill's bootstrap command (run by `skills install`) may take before it is stopped (default: `900`). Set a larger whole number for slow builds or large package installs. Bootstrap commands cannot prompt: they have no terminal or standard input, so one that asks for a password or sign-in fails. |
 
 These related settings are in `config.yaml`:
 
@@ -380,6 +384,7 @@ These related settings are in `config.yaml`:
 
 | Variable | Description |
 |----------|-------------|
+| `HERMES_ALLOW_SECRET_STDOUT` | Set to `1` to let commands such as `reformed config show` print secret values in full. By default they are masked. |
 | `HERMES_TUI_RESUME` | Session ID for the TypeScript TUI to resume at launch instead of starting a new session. Takes priority over `display.tui_auto_resume_recent`. The TypeScript TUI runs from the `ui-tui` folder of a source checkout. |
 | `HERMES_TUI_LIGHT` | Set the TypeScript TUI to light (`1`) or dark (`0`). This setting takes priority over the other theme hints. |
 | `HERMES_TUI_THEME` | Choose `light` or `dark` for the TypeScript TUI. |

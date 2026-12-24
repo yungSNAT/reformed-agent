@@ -1017,6 +1017,8 @@
         EmptyStop,
         ToolResultThenEmptyStop,
         PartialInterrupt,
+        ToolCallInterrupt,
+        SilentInterrupt,
         RecoverOnSecondAttempt,
         AlwaysFailMidToolCall,
         TextOnlyDrop,
@@ -1323,6 +1325,12 @@
                     }),
                     ..stream_chunk_content("Partial answer")
                 })],
+                StreamRetryScenario::ToolCallInterrupt => vec![
+                    Ok(stream_chunk_content("Working...")),
+                    Ok(stream_chunk_tool_name(0, "call_stopped", "write_file")),
+                    Ok(stream_chunk_tool_args(0, "{\"path\":\"/tmp/y\",")),
+                ],
+                StreamRetryScenario::SilentInterrupt => vec![],
                 StreamRetryScenario::SlowStream => vec![
                     Ok(stream_chunk_content("first ")),
                     Ok(stream_chunk_content("second ")),
@@ -1440,7 +1448,12 @@
             };
 
             let events = futures::stream::iter(events);
-            if matches!(self.scenario, StreamRetryScenario::PartialInterrupt) {
+            if matches!(
+                self.scenario,
+                StreamRetryScenario::PartialInterrupt
+                    | StreamRetryScenario::ToolCallInterrupt
+                    | StreamRetryScenario::SilentInterrupt
+            ) {
                 let pending_stream_polled = Arc::clone(&self.pending_stream_polled);
                 return events
                     .chain(futures::stream::poll_fn(move |_| {
@@ -1690,6 +1703,49 @@
             result.messages.last().and_then(|message| message.content.as_deref()),
             Some("Partial answer")
         );
+    }
+
+    #[tokio::test]
+    async fn a_stopped_stream_saves_no_empty_reply_and_no_unfinished_tool_call() {
+        for (scenario, saved) in [
+            (StreamRetryScenario::ToolCallInterrupt, Some("Working...")),
+            (StreamRetryScenario::SilentInterrupt, None),
+        ] {
+            let mut config = AgentConfig {
+                model: "openai:fixture-model".into(),
+                skip_memory: true,
+                skip_context_files: true,
+                code_index_enabled: false,
+                ..AgentConfig::default()
+            };
+            let _home = isolate_route_learning_home(&mut config);
+            let provider = Arc::new(StreamRetryProvider::new(scenario));
+            let agent = AgentLoop::new(config, Arc::new(ToolRegistry::new()), provider.clone());
+            let (result, ()) = tokio::time::timeout(Duration::from_secs(60), async {
+                tokio::join!(
+                    agent.run_stream(
+                        vec![Message::user("Start a response")],
+                        None,
+                        Some(Box::new(|_| {})),
+                    ),
+                    async {
+                        provider.pending_stream_polled.notified().await;
+                        agent.interrupt.interrupt(None);
+                    }
+                )
+            })
+            .await
+            .expect("the interrupt ends the stalled stream");
+            let result = result.unwrap();
+            assert!(result.interrupted);
+            let replies: Vec<_> = result
+                .messages
+                .iter()
+                .filter(|message| message.role == MessageRole::Assistant)
+                .map(|message| (message.content.as_deref(), message.tool_calls.is_some()))
+                .collect();
+            assert_eq!(replies, Vec::from_iter(saved.map(|text| (Some(text), false))));
+        }
     }
 
     #[tokio::test]

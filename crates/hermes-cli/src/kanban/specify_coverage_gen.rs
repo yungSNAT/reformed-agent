@@ -135,6 +135,31 @@ async fn specify_kanban_rejects_insecure_endpoint() {
 }
 
 #[tokio::test]
+async fn specify_kanban_checks_its_own_endpoint_against_the_cloud_rule() {
+    let too_long = "a".repeat(5000);
+    for (endpoint, expected) in [
+        ("https://api.example.com/v1", "api.example.com"),
+        // An endpoint on this computer gets past the rule, to the check of its key.
+        ("http://127.0.0.1:9/v1", "Invalid Kanban specifier API key."),
+    ] {
+        let rule = serde_json::json!({ "cloud_escalation": "never" });
+        let mut config = GatewayConfig {
+            safety: serde_json::from_value(rule).unwrap(),
+            ..GatewayConfig::default()
+        };
+        config
+            .auxiliary
+            .insert(TASK.to_string(), settings(endpoint, &too_long));
+        match specify_kanban(&["task-1"], &config).await {
+            Err(AgentError::Config(message)) => {
+                assert!(message.contains(expected), "{endpoint}: {message}");
+            }
+            other => panic!("unexpected result: {other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
 async fn specify_board_reports_no_matching_tasks() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("kanban.json");

@@ -133,7 +133,10 @@
             assert_eq!(edited.prompt, "updated prompt");
             assert_eq!(edited.name.as_deref(), Some("changed name"));
             let delivery = edited.deliver.unwrap();
-            assert_eq!(delivery.target.platform_name(), Some("slack"));
+            assert_eq!(
+                cron_deliver_target_platform_name(&delivery.target),
+                Some("slack")
+            );
             assert_eq!(delivery.platform.as_deref(), Some("explicit"));
             assert_eq!(edited.repeat, Some(2));
             assert_eq!(edited.skills.as_deref().unwrap(), ["keep"]);

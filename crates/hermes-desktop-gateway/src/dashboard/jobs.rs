@@ -103,11 +103,10 @@ fn one_line(text: &str) -> String {
 
 /// The platform `job`'s result goes to, by its product name.
 fn platform(job: &CronJob) -> Option<&'static str> {
-    job.deliver
-        .as_ref()?
-        .target
-        .platform_name()
-        .map(platform_name)
+    match &job.deliver.as_ref()?.target {
+        DeliverTarget::Origin | DeliverTarget::Local | DeliverTarget::Inbox => None,
+        target => Some(platform_name(target.name())),
+    }
 }
 
 /// The job's ID for a command, if it is safe in one, is not read as an option and can be shown.

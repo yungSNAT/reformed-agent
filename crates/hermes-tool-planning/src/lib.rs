@@ -16,13 +16,14 @@ mod mcp_selection;
 pub use mcp_selection::resolve_query_tool_schemas;
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Once};
 
 use hermes_agent::coding_context::coding_toolset_selection;
 use hermes_config::GatewayConfig;
 use hermes_core::ToolSchema;
+use hermes_intelligence::model_metadata::get_model_info;
 use hermes_tools::mcp_gateway::{is_mcp_gateway_registered, is_mcp_server_tool, MCP_GATEWAY_TOOL};
-use hermes_tools::{ToolRegistry, ToolsetManager};
+use hermes_tools::{ToolRegistry, ToolsetManager, WITHHELD_TOOLS};
 
 /// Normalize platform aliases used by runtime adapters to config keys.
 pub fn normalize_platform_key(platform: &str) -> String {
@@ -49,9 +50,26 @@ pub fn configured_platform_toolsets(config: &GatewayConfig, platform: &str) -> V
     if let Some(custom) = config.platform_toolsets.get(&key) {
         return custom.clone();
     }
-    default_platform_toolsets()
+    let mut toolsets = default_platform_toolsets()
         .remove(&key)
-        .unwrap_or_else(|| vec!["hermes-telegram".to_string()])
+        .unwrap_or_else(|| vec!["hermes-telegram".to_string()]);
+    if matches!(key.as_str(), "cli" | "tui") && !model_is_text_only(config) {
+        toolsets.push("vision_analyze".to_string());
+    }
+    toolsets
+}
+
+/// Whether the model table names this exact model as taking no images. The
+/// table is partial and matches parts of names, so any other model keeps the
+/// image tool.
+fn model_is_text_only(config: &GatewayConfig) -> bool {
+    let model = config.model.as_deref().unwrap_or_default().to_lowercase();
+    get_model_info(&model).is_some_and(|info| {
+        !info.supports_vision
+            && model
+                .strip_suffix(&info.name.to_lowercase())
+                .is_some_and(|provider| provider.is_empty() || provider.ends_with([':', '/']))
+    })
 }
 
 fn canonical_toolset_token(token: &str) -> String {
@@ -112,13 +130,13 @@ fn candidate_toolset_tokens<'a>(canonical: &'a str, original: &'a str) -> Vec<&'
 }
 
 fn platform_bundle_non_core_tools(manager: &ToolsetManager, name: &str) -> Option<Vec<String>> {
-    let resolved = manager.resolve_toolset(name).ok()?;
+    let resolved = manager.resolve_toolset_unfiltered(name).ok()?;
     if !name.starts_with("hermes-") {
         return Some(resolved);
     }
 
     let core: HashSet<String> = manager
-        .resolve_toolset("hermes-cli")
+        .resolve_toolset_unfiltered("hermes-cli")
         .unwrap_or_default()
         .into_iter()
         .collect();
@@ -171,6 +189,37 @@ fn coding_focus_toolsets(
     let mut requested = vec!["coding".to_string()];
     append_live_mcp_toolsets(&mut requested, manager);
     Some(requested)
+}
+
+/// Whether a configured token names a tool this release withholds, or a toolset that holds no
+/// other tool and so offers nothing.
+fn names_only_withheld_tools(token: &str, manager: &ToolsetManager) -> bool {
+    let withheld = |name: &str| WITHHELD_TOOLS.contains(&name);
+    let canonical = canonical_toolset_token(token);
+    candidate_toolset_tokens(&canonical, token)
+        .into_iter()
+        .any(|candidate| {
+            withheld(candidate)
+                || manager
+                    .resolve_toolset_unfiltered(candidate)
+                    .is_ok_and(|tools| !tools.is_empty() && tools.iter().all(|tool| withheld(tool)))
+        })
+}
+
+/// Warns once per process that the configuration names a withheld tool: the name is known, so
+/// nothing else reports that it offers nothing.
+fn warn_if_withheld(token: &str, manager: &ToolsetManager) {
+    static WARNED: Once = Once::new();
+    if names_only_withheld_tools(token, manager) {
+        let withheld = WITHHELD_TOOLS.join(" and ");
+        WARNED.call_once(|| {
+            tracing::warn!(
+                "'{token}' in platform_toolsets or tools_config.enabled offers no tool, because \
+                 this release withholds {withheld}. Remove it, and add 'terminal' if the platform \
+                 needs to run commands."
+            );
+        });
+    }
 }
 
 /// Tool names a `platform_toolsets` token stands for, or `None` when it names
@@ -291,6 +340,7 @@ fn requested_tool_names(
             continue;
         }
         names_registered |= token_names_registered_tool(original, manager, registry);
+        warn_if_withheld(original, manager);
         match resolve_toolset_token(original, manager, registry) {
             Some(resolved) => names.extend(resolved),
             None => tracing::warn!(
@@ -315,8 +365,16 @@ fn requested_tool_names(
             continue;
         }
         if registry.get_tool(trimmed).is_some() {
+            warn_if_withheld(trimmed, manager);
             names.insert(trimmed.to_string());
             names_registered = true;
+        } else if matches!(key.as_str(), "cli" | "tui") {
+            // `tools enable browser` turns on the whole toolset, but only here:
+            // this list is shared, and a chat platform may offer less on purpose.
+            if let Some(tools) = resolve_toolset_token(trimmed, manager, registry) {
+                names.extend(tools);
+                names_registered = true;
+            }
         }
     }
     if gateway {
@@ -400,24 +458,29 @@ pub fn resolve_platform_tool_schemas(
     registry: &Arc<ToolRegistry>,
 ) -> Vec<ToolSchema> {
     let gateway = is_mcp_gateway_registered(registry);
-    let mut all_defs = registry.get_definitions();
-    if gateway {
-        all_defs.retain(|schema| !is_mcp_server_tool(registry, &schema.name));
-    }
-    // The registry is a hash map, whose order can change as tools come and
-    // go; a sorted list keeps the provider's cached prefix.
-    all_defs.sort_by(|a, b| a.name.cmp(&b.name));
     let manager = ToolsetManager::new(Arc::clone(registry));
     let (mut allowed, names_registered) =
         requested_tool_names(config, platform, registry, &manager, gateway);
     // Only the default toolsets fall back; configured ones never widen.
-    if !names_registered && !platform_has_custom_toolsets(config, &normalize_platform_key(platform))
+    let mut defs = if !names_registered
+        && !platform_has_custom_toolsets(config, &normalize_platform_key(platform))
     {
+        let mut all_defs = registry.get_definitions();
+        if gateway {
+            all_defs.retain(|schema| !is_mcp_server_tool(registry, &schema.name));
+        }
         allowed = all_defs.iter().map(|schema| schema.name.clone()).collect();
-    }
-    remove_disabled_tools(config, &mut allowed, &manager);
-    all_defs.retain(|schema| allowed.contains(&schema.name));
-    all_defs
+        remove_disabled_tools(config, &mut allowed, &manager);
+        all_defs.retain(|schema| allowed.contains(&schema.name));
+        all_defs
+    } else {
+        remove_disabled_tools(config, &mut allowed, &manager);
+        registry.get_definitions_for_names(&allowed)
+    };
+    // The registry is a hash map, whose order can change as tools come and
+    // go; a sorted list keeps the provider's cached prefix.
+    defs.sort_by(|a, b| a.name.cmp(&b.name));
+    defs
 }
 
 /// Compact tool-definition summary for hooks/transcript metadata.
@@ -727,6 +790,85 @@ mod tests {
     }
 
     #[test]
+    fn command_line_default_is_the_short_list_and_chat_platforms_keep_theirs() {
+        let reg = registry_with_minimal_tools();
+        let mut cfg = GatewayConfig::default();
+        let mut expected: Vec<String> = hermes_tools::toolset::TOOLSET_CORE
+            .iter()
+            .map(|name| name.to_string())
+            .collect();
+        expected.sort();
+        assert_eq!(expected.len(), 16);
+        for model in [
+            "deepseek-chat",
+            "deepseek:deepseek-chat",
+            "openrouter:deepseek/deepseek-chat",
+            "zai-org/glm-5.3-uncensored",
+        ] {
+            cfg.model = Some(model.to_string());
+            for platform in ["cli", "tui", "local"] {
+                let names = resolve_platform_tool_names(&cfg, platform, &reg);
+                assert_eq!(names, expected, "{model} on {platform}");
+            }
+        }
+        for platform in ["desktop", "telegram"] {
+            let names = resolve_platform_tool_names(&cfg, platform, &reg);
+            assert!(
+                names.contains(&"browser_navigate".to_string()),
+                "{platform}"
+            );
+        }
+
+        // A model that takes images, or one the table does not list, adds one tool.
+        for model in [
+            Some("openai:gpt-4o"),
+            Some("custom:unlisted"),
+            Some("custom:deepseek-chat-vision"),
+            Some("custom:my-deepseek-chat"),
+            None,
+        ] {
+            cfg.model = model.map(str::to_string);
+            let names = resolve_platform_tool_names(&cfg, "cli", &reg);
+            assert_eq!(names.len(), 17, "{model:?}");
+            assert!(names.contains(&"vision_analyze".to_string()), "{model:?}");
+        }
+    }
+
+    #[test]
+    fn tools_config_enabled_accepts_a_toolset_name() {
+        let mut cfg = GatewayConfig::default();
+        let reg = registry_with_minimal_tools();
+        let before = resolve_platform_tool_names(&cfg, "cli", &reg);
+        assert!(!before.contains(&"browser_navigate".to_string()));
+
+        cfg.tools_config.enabled = vec!["browser".to_string()];
+        let names = resolve_platform_tool_names(&cfg, "cli", &reg);
+        assert!(names.contains(&"browser_navigate".to_string()));
+        assert!(names.contains(&"browser_click".to_string()));
+        assert!(!names.contains(&"image_generate".to_string()));
+
+        // A chat platform's own list does not grow, whatever the command line enables.
+        cfg.platform_toolsets
+            .insert("telegram".to_string(), vec!["web".to_string()]);
+        for name in ["browser", "all", "*"] {
+            cfg.tools_config.enabled = vec![name.to_string()];
+            assert_eq!(
+                resolve_platform_tool_names(&cfg, "telegram", &reg),
+                ["web_crawl", "web_extract", "web_search"],
+                "{name}"
+            );
+        }
+
+        // A name shared by a tool and a toolset still means the tool.
+        cfg.platform_toolsets
+            .insert("cli".to_string(), vec!["file".to_string()]);
+        cfg.tools_config.enabled = vec!["terminal".to_string()];
+        let names = resolve_platform_tool_names(&cfg, "cli", &reg);
+        assert!(names.contains(&"terminal".to_string()));
+        assert!(!names.contains(&"process".to_string()));
+    }
+
+    #[test]
     fn tools_config_disabled_removes_even_if_platform_enables() {
         let mut cfg = GatewayConfig::default();
         cfg.platform_toolsets
@@ -891,7 +1033,8 @@ mod tests {
         let auto_names = resolve_platform_tool_names(&auto_cfg, "cli", &reg);
         assert!(auto_names.contains(&"terminal".to_string()));
         assert!(!auto_names.contains(&"send_message".to_string()));
-        assert!(auto_names.contains(&"image_generate".to_string()));
+        // The coding toolset would add the browser.
+        assert!(!auto_names.contains(&"browser_navigate".to_string()));
 
         let mut custom_focus = GatewayConfig::default();
         custom_focus.agent.coding_context = "focus".to_string();
@@ -1094,6 +1237,24 @@ mod tests {
     }
 
     #[test]
+    fn a_token_that_offers_only_withheld_tools_is_recognised() {
+        let manager = ToolsetManager::new(registry_with_minimal_tools());
+        for token in [
+            "code_execution",
+            "Code-Execution",
+            "code",
+            "execute_code",
+            "ultra-feature-13",
+        ] {
+            assert!(names_only_withheld_tools(token, &manager), "{token}");
+        }
+        // These hold other tools too, or are not known at all.
+        for token in ["hermes-cli", "coding", "all", "web", "no-such-toolset"] {
+            assert!(!names_only_withheld_tools(token, &manager), "{token}");
+        }
+    }
+
+    #[test]
     fn the_default_fallback_keeps_disabled_tools_out() {
         // The default toolsets name no tool this registry holds.
         let reg = Arc::new(ToolRegistry::new());
@@ -1212,13 +1373,13 @@ mod tests {
         let reg = registry_with_minimal_tools();
         register_live_mcp_tool(&reg);
         let mut cfg = GatewayConfig::default();
-        assert_eq!(configured_platform_toolsets(&cfg, "cli"), ["hermes-cli"]);
+        let defaults = configured_platform_toolsets(&cfg, "cli");
+        assert_eq!(defaults, ["core", "vision_analyze"]);
         // With no entry, live MCP tools join the default toolset.
         assert!(resolve_platform_tool_names(&cfg, "cli", &reg)
             .contains(&"mcp_lattice_search".to_string()));
 
-        cfg.platform_toolsets
-            .insert("cli".to_string(), vec!["hermes-cli".to_string()]);
+        cfg.platform_toolsets.insert("cli".to_string(), defaults);
         let names = resolve_platform_tool_names(&cfg, "cli", &reg);
         assert!(names.contains(&"terminal".to_string()));
         // A saved list names its MCP tools, as any other saved list does.
@@ -1239,5 +1400,65 @@ mod tests {
             ]
         );
         assert!(tool_definition_summary(&[]).is_empty());
+    }
+
+    fn register_checked_tool(
+        reg: &ToolRegistry,
+        name: &str,
+        check: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) {
+        let schema = tool_schema(name, name, JsonSchema::new("object"));
+        let handler = Arc::new(NoopTool {
+            schema: schema.clone(),
+        });
+        reg.register(
+            name,
+            name,
+            schema,
+            handler,
+            check,
+            vec![],
+            true,
+            "",
+            "",
+            None,
+        );
+    }
+
+    #[test]
+    fn resolve_platform_tool_schemas_skips_availability_checks_for_unrequested_tools() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let reg = Arc::new(ToolRegistry::new());
+        let cua_checks = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&cua_checks);
+        register_checked_tool(&reg, "terminal", Arc::new(|| true));
+        register_checked_tool(
+            &reg,
+            "computer_use",
+            Arc::new(move || {
+                counter.fetch_add(1, Ordering::SeqCst);
+                true
+            }),
+        );
+        let names = |cfg: &GatewayConfig, plat: &str| -> Vec<String> {
+            resolve_platform_tool_schemas(cfg, plat, &reg)
+                .into_iter()
+                .map(|s| s.name)
+                .collect()
+        };
+        assert_eq!(names(&GatewayConfig::default(), "cron"), ["terminal"]);
+        assert_eq!(cua_checks.load(Ordering::SeqCst), 0);
+
+        let mut disabled = GatewayConfig::default();
+        disabled.agent.disabled_toolsets = vec!["computer_use".into()];
+        assert_eq!(names(&disabled, "cron"), ["terminal"]);
+        assert_eq!(cua_checks.load(Ordering::SeqCst), 0);
+
+        let mut cfg = GatewayConfig::default();
+        cfg.platform_toolsets
+            .insert("cli".into(), vec!["computer_use".into()]);
+        assert_eq!(names(&cfg, "cli"), ["computer_use"]);
+        assert!(cua_checks.load(Ordering::SeqCst) >= 1);
     }
 }

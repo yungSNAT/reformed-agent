@@ -22,7 +22,7 @@ For the full feature reference, see [Subagent Delegation](/user-guide/features/d
 
 **Use something else:**
 - Single tool call → just use the tool directly
-- Mechanical multi-step work with logic between steps → `execute_code`
+- Mechanical multi-step work with logic between steps → a script run through `terminal`
 - Tasks needing user interaction → subagents can't use `clarify`
 - Quick file edits → do them directly
 - Durable long-running work that must outlive the current turn → `cronjob` or `terminal(background=True, notify_on_complete=True)`. `delegate_task` is **synchronous**: if the parent turn is interrupted, active children are cancelled and their work is discarded.
@@ -161,29 +161,11 @@ Each subagent gets its own terminal session. They can work on the same project d
 
 ## Pattern: Gather Then Analyze
 
-Use `execute_code` for mechanical data gathering, then delegate the reasoning-heavy analysis:
+Gather the data with ordinary tool calls or a script, save it to a file, then delegate the reasoning-heavy analysis:
 
 ```python
-# Step 1: Mechanical gathering (execute_code is better here — no reasoning needed)
-execute_code("""
-from hermes_tools import web_search, web_extract
-
-results = []
-for query in ["AI funding Q1 2026", "AI startup acquisitions 2026", "AI IPOs 2026"]:
-    r = web_search(query, limit=5)
-    for item in r["data"]["web"]:
-        results.append({"title": item["title"], "url": item["url"], "desc": item["description"]})
-
-# Extract full content from top 5 most relevant
-urls = [r["url"] for r in results[:5]]
-content = web_extract(urls)
-
-# Save for the analysis step
-import json
-with open("/tmp/ai-funding-data.json", "w") as f:
-    json.dump({"search_results": results, "extracted": content["results"]}, f)
-print(f"Collected {len(results)} results, extracted {len(content['results'])} pages")
-""")
+# Step 1: Mechanical gathering (no reasoning needed): run a script that saves its results
+terminal("python3 gather_funding.py > /tmp/ai-funding-data.json")
 
 # Step 2: Reasoning-heavy analysis (delegation is better here)
 delegate_task(
@@ -196,7 +178,7 @@ delegate_task(
 )
 ```
 
-This is often the most efficient pattern: `execute_code` handles the 10+ sequential tool calls cheaply, then a subagent does the single expensive reasoning task with a clean context.
+This is often the most efficient pattern: one script gathers the data cheaply, then a subagent does the single expensive reasoning task with a clean context.
 
 ---
 
@@ -218,7 +200,7 @@ Restricting toolsets keeps the subagent focused and prevents accidental side eff
 ## Constraints
 
 - **Default 3 parallel tasks**: batches default to 3 concurrent subagents (configurable via `delegation.max_concurrent_children` in config.yaml, no hard ceiling, only a floor of 1)
-- **Nested delegation is opt-in**: leaf subagents (default) cannot call `delegate_task`, `clarify`, `memory`, `send_message`, or `execute_code`. Orchestrator subagents (`role="orchestrator"`) retain `delegate_task` for further delegation, but only when `delegation.max_spawn_depth` is raised above the default of 1 (1-3 supported); the other four remain blocked. Disable globally via `delegation.orchestrator_enabled: false`.
+- **Nested delegation is opt-in**: leaf subagents (default) cannot call `delegate_task`, `clarify`, `memory`, or `send_message`. Orchestrator subagents (`role="orchestrator"`) retain `delegate_task` for further delegation, but only when `delegation.max_spawn_depth` is raised above the default of 1 (1-3 supported); the other three remain blocked. Disable globally via `delegation.orchestrator_enabled: false`.
 
 ### Tuning Concurrency and Depth
 
@@ -237,7 +219,7 @@ delegation:
 
 - **Separate terminals** — each subagent gets its own terminal session with separate working directory and state
 - **No conversation history** — subagents see only the `goal` and `context` the parent agent passes when calling `delegate_task`
-- **No turn cap by default** (matching upstream v1.0). Set `delegation.max_iterations` in `config.yaml` to restore a turn cap for simple tasks. Turns spent only on `execute_code` are exempt by default.
+- **No turn cap by default** (matching upstream v1.0). Set `delegation.max_iterations` in `config.yaml` to restore a turn cap for simple tasks.
 - **Foreground delegation** runs inside the parent turn. Interrupting the parent asks active children to stop. Cancelled children return `status="cancelled"`. For work that must outlive the current turn, use `cronjob` or `terminal(background=True, notify_on_complete=True)`.
 
 ---

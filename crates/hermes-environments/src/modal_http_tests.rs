@@ -421,14 +421,21 @@ async fn modal_backend_blocks_same_and_cross_origin_redirects() {
         assert_no_request(&primary).await;
     });
 
-    let e1 = backend
-        .execute_command("ls", None, None, false, false)
-        .await
-        .unwrap_err();
-    let e2 = backend.read_file("/a", None, None).await.unwrap_err();
-    let e3 = backend.write_file("/a", "x").await.unwrap_err();
-    let e4 = backend.file_exists("/a").await.unwrap_err();
-    for (err, code) in [(e1, "307"), (e2, "308"), (e3, "302"), (e4, "307")] {
+    // `foreign` never answers, so a followed redirect would wait for the full request timeout.
+    let errors = timeout(Duration::from_secs(5), async {
+        [
+            backend
+                .execute_command("ls", None, None, false, false)
+                .await
+                .unwrap_err(),
+            backend.read_file("/a", None, None).await.unwrap_err(),
+            backend.write_file("/a", "x").await.unwrap_err(),
+            backend.file_exists("/a").await.unwrap_err(),
+        ]
+    })
+    .await
+    .expect("redirects must be refused, not followed");
+    for (err, code) in errors.into_iter().zip(["307", "308", "302", "307"]) {
         assert!(err.to_string().contains(code), "{err}");
     }
     server.await.unwrap();

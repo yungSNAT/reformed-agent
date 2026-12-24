@@ -126,7 +126,7 @@ mod gateway_hosting_tests {
             "max_turns: 7\ngateway:\n  profile_routes:\n    - ? [broken, key]\n      : value\n";
         let config: GatewayConfig = serde_yaml::from_str(yaml).unwrap();
         assert_eq!(config.max_turns, 7);
-        let merged = crate::merge_configs(&config, &GatewayConfig::default());
+        let merged = crate::merge::merge_yaml(&["max_turns: 9\n", yaml, "{}"]);
         assert_eq!(merged.max_turns, 7);
         assert_eq!(merged.gateway, config.gateway);
         assert_eq!(
@@ -144,9 +144,9 @@ mod gateway_hosting_tests {
             gateway: set.clone(),
             ..GatewayConfig::default()
         };
-        let merged = crate::merge_configs(&config, &GatewayConfig::default());
-        assert_eq!(merged.gateway, set);
         let saved = serde_yaml::to_string(&config).unwrap();
+        let merged = crate::merge::merge_yaml(&[&saved, "gateway: {standalone: false}\n"]);
+        assert_eq!(merged.gateway, set);
         assert_eq!(hosting(&saved), set);
     }
 }

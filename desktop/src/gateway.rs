@@ -28,13 +28,17 @@ pub enum GatewayUrlError {
 impl fmt::Display for GatewayUrlError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let msg = match self {
-            Self::Empty => "gateway URL must not be empty",
-            Self::InvalidUrl => "gateway URL is not a valid URL",
-            Self::DisallowedScheme => "gateway URL scheme must be ws, wss, http, or https",
-            Self::CredentialsForbidden => "gateway URL must not embed credentials",
-            Self::FragmentForbidden => "gateway URL must not include a fragment",
+            Self::Empty => "Enter a gateway address.",
+            Self::InvalidUrl => {
+                "This is not a gateway address. An address looks like ws://127.0.0.1:PORT."
+            }
+            Self::DisallowedScheme => "The gateway address must start with ws:// or http://.",
+            Self::CredentialsForbidden => {
+                "The gateway address must not contain a user name or password."
+            }
+            Self::FragmentForbidden => "The gateway address must not contain a # sign.",
             Self::NonLoopbackHost => {
-                "gateway URL host must be strictly loopback (127.0.0.1, [::1], or localhost)"
+                "The gateway must be on this computer. Use 127.0.0.1, [::1] or localhost in its address."
             }
         };
         f.write_str(msg)
@@ -70,6 +74,11 @@ pub struct GatewayStatus {
     pub endpoint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_error: Option<String>,
+    /// Whether Connect can look for the shared gateway again after the app gave up on it.
+    #[serde(default)]
+    pub can_reattach: bool,
 }
 
 /// Validates that `raw` uses an allowed protocol and strictly targets `127.0.0.1`,

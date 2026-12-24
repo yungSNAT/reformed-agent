@@ -10,6 +10,7 @@ use base64::Engine as _;
 use clap::CommandFactory;
 use clap::Parser;
 use clap_complete::{generate, Shell as CompletionShell};
+use hermes_agent::local_policy::config_for_home;
 use hermes_agent::provider_profiles;
 use hermes_agent::session_persistence::{persist_gateway_result, SessionPersistence};
 use hermes_agent::{leading_system_prompt_for_persist, AgentCallbacks, AgentLoop};
@@ -73,16 +74,18 @@ use hermes_config::{
     state_dir, user_config_field_display, validate_config, GatewayConfig, PlatformConfig,
     UnauthorizedDmBehavior,
 };
-use hermes_core::AgentError;
 use hermes_core::ParseMode;
+use hermes_core::{redact_url_origin, AgentError};
 use hermes_core::{MessageRole, StreamChunk};
 use hermes_cron::{
-    cron_scheduler_for_data_dir, CronCompletionEvent, CronError, CronScheduler, FileJobPersistence,
+    cron_scheduler_for_data_dir, CronCompletionEvent, CronError, CronScheduler, DeliverTarget,
+    FileJobPersistence,
 };
 use hermes_gateway::gateway::GatewayConfig as RuntimeGatewayConfig;
 #[cfg(any(
     feature = "gateway-api-server",
     feature = "gateway-dingtalk",
+    feature = "gateway-irc",
     feature = "gateway-ntfy",
     feature = "gateway-telegram",
     feature = "gateway-webhook",
@@ -106,8 +109,12 @@ use hermes_gateway::platforms::discord::{
 use hermes_gateway::platforms::email::{EmailAdapter, EmailConfig};
 #[cfg(feature = "gateway-feishu")]
 use hermes_gateway::platforms::feishu::{FeishuAdapter, FeishuConfig};
+#[cfg(feature = "gateway-google-chat")]
+use hermes_gateway::platforms::google_chat::{GoogleChatAdapter, GoogleChatConfig};
 #[cfg(feature = "gateway-homeassistant")]
 use hermes_gateway::platforms::homeassistant::{HomeAssistantAdapter, HomeAssistantConfig};
+#[cfg(feature = "gateway-irc")]
+use hermes_gateway::platforms::irc::{IrcAdapter, IrcConfig};
 #[cfg(feature = "gateway-matrix")]
 use hermes_gateway::platforms::matrix::{MatrixAdapter, MatrixConfig};
 #[cfg(feature = "gateway-mattermost")]
@@ -157,6 +164,7 @@ use tokio::sync::broadcast;
 #[cfg(any(
     feature = "gateway-api-server",
     feature = "gateway-dingtalk",
+    feature = "gateway-irc",
     feature = "gateway-ntfy",
     feature = "gateway-webhook",
     feature = "gateway-wecom-callback",
@@ -187,6 +195,8 @@ include!("main/status_debug_profile.rs");
 include!("main/desktop_gateway.rs");
 #[path = "main/config_cmd.rs"]
 mod config_cmd;
+#[path = "main/cron_inbox.rs"]
+mod cron_inbox;
 #[cfg(test)]
 mod isolated_test_profile;
 

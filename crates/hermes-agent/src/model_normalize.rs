@@ -143,33 +143,26 @@ fn claude_dash_version_to_dot(model: &str) -> String {
     }
 }
 
+/// Replaces the 2 names DeepSeek retired on 24 July 2026 and leaves every other name alone.
 pub fn normalize_for_deepseek(model: &str) -> String {
-    let bare = strip_if_vendor_matches(model, &["deepseek"])
-        .trim()
-        .to_ascii_lowercase();
-    if matches!(bare.as_str(), "deepseek-chat" | "deepseek-reasoner") {
-        return bare;
+    let bare = strip_if_vendor_matches(model, &["deepseek"]).trim();
+    if bare.contains('/') {
+        return bare.to_string();
     }
-    if let Some(rest) = bare.strip_prefix("deepseek-v") {
-        if rest.chars().next().is_some_and(|c| c.is_ascii_digit()) {
-            return bare;
-        }
-    }
-    if bare.contains("r1")
-        || bare.contains("reason")
-        || bare.contains("think")
-        || bare.contains("cot")
-    {
-        "deepseek-reasoner".to_string()
-    } else {
-        "deepseek-chat".to_string()
+    match bare.to_ascii_lowercase().as_str() {
+        "deepseek-chat" | "deepseek-reasoner" => "deepseek-flash".to_string(),
+        name => name.to_string(),
     }
 }
 
+/// OpenCode refuses model IDs that carry a vendor prefix.
+fn strip_any_vendor(model: &str) -> &str {
+    split_vendor_prefix(model).map_or(model, |(_, rest)| rest)
+}
+
 fn normalize_for_opencode_zen(model: &str) -> String {
-    let bare = strip_if_vendor_matches(model, &["opencode-zen", "zen"]);
-    let lower = bare.to_ascii_lowercase();
-    if lower.starts_with("claude-") || lower.starts_with("anthropic/claude-") {
+    let bare = strip_any_vendor(model);
+    if bare.to_ascii_lowercase().starts_with("claude-") {
         normalize_anthropic_model_name(bare, false)
     } else {
         bare.to_string()
@@ -187,7 +180,7 @@ pub fn normalize_model_for_provider(model: &str, provider: &str) -> String {
     match provider.as_str() {
         "anthropic" => normalize_anthropic_model_name(trimmed, false),
         "openrouter" | "nous" | "nous-api" => normalize_for_aggregator(trimmed),
-        "opencode-go" => strip_if_vendor_matches(trimmed, &["opencode-go", "go"]).to_string(),
+        "opencode-go" => strip_any_vendor(trimmed).to_string(),
         "opencode-zen" => normalize_for_opencode_zen(trimmed),
         "copilot" | "copilot-acp" => normalize_for_copilot(trimmed),
         "openai" | "openai-codex" | "codex" => {
@@ -216,6 +209,22 @@ mod tests {
             "some-model-1.0.3",
         ] {
             assert_eq!(normalize_model_for_provider(model, "opencode-go"), model);
+        }
+    }
+
+    #[test]
+    fn opencode_strips_any_vendor_prefix() {
+        for (model, provider, expected) in [
+            ("moonshotai/kimi-k2.5", "opencode-go", "kimi-k2.5"),
+            ("opencode-go/glm-5.1", "opencode-go", "glm-5.1"),
+            ("openai/gpt-5.4-pro", "opencode-zen", "gpt-5.4-pro"),
+            (
+                "anthropic/claude-opus-4.6",
+                "opencode-zen",
+                "claude-opus-4-6",
+            ),
+        ] {
+            assert_eq!(normalize_model_for_provider(model, provider), expected);
         }
     }
 
@@ -334,12 +343,12 @@ mod tests {
             normalize_model_for_provider("claude-3-5-sonnet-latest", "copilot"),
             "claude-3-5-sonnet-latest"
         );
-        assert_eq!(normalize_for_deepseek("deepseek-vision"), "deepseek-chat");
     }
 
     #[test]
-    fn deepseek_v_series_passes_through_and_reasoners_fold() {
+    fn deepseek_replaces_retired_names_and_keeps_the_rest() {
         for model in [
+            "deepseek-flash",
             "deepseek-v4-pro",
             "deepseek-v4-flash",
             "deepseek/deepseek-v4-pro",
@@ -351,18 +360,17 @@ mod tests {
                 model.split('/').next_back().unwrap().to_ascii_lowercase()
             );
         }
-        assert_eq!(normalize_for_deepseek("deepseek-chat"), "deepseek-chat");
-        assert_eq!(normalize_for_deepseek("DEEPSEEK-CHAT"), "deepseek-chat");
         for model in [
-            "deepseek-r1",
-            "deepseek-r1-0528",
-            "deepseek-think-v3",
-            "deepseek-reasoning-preview",
-            "deepseek-cot-experimental",
+            "deepseek-chat",
+            "DEEPSEEK-CHAT",
+            "deepseek/deepseek-reasoner",
         ] {
-            assert_eq!(normalize_for_deepseek(model), "deepseek-reasoner");
+            assert_eq!(normalize_for_deepseek(model), "deepseek-flash");
         }
-        assert_eq!(normalize_for_deepseek("unknown-model"), "deepseek-chat");
+        assert_eq!(
+            normalize_for_deepseek("deepseek-ai/DeepSeek-V3.2"),
+            "deepseek-ai/DeepSeek-V3.2"
+        );
         assert_eq!(
             normalize_model_for_provider("deepseek-v4-pro", "deepseek"),
             "deepseek-v4-pro"

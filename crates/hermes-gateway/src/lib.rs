@@ -44,6 +44,20 @@ pub mod voice_mixer;
     reason = "adapter suites that use it sit behind platform features"
 )]
 mod conformance;
+#[cfg(test)]
+#[cfg(any(
+    feature = "bluebubbles",
+    feature = "mattermost",
+    feature = "qqbot",
+    feature = "signal",
+    feature = "wecom",
+    feature = "wecom-callback",
+))]
+#[path = "tests/link_fallback.rs"]
+mod link_fallback_tests;
+#[cfg(test)]
+#[path = "tests/support.rs"]
+mod test_support;
 
 // Re-export core types from hermes-core
 pub use hermes_core::errors::GatewayError;
@@ -127,6 +141,9 @@ pub use platforms::signal::SignalAdapter;
 #[cfg(feature = "matrix")]
 pub use platforms::matrix::MatrixAdapter;
 
+#[cfg(feature = "irc")]
+pub use platforms::irc::IrcAdapter;
+
 #[cfg(feature = "mattermost")]
 pub use platforms::mattermost::MattermostAdapter;
 
@@ -165,6 +182,9 @@ pub use platforms::homeassistant::HomeAssistantAdapter;
 
 #[cfg(feature = "ntfy")]
 pub use platforms::ntfy::NtfyAdapter;
+
+#[cfg(feature = "google-chat")]
+pub use platforms::google_chat::GoogleChatAdapter;
 
 #[cfg(feature = "api-server")]
 pub use platforms::api_server::ApiServerAdapter;

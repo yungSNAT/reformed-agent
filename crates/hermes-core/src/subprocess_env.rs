@@ -5,6 +5,7 @@
 //! not blindly inherit high-value operator credentials.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Mutex;
 
 pub const SUBPROCESS_ENV_FORCE_PREFIX: &str = "_HERMES_FORCE_";
 pub const SUBPROCESS_ENV_PASSTHROUGH_VAR: &str = "HERMES_SUBPROCESS_ENV_PASSTHROUGH";
@@ -121,7 +122,7 @@ pub fn parse_subprocess_env_passthrough(value: &str) -> BTreeSet<String> {
 /// `hermes_subprocess_env(false)` plus the keys in `passthrough` (the
 /// configured and session lists) and in `HERMES_SUBPROCESS_ENV_PASSTHROUGH`,
 /// and the `_HERMES_FORCE_<KEY>` overrides, as the terminal tool applies them.
-/// For model-facing processes outside the terminal tool, such as `execute_code`.
+/// For processes outside the terminal tool, such as gateway hooks and quick commands.
 /// Tier-1 secrets (including kanban bindings and 1Password vault credentials)
 /// are never forwarded through `passthrough` or `_HERMES_FORCE_`.
 pub fn hermes_subprocess_env_with_passthrough(
@@ -132,12 +133,12 @@ pub fn hermes_subprocess_env_with_passthrough(
     if let Ok(raw) = std::env::var(SUBPROCESS_ENV_PASSTHROUGH_VAR) {
         keys.extend(parse_subprocess_env_passthrough(&raw));
     }
-    for key in keys {
-        if is_passthrough_forbidden_key(&key) {
+    for key in &keys {
+        if is_passthrough_forbidden_key(key) {
             continue;
         }
-        if let Ok(value) = std::env::var(&key) {
-            env.insert(key, value);
+        if let Ok(value) = std::env::var(key) {
+            env.insert(key.clone(), value);
         }
     }
     for (key, value) in std::env::vars_os() {
@@ -148,6 +149,8 @@ pub fn hermes_subprocess_env_with_passthrough(
             if is_forceable_subprocess_env_key(target) {
                 env.insert(target.to_string(), value.to_string());
             }
+        } else if !keys.contains(key) {
+            warn_withheld_by_pattern(key);
         }
     }
     env
@@ -157,6 +160,7 @@ pub fn hermes_subprocess_env_with_passthrough(
 /// credentials are intentionally inherited for a model-driving child.
 pub const SUBPROCESS_ALWAYS_STRIP_KEYS: &[&str] = &[
     "DAYTONA_API_KEY",
+    "DINGTALK_CLIENT_SECRET",
     "DISCORD_BOT_TOKEN",
     "EMAIL_PASSWORD",
     "GATEWAY_ALLOW_ALL_USERS",
@@ -166,7 +170,10 @@ pub const SUBPROCESS_ALWAYS_STRIP_KEYS: &[&str] = &[
     "GITHUB_APP_INSTALLATION_ID",
     "GITHUB_APP_PRIVATE_KEY_PATH",
     "GITHUB_TOKEN",
+    "GOOGLE_CHAT_ACCESS_TOKEN",
     "HASS_TOKEN",
+    "IRC_NICKSERV_PASSWORD",
+    "IRC_SERVER_PASSWORD",
     "HERMES_DASHBOARD_SESSION_TOKEN",
     // A kanban worker's binding is its own process's alone: a terminal or
     // code child that inherited it could act as the worker.
@@ -176,12 +183,16 @@ pub const SUBPROCESS_ALWAYS_STRIP_KEYS: &[&str] = &[
     "HERMES_POLICY_ADMIN_TOKEN",
     "LINE_CHANNEL_ACCESS_TOKEN",
     "LINE_CHANNEL_SECRET",
+    "MATRIX_ACCESS_TOKEN",
+    "MATTERMOST_TOKEN",
     "MODAL_TOKEN_ID",
     "MODAL_TOKEN_SECRET",
+    "NTFY_TOKEN",
     "OP_CONNECT_HOST",
     "OP_CONNECT_TOKEN",
     "OP_SERVICE_ACCOUNT_TOKEN",
     "OP_SESSION",
+    "QQ_CLIENT_SECRET",
     // A supervised gateway's mark and its readiness proof: its tools are not its supervisor's
     // children.
     "REFORMED_SUPERVISOR_TOKEN",
@@ -189,6 +200,8 @@ pub const SUBPROCESS_ALWAYS_STRIP_KEYS: &[&str] = &[
     "SLACK_BOT_TOKEN",
     "SLACK_SIGNING_SECRET",
     "TELEGRAM_BOT_TOKEN",
+    "TELEGRAM_WEBHOOK_SECRET",
+    "WEIXIN_TOKEN",
     "WHATSAPP_CLOUD_ACCESS_TOKEN",
     "WHATSAPP_CLOUD_APP_SECRET",
     "WHATSAPP_CLOUD_VERIFY_TOKEN",
@@ -237,9 +250,14 @@ pub const SUBPROCESS_ENV_BLOCKLIST_EXACT: &[&str] = &[
     "HASS_TOKEN",
     "HASS_URL",
     "HELICONE_API_KEY",
+    // Each holds a whole `Authorization` value; the name pattern misses `HEADER`.
+    "HERMES_CUSTOM_STT_AUTH_HEADER",
+    "HERMES_CUSTOM_TTS_AUTH_HEADER",
     "HERMES_DASHBOARD_SESSION_TOKEN",
     "HERMES_ENABLE_NOUS_MANAGED_TOOLS",
     "HERMES_OPENAI_API_KEY",
+    // As the headers above, for a trace collector: usually `Authorization=Bearer ...`.
+    "HERMES_OTLP_HEADERS",
     "HERMES_POLICY_ADMIN_TOKEN",
     "KIMI_API_KEY",
     "LLM_MODEL",
@@ -248,6 +266,8 @@ pub const SUBPROCESS_ENV_BLOCKLIST_EXACT: &[&str] = &[
     "MISTRAL_API_KEY",
     "MODAL_TOKEN_ID",
     "MODAL_TOKEN_SECRET",
+    "MSGRAPH_ACCESS_TOKEN",
+    "MSGRAPH_CLIENT_SECRET",
     "NVIDIA_API_KEY",
     "OPENAI_API_KEY",
     "OPENAI_BASE_URL",
@@ -256,6 +276,7 @@ pub const SUBPROCESS_ENV_BLOCKLIST_EXACT: &[&str] = &[
     "OP_CONNECT_TOKEN",
     "OP_SERVICE_ACCOUNT_TOKEN",
     "OP_SESSION",
+    "OTEL_EXPORTER_OTLP_HEADERS",
     "PERPLEXITY_API_KEY",
     "REKA_API_KEY",
     "SIGNAL_ACCOUNT",
@@ -271,6 +292,7 @@ pub const SUBPROCESS_ENV_BLOCKLIST_EXACT: &[&str] = &[
     "SLACK_HOME_CHANNEL",
     "SLACK_HOME_CHANNEL_NAME",
     "SLACK_SIGNING_SECRET",
+    "TEAMS_GRAPH_ACCESS_TOKEN",
     "TELEGRAM_BOT_TOKEN",
     "TELEGRAM_HOME_CHANNEL",
     "TELEGRAM_HOME_CHANNEL_NAME",
@@ -293,6 +315,18 @@ pub const SUBPROCESS_ENV_BLOCKLIST_PREFIXES: &[&str] = &[
     OP_SESSION_ENV_PREFIX,
 ];
 
+/// Names the credential pattern matches that children still receive: the general AWS
+/// credentials the AWS tools read, and a setting that holds no secret.
+pub const CREDENTIAL_PATTERN_EXCEPTIONS: &[&str] = &[
+    "AWS_CONTAINER_AUTHORIZATION_TOKEN",
+    "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+    "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SECURITY_TOKEN",
+    "AWS_SESSION_TOKEN",
+    "HERMES_TOKEN_STORE_CREDENTIAL_STORE",
+];
+
 #[cfg(unix)]
 const SANE_PATH_ENTRIES: &[&str] = &[
     "/usr/local/bin",
@@ -304,13 +338,46 @@ const SANE_PATH_ENTRIES: &[&str] = &[
     "/opt/homebrew/sbin",
 ];
 
+/// Whether `key` is shaped like a credential name. Lowercase letters count only on Windows,
+/// where names ignore case.
+fn is_credential_pattern_env_key(key: &str) -> bool {
+    (cfg!(windows) || !key.bytes().any(|b| b.is_ascii_lowercase()))
+        && crate::secret_values::is_secret_name(key)
+        && !matches_any_env_key(key, CREDENTIAL_PATTERN_EXCEPTIONS)
+}
+
+/// Warns, once per name, that only the credential pattern kept `key` from a child, and names
+/// the setting that passes it. Silent when a `_HERMES_FORCE_<KEY>` override passes it anyway.
+pub fn warn_withheld_by_pattern(key: &str) {
+    static WARNED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    if !is_credential_pattern_env_key(key)
+        || should_strip_subprocess_env_key(key, true)
+        || matches_any_env_key(key, SUBPROCESS_ENV_BLOCKLIST_EXACT)
+        || std::env::var_os(format!("{SUBPROCESS_ENV_FORCE_PREFIX}{key}")).is_some()
+    {
+        return;
+    }
+    if WARNED
+        .lock()
+        .is_ok_and(|mut warned| warned.insert(key.to_string()))
+    {
+        tracing::warn!(
+            "{key} is not passed to child processes because its name looks like a credential. If \
+             a command you run needs it, add it to terminal.env_passthrough in config.yaml and \
+             restart; do not add the agent's own provider or gateway keys."
+        );
+    }
+}
+
 /// Whether `key` is stripped from subprocess environments; on Windows, matches ASCII case-insensitively.
 pub fn should_strip_subprocess_env_key(key: &str, inherit_credentials: bool) -> bool {
     matches_any_env_key(key, SUBPROCESS_ALWAYS_STRIP_KEYS)
         || SUBPROCESS_ENV_BLOCKLIST_PREFIXES
             .iter()
             .any(|prefix| env_key_starts_with(key, prefix))
-        || (!inherit_credentials && matches_any_env_key(key, SUBPROCESS_ENV_BLOCKLIST_EXACT))
+        || (!inherit_credentials
+            && (matches_any_env_key(key, SUBPROCESS_ENV_BLOCKLIST_EXACT)
+                || is_credential_pattern_env_key(key)))
         || is_subprocess_env_control_key(key)
 }
 

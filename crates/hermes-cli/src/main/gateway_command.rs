@@ -195,12 +195,9 @@ async fn run_gateway_with_config(
                     "Note: no chat platforms enabled in config.yaml — gateway still runs cron + HTTP webhooks."
                 );
             } else if gateway_allowlist_startup_would_warn(&config) {
-                tracing::warn!(
-                    "No gateway user allowlist or allow-all override configured; set platform *_ALLOWED_USERS or explicit *_ALLOW_ALL_USERS to silence this warning"
-                );
-                println!(
-                    "Warning: no gateway user allowlist configured. Set platform *_ALLOWED_USERS or explicit *_ALLOW_ALL_USERS=true if this is intentional."
-                );
+                let notice = gateway_allowlist_startup_notice(&config);
+                tracing::warn!("{notice}");
+                println!("Warning: {notice}");
             }
             let requirement_issues = gateway_requirement_issues(&config);
             if !requirement_issues.is_empty() {
@@ -730,18 +727,45 @@ fn set_extra_string_if_nonempty(platform: &mut PlatformConfig, key: &str, value:
     }
 }
 
+/// Offers to test a typed bot token. Only a terminal is asked, so scripted answers stay in step.
+async fn offer_bot_token_check(
+    platform: hermes_cli::bot_token_check::BotPlatform,
+    token: String,
+) -> Result<String, AgentError> {
+    let stdin = std::io::stdin();
+    if token.is_empty() || !stdin.is_terminal() {
+        return Ok(token);
+    }
+    hermes_cli::bot_token_check::offer_token_check(
+        &mut stdin.lock(),
+        &mut std::io::stdout(),
+        platform,
+        token,
+    )
+    .await
+    .map_err(|e| AgentError::Io(format!("bot token prompt: {e}")))
+}
+
 async fn configure_platform_basic_prompts(
     disk: &mut hermes_config::GatewayConfig,
     key: &str,
 ) -> Result<(), AgentError> {
+    use hermes_cli::bot_token_check::BotPlatform;
+
     let p = disk.platforms.entry(key.to_string()).or_default();
     p.enabled = true;
 
     match key {
         "discord" => {
             let token = prompt_line("Discord bot token: ").await?;
-            if !token.trim().is_empty() {
-                p.token = Some(token.trim().to_string());
+            // A token for another address is not sent to Discord.
+            let token = if p.extra.contains_key("api_base_url") {
+                token
+            } else {
+                offer_bot_token_check(BotPlatform::Discord, token).await?
+            };
+            if !token.is_empty() {
+                p.token = Some(token);
             }
             let app_id = prompt_line("Discord application_id (optional): ").await?;
             set_extra_string_if_nonempty(p, "application_id", &app_id);
@@ -757,8 +781,9 @@ async fn configure_platform_basic_prompts(
         }
         "slack" => {
             let token = prompt_line("Slack bot token (xoxb-...): ").await?;
-            if !token.trim().is_empty() {
-                p.token = Some(token.trim().to_string());
+            let token = offer_bot_token_check(BotPlatform::Slack, token).await?;
+            if !token.is_empty() {
+                p.token = Some(token);
             }
             let app_token = prompt_line("Slack app token (xapp-..., optional): ").await?;
             set_extra_string_if_nonempty(p, "app_token", &app_token);
@@ -1474,9 +1499,11 @@ fn build_gateway_message_handlers(
                     .await
                     .map_err(gateway_turn_err)?;
                 ctx.add_session_spent_usd(result.session_cost_usd);
+                let (session_key, conversation) = ctx.stored_session();
                 persist_gateway_result(
                     ctx.home.as_deref().or(config.home_dir.as_deref()),
-                    &ctx.session_key,
+                    session_key,
+                    conversation,
                     &result,
                     &effective_model,
                     &ctx.platform,
@@ -1517,9 +1544,11 @@ fn build_gateway_message_handlers(
                     .await
                     .map_err(gateway_turn_err)?;
                 ctx.add_session_spent_usd(result.session_cost_usd);
+                let (session_key, conversation) = ctx.stored_session();
                 persist_gateway_result(
                     ctx.home.as_deref().or(config.home_dir.as_deref()),
-                    &ctx.session_key,
+                    session_key,
+                    conversation,
                     &result,
                     &effective_model,
                     &ctx.platform,

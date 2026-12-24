@@ -136,8 +136,9 @@ fn refused(reason: impl std::fmt::Display) -> AgentError {
 
 /// Download, verify and install the newest release over this binary (`update --apply`).
 pub async fn apply_update() -> Result<String, AgentError> {
-    // `.env` files are loaded into the environment before any command runs, so a file in
-    // the working directory could otherwise choose whose signature is accepted.
+    // `.env` files are loaded into the environment before any command runs, so the home's
+    // file, or the working directory's under `HERMES_ENABLE_PROJECT_ENV`, could otherwise
+    // choose whose signature is accepted.
     if let Some(value) = std::env::var_os(REPO_VARIABLE) {
         return Err(refused(format!(
             "{REPO_VARIABLE} is set ({}), and `update --apply` ignores it: it installs only \

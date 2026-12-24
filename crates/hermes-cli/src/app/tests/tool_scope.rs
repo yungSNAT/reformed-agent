@@ -125,6 +125,52 @@
         assert_eq!(offered.last(), Some(&vec!["planned_tool".to_string()]));
     }
 
+    /// The image tool follows the model. Tools turned on or off, and a saved
+    /// list, hold across switches.
+    #[test]
+    fn a_model_switch_replans_the_offered_tools() {
+        let _guard = env_test_lock();
+        let _env = EnvSnapshot::capture(&[
+            "HERMES_MODEL",
+            "HERMES_INFERENCE_MODEL",
+            "HERMES_INFERENCE_PROVIDER",
+            "HERMES_TUI_PROVIDER",
+        ]);
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = build_minimal_test_app_with_state_root(tmp.path().to_path_buf());
+        for name in ["read_file", "todo", "cronjob", "vision_analyze"] {
+            register_test_tool(&app.tool_registry, name);
+        }
+        let tools_config = &mut Arc::make_mut(&mut app.config).tools_config;
+        tools_config.enabled = vec!["cronjob".into()];
+        tools_config.disabled = vec!["todo".into()];
+        let assert_offered = |app: &App, expected: &[&str]| {
+            assert_eq!(sorted_tool_schema_names(&app.tool_schemas), expected);
+            let mut held = app.agent.tool_registry.names();
+            held.sort();
+            assert_eq!(held, expected);
+        };
+        let text_only = ["cronjob", "read_file"];
+        let with_images = ["cronjob", "read_file", "vision_analyze"];
+
+        app.try_switch_model("deepseek:deepseek-chat").unwrap();
+        assert_offered(&app, &text_only);
+        app.force_model_rebuild_failure_for_test("openai:gpt-4o");
+        app.try_switch_model("openai:gpt-4o").unwrap_err();
+        assert_offered(&app, &text_only);
+        app.fail_model_rebuild_for = None;
+        app.try_switch_model("openai:gpt-4o").unwrap();
+        assert_offered(&app, &with_images);
+        app.try_switch_model("deepseek:deepseek-chat").unwrap();
+        assert_offered(&app, &text_only);
+
+        Arc::make_mut(&mut app.config)
+            .platform_toolsets
+            .insert("cli".into(), vec!["read_file".into()]);
+        app.try_switch_model("openai:gpt-4o").unwrap();
+        assert_offered(&app, &text_only);
+    }
+
     #[test]
     fn resuming_a_capped_app_reads_spend_and_reset_clears_it_while_the_cap_is_off() {
         let _guard = env_test_lock();

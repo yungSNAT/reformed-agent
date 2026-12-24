@@ -13,6 +13,11 @@ use sha2::Sha256;
 
 use crate::local_backends;
 
+mod minimax;
+
+pub(crate) use minimax::apply_minimax_messages_reasoning;
+pub use minimax::{is_minimax, is_minimax_china, minimax_entry};
+
 static HYDRATED_OAUTH_ENV_TOKENS: Mutex<BTreeMap<String, [u8; 32]>> = Mutex::new(BTreeMap::new());
 static OAUTH_FINGERPRINT_KEY: OnceLock<[u8; 32]> = OnceLock::new();
 /// Reka models whose latest listing in this process declared no reasoning
@@ -126,6 +131,7 @@ pub const ALIBABA_TOKEN_PLAN_CN_BASE_URL: &str =
     "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1";
 pub const GOOGLE_GEMINI_CLI_BASE_URL: &str = "cloudcode-pa://google";
 pub const AI_GATEWAY_BASE_URL: &str = "https://ai-gateway.vercel.sh/v1";
+pub const MINIMAX_BASE_URL: &str = "https://api.minimax.io/anthropic";
 pub const MINIMAX_CN_BASE_URL: &str = "https://api.minimaxi.com/anthropic";
 pub const NOVITA_BASE_URL: &str = "https://api.novita.ai/openai/v1";
 pub const XAI_BASE_URL: &str = "https://api.x.ai/v1";
@@ -197,7 +203,9 @@ pub fn canonical_provider_profile_id(provider: &str) -> Option<&'static str> {
         "kimi-coding-cn" | "kimi-cn" | "moonshot-cn" => Some("kimi-coding-cn"),
         "openrouter" | "or" => Some("openrouter"),
         "minimax" | "mini-max" | "minimax-cn" | "minimax_cn" | "minimax-china"
-        | "minimax-oauth" | "minimax_oauth" => Some("minimax"),
+        | "minimax-oauth" | "minimax_oauth" | "minimax-portal" | "minimax-global" => {
+            Some("minimax")
+        }
         "nous" | "nous-portal" | "nous-api" | "nous_api" | "nousapi" | "nous-portal-api" => {
             Some("nous")
         }
@@ -415,7 +423,7 @@ pub fn normalize_runtime_provider_name(provider: &str) -> String {
         "step" | "step-plan" => "stepfun".to_string(),
         "moonshot" | "kimi-coding" | "kimi-coding-cn" => "kimi".to_string(),
         name if is_dashscope_runtime_alias(name) => "qwen".to_string(),
-        "minimax-cn" => "minimax".to_string(),
+        "minimax-cn" | "minimax_cn" | "minimax-china" => "minimax".to_string(),
         "novita-ai" | "novitaai" => "novita".to_string(),
         "glm" | "z-ai" | "z_ai" | "zhipu" => "zai".to_string(),
         "aigateway" | "vercel" => "ai-gateway".to_string(),
@@ -453,7 +461,7 @@ pub fn provider_base_url_from_env(provider: &str) -> Option<String> {
         return Some(url);
     }
     let env_var = match raw_provider.as_str() {
-        "minimax-cn" | "minimax_cn" => "MINIMAX_CN_BASE_URL",
+        "minimax-cn" | "minimax_cn" | "minimax-china" => "MINIMAX_CN_BASE_URL",
         "alibaba-cn" | "dashscope-cn" | "alibaba-cloud-cn" => "DASHSCOPE_CN_BASE_URL",
         "alibaba-token-plan" | "dashscope-token-plan" => "ALIBABA_TOKEN_PLAN_BASE_URL",
         "alibaba-token-plan-cn" | "dashscope-token-plan-cn" => "ALIBABA_TOKEN_PLAN_CN_BASE_URL",
@@ -520,7 +528,8 @@ pub fn provider_default_base_url(provider: &str) -> Option<&'static str> {
         "kimi-coding" => Some(KIMI_CODE_BASE_URL),
         "kimi" | "moonshot" => Some(KIMI_LEGACY_BASE_URL),
         "kimi-coding-cn" => Some(KIMI_CN_BASE_URL),
-        "minimax-cn" | "minimax_cn" => Some(MINIMAX_CN_BASE_URL),
+        "minimax" | "minimax-oauth" => Some(MINIMAX_BASE_URL),
+        "minimax-cn" | "minimax_cn" | "minimax-china" => Some(MINIMAX_CN_BASE_URL),
         "novita" | "novita-ai" | "novitaai" => Some(NOVITA_BASE_URL),
         "xai" => Some(XAI_BASE_URL),
         "nvidia" => Some(NVIDIA_BASE_URL),
@@ -895,14 +904,14 @@ pub(crate) fn echoes_empty_reasoning(profile: Option<&str>, model: &str) -> bool
     kimi_profile || id.to_ascii_lowercase().starts_with("kimi") || is_deepseek_thinking_model(id)
 }
 
-/// DeepSeek V4 and later, and the legacy `deepseek-reasoner`, think unless a
-/// request turns it off; V3 (`deepseek-chat`) has no thinking mode. The
+/// DeepSeek V4 and later, `deepseek-flash` and the legacy `deepseek-reasoner`
+/// think unless a request turns it off; V3 has no thinking mode. The
 /// model id is DeepSeek's own, as upstream matches it: a relay strips its
 /// vendor prefix first.
 pub(crate) fn is_deepseek_thinking_model(model: &str) -> bool {
     let model = model.trim().to_ascii_lowercase();
     (model.starts_with("deepseek-v") && !model.starts_with("deepseek-v3"))
-        || model == "deepseek-reasoner"
+        || matches!(model.as_str(), "deepseek-flash" | "deepseek-reasoner")
 }
 
 /// DeepSeek's effort scale is low, medium, high and max: the levels above

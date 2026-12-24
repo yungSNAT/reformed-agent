@@ -26,7 +26,7 @@ All settings are stored in the `~/.hermes/` directory for easy access.
 ## Managing Configuration
 
 ```bash
-hermes config              # View current configuration
+hermes config              # View current configuration (secret values show as ***)
 hermes config edit         # Open config.yaml in your editor
 hermes config set KEY VAL  # Set a specific value
 hermes config check        # Check for missing options (after updates)
@@ -50,6 +50,8 @@ Settings are resolved in this order (highest priority first):
 2. **`~/.hermes/config.yaml`** — the primary config file for all non-secret settings
 3. **`~/.hermes/.env`** — fallback for env vars; **required** for secrets (API keys, tokens, passwords)
 4. **Built-in defaults** — hardcoded safe defaults when nothing else is set
+
+A `.env` file in the folder you start Hermes from is ignored, unless you set [`HERMES_ENABLE_PROJECT_ENV`](/reference/environment-variables#agent-behavior) in the environment for that run.
 
 :::info Rule of Thumb
 Secrets (API keys, bot tokens, passwords) go in `.env`. Everything else (model, terminal backend, compression settings, memory limits, toolsets) goes in `config.yaml`. When both are set, `config.yaml` wins for non-secret settings.
@@ -95,7 +97,7 @@ terminal:
   cwd: "."          # Gateway/cron working directory (CLI always uses launch dir)
   timeout: 180      # Per-command timeout in seconds
   home_mode: auto   # auto | real | profile for local host subprocess HOME policy
-  env_passthrough: []  # Env var names to forward to sandboxed execution (terminal + execute_code)
+  env_passthrough: []  # Env var names to pass to terminal commands, gateway hooks and quick commands
   singularity_image: "docker://nikolaik/python-nodejs:python3.11-nodejs20"  # Container image for Singularity backend
   modal_image: "nikolaik/python-nodejs:python3.11-nodejs20"                 # Container image for Modal backend
   daytona_image: "nikolaik/python-nodejs:python3.11-nodejs20"               # Container image for Daytona backend
@@ -108,7 +110,7 @@ For cloud sandboxes such as Modal, Daytona, and Vercel Sandbox, `container_persi
 | Backend | Where commands run | Isolation | Best for |
 |---------|-------------------|-----------|----------|
 | **local** | Your machine directly | None | Development, personal use |
-| **docker** | Single persistent Docker container (shared across session, `/new`, subagents) | Full (namespaces, cap-drop) | Safe sandboxing, CI/CD |
+| **docker** | Single persistent Docker container (shared across session, `/new`, subagents) | Docker's default isolation | Safe sandboxing, CI/CD |
 | **ssh** | Remote server via SSH | Network boundary | Remote dev, powerful hardware |
 | **modal** | Modal cloud sandbox | Full (cloud VM) | Ephemeral cloud compute, evals |
 | **daytona** | Daytona workspace | Full (cloud container) | Managed cloud dev environments |
@@ -141,12 +143,12 @@ terminal:
 ```
 
 - `auto` is the default. Local host subprocesses use the real OS-user `HOME`; container or hosted backends may use backend-owned profile storage when they manage a persistent filesystem.
-- `real` forces local terminal and `execute_code` subprocesses to the real OS-user `HOME`.
-- `profile` forces local terminal and `execute_code` subprocesses to `$HERMES_HOME/home`, creating it when needed, while keeping `HERMES_REAL_HOME` available for tools that need to find the host user's original home directory.
+- `real` forces local terminal subprocesses to the real OS-user `HOME`.
+- `profile` forces local terminal subprocesses to `$HERMES_HOME/home`, creating it when needed, while keeping `HERMES_REAL_HOME` available for tools that need to find the host user's original home directory.
 
 ### Docker Backend
 
-Runs commands inside a Docker container with security hardening (all capabilities dropped, no privilege escalation, PID limits).
+Runs commands inside a Docker container with Docker's default security settings.
 
 **Single persistent container, not per-command.** Hermes starts ONE long-lived container on first use and routes every terminal and file read and write call through `docker exec` into that same container — across sessions, `/new`, `/reset`, and `delegate_task` subagents — for the lifetime of the Hermes process. Working-directory changes, installed packages, and files in `/workspace` carry over from one tool call to the next, just like a local shell. The container is stopped and removed on shutdown. See **Container lifecycle** below for details.
 
@@ -175,11 +177,7 @@ terminal:
 
 Parallel subagents spawned via `delegate_task(tasks=[...])` share this one container — concurrent `cd`, env mutations, and writes to the same path will collide. If a subagent needs an isolated sandbox, it must register a per-task image override via `register_task_env_overrides()`, which RL and benchmark environments (TerminalBench2, HermesSweEnv, etc.) do automatically for their per-task Docker images.
 
-**Security hardening:**
-- `--cap-drop ALL` with only `DAC_OVERRIDE`, `CHOWN`, `FOWNER` added back
-- `--security-opt no-new-privileges`
-- `--pids-limit 256`
-- Size-limited tmpfs for `/tmp` (512MB), `/var/tmp` (256MB), `/run` (64MB)
+**Security settings:** Docker's defaults apply. Reformed Agent does not drop Linux capabilities, block privilege escalation or limit the number of processes.
 
 **Credential forwarding:** Env vars listed in `docker_forward_env` are resolved from your shell environment first, then `~/.hermes/.env`. Skills can also declare `required_environment_variables` which are merged automatically.
 
@@ -491,7 +489,6 @@ skills:
 **How skill settings work:**
 
 - `hermes config migrate` scans all enabled skills, finds unconfigured settings, and offers to prompt you
-- `hermes config show` displays all skill settings under "Skill Settings" with the skill they belong to
 - When a skill loads, its resolved config values are injected into the skill context automatically
 
 **Setting values manually:**
@@ -1503,6 +1500,10 @@ human_delay:
 
 ## Code Execution
 
+:::warning Withheld in this release
+The `execute_code` tool is not offered to the model and refuses every call, so these settings have no effect. The agent uses the `terminal` tool instead.
+:::
+
 Configure the `execute_code` tool:
 
 ```yaml
@@ -1698,7 +1699,7 @@ delegation:
   # provider: "openrouter"                  # Override provider (empty = inherit parent)
   # base_url: "http://localhost:1234/v1"    # Direct OpenAI-compatible endpoint (takes precedence over provider)
   # api_key: "local-key"                    # API key for base_url (falls back to OPENAI_API_KEY)
-  # max_iterations: 50                      # Counted turns per child. Turns using only execute_code are exempt by default.
+  # max_iterations: 50                      # Turns per child.
                                             # 0, a negative number, null or "unlimited" removes the cap. There is no default cost cap.
   max_concurrent_children: 3                # Parallel children per batch (floor 1, no ceiling). Also via DELEGATION_MAX_CONCURRENT_CHILDREN env var.
   max_spawn_depth: 1                        # Delegation tree depth cap (1-3, clamped). 1 = flat (default): parent spawns leaves that cannot delegate. 2 = orchestrator children can spawn leaf grandchildren. 3 = three levels.

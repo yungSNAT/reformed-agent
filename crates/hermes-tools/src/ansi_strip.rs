@@ -5,7 +5,9 @@
 //! tool output copies them into the files it writes. Covers ECMA-48: CSI
 //! (private `?` prefix, colon parameters, intermediate bytes), OSC ended by
 //! BEL or ST, DCS, SOS, PM and APC strings, nF escapes, single-byte Fp, Fe
-//! and Fs escapes, and 8-bit C1 controls.
+//! and Fs escapes, and 8-bit C1 controls. Unlike upstream, an escape inside a
+//! string cancels it, as in a terminal, so a search for the end of a string
+//! never passes the next escape and long input takes linear time.
 
 use std::borrow::Cow;
 use std::sync::OnceLock;
@@ -19,13 +21,13 @@ fn escape_regex() -> &'static Regex {
         Regex::new(concat!(
             r"\x1b(?:",
             r"\[[\x30-\x3f]*[\x20-\x2f]*[\x40-\x7e]", // CSI
-            r"|\][\s\S]*?(?:\x07|\x1b\\)",            // OSC, BEL or ST
-            r"|[PX^_][\s\S]*?\x1b\\",                 // DCS, SOS, PM, APC
+            r"|\][^\x07\x1b]*(?:\x07|\x1b\\)",        // OSC, BEL or ST
+            r"|[PX^_][^\x1b]*\x1b\\",                 // DCS, SOS, PM, APC
             r"|[\x20-\x2f]+[\x30-\x7e]",              // nF
             r"|[\x30-\x7e]",                          // Fp, Fe, Fs
             r")",
             r"|\x{9b}[\x30-\x3f]*[\x20-\x2f]*[\x40-\x7e]", // 8-bit CSI
-            r"|\x{9d}[\s\S]*?(?:\x07|\x{9c})",             // 8-bit OSC
+            r"|\x{9d}[^\x07\x{9c}\x{9d}]*(?:\x07|\x{9c})", // 8-bit OSC
             r"|[\x{80}-\x{9f}]",                           // other C1 controls
         ))
         .expect("ANSI escape regex")
@@ -41,6 +43,18 @@ pub fn strip_ansi(text: &str) -> Cow<'_, str> {
         return Cow::Borrowed(text);
     }
     escape_regex().replace_all(text, "")
+}
+
+/// `text` made safe to print to a terminal: no escape sequences and no control
+/// characters but tab and newline. A carriage return becomes a newline, so text
+/// after it cannot overwrite what came before.
+pub fn sanitize_display_text(text: &str) -> String {
+    strip_ansi(text)
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .chars()
+        .filter(|&c| !c.is_control() || c == '\t' || c == '\n')
+        .collect()
 }
 
 /// Strip escape sequences from every string in `value`, such as a process
@@ -61,7 +75,7 @@ pub fn strip_ansi_in_value(value: &mut Value) {
 
 #[cfg(test)]
 mod tests {
-    use super::{strip_ansi, strip_ansi_in_value};
+    use super::{sanitize_display_text, strip_ansi, strip_ansi_in_value};
 
     /// Cases from upstream `tests/tools/test_ansi_strip.py`.
     #[test]
@@ -70,9 +84,9 @@ mod tests {
             ("\x1b[0m", ""),
             ("\x1b[31;1m", ""),
             ("\x1b[38;2;255;0;0m", ""),
-            ("\x1b[38:2:255:0:0m", ""),
-            ("\x1b[?25h\x1b[?1049l\x1b[?2004h", ""),
-            ("\x1b[0 q\x1b[6 q", ""),
+            ("\x1b[38:2:255:0:0m\x1b[48:2:0:255:0m", ""),
+            ("\x1b[?25h\x1b[?25l\x1b[?1049l\x1b[?2004h", ""),
+            ("\x1b[0 q\x1b[2 q\x1b[6 q", ""),
             ("\x1b]0;title\x07", ""),
             ("\x1b]0;title\x1b\\", ""),
             (
@@ -97,6 +111,44 @@ mod tests {
         ];
         for (raw, expected) in cases {
             assert_eq!(strip_ansi(raw), expected, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn an_unfinished_string_hides_no_text_and_costs_no_repeated_search() {
+        for (raw, expected) in [
+            ("\x1b_one\ntwo\x1b\\three", "three"),
+            ("\u{9d}0;title\x07one\u{9d}0;title\u{9c}two", "onetwo"),
+            ("\x1b]one\x1b[31mtwo", "onetwo"),
+            ("\x1bPone\x1b[0mtwo", "onetwo"),
+            ("\u{9d}one\u{9d}two", "onetwo"),
+        ] {
+            assert_eq!(strip_ansi(raw), expected, "{raw:?}");
+        }
+        for opener in ["\x1b]", "\x1bP", "\u{9d}"] {
+            let text = opener.repeat(100_000);
+            assert_eq!(strip_ansi(&text), "", "{opener:?}");
+        }
+    }
+
+    #[test]
+    fn display_text_keeps_no_escape_or_control_but_tab_and_newline() {
+        let cases = [
+            ("", ""),
+            ("caf\u{e9}\tone\ntwo", "caf\u{e9}\tone\ntwo"),
+            (
+                "_count_r\x1b[13;2:3uows\tindent\n\x00two\x7f",
+                "_count_rows\tindent\ntwo",
+            ),
+            (
+                "hello \x1b[2J\x1b]0;pwned\x07 world \u{9b}31m red\x07",
+                "hello  world  red",
+            ),
+            ("one\r\ntwo\rthree", "one\ntwo\nthree"),
+            ("back\x08space \x1b", "backspace "),
+        ];
+        for (raw, expected) in cases {
+            assert_eq!(sanitize_display_text(raw), expected, "{raw:?}");
         }
     }
 

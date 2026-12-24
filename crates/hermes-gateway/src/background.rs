@@ -20,6 +20,8 @@ pub enum TaskStatus {
 #[derive(Debug)]
 pub struct BackgroundTask {
     pub id: String,
+    /// The conversation that started it, and the only one that can see or cancel it.
+    pub session_key: String,
     pub prompt: String,
     pub status: TaskStatus,
     pub result: Option<String>,
@@ -41,12 +43,19 @@ impl BackgroundTaskManager {
     }
 
     /// Submit a new background task.
-    pub fn submit(&self, prompt: String) -> Result<String, String> {
-        self.submit_with_id(Uuid::new_v4().to_string(), prompt)
+    pub fn submit(&self, session_key: &str, prompt: String) -> Result<String, String> {
+        self.submit_with_id(Uuid::new_v4().to_string(), session_key, prompt)
     }
 
     /// Submit a background task with a caller-chosen id (e.g. Python-shaped `bg_…` / `btw_…`).
-    pub fn submit_with_id(&self, id: String, prompt: String) -> Result<String, String> {
+    ///
+    /// The error is the reply for the person who asked, so it names no id or internal detail.
+    pub fn submit_with_id(
+        &self,
+        id: String,
+        session_key: &str,
+        prompt: String,
+    ) -> Result<String, String> {
         let tasks = self.tasks.lock_or_recover();
         let running_count = tasks
             .values()
@@ -54,17 +63,21 @@ impl BackgroundTaskManager {
             .count();
         if running_count >= self.max_concurrent {
             return Err(format!(
-                "Maximum concurrent background tasks ({}) reached. Wait for a task to complete.",
+                "⏳ This background task did not start, because {} are already running across all \
+                 chats, which is the limit. Wait for one to finish, or use /background list to see \
+                 this chat's tasks and /background cancel <task-id> to free a place. Then send \
+                 your command again.",
                 self.max_concurrent
             ));
         }
         if tasks.contains_key(&id) {
-            return Err("Task id already exists".to_string());
+            return Err("This background task did not start. Send your command again.".to_string());
         }
         drop(tasks);
 
         let task = BackgroundTask {
             id: id.clone(),
+            session_key: session_key.to_string(),
             prompt,
             status: TaskStatus::Running,
             result: None,
@@ -90,10 +103,10 @@ impl BackgroundTaskManager {
         }
     }
 
-    /// Cancel a running task.
-    pub fn cancel(&self, id: &str) -> bool {
+    /// Cancel a running task of this conversation.
+    pub fn cancel(&self, session_key: &str, id: &str) -> bool {
         let mut tasks = self.tasks.lock_or_recover();
-        if let Some(task) = tasks.get_mut(id) {
+        if let Some(task) = tasks.get_mut(id).filter(|t| t.session_key == session_key) {
             if task.status == TaskStatus::Running {
                 task.status = TaskStatus::Cancelled;
                 return true;
@@ -102,28 +115,31 @@ impl BackgroundTaskManager {
         false
     }
 
-    /// Get the status of a task.
-    pub fn get_status(&self, id: &str) -> Option<TaskStatus> {
+    /// Get the status of a task of this conversation.
+    pub fn get_status(&self, session_key: &str, id: &str) -> Option<TaskStatus> {
         self.tasks
             .lock_or_recover()
             .get(id)
+            .filter(|t| t.session_key == session_key)
             .map(|t| t.status.clone())
     }
 
-    /// List all tasks.
-    pub fn list_tasks(&self) -> Vec<(String, TaskStatus, String)> {
+    /// List the tasks of this conversation.
+    pub fn list_tasks(&self, session_key: &str) -> Vec<(String, TaskStatus, String)> {
         self.tasks
             .lock_or_recover()
             .values()
+            .filter(|t| t.session_key == session_key)
             .map(|t| (t.id.clone(), t.status.clone(), t.prompt.clone()))
             .collect()
     }
 
-    /// Get a task's result.
-    pub fn get_result(&self, id: &str) -> Option<String> {
+    /// Get the result of a task of this conversation.
+    pub fn get_result(&self, session_key: &str, id: &str) -> Option<String> {
         self.tasks
             .lock_or_recover()
             .get(id)
+            .filter(|t| t.session_key == session_key)
             .and_then(|t| t.result.clone())
     }
 
@@ -145,53 +161,53 @@ mod tests {
     #[test]
     fn test_submit_and_complete() {
         let mgr = BackgroundTaskManager::new(5);
-        let id = mgr.submit("test task".to_string()).unwrap();
-        assert_eq!(mgr.get_status(&id), Some(TaskStatus::Running));
+        let id = mgr.submit("chat", "test task".to_string()).unwrap();
+        assert_eq!(mgr.get_status("chat", &id), Some(TaskStatus::Running));
         mgr.complete(&id, "done".to_string());
-        assert_eq!(mgr.get_status(&id), Some(TaskStatus::Completed));
-        assert_eq!(mgr.get_result(&id), Some("done".to_string()));
+        assert_eq!(mgr.get_status("chat", &id), Some(TaskStatus::Completed));
+        assert_eq!(mgr.get_result("chat", &id), Some("done".to_string()));
     }
 
     #[test]
     fn test_max_concurrent() {
         let mgr = BackgroundTaskManager::new(1);
-        let _id1 = mgr.submit("task 1".to_string()).unwrap();
-        let result = mgr.submit("task 2".to_string());
+        let _id1 = mgr.submit("chat", "task 1".to_string()).unwrap();
+        let result = mgr.submit("chat", "task 2".to_string());
         assert!(result.is_err());
     }
 
     #[test]
     fn test_cancel() {
         let mgr = BackgroundTaskManager::new(5);
-        let id = mgr.submit("task".to_string()).unwrap();
-        assert!(mgr.cancel(&id));
-        assert_eq!(mgr.get_status(&id), Some(TaskStatus::Cancelled));
+        let id = mgr.submit("chat", "task".to_string()).unwrap();
+        assert!(mgr.cancel("chat", &id));
+        assert_eq!(mgr.get_status("chat", &id), Some(TaskStatus::Cancelled));
     }
 
     #[test]
     fn test_list_tasks() {
         let mgr = BackgroundTaskManager::new(5);
-        mgr.submit("task 1".to_string()).unwrap();
-        mgr.submit("task 2".to_string()).unwrap();
-        assert_eq!(mgr.list_tasks().len(), 2);
+        mgr.submit("chat", "task 1".to_string()).unwrap();
+        mgr.submit("chat", "task 2".to_string()).unwrap();
+        assert_eq!(mgr.list_tasks("chat").len(), 2);
     }
 
     #[test]
     fn test_submit_with_id_duplicate_and_cleanup() {
         let mgr = BackgroundTaskManager::new(3);
         let id = mgr
-            .submit_with_id("bg_1".to_string(), "p1".to_string())
+            .submit_with_id("bg_1".to_string(), "chat", "p1".to_string())
             .unwrap();
         assert_eq!(
-            mgr.submit_with_id("bg_1".to_string(), "dup".to_string()),
-            Err("Task id already exists".to_string())
+            mgr.submit_with_id("bg_1".to_string(), "chat", "dup".to_string()),
+            Err("This background task did not start. Send your command again.".to_string())
         );
         let running = mgr
-            .submit_with_id("bg_2".to_string(), "p2".to_string())
+            .submit_with_id("bg_2".to_string(), "chat", "p2".to_string())
             .unwrap();
         mgr.complete(&id, "ok".to_string());
         mgr.cleanup(jiff::SignedDuration::from_secs(-60));
-        assert_eq!(mgr.get_status(&id), None);
-        assert_eq!(mgr.get_status(&running), Some(TaskStatus::Running));
+        assert_eq!(mgr.get_status("chat", &id), None);
+        assert_eq!(mgr.get_status("chat", &running), Some(TaskStatus::Running));
     }
 }

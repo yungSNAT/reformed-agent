@@ -88,12 +88,11 @@ impl ToolHandler for ExecuteCodeHandler {
             })?;
         let timeout = limits::parse_timeout_param(params.get("timeout"))?;
         let mut budget = ToolCallBudget::new(self.backend.max_tool_calls());
-        let output = self
-            .backend
+        self.backend
             .execute_with_budget(code, Some(language), timeout, &mut budget)
-            .await?;
-
-        Ok(budget.decorate_output(output))
+            .await
+            .map(|output| budget.decorate_output(output))
+            .map_err(|error| budget.decorate_error(error))
     }
 
     fn schema(&self) -> ToolSchema {

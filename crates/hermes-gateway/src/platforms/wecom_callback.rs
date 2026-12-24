@@ -25,6 +25,7 @@ use crate::adapter::{AdapterProxyConfig, BasePlatformAdapter};
 use crate::gateway::IncomingMessage;
 use crate::platforms::helpers::download_media_url;
 use crate::platforms::remote_image::*;
+use crate::platforms::unconfirmed::{describe_lost_reply, may_have_arrived};
 
 const WECOM_API_BASE: &str = "https://qyapi.weixin.qq.com/cgi-bin";
 const DEDUP_TTL_SECS: u64 = 300;
@@ -525,10 +526,7 @@ impl PlatformAdapter for WeComCallbackAdapter {
             .send()
             .await
             .map_err(|e| {
-                GatewayError::SendFailed(format!(
-                    "WeCom callback media send failed: {}",
-                    e.without_url()
-                ))
+                GatewayError::SendFailed(describe_lost_reply("WeCom callback media send failed", e))
             })?;
         if !resp.status().is_success() {
             let text = resp.text().await.unwrap_or_default();
@@ -586,6 +584,7 @@ impl PlatformAdapter for WeComCallbackAdapter {
 
         match send_result {
             Ok(()) => Ok(()),
+            Err(err) if may_have_arrived(&err) => Err(err),
             Err(err) => {
                 warn!(
                     image_url = %image_url,
@@ -781,6 +780,7 @@ fn log_callback_accept_error(e: &std::io::Error) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::link_fallback_tests::check_link_fallback;
     use std::path::Path;
 
     fn app() -> WeComCallbackApp {
@@ -792,6 +792,24 @@ mod tests {
             token: "token-abc".to_string(),
             encoding_aes_key: "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG".to_string(),
         }
+    }
+
+    #[tokio::test]
+    async fn an_image_that_may_have_arrived_is_not_repeated_as_a_link() {
+        let path = "/message/send";
+        check_link_fallback(path, path, |server_url, proxy| {
+            let mut adapter = WeComCallbackAdapter::new(WeComCallbackConfig {
+                host: "127.0.0.1".into(),
+                port: 0,
+                path: "/wecom/callback".into(),
+                apps: vec![app()],
+                proxy,
+            })
+            .unwrap();
+            adapter.api_base = server_url;
+            adapter
+        })
+        .await;
     }
 
     #[test]
