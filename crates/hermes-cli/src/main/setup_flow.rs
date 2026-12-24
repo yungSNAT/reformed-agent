@@ -332,7 +332,7 @@ const SETUP_MODEL_OPTIONS: &[SetupModelOption] = &[
     },
     SetupModelOption {
         provider: "deepseek",
-        model: "deepseek:deepseek-chat",
+        model: "deepseek:deepseek-flash",
         label: "DeepSeek",
     },
     SetupModelOption {
