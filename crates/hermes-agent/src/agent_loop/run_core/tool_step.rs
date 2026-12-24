@@ -398,6 +398,7 @@ impl AgentLoop {
             );
         }
         self.finalize_tool_turn_housekeeping(state, mode, tool_calls);
+        self.finish_lossless_compaction(state).await;
         ToolStepOutcome::Continue
     }
 

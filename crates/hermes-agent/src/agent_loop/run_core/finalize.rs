@@ -243,7 +243,7 @@ impl AgentLoop {
             serde_json::json!({
                 "reason": "finished_naturally",
                 "total_turns": state.total_turns,
-                "session_cost_usd": state.session_cost_usd,
+                "session_cost_usd": state.reported_cost(),
             }),
         );
         state

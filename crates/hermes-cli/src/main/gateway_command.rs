@@ -962,8 +962,7 @@ async fn run_gateway_setup(cli: &Cli) -> Result<(), AgentError> {
     println!("Gateway setup wizard");
     println!("--------------------");
     let cfg_path = hermes_state_root(cli).join("config.yaml");
-    let disk =
-        load_user_config_file(&cfg_path).map_err(|e| AgentError::Config(e.to_string()))?;
+    let disk = load_user_config_file(&cfg_path).map_err(|e| AgentError::Config(e.to_string()))?;
     let platform_catalog: &[(&str, &str)] = &[
         ("weixin", "Weixin"),
         ("qqbot", "QQBot"),
@@ -1160,7 +1159,8 @@ async fn run_gateway_setup(cli: &Cli) -> Result<(), AgentError> {
     }
 
     validate_config(&disk).map_err(|e| AgentError::Config(e.to_string()))?;
-    edit.save(&disk).map_err(|e| AgentError::Config(e.to_string()))?;
+    edit.save(&disk)
+        .map_err(|e| AgentError::Config(e.to_string()))?;
 
     println!();
     println!("Gateway setup complete.");
@@ -1469,11 +1469,16 @@ fn build_gateway_message_handlers(
                     false,
                 )
                 .await;
-                let result = agent
-                    .run(messages, Some(tool_schemas))
-                    .await
-                    .map_err(gateway_turn_err)?;
-                ctx.add_session_spent_usd(result.session_cost_usd);
+                let result = agent.run(messages, Some(tool_schemas)).await;
+                ctx.record_session_spend(
+                    result
+                        .as_ref()
+                        .ok()
+                        .and_then(|r| r.session_cost_usd)
+                        .or_else(|| Some(agent.last_run_known_cost_usd())),
+                    agent.last_run_spend_unconfirmed(),
+                );
+                let result = result.map_err(gateway_turn_err)?;
                 persist_gateway_result(
                     ctx.home.as_deref().or(config.home_dir.as_deref()),
                     &ctx.session_key,
@@ -1514,9 +1519,16 @@ fn build_gateway_message_handlers(
 
                 let result = agent
                     .run_stream(messages, Some(tool_schemas), Some(stream_cb))
-                    .await
-                    .map_err(gateway_turn_err)?;
-                ctx.add_session_spent_usd(result.session_cost_usd);
+                    .await;
+                ctx.record_session_spend(
+                    result
+                        .as_ref()
+                        .ok()
+                        .and_then(|r| r.session_cost_usd)
+                        .or_else(|| Some(agent.last_run_known_cost_usd())),
+                    agent.last_run_spend_unconfirmed(),
+                );
+                let result = result.map_err(gateway_turn_err)?;
                 persist_gateway_result(
                     ctx.home.as_deref().or(config.home_dir.as_deref()),
                     &ctx.session_key,

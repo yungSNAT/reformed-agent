@@ -104,6 +104,7 @@ include!("agent_loop/run_core/driver.rs");
 include!("agent_loop/methods_run.rs");
 include!("agent_loop/methods_run_stream.rs");
 include!("agent_loop/methods_tool_prune.rs");
+include!("agent_loop/methods_lossless.rs");
 include!("agent_loop/methods_tools_background.rs");
 include!("agent_loop/finalizer_helpers.rs");
 
@@ -115,6 +116,10 @@ pub(crate) mod tests {
     include!("agent_loop/tests/tool_result_prune.rs");
     include!("agent_loop/tests/skill_view_budget.rs");
     include!("agent_loop/tests/compaction_refill.rs");
+    include!("agent_loop/tests/lossless_context.rs");
+    include!("agent_loop/tests/lossless_summary.rs");
+    include!("agent_loop/tests/lossless_summary_status.rs");
+    include!("agent_loop/tests/lossless_spend.rs");
     include!("agent_loop/tests/refine_review.rs");
 }
 

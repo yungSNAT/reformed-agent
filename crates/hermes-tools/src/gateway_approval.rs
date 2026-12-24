@@ -49,6 +49,7 @@ pub struct SessionGeneration {
     retired: Arc<Mutex<bool>>,
     /// US dollars spent by this generation's turns.
     spent_usd: Arc<Mutex<f64>>,
+    spend_unconfirmed: Arc<Mutex<bool>>,
 }
 
 impl SessionGeneration {
@@ -78,6 +79,22 @@ impl SessionGeneration {
             *self.spent_usd.lock().unwrap_or_else(|e| e.into_inner()) += usd;
         }
     }
+
+    /// Mark that a turn dispatched a request whose spend could not be confirmed.
+    pub fn mark_spend_unconfirmed(&self) {
+        *self
+            .spend_unconfirmed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = true;
+    }
+
+    /// Whether an earlier turn in this generation had unconfirmed spend.
+    pub fn is_spend_unconfirmed(&self) -> bool {
+        *self
+            .spend_unconfirmed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
 }
 
 impl std::fmt::Debug for SessionGeneration {
@@ -86,6 +103,7 @@ impl std::fmt::Debug for SessionGeneration {
             // `try_lock`: `while_current` holds the flag whilst its action runs.
             .field("retired", &self.retired.try_lock().map(|flag| *flag).ok())
             .field("spent_usd", &self.spent_usd())
+            .field("spend_unconfirmed", &self.is_spend_unconfirmed())
             .finish()
     }
 }

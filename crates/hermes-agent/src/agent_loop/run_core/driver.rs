@@ -16,24 +16,45 @@ impl AgentLoop {
         state: &mut RunLoopState,
         mode: &RunMode,
     ) -> Result<AgentResult, AgentError> {
-        loop {
-            if let Some(early) = self.prepare_turn_or_stop(state, mode).await? {
-                return Ok(early);
-            }
-            let (response, turn_governor_runtime) = match self.execute_llm_turn(state, mode).await {
-                LlmTurnOutcome::Response {
-                    response,
-                    turn_governor_runtime,
-                } => (response, turn_governor_runtime),
-                LlmTurnOutcome::EarlyReturn(res) => return res,
-            };
-            if let Some(res) = self
-                .dispatch_turn_response(state, mode, response, turn_governor_runtime)
-                .await
-            {
-                return res;
+        self.clear_last_run_spend();
+        let outcome: Result<AgentResult, AgentError> = async {
+            loop {
+                if let Some(early) = self.prepare_turn_or_stop(state, mode).await? {
+                    break Ok(early);
+                }
+                let (response, turn_governor_runtime) =
+                    match self.execute_llm_turn(state, mode).await {
+                        LlmTurnOutcome::Response {
+                            response,
+                            turn_governor_runtime,
+                        } => (response, turn_governor_runtime),
+                        LlmTurnOutcome::EarlyReturn(res) => break res,
+                    };
+                if let Some(res) = self
+                    .dispatch_turn_response(state, mode, response, turn_governor_runtime)
+                    .await
+                {
+                    break res;
+                }
             }
         }
+        .await;
+        self.last_run_known_cost_usd
+            .store(state.session_cost_usd.to_bits(), Ordering::Relaxed);
+        self.last_run_spend_unconfirmed
+            .store(state.summary_spend_unconfirmed, Ordering::Relaxed);
+        if state.summary_spend_unconfirmed {
+            self.session_spend_unconfirmed
+                .store(true, Ordering::Relaxed);
+        }
+        let mut result = outcome?;
+        if state.summary_spend_unconfirmed {
+            result.session_cost_usd = None;
+            if let Some(usage) = &mut result.usage {
+                usage.estimated_cost = None;
+            }
+        }
+        Ok(result)
     }
 
     async fn prepare_turn_or_stop(
@@ -43,6 +64,19 @@ impl AgentLoop {
     ) -> Result<Option<AgentResult>, AgentError> {
         if self.interrupt.take_interrupt_graceful().is_some() {
             return Ok(Some(state.graceful_interrupt(self)));
+        }
+        if self.config.max_cost_usd.is_some() && state.summary_spend_unconfirmed {
+            state.ctx.add_message(Message::system(
+                "Summary spend is unconfirmed. Check provider usage before continuing.",
+            ));
+            self.memory_on_session_end(state.ctx.get_messages());
+            return Ok(Some(self.stopped_result(state)));
+        }
+        // Preflight and tool compaction can spend the last of the budget.
+        if self.config.lossless_context && state.session_cost_usd > 0.0 {
+            if let Some(capped) = self.check_cost_guard(state, None) {
+                return Ok(Some(capped));
+            }
         }
         if let Some(result) = self.check_max_turns_reached(state).await? {
             return Ok(Some(result));
@@ -145,7 +179,7 @@ impl AgentLoop {
             serde_json::json!({
                 "reason": "max_turns",
                 "total_turns": state.total_turns,
-                "session_cost_usd": state.session_cost_usd,
+                "session_cost_usd": state.reported_cost(),
             }),
         );
         Ok(Some(self.stopped_result(state)))

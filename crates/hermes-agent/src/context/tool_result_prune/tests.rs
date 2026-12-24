@@ -412,8 +412,8 @@ fn clock_eviction_uses_the_last_touch_and_keeps_a_refreshed_session() {
     assert!(!clock.contains_key("1"));
 }
 
-#[test]
-fn the_clock_is_cold_only_after_a_known_touch_ages_past_its_ttl() {
+#[tokio::test(start_paused = true)]
+async fn the_clock_is_cold_only_after_a_known_touch_ages_past_its_ttl() {
     let ttl = Duration::from_secs(300);
     assert!(!cache_expired("never-seen", ttl));
     record_cache_touch("warm");
@@ -423,12 +423,13 @@ fn the_clock_is_cold_only_after_a_known_touch_ages_past_its_ttl() {
         Duration::from_secs(30)
     ));
     assert!(!cache_expired("warm", ttl));
-    let past = Instant::now()
-        .checked_sub(Duration::from_secs(301))
-        .unwrap();
-    record_cache_touch_at("cold", past);
-    assert!(cache_expired("cold", ttl));
-    record_cache_touch_at("", past);
+    let touched = tokio::time::Instant::now().into_std();
+    tokio::time::advance(ttl).await;
+    assert!(!cache_expired("warm", ttl));
+    assert_eq!(cache_remaining_ttl("warm", ttl), Some(Duration::ZERO));
+    tokio::time::advance(Duration::from_millis(1)).await;
+    assert!(cache_expired("warm", ttl));
+    record_cache_touch_at("", touched);
     assert!(!cache_expired("", ttl));
     assert_eq!(
         cache_ttl_for_model(
@@ -459,15 +460,15 @@ fn the_clock_is_cold_only_after_a_known_touch_ages_past_its_ttl() {
         ttl,
         Duration::from_secs(30)
     ));
-    let almost_cold = Instant::now() - Duration::from_secs(280);
-    record_cache_touch_at("almost-cold", almost_cold);
+    record_cache_touch("almost-cold");
+    tokio::time::advance(Duration::from_secs(280)).await;
     assert!(should_pre_expiry_compact(
         "almost-cold",
         ttl,
         Duration::from_secs(30)
     ));
     assert!(!should_pre_expiry_compact(
-        "cold",
+        "warm",
         ttl,
         Duration::from_secs(30)
     ));

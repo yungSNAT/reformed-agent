@@ -23,6 +23,7 @@ struct RunLoopState {
     total_tool_time_ms: u64,
     accumulated_usage: Option<UsageStats>,
     session_cost_usd: f64,
+    summary_spend_unconfirmed: bool,
     spent_before_run_usd: f64,
     cost_warned: bool,
     forced_runtime_route: Option<TurnRuntimeRoute>,
@@ -96,6 +97,7 @@ impl RunLoopState {
             total_tool_time_ms: 0,
             accumulated_usage: None,
             session_cost_usd: 0.0,
+            summary_spend_unconfirmed: false,
             spent_before_run_usd: init.spent_before_run_usd,
             cost_warned: false,
             forced_runtime_route: None,
@@ -163,6 +165,19 @@ impl RunLoopState {
                 .get_or_insert_with(String::new)
                 .push_str(seen);
         }
+    }
+
+    fn reported_cost(&self) -> Option<f64> {
+        (!self.summary_spend_unconfirmed).then_some(self.session_cost_usd)
+    }
+
+    fn record_usage(&mut self, usage: &UsageStats) {
+        self.turn_meter.record_tokens(
+            usage.prompt_tokens,
+            usage.completion_tokens,
+            usage.cache_read_tokens,
+        );
+        self.accumulated_usage = Some(merge_usage(self.accumulated_usage.take(), usage));
     }
 
     fn graceful_interrupt(&mut self, agent: &AgentLoop) -> AgentResult {

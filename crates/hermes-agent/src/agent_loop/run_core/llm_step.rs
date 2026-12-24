@@ -56,7 +56,7 @@ impl AgentLoop {
             api_elapsed,
             llm_span,
         );
-        if let Some(capped) = self.check_cost_guard(state, &response.message) {
+        if let Some(capped) = self.check_cost_guard(state, Some(&response.message)) {
             return LlmTurnOutcome::EarlyReturn(Ok(capped));
         }
         LlmTurnOutcome::Response {
@@ -436,19 +436,14 @@ impl AgentLoop {
         self.inject_hook_context(&post_results, &mut state.ctx);
         self.apply_hook_output_transforms(&post_results, &mut response.message.content);
         if let Some(ref usage) = turn_usage_acc {
-            state.turn_meter.record_tokens(
-                usage.prompt_tokens,
-                usage.completion_tokens,
-                usage.cache_read_tokens,
-            );
-            state.accumulated_usage = Some(merge_usage(state.accumulated_usage.take(), usage));
+            state.record_usage(usage);
         }
     }
 
     fn check_cost_guard(
         &self,
         state: &mut RunLoopState,
-        reply_message: &Message,
+        reply_message: Option<&Message>,
     ) -> Option<AgentResult> {
         let limit = self.config.max_cost_usd?;
         let total_spent = state.spent_before_run_usd + state.session_cost_usd;
@@ -472,7 +467,9 @@ impl AgentLoop {
         if total_spent < limit {
             return None;
         }
-        Self::keep_capped_reply(&mut state.ctx, reply_message);
+        if let Some(reply) = reply_message {
+            Self::keep_capped_reply(&mut state.ctx, reply);
+        }
         state.ctx.add_message(Message::system(format!(
             "Cost guard tripped: session spend ${:.4} exceeded max_cost_usd ${:.4}. Stopping loop.",
             total_spent, limit

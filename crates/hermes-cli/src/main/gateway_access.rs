@@ -242,6 +242,7 @@ fn build_agent_for_gateway_context(
     let agent =
         hermes_agent::attach_discovered_memory(AgentLoop::new(agent_config, agent_tools, provider));
     agent.set_session_spent_usd(ctx.session_spent_usd());
+    agent.set_session_spend_unconfirmed(ctx.session_spend_unconfirmed());
     agent
 }
 

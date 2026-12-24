@@ -148,7 +148,7 @@ fn stub_arguments(arguments: &str) -> String {
 /// Start of every archive name of `session_id`: its readable part plus the
 /// SHA-256 of the whole id. The readable part never holds a `.`, so no
 /// session's prefix starts another's.
-fn session_prefix(session_id: &str) -> String {
+pub(super) fn session_prefix(session_id: &str) -> String {
     let digest = Sha256::digest(session_id.as_bytes());
     let hash: String = digest.iter().map(|b| format!("{b:02x}")).collect();
     format!("{}.{hash}_", safe_name_part(session_id))
@@ -385,7 +385,7 @@ static LAST_REQUEST: LazyLock<Mutex<HashMap<String, Instant>>> =
 
 /// Record that `session_id` just used its prompt cache.
 pub fn record_cache_touch(session_id: &str) {
-    record_cache_touch_at(session_id, Instant::now());
+    record_cache_touch_at(session_id, tokio::time::Instant::now().into_std());
 }
 
 pub(crate) fn record_cache_touch_at(session_id: &str, at: Instant) {
@@ -442,23 +442,23 @@ pub fn cache_ttl_for_model(model: &str, ttl: hermes_config::PromptCacheTtl) -> D
     }
 }
 
-/// True when this process saw `session_id` use its cache more than `ttl` ago.
-/// An unknown clock is never cold: nothing acts on a guess.
-pub fn cache_expired(session_id: &str, ttl: Duration) -> bool {
+fn cache_age(session_id: &str) -> Option<Duration> {
     LAST_REQUEST
         .lock()
         .ok()
         .and_then(|clock| clock.get(session_id).copied())
-        .is_some_and(|at| at.elapsed() > ttl)
+        .map(|at| tokio::time::Instant::from_std(at).elapsed())
+}
+
+/// True when this process saw `session_id` use its cache more than `ttl` ago.
+/// An unknown clock is never cold: nothing acts on a guess.
+pub fn cache_expired(session_id: &str, ttl: Duration) -> bool {
+    cache_age(session_id).is_some_and(|age| age > ttl)
 }
 
 /// Remaining provider prompt-cache TTL for `session_id`, or `None` when unknown.
 pub fn cache_remaining_ttl(session_id: &str, ttl: Duration) -> Option<Duration> {
-    LAST_REQUEST
-        .lock()
-        .ok()
-        .and_then(|clock| clock.get(session_id).copied())
-        .map(|at| ttl.saturating_sub(at.elapsed()))
+    cache_age(session_id).map(|age| ttl.saturating_sub(age))
 }
 
 /// True when `session_id` has a known warm cache whose remaining TTL is at or below `lead_time`

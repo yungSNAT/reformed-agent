@@ -975,6 +975,7 @@ pub fn build_agent_config(config: &GatewayConfig, model: &str) -> AgentConfig {
         harness_profile: config.harness.profile,
         turn_resource_meter: config.display.turn_resource_meter,
         prompt_caching: config.prompt_caching,
+        lossless_context: config.context.lossless(),
         ..AgentConfig::default()
     }
 }
@@ -1059,6 +1060,7 @@ fn build_agent_for_gateway_context(
     );
     let agent = hermes_agent::attach_discovered_memory(agent);
     agent.set_session_spent_usd(ctx.session_spent_usd());
+    agent.set_session_spend_unconfirmed(ctx.session_spend_unconfirmed());
     agent
 }
 
@@ -1068,11 +1070,18 @@ fn finish_gateway_run(
     agent: &AgentLoop,
     result: Result<hermes_core::AgentResult, AgentError>,
 ) -> Result<String, GatewayError> {
+    ctx.record_session_spend(
+        result
+            .as_ref()
+            .ok()
+            .and_then(|r| r.session_cost_usd)
+            .or_else(|| Some(agent.last_run_known_cost_usd())),
+        agent.last_run_spend_unconfirmed(),
+    );
     let result = result.map_err(|e| {
         hermes_telemetry::record_error();
         GatewayError::Platform(e.to_string())
     })?;
-    ctx.add_session_spent_usd(result.session_cost_usd);
     persist_gateway_result(
         ctx.home.as_deref().or(config.home_dir.as_deref()),
         &ctx.session_key,
@@ -1274,6 +1283,14 @@ mod tests {
 
         assert_eq!(agent_config.prompt_profile, config.prompt.profile);
         assert_eq!(agent_config.prompt_caching, config.prompt_caching);
+    }
+
+    #[test]
+    fn build_agent_config_maps_the_context_engine() {
+        let mut config = GatewayConfig::default();
+        assert!(!build_agent_config(&config, "openai:dynamic").lossless_context);
+        config.context.engine = Some("lossless".into());
+        assert!(build_agent_config(&config, "openai:dynamic").lossless_context);
     }
 
     #[test]

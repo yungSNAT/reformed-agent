@@ -12,6 +12,7 @@ impl AgentLoop {
     ) -> Result<AgentResult, AgentError> {
         match on_chunk {
             Some(on_chunk) => {
+                self.clear_last_run_spend();
                 let _cache_use =
                     tool_result_prune::CacheUse::new(self.config.session_id.as_deref());
                 self.cancel_cache_keep_alive();

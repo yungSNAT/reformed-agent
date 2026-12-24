@@ -122,6 +122,8 @@ impl AgentLoop {
     }
 
     fn tool_schemas_for_turn(&self, tools: Option<Vec<ToolSchema>>) -> Vec<ToolSchema> {
+        use crate::context::lossless::recall;
+
         let mut schemas = tools.unwrap_or_else(|| {
             let mut registered = self.tool_registry.schemas();
             let (provider, _) = self.extract_provider_and_model(&self.config.model);
@@ -133,8 +135,22 @@ impl AgentLoop {
         // The kanban tools refuse every call below the top level, so a
         // delegated child is not offered them, as upstream hides the kanban
         // toolset from delegated children.
+        let custom_recall = self.tool_registry.get(recall::NAME).is_some();
         if self.delegate_depth > 0 {
-            schemas.retain(|schema| !schema.name.starts_with("kanban_"));
+            // A child can inherit the parent's schemas, but not its archive.
+            schemas.retain(|schema| {
+                !schema.name.starts_with("kanban_")
+                    && (schema.name != recall::NAME || custom_recall)
+            });
+        }
+        // A turn offered no tools stays without them, and one that brings its
+        // own `context_recall` keeps that one.
+        if !schemas.is_empty()
+            && !custom_recall
+            && self.lossless_archive().is_some()
+            && !schemas.iter().any(|schema| schema.name == recall::NAME)
+        {
+            schemas.push(recall::schema());
         }
         schemas
     }
@@ -373,7 +389,12 @@ impl AgentLoop {
             ctx.compress();
         }
         let after_chars = ctx.total_chars();
-        if after_chars >= before_chars {
+        if ctx.take_lossless_unarchived() {
+            self.emit_status(
+                "lifecycle",
+                "Could not archive turns for lossless context; compaction aborted and original messages were preserved.",
+            );
+        } else if after_chars >= before_chars {
             self.emit_status("lifecycle", "Compaction saved no space. Recent messages, instructions and paired tool results must stay together. Start a new session to reduce context.");
         }
         self.emit_compaction_contextlattice_checkpoint(before_chars, after_chars, max_c);

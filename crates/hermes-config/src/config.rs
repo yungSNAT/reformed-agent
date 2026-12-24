@@ -197,6 +197,9 @@ pub struct GatewayConfig {
     #[serde(default, skip_serializing_if = "PromptCachingConfig::is_default")]
     pub prompt_caching: PromptCachingConfig,
 
+    /// Compaction engine (`context.engine`).
+    #[serde(default, skip_serializing_if = "ContextConfig::is_default")]
+    pub context: ContextConfig,
     /// One gateway serving several profiles (`gateway.multiplex_profiles`,
     /// `gateway.standalone`, `gateway.profile_routes`).
     #[serde(default, skip_serializing_if = "GatewayHostingConfig::is_default")]
@@ -250,6 +253,7 @@ impl Default for GatewayConfig {
             agent: AgentLoopBehaviorConfig::default(),
             prompt: PromptConfig::default(),
             prompt_caching: PromptCachingConfig::default(),
+            context: ContextConfig::default(),
             gateway: GatewayHostingConfig::default(),
             home_dir: None,
         }
@@ -895,6 +899,7 @@ pub fn default_platform_toolsets() -> HashMap<String, Vec<String>> {
 
 include!("config/agent_loop_behavior.rs");
 include!("config/prompt_caching.rs");
+include!("config/context_engine.rs");
 include!("config/gateway_hosting.rs");
 // ---------------------------------------------------------------------------
 // LlmProviderConfig

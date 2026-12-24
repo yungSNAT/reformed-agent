@@ -289,10 +289,27 @@ impl GatewayRuntimeContext {
             .map_or(0.0, SessionGeneration::spent_usd)
     }
 
+    /// Whether an earlier turn in this conversation had unconfirmed spend.
+    pub fn session_spend_unconfirmed(&self) -> bool {
+        self.session_generation
+            .as_ref()
+            .is_some_and(SessionGeneration::is_spend_unconfirmed)
+    }
+
     /// Count a finished turn's spend toward this conversation.
     pub fn add_session_spent_usd(&self, usd: Option<f64>) {
-        if let (Some(generation), Some(usd)) = (&self.session_generation, usd) {
-            generation.add_spent_usd(usd);
+        self.record_session_spend(usd, false);
+    }
+
+    /// Count a finished turn's known spend and record unconfirmed spend.
+    pub fn record_session_spend(&self, usd: Option<f64>, unconfirmed: bool) {
+        if let Some(generation) = &self.session_generation {
+            if let Some(usd) = usd {
+                generation.add_spent_usd(usd);
+            }
+            if unconfirmed {
+                generation.mark_spend_unconfirmed();
+            }
         }
     }
 }

@@ -49,6 +49,13 @@ impl AgentLoop {
         }
     }
 
+    pub(super) fn clear_last_run_spend(&self) {
+        self.last_run_known_cost_usd
+            .store(0.0_f64.to_bits(), Ordering::Relaxed);
+        self.last_run_spend_unconfirmed
+            .store(false, Ordering::Relaxed);
+    }
+
     /// Run the agent loop (non-streaming).
     ///
     /// Sends the initial messages to the LLM, then iteratively:
@@ -60,6 +67,7 @@ impl AgentLoop {
         messages: Vec<Message>,
         tools: Option<Vec<ToolSchema>>,
     ) -> Result<AgentResult, AgentError> {
+        self.clear_last_run_spend();
         let _cache_use = tool_result_prune::CacheUse::new(self.config.session_id.as_deref());
         self.cancel_cache_keep_alive();
         let _budget_lock = self.restore_session_budget()?;
@@ -79,6 +87,17 @@ impl AgentLoop {
     /// of this session already spent `max_cost_usd`; `None` when it may start.
     fn session_cap_refusal(&self, messages: &[Message]) -> Option<AgentResult> {
         let limit = self.config.max_cost_usd?;
+        if self.session_spend_unconfirmed.load(Ordering::Relaxed) {
+            let mut messages = messages.to_vec();
+            messages.push(Message::system(
+                "Summary spend is unconfirmed. Check provider usage before continuing.",
+            ));
+            return Some(AgentResult {
+                messages,
+                session_cost_usd: None,
+                ..AgentResult::default()
+            });
+        }
         let spent = self.session_spent_usd();
         (spent >= limit).then(|| {
             let mut messages = messages.to_vec();

@@ -701,23 +701,31 @@ prompt_caching:
 
 ## Context Engine
 
-The context engine controls how conversations are managed when approaching the model's token limit. The built-in `compressor` engine uses lossy summarization (see [Context Compression](/developer-guide/context-compression-and-caching)). Plugin engines can replace it with alternative strategies.
+The context engine controls how conversations are managed when approaching the model's token limit. The built-in `compressor` engine replaces older turns with a short summary (see [Context Compression](/developer-guide/context-compression-and-caching)).
 
 ```yaml
 context:
-  engine: "compressor"    # default — built-in lossy summarization
+  engine: "compressor"    # default: a short summary replaces older turns
 ```
 
-To use a plugin engine (e.g., LCM for lossless context management):
+The built-in `lossless` engine keeps what a compaction replaces:
 
 ```yaml
 context:
-  engine: "lcm"          # must match the plugin's name
+  engine: "lossless"      # `lcm` and `lcm-x` select the same engine
 ```
 
-Plugin engines are **never auto-activated** — you must explicitly set `context.engine` to the plugin name. Available engines can be browsed and selected via `hermes plugins` → Provider Plugins → Context Engine.
+With `lossless`, each automatic compaction first archives the turns it replaces. The summary names that archive. If the write fails, the original messages stay in place. If archive writes fail repeatedly, lossless mode keeps the original messages in place rather than falling back to lossy compression, so the provider context limit still applies. The agent can use `context_recall` to read the exact turns behind a summary or search up to 20 MB of the session's archives, newest first. Recall checks the archive's hash before interpreting its contents.
 
-See [Memory Providers](/user-guide/features/memory-providers) for the analogous single-select system for memory plugins.
+The model can add a summary above the built-in notes. The notes keep earlier goals available if a later summary fails. The request uses no tools and allows up to 2,048 output tokens. If the cost guard has selected a cheaper model, the summary uses it too. An unavailable route, a failed call or a 45-second timeout leaves the built-in notes in place.
+
+The run counts reported usage and charges even when the reply is unusable. With a spend cap (`max_cost_usd`), the agent skips the request if the price is unknown or the estimated cost exceeds the remaining budget. If the agent cannot confirm a possible charge after dispatch, it keeps the known token counts and reports the total cost as unknown, even without a cap. A capped run stops before another model call. Check the provider's usage before resetting a saved session's budget.
+
+- **Retention.** Archives are kept until the session is deleted, or pruned after `sessions.retention_days` when `sessions.auto_prune` is on. An archive of a session that was never saved, such as a one-shot run, or one written under a different home from the session store, is not removed with it.
+- **Scope.** Delegated agents, background reviews, isolated runs and runs without a session use `compressor`. `/compress` summarises without an archive.
+- **Untrusted text.** A summary is history, not instructions, and says so in its first line. Text returned by `context_recall` is marked as data.
+
+The engine is a native port of [LCM-X](https://github.com/electricsheephq/lcm-x) and needs no plugin. Any other `context.engine` value logs a warning and uses `compressor`: Python context-engine plugins are not loaded.
 
 ## Iteration Budget Pressure
 

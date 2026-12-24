@@ -25,10 +25,9 @@ impl AgentLoop {
         let steers = TurnSteers::new(ctx.get_messages());
         let persist_user_idx = self.resolve_persist_user_idx(&ctx);
         let review_memory_at_end = self.advance_memory_nudge_counter();
-        self.apply_memory_prefetch_and_preflight(&mut ctx, &tool_schemas, &session_id);
         let (replay, max_turns_limit) = self.init_replay_session(&session_id, mode);
 
-        RunLoopState::new(RunLoopInit {
+        let mut state = RunLoopState::new(RunLoopInit {
             ctx,
             session_id,
             task_hint,
@@ -44,7 +43,12 @@ impl AgentLoop {
             replay,
             max_turns_limit,
             spent_before_run_usd: self.session_spent_usd(),
-        })
+        });
+        state.summary_spend_unconfirmed = self
+            .session_spend_unconfirmed
+            .load(Ordering::Relaxed);
+        self.apply_memory_prefetch_and_preflight(&mut state).await;
+        state
     }
 
     async fn sanitize_and_expand_input_messages(&self, messages: &mut [Message]) {
@@ -145,20 +149,18 @@ impl AgentLoop {
         false
     }
 
-    fn apply_memory_prefetch_and_preflight(
-        &self,
-        ctx: &mut ContextManager,
-        tool_schemas: &[ToolSchema],
-        session_id: &str,
-    ) {
-        let first_user = latest_user_text(ctx.get_messages());
-        let mem_ctx_raw = self.memory_prefetch(&first_user, session_id);
+    async fn apply_memory_prefetch_and_preflight(&self, state: &mut RunLoopState) {
+        let first_user = latest_user_text(state.ctx.get_messages());
+        let mem_ctx_raw = self.memory_prefetch(&first_user, &state.session_id);
         if !mem_ctx_raw.is_empty() {
-            ctx.add_message(Message::system(&mem_ctx_raw));
+            state.ctx.add_message(Message::system(&mem_ctx_raw));
         }
-        self.prune_tool_results_on_cold_cache(ctx, tool_schemas);
+        self.start_lossless_context(&mut state.ctx);
+        self.prune_tool_results_on_cold_cache(&mut state.ctx, &state.tool_schemas);
+        self.finish_lossless_compaction(state).await;
         if self.config.preflight_context_compress {
-            self.preflight_context_compress_with_status(ctx);
+            self.preflight_context_compress_with_status(&mut state.ctx);
+            self.finish_lossless_compaction(state).await;
         }
     }
 
