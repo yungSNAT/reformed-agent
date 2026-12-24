@@ -233,7 +233,7 @@ async fn an_already_interrupted_metered_completion_returns_without_polling() {
     agent.interrupt.interrupt(None);
     let polled = AtomicBool::new(false);
     let err = agent
-        .metered_completion("fixture-model", async {
+        .metered_completion("fixture-model", &[], &[], async {
             polled.store(true, Ordering::SeqCst);
             Err(AgentError::AuthFailed("should not run".into()))
         })
