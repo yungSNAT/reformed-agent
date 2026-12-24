@@ -760,21 +760,17 @@ fn lookup_home_in_passwd(passwd: &str, username: &str) -> Option<PathBuf> {
     None
 }
 
-#[cfg(unix)]
 fn lookup_home_for_username(username: &str) -> Option<PathBuf> {
     if current_username().as_deref() == Some(username) {
         return hermes_config::paths::account_home_dir();
     }
-    let passwd = std::fs::read_to_string("/etc/passwd").ok()?;
-    lookup_home_in_passwd(&passwd, username)
-}
-
-#[cfg(not(unix))]
-fn lookup_home_for_username(username: &str) -> Option<PathBuf> {
-    if current_username().as_deref() == Some(username) {
-        return hermes_config::paths::account_home_dir();
-    }
-    None
+    #[cfg(unix)]
+    let home = std::fs::read_to_string("/etc/passwd")
+        .ok()
+        .and_then(|passwd| lookup_home_in_passwd(&passwd, username));
+    #[cfg(not(unix))]
+    let home = None;
+    home
 }
 
 fn ensure_reference_path_allowed(path: &Path) -> Result<(), String> {
