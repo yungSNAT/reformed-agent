@@ -386,6 +386,18 @@ mod tests {
             Resolution::NothingPending
         );
 
+        let err = overrides["process"]
+            .execute(serde_json::json!({
+                "action": "submit",
+                "session_id": "p1",
+                "data": "git reset --hard HEAD~1",
+            }))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("could not be sent to the user"), "{err}");
+        assert!(!overrides.contains_key("execute_code"));
+
         // With an adapter registered, the approval notification sends (`Ok(()) => true`),
         // returns the approval-required error, and leaves a pending request that deny() resolves.
         gateway
@@ -439,7 +451,9 @@ mod tests {
         for (platform, user) in refused {
             let overrides =
                 gateway_turn_tool_overrides(&terminal_backend, &gateway, &ctx(platform, user));
-            assert!(!overrides.contains_key("terminal"), "{platform} {user}");
+            for tool in ["terminal", "process"] {
+                assert!(!overrides.contains_key(tool), "{tool} {platform} {user}");
+            }
             assert!(
                 overrides.contains_key("browser_snapshot"),
                 "{platform} {user}"

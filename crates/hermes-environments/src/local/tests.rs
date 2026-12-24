@@ -3141,3 +3141,53 @@ async fn unix_env_shell_and_reap_fallback_edge_cases() {
     );
     assert!(auto_shell_init_candidates_with_home("bash", None).is_empty());
 }
+
+#[test]
+fn a_process_output_tail_starts_at_a_whole_line() {
+    let tail = LocalBackend::slice_to_tail_chars;
+    assert_eq!(tail("KEY=secret\nnext\n", 100), "KEY=secret\nnext\n");
+    // Cut inside the first line, which goes whole.
+    assert_eq!(tail("KEY=secret\nnext\n", 8), "next\n");
+    // Cut at the start of a line, which stays.
+    assert_eq!(tail("KEY=secret\nnext\n", 5), "next\n");
+    // Nothing follows the cut line, so only the cut word goes.
+    assert_eq!(tail("KEY=secret next word", 13), "next word");
+    // Nothing follows the cut word either.
+    assert_eq!(tail("KEY=secret", 6), "secret");
+    assert_eq!(tail("KEY=secret\n", 7), "secret\n");
+}
+
+/// The tool redacts output before it cuts it, so a report must hold every byte kept.
+#[tokio::test]
+async fn process_reports_hold_the_output_uncut() {
+    let backend = LocalBackend::new(10, 1_048_576);
+    let session_id = started_session_id(
+        &backend
+            .execute_command("cat", None, None, true, false)
+            .await
+            .unwrap(),
+    );
+    let line = "x".repeat(5_000);
+    backend
+        .submit_process_stdin(&session_id, &line)
+        .await
+        .unwrap();
+    let preview = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let poll = backend.poll_process(&session_id).await.unwrap();
+            let preview = poll["output_preview"].as_str().unwrap().to_string();
+            if preview.ends_with('\n') {
+                break preview;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("background process did not echo its input");
+    assert_eq!(preview.trim_end(), line);
+    let running = backend.wait_process(&session_id, Some(0)).await.unwrap();
+    assert_eq!(running["output"], json!(preview));
+    backend.close_process_stdin(&session_id).await.unwrap();
+    let exited = backend.wait_process(&session_id, Some(10)).await.unwrap();
+    assert_eq!(exited["output"], json!(preview));
+}

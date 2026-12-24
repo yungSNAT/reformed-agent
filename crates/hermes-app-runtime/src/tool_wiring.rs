@@ -7,7 +7,7 @@ use std::sync::Arc;
 use hermes_agent::agent_loop::ToolRegistry as AgentToolRegistry;
 use hermes_core::{TerminalBackend, ToolSchema};
 use hermes_tools::gateway_approval::GatewayApprovalBinding;
-use hermes_tools::tools::terminal::TerminalHandler;
+use hermes_tools::register_builtins::command_tool_handlers;
 use hermes_tools::{ToolOverrides, ToolRegistry};
 use serde_json::Value;
 
@@ -70,15 +70,16 @@ pub fn bridge_tool_schemas(
     agent_registry
 }
 
-/// Puts in `overrides` a terminal on `backend` that, for a command needing
-/// confirmation, asks the user `binding` names instead of refusing it.
+/// Puts in `overrides` the `terminal` and `process` tools on `backend`. For text
+/// needing confirmation, each asks the user `binding` names instead of refusing it.
 pub fn bind_terminal_approval(
     overrides: &mut ToolOverrides,
     backend: Arc<dyn TerminalBackend>,
     binding: GatewayApprovalBinding,
 ) {
-    let terminal = TerminalHandler::new(backend).with_gateway_approval(binding);
-    overrides.insert("terminal".to_string(), Arc::new(terminal));
+    for (name, handler) in command_tool_handlers(backend, Some(binding)) {
+        overrides.insert(name.to_string(), handler);
+    }
 }
 
 #[cfg(test)]

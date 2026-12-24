@@ -16,6 +16,9 @@ mod pipe_shell;
 mod saved_mode;
 
 pub use authority_guards::{detect_ship_code_command, detect_windows_dangerous_command};
+pub(crate) use pipe_shell::stdin_code::{
+    is_whole_input, may_be_interactive, reads_password, replays_history, stdin_use, StdinUse,
+};
 pub(crate) use saved_mode::local_yolo_requested;
 pub use saved_mode::{approval_state_from_env, persistent_approval_mode, ApprovalState};
 
@@ -933,6 +936,14 @@ fn hardline_reason(command: &str, sudo_password_configured: bool) -> Option<&'st
     })
 }
 
+/// Whether the commands in `text` can be read; if not, the checks refuse it or ask.
+pub(crate) fn is_readable_shell(text: &str) -> bool {
+    use hermes_core::authority::TargetDescriptor::WinFloorUnparsedCommand;
+    pipe_shell::command_lines::command_lines(text).is_ok()
+        && detect_windows_dangerous_command(text)
+            .is_none_or(|(target, _)| target != WinFloorUnparsedCommand)
+}
+
 fn hardline_text_reason(
     command: &str,
     sudo_password_configured: bool,
@@ -1662,6 +1673,60 @@ impl ApprovalManager {
         }
 
         self.evaluate_confirmation_patterns(command)
+    }
+
+    /// As [`Self::check_approval_with_authority`], for text that need not read as shell: each line
+    /// counts as a command, and one that cannot be read asks only if `ask_unread`.
+    pub(crate) fn check_lines_with_authority(
+        &self,
+        text: &str,
+        ask_unread: bool,
+        sudo_password_configured: bool,
+        authority: &hermes_core::authority::ExecutionAuthority,
+    ) -> ApprovalDecision {
+        use hermes_core::authority::{ExecutionOrigin, TargetDescriptor};
+        let cron = authority.origin() == ExecutionOrigin::Cron;
+        let unattended = authority.is_unattended() || cron;
+        let sink = self.decision_sink.as_deref();
+        let mut strictest = ApprovalDecision::Approved;
+        for line in text.lines() {
+            if hardline_text_reason(line, sudo_password_configured, &HARDLINE_STOP_SYSTEM).is_some()
+            {
+                return ApprovalDecision::Denied;
+            }
+            let ship_code = authority_guards::detect_ship_code_command(line)
+                .filter(|(target, _)| {
+                    ask_unread || *target != TargetDescriptor::ShipCodeUnparsedWrapper
+                })
+                .filter(|_| unattended);
+            let windows = detect_windows_dangerous_command(line).filter(|(target, _)| {
+                ask_unread || *target != TargetDescriptor::WinFloorUnparsedCommand
+            });
+            if ship_code.is_none() && windows.is_none() {
+                continue;
+            }
+            if unattended {
+                // Both record the refusal.
+                if ship_code.is_some() {
+                    authority_guards::evaluate_unattended_ship_code(
+                        line,
+                        Some(authority),
+                        cron,
+                        sink,
+                    );
+                } else {
+                    authority_guards::evaluate_unattended_windows_floor(
+                        line,
+                        Some(authority),
+                        cron,
+                        sink,
+                    );
+                }
+                return ApprovalDecision::Denied;
+            }
+            strictest = ApprovalDecision::RequiresConfirmation;
+        }
+        strictest
     }
 
     /// Async version of check_approval (same logic, for trait compatibility).

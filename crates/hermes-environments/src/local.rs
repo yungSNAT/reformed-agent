@@ -24,8 +24,6 @@ pub(crate) mod process_tree;
 use process_tree::ProcessTree;
 
 const PROCESS_OUTPUT_WINDOW_CHARS: usize = 200_000;
-const PROCESS_PREVIEW_CHARS: usize = 1_000;
-const PROCESS_WAIT_OUTPUT_CHARS: usize = 2_000;
 const PROCESS_LOG_DEFAULT_LINES: usize = 200;
 const READER_DRAIN_TIMEOUT_MS: u64 = 170;
 
@@ -237,6 +235,9 @@ impl LocalBackend {
         self.max_output_size.max(PROCESS_OUTPUT_WINDOW_CHARS)
     }
 
+    /// The end of `input`, at most `keep` bytes. A line the cut falls in is left out whole when
+    /// another follows it, and otherwise the word it falls in: the rest of a cut secret would not
+    /// be recognised and redacted.
     fn slice_to_tail_chars(input: &str, keep: usize) -> String {
         if input.len() <= keep {
             return input.to_string();
@@ -245,7 +246,17 @@ impl LocalBackend {
         while start < input.len() && !input.is_char_boundary(start) {
             start += 1;
         }
-        input[start..].to_string()
+        let (before, tail) = input.split_at(start);
+        if before.ends_with('\n') {
+            return tail.to_string();
+        }
+        ['\n', ' ']
+            .iter()
+            .filter_map(|&end| tail.split_once(end))
+            .map(|(_, rest)| rest)
+            .find(|rest| !rest.is_empty())
+            .unwrap_or(tail)
+            .to_string()
     }
 
     fn append_output(output: &Mutex<String>, text: &str, max_chars: usize) {
@@ -283,7 +294,7 @@ impl LocalBackend {
             "started_at": session.started_at,
             "uptime_seconds": uptime,
             "status": if status.exited { "exited" } else { "running" },
-            "output_preview": Self::slice_to_tail_chars(&output, PROCESS_PREVIEW_CHARS),
+            "output_preview": output,
         });
         if status.exited {
             summary["exit_code"] = json!(status.exit_code);
@@ -1148,7 +1159,7 @@ impl TerminalBackend for LocalBackend {
                 let mut result = json!({
                     "status": "exited",
                     "exit_code": status.exit_code,
-                    "output": Self::slice_to_tail_chars(&output, PROCESS_WAIT_OUTPUT_CHARS),
+                    "output": output,
                 });
                 if let Some(note) = &timeout_note {
                     result["timeout_note"] = json!(note);
@@ -1160,7 +1171,7 @@ impl TerminalBackend for LocalBackend {
                 let output = Self::read_output_snapshot(&session);
                 let mut result = json!({
                     "status": "timeout",
-                    "output": Self::slice_to_tail_chars(&output, PROCESS_PREVIEW_CHARS),
+                    "output": output,
                 });
                 if let Some(note) = timeout_note.clone() {
                     result["timeout_note"] = json!(note);
