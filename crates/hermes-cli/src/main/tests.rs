@@ -1777,10 +1777,14 @@ mod tests {
                 .join(if streaming { "streamed" } else { "complete" });
             let store = SessionPersistence::new(&home);
             let stored = || {
-                let page = store.list_session_page(10, 0).expect("list sessions");
-                let mut ids: Vec<String> = page.sessions.into_iter().map(|s| s.id).collect();
-                ids.sort();
-                ids
+                rusqlite::Connection::open(store.db_path())
+                    .expect("open")
+                    .prepare("SELECT id FROM sessions ORDER BY id")
+                    .expect("select")
+                    .query_map([], |row| row.get(0))
+                    .expect("rows")
+                    .collect::<Result<Vec<String>, _>>()
+                    .expect("ids")
             };
             let first = SessionGeneration::default();
             let turn = |generation: &SessionGeneration, background: Option<&str>, text: &str| {
