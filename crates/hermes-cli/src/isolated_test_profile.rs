@@ -33,6 +33,19 @@ fn wait_child_with_timeout(child: &mut Child, timeout: Duration) -> Option<ExitS
     }
 }
 
+// Windows known folders ignore HOME. Keep test discovery and restores inside the fixture.
+#[cfg(windows)]
+pub(crate) fn account_home() -> Option<std::path::PathBuf> {
+    env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .map(std::path::PathBuf::from)
+}
+
+#[cfg(windows)]
+pub(crate) fn account_homes() -> Vec<std::path::PathBuf> {
+    account_home().into_iter().collect()
+}
+
 /// Runs the named test in a child with a disposable profile.
 /// Returns true in that child so it can execute the command assertions.
 pub(crate) fn enter(test: &str) -> bool {
