@@ -228,7 +228,13 @@ impl MiniMaxTtsBackend {
             .filter(|key| !key.is_empty())
             .ok_or_else(|| ToolError::ExecutionFailed("MINIMAX_API_KEY not set".into()))?;
         let (client, base_url) = self.require_transport()?;
-        let client = client_for("Speech", base_url, &[&self.model], client, None)?;
+        let client = client_for(
+            "Speech",
+            base_url,
+            &[&self.model],
+            client,
+            Some(http_guard::MINIMAX_REQUEST_TIMEOUT),
+        )?;
         let payload = self.build_payload(text, voice);
 
         let resp = client
