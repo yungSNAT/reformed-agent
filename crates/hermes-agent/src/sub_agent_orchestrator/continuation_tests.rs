@@ -235,6 +235,20 @@ fn resume_revalidation_intersects_authority_monotonically_and_blocks_unsafe_stat
     ));
 }
 
+#[cfg(unix)]
+#[test]
+fn dropping_the_guard_unlocks_even_with_a_duplicate_descriptor() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let acquire = || ContinuationLock::acquire(tmp.path(), "child");
+    let held = acquire().expect("hold lock");
+    let duplicate = held.file.try_clone().expect("duplicate descriptor");
+    assert!(matches!(acquire(), Err(SubAgentResumeError::Busy(_))));
+
+    drop(held);
+    let _next = acquire().expect("guard must unlock before the duplicate closes");
+    drop(duplicate);
+}
+
 #[test]
 fn continuation_persistence_round_trip_and_id_validation() {
     let tmp = tempfile::tempdir().expect("tmp");

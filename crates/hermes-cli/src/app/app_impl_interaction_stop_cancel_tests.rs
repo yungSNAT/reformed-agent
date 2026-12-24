@@ -90,7 +90,7 @@ fn cli_reset_session_cancels_unlocked_children_and_surfaces_busy_notice() {
         })
     }));
 
-    drop(busy);
+    busy.unlock().expect("release busy continuation");
     app.reset_session();
     assert_eq!(
         load_continuation(tmp.path(), "cli-child-2")
@@ -129,7 +129,7 @@ fn gateway_stop_continuation_handler_cancels_unlocked_reports_locked_and_flags_e
         Some("User requested /stop for the active gateway task.")
     );
 
-    drop(busy);
+    busy.unlock().expect("release busy continuation");
     let second = handler(&ids);
     assert!(second.pending_locked_ids.is_empty());
     assert!(!second.had_error);
