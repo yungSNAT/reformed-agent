@@ -874,22 +874,11 @@ fn a_dotenv_file_hands_back_its_proxies_and_no_proxy_list_without_setting_them()
         format!("HTTP_PROXY={proxy}\nno_proxy='corp.invalid'\n"),
     )
     .unwrap();
-    let held = load_dotenv_file(&file, true);
+    let held = load_dotenv_file(&file);
     assert_eq!(held.len(), 2, "{held:?}");
     assert_eq!(held["HTTP_PROXY"], proxy);
     assert_eq!(held[&env_name_key("no_proxy")], "corp.invalid");
     assert_ne!(std::env::var("HTTP_PROXY").ok().as_deref(), Some(proxy));
-
-    // As for other variables, a file that only fills gaps keeps its first value.
-    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let before = std::env::var_os("ALL_PROXY");
-    remove_test_env("ALL_PROXY");
-    std::fs::write(&file, "ALL_PROXY=first\nALL_PROXY=second\n").unwrap();
-    let held = load_dotenv_file(&file, false);
-    if let Some(before) = before {
-        set_test_env("ALL_PROXY", before);
-    }
-    assert_eq!(held["ALL_PROXY"], "first");
 }
 
 /// [`proxy_env_steps`] says why. The lock file lists what any platform's build uses.
