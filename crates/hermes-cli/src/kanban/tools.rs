@@ -447,6 +447,9 @@ fn check_cli_lifecycle_with(
         if !force && task.lane == KanbanLane::Doing && run_is_live(&caller.jobs_dir, run) {
             let next = if in_worker_tree {
                 "Let the worker finish it through its kanban tools, or stop that job."
+            } else if verb == "dispatch" {
+                // A later --force is part of the worker's instruction.
+                "Wait for the worker, stop that job, or put --force straight after the task."
             } else {
                 "Wait for the worker, stop that job, or re-run with --force."
             };

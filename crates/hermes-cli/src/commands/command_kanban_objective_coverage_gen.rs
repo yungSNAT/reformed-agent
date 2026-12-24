@@ -443,7 +443,11 @@ async fn kanban_dispatch_persists_the_bound_job_and_sync_respects_opt_out() {
     // A second worker, work before its parent is done, or finished work needs
     // --force straight after the task. A later one is the worker's to read.
     for (setup, task, reason) in [
-        (&["status"][..], "K-0001", "a live worker is running it"),
+        (
+            &["status"][..],
+            "K-0001",
+            "stop that job, or put --force straight after the task",
+        ),
         (
             &["add", "Index notes", "--depends", "K-0001"],
             "K-0003",
