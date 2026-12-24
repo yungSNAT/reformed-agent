@@ -13,6 +13,7 @@ pub mod error_classifier;
 pub mod future_kernel;
 pub mod insights;
 pub mod media_input;
+pub mod memory_query_rewrite;
 pub mod model_metadata;
 pub mod models_dev;
 pub mod prompt;
@@ -39,6 +40,10 @@ pub use future_kernel::{
     SelfAuditFinalizer, SourceQualityTier, ToolBatchPlan, ToolCandidate, ToolPlanEntry, TrustLevel,
 };
 pub use insights::Insights;
+pub use memory_query_rewrite::{
+    bounded_user_message, build_memory_query_rewrite_request, normalize_rewrite,
+    rewrite_memory_query, MEMORY_QUERY_REWRITE_TASK_KEY,
+};
 pub use prompt::PromptBuilder;
 pub use redact::{redact_sensitive_text, RedactionPattern, Redactor};
 pub use router::{

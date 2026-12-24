@@ -37,6 +37,8 @@ pub enum AuxiliaryTask {
     Title,
     /// Free-form classification (intent, language, ...).
     Classify,
+    /// Rewrite the latest user message into a retrieval-only memory query.
+    MemoryQueryRewrite,
     /// User-defined task name. Treated as a custom string for config / env lookup.
     Custom(String),
 }
@@ -54,6 +56,7 @@ impl AuxiliaryTask {
             AuxiliaryTask::FlushMemories => "flush_memories",
             AuxiliaryTask::Title => "title",
             AuxiliaryTask::Classify => "classify",
+            AuxiliaryTask::MemoryQueryRewrite => "memory_query_rewrite",
             AuxiliaryTask::Custom(name) => name.as_str(),
         }
     }
@@ -67,7 +70,9 @@ impl AuxiliaryTask {
     /// provider pick" which we use for vision / classify (deterministic).
     pub fn default_temperature(&self) -> Option<f64> {
         match self {
-            AuxiliaryTask::Vision | AuxiliaryTask::Classify => Some(0.0),
+            AuxiliaryTask::Vision | AuxiliaryTask::Classify | AuxiliaryTask::MemoryQueryRewrite => {
+                Some(0.0)
+            }
             AuxiliaryTask::Title => Some(0.3),
             AuxiliaryTask::Compression
             | AuxiliaryTask::SessionSearch
@@ -82,6 +87,7 @@ impl AuxiliaryTask {
     pub fn default_max_tokens(&self) -> Option<u32> {
         match self {
             AuxiliaryTask::Title | AuxiliaryTask::Classify => Some(64),
+            AuxiliaryTask::MemoryQueryRewrite => Some(96),
             AuxiliaryTask::WebExtract => Some(2048),
             AuxiliaryTask::Compression | AuxiliaryTask::FlushMemories => Some(4096),
             AuxiliaryTask::SkillsHub | AuxiliaryTask::Mcp | AuxiliaryTask::SessionSearch => {
@@ -98,6 +104,7 @@ impl AuxiliaryTask {
             // Vision and compression tend to run longer.
             AuxiliaryTask::Vision => Duration::from_secs(60),
             AuxiliaryTask::Compression | AuxiliaryTask::FlushMemories => Duration::from_secs(45),
+            AuxiliaryTask::MemoryQueryRewrite => Duration::from_secs(8),
             _ => Duration::from_secs(30),
         }
     }
@@ -115,6 +122,7 @@ impl AuxiliaryTask {
             "flush_memories" | "memory_flush" => AuxiliaryTask::FlushMemories,
             "title" => AuxiliaryTask::Title,
             "classify" | "classification" => AuxiliaryTask::Classify,
+            "memory_query_rewrite" | "memory-query-rewrite" => AuxiliaryTask::MemoryQueryRewrite,
             other => AuxiliaryTask::Custom(other.to_string()),
         }
     }
@@ -142,9 +150,30 @@ mod tests {
             AuxiliaryTask::FlushMemories,
             AuxiliaryTask::Title,
             AuxiliaryTask::Classify,
+            AuxiliaryTask::MemoryQueryRewrite,
         ] {
             assert_eq!(AuxiliaryTask::from_name(t.as_key()), t);
         }
+        assert_eq!(
+            AuxiliaryTask::from_name("memory-query-rewrite"),
+            AuxiliaryTask::MemoryQueryRewrite
+        );
+        assert_eq!(
+            AuxiliaryTask::MemoryQueryRewrite.default_temperature(),
+            Some(0.0)
+        );
+        assert_eq!(
+            AuxiliaryTask::MemoryQueryRewrite.default_max_tokens(),
+            Some(96)
+        );
+        assert_eq!(
+            AuxiliaryTask::MemoryQueryRewrite.default_timeout(),
+            Duration::from_secs(8)
+        );
+        assert_eq!(
+            AuxiliaryTask::MemoryQueryRewrite.env_suffix(),
+            "MEMORY_QUERY_REWRITE"
+        );
     }
 
     #[test]
