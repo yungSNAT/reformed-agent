@@ -5,6 +5,8 @@ use std::env::VarError;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 use futures::StreamExt;
+use hermes_config::safety::env_rule_allows_cloud;
+pub use hermes_config::safety::CLOUD_ESCALATION_ENV;
 use hermes_config::{files_allow_cloud, GatewayConfig};
 use hermes_core::{AgentError, LlmProvider};
 use serde::{Deserialize, Serialize};
@@ -14,8 +16,6 @@ use crate::context_references::expand_user_path;
 use crate::local_backends;
 use crate::provider_profiles::{normalize_runtime_provider_name, provider_default_base_url};
 use crate::vertex::VERTEX_PROVIDER_ID;
-
-pub const CLOUD_ESCALATION_ENV: &str = "HERMES_CLOUD_ESCALATION";
 
 /// Controls whether provider routing may contact non-loopback cloud endpoints.
 ///
@@ -40,21 +40,16 @@ impl CloudEscalationPolicy {
     /// Parse a policy string. Empty/whitespace or `"allow"` -> `Allow`; `"never"` -> `Never`;
     /// any unknown/invalid value fails closed to `Never`.
     pub fn parse_value(raw: &str) -> Self {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("allow") {
-            Self::Allow
-        } else {
-            Self::Never
-        }
+        Self::from_env_result(Ok(raw.to_owned()))
     }
 
     /// Parse an environment lookup result. Missing variable defaults to `Allow`;
     /// non-Unicode or unknown values fail closed to `Never`.
     pub fn from_env_result(result: Result<String, VarError>) -> Self {
-        match result {
-            Ok(raw) => Self::parse_value(&raw),
-            Err(VarError::NotPresent) => Self::Allow,
-            Err(VarError::NotUnicode(_)) => Self::Never,
+        if env_rule_allows_cloud(result) {
+            Self::Allow
+        } else {
+            Self::Never
         }
     }
 

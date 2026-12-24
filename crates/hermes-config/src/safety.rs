@@ -1,8 +1,44 @@
 //! The profile's cloud rule, `safety.cloud_escalation`: whether a model call may leave this
 //! computer.
 
+use std::env::VarError;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+/// The environment's own limit, which no settings file can lift.
+pub const CLOUD_ESCALATION_ENV: &str = "HERMES_CLOUD_ESCALATION";
+
+/// Whether a call may leave this computer now, by the environment and the settings files of this
+/// process's profile. It reads them afresh, so ask right before each call.
+///
+/// # Errors
+///
+/// Fails when the rule, or a settings file that may hold it, cannot be read. The cloud is forbidden
+/// then.
+pub fn cloud_allowed() -> Result<bool, String> {
+    if !env_rule_allows_cloud(std::env::var(CLOUD_ESCALATION_ENV)) {
+        return Ok(false);
+    }
+    crate::files_allow_cloud(&crate::hermes_home())
+}
+
+/// Whether `rule`, a reading of [`CLOUD_ESCALATION_ENV`], allows the cloud. A missing or empty one
+/// does; a word that is not known, or not Unicode, does not.
+pub fn env_rule_allows_cloud(rule: Result<String, VarError>) -> bool {
+    match rule {
+        Ok(word) => matches!(word.trim().to_ascii_lowercase().as_str(), "" | "allow"),
+        Err(err) => err == VarError::NotPresent,
+    }
+}
+
+/// Whether Ollama reads `model` as one of its cloud's: the tag is `cloud` or ends in `-cloud`.
+pub fn is_ollama_cloud_model(model: &str) -> bool {
+    model.rsplit_once(':').is_some_and(|(_, tag)| {
+        let tag = tag.trim().to_ascii_lowercase();
+        tag == "cloud" || (tag.ends_with("-cloud") && !tag.contains('/'))
+    })
+}
 
 /// The `safety` section as written, so that saving the settings keeps it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

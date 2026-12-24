@@ -154,7 +154,9 @@ pub(crate) fn build_provider_http_client_with_policy(
 /// this computer. The local Ollama would pass the conversation on.
 fn refuse_ollama_cloud_model(policy: HttpTransportPolicy, body: &Value) -> Result<(), AgentError> {
     let model = body.get("model").and_then(Value::as_str).unwrap_or("");
-    if policy != HttpTransportPolicy::LocalOnly || !is_ollama_cloud_model(model) {
+    if policy != HttpTransportPolicy::LocalOnly
+        || !hermes_config::safety::is_ollama_cloud_model(model)
+    {
         return Ok(());
     }
     Err(AgentError::Config(format!(
@@ -163,14 +165,6 @@ fn refuse_ollama_cloud_model(policy: HttpTransportPolicy, body: &Value) -> Resul
          this computer.",
         model.trim()
     )))
-}
-
-/// Whether Ollama reads `model` as one of its cloud's: the tag is `cloud` or ends in `-cloud`.
-fn is_ollama_cloud_model(model: &str) -> bool {
-    model.rsplit_once(':').is_some_and(|(_, tag)| {
-        let tag = tag.trim().to_ascii_lowercase();
-        tag == "cloud" || (tag.ends_with("-cloud") && !tag.contains('/'))
-    })
 }
 
 fn provider_http_client_builder(

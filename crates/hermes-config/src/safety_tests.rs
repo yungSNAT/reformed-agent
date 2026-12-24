@@ -1,8 +1,11 @@
+use std::env::VarError;
 use std::path::Path;
 
 use serde_json::json;
 
-use super::SafetyConfig;
+use super::{
+    cloud_allowed, env_rule_allows_cloud, is_ollama_cloud_model, SafetyConfig, CLOUD_ESCALATION_ENV,
+};
 use crate::loader::tests::settings_files::clear_env;
 use crate::managed_gateway::test_lock::ENV_LOCK;
 use crate::{load_user_config_file, save_config_yaml, GatewayConfig};
@@ -93,4 +96,77 @@ fn saving_the_settings_keeps_the_section() {
         !std::fs::read_to_string(&path).unwrap().contains("safety"),
         "nothing to keep"
     );
+}
+
+#[test]
+fn a_call_may_leave_only_when_the_environment_and_every_file_allow_it() {
+    const NEVER: &str = "safety: {cloud_escalation: never}\n";
+    const ALLOW: &str = "safety: {cloud_escalation: allow}\n";
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (home, managed) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let keys = ["HERMES_HOME", "HERMES_MANAGED_DIR", CLOUD_ESCALATION_ENV];
+    let saved = keys.map(|key| (key, std::env::var_os(key)));
+    std::env::set_var("HERMES_HOME", home.path());
+    std::env::set_var("HERMES_MANAGED_DIR", managed.path());
+    let ask = |env: &str, user: &str, admin: &str| {
+        std::env::set_var(CLOUD_ESCALATION_ENV, env);
+        std::fs::write(home.path().join("config.yaml"), user).unwrap();
+        std::fs::write(managed.path().join("config.yaml"), admin).unwrap();
+        cloud_allowed()
+    };
+    let answers = [
+        ask("", "", ""),
+        ask("allow", ALLOW, ALLOW),
+        ask("never", ALLOW, ALLOW),
+        ask("", NEVER, ALLOW),
+        ask("", ALLOW, NEVER),
+        // The limit of the environment holds without the files.
+        ask("never", "safety: {", ""),
+    ];
+    let unreadable = ask("allow", "safety: {", "");
+    for (key, value) in saved {
+        match value {
+            Some(value) => std::env::set_var(key, value),
+            None => std::env::remove_var(key),
+        }
+    }
+    let expected = [true, true, false, false, false, false].map(Ok);
+    assert_eq!(answers, expected);
+    let reason = unreadable.unwrap_err();
+    assert!(reason.contains("config.yaml"), "{reason}");
+}
+
+#[test]
+fn an_unknown_word_in_the_environment_forbids_the_cloud() {
+    for word in ["", " ", "allow", " ALLOW "] {
+        assert!(env_rule_allows_cloud(Ok(word.to_string())), "{word:?}");
+    }
+    for word in ["never", "ask", "off", "disabled", "false", "0", "sometimes"] {
+        assert!(!env_rule_allows_cloud(Ok(word.to_string())), "{word:?}");
+    }
+    assert!(env_rule_allows_cloud(Err(VarError::NotPresent)));
+    let unreadable = VarError::NotUnicode("never".into());
+    assert!(!env_rule_allows_cloud(Err(unreadable)));
+}
+
+#[test]
+fn the_tag_tells_a_model_that_ollama_runs_in_its_cloud() {
+    for model in [
+        "gemma4:cloud",
+        "gpt-oss:120b-cloud",
+        "gemma4:CLOUD ",
+        "ollama:gpt-oss:20b-cloud",
+    ] {
+        assert!(is_ollama_cloud_model(model), "{model}");
+    }
+    for model in [
+        "",
+        "gemma4",
+        "cloud:7b",
+        "my-cloud",
+        "cloud-coder:7b-cloudy",
+        "localhost:5000/team/my-cloud",
+    ] {
+        assert!(!is_ollama_cloud_model(model), "{model}");
+    }
 }
