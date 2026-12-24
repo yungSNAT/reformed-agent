@@ -514,16 +514,15 @@ fn config_yaml_problem(path: &Path) -> Option<String> {
 }
 
 fn raw_error_matches_key_and_expected(raw: &str, message: &str) -> bool {
-    let Some((key, expected)) = message.split_once(": expected ") else {
-        return false;
-    };
-    let Some(rest) = raw.strip_prefix(&format!("{key}: ")) else {
-        return false;
-    };
-    let before_location = rest.split_once(" at line ").map_or(rest, |(head, _)| head);
-    before_location
-        .rsplit_once(", expected ")
-        .is_some_and(|(_, raw_expected)| raw_expected == expected)
+    let before_location = raw.split_once(" at line ").map_or(raw, |(head, _)| head);
+    if let Some((key, expected)) = message.split_once(": expected ") {
+        return before_location
+            .strip_prefix(key)
+            .and_then(|rest| rest.strip_prefix(": "))
+            .and_then(|rest| rest.rsplit_once(", expected "))
+            .is_some_and(|(_, raw_expected)| raw_expected == expected);
+    }
+    before_location == message
 }
 
 #[cfg(test)]
@@ -544,8 +543,12 @@ mod doctor_route_error_match_tests {
             "fallback_model: invalid type: string `model: expected u32`, expected string",
             "model: expected u32",
         ));
-        assert!(!raw_error_matches_key_and_expected(
+        assert!(raw_error_matches_key_and_expected(
+            "mcp_servers[0]: missing field `name` at line 1 column 15",
             "mcp_servers[0]: missing field `name`",
+        ));
+        assert!(!raw_error_matches_key_and_expected(
+            "fallback_model: invalid type: string `mcp_servers[0]: missing field `name``, expected string",
             "mcp_servers[0]: missing field `name`",
         ));
         assert!(!raw_error_matches_key_and_expected(
