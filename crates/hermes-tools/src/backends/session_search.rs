@@ -12,6 +12,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 use tokio::task::JoinSet;
 
+use crate::cloud_guard::client_for;
 use crate::tools::session_search::SessionSearchBackend;
 use hermes_core::ToolError;
 
@@ -1003,6 +1004,7 @@ impl SqliteSessionSearchBackend {
         format!("[Raw preview — summarization unavailable]\n{preview}")
     }
 
+    /// `None`, which leaves plain extracts, without a key or where the profile forbids the call.
     fn summary_client_from_env() -> Option<SessionSummaryClient> {
         let model = std::env::var("HERMES_SESSION_SEARCH_SUMMARY_MODEL")
             .ok()
@@ -1036,8 +1038,12 @@ impl SqliteSessionSearchBackend {
             return None;
         }
 
+        let usual = reqwest::Client::new();
+        let client = client_for("Chat search", &base_url, &[&model], &usual, None)
+            .inspect_err(|err| tracing::warn!("chat search shows plain extracts: {err}"))
+            .ok()?;
         Some(SessionSummaryClient {
-            client: reqwest::Client::new(),
+            client,
             base_url,
             api_key,
             model,

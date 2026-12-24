@@ -2,6 +2,7 @@ use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use hermes_agent::local_policy::{validate_cloud_escalation, CloudEscalationPolicy};
 use hermes_agent::oneshot::{strip_wrapping_code_fence, truncate_template_text};
 use hermes_agent::GenericProvider;
 use hermes_config::{AuxiliaryTaskConfig, GatewayConfig};
@@ -53,6 +54,10 @@ pub async fn specify_kanban(args: &[&str], config: &GatewayConfig) -> Result<Str
         .auxiliary
         .get(TASK)
         .ok_or_else(specifier_config_error)?;
+    let rule = CloudEscalationPolicy::from_config(config).map_err(AgentError::Config)?;
+    let rule = CloudEscalationPolicy::effective(rule);
+    let endpoint = Some(settings.base_url.trim()).filter(|url| !url.is_empty());
+    validate_cloud_escalation(rule, TASK, "custom", endpoint).map_err(AgentError::Config)?;
     let client = specifier_client(settings)?;
     let extra_body = safe_request_extensions(settings.extra_body.as_ref());
     specify_board(kanban_store_path(), selection, &client, extra_body).await

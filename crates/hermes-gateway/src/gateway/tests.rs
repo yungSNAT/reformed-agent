@@ -568,8 +568,15 @@ async fn gateway_quick_exec_sanitizes_credential_environment() {
     let _env = EnvVarsGuard::set(&[
         ("OPENAI_API_KEY", "sk-should-not-leak"),
         ("GH_TOKEN", "ghp-should-not-leak"),
+        ("QUICK_WITHHELD_TOKEN", "should-not-leak"),
+        ("QUICK_PASSED_TOKEN", "passed"),
+        ("HERMES_SUBPROCESS_ENV_PASSTHROUGH", "GH_TOKEN"),
         ("SAFE_QUICK_ENV", "keep-me"),
     ]);
+    // Registering also writes the name to the variable. Without it there, the name can arrive
+    // only through the list, as one from `terminal.env_passthrough` does.
+    hermes_tools::tools::env_passthrough::register_env_passthrough(["QUICK_PASSED_TOKEN"]);
+    std::env::set_var("HERMES_SUBPROCESS_ENV_PASSTHROUGH", "GH_TOKEN");
     let session_mgr = Arc::new(SessionManager::new(SessionConfig::default()));
     let dm_manager = DmManager::with_pair_behavior();
     let mut cfg = GatewayConfig::default();
@@ -578,7 +585,7 @@ async fn gateway_quick_exec_sanitizes_credential_environment() {
         QuickCommandConfig {
             kind: "exec".to_string(),
             command: Some(
-                "printf '%s|%s|%s' \"${OPENAI_API_KEY:-}\" \"${GH_TOKEN:-}\" \"${SAFE_QUICK_ENV:-}\""
+                "printf '%s|%s|%s|%s|%s' \"${OPENAI_API_KEY:-}\" \"${GH_TOKEN:-}\" \"${QUICK_WITHHELD_TOKEN:-}\" \"${QUICK_PASSED_TOKEN:-}\" \"${SAFE_QUICK_ENV:-}\""
                     .to_string(),
             ),
             ..Default::default()
@@ -591,8 +598,9 @@ async fn gateway_quick_exec_sanitizes_credential_environment() {
         .await
         .expect("quick command")
         .expect("reply");
+    hermes_tools::tools::env_passthrough::clear_env_passthrough();
 
-    assert_eq!(reply, "||keep-me");
+    assert_eq!(reply, "|||passed|keep-me");
 }
 
 #[tokio::test]

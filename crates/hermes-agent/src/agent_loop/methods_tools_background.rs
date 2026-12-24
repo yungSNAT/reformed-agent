@@ -939,6 +939,8 @@ impl AgentLoop {
                 }
             };
 
+        let cloud_forbidden =
+            CloudEscalationPolicy::effective(self.config.cloud_escalation).is_never();
         for tc in tool_calls {
             // Skip `delegate_task` when an orchestrator already handled it.
             if orchestrator.is_some() && tc.function.name == "delegate_task" {
@@ -1006,15 +1008,17 @@ impl AgentLoop {
                         session_id.as_deref(),
                         &tool_call_id,
                     );
-                    Self::execute_tool_call_terminal(
-                        &registry,
-                        &tool_call_id,
-                        &tool_name,
-                        next_params,
-                        max_delegate_depth,
-                        current_delegate_depth,
-                        parent_budget_remaining_usd,
-                    )
+                    hermes_core::traits::with_tool_call_cloud_forbidden(cloud_forbidden, || {
+                        Self::execute_tool_call_terminal(
+                            &registry,
+                            &tool_call_id,
+                            &tool_name,
+                            next_params,
+                            max_delegate_depth,
+                            current_delegate_depth,
+                            parent_budget_remaining_usd,
+                        )
+                    })
                 };
                 if let Some(pm) = plugin_manager {
                     match pm.lock() {

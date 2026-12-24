@@ -64,24 +64,7 @@ fn configured_max_read_limit(home_dir: Option<&str>) -> i64 {
 }
 
 fn load_tool_output_config_without_env_side_effects(home: &Path) -> hermes_config::GatewayConfig {
-    let mut config = hermes_config::GatewayConfig::default();
-    let gateway_json_path = home.join("gateway.json");
-    if gateway_json_path.exists() {
-        if let Ok(json_config) = hermes_config::loader::load_from_json(&gateway_json_path) {
-            config = json_config;
-        }
-    }
-
-    for config_path in [home.join("config.yaml"), home.join("cli-config.yaml")] {
-        if !config_path.exists() {
-            continue;
-        }
-        if let Ok(yaml_config) = hermes_config::load_user_config_file(&config_path) {
-            config = hermes_config::merge_configs(&yaml_config, &config);
-        }
-    }
-
-    config
+    hermes_config::loader::load_config_files(home, |_, _| Ok(())).unwrap_or_default()
 }
 
 fn normalize_read_pagination_with_max_lines(
@@ -1470,6 +1453,10 @@ mod tests {
             "tool_output:\n  max_lines: 50\n",
         )
         .expect("config.yaml");
+        // A file that does not load and one that names no limit change nothing.
+        std::fs::write(tmp.path().join("gateway.json"), "{").expect("gateway.json");
+        std::fs::write(tmp.path().join("cli-config.yaml"), "max_turns: 5\n")
+            .expect("cli-config.yaml");
 
         let home = tmp.path().to_str().expect("utf-8 tempdir");
         let max_lines = configured_max_read_limit(Some(home));

@@ -1,17 +1,21 @@
 //! Local-first cloud escalation policy and strict loopback endpoint validation.
 
+use std::borrow::Cow;
 use std::env::VarError;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 use futures::StreamExt;
-use hermes_agent::local_backends;
-use hermes_agent::provider_profiles::{normalize_runtime_provider_name, provider_default_base_url};
-use hermes_agent::vertex::VERTEX_PROVIDER_ID;
+use hermes_config::safety::env_rule_allows_cloud;
+pub use hermes_config::safety::CLOUD_ESCALATION_ENV;
+use hermes_config::{files_allow_cloud, GatewayConfig};
 use hermes_core::{AgentError, LlmProvider};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub const CLOUD_ESCALATION_ENV: &str = "HERMES_CLOUD_ESCALATION";
+use crate::context_references::expand_user_path;
+use crate::local_backends;
+use crate::provider_profiles::{normalize_runtime_provider_name, provider_default_base_url};
+use crate::vertex::VERTEX_PROVIDER_ID;
 
 /// Controls whether provider routing may contact non-loopback cloud endpoints.
 ///
@@ -19,7 +23,8 @@ pub const CLOUD_ESCALATION_ENV: &str = "HERMES_CLOUD_ESCALATION";
 /// validation and configures provider HTTP clients with `no_proxy`, disabled HTTP redirects,
 /// and `localhost` pinned to `127.0.0.1`. Note that an intentional user-run loopback proxy or
 /// gateway service can still forward requests externally; this policy guarantees that
-/// `reformed-agent` itself initiates no non-loopback connections.
+/// `reformed-agent` itself initiates no non-loopback connections. A model that a local Ollama would
+/// run in its cloud is refused by its name, so one copied under another name is not noticed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CloudEscalationPolicy {
@@ -35,21 +40,16 @@ impl CloudEscalationPolicy {
     /// Parse a policy string. Empty/whitespace or `"allow"` -> `Allow`; `"never"` -> `Never`;
     /// any unknown/invalid value fails closed to `Never`.
     pub fn parse_value(raw: &str) -> Self {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("allow") {
-            Self::Allow
-        } else {
-            Self::Never
-        }
+        Self::from_env_result(Ok(raw.to_owned()))
     }
 
     /// Parse an environment lookup result. Missing variable defaults to `Allow`;
     /// non-Unicode or unknown values fail closed to `Never`.
     pub fn from_env_result(result: Result<String, VarError>) -> Self {
-        match result {
-            Ok(raw) => Self::parse_value(&raw),
-            Err(VarError::NotPresent) => Self::Allow,
-            Err(VarError::NotUnicode(_)) => Self::Never,
+        if env_rule_allows_cloud(result) {
+            Self::Allow
+        } else {
+            Self::Never
         }
     }
 
@@ -68,12 +68,51 @@ impl CloudEscalationPolicy {
         }
     }
 
+    /// The profile's own rule, `safety.cloud_escalation`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the rule cannot be read. Take it as [`Self::Never`] where no reason can be given.
+    pub fn from_config(config: &GatewayConfig) -> Result<Self, String> {
+        config
+            .safety
+            .allows_cloud()
+            .map(|allowed| if allowed { Self::Allow } else { Self::Never })
+            .map_err(|err| format!("cloud escalation blocked by policy (cloud_escalation): {err}"))
+    }
+
     pub fn is_never(self) -> bool {
         matches!(self, Self::Never)
     }
 }
 
-/// Endpoint capability classification owned by `hermes-provider-runtime`.
+/// The settings for a chat that was moved to `home`: `config`, with the cloud forbidden when the
+/// settings files of `home` forbid it or cannot be read.
+pub fn config_for_home<'a>(
+    config: &'a GatewayConfig,
+    home: Option<&str>,
+) -> Cow<'a, GatewayConfig> {
+    let Some(home) = home.map(str::trim).filter(|home| !home.is_empty()) else {
+        return Cow::Borrowed(config);
+    };
+    // A rule that is as strict already, or cannot be read, stays as it is.
+    if CloudEscalationPolicy::from_config(config) != Ok(CloudEscalationPolicy::Allow) {
+        return Cow::Borrowed(config);
+    }
+    match files_allow_cloud(&expand_user_path(home)) {
+        Ok(true) => return Cow::Borrowed(config),
+        Ok(false) => {}
+        Err(err) => {
+            tracing::warn!("cloud escalation blocked for a chat of another profile: {err}");
+        }
+    }
+    let mut config = config.clone();
+    config.safety = serde_json::from_value(serde_json::json!({ "cloud_escalation": "never" }))
+        .expect("a mapping is a safety section");
+    Cow::Owned(config)
+}
+
+/// Endpoint capability classification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProviderEndpointCapability {
     /// Virtual provider (`moa`) that does not itself open a network connection.
@@ -305,7 +344,7 @@ pub fn validate_cloud_escalation(
             runtime_provider
         )),
         ProviderEndpointCapability::Unknown => Err(format!(
-            "cloud escalation blocked by policy (cloud_escalation=never): provider '{}' has unknown endpoint capability",
+            "cloud escalation blocked by policy (cloud_escalation=never): provider '{}' is not a provider name that this program knows. For a server on this computer, set it up under the name 'custom'",
             runtime_provider
         )),
         ProviderEndpointCapability::BaseUrlHonouring => {

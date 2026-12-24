@@ -570,6 +570,7 @@ pub struct AgentConfig {
     pub invalid_tool_json_max_retries: u32,
 
     /// Max retries when streaming assembles truncated tool arguments (`finish_reason=length` parity).
+    /// Also the most extra requests for the rest of a text reply cut at the output limit.
     #[serde(default = "default_truncated_tool_call_max_retries")]
     pub truncated_tool_call_max_retries: u32,
 
@@ -600,6 +601,11 @@ pub struct AgentConfig {
     /// embedding facade sets it.
     #[serde(default)]
     pub isolated: bool,
+
+    /// Whether a route the loop builds a provider for may leave this computer. The provider the
+    /// caller passes in is the caller's to check.
+    #[serde(default)]
+    pub cloud_escalation: CloudEscalationPolicy,
 }
 
 fn default_max_turns() -> u32 {
@@ -839,6 +845,7 @@ impl Default for AgentConfig {
             lsp_context_enabled: default_lsp_context_enabled(),
             lsp_context_max_chars: default_lsp_context_max_chars(),
             isolated: false,
+            cloud_escalation: CloudEscalationPolicy::Allow,
         }
     }
 }

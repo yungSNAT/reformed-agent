@@ -64,7 +64,8 @@ pub(super) async fn verify_key_with_env(
 ) -> Result<Value, RpcError> {
     let parsed = parse_params(params)?;
     let config = load_config_value(home)?;
-    let effective_policy = resolve_effective_policy(config.as_ref(), env_policy)?;
+    let effective_policy =
+        resolve_effective_policy(hermes_config::files_allow_cloud(home), env_policy)?;
     let configured_url =
         configured_base_url(config.as_ref(), &parsed.provider, &parsed.runtime_provider);
 
@@ -145,7 +146,7 @@ fn load_config_value(home: &Path) -> Result<Option<Value>, RpcError> {
     hermes_config::try_load_effective_config_yaml_value(&path).map_err(|_| {
         (
             POLICY_ERROR,
-            "config.yaml could not be read to evaluate safety policy".into(),
+            "config.yaml could not be read to find the provider's address".into(),
         )
     })
 }
@@ -162,29 +163,17 @@ fn parse_strict_policy_value(raw: &str, source: &str) -> Result<CloudEscalationP
     }
 }
 
+/// The stricter of what the settings files say (`files_allow_cloud`) and the environment.
 pub(super) fn resolve_effective_policy(
-    config: Option<&Value>,
+    files: Result<bool, String>,
     env_policy: Result<String, VarError>,
 ) -> Result<CloudEscalationPolicy, RpcError> {
-    let configured = match config.and_then(|v| v.get("safety")) {
-        None => CloudEscalationPolicy::Allow,
-        Some(Value::Object(safety)) => match safety.get("cloud_escalation") {
-            None => CloudEscalationPolicy::Allow,
-            Some(Value::String(s)) => parse_strict_policy_value(s, "[safety].cloud_escalation")?,
-            Some(_) => {
-                return Err((
-                    POLICY_ERROR,
-                    "invalid [safety].cloud_escalation value".into(),
-                ))
-            }
-        },
-        Some(_) => {
-            return Err((
-                POLICY_ERROR,
-                "invalid [safety] section in config.yaml".into(),
-            ))
-        }
-    };
+    let allowed = files.map_err(|_| {
+        (
+            POLICY_ERROR,
+            "the settings files could not be read to evaluate safety policy".into(),
+        )
+    })?;
     let env = match env_policy {
         Err(VarError::NotPresent) => CloudEscalationPolicy::Allow,
         Err(VarError::NotUnicode(_)) => {
@@ -195,13 +184,10 @@ pub(super) fn resolve_effective_policy(
         }
         Ok(raw) => parse_strict_policy_value(&raw, CLOUD_ESCALATION_ENV)?,
     };
-    Ok(match (configured, env) {
-        (CloudEscalationPolicy::Never, _) | (_, CloudEscalationPolicy::Never) => {
-            CloudEscalationPolicy::Never
-        }
-        (CloudEscalationPolicy::Allow, CloudEscalationPolicy::Allow) => {
-            CloudEscalationPolicy::Allow
-        }
+    Ok(if allowed {
+        env
+    } else {
+        CloudEscalationPolicy::Never
     })
 }
 
@@ -469,18 +455,19 @@ mod sec_tests {
 
     #[tokio::test]
     async fn ollama_probe_pins_ipv6_localhost() {
+        // Hold a port on 127.0.0.1 without listening, so the probe's IPv4 attempt is refused and
+        // only the IPv6 server can answer. Most tests listen on 127.0.0.1, so take that port first.
+        let v4_hold = tokio::net::TcpSocket::new_v4().expect("ipv4 socket");
+        v4_hold
+            .bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+            .expect("hold a free port on 127.0.0.1");
+        let v4_port = v4_hold.local_addr().expect("held address").port();
         let (v6_port, v6_task) = serve_raw_once(
-            "[::1]:0",
+            &format!("[::1]:{v4_port}"),
             b"HTTP/1.1 200 OK\r\nContent-Length: 13\r\n\r\n{\"models\":[]}",
         )
         .await
         .expect("this test needs an IPv6 loopback address (::1)");
-        // Hold the same port on 127.0.0.1 without listening, so the probe's IPv4 attempt is
-        // refused and only the IPv6 server can answer.
-        let v4_hold = tokio::net::TcpSocket::new_v4().expect("ipv4 socket");
-        v4_hold
-            .bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), v6_port))
-            .expect("hold the same port on 127.0.0.1");
         let ok = probe_unauthenticated_local_ollama_with_limit(
             &format!("http://localhost:{v6_port}/v1"),
             1024,

@@ -294,6 +294,7 @@ impl Gateway {
                 .await,
             browser,
             session_generation: Some(generation.clone()),
+            background_session: None,
             platform: incoming.platform.clone(),
             chat_id: incoming.chat_id.clone(),
             thread_id: incoming.thread_id.clone(),
@@ -806,6 +807,12 @@ impl Gateway {
         if let Some(control) = &mut runtime_context.busy_control {
             control.background_task = Some((manager.clone(), task_id.clone()));
         }
+        // Saved under the chat's key, this run would replace the chat's history.
+        runtime_context.background_session = Some(if isolated_context {
+            String::new()
+        } else {
+            task_id
+        });
         tokio::spawn(async move {
             let run = async move {
                 if let Some(handler) = context_handler {

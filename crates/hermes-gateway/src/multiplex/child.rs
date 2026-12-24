@@ -7,6 +7,7 @@ use std::path::Path;
 use std::process::Stdio;
 
 use hermes_config::dotenv_assignment;
+use hermes_config::safety::CLOUD_ESCALATION_ENV;
 
 /// Set only in a supervised child gateway, to a value random for each supervisor start. It marks
 /// the process supervised and must appear in its readiness line. Tool subprocesses never inherit
@@ -30,6 +31,7 @@ pub const CHILD_ENV_ALLOW: &[&str] = &[
     "TZ",
     "RUST_LOG",
     "HERMES_MANAGED_DIR",
+    CLOUD_ESCALATION_ENV,
     "HTTP_PROXY",
     "HTTPS_PROXY",
     "ALL_PROXY",
@@ -48,7 +50,9 @@ pub const CHILD_ENV_ALLOW: &[&str] = &[
 ///
 /// Only [`CHILD_ENV_ALLOW`] passes, and of that nothing the default profile's `.env`
 /// (`root_env_keys`) sets: the supervisor's own configuration loaded that file into its
-/// environment, and it belongs to the default profile alone. A proxy URL holding credentials
+/// environment, and it belongs to the default profile alone. [`CLOUD_ESCALATION_ENV`] passes even
+/// so: nothing here tells whether the launch environment forbade the cloud as well, and the
+/// variable can only forbid what a profile's own settings allow. A proxy URL holding credentials
 /// (`user:password@`) is dropped; set it in the profile's own `.env`. The child gets `HERMES_HOME`
 /// and [`SUPERVISOR_TOKEN_VAR`].
 pub fn child_env(
@@ -64,9 +68,10 @@ pub fn child_env(
             CHILD_ENV_ALLOW
                 .iter()
                 .any(|allowed| key.eq_ignore_ascii_case(allowed))
-                && !root_env_keys
-                    .iter()
-                    .any(|root| key.eq_ignore_ascii_case(root))
+                && (key.eq_ignore_ascii_case(CLOUD_ESCALATION_ENV)
+                    || !root_env_keys
+                        .iter()
+                        .any(|root| key.eq_ignore_ascii_case(root)))
                 && !(key.to_ascii_uppercase().ends_with("_PROXY")
                     && proxy_has_credentials(&value.to_string_lossy()))
         })

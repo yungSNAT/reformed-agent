@@ -1,3 +1,10 @@
+/// Count the replies this turn already paid for in the result of an interrupted run.
+fn add_turn_usage(result: &mut AgentResult, turn_usage: Option<&UsageStats>) {
+    if let Some(used) = turn_usage {
+        result.usage = Some(merge_usage(result.usage.take(), used));
+    }
+}
+
 enum SemanticLoopOutcome {
     Ready(Box<LlmResponse>, Option<UsageStats>),
     EarlyReturn(Box<Result<AgentResult, AgentError>>),
@@ -192,12 +199,14 @@ impl AgentLoop {
         let mut inner_empty = 0u32;
         let mut inner_thinking = 0u32;
         let mut inner_attempt = 0u32;
+        let mut inner_cut = 0u32;
+        let mut remind_to_answer = false;
         let mut turn_usage_acc: Option<UsageStats> = None;
         loop {
             if self.interrupt.take_interrupt_graceful().is_some() {
-                return SemanticLoopOutcome::EarlyReturn(Box::new(Ok(
-                    state.graceful_interrupt(self)
-                )));
+                let mut result = state.graceful_interrupt(self);
+                add_turn_usage(&mut result, turn_usage_acc.as_ref());
+                return SemanticLoopOutcome::EarlyReturn(Box::new(Ok(result)));
             }
             self.deliver_pending_steer(&mut state.ctx, &mut state.steers);
             let params = LlmAttemptParams {
@@ -205,25 +214,53 @@ impl AgentLoop {
                 active_model,
                 max_tokens,
                 inner_attempt,
+                remind_to_answer,
                 api_start,
             };
-            let r = match mode.call_llm_attempt(self, state, &params, llm_span).await {
+            let mut r = match mode.call_llm_attempt(self, state, &params, llm_span).await {
                 LlmAttemptOutcome::Response(r) => r,
-                LlmAttemptOutcome::EarlyReturn(early) => {
-                    return SemanticLoopOutcome::EarlyReturn(Box::new(early));
+                LlmAttemptOutcome::EarlyReturn(Ok(mut result)) => {
+                    add_turn_usage(&mut result, turn_usage_acc.as_ref());
+                    return SemanticLoopOutcome::EarlyReturn(Box::new(Ok(result)));
+                }
+                LlmAttemptOutcome::EarlyReturn(Err(err)) => {
+                    // The user already has the text so far, so keep it as a cut reply.
+                    let Some(mut cut) = state.take_cut_reply() else {
+                        return SemanticLoopOutcome::EarlyReturn(Box::new(Err(err)));
+                    };
+                    self.emit_status(
+                        "lifecycle",
+                        &format!("Could not get the rest of the reply: {err}"),
+                    );
+                    cut.message = Self::without_tool_calls(cut.message);
+                    return SemanticLoopOutcome::Ready(Box::new(cut), turn_usage_acc);
                 }
             };
-            inner_attempt = inner_attempt.saturating_add(1);
+            let added = Self::assistant_visible_text_after_think_blocks(&r.message);
+            let joined = state.join_cut_reply(&mut r.message);
+            let has_tools = r.message.tool_calls.as_ref().is_some_and(|c| !c.is_empty());
+            if joined && !added && !has_tools {
+                // The reply still ends at its cut, however this request ended.
+                r.finish_reason = Some("length".into());
+            }
+            if joined && r.finish_reason.as_deref() == Some("length") {
+                // The retry for a cut tool call drops its whole reply, earlier text included.
+                r.message = Self::without_tool_calls(r.message);
+            }
             self.accumulate_attempt_usage(state, &r, llm_span, &mut turn_usage_acc);
-            if !self.should_retry_semantic_response(
+            let earlier_thinking = inner_thinking;
+            if self.should_retry_semantic_response(
                 state,
                 &r,
                 mode.is_streaming(),
                 &mut inner_thinking,
                 &mut inner_empty,
             ) {
+                inner_attempt = inner_attempt.saturating_add(1);
+            } else if !self.ask_for_rest(state, &r, added, &mut inner_cut) {
                 return SemanticLoopOutcome::Ready(Box::new(r), turn_usage_acc);
             }
+            remind_to_answer = inner_thinking > earlier_thinking;
         }
     }
 
@@ -254,19 +291,12 @@ impl AgentLoop {
         inner_thinking: &mut u32,
         inner_empty: &mut u32,
     ) -> bool {
-        let spent_usd = self.session_spent_usd() + state.session_cost_usd;
         let has_tools = r
             .message
             .tool_calls
             .as_ref()
             .is_some_and(|tc| !tc.is_empty());
-        if self
-            .config
-            .max_cost_usd
-            .is_some_and(|limit| spent_usd >= limit)
-            || has_tools
-            || Self::assistant_visible_text(&r.message)
-        {
+        if self.spend_cap_reached(state) || has_tools || Self::assistant_visible_text(&r.message) {
             return false;
         }
         let has_reasoning = Self::assistant_has_reasoning(&r.message);
@@ -459,6 +489,7 @@ impl AgentLoop {
             tool_errors: std::mem::take(&mut state.tool_errors),
             usage: state.accumulated_usage.take(),
             interrupted: false,
+            reply_cut_off: false,
             session_cost_usd: Some(total_spent - state.spent_before_run_usd),
             session_started_hooks_fired: state.session_started_hooks_fired,
             compressed_transcripts: state.ctx.take_compressed_transcripts(),
