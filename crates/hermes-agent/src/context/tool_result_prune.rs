@@ -40,7 +40,7 @@ pub const ARCHIVE_LIST_HEADING: &str =
 const STUB_ARGS_MAX: usize = 120;
 /// Past this size a stub says to read the archive in parts.
 const PAGED_RESULT_CHARS: usize = 100_000;
-const CLOCK_SESSIONS_MAX: usize = 1_000;
+pub(crate) const CLOCK_SESSIONS_MAX: usize = 1_000;
 /// Claude's cache markers ask for the default 5-minute entry.
 const ANTHROPIC_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
 /// Other providers' automatic prefix caches, as the upstream clock declares them.
@@ -398,7 +398,7 @@ pub(crate) fn record_cache_touch_at(session_id: &str, at: Instant) {
     touch_clock(&mut clock, session_id, at);
 }
 
-fn touch_clock(clock: &mut HashMap<String, Instant>, session_id: &str, at: Instant) {
+pub(crate) fn touch_clock(clock: &mut HashMap<String, Instant>, session_id: &str, at: Instant) {
     clock.insert(session_id.to_string(), at);
     if clock.len() > CLOCK_SESSIONS_MAX {
         if let Some(oldest) = clock
@@ -434,8 +434,8 @@ impl Drop for CacheUse {
 pub fn cache_ttl_for_model(model: &str, ttl: hermes_config::PromptCacheTtl) -> Duration {
     if model.to_ascii_lowercase().contains("claude") {
         match ttl {
-            hermes_config::PromptCacheTtl::FiveMinutes => ANTHROPIC_CACHE_TTL,
             hermes_config::PromptCacheTtl::OneHour => Duration::from_secs(ttl.seconds()),
+            _ => ANTHROPIC_CACHE_TTL,
         }
     } else {
         AUTOMATIC_CACHE_TTL

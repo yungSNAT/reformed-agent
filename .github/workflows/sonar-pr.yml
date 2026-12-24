@@ -2,7 +2,9 @@ name: Sonar PR coverage
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, converted_to_draft, ready_for_review]
+    # Omit ready_for_review: promoting a draft keeps the same head SHA already
+    # measured while draft, and CI (ready) supplies or reuses the ready report.
+    types: [opened, synchronize, reopened, converted_to_draft]
 
 permissions:
   contents: read

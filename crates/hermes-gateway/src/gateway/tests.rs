@@ -5,8 +5,8 @@ use async_trait::async_trait;
 use hermes_config::session::SessionConfig;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
-struct TestAdapter {
-    messages: Arc<Mutex<Vec<(String, String)>>>,
+pub(super) struct TestAdapter {
+    pub(super) messages: Arc<Mutex<Vec<(String, String)>>>,
 }
 
 struct FailingSendAdapter {

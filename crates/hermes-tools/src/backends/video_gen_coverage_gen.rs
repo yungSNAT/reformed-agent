@@ -395,7 +395,7 @@ fn loopback_client() -> Client {
 
 fn fal_at(origin: String) -> FalVideoGenBackend {
     FalVideoGenBackend {
-        client: loopback_client(),
+        client: OnceLock::from(loopback_client()),
         transport: FalVideoTransport::Managed {
             gateway_origin: origin,
             nous_token: "test-fal-token".into(),
@@ -405,7 +405,7 @@ fn fal_at(origin: String) -> FalVideoGenBackend {
 
 fn xai_at(base_url: String) -> XaiVideoGenBackend {
     XaiVideoGenBackend {
-        client: loopback_client(),
+        client: OnceLock::from(loopback_client()),
         credentials: Ok(XaiVideoCredentials {
             api_key: "test-xai-token".into(),
             base_url,

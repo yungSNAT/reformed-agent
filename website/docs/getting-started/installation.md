@@ -6,7 +6,7 @@ description: "Install Reformed Agent on Linux, macOS, WSL2 or Windows"
 
 # Installation
 
-The installers use a verified release archive from [GitHub Releases](https://github.com/yungSNAT/reformed-agent/releases) for supported platforms. A source build needs Git and the pinned Rust toolchain.
+Before running an installer, [check its SHA-256 checksum](./install-scripts.mdx). If you downloaded an archive from [GitHub Releases](https://github.com/yungSNAT/reformed-agent/releases), [verify its origin](./install-scripts.mdx#verify-a-release-archive) before unpacking it. A source build needs Git and the pinned Rust toolchain.
 
 ## Quick Install
 
@@ -57,7 +57,7 @@ cd reformed-agent
 bash scripts/install.sh
 ```
 
-The [README](https://github.com/yungSNAT/reformed-agent#install) describes how the installers verify each release with cosign and how to check build provenance, and covers the desktop app.
+See [how to check the release signature](./install-scripts.mdx#what-the-checksum-covers) or [how to install the desktop app](https://github.com/yungSNAT/reformed-agent#desktop-app).
 
 Run the first setup flow explicitly when you want it:
 

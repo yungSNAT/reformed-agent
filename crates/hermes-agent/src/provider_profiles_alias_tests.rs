@@ -1,16 +1,16 @@
 use super::{
     canonical_store_provider_id, normalize_runtime_provider_name, provider_base_url_from_env,
-    CANONICAL_STORE_PROVIDER_IDS,
+    provider_default_base_url, CANONICAL_STORE_PROVIDER_IDS, GEMINI_OPENAI_BASE_URL,
 };
 use hermes_core::providers::{canonical_provider_id, OAUTH_CAPABLE_PROVIDERS};
 
-struct ScopedEnv {
+pub(super) struct ScopedEnv {
     key: &'static str,
     previous: Option<std::ffi::OsString>,
 }
 
 impl ScopedEnv {
-    fn set(key: &'static str, value: &str) -> Self {
+    pub(super) fn set(key: &'static str, value: &str) -> Self {
         let previous = std::env::var_os(key);
         std::env::set_var(key, value);
         Self { key, previous }
@@ -67,6 +67,9 @@ fn canonical_store_provider_id_rejects_non_oauth_and_profile_only_spellings() {
         (" QWEN ", "qwen"),
         ("alibaba", "qwen"),
         ("alibaba-coding-plan", "qwen"),
+        ("moonshot", "kimi"),
+        ("kimi-coding", "kimi"),
+        ("kimi-coding-cn", "kimi"),
         ("gemini", "gemini"),
         (" Gemini ", "gemini"),
         ("google", "gemini"),
@@ -167,6 +170,11 @@ fn provider_base_url_from_env_separates_gemini_oauth_and_api_key_aliases() {
     let _blank_api = ScopedEnv::set("GEMINI_BASE_URL", "\t");
     for raw in ["gemini", "google"] {
         assert_eq!(provider_base_url_from_env(raw), None, "{raw}");
+        assert_eq!(
+            provider_default_base_url(raw),
+            Some(GEMINI_OPENAI_BASE_URL),
+            "{raw}"
+        );
     }
 }
 

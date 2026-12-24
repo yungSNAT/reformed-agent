@@ -19,7 +19,7 @@
 #[cfg(unix)]
 use std::fs::canonicalize as resolve_home;
 #[cfg(unix)]
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 #[cfg(unix)]
 use std::os::fd::AsRawFd;
 #[cfg(unix)]
@@ -35,6 +35,10 @@ use serde_json::{json, Map, Value};
 #[cfg(unix)]
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 
+mod guards;
+use guards::loopback_origin;
+#[cfg(unix)]
+use guards::{log_tail, record_pid, try_acquire_control_permit, MAX_CONTROL_CONNECTIONS};
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
@@ -325,15 +329,6 @@ pub fn lock_holder(home: &Path) -> Result<LockHolder, String> {
     }
 }
 
-/// The pid the lock's record names, read from the start of `file`.
-#[cfg(unix)]
-fn record_pid(file: &mut std::fs::File) -> Option<u32> {
-    let mut record = String::new();
-    file.read_to_string(&mut record).ok()?;
-    let pid = serde_json::from_str::<Value>(&record).ok()?["pid"].as_u64()?;
-    u32::try_from(pid).ok()
-}
-
 /// How many times a claim tries a lock held by another descriptor, 20 ms apart: an ensure probing
 /// it, or a child forked elsewhere in this process that has not exec'd yet, holds it a moment.
 #[cfg(unix)]
@@ -391,11 +386,7 @@ fn claim_lock_with(
         if identity(&path).ok() != Some((meta.dev(), meta.ino())) {
             continue;
         }
-        let record =
-            json!({"pid": std::process::id(), "kind": "hermes-gateway", "hermes_home": home});
-        file.set_len(0)
-            .and_then(|()| file.write_all(record.to_string().as_bytes()))
-            .and_then(|()| file.sync_all())
+        write_lock_record(&mut file, home)
             .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
         return Ok(Some(file));
     }
@@ -405,17 +396,27 @@ fn claim_lock_with(
     ))
 }
 
+/// Writes the owner's JSON record to `gateway.lock` without `fsync`: the advisory `flock` is
+/// released on exit or crash, so page-cache visibility suffices for live sibling reads.
+#[cfg(unix)]
+fn write_lock_record(file: &mut std::fs::File, home: &Path) -> std::io::Result<()> {
+    let record = json!({"pid": std::process::id(), "kind": "hermes-gateway", "hermes_home": home});
+    file.set_len(0)
+        .and_then(|()| file.write_all(record.to_string().as_bytes()))
+}
+
 /// Whether `home`'s control socket path fits a Unix socket address (see [`MAX_SOCKET_PATH`]).
 #[cfg(unix)]
 pub fn control_socket_fits(home: &Path) -> bool {
     let home = std::fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
-    staging_socket(&home, "000000").as_os_str().len() <= MAX_SOCKET_PATH
+    home.join(SOCKET).as_os_str().len() <= MAX_SOCKET_PATH
 }
 
-/// Where the control socket is bound before it moves into place: the longest path this binds.
+/// Where the control socket is bound before it moves into place. `.g` and 6 hex digits, then
+/// `s`, is shorter than `gateway.sock`, so any home whose socket fits can stage it.
 #[cfg(unix)]
 fn staging_socket(home: &Path, tag: &str) -> PathBuf {
-    home.join(format!(".g{tag}")).join(SOCKET)
+    home.join(format!(".g{tag}")).join("s")
 }
 
 /// Removes the staging folders a bind killed part-way left in `home` (`.g` and 6 lowercase hex
@@ -430,6 +431,8 @@ fn sweep_staging(home: &Path) {
 
 #[cfg(unix)]
 fn sweep_staging_dir(home: &Path) {
+    use rustix::fs::{statat, unlinkat, AtFlags, FileType};
+
     let Ok(entries) = std::fs::read_dir(home) else {
         return;
     };
@@ -453,8 +456,15 @@ fn sweep_staging_dir(home: &Path) {
             continue;
         };
         if folder.metadata().is_ok_and(|m| m.uid() == own_uid()) {
-            // SAFETY: unlinkat on a descriptor `folder` keeps open, with a NUL-terminated name.
-            unsafe { libc::unlinkat(folder.as_raw_fd(), c"gateway.sock".as_ptr(), 0) };
+            // Older builds staged as `gateway.sock`. Either name may also be unrelated user data.
+            for name in ["s", SOCKET] {
+                if statat(&folder, name, AtFlags::SYMLINK_NOFOLLOW).is_ok_and(|st| {
+                    st.st_uid == own_uid()
+                        && FileType::from_raw_mode(st.st_mode) == FileType::Socket
+                }) {
+                    let _ = unlinkat(&folder, name, AtFlags::empty());
+                }
+            }
             let _ = std::fs::remove_dir(&dir);
         }
     }
@@ -467,10 +477,11 @@ fn bind_control(home: &Path) -> Result<(tokio::net::UnixListener, (u64, u64)), S
     let target = home.join(SOCKET);
     let staged = staging_socket(home, &uuid::Uuid::new_v4().simple().to_string()[..6]);
     let staging = staged.parent().unwrap_or(home).to_path_buf();
-    if staged.as_os_str().len() > MAX_SOCKET_PATH {
+    let length = target.as_os_str().len().max(staged.as_os_str().len());
+    if length > MAX_SOCKET_PATH {
         return Err(format!(
-            "the control socket path {} is longer than {MAX_SOCKET_PATH} bytes; use a shorter HERMES_HOME",
-            staged.display()
+            "the control socket path {} is {length} bytes, longer than {MAX_SOCKET_PATH} bytes; use a shorter HERMES_HOME",
+            target.display()
         ));
     }
     sweep_staging(home);
@@ -631,8 +642,9 @@ struct Control {
 
 #[cfg(unix)]
 async fn serve_control(listener: tokio::net::UnixListener, control: Arc<Control>) {
+    let permits = Arc::new(tokio::sync::Semaphore::new(MAX_CONTROL_CONNECTIONS));
     loop {
-        handle_accepted(listener.accept().await, &control).await;
+        handle_accepted(listener.accept().await, &control, &permits).await;
     }
 }
 
@@ -640,11 +652,17 @@ async fn serve_control(listener: tokio::net::UnixListener, control: Arc<Control>
 async fn handle_accepted(
     accepted: std::io::Result<(tokio::net::UnixStream, tokio::net::unix::SocketAddr)>,
     control: &Arc<Control>,
+    permits: &Arc<tokio::sync::Semaphore>,
 ) {
     match accepted {
         Ok((stream, _)) => {
+            let Some(permit) = try_acquire_control_permit(permits) else {
+                drop(stream);
+                return;
+            };
             let control = Arc::clone(control);
             tokio::spawn(async move {
+                let _permit = permit;
                 let _ = tokio::time::timeout(CONTROL_TIMEOUT, answer_connection(stream, &control))
                     .await;
             });
@@ -884,8 +902,9 @@ pub fn ensure(home: &Path, timeout: Duration, command: Command) -> Verdict {
             "inaccessible",
             "control_path_too_long",
             Some(format!(
-                "the control socket path under {} would be longer than {MAX_SOCKET_PATH} bytes; use a shorter HERMES_HOME",
-                home.display()
+                "the control socket path {} would be {} bytes, longer than {MAX_SOCKET_PATH} bytes; use a shorter HERMES_HOME",
+                home.join(SOCKET).display(),
+                home.join(SOCKET).as_os_str().len()
             )),
         );
     }
@@ -1057,28 +1076,6 @@ fn spawn(home: &Path, command: &mut Command) -> std::io::Result<Started> {
         log_path,
         offset,
     })
-}
-
-/// The last lines the start wrote, up to [`MAX_DETAIL`] characters.
-#[cfg(unix)]
-fn log_tail(path: &Path, offset: u64) -> String {
-    let mut text = String::new();
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path);
-    if let Ok(mut file) = file {
-        let len = file.metadata().map(|m| m.len()).unwrap_or(0);
-        let from = offset.max(len.saturating_sub(4096));
-        if file.seek(SeekFrom::Start(from)).is_ok() {
-            let mut raw = Vec::new();
-            let _ = file.read_to_end(&mut raw);
-            text = String::from_utf8_lossy(&raw).into_owned();
-        }
-    }
-    let text = text.trim();
-    let skip = text.chars().count().saturating_sub(MAX_DETAIL);
-    text.chars().skip(skip).collect()
 }
 
 /// Why the control socket of a home cannot be used.
@@ -1260,6 +1257,19 @@ fn ensure_own_target(target: &Path, uid: u32) -> Result<(), String> {
 
 fn discovery_from_reply(reply: std::io::Result<Vec<u8>>, home: &Path) -> Discovery {
     match reply {
+        // A full Unix listener drops a new connection without answering. Retry
+        // within the existing deadline, but still reject malformed replies.
+        #[cfg(unix)]
+        Ok(line) if line.is_empty() => Discovery::Starting,
+        #[cfg(unix)]
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::BrokenPipe
+            ) =>
+        {
+            Discovery::Starting
+        }
         Ok(line) => Discovery::Found(endpoint_verdict(&line, home)),
         // A starved owner: keep waiting until the deadline.
         Err(e)
@@ -1362,27 +1372,6 @@ fn endpoint_verdict(line: &[u8], home: &Path) -> Verdict {
             "supervisor": supervisor,
         })),
     }
-}
-
-/// `http(s)://<loopback ip>:<port>` with nothing else, as upstream's `_endpoint` requires.
-fn loopback_origin(origin: &str) -> bool {
-    let Some(rest) = origin
-        .strip_prefix("http://")
-        .or_else(|| origin.strip_prefix("https://"))
-    else {
-        return false;
-    };
-    let Some((host, port)) = rest.rsplit_once(':') else {
-        return false;
-    };
-    let host = host
-        .strip_prefix('[')
-        .and_then(|h| h.strip_suffix(']'))
-        .unwrap_or(host);
-    port.parse::<u16>().is_ok_and(|p| p > 0)
-        && host
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback())
 }
 
 #[cfg(all(test, unix))]
@@ -1657,6 +1646,10 @@ mod tests {
         let duplicate = runtime.lock.try_clone().unwrap();
 
         runtime.stop_serving();
+        assert_eq!(
+            super::lock_holder(home.path()),
+            Ok(super::LockHolder::Held(Some(std::process::id())))
+        );
         assert!(lock_held(home.path()));
 
         drop(runtime);
@@ -1732,7 +1725,7 @@ mod tests {
         let long_home = PathBuf::from(format!("/{}", "a".repeat(MAX_SOCKET_PATH)));
         assert!(bind_control(&long_home)
             .unwrap_err()
-            .contains("longer than"));
+            .contains("gateway.sock is 117 bytes, longer than 103"));
         assert!(
             ensure_own_target(Path::new("/tmp/s"), own_uid().wrapping_add(1))
                 .unwrap_err()
@@ -1753,7 +1746,8 @@ mod tests {
             tickets: Arc::default(),
             webapp,
         });
-        handle_accepted(Err(std::io::Error::other("emfile")), &control).await;
+        let permits = Arc::new(tokio::sync::Semaphore::new(1));
+        handle_accepted(Err(std::io::Error::other("emfile")), &control, &permits).await;
         let (mut client, server) = tokio::net::UnixStream::pair().unwrap();
         let (write_res, ()) = tokio::time::timeout(Duration::from_secs(5), async {
             tokio::join!(

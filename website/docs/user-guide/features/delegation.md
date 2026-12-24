@@ -163,26 +163,24 @@ Certain toolsets are blocked for subagents regardless of what you specify:
 
 ## Max Iterations
 
-Each subagent has an iteration limit (default: 50) that controls how many tool-calling turns it can take:
+Each child has **no turn cap** by default, matching upstream v1.0. The parent's `max_turns` does not limit its children. A turn spent only on `execute_code` does not count towards a configured cap unless you enable `agent.count_execute_code_turns`. **An uncapped child can make many model calls and incur unbounded spend unless capped.**
 
-```python
-delegate_task(
-    goal="Quick file check",
-    context="Check if /etc/nginx/nginx.conf exists and print its first 10 lines",
-    max_iterations=10  # Simple task, don't need many turns
-)
-```
-
-## Child Timeout
-
-Subagents are killed as stuck if they go quiet for more than `delegation.child_timeout_seconds` wall-clock seconds. The default is **600** (10 minutes) — bumped up from 300s in earlier releases because high-reasoning models on non-trivial research tasks were getting killed mid-think. Tune it per-install:
+Set `delegation.max_iterations` in `config.yaml` to restore a turn cap for every child. Passing `max_iterations` to `delegate_task` has no effect.
 
 ```yaml
 delegation:
-  child_timeout_seconds: 600   # default
+  max_iterations: 30
 ```
 
-Lower it for fast local models; raise it for slow reasoning models on hard problems. The timer resets every time the child makes an API call or tool call — only genuinely idle workers trigger the kill.
+Values of 1 or more round down to whole turns. Invalid values, including positive fractions below 1, floating-point zero (`0.0`) and non-finite numbers, log a warning and fall back to the uncapped default.
+
+There is no cost cap by default. If you set `agent.max_session_cost_usd`, the child also respects the parent's remaining budget when known. Missing usage counts as zero, so a budget cannot stop spending the provider does not report. The timeout and parent interrupts are cooperative.
+
+Setting `max_iterations` to `null`, the integer `0`, a finite negative number or `"unlimited"` also leaves child turns uncapped. Outside isolated sessions, `HERMES_MAX_TURNS_UNLIMITED=1` removes both parent and child turn caps.
+
+## Child Timeout
+
+Each subagent has **600** seconds (10 minutes) of wall-clock time from its start. This port does not read `delegation.child_timeout_seconds`, and the timer does not reset on activity. When the time is up the parent gets a `timeout` result and the child is told to stop; it stops at its next interrupt check, which can come only after a model or tool call in progress returns.
 
 :::tip Diagnostic dump on zero-call timeout
 If a subagent times out having made **zero** API calls (usually: provider unreachable, auth failure, or tool-schema rejection), `delegate_task` writes a structured diagnostic to `~/.hermes/logs/subagent-timeout-<session>-<timestamp>.log` containing the subagent's config snapshot, credential-resolution trace, and any early error messages. Much easier to root-cause than the previous silent-timeout behavior.
@@ -198,6 +196,25 @@ The TUI ships a `/agents` overlay (alias `/tasks`) that turns recursive `delegat
 - Post-hoc review: step through each subagent's turn-by-turn history even after they've returned to the parent
 
 The classic CLI just prints `/agents` as a text summary; the TUI is where the overlay shines. See [TUI — Slash commands](/user-guide/tui#slash-commands).
+
+## Steering, Stopping and Continuing Subagents
+
+The agent can control its own children through `delegate_task`'s `action` parameter. `spawn` (the default) starts a child as before; `list`, `steer` and `stop` return at once:
+
+```python
+delegate_task(task="Survey the logging setup", background=True)  # returns a sub_agent_id
+delegate_task(action="list")  # ids, tasks and status of running children
+delegate_task(action="steer", subagent_id="subagent-…", message="Skip the vendored code")
+delegate_task(action="stop", subagent_id="subagent-…")
+delegate_task(action="continue", subagent_id="subagent-…", message="Now draft the fix")
+```
+
+- **`list`** shows the running children of this conversation only.
+- **`steer`** queues text for one running child without stopping it. The child sees it as a message from its parent after its current tool calls finish, never mid-call. Text the child had no later turn to receive comes back as `missed_steer` in its result. Steering a finished child is an error.
+- **`stop`** ends one running child at its next turn boundary. Its partial answer still returns as its result, with status `stopped`. Steering text the child had not yet read comes back as `missed_steer` in the stop response. It never stops the parent or any other child.
+- **`continue`** gives a finished child (completed or stopped) a follow-up. It resumes its own conversation and returns like a spawn, in the background when `background=True`. It keeps the model route it ran with and runs on the session's settings now; its tools, depth limit and spend cap are those it ran with, narrowed to what the parent offers now: never wider, and what it spent before counts against its cap. A running child cannot be continued (steer it instead), nor can one that left no conversation: one that timed out, failed or was cancelled with its parent.
+
+Only `spawn` and `continue` count against `max_concurrent_delegates` and are refused while delegation is paused; `list`, `steer` and `stop` always run. A conversation can control only the children it spawned; any other id is refused as unknown. These parameters are offered only where a child can still be running when the agent next calls the tool: the interactive CLI and TUI. One-shot queries, gateway sessions, ACP and delegated children do not see them.
 
 ## Depth Limit and Nested Orchestration
 
@@ -221,12 +238,8 @@ delegate_task(
 
 ## Lifetime and Durability
 
-:::warning delegate_task is synchronous — not durable
-`delegate_task` runs **inside the parent's current turn**. It blocks the parent until every child finishes (or is cancelled). It is **not** a background job queue:
-
-- If the parent is interrupted (user sends a new message, `/stop`, `/new`), all active children are cancelled and return `status="interrupted"`. Their in-progress work is discarded.
-- Children do **not** continue running after the parent turn ends.
-- Cancelled children return a structured result (`status="interrupted"`, `exit_reason="interrupted"`), but because the parent was interrupted too, that result often never makes it into a user-visible reply.
+:::warning Foreground delegation ends with the parent turn
+By default, `delegate_task` waits for the children inside the parent's current turn. Interrupting the parent requests cancellation of active children. A cancelled child returns `status="cancelled"`, but the interrupted parent may never show that result. Cancellation does not undo changes a tool has already made.
 
 For **durable long-running work** that must survive interrupts or outlive the current turn, use:
 
@@ -262,7 +275,7 @@ For **durable long-running work** that must survive interrupts or outlive the cu
 ```yaml
 # In ~/.hermes/config.yaml
 delegation:
-  max_iterations: 50                        # Max turns per child (default: 50)
+  # max_iterations: 50                      # Optional counted turn cap per child (uncapped by default)
   # max_concurrent_children: 3              # Parallel children per batch (default: 3)
   # max_spawn_depth: 1                      # Tree depth (1-3, default 1 = flat). Raise to 2 to allow orchestrator children to spawn leaves; 3 for three levels.
   # orchestrator_enabled: true              # Disable to force all children to leaf role.

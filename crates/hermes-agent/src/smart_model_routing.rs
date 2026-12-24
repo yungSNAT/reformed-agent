@@ -350,7 +350,7 @@ pub fn detect_api_mode_for_url(base_url: &str) -> Option<ApiMode> {
     {
         return Some(ApiMode::CodexResponses);
     }
-    if path == "/anthropic" || path.ends_with("/anthropic") {
+    if host == "api.anthropic.com" || path == "/anthropic" || path.ends_with("/anthropic") {
         return Some(ApiMode::AnthropicMessages);
     }
     None

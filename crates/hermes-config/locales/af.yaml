@@ -3692,7 +3692,6 @@ tips:
   t094: "Stel file_read_max_chars: 200000 om die maksimum inhoud per read_file-oproep te verhoog."
   t095: "Stel approvals.mode: smart om 'n LLM veilige opdragte outomaties te laat goedkeur en gevaarlike outomaties te laat weier."
   t096: "Stel fallback_model in config.yaml om outomaties na 'n rugsteunverskaffer oor te skakel."
-  t097: "Stel privacy.redact_pii: true om gebruiker-ID's en telefoonnommers te hash voordat dit na die LLM gestuur word."
   t098: "Stel browser.headed: true om die plaaslike Chromium-venster te sien terwyl die agent blaai."
   t099: "Stel worktree: true in config.yaml om altyd 'n git-worktree te skep (dieselfde as hermes -w)."
   t100: "Stel security.website_blocklist.enabled: true om spesifieke domeine vir webgereedskap te blokkeer."

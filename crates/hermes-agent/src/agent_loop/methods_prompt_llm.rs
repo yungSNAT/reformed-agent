@@ -138,6 +138,10 @@ impl AgentLoop {
             }
             registered
         });
+        crate::sub_agent_orchestrator::live_control::fit_delegate_schema(
+            &mut schemas,
+            self.sub_agent_orchestrator.is_some(),
+        );
         // The kanban tools refuse every call below the top level, so a
         // delegated child is not offered them, as upstream hides the kanban
         // toolset from delegated children.

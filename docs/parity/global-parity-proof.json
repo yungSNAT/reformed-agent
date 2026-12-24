@@ -230,7 +230,7 @@
       "unverified_cases": 0
     }
   },
-  "generated_at_utc": "2026-12-15T10:05:36.164834+00:00",
+  "generated_at_utc": "2026-12-22T07:38:41.238282+00:00",
   "gpar_completion": {
     "GPAR-01": true,
     "GPAR-02": true,
@@ -256,14 +256,14 @@
     "max_deep_problem_solving_unverified_cases": 0.0,
     "max_deferred_review_overdue": 0.0,
     "max_divergence_review_overdue": 0.0,
-    "max_files_only_upstream": 27082.0,
+    "max_files_only_upstream": 27047.0,
     "max_queue_pending_commits": 0.0,
-    "max_shared_diff_deferred_rows": 5.0,
+    "max_shared_diff_deferred_rows": 1.0,
     "max_sota_harness_critical_gaps": 0.0,
     "max_sota_harness_missing_rust_refs": 0.0,
     "max_test_coverage_audit_critical_gaps": 0.0,
     "max_test_coverage_missing_rust_refs": 0.0,
-    "max_test_coverage_not_rechecked_rows": 299.0,
+    "max_test_coverage_not_rechecked_rows": 0.0,
     "max_test_coverage_unaccounted_rows": 0.0,
     "max_unowned_divergences": 0.0,
     "max_upstream_patch_missing": 1.0,
@@ -273,7 +273,7 @@
     "min_deep_problem_solving_superiority_cases": 10.0,
     "min_deep_problem_solving_total_cases": 10.0,
     "min_sota_harness_domain_coverage_ratio": 1.0,
-    "min_test_coverage_tracked_behavior_ratio": 0.0728,
+    "min_test_coverage_tracked_behavior_ratio": 0.0918,
     "min_test_intent_mapping_ratio": 1.0
   },
   "program": {
@@ -314,7 +314,7 @@
         "status": "pass"
       },
       {
-        "actual": 0.0728,
+        "actual": 0.0918,
         "limit": 1.0,
         "metric": "min_test_coverage_tracked_behavior_ratio",
         "status": "fail"
@@ -332,16 +332,16 @@
         "status": "pass"
       },
       {
-        "actual": 5.0,
+        "actual": 1.0,
         "limit": 0,
         "metric": "max_shared_diff_deferred_rows",
         "status": "fail"
       },
       {
-        "actual": 299.0,
+        "actual": 0.0,
         "limit": 0,
         "metric": "max_test_coverage_not_rechecked_rows",
-        "status": "fail"
+        "status": "pass"
       },
       {
         "actual": 0.0,
@@ -513,16 +513,16 @@
   },
   "test_coverage_audit_summary": {
     "audit_gate": {
-      "advisory_gaps": 9,
+      "advisory_gaps": 6,
       "critical_gaps": 0,
       "pass": true
     },
     "summary": {
-      "coverage_manifest_deferred_entries": 121,
-      "coverage_manifest_entries": 443,
-      "coverage_manifest_entries_with_valid_rust_tests": 23,
-      "coverage_manifest_not_rechecked_entries": 299,
-      "covered_behavior_rows": 33,
+      "coverage_manifest_deferred_entries": 455,
+      "coverage_manifest_entries": 491,
+      "coverage_manifest_entries_with_valid_rust_tests": 36,
+      "coverage_manifest_not_rechecked_entries": 0,
+      "covered_behavior_rows": 46,
       "divergence_errors": 0,
       "divergence_review_overdue": 0,
       "divergence_unowned": 0,
@@ -532,8 +532,8 @@
       "test_intent_mapping_ratio": 1.0,
       "test_intents_mapped": 10,
       "test_intents_total": 10,
-      "tracked_behavior_coverage_ratio": 0.0728,
-      "tracked_behavior_rows": 453
+      "tracked_behavior_coverage_ratio": 0.0918,
+      "tracked_behavior_rows": 501
     }
   },
   "ws_legacy_states": {

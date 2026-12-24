@@ -567,10 +567,12 @@ fn e2e_cli_systems_replay_reports_existing_trace() {
 #[test]
 fn e2e_cli_runs_with_one_mib_main_thread_stack() {
     // Windows gives the main thread 1 MiB of stack; `ulimit -s` gives Linux the same.
+    // Pass `--config-dir` so this exercises `hermes-main`, Clap and Tokio rather than
+    // the bare `version` fast path.
     let dir = tempfile::tempdir().expect("tempdir");
     let output = std::process::Command::new("sh")
         .arg("-c")
-        .arg("ulimit -s 1024 && exec \"$0\" version")
+        .arg("ulimit -s 1024 && exec \"$0\" --config-dir \"$HERMES_HOME\" version")
         .arg(env!("CARGO_BIN_EXE_reformed"))
         .env("HERMES_HOME", dir.path())
         .output()

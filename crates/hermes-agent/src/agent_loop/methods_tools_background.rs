@@ -939,6 +939,20 @@ impl AgentLoop {
                         continue;
                     }
                 };
+                let turn = crate::sub_agent_orchestrator::live_control::ParentTurn {
+                    tool_schemas,
+                    max_depth: max_delegate_depth,
+                    budget_remaining_usd: parent_budget_remaining_usd,
+                };
+                if let Some(control) = orch.live_control(&parsed, turn) {
+                    let output = tracing::Instrument::instrument(control, orch_span.clone()).await;
+                    otel_genai::record_tool_outcome(&orch_span, output.is_err());
+                    orchestrated.push(match output {
+                        Ok(text) => ToolResult::ok(&tc.id, text),
+                        Err(error) => ToolResult::err(&tc.id, error),
+                    });
+                    continue;
+                }
                 let task = parsed
                     .get("task")
                     .and_then(|v| v.as_str())
@@ -1172,46 +1186,44 @@ impl AgentLoop {
             .unwrap_or_else(|| normalize_delegate_depth(self.config.max_delegate_depth))
     }
 
-    /// Cap concurrent delegate_task calls based on config.
-    fn cap_delegates(&self, tool_calls: &mut Vec<ToolCall>) {
-        if delegation_spawning_paused() {
-            let delegate_count = tool_calls
-                .iter()
-                .filter(|tc| tc.function.name == "delegate_task")
-                .count();
-            if delegate_count > 0 {
-                tracing::warn!(
-                    "Dropping {} delegate_task call(s): delegation spawning is paused",
-                    delegate_count
-                );
-                tool_calls.retain(|tc| tc.function.name != "delegate_task");
+    /// Cap the `delegate_task` calls that start a child run: none while
+    /// delegation spawning is paused, otherwise `max_concurrent_delegates`.
+    /// With an orchestrator, `list`, `steer` and `stop` act on children
+    /// already running and always pass (see
+    /// [`crate::sub_agent_orchestrator::live_control::starts_run`]).
+    pub(crate) fn cap_delegates(&self, tool_calls: &mut Vec<ToolCall>) {
+        let paused = delegation_spawning_paused();
+        let limit = if paused {
+            0
+        } else {
+            self.config.max_concurrent_delegates
+        };
+        let unmanaged = self.sub_agent_orchestrator.is_none();
+        let mut started = self
+            .sub_agent_orchestrator
+            .as_ref()
+            .map_or(0u32, |orch| orch.running_children_count());
+        tool_calls.retain(|tc| {
+            let starts_run = tc.function.name == "delegate_task"
+                && (unmanaged
+                    || crate::sub_agent_orchestrator::live_control::starts_run(
+                        &tc.function.arguments,
+                    ));
+            if !starts_run {
+                return true;
             }
-            return;
-        }
-        let delegate_count = tool_calls
-            .iter()
-            .filter(|tc| tc.function.name == "delegate_task")
-            .count() as u32;
-        if delegate_count > self.config.max_concurrent_delegates {
-            tracing::warn!(
-                "Capping delegate_task calls from {} to {}",
-                delegate_count,
-                self.config.max_concurrent_delegates
-            );
-            let mut kept_delegates = 0u32;
-            tool_calls.retain(|tc| {
-                if tc.function.name == "delegate_task" {
-                    if kept_delegates < self.config.max_concurrent_delegates {
-                        kept_delegates += 1;
-                        true
-                    } else {
-                        false
-                    }
-                } else {
-                    true
-                }
-            });
-        }
+            started += 1;
+            if started > limit {
+                tracing::warn!(
+                    paused,
+                    limit,
+                    "Dropping delegate_task call {}: it would start a child run beyond the limit",
+                    tc.id
+                );
+                return false;
+            }
+            true
+        });
     }
 
     fn emit_background_review_metrics(&self, turn: u32, ctx: &ContextManager) {

@@ -3,9 +3,12 @@
 //! While a chat is muted the gateway drops ordinary messages there before any
 //! session or agent work: no turn, no tokens, no reply. Slash commands always
 //! get through, so a second `/mute` lifts it. State lives in
-//! `<HERMES_HOME>/.chat_mutes.json`, so a mute survives a restart. Each chat key
+//! `<HERMES_HOME>/.chat_mutes.json` (written owner-only: `0o600` on Unix,
+//! owner-only DACL on Windows), so a mute survives a restart. Each chat key
 //! (`<platform>:<chat_id>`) holds its recent `[start, end]` intervals in Unix
-//! seconds, where a null end is indefinite. Reads never fail: a missing,
+//! seconds, where a null end is indefinite; registered platform names contain
+//! no `:`, so splitting on the first `:` keeps keys unambiguous even when
+//! `chat_id` includes `:`. Reads never fail: a missing,
 //! unreadable or corrupt store reads as nothing muted, so a broken file can
 //! never silence every chat. The next `/mute` logs a warning and replaces it.
 
@@ -123,8 +126,8 @@ fn write(home: &Path, key: &str, rows: Vec<Interval>, now: f64) -> std::io::Resu
             store.insert(name, json!({ "intervals": kept }));
         }
     }
-    hermes_config::atomic_json_write_pretty(&path, &Value::Object(store))
-        .map_err(std::io::Error::other)
+    let bytes = serde_json::to_vec_pretty(&Value::Object(store)).map_err(std::io::Error::other)?;
+    hermes_config::atomic_write_owner_only(&path, &bytes).map_err(std::io::Error::other)
 }
 
 /// Mutes `key` from `at`, indefinitely or for `seconds`, ending any mute still
@@ -365,5 +368,69 @@ mod tests {
             "{reply}"
         );
         assert!(ignored || is_muted(home, "a:1", 1.0));
+    }
+
+    #[test]
+    fn chat_key_keeps_platforms_distinct_with_colon_chat_ids() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let home = tmp.path();
+        let telegram_topic = chat_key("telegram", "123:456");
+        let wecom_dm = chat_key("wecom_callback", "corp:user");
+        let matrix_room = chat_key("matrix", "!room:example.org");
+        assert_eq!(telegram_topic, "telegram:123:456");
+        assert_eq!(wecom_dm, "wecom_callback:corp:user");
+        assert_eq!(matrix_room, "matrix:!room:example.org");
+
+        set_mute(home, &telegram_topic, None, 10.0).expect("mute telegram topic");
+        assert!(
+            is_muted(home, &telegram_topic, 10.0),
+            "{telegram_topic} should be muted"
+        );
+        assert!(
+            !is_muted(home, &chat_key("telegram", "123"), 10.0),
+            "parent telegram chat must not inherit topic mute"
+        );
+        assert!(
+            !is_muted(home, &wecom_dm, 10.0),
+            "{wecom_dm} must stay unmuted"
+        );
+        assert!(
+            !is_muted(home, &matrix_room, 10.0),
+            "{matrix_room} must stay unmuted"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mute_store_is_owner_only_from_first_creation_and_tightens_existing_file() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let home = tmp.path();
+        let path = store_path(home);
+
+        set_mute(home, "telegram:42", None, 100.0).expect("create mute store");
+        let created_mode = std::fs::symlink_metadata(&path)
+            .expect("stat created store")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            created_mode, 0o600,
+            "first-created mute store must be owner-only, got {created_mode:#o}"
+        );
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))
+            .expect("loosen mode");
+        assert!(clear_mute(home, "telegram:42", 200.0).expect("clear mute"));
+        let updated_mode = std::fs::symlink_metadata(&path)
+            .expect("stat updated store")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            updated_mode, 0o600,
+            "rewritten mute store must tighten back to owner-only, got {updated_mode:#o}"
+        );
     }
 }
