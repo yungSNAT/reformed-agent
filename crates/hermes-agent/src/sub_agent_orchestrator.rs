@@ -246,7 +246,7 @@ impl SubAgentOrchestrator {
         let callback = self.cfg.background_delegation_callback.clone();
         let worker = self.clone();
         let worker_sub_agent_id = sub_agent_id.clone();
-        tokio::spawn(async move {
+        tokio::spawn(AgentLoop::inherit_turn_guard(async move {
             let output = worker
                 .clone()
                 .execute_inner(req, worker_sub_agent_id.clone())
@@ -256,7 +256,7 @@ impl SubAgentOrchestrator {
                 callback(&summary);
                 recovery::mark_one_delivered(&worker.cfg.hermes_home, &worker_sub_agent_id);
             }
-        });
+        }));
 
         json!({
             "sub_agent_id": sub_agent_id,
@@ -409,7 +409,7 @@ impl SubAgentOrchestrator {
         // call). `tokio::spawn` requires `Send + 'static`, which forces child
         // `AgentLoop::run` to already be Send — this is also what the existing
         // `spawn_background_review` relies on.
-        let join = tokio::spawn(async move {
+        let join = tokio::spawn(AgentLoop::inherit_turn_guard(async move {
             let mut child_agent = AgentLoop::with_interrupt(
                 child_config,
                 tool_registry,
@@ -419,7 +419,7 @@ impl SubAgentOrchestrator {
             .with_delegate_depth(child_depth);
             child_agent.code_index = code_index;
             child_agent.run(initial, inherited_tools).await
-        });
+        }));
 
         let result =
             classify_child_run_outcome(timeout(self.cfg.timeout, join).await, &child_interrupt);

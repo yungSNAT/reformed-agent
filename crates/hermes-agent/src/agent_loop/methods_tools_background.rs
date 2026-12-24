@@ -666,6 +666,9 @@ impl AgentLoop {
         &self,
         ctx: &mut ContextManager,
     ) -> Result<Option<Message>, AgentError> {
+        if !Self::take_turn()? {
+            return Ok(None);
+        }
         ctx.add_message(Message::system(Self::MAX_TURNS_NOTICE));
         let (_, model_name) = self.extract_provider_and_model(self.config.model.as_str());
         // The turns already ran; a failed summary request returns the run without a summary
@@ -697,6 +700,9 @@ impl AgentLoop {
         failed_calls: u32,
         total_calls: usize,
     ) -> Result<Option<Message>, AgentError> {
+        if !Self::take_turn()? {
+            return Ok(None);
+        }
         ctx.add_message(Message::system(format!(
             "[SYSTEM] Tool-loop guard triggered after {} consecutive error turn(s). Latest turn failed {}/{} tool call(s). Stop calling tools and provide a concise final response with what succeeded, what failed, and precise next manual step(s).",
             consecutive_error_turns, failed_calls, total_calls
@@ -1019,14 +1025,14 @@ impl AgentLoop {
                     terminal(params)
                 }
             };
-            join_set.spawn(tracing::Instrument::instrument(
+            join_set.spawn(Self::inherit_turn_guard(tracing::Instrument::instrument(
                 async move {
                     let res = fut.await;
                     otel_genai::record_tool_outcome(&tool_span_done, res.is_error);
                     res
                 },
                 tool_span,
-            ));
+            )));
             if join_set.len() >= tool_concurrency {
                 if let Some(result) = join_set.join_next().await {
                     record_join(result, &mut results, tool_errors);
@@ -1242,7 +1248,7 @@ impl AgentLoop {
         let cfg = self.background_review_config();
         let provider = self.llm_provider.clone();
         let review_cb = self.callbacks.background_review_callback.clone();
-        tokio::spawn(async move {
+        tokio::spawn(Self::inherit_turn_guard(async move {
             let mut agent = AgentLoop::new(cfg, Arc::new(tools), provider);
             agent.session_budget_root = session_budget_root;
             match agent.run(hist, None).await {
@@ -1258,7 +1264,7 @@ impl AgentLoop {
                     tracing::debug!(error = %e, "background memory/skill review failed");
                 }
             }
-        })
+        }))
     }
 
     /// Recover todo-state hints from historical messages at loop start.

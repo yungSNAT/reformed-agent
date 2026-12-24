@@ -71,6 +71,14 @@ pub struct ObjectiveContract {
     pub waiting_reason: String,
     #[serde(default)]
     pub waiting_since: String,
+    #[serde(default = "default_objective_turn_budget")]
+    pub turn_budget: u32,
+    #[serde(default)]
+    pub turns_used: u32,
+}
+
+pub(crate) fn default_objective_turn_budget() -> u32 {
+    250
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
