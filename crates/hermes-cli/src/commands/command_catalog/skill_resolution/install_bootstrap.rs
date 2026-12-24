@@ -243,7 +243,8 @@ fn swap_skill_dir(
     backup: &std::path::Path,
     rename: impl Fn(&std::path::Path, &std::path::Path) -> std::io::Result<()>,
 ) -> Result<Option<String>, AgentError> {
-    let moved_aside = target.exists();
+    // A link whose target is gone does not exist, but it still has the name.
+    let moved_aside = target.exists() || target.is_symlink();
     if moved_aside {
         rename(target, backup)
             .map_err(|e| AgentError::Io(format!("Failed to remove existing skill dir: {}", e)))?;
@@ -258,7 +259,7 @@ fn swap_skill_dir(
         }));
     }
     Ok(moved_aside
-        .then(|| std::fs::remove_dir_all(backup))
+        .then(|| remove_skill_folder(backup))
         .and_then(Result::err)
         .map(|e| {
             format!(
@@ -266,6 +267,15 @@ fn swap_skill_dir(
                 backup.display()
             )
         }))
+}
+
+/// Deletes the skill folder `path`. If it is a link, only the link goes, never its target.
+fn remove_skill_folder(path: &Path) -> std::io::Result<()> {
+    if path.is_symlink() {
+        // Windows removes a link to a folder as a folder. Elsewhere every link is a file.
+        return std::fs::remove_dir(path).or_else(|_| std::fs::remove_file(path));
+    }
+    std::fs::remove_dir_all(path)
 }
 
 fn skill_auto_bootstrap_enabled() -> bool {

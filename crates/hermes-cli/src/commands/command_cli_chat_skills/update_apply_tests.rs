@@ -291,6 +291,17 @@ async fn a_link_counts_as_an_edit() {
     assert!(edited(&dir, &entry));
     tokio::fs::remove_dir_all(&moved).await.unwrap();
     assert!(edited(&dir, &entry));
+
+    // `--force` puts the new version in place of the link and leaves nothing else behind.
+    let shown = update(skills, &[entry], Some("--force")).await;
+    assert!(shown.contains("heron updated"), "{shown}");
+    assert!(!dir.is_symlink());
+    assert_eq!(read(dir.join("SKILL.md")).await, "# Version 2\n");
+    assert!(!tokio::fs::try_exists(&moved).await.unwrap());
+    let mut folders = tokio::fs::read_dir(skills).await.unwrap();
+    while let Some(folder) = folders.next_entry().await.unwrap() {
+        assert!(!folder.path().is_symlink(), "{:?}", folder.path());
+    }
 }
 
 #[tokio::test]

@@ -934,13 +934,19 @@ pub async fn handle_cli_skills(
                 )
             })?;
             let target = skill_dir_to_remove(&skills_dir, &skill_name)?;
-            if target.exists() {
+            let is_link = target.is_symlink();
+            if is_link || target.exists() {
+                let deleted = if is_link {
+                    "only the link"
+                } else {
+                    "everything in"
+                };
                 let question = format!(
-                    "Uninstall '{skill_name}'? This deletes everything in {}.",
+                    "Uninstall '{skill_name}'? This deletes {deleted} {}.",
                     target.display()
                 );
                 confirm_skill_removal(yes, &question)?;
-                tokio::fs::remove_dir_all(&target).await.map_err(|e| {
+                remove_skill_folder(&target).map_err(|e| {
                     hermes_core::AgentError::Io(format!("Failed to remove skill: {}", e))
                 })?;
                 let removed = record_skill_uninstall_in_hub_lock(&skills_dir, &skill_name)?;
@@ -1443,6 +1449,28 @@ mod cli_chat_skills_extra_tests {
             .await
             .unwrap();
             assert!(!tokio::fs::try_exists(&old).await.unwrap());
+
+            // Only the link goes, whether or not its target is still there.
+            let link = skills_dir.join("heron");
+            for linked_to in [outside.join("gone"), outside.clone()] {
+                tokio::fs::symlink(&linked_to, &link).await.unwrap();
+                let uninstall = |yes| {
+                    handle_cli_skills(
+                        Some("uninstall".into()),
+                        Some("heron".into()),
+                        None,
+                        false,
+                        yes,
+                        false,
+                    )
+                };
+                let err = uninstall(false).await.unwrap_err();
+                assert!(err.to_string().contains("Add --yes"), "{err}");
+                assert!(link.is_symlink());
+                uninstall(true).await.unwrap();
+                assert!(!link.is_symlink(), "{}", linked_to.display());
+                assert!(tokio::fs::try_exists(outside.join("essay")).await.unwrap());
+            }
         }
 
         std::fs::remove_dir_all(&skills_dir).unwrap();
