@@ -315,35 +315,62 @@ fn persist_atomic(
     bytes: &[u8],
     no_clobber: bool,
 ) -> Result<(), String> {
-    let write_res = (|| -> std::io::Result<()> {
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(tmp_path)?;
-        f.write_all(bytes)?;
-        f.sync_all()
-    })();
+    let write_error = |e| format!("cannot write temp STATE.md: {e}");
+    // Never remove a staging file that another writer created.
+    let mut file = fs::File::create_new(tmp_path).map_err(write_error)?;
+    let write_res = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
     if let Err(e) = write_res {
         let _ = fs::remove_file(tmp_path);
-        return Err(format!("cannot write temp STATE.md: {e}"));
+        return Err(write_error(e));
     }
     let publish_res = if no_clobber {
-        let link = fs::hard_link(tmp_path, path);
-        let _ = fs::remove_file(tmp_path);
-        link
+        #[cfg(windows)]
+        {
+            // Removing one hard link can block replacement of the other on NTFS.
+            // Move the staged file without replacing a concurrent writer's file.
+            tempfile::TempPath::try_from_path(tmp_path)
+                .and_then(|tmp| tmp.persist_noclobber(path).map_err(|e| e.error))
+        }
+        #[cfg(not(windows))]
+        {
+            let link = fs::hard_link(tmp_path, path);
+            let _ = fs::remove_file(tmp_path);
+            link
+        }
     } else {
-        rename_atomic(tmp_path, path)
+        rename_atomic(tmp_path, path).inspect_err(|_| {
+            let _ = fs::remove_file(tmp_path);
+        })
     };
-    if let Err(e) = publish_res {
-        let _ = fs::remove_file(tmp_path);
-        return Err(format!("cannot atomically persist STATE.md: {e}"));
-    }
+    publish_res.map_err(|e| format!("cannot atomically persist STATE.md: {e}"))?;
     sync_dir(path.parent().unwrap_or(Path::new(".")), true)
 }
 
 #[cfg(test)]
 mod unit_tests {
     use super::*;
+
+    #[test]
+    fn initial_publication_preserves_occupied_paths_and_allows_immediate_updates() {
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path().join(".STATE.md.tmp");
+        let target = dir.path().join("STATE.md");
+        fs::write(&tmp, "other writer").unwrap();
+        assert!(persist_atomic(&tmp, &target, b"lost", true).is_err());
+        assert_eq!(fs::read(&tmp).unwrap(), b"other writer");
+        assert!(!target.exists());
+        fs::remove_file(&tmp).unwrap();
+
+        persist_atomic(&tmp, &target, b"initial", true).unwrap();
+        persist_atomic(&tmp, &target, b"updated", false).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"updated");
+        assert!(!tmp.exists());
+
+        assert!(persist_atomic(&tmp, &target, b"late", true).is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"updated");
+        assert!(!tmp.exists());
+    }
 
     #[test]
     fn persist_atomic_reports_write_and_rename_errors_and_cleans_up() {
