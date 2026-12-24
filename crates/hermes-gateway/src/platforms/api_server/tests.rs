@@ -482,6 +482,10 @@ fn api_discovery_bodies_expose_capabilities_toolsets_and_headers() {
         .expect("tools")
         .iter()
         .any(|tool| tool == "terminal"));
+    for withheld in hermes_tools::WITHHELD_TOOLS {
+        let named = format!("\"{withheld}\"");
+        assert!(!toolsets.to_string().contains(&named), "{withheld} listed");
+    }
 
     let response =
         json_http_response(HTTP_OK, &serde_json::json!({"status": "ok"})).expect("json response");

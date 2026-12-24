@@ -1,5 +1,6 @@
 use super::{
-    validate_single_os_name, PinnedDirEntry, PinnedDirOpen, PinnedEntryKind, PinnedEntryStat,
+    is_reparse_link, validate_single_os_name, PinnedDirEntry, PinnedDirOpen, PinnedEntryKind,
+    PinnedEntryStat,
 };
 use crate::{file_identity_from_file, FileIdentity};
 use std::ffi::{OsStr, OsString};
@@ -19,13 +20,13 @@ use windows_sys::Wdk::Storage::FileSystem::{
     FILE_SYNCHRONOUS_IO_NONALERT,
 };
 use windows_sys::Win32::Foundation::{
-    ERROR_NO_MORE_FILES, HANDLE, OBJ_CASE_INSENSITIVE, STATUS_FILE_IS_A_DIRECTORY,
-    STATUS_NOT_A_DIRECTORY, STATUS_OBJECT_NAME_NOT_FOUND, STATUS_OBJECT_PATH_NOT_FOUND,
-    UNICODE_STRING,
+    ERROR_NO_MORE_FILES, HANDLE, INVALID_HANDLE_VALUE, OBJ_CASE_INSENSITIVE,
+    STATUS_FILE_IS_A_DIRECTORY, STATUS_NOT_A_DIRECTORY, STATUS_OBJECT_NAME_NOT_FOUND,
+    STATUS_OBJECT_PATH_NOT_FOUND, UNICODE_STRING,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, GetFileInformationByHandleEx,
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+    ReOpenFile, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_BOTH_DIR_INFO, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
     FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
     FILE_WRITE_DATA, SYNCHRONIZE,
@@ -35,13 +36,18 @@ use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 const DIR_ACCESS: u32 = FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
 const SHARE_ALL: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
 
-fn is_reparse(meta: &Metadata) -> bool {
-    meta.file_type().is_symlink() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+fn has_reparse_attribute(meta: &Metadata) -> bool {
+    (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
 }
 
-fn ensure_non_reparse_dir(handle: &File) -> io::Result<FileIdentity> {
+/// As [`is_reparse_link`] for an open handle, where `is_symlink` is true for every name surrogate.
+fn is_link(meta: &Metadata, tree: bool) -> bool {
+    meta.file_type().is_symlink() || (!tree && has_reparse_attribute(meta))
+}
+
+fn ensure_real_dir(handle: &File, tree: bool) -> io::Result<FileIdentity> {
     let meta = handle.metadata()?;
-    if is_reparse(&meta) || !meta.is_dir() {
+    if is_link(&meta, tree) || !meta.is_dir() {
         return Err(io::Error::new(
             ErrorKind::InvalidInput,
             "target is not a real directory",
@@ -51,28 +57,49 @@ fn ensure_non_reparse_dir(handle: &File) -> io::Result<FileIdentity> {
         .ok_or_else(|| io::Error::other("pinned directory identity unavailable"))
 }
 
-fn classify_dir_handle(handle: File) -> PinnedDirOpen {
-    if handle.metadata().is_ok_and(|meta| is_reparse(&meta)) {
+fn classify_dir_handle(handle: File, tree: bool) -> PinnedDirOpen {
+    if handle.metadata().is_ok_and(|meta| is_link(&meta, tree)) {
         return PinnedDirOpen::Link;
     }
-    match ensure_non_reparse_dir(&handle) {
+    match ensure_real_dir(&handle, tree) {
         Ok(identity) => PinnedDirOpen::Opened(PinnedDir {
             handle,
             _identity: identity,
+            tree,
         }),
         Err(err) => PinnedDirOpen::Other(err),
     }
 }
 
-fn ensure_non_reparse_regular_file(file: &File) -> io::Result<()> {
+fn ensure_real_file(file: &File, tree: bool) -> io::Result<()> {
     let meta = file.metadata()?;
-    if is_reparse(&meta) || !meta.is_file() {
+    if is_link(&meta, tree) || !meta.is_file() {
         return Err(io::Error::new(
             ErrorKind::InvalidInput,
             "pinned target is not a regular file",
         ));
     }
     Ok(())
+}
+
+/// Reopen `file` through the filter that owns its reparse tag. The first handle bypasses that
+/// filter, so it would read the raw data of a cloud placeholder or deduplicated file.
+fn reopen_contents(file: &File, access: u32) -> io::Result<File> {
+    // SAFETY: `file` is an open handle, and the call takes no pointers.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let raw = unsafe { ReOpenFile(file.as_raw_handle(), access, SHARE_ALL, 0) };
+    if raw == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `ReOpenFile` succeeded and returned a new owned handle.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let reopened = File::from(unsafe { OwnedHandle::from_raw_handle(raw.cast()) });
+    // A link's tag may have replaced the one checked on the first handle.
+    file_identity_from_file(file)
+        .zip(file_identity_from_file(&reopened))
+        .filter(|(first, second)| first.same_file(second))
+        .map(|_| reopened)
+        .ok_or_else(|| io::Error::other("pinned file changed while it was opened"))
 }
 
 fn nt_open_result(status: i32, out_handle: HANDLE) -> io::Result<Option<File>> {
@@ -182,12 +209,18 @@ fn read_i64(bytes: &[u8], at: usize) -> io::Result<i64> {
     Ok(i64::from_ne_bytes(raw))
 }
 
-fn parse_dir_records(bytes: &[u8], entries: &mut Vec<PinnedEntryStat>) -> io::Result<()> {
+fn parse_dir_records(
+    bytes: &[u8],
+    entries: &mut Vec<PinnedEntryStat>,
+    tree: bool,
+) -> io::Result<()> {
     type Info = FILE_ID_BOTH_DIR_INFO;
     let mut at = 0usize;
     loop {
         let next = read_u32(bytes, at + offset_of!(Info, NextEntryOffset))?;
         let attrs = read_u32(bytes, at + offset_of!(Info, FileAttributes))?;
+        // For a reparse point this field holds the tag.
+        let reparse_tag = read_u32(bytes, at + offset_of!(Info, EaSize))?;
         let end_of_file = read_i64(bytes, at + offset_of!(Info, EndOfFile))?;
         let last_write = read_i64(bytes, at + offset_of!(Info, LastWriteTime))?;
         let name_len = read_u32(bytes, at + offset_of!(Info, FileNameLength))? as usize;
@@ -198,7 +231,7 @@ fn parse_dir_records(bytes: &[u8], entries: &mut Vec<PinnedEntryStat>) -> io::Re
             .map(|&pair| u16::from_ne_bytes(pair))
             .collect();
         if name != [0x2e] && name != [0x2e, 0x2e] {
-            let is_link = (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+            let is_link = is_reparse_link(attrs, reparse_tag, tree);
             let (kind, len, modified) = if is_link {
                 (PinnedEntryKind::Other, 0, None)
             } else if (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0 {
@@ -236,11 +269,17 @@ fn finish_dir_enum<T>(entries: Vec<T>, err: io::Error) -> io::Result<Vec<T>> {
 pub struct PinnedDir {
     handle: File,
     _identity: FileIdentity,
+    /// Opened by `open_tree`, or from a folder that was.
+    tree: bool,
 }
 
 impl PinnedDir {
     pub fn open_existing(path: &Path) -> io::Result<Option<Self>> {
-        match Self::open_path(path) {
+        Self::open_root(path, false)
+    }
+
+    pub(super) fn open_root(path: &Path, tree: bool) -> io::Result<Option<Self>> {
+        match Self::open_path(path, tree) {
             PinnedDirOpen::Opened(dir) => Ok(Some(dir)),
             PinnedDirOpen::Missing => Ok(None),
             PinnedDirOpen::Link => Err(io::Error::new(
@@ -251,14 +290,14 @@ impl PinnedDir {
         }
     }
 
-    fn open_path(path: &Path) -> PinnedDirOpen {
+    fn open_path(path: &Path, tree: bool) -> PinnedDirOpen {
         match OpenOptions::new()
             .access_mode(DIR_ACCESS)
             .share_mode(SHARE_ALL)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)
         {
-            Ok(handle) => classify_dir_handle(handle),
+            Ok(handle) => classify_dir_handle(handle, tree),
             Err(err) if err.kind() == ErrorKind::NotFound => PinnedDirOpen::Missing,
             Err(err) => PinnedDirOpen::Other(err),
         }
@@ -274,16 +313,17 @@ impl PinnedDir {
         else {
             return Ok(None);
         };
-        let identity = ensure_non_reparse_dir(&handle)?;
+        let identity = ensure_real_dir(&handle, self.tree)?;
         Ok(Some(Self {
             handle,
             _identity: identity,
+            tree: self.tree,
         }))
     }
 
     pub fn open_child_dir_checked(&self, name: &OsStr) -> PinnedDirOpen {
         match nt_open_relative(&self.handle, Some(name), DIR_ACCESS, 0) {
-            Ok(Some(handle)) => classify_dir_handle(handle),
+            Ok(Some(handle)) => classify_dir_handle(handle, self.tree),
             Ok(None) => PinnedDirOpen::Missing,
             Err(err) => PinnedDirOpen::Other(err),
         }
@@ -300,7 +340,7 @@ impl PinnedDir {
         else {
             return Ok(None);
         };
-        ensure_non_reparse_regular_file(&file)?;
+        ensure_real_file(&file, self.tree)?;
         file.lock()?;
         Ok(Some(file))
     }
@@ -340,17 +380,20 @@ impl PinnedDir {
             }
             class = FileIdBothDirectoryInfo;
             let bytes: Vec<u8> = buf.iter().flat_map(|w| w.to_ne_bytes()).collect();
-            parse_dir_records(&bytes, &mut entries)?;
+            parse_dir_records(&bytes, &mut entries, self.tree)?;
         }
     }
 
-    /// Open one regular file relative to this directory without following reparse points.
+    /// Open one regular file relative to this directory without following links.
     pub fn open_regular_file(&self, name: &OsStr) -> io::Result<File> {
         let access = FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
         let file = nt_open_relative(&self.handle, Some(name), access, FILE_NON_DIRECTORY_FILE)?
             .ok_or_else(|| io::Error::new(ErrorKind::NotFound, "entry disappeared"))?;
-        ensure_non_reparse_regular_file(&file)?;
-        Ok(file)
+        ensure_real_file(&file, self.tree)?;
+        if !has_reparse_attribute(&file.metadata()?) {
+            return Ok(file);
+        }
+        reopen_contents(&file, access)
     }
 }
 

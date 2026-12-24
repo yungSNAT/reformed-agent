@@ -50,7 +50,7 @@ export NOTION_API_TOKEN=$NOTION_API_KEY      # ntn reads NOTION_API_TOKEN
 export NOTION_KEYRING=0                       # don't try to use the OS keychain
 ```
 
-Add those exports to your shell profile (or to `${HERMES_HOME:-~/.hermes}/.env`) so every session inherits them.
+Add those exports to your shell profile so every session inherits them. Also list `NOTION_API_KEY` and `NOTION_API_TOKEN` in `terminal.env_passthrough` in `config.yaml` and restart.
 
 ### 3. Choose path at runtime
 

@@ -22,6 +22,7 @@ use async_trait::async_trait;
 use indexmap::IndexMap;
 use serde_json::{json, Value};
 
+use crate::cloud_guard::client_for;
 use hermes_config::managed_gateway::{
     resolve_managed_tool_gateway, resolve_openai_audio_api_key, ManagedToolGatewayConfig,
     ResolveOptions,
@@ -371,12 +372,18 @@ impl ToolHandler for TranscriptionHandler {
                     )
                 })?;
 
+        let client = client_for(
+            "Transcription",
+            &request.endpoint,
+            &[&request.model],
+            &reqwest::Client::new(),
+            None,
+        )?;
         let bytes = tokio::fs::read(path)
             .await
             .map_err(|e| ToolError::ExecutionFailed(format!("Cannot read audio file: {e}")))?;
 
         let fmt = audio_extension_format(path);
-        let client = reqwest::Client::new();
         let part = reqwest::multipart::Part::bytes(bytes)
             .file_name(format!("audio.{fmt}"))
             .mime_str(&format!("audio/{fmt}"))

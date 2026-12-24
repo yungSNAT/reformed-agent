@@ -294,6 +294,7 @@ impl Gateway {
                 .await,
             browser,
             session_generation: Some(generation.clone()),
+            background_session: None,
             platform: incoming.platform.clone(),
             chat_id: incoming.chat_id.clone(),
             thread_id: incoming.thread_id.clone(),
@@ -798,9 +799,15 @@ impl Gateway {
         } else {
             vec![Message::user(trimmed)]
         };
-        let runtime_context = self
+        let mut runtime_context = self
             .build_runtime_context(incoming, session_key, browser, generation)
             .await;
+        // Saved under the chat's key, this run would replace the chat's history.
+        runtime_context.background_session = Some(if isolated_context {
+            String::new()
+        } else {
+            task_id
+        });
         tokio::spawn(async move {
             let result = if let Some(handler) = context_handler {
                 handler(original_messages, runtime_context).await
@@ -1075,14 +1082,12 @@ impl Gateway {
         let (without_media, media_files) = extract_media_markers(text);
         let (cleaned, images) = extract_inline_images(&without_media);
         if images.is_empty() && media_files.is_empty() {
-            if without_media == text {
-                return Self::send_adapter_text_with_options(
-                    &adapter, chat_id, text, parse_mode, options,
-                )
-                .await;
-            }
             return Self::send_adapter_text_with_options(
-                &adapter, chat_id, &cleaned, parse_mode, options,
+                &adapter,
+                chat_id,
+                &without_media,
+                parse_mode,
+                options,
             )
             .await;
         }

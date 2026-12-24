@@ -88,18 +88,23 @@ pub(crate) enum HandleKind {
     LinkOrDir,
 }
 
-/// Sorts a handle by its file attributes and reparse tag. Only name-surrogate
-/// tags (`IsReparseTagNameSurrogate`) redirect to another file.
+/// Whether a reparse tag redirects to another file (`IsReparseTagNameSurrogate`).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn is_name_surrogate(reparse_tag: u32) -> bool {
+    const NAME_SURROGATE_BIT: u32 = 0x2000_0000;
+    reparse_tag & NAME_SURROGATE_BIT != 0
+}
+
+/// Sorts a handle by its file attributes and reparse tag.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn handle_kind(attributes: u32, reparse_tag: u32) -> HandleKind {
     const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-    const NAME_SURROGATE_BIT: u32 = 0x2000_0000;
     if attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
         HandleKind::LinkOrDir
     } else if attributes & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
         HandleKind::Regular
-    } else if reparse_tag & NAME_SURROGATE_BIT != 0 {
+    } else if is_name_surrogate(reparse_tag) {
         HandleKind::LinkOrDir
     } else {
         HandleKind::OtherReparse
