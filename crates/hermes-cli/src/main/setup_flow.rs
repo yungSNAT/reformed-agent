@@ -1,29 +1,3 @@
-// Windows known folders ignore HOME. Keep test discovery inside the fixture.
-#[cfg(all(test, windows))]
-fn setup_homes() -> Vec<PathBuf> {
-    hermes_config::paths::env_home_dir().into_iter().collect()
-}
-
-#[cfg(not(all(test, windows)))]
-fn setup_homes() -> Vec<PathBuf> {
-    hermes_config::paths::account_home_dirs()
-}
-
-/// Where earlier installs keep their `.env` file, in each of `homes`.
-fn older_env_files(homes: &[PathBuf]) -> Vec<PathBuf> {
-    homes
-        .iter()
-        .flat_map(|home| {
-            [
-                "Documents/Projects/hermes-agent/.env",
-                "Projects/hermes-agent/.env",
-                "Documents/Projects/hermes-agent-python/.env",
-            ]
-            .map(|file| home.join(file))
-        })
-        .collect()
-}
-
 fn discover_setup_env_sources() -> Vec<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
 
@@ -53,6 +27,32 @@ fn discover_setup_env_sources() -> Vec<PathBuf> {
         .into_iter()
         .filter(|p| p.is_file())
         .filter(|p| seen.insert(p.clone()))
+        .collect()
+}
+
+// Windows known folders ignore HOME. Keep test discovery inside the fixture.
+#[cfg(all(test, windows))]
+fn setup_homes() -> Vec<PathBuf> {
+    hermes_config::paths::env_home_dir().into_iter().collect()
+}
+
+#[cfg(not(all(test, windows)))]
+fn setup_homes() -> Vec<PathBuf> {
+    hermes_config::paths::account_home_dirs()
+}
+
+/// Where earlier installs keep their `.env` file, in each of `homes`.
+fn older_env_files(homes: &[PathBuf]) -> Vec<PathBuf> {
+    homes
+        .iter()
+        .flat_map(|home| {
+            [
+                "Documents/Projects/hermes-agent/.env",
+                "Projects/hermes-agent/.env",
+                "Documents/Projects/hermes-agent-python/.env",
+            ]
+            .map(|file| home.join(file))
+        })
         .collect()
 }
 
