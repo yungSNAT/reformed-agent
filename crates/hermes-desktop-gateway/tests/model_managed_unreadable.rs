@@ -250,27 +250,25 @@ fn a_managed_env_or_config_yaml_that_cannot_be_read_refuses_the_save_and_the_dis
         }
     }
 
-    // Rewritten to set the key under `kimi`, the runtime name of `kimi-coding`, which a
-    // `kimi-coding` turn reads: a save for `kimi-coding` is refused.
-    let (reply, home_env) = after_rewrite(
-        &runtime,
-        &yaml,
-        (
-            "max_turns: 5\n",
-            "llm_providers:\n  kimi:\n    api_key: corp-key\n",
-        ),
-        (
-            "model.save_key",
-            json!({"slug": "kimi-coding", "api_key": "user-key"}),
-        ),
-    );
-    assert_refused(
-        "applied naming the runtime name",
-        &reply,
-        &home_env,
-        "config.yaml",
-    );
-    reset(managed.path());
+    // Rewritten to set the key under another name that the slug's turn reads: `kimi`, the runtime
+    // name of `kimi-coding`, or another spelling of MiniMax China. A save for the slug is refused.
+    for (name, slug) in [("kimi", "kimi-coding"), ("MiniMax-China", "minimax-cn")] {
+        let now = format!("llm_providers:\n  {name}:\n    api_key: corp-key\n");
+        let save = json!({"slug": slug, "api_key": "user-key"});
+        let (reply, home_env) = after_rewrite(
+            &runtime,
+            &yaml,
+            ("max_turns: 5\n", &now),
+            ("model.save_key", save),
+        );
+        assert_refused(
+            &format!("applied naming {name}, {slug}"),
+            &reply,
+            &home_env,
+            "config.yaml",
+        );
+        reset(managed.path());
+    }
 
     // Rewritten to take the key from the provider's own variable: the save still goes through.
     let [save, _] = methods();
