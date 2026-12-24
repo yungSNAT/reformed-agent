@@ -160,10 +160,7 @@ async fn run_doctor(
     }));
 
     let env_path = config_dir.join(".env");
-    let project_env = std::env::current_dir()
-        .ok()
-        .map(|p| p.join(".env"))
-        .filter(|p| p.exists());
+    let project_env = hermes_config::loader::project_env_path(&config_dir);
     let env_ok = env_path.exists() || project_env.is_some();
     print!("~/.hermes/.env... ");
     if env_path.exists() {
@@ -195,7 +192,6 @@ async fn run_doctor(
     }));
 
     let env_file = config_dir.join(".env");
-    let project_env_file = std::env::current_dir().ok().map(|p| p.join(".env"));
     let has_key = |key: &str| -> bool {
         std::env::var(key)
             .ok()
@@ -203,7 +199,7 @@ async fn run_doctor(
             || read_env_key(&env_file, key)
                 .map(|v| !v.trim().is_empty())
                 .unwrap_or(false)
-            || project_env_file
+            || project_env
                 .as_ref()
                 .and_then(|p| read_env_key(p, key))
                 .map(|v| !v.trim().is_empty())

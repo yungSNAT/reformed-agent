@@ -68,7 +68,7 @@ Receive:  &#123;"status": "success", "result": &lt;value>&#125;
 
 ## Python Helper
 
-Use this inside execute_code tool calls:
+Save this in a Python script and run it with the `terminal` tool:
 
     import socket, json
 

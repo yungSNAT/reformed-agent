@@ -334,3 +334,25 @@ async fn x_search_refuses_invalid_input_before_any_request() {
 
 #[path = "x_search_transport_tests.rs"]
 mod transport;
+
+#[test]
+fn x_search_stays_on_this_computer_when_the_cloud_is_forbidden() {
+    use crate::cloud_guard::tests::{assert_refused, stand_in, with_cloud_forbidden, ELSEWHERE};
+    with_cloud_forbidden(&[], async {
+        let elsewhere = XaiVideoCredentials {
+            api_key: "fixture".into(),
+            base_url: ELSEWHERE.into(),
+            source: "env".into(),
+        };
+        let settings = settings("x_search: {retries: 0}");
+        let search = XSearchHandler::new(Ok(elsewhere), settings);
+        assert_refused(search.execute(json!({"query": "private"})).await);
+
+        let server = stand_in(json!({"output_text": "found"})).await;
+        let answer = handler(&server, "x_search: {retries: 0}")
+            .execute(json!({"query": "private"}))
+            .await
+            .unwrap();
+        assert!(answer.contains("found"), "{answer}");
+    });
+}

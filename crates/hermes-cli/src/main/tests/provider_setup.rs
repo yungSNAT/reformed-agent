@@ -604,6 +604,195 @@
         assert!(telegram.is_user_allowed("42"));
     }
 
+    fn load_gateway_yaml(yaml: &str) -> GatewayConfig {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join("config.yaml");
+        std::fs::write(&path, yaml).expect("write config");
+        load_user_config_file(&path).expect("load config")
+    }
+
+    fn group_mode_from_yaml(platform: &str, yaml: &str) -> GroupAccessMode {
+        build_gateway_platform_access_policies_with_lookup(&load_gateway_yaml(yaml), |_| None)
+            .get(platform)
+            .expect("platform policy")
+            .group_mode
+    }
+
+    /// Adapters that leave the group default to the gateway.
+    const GROUP_DEFAULT_PLATFORMS: [&str; 7] = [
+        "telegram",
+        "dingtalk",
+        "wecom_callback",
+        "irc",
+        "google_chat",
+        "whatsapp_cloud",
+        "line",
+    ];
+
+    #[test]
+    fn group_messages_are_denied_until_someone_is_allowed() {
+        for platform in GROUP_DEFAULT_PLATFORMS {
+            for (settings, expected) in [
+                ("", GroupAccessMode::Allowlist),
+                (", group_policy: strange", GroupAccessMode::Allowlist),
+                (", ignored_threads: [31]", GroupAccessMode::Allowlist),
+                (", group_policy: open", GroupAccessMode::Open),
+                (", allowed_channels: ['-100']", GroupAccessMode::Open),
+                (
+                    ", allowed_users: [' '], allowed_channels: ['-100']",
+                    GroupAccessMode::Allowlist,
+                ),
+            ] {
+                let yaml = format!("platforms: {{{platform}: {{enabled: true{settings}}}}}");
+                assert_eq!(group_mode_from_yaml(platform, &yaml), expected, "{yaml}");
+            }
+        }
+        for platform in ["telegram", "dingtalk"] {
+            let yaml =
+                format!("platforms: {{{platform}: {{enabled: true, allowed_chats: [-100]}}}}");
+            assert_eq!(
+                group_mode_from_yaml(platform, &yaml),
+                GroupAccessMode::Open,
+                "{yaml}"
+            );
+        }
+    }
+
+    #[test]
+    fn group_policy_is_read_from_the_block_that_holds_the_platform_settings() {
+        for prefix in ["platforms: {telegram: ", "{telegram: "] {
+            let block = |settings: &str| {
+                format!("{prefix}{{enabled: true, require_mention: true{settings}}}}}")
+            };
+            assert_eq!(
+                group_mode_from_yaml("telegram", &block("")),
+                GroupAccessMode::Allowlist
+            );
+            let open = block(", group_policy: open");
+            assert_eq!(
+                group_mode_from_yaml("telegram", &open),
+                GroupAccessMode::Open
+            );
+            assert_eq!(
+                load_gateway_yaml(&open).platforms["telegram"].require_mention,
+                Some(true)
+            );
+        }
+
+        // A `platforms` entry replaces a root-level block of the same name.
+        let mixed = "telegram: {require_mention: true}\n\
+                     platforms: {telegram: {enabled: true, group_policy: open}}";
+        assert_eq!(
+            group_mode_from_yaml("telegram", mixed),
+            GroupAccessMode::Open
+        );
+        assert_eq!(
+            load_gateway_yaml(mixed).platforms["telegram"].require_mention,
+            None
+        );
+
+        // Settings under a nested `extra` or under `gateway.platforms` are not read.
+        for nested in [
+            "platforms: {telegram: {enabled: true, extra: {group_policy: open}}}",
+            "platforms: {telegram: {enabled: true}}\n\
+             gateway: {platforms: {telegram: {extra: {group_policy: open}}}}",
+        ] {
+            assert_eq!(
+                group_mode_from_yaml("telegram", nested),
+                GroupAccessMode::Allowlist,
+                "{nested}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn group_strangers_are_ignored_until_the_config_admits_them() {
+        for platform in GROUP_DEFAULT_PLATFORMS {
+            for (settings, listed_answered, stranger_answered) in [
+                ("", false, false),
+                (", allow_from: [123456789]", true, false),
+                (", group_policy: open", true, true),
+            ] {
+                let yaml = format!("platforms: {{{platform}: {{enabled: true{settings}}}}}");
+                let config = load_gateway_yaml(&yaml);
+                let gateway = Gateway::new(
+                    Arc::new(SessionManager::new(SessionConfig::default())),
+                    build_gateway_dm_manager_with_lookup(&config, |_| None),
+                    RuntimeGatewayConfig::default(),
+                );
+                gateway
+                    .set_platform_access_policies(
+                        build_gateway_platform_access_policies_with_lookup(&config, |_| None),
+                    )
+                    .await;
+
+                for (user, answered) in [
+                    ("123456789", listed_answered),
+                    ("987654321", stranger_answered),
+                ] {
+                    let chat = format!("group-of-{user}");
+                    for text in ["hello group", "/approve"] {
+                        // With no handler or adapter, starting a turn or replying is an error.
+                        let result = gateway
+                            .route_message(&hermes_gateway::gateway::IncomingMessage {
+                                platform: platform.to_string(),
+                                chat_id: chat.clone(),
+                                user_id: user.to_string(),
+                                text: text.to_string(),
+                                message_id: None,
+                                thread_id: None,
+                                is_dm: false,
+                            })
+                            .await;
+                        assert_eq!(result.is_err(), answered, "{yaml} {user} {text}");
+                    }
+                    assert_eq!(
+                        gateway.session_transcript_len(platform, &chat, user).await,
+                        usize::from(answered),
+                        "{yaml} {user}"
+                    );
+                }
+                // `allow_from` also admits the listed user to direct messages.
+                assert_eq!(
+                    gateway.is_user_authorized("123456789", platform).await,
+                    settings.contains("allow_from"),
+                    "{yaml}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_discord_user_list_replaces_the_one_of_a_lower_file() {
+        for (above, allowed) in [
+            ("allowed_users: [high]", "high"),
+            ("allow_from: [high]", "high"),
+            ("allowed_users: []", "low"),
+            ("allow_from: []", "low"),
+        ] {
+            for below in ["allow_from: [low]", "allowed_users: [low]"] {
+                let home = tempfile::tempdir().unwrap();
+                for (name, users) in [("config.yaml", below), ("cli-config.yaml", above)] {
+                    let text = format!("platforms: {{discord: {{enabled: true, {users}}}}}");
+                    std::fs::write(home.path().join(name), text).unwrap();
+                }
+                let config =
+                    hermes_config::loader::load_config_files(home.path(), |_, err| Err(err))
+                        .unwrap();
+                let policies = build_gateway_platform_access_policies_with_lookup(&config, |_| None);
+                let discord = &policies["discord"];
+                assert_eq!(discord.group_mode, GroupAccessMode::Allowlist);
+                for user in ["low", "high"] {
+                    assert_eq!(
+                        discord.is_user_allowed(user),
+                        user == allowed,
+                        "{user}: {below}, then {above}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn gateway_allowlist_startup_warning_matches_env_contract() {
         let env_lookup = |pairs: &[(&str, &str)]| {

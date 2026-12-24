@@ -1302,13 +1302,18 @@ pub async fn handle_cli_sessions(
                     "Missing session ID. Usage: hermes sessions delete --id <id>".into(),
                 )
             })?;
-            let Some(resolved) = resolve_unique_session_snapshot(&sessions_dir, &session_id)?
-            else {
-                println!("Session '{}' not found.", session_id);
-                return Ok(());
+            let store = SessionPersistence::new(&home);
+            let resolved_id = match resolve_unique_session_snapshot(&sessions_dir, &session_id)? {
+                Some(snapshot) => snapshot.id,
+                // Conversations held through the gateway have no snapshot, only rows in sessions.db.
+                None if store.has_session(&session_id)? => session_id,
+                None => {
+                    println!("Session '{}' not found.", session_id);
+                    return Ok(());
+                }
             };
             if !prompt_session_confirmation(
-                &format!("Delete session '{}'? This cannot be undone.", resolved.id),
+                &format!("Delete session '{}'? This cannot be undone.", resolved_id),
                 yes,
             ) {
                 println!("Cancelled.");
@@ -1318,12 +1323,11 @@ pub async fn handle_cli_sessions(
             // find it. The store goes first, so a failure leaves the snapshot
             // that lets the user run the command again. The desktop's prompts recorded for the
             // session go with it.
-            let home = hermes_config::hermes_home();
-            hermes_desktop_gateway::chat::forget_admissions(&home, &resolved.id)
+            hermes_desktop_gateway::chat::forget_admissions(&home, &resolved_id)
                 .map_err(hermes_core::AgentError::Io)?;
-            SessionPersistence::new(home).delete_session(&resolved.id)?;
-            let deleted = delete_session_snapshot_by_query(&sessions_dir, &resolved.id)?
-                .unwrap_or_else(|| resolved.id.clone());
+            store.delete_session(&resolved_id)?;
+            let deleted = delete_session_snapshot_by_query(&sessions_dir, &resolved_id)?
+                .unwrap_or(resolved_id);
             println!("Deleted session '{}'.", deleted);
         }
         "stats" => {

@@ -148,6 +148,37 @@ async fn multiline_ehlo_delivers_a_multipart_file() {
 }
 
 #[tokio::test]
+async fn a_caption_and_file_name_cannot_add_headers() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let adapter = adapter(listener.local_addr().unwrap().port());
+    let temp = tempfile::tempdir().unwrap();
+    // U+0085 is a control character that every file system here accepts in a name.
+    let file = temp.path().join("café\u{85}1.txt");
+    std::fs::write(&file, b"fixture").unwrap();
+    // A mail bridge on this computer is used without TLS, whatever it offers.
+    let server = tokio::spawn(smtp_exchange(
+        listener,
+        "250-fixture\r\n250 STARTTLS\r\n",
+        "250 Queued\r\n",
+    ));
+    let caption = "Résumé\r\nBcc: other@example.invalid";
+    let sent = adapter
+        .send_file(RECIPIENT, file.to_str().unwrap(), Some(caption))
+        .await;
+    let message = server.await.unwrap();
+    sent.unwrap();
+    let (headers, body) = message.split_once("\r\n\r\n").unwrap();
+    assert!(headers.contains("\r\nSubject: Résumé  Bcc: other@example.invalid\r\n"));
+    assert!(body.contains("; name=\"café_1.txt\"\r\n"));
+    assert!(body.contains("; filename=\"café_1.txt\"\r\n"));
+}
+
+#[test]
+fn a_file_name_cannot_end_its_quoted_header_value() {
+    assert_eq!(quotable_file_name("a\"b\\c\r\nd é.txt"), "a_b_c__d é.txt");
+}
+
+#[tokio::test]
 async fn data_rejection_is_reported_to_the_email_sender() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let adapter = adapter(listener.local_addr().unwrap().port());

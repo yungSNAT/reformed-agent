@@ -50,7 +50,7 @@ Receive:  {"status": "success", "result": <value>}
 
 ## Python Helper
 
-Use this inside execute_code tool calls:
+Save this in a Python script and run it with the `terminal` tool:
 
     import socket, json
 

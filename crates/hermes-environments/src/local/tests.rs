@@ -5,7 +5,7 @@ use tempfile::tempdir;
 
 static ENV_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-fn lock_env() -> std::sync::MutexGuard<'static, ()> {
+pub(crate) fn lock_env() -> std::sync::MutexGuard<'static, ()> {
     ENV_TEST_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -1178,6 +1178,125 @@ fn test_execute_command_cleans_profile_reintroduced_blocked_vars() {
     assert_eq!(output.stdout, "|ok");
 }
 
+/// Runs `command` in each login shell (a missing one falls back to the other) after an init file
+/// that exports `exports`, and returns the standard output of each.
+#[cfg(unix)]
+fn outputs_after_init_file(exports: &str, passthrough: &[&str], command: &str) -> [String; 2] {
+    let td = tempdir().unwrap();
+    let profile = td.path().join(".profile");
+    std::fs::write(&profile, format!("export {exports}\n")).unwrap();
+    ["bash", "zsh"].map(|shell| {
+        let _shell = EnvGuard::set("SHELL", shell);
+        let backend = LocalBackend::new_with_shell_init(
+            10,
+            1_048_576,
+            vec![profile.to_string_lossy().to_string()],
+            false,
+            passthrough.iter().map(|name| name.to_string()).collect(),
+        );
+        let output = block_on(backend.execute_command(command, None, None, false, false)).unwrap();
+        assert_eq!(output.exit_code, 0, "{shell}: {}", output.stderr);
+        output.stdout
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn terminal_strips_pattern_names_an_init_file_exports() {
+    let _lock = lock_env();
+    let exports = "HF_TOKEN=profile SSH_AUTH_SOCK=sock AWS_SESSION_TOKEN=aws";
+    let command = "printf '%s|%s|%s' \"${HF_TOKEN:-}\" \"$SSH_AUTH_SOCK\" \"$AWS_SESSION_TOKEN\"";
+    for stdout in outputs_after_init_file(exports, &[], command) {
+        assert_eq!(stdout, "|sock|aws");
+    }
+    for stdout in outputs_after_init_file(exports, &["HF_TOKEN"], command) {
+        assert_eq!(stdout, "profile|sock|aws");
+    }
+    let _forced = EnvGuard::set("_HERMES_FORCE_HF_TOKEN", "forced");
+    for stdout in outputs_after_init_file(exports, &[], command) {
+        assert_eq!(stdout, "profile|sock|aws");
+    }
+}
+
+/// The in-shell clean-up and `should_strip_subprocess_env` agree on each name.
+#[cfg(unix)]
+#[test]
+fn shell_pattern_agrees_with_the_rust_pattern() {
+    let _lock = lock_env();
+    let names = [
+        "PROBE_API_KEY",
+        "PROBE_APIKEY",
+        "PROBE_KEY_B64",
+        "PROBE_KEYS",
+        "PROBE_TOKEN",
+        "PROBE_TOKENS",
+        "PROBE_TOKEN_",
+        "PROBE_CLIENT_SECRET",
+        "PROBEPASSWORD",
+        "PROBE_PASSWD",
+        "PROBE_PASSPHRASE",
+        "PROBE_CREDENTIAL",
+        "PROBE_CREDENTIALS_JSON",
+        "PROBE_PAT",
+        "PROBE_PATTERN",
+        "PROBE_PASS",
+        "PROBE_PASS_COUNT",
+        "PROBE_AUTH",
+        "PROBE_AUTH_SOCK",
+        "PROBE_AUTHORIZATION",
+        "PROBE_COOKIE",
+        "PROBE_PWD",
+        "PROBE_TOKEN_PATH",
+        "PROBE_KEY_FILE",
+        "PROBE_KEY_DIR",
+        "PROBE_TOKEN_ENV",
+        "PROBE_TOKEN_URL",
+        "PROBE_KEY_ID",
+        "PROBE_TOKEN_ENDPOINT",
+        "PROBE_TOKEN_TYPE",
+        "PROBE_TOKEN_SECONDS",
+        "PROBE_TOKEN_STDOUT",
+        "PROBE_TOKEN_EXPIRES_AT",
+        "PROBE_TOKEN_EXPIRES_IN",
+        "Probe_Token",
+        "GIT_CONFIG_KEY_7",
+        "GIT_CONFIG_KEY_",
+        "HERMES_SESSION_KEY",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SECURITY_TOKEN",
+        "HERMES_CUSTOM_TTS_AUTH_HEADER",
+        "HERMES_TOKEN_STORE_CREDENTIAL_STORE",
+    ];
+    let exports = names.map(|name| format!("{name}=x")).join(" ");
+    for stdout in outputs_after_init_file(&exports, &[], "env") {
+        for name in names {
+            let seen = stdout.lines().any(|line| line == format!("{name}=x"));
+            assert_eq!(seen, !should_strip_subprocess_env(name), "{name}");
+        }
+    }
+}
+
+/// Windows ignores the case of a name, so a mixed-case credential is withheld too, and passes
+/// when the list has it in the same case.
+#[cfg(windows)]
+#[test]
+fn a_mixed_case_credential_name_is_withheld_on_windows() {
+    let _lock = lock_env();
+    let _token = EnvGuard::set("Mixed_Case_Probe_Token", "fixture");
+    for (passthrough, withheld) in [
+        (Vec::new(), true),
+        (vec!["Mixed_Case_Probe_Token".to_owned()], false),
+    ] {
+        let mut cmd = TokioCommand::new("true");
+        scrub_subprocess_env(&mut cmd, &passthrough);
+        let removed = cmd
+            .as_std()
+            .get_envs()
+            .any(|(key, value)| key == "Mixed_Case_Probe_Token" && value.is_none());
+        assert_eq!(removed, withheld, "{passthrough:?}");
+    }
+}
+
 // PATH normalisation runs only on Unix; Windows keeps the inherited PATH.
 #[cfg(unix)]
 #[test]
@@ -1440,6 +1559,49 @@ pub(super) fn child_passed(mut cmd: std::process::Command) -> bool {
 /// passed.
 fn passes_in_child(test: &str, envs: &[(std::ffi::OsString, std::ffi::OsString)]) -> bool {
     child_passed(child_test_command(test, envs))
+}
+
+/// Collects the message of every event.
+struct Messages(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+impl tracing::field::Visit for Messages {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" {
+            self.0.lock().unwrap().push(format!("{value:?}"));
+        }
+    }
+}
+
+impl tracing::Subscriber for Messages {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        event.record(&mut Messages(self.0.clone()));
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+#[test]
+fn a_name_withheld_from_the_terminal_by_pattern_is_logged() {
+    let _lock = lock_env();
+    let _probe = EnvGuard::set("SCRUB_PROBE_TOKEN", "fixture");
+    let messages = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    tracing::subscriber::with_default(Messages(messages.clone()), || {
+        scrub_subprocess_env(&mut TokioCommand::new("true"), &[]);
+    });
+    let messages = messages.lock().unwrap();
+    let about = messages
+        .iter()
+        .filter(|line| line.contains("SCRUB_PROBE_TOKEN is not passed"))
+        .count();
+    assert_eq!(about, 1, "{messages:?}");
 }
 
 #[test]

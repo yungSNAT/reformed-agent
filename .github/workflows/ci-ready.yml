@@ -26,6 +26,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       rust_changed: ${{ steps.classify.outputs.rust_changed }}
+      cross_build: ${{ steps.classify.outputs.cross_build }}
       release_sensitive: ${{ steps.classify.outputs.release_sensitive }}
       desktop_gateway: ${{ steps.classify.outputs.desktop_gateway }}
       macos_desktop_gateway: ${{ steps.classify.outputs.macos_desktop_gateway }}
@@ -46,6 +47,7 @@ jobs:
           emit_all_true() {
             {
               echo "rust_changed=true"
+              echo "cross_build=true"
               echo "release_sensitive=true"
               echo "desktop_gateway=true"
               echo "macos_desktop_gateway=true"
@@ -66,6 +68,7 @@ jobs:
           fi
 
           rust_changed=false
+          cross_build=false
           release_sensitive=false
           desktop_gateway=false
           macos_desktop_gateway=false
@@ -78,9 +81,15 @@ jobs:
             # on any unrecognised path (scripts, tests, config, etc.) so windows-test
             # and coverage are never bypassed for test-affecting changes.
             case "$f" in
-              # Rust tests read these files or embed them at compile time.
-              README.md|crates/*.md|docs/parity/*.json|docs/parity/upstream-reference.txt|docs/architecture/rust-module-size-allowlist.txt)
+              # Rust tests read this file, but no program embeds it.
+              README.md)
                 rust_changed=true
+                ;;
+              # Rust tests read these files or embed them at compile time, as a
+              # vendored crate can with its own README.
+              crates/*.md|third_party/*|docs/parity/*.json|docs/parity/upstream-reference.txt|docs/architecture/rust-module-size-allowlist.txt)
+                rust_changed=true
+                cross_build=true
                 ;;
               *.md|docs/*|website/*|.github/mutation-score/*|.github/dependabot.yml|.github/ISSUE_TEMPLATE/*|.github/assets/*|LICENSE|NOTICE|CHANGELOG*)
                 ;;
@@ -88,6 +97,7 @@ jobs:
                 ;;
               *)
                 rust_changed=true
+                cross_build=true
                 ;;
             esac
             case "$f" in
@@ -125,6 +135,7 @@ jobs:
 
           {
             echo "rust_changed=$rust_changed"
+            echo "cross_build=$cross_build"
             echo "release_sensitive=$release_sensitive"
             echo "desktop_gateway=$desktop_gateway"
             echo "macos_desktop_gateway=$macos_desktop_gateway"
@@ -207,7 +218,7 @@ jobs:
           rustup component add llvm-tools
       - name: Install cargo-llvm-cov and cargo-nextest
         if: steps.reuse.outputs.reused != 'true'
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-llvm-cov@0.9.1,cargo-nextest@0.9.150
           fallback: none
@@ -308,7 +319,7 @@ jobs:
         run: rustup toolchain install --component llvm-tools
       - name: Install cargo-llvm-cov and cargo-nextest
         if: env.RUN_RUST == 'true'
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-llvm-cov@0.9.1,cargo-nextest@0.9.150
           fallback: none
@@ -727,7 +738,7 @@ jobs:
   cross-build:
     needs: [changes]
     # Branch protection requires each target by name. Skipping the matrix
-    # leaves those checks pending even on documentation changes.
+    # leaves those checks pending, so a change that no build reads skips the steps.
     if: >-
       !cancelled() &&
       (github.event_name != 'pull_request' || !github.event.pull_request.draft)
@@ -735,6 +746,7 @@ jobs:
     timeout-minutes: 45
     env:
       CARGO_INCREMENTAL: 0
+      RUN_BUILD: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.cross_build != 'false' }}
     strategy:
       fail-fast: false
       matrix:
@@ -744,24 +756,32 @@ jobs:
           - x86_64-unknown-linux-musl
           - x86_64-pc-windows-gnu
     steps:
+      - name: Pass the required check without a build
+        if: env.RUN_BUILD != 'true'
+        run: echo "No change to what ${{ matrix.target }} builds."
       - name: Checkout
+        if: env.RUN_BUILD == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install the pinned Rust toolchain
+        if: env.RUN_BUILD == 'true'
         run: rustup toolchain install
       - name: Cache cargo
+        if: env.RUN_BUILD == 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           # Only main saves. PRs can still reuse this target's registry and sources.
           key: ${{ matrix.target }}-release-lto
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install cross
+        if: env.RUN_BUILD == 'true'
         run: |
           if ! command -v cross >/dev/null 2>&1; then
             cargo install cross --locked --git https://github.com/cross-rs/cross --rev a9301e91f72bba3850460512685f6b16062015ff
           fi
       - name: Pull pinned cross container image with retry
+        if: env.RUN_BUILD == 'true'
         run: |
           image=$(awk -v section="[target.${{ matrix.target }}]" '
             $0 == section { in_target = 1; next }
@@ -789,6 +809,7 @@ jobs:
             sleep "$delay"
           done
       - name: Cross build hermes
+        if: env.RUN_BUILD == 'true'
         env:
           FULL_LTO: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.release_sensitive == 'true' }}
         run: |
@@ -868,7 +889,7 @@ jobs:
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install --component llvm-tools
       - name: Install cargo-llvm-cov and cargo-nextest
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-llvm-cov@0.9.1,cargo-nextest@0.9.150
           fallback: none

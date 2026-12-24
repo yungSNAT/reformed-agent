@@ -110,9 +110,9 @@ The guard gets only a fixed list of system variables, such as `PATH`, the home a
 
 Only the `config.yaml` in the profile home counts, as resolved at the first guarded call: `HERMES_HOME` (which `--config-dir` sets), then `REFORMED_AGENT_HOME`, then the default home. The setting is ignored in `cli-config.yaml` and the managed configuration, and `--ignore-user-config` does not switch it off.
 
-Until a guarded call finds a guard, the file is read at each guarded call, so a guard added then applies from the next call. Once a guarded call finds one, it stays in force until the process exits: rewriting the file can no longer remove or replace it, and a change applies at the next start. Before then, an unguarded tool such as `execute_code` could rewrite the file, and a rewrite carries into the next start, so if the agent must not change the guard, protect the profile's `config.yaml` in the guard's own policy.
+Until a guarded call finds a guard, the file is read at each guarded call, so a guard added then applies from the next call. Once a guarded call finds one, it stays in force until the process exits: rewriting the file can no longer remove or replace it, and a change applies at the next start. Before then, an unguarded tool could rewrite the file, and a rewrite carries into the next start, so if the agent must not change the guard, protect the profile's `config.yaml` in the guard's own policy.
 
-The guard judges paths and commands, not file contents. A cron script given as a file is judged by its name, and an inline cron script is judged as a `Bash` command whatever its `script_shell`. It covers only local `terminal` commands, `write_file`, `patch` and cron scripts. Other tools that run code or change files are not guarded, including input sent to a running process with `process`, the code `execute_code` runs, skill and memory writes, the `ultra_features` tools and remote terminal backends. Nor is another agent started with a different profile.
+The guard judges paths and commands, not file contents. A cron script given as a file is judged by its name, and an inline cron script is judged as a `Bash` command whatever its `script_shell`. It covers only local `terminal` commands, `write_file`, `patch` and cron scripts. Other tools that run code or change files are not guarded, including input sent to a running process with `process`, skill and memory writes, the `ultra_features` tools and remote terminal backends. Nor is another agent started with a different profile.
 
 ### Approval Timeout
 
@@ -362,15 +362,26 @@ If you add names to `terminal.docker_forward_env`, those variables are intention
 
 ## Environment Variable Passthrough {#environment-variable-passthrough}
 
-Both `execute_code` and `terminal` strip sensitive environment variables from child processes to prevent credential exfiltration by LLM-generated code. However, skills that declare `required_environment_variables` legitimately need access to those vars.
+Terminal commands, gateway hooks and gateway quick commands do not receive environment variables that hold credentials, so that a command the model writes cannot read them. That covers Hermes's own keys and any other name that looks like a credential, such as `HF_TOKEN` or `NPM_TOKEN`. If a command needs one, pass it through by name.
 
 ### How It Works
 
-Two mechanisms allow specific variables through the sandbox filters:
+Add the names to `terminal.env_passthrough` in `config.yaml`, then restart:
 
-**1. Skill-scoped passthrough (automatic)**
+```yaml
+terminal:
+  env_passthrough:
+    - HF_TOKEN
+    - TENOR_API_KEY
+```
 
-When a skill is loaded (via `skill_view` or the `/skill` command) and declares `required_environment_variables`, any of those vars that are actually set in the environment are automatically registered as passthrough. Missing vars (still in setup-needed state) are **not** registered.
+The names are case-sensitive and may hold only letters, digits and underscores. A few secrets, such as `GITHUB_TOKEN`, `GH_TOKEN` and messaging bot tokens, never reach a child process, even if you list them.
+
+The first time a variable is withheld only because of its name, Hermes logs a warning that names the setting. The terminal interface hides warnings, and a variable that only a shell init file such as `~/.bashrc` exports is withheld without one.
+
+A name counts as a credential when one of its words ends in `KEY`, `TOKEN`, `SECRET` or `PASSWORD`, or is `PASSWD`, `PASSPHRASE`, `CREDENTIAL`, `CREDENTIALS` or `PAT`, or when its last word is `PASS`, `AUTH`, `AUTHORIZATION`, `COOKIE` or `PWD`. It does not count when the last word says where or which the secret is, such as `PATH`, `FILE`, `URL` or `ID`. The general AWS credentials (`AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_SECURITY_TOKEN` and the container credential variables) are still passed, because the AWS tools need them.
+
+**Skills.** A skill can declare the variables it needs, but declaring them does not pass them through:
 
 ```yaml
 # In a skill's SKILL.md frontmatter
@@ -380,22 +391,7 @@ required_environment_variables:
     help: Get a key from https://developers.google.com/tenor
 ```
 
-After loading this skill, `TENOR_API_KEY` passes through to `execute_code`, `terminal` (local), **and remote backends (Docker, Modal)** — no manual configuration needed.
-
-:::info Docker & Modal
-Prior to v0.5.1, Docker's `forward_env` was a separate system from the skill passthrough. They are now merged — skill-declared env vars are automatically forwarded into Docker containers and Modal sandboxes without needing to add them to `docker_forward_env` manually.
-:::
-
-**2. Config-based passthrough (manual)**
-
-For env vars not declared by any skill, add them to `terminal.env_passthrough` in `config.yaml`:
-
-```yaml
-terminal:
-  env_passthrough:
-    - MY_CUSTOM_KEY
-    - ANOTHER_TOKEN
-```
+To use this skill's scripts in the terminal, add `TENOR_API_KEY` to `terminal.env_passthrough`. With the Docker backend, add it to `terminal.docker_forward_env` instead.
 
 ### Credential File Passthrough (OAuth tokens, etc.) {#credential-file-passthrough}
 
@@ -430,18 +426,18 @@ Paths are relative to `~/.hermes/`. Files are mounted to `/root/.hermes/` inside
 
 | Sandbox | Default Filter | Passthrough Override |
 |---------|---------------|---------------------|
-| **execute_code** | Blocks vars containing `KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `CREDENTIAL`, `PASSWD`, `AUTH` in name; only allows safe-prefix vars through | ✅ Passthrough vars bypass both checks |
-| **terminal** (local) | Blocks explicit Hermes infrastructure vars (provider keys, gateway tokens, tool API keys) | ✅ Passthrough vars bypass the blocklist |
-| **terminal** (Docker) | No host env vars by default | ✅ Passthrough vars + `docker_forward_env` forwarded via `-e` |
+| **terminal** (local) | Blocks Hermes infrastructure vars (provider keys, gateway tokens, tool API keys) and any name that looks like a credential | ✅ Passthrough vars bypass the filter, except the secrets that never reach a child |
+| **Gateway hooks and quick commands** | Same as the local terminal | ✅ Same as the local terminal |
+| **Cron scripts** | None: they inherit the full environment | Not needed |
+| **terminal** (Docker) | No host env vars by default | Only names in `terminal.docker_forward_env`, forwarded via `-e` |
 | **terminal** (Modal) | No host env/files by default | ✅ Credential files mounted; env passthrough via sync |
 | **MCP** | Blocks everything except safe system vars + explicitly configured `env` | ❌ Not affected by passthrough (use MCP `env` config instead) |
 
 ### Security Considerations
 
-- The passthrough only affects vars you or your skills explicitly declare — the default security posture is unchanged for arbitrary LLM-generated code
+- The passthrough only affects vars you list — the default security posture is unchanged for arbitrary LLM-generated code
 - Credential files are mounted **read-only** into Docker containers
 - Skills Guard scans skill content for suspicious env access patterns before installation
-- Missing/unset vars are never registered (you can't leak what doesn't exist)
 - Hermes infrastructure secrets (provider API keys, gateway tokens) should never be added to `env_passthrough` — they have dedicated mechanisms
 
 ## OAuth Token Store at Rest {#token-store-key}

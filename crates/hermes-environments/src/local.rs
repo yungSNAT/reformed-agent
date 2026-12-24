@@ -1330,4 +1330,4 @@ impl TerminalBackend for LocalBackend {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

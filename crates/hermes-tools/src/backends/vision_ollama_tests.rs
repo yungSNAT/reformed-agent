@@ -69,106 +69,50 @@ fn ollama_vision_env_never_switches_non_ollama_provider() {
     assert_eq!(cfg.model, "gpt-4o");
 }
 
-#[test]
-fn vision_endpoint_enforces_cloud_escalation_never_for_all_providers() {
-    let _lock = crate::test_env::lock_env();
-    let _guard = tests::EnvGuard::clear(OLLAMA_VISION_ENV_KEYS);
+use crate::cloud_guard::tests::{assert_refused, stand_in, with_cloud_forbidden, ELSEWHERE};
 
-    std::env::set_var("HERMES_CLOUD_ESCALATION", "never");
-    std::env::set_var("VISION_PROVIDER", "ollama");
-    std::env::set_var("OLLAMA_VISION_BASE_URL", "http://localhost:11435/v1");
-    assert!(VisionEndpointConfig::from_env().is_ok());
-    assert!(build_vision_http_client("http://localhost:11435/v1").is_ok());
-
-    std::env::set_var("OLLAMA_VISION_BASE_URL", "http://[::1]:11435/v1");
-    assert!(VisionEndpointConfig::from_env().is_ok());
-
-    std::env::set_var("OLLAMA_VISION_BASE_URL", "https://remote-ollama.example/v1");
-    let err = VisionEndpointConfig::from_env().unwrap_err();
-    assert!(err.to_string().contains("cloud_escalation=never"));
-
-    for (provider, key_var) in [
-        ("openai", "OPENAI_API_KEY"),
-        ("openrouter", "OPENROUTER_API_KEY"),
-    ] {
-        std::env::remove_var("OLLAMA_VISION_BASE_URL");
-        std::env::remove_var("AUXILIARY_VISION_BASE_URL");
-        std::env::set_var("VISION_PROVIDER", provider);
-        std::env::set_var(key_var, "fixture-token");
-        let err = VisionEndpointConfig::from_env().unwrap_err();
-        assert!(err.to_string().contains("cloud_escalation=never"));
-    }
-
-    std::env::set_var("VISION_PROVIDER", "custom");
-    std::env::set_var("AUXILIARY_VISION_BASE_URL", "https://remote.example/v1");
-    std::env::set_var("AUXILIARY_VISION_API_KEY", "fixture-token");
-    assert!(VisionEndpointConfig::from_env()
-        .unwrap_err()
-        .to_string()
-        .contains("cloud_escalation=never"));
-
-    assert!(!is_strict_loopback_vision_url("not-a-url"));
-    assert!(!is_strict_loopback_vision_url("ftp://127.0.0.1:11435/v1"));
-    let userinfo_url = format!("http://{}@127.0.0.1:11435/v1", "alice");
-    assert!(!is_strict_loopback_vision_url(&userinfo_url));
-    assert!(!is_strict_loopback_vision_url("file:///etc/passwd"));
+async fn ask_about_an_image(backend: OpenAiVisionBackend) -> Result<String, ToolError> {
+    let dir = tempfile::tempdir().unwrap();
+    let image = dir.path().join("dot.png");
+    tokio::fs::write(&image, b"\x89PNG\r\n\x1a\n")
+        .await
+        .unwrap();
+    backend.analyze(image.to_str().unwrap(), "describe").await
 }
 
-#[tokio::test]
-async fn vision_local_only_client_blocks_redirects_under_cloud_escalation_never() {
-    use wiremock::matchers::{method, path};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
+#[test]
+fn a_forbidden_cloud_leaves_only_a_vision_service_on_this_computer() {
+    for vars in [
+        [("VISION_PROVIDER", "openai"), ("OPENAI_API_KEY", "fixture")],
+        [
+            ("VISION_PROVIDER", "openrouter"),
+            ("OPENROUTER_API_KEY", "fixture"),
+        ],
+        [
+            ("AUXILIARY_VISION_BASE_URL", ELSEWHERE),
+            ("AUXILIARY_VISION_API_KEY", "fixture"),
+        ],
+        [
+            ("VISION_PROVIDER", "ollama"),
+            ("OLLAMA_VISION_BASE_URL", ELSEWHERE),
+        ],
+        [
+            ("VISION_PROVIDER", "ollama"),
+            ("OLLAMA_VISION_MODEL", "qwen3-vl:235b-cloud"),
+        ],
+    ] {
+        with_cloud_forbidden(&vars, async {
+            let backend = OpenAiVisionBackend::from_env().unwrap();
+            assert_refused(ask_about_an_image(backend).await);
+        });
+    }
+}
 
-    let origin = MockServer::start().await;
-    let target = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/chat/completions"))
-        .respond_with(
-            ResponseTemplate::new(302)
-                .insert_header("location", format!("{}/stolen", target.uri())),
-        )
-        .expect(1)
-        .mount(&origin)
-        .await;
-
-    let backend = {
-        let _lock = crate::test_env::lock_env();
-        let _guard = tests::EnvGuard::clear(OLLAMA_VISION_ENV_KEYS);
-        std::env::set_var("HERMES_CLOUD_ESCALATION", "never");
-        std::env::set_var("VISION_PROVIDER", "ollama");
-        std::env::set_var("OLLAMA_VISION_BASE_URL", origin.uri());
-        OpenAiVisionBackend::from_env().expect("local-only vision backend")
-    };
-
-    let dir = tempfile::tempdir().unwrap();
-    let img = dir.path().join("dot.png");
-    std::fs::write(&img, b"\x89PNG\r\n\x1a\n").unwrap();
-    let err = backend
-        .analyze(img.to_str().unwrap(), "describe")
-        .await
-        .unwrap_err()
-        .to_string();
-    assert!(err.contains("302"), "expected 302 error, got: {err}");
-    assert!(target.received_requests().await.unwrap().is_empty());
-
-    // Direct OpenAiVisionBackend::new() also fails closed on remote URLs under ask/never.
-    let direct_blocked = {
-        let _lock = crate::test_env::lock_env();
-        let _guard = tests::EnvGuard::clear(OLLAMA_VISION_ENV_KEYS);
-        std::env::set_var("HERMES_CLOUD_ESCALATION", "ask");
-        OpenAiVisionBackend::new(
-            "fixture".into(),
-            "https://api.openai.com/v1".into(),
-            "gpt-4o".into(),
-        )
-    };
-    let direct_err = direct_blocked
-        .analyze(img.to_str().unwrap(), "describe")
-        .await
-        .unwrap_err()
-        .to_string();
-    assert!(
-        direct_err.contains("cloud_escalation=never"),
-        "{direct_err}"
-    );
+#[test]
+fn a_vision_service_on_this_computer_answers_when_the_cloud_is_forbidden() {
+    with_cloud_forbidden(&[], async {
+        let server = stand_in(json!({"choices": [{"message": {"content": "A dot."}}]})).await;
+        let backend = OpenAiVisionBackend::new("k".into(), server.uri(), "llava".into());
+        assert_eq!(ask_about_an_image(backend).await.unwrap(), "A dot.");
+    });
 }

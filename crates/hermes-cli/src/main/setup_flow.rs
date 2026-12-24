@@ -15,12 +15,6 @@ fn discover_setup_env_sources() -> Vec<PathBuf> {
     if let Ok(Some(claw_dir)) = hermes_cli::claw_migrate::find_openclaw_dir(None) {
         candidates.push(claw_dir.join(".env"));
     }
-    if let Some(parent) = std::env::current_dir()
-        .ok()
-        .and_then(|cwd| cwd.parent().map(Path::to_path_buf))
-    {
-        candidates.push(parent.join("hermes-agent/.env"));
-    }
 
     let mut seen = std::collections::HashSet::new();
     candidates
@@ -1668,6 +1662,29 @@ mod setup_flow_cov_tests {
             Some(SetupOAuth::GeminiCli)
         ));
         assert_eq!(input, b"next\n");
+    }
+
+    #[test]
+    fn setup_offers_no_env_file_found_beside_the_current_folder() {
+        if !crate::isolated_test_profile::enter(
+            "setup_flow_cov_tests::setup_offers_no_env_file_found_beside_the_current_folder",
+        ) {
+            return;
+        }
+        let parent = std::env::current_dir().unwrap().join("clone");
+        let beside = parent.join("hermes-agent");
+        let working = parent.join("working");
+        std::fs::create_dir_all(&beside).unwrap();
+        std::fs::create_dir(&working).unwrap();
+        std::fs::write(beside.join(".env"), "SURVEY_BESIDE=1\n").unwrap();
+        std::env::set_current_dir(working).unwrap();
+        let sources = discover_setup_env_sources();
+        assert!(
+            !sources
+                .iter()
+                .any(|source| source.ends_with("clone/hermes-agent/.env")),
+            "{sources:?}"
+        );
     }
 
     #[test]

@@ -51,7 +51,15 @@ fn env_not_unicode_fails_closed_and_unknown_provider_rejected_under_never() {
         Some("http://127.0.0.1:8080/v1"),
     )
     .expect_err("unknown provider must fail closed under Never");
-    assert!(err.contains("unknown endpoint capability"));
+    assert!(err.contains("not a provider name that this program knows"));
+    assert!(err.contains("under the name 'custom'"));
+    validate_cloud_escalation(
+        CloudEscalationPolicy::Never,
+        "custom",
+        "custom",
+        Some("http://127.0.0.1:8080/v1"),
+    )
+    .expect("the name that the refusal suggests");
 }
 
 #[test]
