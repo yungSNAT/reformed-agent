@@ -450,7 +450,11 @@ impl Gateway {
     ) -> Result<String, GatewayError> {
         let mut cmd = tokio::process::Command::new(shell);
         cmd.env_clear()
-            .envs(hermes_core::subprocess_env::hermes_subprocess_env(false))
+            .envs(
+                hermes_core::subprocess_env::hermes_subprocess_env_with_passthrough(
+                    &hermes_tools::tools::env_passthrough::get_all_passthrough(),
+                ),
+            )
             .args(["-c", command])
             .suppress_windows_console();
         exec_bounds::execute_quick_command(cmd, name, Duration::from_secs(timeout_secs)).await

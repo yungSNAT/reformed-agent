@@ -579,6 +579,18 @@ fn cli_parse_systems_mcp_conformance() {
 }
 
 #[test]
+fn systems_help_says_that_old_a2a_tasks_are_dropped() {
+    let help = Cli::try_parse_from(["hermes", "systems", "--help"])
+        .unwrap_err()
+        .to_string();
+    let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        help.contains("older tasks are dropped when the store is full"),
+        "{help}"
+    );
+}
+
+#[test]
 fn test_parse_policy_subcommands() {
     let cli = Cli::try_parse_from([
         "hermes",

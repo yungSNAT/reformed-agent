@@ -31,6 +31,7 @@ use hermes_core::{
     StreamChunk, StreamDelta, ToolCall, ToolCallDelta, ToolSchema, UsageStats,
 };
 
+use crate::agent_loop::cut_reply::asks_for_rest;
 use crate::credential_pool::{mark_if_rate_limited, CredentialPool, ReplacedKey};
 use crate::provider_profiles;
 use crate::rate_limit::RateLimitTracker;
@@ -38,6 +39,7 @@ use crate::tool_call_args::arguments_value_to_string;
 
 mod redirect_guard;
 mod strict_tool_call;
+mod think_scrubber;
 pub(crate) use redirect_guard::{format_reqwest_error, CROSS_ORIGIN_REDIRECT_ERR_LOWER};
 
 struct ChatRequestParams<'a> {
@@ -100,8 +102,11 @@ pub enum HttpTransportPolicy {
     /// Disable HTTP redirects and environment proxies (direct-endpoint isolation).
     NoRedirectNoProxy,
     /// Enforce local-only loopback transport: disable HTTP redirects, disable environment proxies,
-    /// and pin `localhost` resolution to `127.0.0.1`.
+    /// and pin `localhost` resolution to `127.0.0.1`. A model that Ollama runs in its cloud is
+    /// refused.
     LocalOnly,
+    /// The transport of `LocalOnly` where the cloud is allowed, so that every model may be asked.
+    Loopback,
 }
 
 pub(crate) fn build_same_origin_provider_http_client(request_timeout: Option<Duration>) -> Client {
@@ -137,7 +142,7 @@ pub(crate) fn build_provider_http_client_with_policy(
                 .redirect(reqwest::redirect::Policy::none())
                 .no_proxy();
         }
-        HttpTransportPolicy::LocalOnly => {
+        HttpTransportPolicy::LocalOnly | HttpTransportPolicy::Loopback => {
             builder = builder
                 .redirect(reqwest::redirect::Policy::none())
                 .no_proxy()
@@ -145,6 +150,23 @@ pub(crate) fn build_provider_http_client_with_policy(
         }
     }
     build_restricted_http_client(builder)
+}
+
+/// Refuses `body` when its model is one that Ollama runs in its cloud and `policy` keeps the call on
+/// this computer. The local Ollama would pass the conversation on.
+fn refuse_ollama_cloud_model(policy: HttpTransportPolicy, body: &Value) -> Result<(), AgentError> {
+    let model = body.get("model").and_then(Value::as_str).unwrap_or("");
+    if policy != HttpTransportPolicy::LocalOnly
+        || !hermes_config::safety::is_ollama_cloud_model(model)
+    {
+        return Ok(());
+    }
+    Err(AgentError::Config(format!(
+        "Cloud escalation blocked for model '{}': Ollama runs this model in its cloud, which is not \
+         allowed here (cloud_escalation=never), so nothing was sent. Choose a model that runs on \
+         this computer.",
+        model.trim()
+    )))
 }
 
 fn provider_http_client_builder(
@@ -438,6 +460,9 @@ mod forwarding_tests;
 
 #[cfg(test)]
 mod native_url_tests;
+
+#[cfg(test)]
+mod ollama_cloud_tests;
 
 #[cfg(test)]
 mod coverage_extra {

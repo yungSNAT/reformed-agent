@@ -18,11 +18,13 @@ use std::time::Duration as StdDuration;
 
 use futures::FutureExt;
 use hermes_agent::agent_loop::ToolRegistry;
+use hermes_agent::local_policy::CloudEscalationPolicy;
 use hermes_agent::skill_orchestrator::parse_frontmatter;
 use hermes_agent::{AgentConfig, AgentLoop};
 use hermes_config::{load_config, load_prefill_messages, GatewayConfig};
 use hermes_core::{
-    subprocess::CommandNoWindowExt, AgentResult, LlmProvider, Message, Skill, ToolSchema,
+    subprocess::CommandNoWindowExt, AgentError, AgentResult, LlmProvider, Message, Skill,
+    ToolSchema,
 };
 use hermes_skills::{RevokedInstalls, SkillGuard};
 use hermes_tools::{SharedBrowser, ToolRegistry as ToolsetRegistry, ToolsetManager};
@@ -498,6 +500,8 @@ type InboxAckHook = dyn Fn(&crate::inbox::InboxItem) -> Result<(), CronError> + 
 pub struct CronRunner {
     /// LLM provider for agent completions.
     llm_provider: Arc<dyn LlmProvider>,
+    /// The cloud rule that `llm_provider` was built under.
+    provider_rule: CloudEscalationPolicy,
     /// Tool registry providing available tools.
     tool_registry: Arc<ToolRegistry>,
     /// When set, each run uses these tools in place of `tool_registry`'s.
@@ -513,11 +517,45 @@ impl CronRunner {
     pub fn new(llm_provider: Arc<dyn LlmProvider>, tool_registry: Arc<ToolRegistry>) -> Self {
         Self {
             llm_provider,
+            provider_rule: CloudEscalationPolicy::Allow,
             tool_registry,
             run_tools: None,
             inbox_config: None,
             inbox_ack: None,
         }
+    }
+
+    /// Records the cloud rule that the provider was built under. Without this, a job that finds the
+    /// cloud forbidden is refused, as the provider may be a cloud one.
+    pub fn with_provider_rule(mut self, rule: CloudEscalationPolicy) -> Self {
+        self.provider_rule = rule;
+        self
+    }
+
+    /// The settings and the cloud rule in force for a run.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the settings cannot be read, or forbid the cloud to a provider that was built
+    /// whilst it was allowed.
+    fn run_settings(&self) -> Result<(GatewayConfig, CloudEscalationPolicy), CronError> {
+        let refuse = |why: String| {
+            let text = format!("{why}. The job sent nothing to a model.");
+            CronError::Agent(AgentError::Config(text))
+        };
+        let settings = load_config(None)
+            .map_err(|err| refuse(format!("the settings could not be loaded: {err}")))?;
+        let rule = CloudEscalationPolicy::from_config(&settings).map_err(refuse)?;
+        let rule = CloudEscalationPolicy::effective(rule);
+        if rule.is_never() && !self.provider_rule.is_never() {
+            return Err(refuse(
+                "cloud escalation blocked by policy (cloud_escalation=never): the rule was added \
+                 after this program started. Restart it so that scheduled jobs use a model on this \
+                 computer"
+                    .to_string(),
+            ));
+        }
+        Ok((settings, rule))
     }
 
     /// Configure durable profile Inbox storage and limits for [`DeliverTarget::Inbox`].
@@ -666,17 +704,10 @@ impl CronRunner {
             .map(|workdir| EnvVarGuard::set("TERMINAL_CWD", workdir));
 
         // Build agent config from job settings
-        let mut config = AgentConfig::default();
-        let runtime_config = match load_config(None) {
-            Ok(config) => config,
-            Err(err) => {
-                tracing::warn!(
-                    "Cron runtime config load failed for job '{}'; prefill disabled: {}",
-                    job.id,
-                    err
-                );
-                GatewayConfig::default()
-            }
+        let (runtime_config, cloud_escalation) = self.run_settings()?;
+        let mut config = AgentConfig {
+            cloud_escalation,
+            ..AgentConfig::default()
         };
         config.prefill_messages = load_prefill_messages(&runtime_config);
         // Scheduled/background runs should avoid user/workspace context injection
@@ -950,6 +981,10 @@ impl CronRunner {
             tracing::debug!("Suppressing cron delivery due to silent response gate");
             return Ok(());
         }
+        let text = match result.cut_reply_notice() {
+            Some(notice) => format!("{text}\n\n[{notice}]"),
+            None => text,
+        };
 
         match deliver.target {
             DeliverTarget::Origin => {

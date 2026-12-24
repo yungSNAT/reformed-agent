@@ -152,11 +152,12 @@ jobs:
         run: rustup toolchain install
       - name: Install cargo-mutants
         if: steps.diff.outputs.empty == 'false' && !steps.reuse.outputs.url
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-mutants@27.1.0
           fallback: none
-      # Aim for 32 mutations per shard, up to 8 shards. Above 512 mutations,
+      # Each shard typically spends 5 minutes on setup and its baseline, then 35
+      # seconds on each mutation. Aim for 20 per shard, up to 8 shards. Above 512 mutations,
       # add only the shards needed to keep every job within its budget of 64.
       - name: Count the mutants and plan the shards
         id: plan
@@ -180,7 +181,7 @@ jobs:
             echo "$msg" >&2
             exit 1
           fi
-          n=$(( (count + 31) / 32 ))
+          n=$(( (count + 19) / 20 ))
           if (( n > 8 )); then n=8; fi
           if (( count > n * 64 )); then n=$(( (count + 63) / 64 )); fi
           shards=$(jq -cn --argjson n "$n" '[range($n)]')
@@ -188,7 +189,7 @@ jobs:
           echo "shards=${shards}" >> "$GITHUB_OUTPUT"
           echo "${count} mutants on changed lines, in ${n} shards." >> "$GITHUB_STEP_SUMMARY"
 
-  # At 4.7 minutes per mutation plus an 8.5-minute baseline, 64 mutations
+  # At worst, 4.7 minutes per mutation plus an 8.5-minute baseline, 64 mutations
   # leave about 30 minutes for a timeout inside the 340-minute soft limit.
   # Keep the same round-robin denominator across all batches.
   shard:
@@ -246,7 +247,7 @@ jobs:
           echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang" >> "$GITHUB_ENV"
           echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
       - name: Install cargo-mutants and cargo-nextest
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-mutants@27.1.0,cargo-nextest@0.9.150
           fallback: none
@@ -369,7 +370,7 @@ jobs:
           workspaces: desktop -> target
           save-if: "false"
       - name: Install cargo-mutants
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-mutants@27.1.0
           fallback: none

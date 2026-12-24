@@ -10,6 +10,7 @@ use async_trait::async_trait;
 use reqwest::{Client, Response};
 use serde_json::{json, Value};
 
+use crate::cloud_guard::client_for;
 use crate::tools::tts::TtsBackend;
 use hermes_core::ToolError;
 
@@ -227,6 +228,13 @@ impl MiniMaxTtsBackend {
             .filter(|key| !key.is_empty())
             .ok_or_else(|| ToolError::ExecutionFailed("MINIMAX_API_KEY not set".into()))?;
         let (client, base_url) = self.require_transport()?;
+        let client = client_for(
+            "Speech",
+            base_url,
+            &[&self.model],
+            client,
+            Some(http_guard::MINIMAX_REQUEST_TIMEOUT),
+        )?;
         let payload = self.build_payload(text, voice);
 
         let resp = client

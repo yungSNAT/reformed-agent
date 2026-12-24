@@ -10,6 +10,7 @@ use base64::Engine as _;
 use clap::CommandFactory;
 use clap::Parser;
 use clap_complete::{generate, Shell as CompletionShell};
+use hermes_agent::local_policy::config_for_home;
 use hermes_agent::provider_profiles;
 use hermes_agent::session_persistence::{persist_gateway_result, SessionPersistence};
 use hermes_agent::{leading_system_prompt_for_persist, AgentCallbacks, AgentLoop};

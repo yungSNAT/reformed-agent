@@ -286,9 +286,10 @@ fn toolsets_response_body() -> serde_json::Value {
         .list_toolsets()
         .into_iter()
         .map(|name| {
-            let tools = manager
+            let mut tools = manager
                 .resolve_toolset_unfiltered(&name)
                 .unwrap_or_else(|_| Vec::new());
+            tools.retain(|tool| !hermes_tools::WITHHELD_TOOLS.contains(&tool.as_str()));
             serde_json::json!({
                 "name": name,
                 "title": name.replace('-', " "),
