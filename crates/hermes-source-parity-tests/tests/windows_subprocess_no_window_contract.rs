@@ -66,6 +66,10 @@ fn backend_helper_subprocesses_opt_into_windows_no_window_launch() {
         ),
         (
             "crates/hermes-tools/src/backends/tts.rs",
+            "process_guard::run_bounded_process(",
+        ),
+        (
+            "crates/hermes-tools/src/backends/tts/process_guard.rs",
             "cmd.suppress_windows_console();",
         ),
         (
