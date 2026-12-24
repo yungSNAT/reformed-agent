@@ -87,6 +87,8 @@ impl DelegationBackend for SignalDelegationBackend {
 }
 
 /// Delegation backend that forwards requests to an RPC endpoint.
+/// Nothing in the program builds this yet. Whoever connects it must send through
+/// `crate::cloud_guard::client_for`, so that a profile that forbids the cloud holds here too.
 pub struct RpcDelegationBackend {
     endpoint: String,
     client: reqwest::Client,

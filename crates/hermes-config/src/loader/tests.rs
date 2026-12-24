@@ -3,6 +3,8 @@ use std::collections::HashMap;
 // The crate's one lock for tests that change environment variables.
 use crate::managed_gateway::test_lock::ENV_LOCK;
 
+pub(crate) mod settings_files;
+mod settings_layers;
 mod terminal_bridge_contract;
 
 #[test]
@@ -1870,12 +1872,12 @@ fn loader_windows_handle_and_dacl_error_paths() {
 
 #[test]
 fn complex_route_keys_do_not_disable_overlays_or_credential_redaction() {
-    let mut config: GatewayConfig = serde_yaml::from_str(
+    let mut config = crate::merge::merge_yaml(&[
         "model: sample:retained\nllm_providers:\n  sample:\n    api_key: made-up-overlay-fixture-704\ngateway:\n  profile_routes:\n    - ? [broken, key]\n      : value\n",
-    )
-    .unwrap();
+        "max_turns: 9\n",
+    ]);
     let routes = config.gateway.profile_routes.clone();
-    config = merge_configs(&GatewayConfig::default(), &config);
+    assert!(routes.is_some());
     assert_eq!(config.model.as_deref(), Some("sample:retained"));
     assert_eq!(config.gateway.profile_routes, routes);
     let overlay = serde_json::json!({"max_turns": 17, "gateway": {"standalone": true}});

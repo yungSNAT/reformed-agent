@@ -8,6 +8,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use hermes_core::BudgetConfig;
 
 use crate::platform::PlatformConfig;
+use crate::safety::SafetyConfig;
 use crate::session::SessionConfig;
 use crate::streaming::StreamingConfig;
 
@@ -152,6 +153,10 @@ pub struct GatewayConfig {
     #[serde(default, skip_serializing_if = "is_json_null")]
     pub tts: serde_json::Value,
 
+    /// What the profile forbids, such as calls to cloud models.
+    #[serde(default, skip_serializing_if = "SafetyConfig::is_absent")]
+    pub safety: SafetyConfig,
+
     /// Optional HTTP/SOCKS proxy settings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy: Option<ProxyConfig>,
@@ -239,6 +244,7 @@ impl Default for GatewayConfig {
             quick_commands: BTreeMap::new(),
             kanban: KanbanConfig::default(),
             tts: serde_json::Value::Null,
+            safety: SafetyConfig::default(),
             proxy: None,
             approval: ApprovalConfig::default(),
             security: SecurityConfig::default(),

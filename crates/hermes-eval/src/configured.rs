@@ -10,6 +10,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use hermes_tools::cloud_guard::client_for;
 use regex::Regex;
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
@@ -306,7 +307,9 @@ async fn llm_judge(
     });
 
     let url = format!("{}/chat/completions", base_url.trim_end_matches('/'));
-    let client = reqwest::Client::new();
+    let usual = reqwest::Client::new();
+    let client = client_for("The evaluation judge", &url, &[&model], &usual, None)
+        .map_err(|err| EvalError::Verification(err.to_string()))?;
     let resp = client
         .post(url)
         .bearer_auth(api_key)

@@ -1,7 +1,7 @@
 //! Email adapter: IMAP for receiving, SMTP for sending.
 //!
-//! Uses raw TCP for SMTP (EHLO, AUTH LOGIN, MAIL FROM, RCPT TO, DATA)
-//! and TLS+TCP for IMAP polling (LOGIN, SELECT, SEARCH UNSEEN, FETCH).
+//! Uses SMTP over TLS for sending (see `smtp.rs`) and TLS+TCP for IMAP
+//! polling (LOGIN, SELECT, SEARCH UNSEEN, FETCH).
 
 use std::sync::Arc;
 
@@ -15,6 +15,10 @@ use hermes_core::traits::{ParseMode, PlatformAdapter};
 
 use crate::adapter::{AdapterProxyConfig, BasePlatformAdapter};
 use crate::gateway::IncomingMessage;
+
+mod smtp;
+
+use smtp::{smtp_send_raw, SmtpSendRaw};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EmailConfig {
@@ -184,7 +188,7 @@ impl EmailAdapter {
         &self.config
     }
 
-    /// Send an email via raw SMTP over TCP.
+    /// Send an email via SMTP over TCP.
     pub async fn send_email(
         &self,
         to: &str,
@@ -583,7 +587,7 @@ impl PlatformAdapter for EmailAdapter {
         let smtp_port = self.config.smtp_port;
         let username = self.config.username.clone();
         let password = self.config.password.clone();
-        let file_name = file_name.to_string();
+        let file_name = quotable_file_name(file_name);
         let mime_type = mime_type.to_string();
 
         tokio::task::spawn_blocking(move || {
@@ -648,149 +652,9 @@ fn email_join_err(e: tokio::task::JoinError) -> GatewayError {
     GatewayError::SendFailed(format!("Email task join error: {e}"))
 }
 
-// ---------------------------------------------------------------------------
-// Raw SMTP sender
-// ---------------------------------------------------------------------------
-
-struct SmtpSendRaw<'a> {
-    host: &'a str,
-    port: u16,
-    username: &'a str,
-    password: &'a str,
-    from: &'a str,
-    to: &'a str,
-    subject: &'a str,
-    body: &'a str,
-    content_type_override: Option<&'a str>,
-}
-
-fn smtp_send_raw(req: SmtpSendRaw<'_>) -> Result<(), GatewayError> {
-    use std::io::{BufRead, BufReader, Write};
-    use std::net::TcpStream;
-    use std::time::Duration;
-
-    let host = req.host.trim();
-    let username = req.username.trim();
-    let password = req.password.trim();
-    require_email_fields(&[
-        ("smtp_host", host),
-        ("username", username),
-        ("password", password),
-    ])?;
-
-    let addr = format!("{host}:{}", req.port);
-    let stream = TcpStream::connect(&addr)
-        .map_err(|e| GatewayError::SendFailed(format!("SMTP connect {addr}: {e}")))?;
-    stream.set_read_timeout(Some(Duration::from_secs(30))).ok();
-    stream.set_write_timeout(Some(Duration::from_secs(30))).ok();
-    let mut stream = BufReader::new(stream);
-
-    let read_reply = |stream: &mut BufReader<TcpStream>| -> Result<String, GatewayError> {
-        let mut line = String::new();
-        let mut expected_code = None;
-        loop {
-            line.clear();
-            stream
-                .read_line(&mut line)
-                .map_err(|e| GatewayError::SendFailed(format!("SMTP read: {e}")))?;
-            if !line.ends_with('\n') {
-                return Err(GatewayError::SendFailed("SMTP reply ended early".into()));
-            }
-            let reply = line.trim_end_matches(['\r', '\n']).as_bytes();
-            let separator = reply.get(3);
-            let Some(code) = reply.first_chunk::<3>().filter(|code| {
-                code.iter().all(u8::is_ascii_digit)
-                    && expected_code.is_none_or(|expected| expected == **code)
-                    && matches!(separator, None | Some(b' ' | b'-'))
-            }) else {
-                return Err(GatewayError::SendFailed("Invalid SMTP reply".into()));
-            };
-            if separator != Some(&b'-') {
-                return Ok(line);
-            }
-            expected_code = Some(*code);
-        }
-    };
-
-    let send_cmd = |stream: &mut BufReader<TcpStream>, cmd: &str| -> Result<String, GatewayError> {
-        let socket = stream.get_mut();
-        socket
-            .write_all(cmd.as_bytes())
-            .map_err(|e| GatewayError::SendFailed(format!("SMTP write: {e}")))?;
-        socket
-            .write_all(b"\r\n")
-            .map_err(|e| GatewayError::SendFailed(format!("SMTP write: {e}")))?;
-        socket
-            .flush()
-            .map_err(|e| GatewayError::SendFailed(format!("SMTP flush: {e}")))?;
-        read_reply(stream)
-    };
-
-    let require_code = |step: &str, reply: String, expected: &str| {
-        let code = &reply[..3];
-        if code != expected {
-            return Err(GatewayError::SendFailed(format!(
-                "SMTP {step} rejected: {code}"
-            )));
-        }
-        Ok(())
-    };
-    require_code("greeting", read_reply(&mut stream)?, "220")?;
-    require_code("EHLO", send_cmd(&mut stream, "EHLO hermes-agent")?, "250")?;
-    require_code("AUTH LOGIN", send_cmd(&mut stream, "AUTH LOGIN")?, "334")?;
-    require_code(
-        "username",
-        send_cmd(&mut stream, &base64_encode_simple(username.as_bytes()))?,
-        "334",
-    )?;
-    let auth_resp = send_cmd(&mut stream, &base64_encode_simple(password.as_bytes()))?;
-    if !auth_resp.starts_with("235") {
-        return Err(GatewayError::SendFailed(format!(
-            "SMTP AUTH failed: {}",
-            auth_resp.trim()
-        )));
-    }
-
-    // MAIL FROM
-    let _from_resp = send_cmd(&mut stream, &format!("MAIL FROM:<{}>", req.from))?;
-
-    // RCPT TO
-    let _to_resp = send_cmd(&mut stream, &format!("RCPT TO:<{}>", req.to))?;
-
-    // DATA
-    let _data_resp = send_cmd(&mut stream, "DATA")?;
-
-    // Build and send message
-    let ct = req
-        .content_type_override
-        .unwrap_or("text/plain; charset=utf-8");
-    let mut msg = format!(
-        "From: {}\r\nTo: {}\r\nSubject: {}\r\nContent-Type: {ct}\r\nMIME-Version: 1.0\r\n\r\n",
-        req.from, req.to, req.subject
-    );
-    msg.push_str(req.body);
-    msg.push_str("\r\n.\r\n");
-
-    let socket = stream.get_mut();
-    socket
-        .write_all(msg.as_bytes())
-        .map_err(|e| GatewayError::SendFailed(format!("SMTP DATA write: {e}")))?;
-    socket
-        .flush()
-        .map_err(|e| GatewayError::SendFailed(format!("SMTP flush: {e}")))?;
-    let data_resp = read_reply(&mut stream)?;
-    if !data_resp.starts_with("250") {
-        return Err(GatewayError::SendFailed(format!(
-            "SMTP DATA rejected: {}",
-            data_resp.trim()
-        )));
-    }
-
-    // QUIT
-    let _ = send_cmd(&mut stream, "QUIT");
-
-    debug!("Email sent via SMTP to {}", req.to);
-    Ok(())
+/// Replace the characters that would end the quoted file name in an attachment header.
+fn quotable_file_name(name: &str) -> String {
+    name.replace(|c: char| c.is_control() || matches!(c, '"' | '\\'), "_")
 }
 
 // ---------------------------------------------------------------------------
@@ -947,30 +811,6 @@ fn read_unseen_imap_messages(
 // ---------------------------------------------------------------------------
 // Base64 helpers
 // ---------------------------------------------------------------------------
-
-fn base64_encode_simple(data: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut result = String::with_capacity(data.len().div_ceil(3) * 4);
-    for chunk in data.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
-        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
-        let triple = (b0 << 16) | (b1 << 8) | b2;
-        result.push(ALPHABET[((triple >> 18) & 0x3F) as usize] as char);
-        result.push(ALPHABET[((triple >> 12) & 0x3F) as usize] as char);
-        result.push(if chunk.len() > 1 {
-            ALPHABET[((triple >> 6) & 0x3F) as usize] as char
-        } else {
-            '='
-        });
-        result.push(if chunk.len() > 2 {
-            ALPHABET[(triple & 0x3F) as usize] as char
-        } else {
-            '='
-        });
-    }
-    result
-}
 
 fn base64_encode_lines(data: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";

@@ -122,6 +122,20 @@ impl Gateway {
         self.effective_session_model(&key).await
     }
 
+    /// Home folder of the profile that `/profile` moved a composed platform/chat/user session to.
+    pub async fn home_for_session(
+        &self,
+        platform: &str,
+        chat_id: &str,
+        user_id: &str,
+    ) -> Option<String> {
+        let key = self
+            .session_manager
+            .compose_session_key(platform, chat_id, user_id);
+        let states = self.runtime_state.read().await;
+        states.get(&key).and_then(|state| state.home.clone())
+    }
+
     fn reaction_lifecycle_plan(
         incoming: &IncomingMessage,
         is_slash_command: bool,

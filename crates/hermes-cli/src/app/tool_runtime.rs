@@ -107,7 +107,10 @@ fn build_cron_runner_with_optional_owner(
     ));
     let schemas_for_run = schemas.clone();
     let config_for_run = config.clone();
-    CronRunner::new(provider, schemas).with_planned_run_tools(move || {
+    let rule = CloudEscalationPolicy::from_config(config).unwrap_or(CloudEscalationPolicy::Never);
+    let runner = CronRunner::new(provider, schemas)
+        .with_provider_rule(CloudEscalationPolicy::effective(rule));
+    runner.with_planned_run_tools(move || {
         let _keep_owner_alive = &owner;
         let browser =
             hermes_tools::SharedBrowser::lazy(hermes_tools::isolated_browser_backend_from_env);

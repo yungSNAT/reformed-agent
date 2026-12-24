@@ -170,7 +170,7 @@ impl Chat {
     /// value the process environment does not. A route that reads an entry whose key is
     /// already set here, the turn provider's first, leaves that key, and is dropped when its
     /// own key differs; a later route to an entry taken out follows the first route to it. One
-    /// turn reads one copy of the keys.
+    /// turn reads one copy of the keys. The cloud rule is the one its settings files hold now.
     pub(super) fn turn_config(&self, model: &str) -> Result<Cow<'_, GatewayConfig>, String> {
         let keys = self.keys.snapshot();
         let resolve = |config: &GatewayConfig| {
@@ -293,6 +293,10 @@ impl Chat {
             .is_some_and(|var| keys.value(var) != env_value(var));
         if stale {
             config.to_mut().smart_model_routing.cheap_model = None;
+        }
+        let rule = hermes_config::files_allow_cloud(self.home());
+        if config.safety.allows_cloud() != rule {
+            config.to_mut().safety.hold(rule);
         }
         Ok(config)
     }

@@ -1,12 +1,12 @@
 //! Real vision backend: call OpenAI-compatible multimodal API.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 
 use async_trait::async_trait;
 use reqwest::Client;
 use serde_json::{json, Value};
 
+use crate::cloud_guard::client_for;
 use crate::tools::vision::VisionBackend;
 use hermes_core::ToolError;
 
@@ -14,13 +14,13 @@ use hermes_core::ToolError;
 mod guard;
 
 use guard::{
-    exec_err, extract_url_scheme, invalid, is_strict_loopback_vision_url,
-    read_local_image_data_url, validate_remote_image_url_content, MAX_LOCAL_IMAGE_BYTES,
+    exec_err, extract_url_scheme, invalid, read_local_image_data_url,
+    validate_remote_image_url_content, MAX_LOCAL_IMAGE_BYTES,
 };
 
 /// Vision backend that calls an OpenAI-compatible vision endpoint.
 pub struct OpenAiVisionBackend {
-    client: Result<Client, String>,
+    client: Client,
     api_key: String,
     base_url: String,
     model: String,
@@ -34,50 +34,10 @@ struct VisionEndpointConfig {
     model: String,
 }
 
-fn build_vision_http_client(base_url: &str) -> Result<Client, ToolError> {
-    if !cloud_escalation_is_never() {
-        return Ok(Client::new());
-    }
-    if !is_strict_loopback_vision_url(base_url) {
-        return Err(ToolError::ExecutionFailed(
-            "Vision endpoint blocked by cloud_escalation=never: non-loopback base_url is not allowed"
-                .into(),
-        ));
-    }
-    let mut builder = Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .no_proxy();
-    let parsed =
-        reqwest::Url::parse(base_url.trim()).expect("strict loopback vision URL already validated");
-    if parsed
-        .host_str()
-        .is_some_and(|h| h.eq_ignore_ascii_case("localhost"))
-    {
-        let port = parsed.port_or_known_default().unwrap_or(11434);
-        builder = builder.resolve(
-            "localhost",
-            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port),
-        );
-    }
-    builder
-        .build()
-        .map_err(|e| ToolError::ExecutionFailed(format!("Vision client setup failed: {e}")))
-}
-
 impl OpenAiVisionBackend {
     pub fn new(api_key: String, base_url: String, model: String) -> Self {
-        let client = build_vision_http_client(&base_url).map_err(|e| e.to_string());
-        Self::with_client(client, api_key, base_url, model)
-    }
-
-    fn with_client(
-        client: Result<Client, String>,
-        api_key: String,
-        base_url: String,
-        model: String,
-    ) -> Self {
         Self {
-            client,
+            client: Client::new(),
             api_key,
             base_url,
             model,
@@ -86,13 +46,7 @@ impl OpenAiVisionBackend {
 
     pub fn from_env() -> Result<Self, ToolError> {
         let cfg = VisionEndpointConfig::from_env()?;
-        let client = build_vision_http_client(&cfg.base_url)?;
-        Ok(Self::with_client(
-            Ok(client),
-            cfg.api_key,
-            cfg.base_url,
-            cfg.model,
-        ))
+        Ok(Self::new(cfg.api_key, cfg.base_url, cfg.model))
     }
 
     async fn encode_image_if_local(&self, image_url: &str) -> Result<Value, ToolError> {
@@ -166,11 +120,6 @@ impl VisionEndpointConfig {
                 "Unsupported vision provider `{provider}`; set AUXILIARY_VISION_BASE_URL for OpenAI-compatible custom endpoints"
             ))
         })?;
-        if cloud_escalation_is_never() && !is_strict_loopback_vision_url(&base_url) {
-            return Err(ToolError::ExecutionFailed(format!(
-                "Vision endpoint for provider `{provider}` blocked by cloud_escalation=never: non-loopback base_url is not allowed"
-            )));
-        }
         let api_key = env_nonempty(&["AUXILIARY_VISION_API_KEY", "VISION_API_KEY"])
             .or_else(|| provider_vision_api_key(&provider))
             .ok_or_else(|| {
@@ -220,15 +169,6 @@ fn canonical_vision_provider(raw: &str) -> String {
         "ollama" | "ollama-local" => "ollama".to_string(),
         other => other.to_string(),
     }
-}
-
-fn cloud_escalation_is_never() -> bool {
-    env_nonempty(&["HERMES_CLOUD_ESCALATION"]).is_some_and(|raw| {
-        matches!(
-            raw.to_ascii_lowercase().as_str(),
-            "never" | "ask" | "off" | "disabled" | "false" | "0"
-        )
-    })
 }
 
 fn default_vision_base_url(provider: &str) -> Option<&'static str> {
@@ -292,10 +232,8 @@ pub(crate) fn vision_response_content(data: &Value) -> String {
 #[async_trait]
 impl VisionBackend for OpenAiVisionBackend {
     async fn analyze(&self, image_url: &str, question: &str) -> Result<String, ToolError> {
-        let client = self
-            .client
-            .as_ref()
-            .map_err(|msg| ToolError::ExecutionFailed(msg.clone()))?;
+        let url = format!("{}/chat/completions", self.base_url);
+        let client = client_for("Image reading", &url, &[&self.model], &self.client, None)?;
         let image_content = self.encode_image_if_local(image_url).await?;
 
         let body = json!({
@@ -311,7 +249,7 @@ impl VisionBackend for OpenAiVisionBackend {
         });
 
         let resp = client
-            .post(format!("{}/chat/completions", self.base_url))
+            .post(url)
             .header("Authorization", format!("Bearer {}", self.api_key))
             .json(&body)
             .send()
@@ -402,11 +340,11 @@ mod tests {
                 .await;
         }
         let backend = OpenAiVisionBackend {
-            client: Ok(Client::builder()
+            client: Client::builder()
                 .no_proxy()
                 .timeout(std::time::Duration::from_secs(3))
                 .build()
-                .unwrap()),
+                .unwrap(),
             api_key: "fixture".into(),
             base_url: api.uri(),
             model: "fixture-model".into(),
@@ -645,8 +583,6 @@ mod tests {
             std::env::set_var("AUXILIARY_VISION_BASE_URL", base_url);
             let backend = OpenAiVisionBackend::from_env().expect(base_url);
             assert_eq!(backend.base_url, base_url);
-            let backend = OpenAiVisionBackend::new("k".into(), base_url.into(), "m".into());
-            assert!(backend.client.is_ok(), "{base_url}");
         }
         assert!(!validate_image_url_for_vision(
             "http://192.168.1.50/image.png"
@@ -744,7 +680,6 @@ mod tests {
             OpenAiVisionBackend::from_env(),
             Err(ToolError::ExecutionFailed(message)) if message.contains("No vision model configured for provider `huggingface`")
         ));
-        assert!(build_vision_http_client("http://localhost:11434/v1").is_ok());
     }
 
     #[tokio::test]

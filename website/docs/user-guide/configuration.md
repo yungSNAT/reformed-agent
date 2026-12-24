@@ -26,7 +26,7 @@ All settings are stored in the `~/.hermes/` directory for easy access.
 ## Managing Configuration
 
 ```bash
-hermes config              # View current configuration
+hermes config              # View current configuration (secret values show as ***)
 hermes config edit         # Open config.yaml in your editor
 hermes config set KEY VAL  # Set a specific value
 hermes config check        # Check for missing options (after updates)
@@ -493,7 +493,6 @@ skills:
 **How skill settings work:**
 
 - `hermes config migrate` scans all enabled skills, finds unconfigured settings, and offers to prompt you
-- `hermes config show` displays all skill settings under "Skill Settings" with the skill they belong to
 - When a skill loads, its resolved config values are injected into the skill context automatically
 
 **Setting values manually:**

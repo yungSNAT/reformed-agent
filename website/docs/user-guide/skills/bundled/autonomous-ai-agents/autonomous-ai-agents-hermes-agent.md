@@ -120,7 +120,7 @@ reformed chat [flags]
 ```
 reformed setup [section]      Interactive wizard (model|terminal|gateway|tools|agent)
 reformed model                Interactive model/provider picker
-reformed config               View current config
+reformed config               View current config (secret values show as ***)
 reformed config edit          Open config.yaml in $EDITOR
 reformed config set KEY VAL   Set a config value
 reformed config path          Print config.yaml path
@@ -347,7 +347,7 @@ The registry of record is `hermes_cli/commands.py` — every consumer
 /gquota              Show Google Gemini Code Assist quota usage (CLI)
 /status              Session info (gateway)
 /profile             Active profile info
-/debug               Upload debug report (system info + logs) and get shareable links
+/debug               Save a snapshot of this session on this computer (CLI)
 ```
 
 ### Exit

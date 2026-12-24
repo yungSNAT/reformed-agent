@@ -12,6 +12,7 @@ use hermes_agent::agent_loop::{
     CheapModelRouteConfig, RetryConfig, RuntimeProviderConfig, SmartModelRoutingConfig,
     ToolRegistry as AgentToolRegistry,
 };
+use hermes_agent::local_policy::CloudEscalationPolicy;
 use hermes_agent::provider::is_openai_dynamic_model_alias;
 use hermes_agent::smart_model_routing::ApiMode;
 use hermes_agent::{AgentCallbacks, AgentConfig, AgentLoop};
@@ -299,6 +300,8 @@ pub fn build_agent_config_with_reasoning(
         harness_profile: config.harness.profile,
         turn_resource_meter: config.display.turn_resource_meter,
         prompt_caching: config.prompt_caching,
+        cloud_escalation: CloudEscalationPolicy::from_config(config)
+            .unwrap_or(CloudEscalationPolicy::Never),
         ..AgentConfig::default()
     }
 }

@@ -1,8 +1,9 @@
 //! `setup.status`: whether a first prompt can run, for the screen a person sees before their
 //! first chat. The answer is `{ready, reason, provider_configured}`: `reason` is one of
-//! `ready`, `no_model` (none configured), `no_key` (the provider needs a key and has none) or
-//! `key_removed` (a key start-up had was taken out), and `provider_configured` is upstream's
-//! name for the same fact as `ready`.
+//! `ready`, `no_model` (none configured), `no_key` (the provider needs a key and has none),
+//! `key_removed` (a key start-up had was taken out), `cloud_blocked` (the profile allows no
+//! cloud provider and the model needs one) or `policy_unreadable` (`config.yaml` does not say),
+//! and `provider_configured` is upstream's name for the same fact as `ready`.
 //!
 //! It reads the state a turn would, the model and key the gateway holds (so a key saved
 //! through `model.save_key` counts at once), and answers with a reason word and 2 booleans:
@@ -24,6 +25,7 @@ fn status(chat: &Chat) -> Value {
         Err(Unready::NoModel) => "no_model",
         Err(Unready::NoKey(_)) => "no_key",
         Err(Unready::KeyRemoved(_)) => "key_removed",
+        Err(Unready::Refused((reason, _))) => reason,
     };
     let ready = reason == "ready";
     json!({"ready": ready, "reason": reason, "provider_configured": ready})

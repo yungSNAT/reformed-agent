@@ -165,6 +165,9 @@ async fn run_main_with_cli(mut cli: Cli) -> ExitCode {
                 CliCommand::Hermes | CliCommand::Resume(_)
             ),
         );
+        // `--model` skips the load above, and the next step can call a Nous Portal on this computer,
+        // which only a load keeps away from a proxy.
+        hermes_config::loader::load_dotenv();
         if let Err(err) = hydrate_provider_env_from_vault_for_cli(&cli).await {
             tracing::warn!("Secret-vault hydration skipped: {}", err);
         }
@@ -548,7 +551,8 @@ async fn run_main_with_cli(mut cli: Cli) -> ExitCode {
             lines,
             expire,
             local,
-        }) => run_debug(cli, action, url, lines, expire, local).await,
+            yes,
+        }) => run_debug(cli, action, url, lines, expire, local, yes).await,
         CliCommand::Logs(LogsArgs { lines, follow }) => run_logs(cli, lines, follow).await,
         CliCommand::Profile(ProfileArgs {
             action,

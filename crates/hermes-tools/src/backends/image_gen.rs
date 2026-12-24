@@ -32,6 +32,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use crate::cloud_guard::client_for;
 use crate::tools::image_gen::{ImageGenBackend, ImageGenCapabilities, ImageGenerateRequest};
 use hermes_config::managed_gateway::{
     resolve_managed_tool_gateway, ManagedToolGatewayConfig, ResolveOptions,
@@ -382,6 +383,8 @@ pub struct XaiImageGenConfig {
     storage: XaiImagineStorage,
 }
 
+const OPENAI_IMAGE_TIMEOUT_SECS: u64 = 300;
+
 /// Image generation backend using fal.ai (direct or via Nous-managed
 /// gateway).
 #[derive(Debug)]
@@ -551,6 +554,17 @@ fn build_image_http_client(timeout_secs: u64) -> Client {
         .expect("image HTTP client builder with timeout")
 }
 
+/// The client for one image request, which gives up after `timeout_secs` as `usual` does.
+fn image_client(
+    url: &str,
+    models: &[&str],
+    usual: &Client,
+    timeout_secs: u64,
+) -> Result<Client, ToolError> {
+    let timeout = Some(Duration::from_secs(timeout_secs));
+    client_for("Image creation", url, models, usual, timeout)
+}
+
 impl OpenAICodexImageGenBackend {
     pub fn new(access_token: String) -> Self {
         Self::from_config(OpenAICodexImageGenConfig::new(Some(access_token)))
@@ -558,7 +572,7 @@ impl OpenAICodexImageGenBackend {
 
     pub fn from_config(config: OpenAICodexImageGenConfig) -> Self {
         Self {
-            client: build_image_http_client(300),
+            client: build_image_http_client(OPENAI_IMAGE_TIMEOUT_SECS),
             config,
         }
     }
@@ -624,7 +638,7 @@ impl OpenAiImageGenBackend {
 
     pub fn from_config(config: OpenAiImageGenConfig) -> Self {
         Self {
-            client: build_image_http_client(300),
+            client: build_image_http_client(OPENAI_IMAGE_TIMEOUT_SECS),
             config,
         }
     }

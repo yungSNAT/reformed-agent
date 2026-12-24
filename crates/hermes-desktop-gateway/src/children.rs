@@ -44,9 +44,12 @@ use crate::chat::{ready, Chat, Conn, Origin, Outgoing, Reply, RpcError};
 use crate::{ATTACH_MAX_MESSAGE_BYTES, CANONICAL_PROTOCOL, TOKEN_ENV};
 
 /// Environment variables a child inherits; `LC_` and `XDG_` names too. Nothing else, so no
-/// provider key or Hermes setting of this process reaches a child unless the child's own `.env`
-/// sets it.
-const ALLOWED_ENV: [&str; 25] = [
+/// provider key or other Hermes setting of this process reaches a child unless the child's own
+/// `.env` sets it. The 2 Hermes names carry the cloud limit and the managed settings, which hold
+/// for every profile.
+const ALLOWED_ENV: [&str; 27] = [
+    "HERMES_CLOUD_ESCALATION",
+    "HERMES_MANAGED_DIR",
     "PATH",
     "HOME",
     "USER",
@@ -74,6 +77,23 @@ const ALLOWED_ENV: [&str; 25] = [
     "PATHEXT",
 ];
 const ALLOWED_ENV_PREFIXES: [&str; 2] = ["LC_", "XDG_"];
+
+fn child_inherits(name: &str) -> bool {
+    let allowed = |allowed: &&str| {
+        // Windows names have no case of their own: Git Bash passes `SystemRoot` as `SYSTEMROOT`.
+        *allowed == name || cfg!(windows) && allowed.eq_ignore_ascii_case(name)
+    };
+    ALLOWED_ENV.iter().any(allowed) || ALLOWED_ENV_PREFIXES.iter().any(|p| name.starts_with(p))
+}
+
+/// What a child gets for `name`. It starts in its profile's folder, where a relative managed folder
+/// would lead somewhere else and its settings would not count.
+fn child_value(name: &str, value: OsString) -> OsString {
+    if !name.eq_ignore_ascii_case("HERMES_MANAGED_DIR") {
+        return value;
+    }
+    std::path::absolute(&value).map_or(value, PathBuf::into_os_string)
+}
 
 /// The header a parent's dial names its client's [`Origin`] in; a child (`--child`) trusts it
 /// on a dial with its private token, so a forwarded request keeps the client's restrictions.
@@ -116,11 +136,10 @@ impl ChildGateways {
     /// Children run `program`, this crate's binary.
     pub fn new(program: PathBuf) -> Self {
         let env = std::env::vars_os()
-            .filter(|(name, _)| {
-                name.to_str().is_some_and(|name| {
-                    ALLOWED_ENV.contains(&name)
-                        || ALLOWED_ENV_PREFIXES.iter().any(|p| name.starts_with(p))
-                })
+            .filter_map(|(name, value)| {
+                let text = name.to_str().filter(|name| child_inherits(name))?;
+                let value = child_value(text, value);
+                Some((name, value))
             })
             .collect();
         Self {
@@ -786,6 +805,31 @@ mod tests {
             axum::http::HeaderValue::from_static("Local"),
         );
         assert_eq!(child_origin(&headers), Origin::Remote);
+    }
+
+    /// A child starts in its profile's folder, where a relative path leads somewhere else.
+    #[test]
+    fn a_child_gets_the_managed_folder_as_a_full_path() {
+        let here = std::env::current_dir().expect("tests run in a folder");
+        let managed = |value: &str| child_value("HERMES_MANAGED_DIR", value.into());
+        assert_eq!(managed("managed"), here.join("managed"));
+        assert_eq!(managed(""), "", "an empty name still says nothing");
+        assert_eq!(child_value("LANG", "en_AU".into()), "en_AU");
+    }
+
+    /// The parent's cloud limit and managed settings hold for a named profile too, and nothing
+    /// else of Hermes reaches it.
+    #[test]
+    fn a_child_inherits_the_cloud_limit_and_the_managed_folder() {
+        assert!(child_inherits("HERMES_CLOUD_ESCALATION"));
+        assert!(child_inherits("HERMES_MANAGED_DIR"));
+        for name in ["HERMES_HOME", "HERMES_MODEL", "OPENAI_API_KEY"] {
+            assert!(!child_inherits(name), "{name}");
+        }
+        // Windows takes a name in any case, and programs there change it.
+        for name in ["SYSTEMROOT", "Path", "hermes_cloud_escalation"] {
+            assert_eq!(child_inherits(name), cfg!(windows), "{name}");
+        }
     }
 
     /// A child admits host reads only when its parent's dial says exactly `1`.

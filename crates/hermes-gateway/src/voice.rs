@@ -203,6 +203,8 @@ fn gateway_transcription_response_format(provider: &str, model: &str) -> &'stati
 }
 
 /// Voice mode manager.
+/// Nothing in the program builds this yet. Whoever connects it must send through
+/// `hermes_tools::cloud_guard::client_for`, so that a profile that forbids the cloud holds here too.
 pub struct VoiceManager {
     config: VoiceConfig,
     openai_speech_url: Cow<'static, str>,

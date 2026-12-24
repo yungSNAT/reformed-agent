@@ -293,12 +293,10 @@ impl GenericProvider {
     }
 
     fn effective_transport_policy(&self) -> HttpTransportPolicy {
-        if self.transport_policy == HttpTransportPolicy::LocalOnly {
-            HttpTransportPolicy::LocalOnly
-        } else if self.direct_endpoint {
-            HttpTransportPolicy::NoRedirectNoProxy
-        } else {
-            self.transport_policy
+        match self.transport_policy {
+            HttpTransportPolicy::LocalOnly | HttpTransportPolicy::Loopback => self.transport_policy,
+            _ if self.direct_endpoint => HttpTransportPolicy::NoRedirectNoProxy,
+            policy => policy,
         }
     }
 
@@ -668,6 +666,7 @@ impl GenericProvider {
         api_key: &str,
         body: &Value,
     ) -> Result<reqwest::Response, AgentError> {
+        refuse_ollama_cloud_model(self.transport_policy, body)?;
         self.maybe_refresh_stale_client(url).await;
         let client = self.current_client();
         match self.build_request(&client, url, api_key, body).send().await {

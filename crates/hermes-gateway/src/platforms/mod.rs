@@ -73,3 +73,7 @@ pub mod helpers;
 
 #[cfg(any(feature = "webhook", feature = "wecom-callback"))]
 mod listener;
+
+#[cfg(test)]
+#[cfg(feature = "email")]
+mod tls_fixture;

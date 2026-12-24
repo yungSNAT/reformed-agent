@@ -202,6 +202,7 @@ fn build_agent_for_gateway_context(
     ctx: &GatewayRuntimeContext,
     agent_tools: Arc<hermes_agent::agent_loop::ToolRegistry>,
 ) -> AgentLoop {
+    let config = &*config_for_home(config, ctx.home.as_deref());
     let effective_model =
         resolve_model_for_gateway(config.model.as_deref().unwrap_or("gpt-5.5"), ctx);
     let effective_model = select_startup_model_with_fallback_and_auth_resolver(

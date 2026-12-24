@@ -48,12 +48,15 @@ use crate::context_files::{load_hermes_context_files, load_workspace_context};
 use crate::context_references::preprocess_context_references_async;
 use crate::credential_pool::CredentialPool;
 use crate::interrupt::InterruptController;
+use crate::local_policy::{
+    is_strict_loopback_url, validate_cloud_escalation, CloudEscalationPolicy,
+};
 use crate::lsp_context::{build_lsp_context_note, LspContextConfig};
 use crate::memory_manager::{MemoryManager, StreamingContextScrubber};
 use crate::plugins::{HookResult, HookType, PluginManager, ToolExecutionMiddlewareContext};
 use crate::provider::{
     is_codex_chatgpt_token, is_openai_dynamic_model_alias, AnthropicProvider, GenericProvider,
-    OpenAiProvider, OpenRouterProvider, OPENAI_CODEX_DYNAMIC_WIRE_MODEL,
+    HttpTransportPolicy, OpenAiProvider, OpenRouterProvider, OPENAI_CODEX_DYNAMIC_WIRE_MODEL,
 };
 use crate::providers_extra::{
     CopilotProvider, KimiProvider, MiniMaxProvider, NousProvider, QwenProvider,
