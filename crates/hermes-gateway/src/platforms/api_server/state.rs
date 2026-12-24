@@ -126,20 +126,30 @@ struct RunCancelRegistry {
     pending: HashMap<String, Arc<Notify>>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct RunRecord {
     run_id: String,
     session_id: String,
     user_id: String,
+    #[serde(default)]
     model: Option<String>,
+    #[serde(default)]
     provider: Option<String>,
+    #[serde(default)]
     personality: Option<String>,
     status: String,
+    #[serde(default)]
     output: Option<String>,
+    #[serde(default)]
     usage: UsageInfo,
+    #[serde(default)]
     last_event: Option<String>,
+    #[serde(default)]
     events: Vec<serde_json::Value>,
+    #[serde(default)]
+    next_seq: u64,
     created_at: i64,
+    #[serde(default)]
     completed_at: Option<i64>,
 }
 
@@ -161,13 +171,10 @@ impl RunRecord {
             personality,
             status: "queued".to_string(),
             output: None,
-            usage: UsageInfo {
-                prompt_tokens: 0,
-                completion_tokens: 0,
-                total_tokens: 0,
-            },
+            usage: UsageInfo::default(),
             last_event: None,
             events: Vec::new(),
+            next_seq: 0,
             created_at: jiff::Timestamp::now().as_second(),
             completed_at: None,
         };
@@ -184,8 +191,21 @@ impl RunRecord {
     }
 
     fn push_event(&mut self, event_type: &str, extra: Option<serde_json::Value>) {
+        let max_event_seq = self
+            .events
+            .iter()
+            .filter_map(|ev| ev["seq"].as_u64())
+            .max()
+            .unwrap_or(0);
+        let seq = self
+            .next_seq
+            .max(self.events.len() as u64)
+            .max(max_event_seq)
+            .saturating_add(1);
+        self.next_seq = seq;
         self.last_event = Some(event_type.to_string());
         let mut event = serde_json::json!({
+            "seq": seq,
             "type": event_type,
             "run_id": self.run_id,
             "status": self.status,
@@ -202,10 +222,18 @@ impl RunRecord {
     }
 }
 
-#[derive(Default)]
 struct RunStore {
     records: HashMap<String, RunRecord>,
+    order: VecDeque<String>,
     notifiers: HashMap<String, Arc<Notify>>,
+    max_runs: usize,
+    storage_path: Option<std::path::PathBuf>,
+}
+
+impl Default for RunStore {
+    fn default() -> Self {
+        Self::with_limits(DEFAULT_MAX_PERSISTED_RUNS, None)
+    }
 }
 
 impl RunStore {
@@ -213,7 +241,11 @@ impl RunStore {
         let run_id = record.run_id.clone();
         self.notifiers
             .insert(run_id.clone(), Arc::new(Notify::new()));
-        self.records.insert(run_id, record);
+        self.records.insert(run_id.clone(), record);
+        self.order.retain(|existing| existing != &run_id);
+        self.order.push_back(run_id);
+        self.evict_if_needed();
+        self.persist_if_configured();
     }
 
     fn get(&self, run_id: &str) -> Option<RunRecord> {
@@ -229,10 +261,17 @@ impl RunStore {
         F: FnOnce(&mut RunRecord),
     {
         let record = self.records.get_mut(run_id)?;
+        let before = (record.status.clone(), record.events.len(), record.completed_at);
         f(record);
+        let changed = (record.status.as_str(), record.events.len(), record.completed_at)
+            != (before.0.as_str(), before.1, before.2);
+        let snapshot = record.clone();
         if let Some(notifier) = self.notifiers.get(run_id) {
             notifier.notify_waiters();
         }
-        Some(record.clone())
+        if changed {
+            self.persist_if_configured();
+        }
+        Some(snapshot)
     }
 }

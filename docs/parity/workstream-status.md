@@ -1,6 +1,6 @@
 # Workstream Status
 
-- Local HEAD: `3d77abad870217fd10051f72fe9ea01ba34ab97e`
+- Local HEAD: `af0673ecfe36b85b15cef96f200b1736694d124f`
 - Upstream: `upstream/parity-reference` (`a6d60eda2aa6d0bf59189a79647ca8e35600a141`)
 
 | Workstream | Title | State |
@@ -26,8 +26,8 @@
 - send_message tool wired to live gateway backend in gateway runtime.
 - clarify tool wired to channel backend in gateway and stdio backend in CLI runtimes.
 - cronjob tool wired to live scheduler backend.
-- 5 rows are deferred or not rechecked, so not yet shown to match in Rust (docs/parity/shared-diff-backlog.md and the coverage manifests).
-- Metrics: `{"rows_not_shown_matching": 5, "runtime_wiring_functions": 4}`
+- 1 rows are deferred or not rechecked, so not yet shown to match in Rust (docs/parity/shared-diff-backlog.md and the coverage manifests).
+- Metrics: `{"rows_not_shown_matching": 1, "runtime_wiring_functions": 4}`
 
 ## WS4 — Skills parity
 
@@ -41,15 +41,15 @@
 - State: **in_progress**
 - Rust CLI/TUI runtime validated through e2e_cli and gateway e2e smoke tests.
 - Web/UI upstream trees classified as intentional divergence in Rust-first mode.
-- 160 rows are deferred or not rechecked, so not yet shown to match in Rust (docs/parity/shared-diff-backlog.md and the coverage manifests).
-- Metrics: `{"divergence_documented": true, "e2e_cli_tests": 24, "rows_not_shown_matching": 160}`
+- 162 rows are deferred or not rechecked, so not yet shown to match in Rust (docs/parity/shared-diff-backlog.md and the coverage manifests).
+- Metrics: `{"divergence_documented": true, "e2e_cli_tests": 24, "rows_not_shown_matching": 162}`
 
 ## WS6 — Tests and CI parity
 
 - State: **in_progress**
 - No separate parity fixture command was detected. Workspace tests can include the fixtures.
-- 308 rows are deferred or not rechecked, so not yet shown to match in Rust (docs/parity/shared-diff-backlog.md and the coverage manifests).
-- Metrics: `{"ci_jobs": 3, "parity_gate_present": false, "rows_not_shown_matching": 308}`
+- 293 rows are deferred or not rechecked, so not yet shown to match in Rust (docs/parity/shared-diff-backlog.md and the coverage manifests).
+- Metrics: `{"ci_jobs": 3, "parity_gate_present": false, "rows_not_shown_matching": 293}`
 
 ## WS7 — Security/secrets/store/webhook parity
 
@@ -64,5 +64,5 @@
 - State: **complete**
 - Compatibility policy defines rust-native default, bounded FFI fallback, and divergence governance.
 - Intentional divergences are codified in docs/parity/intentional-divergence.json.
-- Metrics: `{"divergence_items": 27, "policy_exists": true}`
+- Metrics: `{"divergence_items": 29, "policy_exists": true}`
 

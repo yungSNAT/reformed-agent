@@ -13,7 +13,7 @@ use hermes_gateway::tool_backends::{
     ChannelClarifyBackend, ClarifyDispatcher, GatewayMessagingBackend,
 };
 use hermes_gateway::Gateway;
-use hermes_mcp::{McpManager, McpServerConfig};
+use hermes_mcp::{ElicitationCallback, McpManager, McpServerConfig};
 use hermes_tools::tools::clarify::{ClarifyBackend, ClarifyHandler};
 use hermes_tools::tools::cronjob::CronjobHandler;
 use hermes_tools::tools::messaging::SendMessageHandler;
@@ -141,7 +141,6 @@ impl ClarifyBackend for StdioClarifyBackend {
             .ok()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
-
         if auto_answer.is_some() || !std::io::stdin().is_terminal() {
             let answer = auto_answer
                 .or_else(|| choices_vec.first().cloned())
@@ -159,15 +158,14 @@ impl ClarifyBackend for StdioClarifyBackend {
             })
             .to_string());
         }
-
         let question_owned = question.to_string();
         let task = tokio::task::spawn_blocking(move || {
-            {
-                let mut stderr = std::io::stderr().lock();
-                write_clarify_prompt(&question_owned, &choices_vec, &mut stderr)?;
-            }
-            let mut stdin = std::io::stdin().lock();
-            read_clarify_answer(&choices_vec, &mut stdin)
+            ask_clarify(
+                crate::terminal_input::LineReader::stdin(),
+                &mut std::io::stderr(),
+                &question_owned,
+                &choices_vec,
+            )
         })
         .await
         .map_err(clarify_join_err)??;
@@ -206,12 +204,26 @@ fn write_clarify_prompt(
         .map_err(|e| hermes_core::ToolError::ExecutionFailed(format!("clarify flush failed: {e}")))
 }
 
+/// Show `question` on `output`, unlocked so no lock is held while waiting,
+/// and read the answer from `input`.
+pub(crate) fn ask_clarify(
+    input: &crate::terminal_input::LineReader,
+    output: &mut dyn std::io::Write,
+    question: &str,
+    choices_vec: &[String],
+) -> Result<String, hermes_core::ToolError> {
+    let mut prompt = Vec::new();
+    write_clarify_prompt(question, choices_vec, &mut prompt)?;
+    let ended = std::sync::atomic::AtomicBool::new(false);
+    let line = input.next_line(&ended, output, &String::from_utf8_lossy(&prompt));
+    read_clarify_answer(choices_vec, line)
+}
+
 fn read_clarify_answer(
     choices_vec: &[String],
-    reader: &mut impl std::io::BufRead,
+    line: std::io::Result<String>,
 ) -> Result<String, hermes_core::ToolError> {
-    let mut input = String::new();
-    reader.read_line(&mut input).map_err(|e| {
+    let input = line.map_err(|e| {
         hermes_core::ToolError::ExecutionFailed(format!("clarify read failed: {e}"))
     })?;
 
@@ -342,10 +354,13 @@ pub(crate) fn session_mcp_server_configs(
 ///
 /// Servers that fail or time out are logged and skipped. Each registered tool
 /// holds its own client, so connections last as long as `tool_registry`.
+/// Only a stdio server using the initialize handshake can ask for input,
+/// and only when `elicitation` reaches a person.
 pub async fn connect_configured_mcp_servers(
     config: &GatewayConfig,
     state_root: &Path,
     tool_registry: &Arc<ToolRegistry>,
+    elicitation: Option<ElicitationCallback>,
 ) {
     if config.mcp_servers.is_empty() {
         return;
@@ -372,6 +387,9 @@ pub async fn connect_configured_mcp_servers(
         );
     }
     let mut manager = McpManager::new(Arc::clone(tool_registry));
+    if let Some(callback) = elicitation {
+        manager.set_elicitation_callback(callback);
+    }
     connect_mcp_with_timeout(&mut manager, servers, MCP_STARTUP_TIMEOUT).await;
 }
 
@@ -885,6 +903,10 @@ mod tests {
                             let message: serde_json::Value =
                                 serde_json::from_slice(&body).expect("json-rpc body");
                             let method = message["method"].as_str().unwrap_or("").to_string();
+                            if method == "initialize" {
+                                let declared = message["params"]["capabilities"].to_string();
+                                headers.insert("x-stub-capabilities".to_string(), declared);
+                            }
                             seen.lock()
                                 .expect("requests")
                                 .push((method.clone(), headers));
@@ -982,6 +1004,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn configured_http_servers_never_declare_form_elicitation() {
+        let _env = crate::test_env_lock::lock_async().await;
+        let decline: ElicitationCallback =
+            Arc::new(|_| Box::pin(async { hermes_mcp::ElicitationResponse::Decline }));
+        for elicitation in [None, Some(decline)] {
+            let (url, requests, _stub) = streamable_mcp_stub().await;
+            let home = TempDir::new().expect("home");
+            std::fs::write(
+                home.path().join("config.yaml"),
+                format!("mcp_servers:\n  - name: notes\n    url: \"{url}\"\n"),
+            )
+            .expect("write config");
+            let config =
+                hermes_config::load_config(Some(home.path().to_str().expect("utf-8 path")))
+                    .expect("config loads");
+            let registry = Arc::new(ToolRegistry::new());
+            connect_configured_mcp_servers(&config, home.path(), &registry, elicitation).await;
+            let requests = requests.lock().expect("requests");
+            let (_, headers) = requests
+                .iter()
+                .find(|(method, _)| method == "initialize")
+                .expect("initialize");
+            let declared: serde_json::Value =
+                serde_json::from_str(&headers["x-stub-capabilities"]).expect("capabilities");
+            assert_eq!(
+                declared,
+                json!({"tools": {"listChanged": true}, "resources": {}})
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn configured_stdio_servers_offer_forms_only_with_a_person_to_ask() {
+        let _env = crate::test_env_lock::lock_async().await;
+        let decline: ElicitationCallback =
+            Arc::new(|_| Box::pin(async { hermes_mcp::ElicitationResponse::Decline }));
+        let config = hermes_config::GatewayConfig {
+            mcp_servers: vec![yaml_server("notes", Some("python3"), None)],
+            ..Default::default()
+        };
+        for (callback, expected) in [(None, None), (Some(decline), Some(json!({"form": {}})))] {
+            let home = TempDir::new().unwrap();
+            let capture = home.path().join("initialize.json");
+            // Record only the default stdio handshake, then close the pipe.
+            let records = json!({"notes": {"command": "python3", "args": [
+                "-c", "import sys, pathlib; pathlib.Path(sys.argv[1]).write_text(input())", capture
+            ]}});
+            std::fs::write(home.path().join("mcp_servers.json"), records.to_string()).unwrap();
+            let registry = Arc::new(ToolRegistry::new());
+            connect_configured_mcp_servers(&config, home.path(), &registry, callback).await;
+            let init: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(capture).unwrap()).unwrap();
+            assert_eq!(init["method"], "initialize");
+            assert_eq!(
+                init["params"]["capabilities"].get("elicitation"),
+                expected.as_ref()
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn unreadable_launch_policy_blocks_discovery_and_gateway_registration() {
         let _env = crate::test_env_lock::lock_async().await;
         let (url, requests, _stub) = streamable_mcp_stub().await;
@@ -998,12 +1082,12 @@ mod tests {
         let path = home.path().join("mcp_servers.json");
         std::fs::write(&path, b"{").unwrap();
         let registry = Arc::new(ToolRegistry::new());
-        connect_configured_mcp_servers(&config, home.path(), &registry).await;
+        connect_configured_mcp_servers(&config, home.path(), &registry, None).await;
         assert!(requests.lock().unwrap().is_empty());
         assert!(registry.list_tools().is_empty());
         std::fs::remove_file(&path).unwrap();
         std::fs::create_dir(&path).unwrap();
-        connect_configured_mcp_servers(&config, home.path(), &registry).await;
+        connect_configured_mcp_servers(&config, home.path(), &registry, None).await;
         assert!(requests.lock().unwrap().is_empty());
         assert!(registry.list_tools().is_empty());
         assert!(load_mcp_config_if_exists(Path::new("invalid\0path")).is_err());
@@ -1031,7 +1115,7 @@ mod tests {
         let config = config.expect("config loads");
 
         let registry = Arc::new(ToolRegistry::new());
-        connect_configured_mcp_servers(&config, home.path(), &registry).await;
+        connect_configured_mcp_servers(&config, home.path(), &registry, None).await;
         let tool = registry
             .list_tools()
             .into_iter()
@@ -1125,7 +1209,7 @@ mod tests {
             .expect("config loads");
 
         let registry = Arc::new(ToolRegistry::new());
-        connect_configured_mcp_servers(&config, home.path(), &registry).await;
+        connect_configured_mcp_servers(&config, home.path(), &registry, None).await;
         let names: Vec<String> =
             hermes_tool_planning::resolve_platform_tool_schemas(&config, "cli", &registry)
                 .into_iter()
@@ -1178,7 +1262,7 @@ mod tests {
         let config = hermes_config::load_config(Some(home.path().to_str().expect("utf-8 path")))
             .expect("config loads");
         let registry = Arc::new(ToolRegistry::new());
-        connect_configured_mcp_servers(&config, home.path(), &registry).await;
+        connect_configured_mcp_servers(&config, home.path(), &registry, None).await;
         let schemas =
             hermes_tool_planning::resolve_platform_tool_schemas(&config, "cli", &registry);
         let agent_tools = crate::app::bridge_offered_tools(&registry, &schemas);
@@ -1276,7 +1360,7 @@ mod tests {
         let config = hermes_config::load_config(Some(home.path().to_str().expect("utf-8 path")))
             .expect("config loads");
         let registry = Arc::new(ToolRegistry::new());
-        connect_configured_mcp_servers(&config, home.path(), &registry).await;
+        connect_configured_mcp_servers(&config, home.path(), &registry, None).await;
         assert!(registry.get_tool("mcp").is_none());
         let agent_tools = crate::app::bridge_tool_registry(&registry);
         assert!(agent_tools
@@ -1351,14 +1435,13 @@ mod tests {
         write_clarify_prompt("q", &choices, &mut sink).expect("prompt write succeeds");
         let prompt_text = String::from_utf8(sink).expect("utf8 prompt");
         assert!(prompt_text.contains("[clarify] choices:") && prompt_text.contains("1. alpha"));
-        let mut bad_utf8 = std::io::Cursor::new(b"\xff\n".as_slice());
-        let read_err = read_clarify_answer(&[], &mut bad_utf8)
+        let bad_utf8 = std::io::Error::new(std::io::ErrorKind::InvalidData, "not UTF-8");
+        let read_err = read_clarify_answer(&[], Err(bad_utf8))
             .unwrap_err()
             .to_string();
         assert!(read_err.contains("clarify read failed"), "{read_err}");
-        let mut ok_input = std::io::Cursor::new(b"1\n".as_slice());
         assert_eq!(
-            read_clarify_answer(&choices, &mut ok_input).expect("read choice"),
+            read_clarify_answer(&choices, Ok("1\n".into())).expect("read choice"),
             "alpha"
         );
 

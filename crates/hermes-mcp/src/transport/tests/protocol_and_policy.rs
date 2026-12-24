@@ -114,6 +114,39 @@ fn test_classify_http_status_error_not_configured() {
 }
 
 #[test]
+fn test_classify_http_status_error_redacts_and_truncates_rejection_body() {
+    let token = "0123456789abcdef".repeat(20);
+    let straddling = format!(
+        r#"{{"error":"{}","access_token":"{}"}}"#,
+        "x".repeat(200),
+        token
+    );
+    let rate_limited = classify_http_status_error(reqwest::StatusCode::TOO_MANY_REQUESTS, &straddling);
+    match rate_limited {
+        McpError::ConnectionError(msg) => {
+            assert!(!msg.contains(&token[40..80]));
+            assert!(msg.contains("012345...cdef"));
+            let body_part = msg.split_once(": ").map(|(_, rest)| rest).unwrap_or("");
+            assert!(body_part.chars().count() <= error_sanitize::HTTP_REJECTION_BODY_MAX_CHARS);
+        }
+        other => panic!("expected ConnectionError, got {other:?}"),
+    }
+
+    let auth_err = classify_http_status_error(
+        reqwest::StatusCode::UNAUTHORIZED,
+        "Invalid credential: Bearer secret-token-123\u{202E}",
+    );
+    match auth_err {
+        McpError::Auth(msg) => {
+            assert!(!msg.contains("secret-token-123"));
+            assert!(!msg.contains('\u{202E}'));
+            assert!(msg.contains("Bearer [REDACTED]"));
+        }
+        other => panic!("expected Auth, got {other:?}"),
+    }
+}
+
+#[test]
 fn only_a_strict_server_starts_in_the_agent_home_by_default() {
     assert_eq!(
         sandbox_cwd(McpSandboxProfile::Strict),

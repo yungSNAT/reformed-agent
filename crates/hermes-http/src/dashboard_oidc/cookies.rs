@@ -80,7 +80,7 @@ fn cookie_in_header<'a>(raw: &'a str, name: &str) -> Option<&'a str> {
         .find_map(|(key, value)| (key == name).then_some(value))
 }
 
-pub(super) fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+pub(crate) fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers
         .get_all(COOKIE)
         .iter()
@@ -88,7 +88,7 @@ pub(super) fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a
         .find_map(|raw| cookie_in_header(raw, name))
 }
 
-pub(super) fn clear_cookie_with_security(response: &mut Response, name: &str, secure: bool) {
+pub(crate) fn clear_cookie_with_security(response: &mut Response, name: &str, secure: bool) {
     let secure_attr = if secure { "; Secure" } else { "" };
     let cookie = format!("{name}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax{secure_attr}");
     if let Ok(mut value) = HeaderValue::from_str(&cookie) {
@@ -118,7 +118,7 @@ pub(super) fn redirect_with_cookie(location: &str, cookie: &str) -> Response {
     response
 }
 
-pub(super) fn json_response(status: StatusCode, payload: Value) -> Response {
+pub(crate) fn json_response(status: StatusCode, payload: Value) -> Response {
     let mut response = (status, axum::Json(payload)).into_response();
     response
         .headers_mut()

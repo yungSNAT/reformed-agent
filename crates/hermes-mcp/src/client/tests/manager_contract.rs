@@ -361,16 +361,26 @@ fn survey_server(calls: &std::path::Path) -> McpServerConfig {
 }
 
 #[cfg(unix)]
+async fn survey_offers_forms(manager: &McpManager) -> bool {
+    let client = &manager.clients["survey"].client;
+    client.lock().await.elicitation_declared
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn manager_reconnects_legacy_stdio_without_resending_a_delivered_call() {
     let dir = TempDir::new().unwrap();
     let calls = dir.path().join("survey-reads");
     let registry = Arc::new(hermes_tools::ToolRegistry::new());
     let mut manager = McpManager::new(Arc::clone(&registry));
+    manager.set_elicitation_callback(Arc::new(|_| {
+        Box::pin(async { crate::ElicitationResponse::Decline })
+    }));
     manager
         .connect("survey", survey_server(&calls))
         .await
         .unwrap();
+    assert!(survey_offers_forms(&manager).await);
     assert!(registry.get_tool("mcp_survey_read_draft").is_some());
     assert!(registry.get_tool("mcp_survey_read_summary").is_none());
 
@@ -386,6 +396,7 @@ async fn manager_reconnects_legacy_stdio_without_resending_a_delivered_call() {
     assert_eq!(std::fs::read_to_string(&calls).unwrap(), "interrupted\n");
     // The reconnect still readies the next call.
     assert!(manager.is_connected("survey"));
+    assert!(survey_offers_forms(&manager).await);
     assert!(registry.get_tool("mcp_survey_read_draft").is_none());
     assert!(registry.get_tool("mcp_survey_read_summary").is_some());
 
@@ -436,6 +447,7 @@ async fn manager_resends_once_a_legacy_call_whose_write_failed() {
     .expect("the legacy server should reconnect promptly")
     .unwrap();
     assert_eq!(value, "Survey complete");
+    assert!(!survey_offers_forms(&manager).await);
     assert!(registry.get_tool("mcp_survey_read_summary").is_some());
     assert_eq!(std::fs::read_to_string(&calls).unwrap(), "delivered\n");
     manager.disconnect("survey").await.unwrap();

@@ -442,6 +442,23 @@ mcp_servers:
       enabled: false
 ```
 
+## MCP Elicitation Support
+
+An MCP server connected over stdio can ask you to confirm a choice or supply missing details during a tool call. Reformed advertises support for `elicitation/create` forms during the `initialize` handshake. HTTP connections and connections that use `server/discover` without that handshake cannot prompt you.
+
+Only an explicit, nonblank `reformed chat -q "question"` with text output can prompt you. JSON and NDJSON runs cannot ask for input. Standard input and standard error must both be terminals. Queries from a file or standard input, including `-q -`, and one-shot runs with `-z` cannot prompt you. The prompt names the server as configured in `config.yaml`, shows its message, asks for each field in turn and lets you review your answers before they are sent. Type `/decline` to refuse or `/cancel` to dismiss at any prompt. The interactive TUI, the gateway, the API server and cron jobs do not offer elicitation, so servers there are told no one can answer, and a request made during a sub-agent's tool call is declined without asking you.
+
+A form can contain up to 64 fields and each list can contain up to 256 entries. Each string or field name can use up to 4,096 UTF-8 bytes. The message and schema together can use up to 64 KiB of text, including keys. Reformed rejects contradictory limits and mixed choice formats before asking you.
+
+Only one form appears at a time. Check the server name again before sending. The review shows hidden characters as escapes and keeps spaces in your answers. Numbers and their limits must have an absolute value below 2^53 so adjacent integers remain distinct.
+
+- A request whose form is not the flat set of text, number, yes-or-no and choice fields that the MCP specification allows is refused without asking you.
+- A field that looks like a secret, such as a password, API key, token or card number, is refused without asking you: the specification forbids servers to request credentials this way.
+- A request you do not answer within 120 seconds is cancelled, and the tool call carries on.
+- Your answers are checked against the request before they are sent.
+
+Never type passwords, API keys or other secrets into an elicitation prompt.
+
 ## Running Hermes as an MCP server
 
 In addition to connecting **to** MCP servers, Hermes can also **be** an MCP server. This lets other MCP-capable agents (Claude Code, Cursor, Codex, or any MCP client) use Hermes's messaging capabilities — list conversations, read message history, and send messages across all your connected platforms.

@@ -322,10 +322,17 @@ async fn keepalive_reconnect_succeeds_and_shutdown_exits_loop() {
 
     // Also cover reconnect_after_keepalive_failure when transport is None.
     let mut standalone = McpClient::new(McpServerConfig::http(&url));
+    // The replacement keeps the callback but cannot offer it over HTTP.
+    standalone.set_elicitation_callback(
+        "stub",
+        Arc::new(|_| Box::pin(async { crate::elicitation::ElicitationResponse::Decline })),
+    );
     standalone
         .reconnect_after_keepalive_failure()
         .await
         .unwrap();
+    assert!(standalone.elicitation.is_some());
+    assert!(!standalone.elicitation_declared);
     tokio::time::timeout(timeout, reconnected.notified())
         .await
         .expect("standalone reconnect notification");

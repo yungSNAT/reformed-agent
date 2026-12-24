@@ -146,6 +146,45 @@ pub async fn handle_cli_chat(
     provider_override: Option<String>,
     allow_tools_flag: bool,
 ) -> Result<Option<(i32, String)>, hermes_core::AgentError> {
+    handle_cli_chat_with_output(
+        query,
+        preload_skill,
+        yolo,
+        model_override,
+        provider_override,
+        allow_tools_flag,
+        crate::cli::QueryOutput::Text,
+    )
+    .await
+}
+
+/// Only an explicit text query from a terminal can ask for MCP input.
+#[derive(Clone, Copy)]
+pub struct ChatOutput {
+    pub format: crate::cli::QueryOutput,
+    pub allow_mcp_prompt: bool,
+}
+
+impl From<crate::cli::QueryOutput> for ChatOutput {
+    fn from(format: crate::cli::QueryOutput) -> Self {
+        Self {
+            format,
+            allow_mcp_prompt: false,
+        }
+    }
+}
+
+/// Run a query with the selected stdout format and the usual exit codes.
+pub async fn handle_cli_chat_with_output(
+    query: Option<String>,
+    preload_skill: Option<String>,
+    yolo: bool,
+    model_override: Option<String>,
+    provider_override: Option<String>,
+    allow_tools_flag: bool,
+    output: impl Into<ChatOutput>,
+) -> Result<Option<(i32, String)>, hermes_core::AgentError> {
+    use crate::cli::QueryOutput;
     use crate::runtime_tool_wiring::{
         connect_configured_mcp_servers, register_cronjob_tool, wire_stdio_clarify_backend,
     };
@@ -155,11 +194,20 @@ pub async fn handle_cli_chat(
     use hermes_skills::{FileSkillStore, SkillManager};
     use hermes_tools::ToolRegistry;
 
+    let output = output.into();
+    let format = output.format;
+    let notice = |message: std::fmt::Arguments<'_>| {
+        if format == QueryOutput::Text {
+            println!("{message}");
+        } else {
+            eprintln!("{message}");
+        }
+    };
     if let Some(skill) = &preload_skill {
-        println!("[Preloading skill: {}]", skill);
+        notice(format_args!("[Preloading skill: {skill}]"));
     }
     if yolo {
-        println!("[YOLO mode: tool confirmations disabled]");
+        notice(format_args!("[YOLO mode: tool confirmations disabled]"));
     }
 
     let mut config =
@@ -178,10 +226,10 @@ pub async fn handle_cli_chat(
     let query_mode = query.is_some();
     let tools_enabled = query_mode_tools_enabled(query_mode, allow_tools_flag);
     if query_mode && !tools_enabled {
-        println!(
+        notice(format_args!(
             "[Query mode tools are disabled by {}=1. Unset it or pass --allow-tools to re-enable.]",
             QUERY_DISABLE_TOOLS_ENV_KEY
-        );
+        ));
     }
 
     let current_model = resolve_cli_chat_provider_model(
@@ -201,8 +249,21 @@ pub async fn handle_cli_chat(
         let kanban_binding = crate::kanban::KanbanWorkerBinding::from_env();
         crate::kanban::register_kanban_tools(&tool_registry, &config, kanban_binding.clone());
         wire_stdio_clarify_backend(&tool_registry);
-        connect_configured_mcp_servers(&config, &hermes_config::hermes_home(), &tool_registry)
-            .await;
+        // A person at this terminal can answer an MCP server's questions.
+        use std::io::IsTerminal;
+        let elicitation = crate::mcp_elicitation::terminal_elicitation_callback(
+            output,
+            query_mode,
+            std::io::stdin().is_terminal(),
+            std::io::stderr().is_terminal(),
+        );
+        connect_configured_mcp_servers(
+            &config,
+            &hermes_config::hermes_home(),
+            &tool_registry,
+            elicitation,
+        )
+        .await;
         let cron_data_dir = hermes_config::cron_dir();
         tokio::fs::create_dir_all(&cron_data_dir)
             .await
@@ -277,22 +338,28 @@ pub async fn handle_cli_chat(
                     .ends_with(":dynamic");
             if !active_dynamic_selector {
                 if let Some(remediation) = query_mode_remediation_target(&active_model).await {
-                    println!(
+                    notice(format_args!(
                         "[Model remediation: {} -> {}. Close matches: {}]",
                         active_model,
                         remediation.next_model,
                         format_remediation_matches(&remediation.close_matches),
-                    );
+                    ));
                     active_model = remediation.next_model;
                 }
             }
+            let failure = Arc::new(std::sync::OnceLock::new());
+            let callbacks = match format {
+                QueryOutput::Text => build_query_callbacks(),
+                QueryOutput::Json => Default::default(),
+                QueryOutput::Ndjson => query_output::tool_events(Arc::clone(&failure)),
+            };
             let outcome = match run_noninteractive_query(
                 &config,
                 &active_model,
                 &q,
                 Arc::clone(&agent_tool_registry),
                 tool_schemas,
-                build_query_callbacks(),
+                callbacks,
                 crate::app::build_provider,
             )
             .await
@@ -311,7 +378,15 @@ pub async fn handle_cli_chat(
                     ));
                 }
             };
-            println!("{}", outcome.reply);
+            let stop = run_limit_stop(run_limits, &outcome.result);
+            let written = if format == QueryOutput::Text {
+                println!("{}", outcome.reply);
+                Ok(())
+            } else if let Some(err) = failure.get() {
+                Err(std::io::Error::new(err.kind(), err.to_string()))
+            } else {
+                query_output::write_result(&outcome, stop.as_ref().map_or(0, |s| s.0))
+            };
             // Scripts parse one-shot stdout and exit codes, so a failed save
             // only warns on stderr, and a failed warning is ignored.
             let warning = match crate::app::save_oneshot_session(
@@ -332,7 +407,8 @@ pub async fn handle_cli_chat(
                 use std::io::Write as _;
                 let _ = writeln!(std::io::stderr(), "{warning}");
             }
-            return Ok(run_limit_stop(run_limits, &outcome.result));
+            written?;
+            return Ok(stop);
         }
         None => {
             println!("Starting interactive chat session...");
@@ -929,6 +1005,9 @@ fn package_skill_tarball_into<W: std::io::Write>(
 
 #[path = "command_cli_chat_skills/search.rs"]
 mod skill_search;
+
+#[path = "command_cli_chat_skills/snapshot_ops.rs"]
+mod skill_snapshot;
 
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "command_cli_chat_skills_coverage_gen.rs"]

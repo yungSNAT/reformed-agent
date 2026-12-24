@@ -1,6 +1,6 @@
 {
-  "generated_at_utc": "2026-12-21T18:13:24+11:00",
-  "head_sha": "3d77abad870217fd10051f72fe9ea01ba34ab97e",
+  "generated_at_utc": "2026-12-22T17:40:25+11:00",
+  "head_sha": "af0673ecfe36b85b15cef96f200b1736694d124f",
   "states": {
     "complete": 2,
     "in_progress": 5
@@ -25,10 +25,10 @@
         "send_message tool wired to live gateway backend in gateway runtime.",
         "clarify tool wired to channel backend in gateway and stdio backend in CLI runtimes.",
         "cronjob tool wired to live scheduler backend.",
-        "5 rows are deferred or not rechecked, so not yet shown to match in Rust (docs/parity/shared-diff-backlog.md and the coverage manifests)."
+        "1 rows are deferred or not rechecked, so not yet shown to match in Rust (docs/parity/shared-diff-backlog.md and the coverage manifests)."
       ],
       "metrics": {
-        "rows_not_shown_matching": 5,
+        "rows_not_shown_matching": 1,
         "runtime_wiring_functions": 4
       },
       "state": "in_progress",
@@ -53,12 +53,12 @@
       "evidence": [
         "Rust CLI/TUI runtime validated through e2e_cli and gateway e2e smoke tests.",
         "Web/UI upstream trees classified as intentional divergence in Rust-first mode.",
-        "160 rows are deferred or not rechecked, so not yet shown to match in Rust (docs/parity/shared-diff-backlog.md and the coverage manifests)."
+        "162 rows are deferred or not rechecked, so not yet shown to match in Rust (docs/parity/shared-diff-backlog.md and the coverage manifests)."
       ],
       "metrics": {
         "divergence_documented": true,
         "e2e_cli_tests": 24,
-        "rows_not_shown_matching": 160
+        "rows_not_shown_matching": 162
       },
       "state": "in_progress",
       "title": "UX parity",
@@ -67,12 +67,12 @@
     {
       "evidence": [
         "No separate parity fixture command was detected. Workspace tests can include the fixtures.",
-        "308 rows are deferred or not rechecked, so not yet shown to match in Rust (docs/parity/shared-diff-backlog.md and the coverage manifests)."
+        "293 rows are deferred or not rechecked, so not yet shown to match in Rust (docs/parity/shared-diff-backlog.md and the coverage manifests)."
       ],
       "metrics": {
         "ci_jobs": 3,
         "parity_gate_present": false,
-        "rows_not_shown_matching": 308
+        "rows_not_shown_matching": 293
       },
       "state": "in_progress",
       "title": "Tests and CI parity",
@@ -97,7 +97,7 @@
         "Intentional divergences are codified in docs/parity/intentional-divergence.json."
       ],
       "metrics": {
-        "divergence_items": 27,
+        "divergence_items": 29,
         "policy_exists": true
       },
       "state": "complete",

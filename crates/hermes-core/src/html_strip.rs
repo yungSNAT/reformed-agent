@@ -356,6 +356,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn normalized_text_respects_text_element_boundaries() {
+        for (html, expected) in [
+            ("kept<script><!--<script>x</script>", "kept"),
+            ("<title>café <b>🌐</b></title>é", "café <b>🌐</b> é"),
+            ("<TEXTAREA rows=2>1 < 2</TextArea >ok", "1 < 2 ok"),
+            ("<xmp>a</textarea>b</XMP>ok", "a</textarea>b ok"),
+            ("a<plaintext><b>x</b></plaintext>", "a <b>x</b></plaintext>"),
+            ("a<IFRAME>x</iframe >b", "a b"),
+        ] {
+            assert_eq!(strip_html_to_normalized_text(html), expected, "{html}");
+        }
+    }
+
+    #[test]
     fn inline_markup_preserves_words_and_amounts_across_block_boundaries() {
         assert_eq!(
             strip_html_to_normalized_text(

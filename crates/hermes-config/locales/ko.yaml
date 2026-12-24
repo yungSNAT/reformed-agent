@@ -3692,7 +3692,6 @@ tips:
   t094: "file_read_max_chars: 200000을 설정하면 read_file 호출당 최대 내용 길이가 늘어나요."
   t095: "approvals.mode: smart를 설정하면 LLM이 안전한 명령은 자동 승인하고 위험한 명령은 자동 거부해요."
   t096: "config.yaml에 fallback_model을 설정하면 백업 제공자로 자동 전환돼요."
-  t097: "privacy.redact_pii: true를 설정하면 LLM에 보내기 전에 사용자 ID와 전화번호를 해시 처리해요."
   t098: "browser.headed: true를 설정하면 에이전트가 탐색하는 동안 로컬 Chromium 창을 볼 수 있어요."
   t099: "config.yaml에 worktree: true를 설정하면 항상 git 워크트리를 만들어요 (hermes -w와 같아요)."
   t100: "security.website_blocklist.enabled: true를 설정하면 웹 도구에서 특정 도메인을 차단해요."

@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tempfile::TempDir;
 
+mod elicitation_contract;
 mod manager_contract;
 mod mcp_tool_filter_tests;
 mod resource_prompt_tools_tests;
@@ -206,6 +207,7 @@ async fn standard_stdio_discovers_then_sends_metadata_without_reverse_requests()
     let mut config = McpServerConfig::stdio("fake", Vec::new());
     config.stdio_mode = Some(McpStdioMode::StandardStdio);
     let mut client = McpClient::new(config);
+    client.elicitation_declared = true; // Previous connection used the initialize handshake.
     let sent = Arc::new(Mutex::new(Vec::new()));
     let transport = FakeTransport::new_with_sent(
         vec![
@@ -223,6 +225,7 @@ async fn standard_stdio_discovers_then_sends_metadata_without_reverse_requests()
         .finish_connect_with_transport(Box::new(transport))
         .await
         .expect("connect to modern stdio server");
+    assert!(!client.elicitation_declared);
     client.keepalive_probe().await.expect("keepalive");
 
     let sent = sent.lock().unwrap();
