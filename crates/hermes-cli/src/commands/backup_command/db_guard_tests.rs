@@ -436,6 +436,36 @@ fn run_profile_forwards_args_and_formats_spawn_errors_cross_platform() {
 }
 
 #[test]
+fn read_capped_stream_retries_interruptions_and_stops_on_other_errors() {
+    use io::ErrorKind::{BrokenPipe, Interrupted};
+
+    struct Reader<'a>(&'a [Result<u8, io::ErrorKind>]);
+
+    impl io::Read for Reader<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let (next, rest) = self.0.split_first().expect("must stop at the broken pipe");
+            self.0 = rest;
+            buf[0] = (*next)?;
+            Ok(1)
+        }
+    }
+
+    let mut reader = Reader(&[
+        Err(Interrupted),
+        Ok(b'a'),
+        Err(Interrupted),
+        Ok(b'b'),
+        Err(Interrupted),
+        Ok(b'c'),
+        Err(BrokenPipe),
+    ]);
+    let captured = read_capped_stream(&mut reader, 2);
+    assert_eq!(captured.bytes, b"ab");
+    assert!(captured.truncated);
+    assert!(reader.0.is_empty(), "drain past the cap until the error");
+}
+
+#[test]
 fn read_capped_stream_and_formatter_enforce_exact_cap_and_notice() {
     let small = read_capped_stream(io::Cursor::new(b"hello"), 16);
     assert_eq!(small.bytes, b"hello");

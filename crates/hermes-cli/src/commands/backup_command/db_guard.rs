@@ -207,10 +207,13 @@ pub(super) fn read_capped_stream<R: Read>(mut reader: R, max_bytes: usize) -> Ca
     let mut bytes = Vec::new();
     let mut truncated = false;
     let mut chunk = [0_u8; 4096];
-    while let Ok(read_len) = reader.read(&mut chunk) {
-        if read_len == 0 {
-            break;
-        }
+    loop {
+        let read_len = match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        };
         let remaining = max_bytes.saturating_sub(bytes.len());
         let take = remaining.min(read_len);
         bytes.extend_from_slice(&chunk[..take]);
