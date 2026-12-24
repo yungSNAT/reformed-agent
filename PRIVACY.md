@@ -4,7 +4,7 @@ Reformed Agent (`reformed` and `reformed mcp serve`) runs locally on your machin
 
 ## Local Data Storage
 
-Configuration, session transcripts, memory entries, installed skills, and logs are stored locally under your configured home directory (`~/.hermes` by default, or the path set in `HERMES_HOME`). No cloud account is required to run Reformed Agent.
+Reformed Agent stores configuration, session transcripts, memory entries, installed skills and logs locally. New installations use `~/.reformed-agent` by default. To select another directory, set `HERMES_HOME`. Reformed Agent checks `HERMES_HOME`, `REFORMED_AGENT_HOME` and the legacy `HERMES_AGENT_ULTRA_HOME` in that order and uses the first non-empty value. No cloud account is required to run Reformed Agent.
 
 ## Network Transmission
 
