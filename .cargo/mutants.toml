@@ -24,7 +24,13 @@ exclude_globs = [
 #   mutant stays in the gate.
 # - `+` to `*` in SseBuffer::push leaves the separator at the front of `rest`,
 #   so the loop finds it again for ever. The `+` to `-` mutant stays in the gate.
+# - The same `+` to `*`, or `+` to `-`, in NtfyAdapter::drain_stream_lines keeps
+#   the newline at the front of `remaining` and loops for ever.
+# - NtfyAdapter::consume_stream returning Ok(()) at once makes run_stream
+#   reconnect in a loop that never yields.
 exclude_re = [
+    "ntfy\\.rs:.*replace \\+ with [*-] in NtfyAdapter::drain_stream_lines$",
+    "ntfy\\.rs:.*replace NtfyAdapter::consume_stream -> .* with Ok\\(\\(\\)\\)$",
     "error_body_reset\\.rs:.*replace > with >= in positive_duration_until",
     "webhook_replay\\.rs:.*replace match guard .* with true in retry_sqlite_busy",
     "sse_buffer\\.rs:.*replace SseEvents::next -> .* with Some\\(Ok\\(",

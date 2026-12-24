@@ -12,6 +12,14 @@ pub mod discord;
 #[cfg(feature = "slack")]
 pub mod slack;
 
+#[cfg(any(
+    feature = "whatsapp",
+    feature = "homeassistant",
+    feature = "dingtalk",
+    feature = "ntfy"
+))]
+mod http_guard;
+
 #[cfg(feature = "whatsapp")]
 pub mod whatsapp;
 
