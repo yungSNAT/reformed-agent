@@ -187,7 +187,7 @@ impl Gateway {
             if !should_send_after_attempt(attempt, &updated.session_key, &mut out) {
                 continue;
             }
-            match self
+            let sent = self
                 .send_notify_message_threaded(
                     &updated.platform,
                     &updated.chat_id,
@@ -195,23 +195,24 @@ impl Gateway {
                     None,
                     updated.thread_id.as_deref(),
                 )
-                .await
-            {
-                Ok(()) => {
-                    let dir_done = dir.clone();
-                    let path_done = path.clone();
-                    let _ = tokio::task::spawn_blocking(move || {
-                        crate::reply_recovery::mark_delivered(&dir_done, &path_done);
-                    })
-                    .await;
-                    out.sent += 1;
-                }
-                Err(e) => warn!(
+                .await;
+            if let Err(e) = &sent {
+                warn!(
                     session = %updated.session_key,
                     attempt = updated.attempts,
                     "recovered reply not sent: {e}"
-                ),
+                );
+                if !may_have_arrived(e) {
+                    continue;
+                }
             }
+            let dir_done = dir.clone();
+            let path_done = path.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                crate::reply_recovery::mark_delivered(&dir_done, &path_done);
+            })
+            .await;
+            out.sent += usize::from(sent.is_ok());
         }
         out
     }

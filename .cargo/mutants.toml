@@ -56,4 +56,19 @@ exclude_re = [
     # Returning true runs that comparison on the 2,000,000-character test input,
     # so the run passes its time limit whatever the tests assert.
     "file/similarity\\.rs:.*replace upper_bounds_allow -> bool with true$",
+    # Equivalent mutant: `&` to `|` or `^` in tighten_store_permissions makes the
+    # test always true, so a store already at 0600 is set to 0600 again; the mode
+    # read back is the same. The `!=` to `==` mutant stays in the gate.
+    # Equivalent mutant: `|` to `^` joining distinct flag bits gives the same value
+    # (create_private, open_store_file). The `&` mutants stay in the gate.
+    # Equivalent mutant: `|` to `&` or `^` in write_new_owner_only. Rust's std sets
+    # O_CLOEXEC on every open, and create_new's O_CREAT | O_EXCL already refuses
+    # any existing path, a symlink included, so O_NOFOLLOW changes nothing.
+    # Windows-only code: is_windows_reparse_point's operators are compiled only
+    # under cfg(windows), so the Linux run cannot reach them.
+    "store_guard\\.rs:.*replace & with [|^] in tighten_store_permissions",
+    "relay\\.rs:.*replace \\| with \\^ in create_private$",
+    "store_guard\\.rs:.*replace \\| with \\^ in open_store_file$",
+    "store_guard\\.rs:.*replace \\| with [&^] in write_new_owner_only$",
+    "relay\\.rs:.*replace (& with [|^]|!= with ==) in is_windows_reparse_point$",
 ]

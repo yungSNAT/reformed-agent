@@ -200,22 +200,26 @@ impl MatrixAdapter {
     fn kill_process_tree(child: &mut std::process::Child) -> bool {
         let pid = child.id();
         #[cfg(unix)]
-        let killed = Command::new("kill")
-            .args(["-s", "KILL", "--", &format!("-{pid}")])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success());
+        let killed = {
+            use nix::sys::signal::{killpg, Signal};
+            use nix::unistd::Pid;
+
+            // The bridge leads its own group, even if it exits before its pipes close.
+            i32::try_from(pid).is_ok_and(|group| {
+                matches!(group, 2..) && killpg(Pid::from_raw(group), Signal::SIGKILL).is_ok()
+            })
+        };
         #[cfg(windows)]
-        let killed = Command::new("taskkill")
-            .args(["/F", "/T", "/PID", &pid.to_string()])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .suppress_windows_console()
-            .status()
-            .is_ok_and(|s| s.success());
+        let killed = windows_taskkill_command().is_some_and(|mut command| {
+            command
+                .args(["/F", "/T", "/PID", &pid.to_string()])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .suppress_windows_console()
+                .status()
+                .is_ok_and(|s| s.success())
+        });
         #[cfg(not(any(unix, windows)))]
         let killed = false;
         let _ = child.kill();
@@ -391,4 +395,12 @@ impl MatrixAdapter {
             thread::sleep(Duration::from_millis(10));
         }
     }
+}
+
+#[cfg(windows)]
+fn windows_taskkill_command() -> Option<Command> {
+    let system = std::path::PathBuf::from(winsafe::GetSystemDirectory().ok()?);
+    let mut command = Command::new(system.join("taskkill.exe"));
+    command.env_clear().env("SystemRoot", system.parent()?);
+    Some(command)
 }
