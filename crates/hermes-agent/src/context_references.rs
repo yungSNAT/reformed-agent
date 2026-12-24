@@ -684,7 +684,7 @@ fn resolve_path(cwd: &Path, target: &str, allowed_root: Option<&Path>) -> Result
     Ok(resolved)
 }
 
-fn expand_user_path(input: &str) -> PathBuf {
+pub(crate) fn expand_user_path(input: &str) -> PathBuf {
     expand_user_path_with_home(input, home_dir())
 }
 

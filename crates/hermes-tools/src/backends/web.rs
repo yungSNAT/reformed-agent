@@ -10,6 +10,7 @@ use std::time::Duration;
 use url::Url;
 use uuid::Uuid;
 
+use crate::cloud_guard::client_for;
 use crate::tools::web::{WebCrawlBackend, WebExtractBackend, WebSearchBackend};
 use hermes_config::managed_gateway::{
     is_managed_tool_gateway_ready, resolve_managed_tool_gateway, ManagedToolGatewayConfig,

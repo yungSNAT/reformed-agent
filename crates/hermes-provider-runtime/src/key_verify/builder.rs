@@ -40,13 +40,16 @@ pub(crate) fn build_explicit_api_key_provider(
 ) -> Result<Arc<dyn LlmProvider>, AgentError> {
     let timeout = Some(timeout_secs as f64);
     if let Some(url) = base_url.as_deref().filter(|_| {
-        transport_policy == HttpTransportPolicy::LocalOnly && runtime_provider != "anthropic"
+        matches!(
+            transport_policy,
+            HttpTransportPolicy::LocalOnly | HttpTransportPolicy::Loopback
+        ) && runtime_provider != "anthropic"
     }) {
         return Ok(Arc::new(
             GenericProvider::new(url.to_string(), api_key, model)
                 .with_optional_request_timeout_seconds(timeout)
                 .with_provider_profile(runtime_provider)
-                .with_transport_policy(HttpTransportPolicy::LocalOnly)?,
+                .with_transport_policy(transport_policy)?,
         ));
     }
     match runtime_provider {

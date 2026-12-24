@@ -24,6 +24,7 @@ pub mod cli;
 pub mod cloudflare;
 pub mod commands;
 pub mod config_env;
+pub mod config_view;
 pub mod copilot_auth;
 pub mod fs_bounded;
 pub mod gateway_launchd;

@@ -429,8 +429,10 @@ pub(crate) fn verify_transport_policy(
     effective_policy: CloudEscalationPolicy,
     effective_base_url: Option<&str>,
 ) -> HttpTransportPolicy {
-    if effective_policy.is_never() || effective_base_url.is_some_and(is_strict_loopback_url) {
+    if effective_policy.is_never() {
         HttpTransportPolicy::LocalOnly
+    } else if effective_base_url.is_some_and(is_strict_loopback_url) {
+        HttpTransportPolicy::Loopback
     } else {
         HttpTransportPolicy::NoRedirect
     }

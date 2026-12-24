@@ -116,10 +116,11 @@ async fn saved_row_count(chat: &Chat, id: &str) -> Result<usize, RpcError> {
         return Err((RESUME_NOT_FOUND, "session not found".into()));
     }
     let lookup = id.to_string();
-    chat.with_store(move |store| store.chat_message_count(&lookup))
+    chat.with_store(move |store| store.local_message_count(&lookup))
         .await
         .and_then(|read| read.map_err(|e| e.to_string()))
-        .map_err(|e| (RESUME_STORAGE, e))
+        .map_err(|e| (RESUME_STORAGE, e))?
+        .ok_or_else(|| (RESUME_NOT_FOUND, "session not found".into()))
 }
 
 async fn resolve_resume_session(

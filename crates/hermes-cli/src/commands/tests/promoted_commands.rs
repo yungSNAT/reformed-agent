@@ -1149,6 +1149,7 @@
                 ..Default::default()
             }),
             interrupted: false,
+            reply_cut_off: false,
             session_cost_usd: Some(0.0123),
             session_started_hooks_fired: false,
             compressed_transcripts: Vec::new(),

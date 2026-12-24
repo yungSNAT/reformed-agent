@@ -281,7 +281,7 @@ async fn connectors_catalog_and_list_report_policy_without_exposing_secrets() {
         .call(&conn, "connectors.catalog", Value::Null)
         .await
         .unwrap();
-    assert_eq!(all_cat["total"], 21);
+    assert_eq!(all_cat["total"], 25);
     let ids: Vec<_> = all_cat["entries"]
         .as_array()
         .unwrap()
@@ -294,11 +294,15 @@ async fn connectors_catalog_and_list_report_policy_without_exposing_secrets() {
         "bluebubbles",
         "dingtalk",
         "feishu",
+        "google_chat",
+        "irc",
+        "line",
         "qqbot",
         "sms",
         "wecom",
         "wecom_callback",
         "weixin",
+        "whatsapp_cloud",
     ] {
         assert!(ids.contains(&id));
     }

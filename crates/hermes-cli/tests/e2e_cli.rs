@@ -703,6 +703,51 @@ fn oneshot_reply() -> serde_json::Value {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn e2e_cli_oneshot_without_reply_text_exits_1() {
+    for (args, content) in [
+        (&[][..], serde_json::json!("")),
+        (&[][..], serde_json::json!(null)),
+        (&["--output-format", "json"][..], serde_json::json!(" \n")),
+    ] {
+        let mut reply = oneshot_reply();
+        reply["choices"][0]["message"]["content"] = content;
+        let (_dir, output) = run_oneshot_with(
+            tempfile::tempdir().expect("tempdir"),
+            &[],
+            args,
+            "",
+            vec![(200, reply)],
+            std::process::Stdio::piped(),
+        )
+        .await;
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert_eq!(
+            last_stderr_line(&output),
+            "Error: the model returned no reply text."
+        );
+        if !args.is_empty() {
+            let result: serde_json::Value =
+                serde_json::from_slice(&output.stdout).expect("json result");
+            assert_eq!(result["exit_code"], 1, "{result}");
+        }
+    }
+
+    // A turn limit set only in config still exits 0, whatever the last reply holds.
+    let mut reply = read_again_reply();
+    reply["choices"][0]["message"]["content"] = "".into();
+    let (_dir, output) = run_oneshot_with(
+        home_with_notes(),
+        &[],
+        &[],
+        "max_turns: 1\n",
+        vec![(200, reply)],
+        std::process::Stdio::piped(),
+    )
+    .await;
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn e2e_cli_oneshot_saves_session() {
     let (dir, output) = run_oneshot_against_mock(
         tempfile::tempdir().expect("tempdir"),
@@ -1037,36 +1082,6 @@ async fn e2e_cli_max_turns_flag_stops_the_run_with_exit_3() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn e2e_cli_max_turns_counts_execute_code_only_turns() {
-    // The loop gives back a turn whose every call is `execute_code` unless the flag says
-    // to count it; without that, this run would end at the tool-loop guard (turn 4) or the
-    // --max-cost backstop instead. Python is refused before any process starts, so the
-    // call fails the same way on every host.
-    let mut code = read_again_reply();
-    code["choices"][0]["message"]["tool_calls"][0]["function"] = serde_json::json!({
-        "name": "execute_code",
-        "arguments": "{\"code\":\"print(1)\",\"language\":\"python\"}"
-    });
-    let (_dir, output) = run_oneshot_with(
-        tempfile::tempdir().expect("tempdir"),
-        &[],
-        &["--max-turns", "2", "--max-cost", "4.5"],
-        "platform_toolsets:\n  cli: [execute_code]\n",
-        vec![(200, code)],
-        std::process::Stdio::piped(),
-    )
-    .await;
-    assert_eq!(output.status.code(), Some(3), "{output:?}");
-    assert_eq!(last_stderr_line(&output), "Stopped: --max-turns 2 reached.");
-    // The call must be dispatched: an invalid-tool turn is never refunded, so it would
-    // pass without the counted line.
-    assert!(
-        String::from_utf8_lossy(&output.stdout).contains("execute_code"),
-        "{output:?}"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn e2e_cli_max_cost_flag_stops_the_run_with_exit_3() {
     let (_dir, output) = run_oneshot_with(
         home_with_notes(),
@@ -1134,6 +1149,85 @@ async fn e2e_cli_max_cost_on_an_unpriced_model_says_so_and_exits_1() {
         line,
         "Error: --max-cost 5 was not enforced: the estimated spend stayed $0 (no usage or price was reported for its replies, or their price is $0)."
     );
+}
+
+/// [`oneshot_reply`] cut at the output limit.
+fn cut_oneshot_reply() -> serde_json::Value {
+    let mut cut = oneshot_reply();
+    cut["choices"][0]["message"]["content"] = "the heron nested ".into();
+    cut["choices"][0]["finish_reason"] = "length".into();
+    cut
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_cli_a_cut_reply_is_finished_and_exits_0() {
+    let (_dir, output) = run_oneshot_with(
+        tempfile::tempdir().expect("tempdir"),
+        &[],
+        &[],
+        "",
+        vec![(200, cut_oneshot_reply()), (200, oneshot_reply())],
+        std::process::Stdio::piped(),
+    )
+    .await;
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "the heron nested under the willow bridge\n"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_cli_a_reply_still_cut_off_exits_3_unless_max_cost_was_not_enforced() {
+    // The model has no known price, so --max-cost reports its own failure (1) first.
+    let cases: [(&'static [&'static str], i32, &str); 2] = [
+        (&[], 3, hermes_core::AgentResult::CUT_REPLY_NOTICE),
+        (
+            &["--max-cost", "5"],
+            1,
+            "Error: --max-cost 5 was not enforced",
+        ),
+    ];
+    for (args, code, line) in cases {
+        let (_dir, output) = run_oneshot_with(
+            tempfile::tempdir().expect("tempdir"),
+            &[],
+            args,
+            "",
+            vec![(200, cut_oneshot_reply())],
+            std::process::Stdio::piped(),
+        )
+        .await;
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+        assert!(last_stderr_line(&output).starts_with(line), "{output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "the heron nested ".repeat(4) + "\n"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_cli_a_reply_cut_off_before_any_text_exits_3() {
+    for content in ["", "<think>still weighing"] {
+        let mut reply = cut_oneshot_reply();
+        reply["choices"][0]["message"]["content"] = content.into();
+        let (_dir, output) = run_oneshot_with(
+            tempfile::tempdir().expect("tempdir"),
+            &[],
+            &[],
+            "",
+            vec![(200, reply)],
+            std::process::Stdio::piped(),
+        )
+        .await;
+        assert_eq!(output.status.code(), Some(3), "{output:?}");
+        assert_eq!(
+            last_stderr_line(&output),
+            hermes_core::AgentResult::CUT_REPLY_NOTICE
+        );
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "\n");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -58,6 +58,15 @@ fn validate_single_os_name(name: &OsStr) -> io::Result<()> {
     Ok(())
 }
 
+/// Whether a listed entry is a link. In a tree opened by [`PinnedDir::open_tree`] that is only a
+/// reparse point that names another file, as a OneDrive folder is a reparse point too.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn is_reparse_link(attributes: u32, reparse_tag: u32, tree: bool) -> bool {
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        && (!tree || crate::file_identity::is_name_surrogate(reparse_tag))
+}
+
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]
@@ -78,6 +87,14 @@ impl PinnedDir {
         self.open_regular_file(OsStr::new(name))?
             .read_to_end(&mut bytes)?;
         Ok(bytes)
+    }
+
+    /// Open the root of a tree to index, such as a workspace. The root and the folders opened
+    /// from it may not be links, but the folders above it need not be listable. Reparse points
+    /// that name no other file can be read, and a listing leaves out entries it cannot inspect.
+    pub fn open_tree(path: &std::path::Path) -> io::Result<Option<Self>> {
+        // A trailing separator would make the open follow a link at the root.
+        Self::open_root(path.components().as_path(), true)
     }
 
     /// Pin each component of the configured home. A no-follow open of the
@@ -271,6 +288,53 @@ mod tests {
             assert_eq!(err.kind(), ErrorKind::InvalidInput);
         }
         assert!(validate_single_os_name(OsStr::new("valid-file.txt")).is_ok());
+    }
+
+    #[test]
+    fn only_name_surrogates_are_links_in_a_tree() {
+        const REPARSE: u32 = 0x400;
+        const DIRECTORY: u32 = 0x10;
+        // IO_REPARSE_TAG_SYMLINK and _MOUNT_POINT (junctions).
+        for tag in [0xA000_000C, 0xA000_0003] {
+            assert!(is_reparse_link(DIRECTORY | REPARSE, tag, true));
+            assert!(is_reparse_link(DIRECTORY | REPARSE, tag, false));
+            // Without the attribute the field holds a size, not a tag.
+            assert!(!is_reparse_link(DIRECTORY, tag, true));
+            assert!(!is_reparse_link(DIRECTORY, tag, false));
+        }
+        // IO_REPARSE_TAG_CLOUD_6 (OneDrive) and _DEDUP.
+        for tag in [0x9000_601A, 0x8000_0013] {
+            assert!(!is_reparse_link(DIRECTORY | REPARSE, tag, true));
+            assert!(is_reparse_link(DIRECTORY | REPARSE, tag, false));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_tree_opens_below_an_unlistable_folder_but_not_through_a_link() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("root");
+        std::fs::create_dir(&root).unwrap();
+        symlink(&root, tmp.path().join("link")).unwrap();
+        symlink(tmp.path(), root.join("up")).unwrap();
+        let mode = |bits| {
+            let permissions = std::fs::Permissions::from_mode(bits);
+            std::fs::set_permissions(tmp.path(), permissions).unwrap();
+        };
+        mode(0o311);
+        let opened = PinnedDir::open_tree(&root);
+        let links = ["link", "link/", "link/."].map(|n| PinnedDir::open_tree(&tmp.path().join(n)));
+        let missing = PinnedDir::open_tree(&tmp.path().join("missing"));
+        mode(0o700);
+        let tree = opened.unwrap().unwrap();
+        assert!(links.iter().all(Result::is_err));
+        assert!(missing.unwrap().is_none());
+        assert!(matches!(
+            tree.open_child_dir_checked(OsStr::new("up")),
+            PinnedDirOpen::Link
+        ));
     }
 
     #[cfg(unix)]
