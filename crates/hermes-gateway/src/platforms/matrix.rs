@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::collections::HashSet;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -554,6 +554,17 @@ impl MatrixE2ee {
 // Markdown → HTML helper
 // ---------------------------------------------------------------------------
 
+static MATRIX_CODE_BLOCK_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"```(\w*)\n([\s\S]*?)```").expect("valid regex"));
+static MATRIX_INLINE_CODE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"`([^`]+)`").expect("valid regex"));
+static MATRIX_BOLD_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\*\*(.+?)\*\*").expect("valid regex"));
+static MATRIX_ITALIC_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\*([^*]+)\*").expect("valid regex"));
+static MATRIX_LINK_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\[([^\]]+)\]\(([^)]+)\)").expect("valid regex"));
+
 /// Convert basic Markdown to Matrix `org.matrix.custom.html` format.
 ///
 /// Handles: **bold**, *italic*, `inline code`, ```code blocks```,
@@ -563,8 +574,7 @@ pub fn markdown_to_html(md: &str) -> String {
     let mut html = escape_html_text(md);
 
     // Code blocks (triple backtick) — must come before inline code
-    let code_block_re = Regex::new(r"```(\w*)\n([\s\S]*?)```").expect("valid regex");
-    html = code_block_re
+    html = MATRIX_CODE_BLOCK_RE
         .replace_all(&html, |caps: &regex::Captures| {
             let lang = &caps[1];
             let code = &caps[2];
@@ -580,24 +590,22 @@ pub fn markdown_to_html(md: &str) -> String {
         .into_owned();
 
     // Inline code
-    let inline_code_re = Regex::new(r"`([^`]+)`").expect("valid regex");
-    html = inline_code_re
+    html = MATRIX_INLINE_CODE_RE
         .replace_all(&html, "<code>$1</code>")
         .into_owned();
 
     // Bold **text**
-    let bold_re = Regex::new(r"\*\*(.+?)\*\*").expect("valid regex");
-    html = bold_re
+    html = MATRIX_BOLD_RE
         .replace_all(&html, "<strong>$1</strong>")
         .into_owned();
 
     // Italic *text* (bold markers were already consumed above)
-    let italic_re = Regex::new(r"\*([^*]+)\*").expect("valid regex");
-    html = italic_re.replace_all(&html, "<em>$1</em>").into_owned();
+    html = MATRIX_ITALIC_RE
+        .replace_all(&html, "<em>$1</em>")
+        .into_owned();
 
     // Links [text](url)
-    let link_re = Regex::new(r"\[([^\]]+)\]\(([^)]+)\)").expect("valid regex");
-    html = link_re
+    html = MATRIX_LINK_RE
         .replace_all(&html, |caps: &regex::Captures| {
             let label = &caps[1];
             let href = caps[2].trim();

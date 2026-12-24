@@ -21,6 +21,7 @@
 
 use regex::Regex;
 use std::fmt;
+use std::sync::LazyLock;
 
 // ---------------------------------------------------------------------------
 // Types
@@ -97,33 +98,33 @@ impl PatchResult {
 // Parser
 // ---------------------------------------------------------------------------
 
-/// Parse a V4A format patch string into a list of operations.
-///
-/// Returns `(operations, error)`. On success, error is `None`.
-pub fn parse_v4a_patch(patch_content: &str) -> (Vec<PatchOperation>, Option<String>) {
-    // A CRLF body would leave `\r` in every line and defeat the markers.
-    let lines: Vec<&str> = patch_content
-        .split('\n')
-        .map(|line| line.strip_suffix('\r').unwrap_or(line))
-        .collect();
+static V4A_BEGIN_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\*\*\*\s*Begin\s+Patch\s*$").unwrap());
+static V4A_END_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\*\*\*\s*End\s+Patch\s*$").unwrap());
+static V4A_UPDATE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\*\*\*\s*Update\s+File:\s*(.+)").unwrap());
+static V4A_ADD_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\*\*\*\s*Add\s+File:\s*(.+)").unwrap());
+static V4A_DELETE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\*\*\*\s*Delete\s+File:\s*(.+)").unwrap());
+static V4A_MOVE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\*\*\*\s*Move\s+File:\s*(.+?)\s*->\s*(.+)").unwrap());
+static V4A_HINT_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"@@\s*(.+?)\s*@@").unwrap());
 
+fn find_patch_bounds(lines: &[&str]) -> Result<(usize, usize), String> {
     // Markers must fill the whole line, so content that mentions the format
     // ("+*** End Patch") cannot truncate or restart the patch.
-    let begin_re = Regex::new(r"^\*\*\*\s*Begin\s+Patch\s*$").unwrap();
-    let end_re = Regex::new(r"^\*\*\*\s*End\s+Patch\s*$").unwrap();
     let mut start_idx: Option<usize> = None;
     let mut end_idx: Option<usize> = None;
 
     for (i, line) in lines.iter().enumerate() {
-        if begin_re.is_match(line) {
+        if V4A_BEGIN_RE.is_match(line) {
             if start_idx.is_some() {
-                return (
-                    Vec::new(),
-                    Some("Parse error: duplicate '*** Begin Patch' marker".to_string()),
-                );
+                return Err("Parse error: duplicate '*** Begin Patch' marker".to_string());
             }
             start_idx = Some(i);
-        } else if end_re.is_match(line) {
+        } else if V4A_END_RE.is_match(line) {
             end_idx = Some(i);
             break;
         }
@@ -132,110 +133,91 @@ pub fn parse_v4a_patch(patch_content: &str) -> (Vec<PatchOperation>, Option<Stri
     // Allow parsing without explicit begin marker
     let start = start_idx.map(|i| i + 1).unwrap_or(0);
     let end = end_idx.unwrap_or(lines.len());
+    Ok((start, end))
+}
 
-    let update_re = Regex::new(r"^\*\*\*\s*Update\s+File:\s*(.+)").unwrap();
-    let add_re = Regex::new(r"^\*\*\*\s*Add\s+File:\s*(.+)").unwrap();
-    let delete_re = Regex::new(r"^\*\*\*\s*Delete\s+File:\s*(.+)").unwrap();
-    let move_re = Regex::new(r"^\*\*\*\s*Move\s+File:\s*(.+?)\s*->\s*(.+)").unwrap();
-    let hint_re = Regex::new(r"@@\s*(.+?)\s*@@").unwrap();
-
-    let mut operations: Vec<PatchOperation> = Vec::new();
-    let mut current_op: Option<PatchOperation> = None;
-    let mut current_hunk: Option<Hunk> = None;
-
-    let mut i = start;
-    while i < end {
-        let line = lines[i];
-
-        if let Some(caps) = update_re.captures(line) {
-            // Save previous operation
-            finalize_op(&mut current_op, &mut current_hunk, &mut operations);
-            current_op = Some(PatchOperation {
-                operation: OperationType::Update,
-                file_path: caps[1].trim().to_string(),
-                new_path: None,
-                hunks: Vec::new(),
-            });
-            current_hunk = None;
-        } else if let Some(caps) = add_re.captures(line) {
-            finalize_op(&mut current_op, &mut current_hunk, &mut operations);
-            current_op = Some(PatchOperation {
-                operation: OperationType::Add,
-                file_path: caps[1].trim().to_string(),
-                new_path: None,
-                hunks: Vec::new(),
-            });
-            current_hunk = Some(Hunk::default());
-        } else if let Some(caps) = delete_re.captures(line) {
-            finalize_op(&mut current_op, &mut current_hunk, &mut operations);
-            operations.push(PatchOperation {
-                operation: OperationType::Delete,
-                file_path: caps[1].trim().to_string(),
-                new_path: None,
-                hunks: Vec::new(),
-            });
-            current_op = None;
-            current_hunk = None;
-        } else if let Some(caps) = move_re.captures(line) {
-            finalize_op(&mut current_op, &mut current_hunk, &mut operations);
-            operations.push(PatchOperation {
-                operation: OperationType::Move,
-                file_path: caps[1].trim().to_string(),
-                new_path: Some(caps[2].trim().to_string()),
-                hunks: Vec::new(),
-            });
-            current_op = None;
-            current_hunk = None;
-        } else if line.starts_with("@@") {
-            if let Some(ref mut op) = current_op {
-                if let Some(hunk) = current_hunk.take() {
-                    if !hunk.lines.is_empty() {
-                        op.hunks.push(hunk);
-                    }
-                }
-                let hint = hint_re.captures(line).map(|c| c[1].to_string());
-                current_hunk = Some(Hunk {
-                    context_hint: hint,
-                    lines: Vec::new(),
-                });
-            }
-        } else if current_op.is_some() && !line.is_empty() {
-            // Parse hunk line
-            let hunk = current_hunk.get_or_insert_with(Hunk::default);
-            if let Some(content) = line.strip_prefix('+') {
-                hunk.lines.push(HunkLine {
-                    prefix: '+',
-                    content: content.to_string(),
-                });
-            } else if let Some(content) = line.strip_prefix('-') {
-                hunk.lines.push(HunkLine {
-                    prefix: '-',
-                    content: content.to_string(),
-                });
-            } else if let Some(content) = line.strip_prefix(' ') {
-                hunk.lines.push(HunkLine {
-                    prefix: ' ',
-                    content: content.to_string(),
-                });
-            } else if line.starts_with('\\') {
-                // "\ No newline at end of file" — skip
-            } else {
-                // Treat as context line (implicit space prefix)
-                hunk.lines.push(HunkLine {
-                    prefix: ' ',
-                    content: line.to_string(),
-                });
-            }
-        }
-
-        i += 1;
+fn new_patch_op(
+    operation: OperationType,
+    file_path: &str,
+    new_path: Option<String>,
+) -> PatchOperation {
+    PatchOperation {
+        operation,
+        file_path: file_path.trim().to_string(),
+        new_path,
+        hunks: Vec::new(),
     }
+}
 
-    // Finalize last operation
-    finalize_op(&mut current_op, &mut current_hunk, &mut operations);
+fn push_hunk_line(line: &str, current_hunk: &mut Option<Hunk>) {
+    let hunk = current_hunk.get_or_insert_with(Hunk::default);
+    let parsed = if let Some(content) = line.strip_prefix('+') {
+        Some(('+', content))
+    } else if let Some(content) = line.strip_prefix('-') {
+        Some(('-', content))
+    } else if let Some(content) = line.strip_prefix(' ') {
+        Some((' ', content))
+    } else if line.starts_with('\\') {
+        // "\ No newline at end of file" — skip
+        None
+    } else {
+        // Treat as context line (implicit space prefix)
+        Some((' ', line))
+    };
+    if let Some((prefix, content)) = parsed {
+        hunk.lines.push(HunkLine {
+            prefix,
+            content: content.to_string(),
+        });
+    }
+}
 
+fn process_patch_line(
+    line: &str,
+    current_op: &mut Option<PatchOperation>,
+    current_hunk: &mut Option<Hunk>,
+    operations: &mut Vec<PatchOperation>,
+) {
+    if let Some(caps) = V4A_UPDATE_RE.captures(line) {
+        finalize_op(current_op, current_hunk, operations);
+        *current_op = Some(new_patch_op(OperationType::Update, &caps[1], None));
+        *current_hunk = None;
+    } else if let Some(caps) = V4A_ADD_RE.captures(line) {
+        finalize_op(current_op, current_hunk, operations);
+        *current_op = Some(new_patch_op(OperationType::Add, &caps[1], None));
+        *current_hunk = Some(Hunk::default());
+    } else if let Some(caps) = V4A_DELETE_RE.captures(line) {
+        finalize_op(current_op, current_hunk, operations);
+        operations.push(new_patch_op(OperationType::Delete, &caps[1], None));
+        *current_op = None;
+        *current_hunk = None;
+    } else if let Some(caps) = V4A_MOVE_RE.captures(line) {
+        finalize_op(current_op, current_hunk, operations);
+        let dst = Some(caps[2].trim().to_string());
+        operations.push(new_patch_op(OperationType::Move, &caps[1], dst));
+        *current_op = None;
+        *current_hunk = None;
+    } else if line.starts_with("@@") {
+        if let Some(ref mut op) = current_op {
+            if let Some(hunk) = current_hunk.take() {
+                if !hunk.lines.is_empty() {
+                    op.hunks.push(hunk);
+                }
+            }
+            let hint = V4A_HINT_RE.captures(line).map(|c| c[1].to_string());
+            *current_hunk = Some(Hunk {
+                context_hint: hint,
+                lines: Vec::new(),
+            });
+        }
+    } else if current_op.is_some() && !line.is_empty() {
+        push_hunk_line(line, current_hunk);
+    }
+}
+
+fn validate_patch_operations(operations: &[PatchOperation]) -> Option<String> {
     let mut errors = Vec::new();
-    for op in &operations {
+    for op in operations {
         if op.file_path.is_empty() {
             errors.push("Operation with empty file path".to_string());
         }
@@ -250,12 +232,42 @@ pub fn parse_v4a_patch(patch_content: &str) -> (Vec<PatchOperation>, Option<Stri
         }
     }
     if errors.is_empty() {
-        (operations, None)
+        None
     } else {
-        (
-            Vec::new(),
-            Some(format!("Parse error: {}", errors.join("; "))),
-        )
+        Some(format!("Parse error: {}", errors.join("; ")))
+    }
+}
+
+/// Parse a V4A format patch string into a list of operations.
+///
+/// Returns `(operations, error)`. On success, error is `None`.
+pub fn parse_v4a_patch(patch_content: &str) -> (Vec<PatchOperation>, Option<String>) {
+    // A CRLF body would leave `\r` in every line and defeat the markers.
+    let lines: Vec<&str> = patch_content
+        .split('\n')
+        .map(|line| line.strip_suffix('\r').unwrap_or(line))
+        .collect();
+
+    let (start, end) = match find_patch_bounds(&lines) {
+        Ok(bounds) => bounds,
+        Err(err) => return (Vec::new(), Some(err)),
+    };
+
+    let mut operations: Vec<PatchOperation> = Vec::new();
+    let mut current_op: Option<PatchOperation> = None;
+    let mut current_hunk: Option<Hunk> = None;
+
+    for &line in &lines[start..end] {
+        process_patch_line(line, &mut current_op, &mut current_hunk, &mut operations);
+    }
+
+    // Finalize last operation
+    finalize_op(&mut current_op, &mut current_hunk, &mut operations);
+
+    if let Some(err) = validate_patch_operations(&operations) {
+        (Vec::new(), Some(err))
+    } else {
+        (operations, None)
     }
 }
 

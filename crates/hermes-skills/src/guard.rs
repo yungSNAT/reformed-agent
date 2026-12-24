@@ -148,6 +148,15 @@ static COMPILED_RELAXED_RM_COMMANDS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     .collect()
 });
 
+static SKILL_CONTENT_URL_RE: LazyLock<Regex> =
+    LazyLock::new(|| compile_static(r"https?://[^\s\)>]+"));
+
+static LOCAL_SKILL_URL_RE: LazyLock<Regex> = LazyLock::new(|| {
+    compile_static(
+        r"(?i)^https?://(127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1\]|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|192\.168\.\d+\.\d+)(:\d+)?(/|$)",
+    )
+});
+
 pub const MAX_SKILL_FILE_COUNT: usize = 200;
 pub const MAX_SINGLE_SKILL_FILE_BYTES: usize = 1024 * 1024;
 
@@ -972,12 +981,7 @@ impl SkillGuard {
     /// Extract and validate URLs from skill content.
     fn validate_urls_in_content(&self, content: &str) -> Result<(), SkillError> {
         // Simple URL extraction: find http(s):// URLs.
-        let url_re = Regex::new(r"https?://[^\s\)>]+").unwrap();
-        let local_re = Regex::new(
-            r"(?i)^https?://(127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1\]|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|192\.168\.\d+\.\d+)(:\d+)?(/|$)",
-        )
-        .unwrap();
-        for cap in url_re.captures_iter(content) {
+        for cap in SKILL_CONTENT_URL_RE.captures_iter(content) {
             let raw = &cap[0];
             let url = raw.trim_end_matches(|ch: char| {
                 matches!(
@@ -988,7 +992,7 @@ impl SkillGuard {
             // Localhost/RFC1918 examples are common in legitimate local workflow
             // skills (ComfyUI, local APIs). Keep SSRF protection for externally
             // supplied URLs while allowing in-skill local endpoint instructions.
-            if local_re.is_match(url) {
+            if LOCAL_SKILL_URL_RE.is_match(url) {
                 continue;
             }
             self.validate_skill_url(url)?;
@@ -1545,6 +1549,8 @@ mod tests {
         LazyLock::force(&COMPILED_DANGEROUS);
         LazyLock::force(&COMPILED_BLOCKED_URLS);
         LazyLock::force(&COMPILED_RELAXED_RM_COMMANDS);
+        LazyLock::force(&SKILL_CONTENT_URL_RE);
+        LazyLock::force(&LOCAL_SKILL_URL_RE);
         LazyLock::force(&SCAN_PATTERNS);
         exfil::force_patterns();
     }

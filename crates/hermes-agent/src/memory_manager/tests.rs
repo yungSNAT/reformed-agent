@@ -592,6 +592,31 @@ mod tests {
     }
 
     #[test]
+    fn streaming_context_scrubber_fast_path_and_split_tag_boundaries() {
+        let mut scrubber = StreamingContextScrubber::new();
+        assert_eq!(scrubber.feed(""), "");
+        assert_eq!(
+            scrubber.feed("Plain TEXT > /memory-context>"),
+            "Plain TEXT > /memory-context>"
+        );
+        assert_eq!(scrubber.flush(), "");
+
+        // Partial '<' holds buffer so the following plain delta must not take the fast path.
+        assert_eq!(scrubber.feed("2 <"), "2 ");
+        assert_eq!(scrubber.feed(" 3"), "< 3");
+        assert_eq!(scrubber.feed(" ok\n"), " ok\n");
+
+        // Split uppercase block tag, plain payload inside span, split close tag, then plain after.
+        assert_eq!(scrubber.feed("<MEMORY"), "");
+        assert_eq!(scrubber.feed("-CONTEXT>\n"), "");
+        assert_eq!(scrubber.feed("hidden plain token"), "");
+        assert_eq!(scrubber.feed("</MEMORY"), "");
+        assert_eq!(scrubber.feed("-CONTEXT>"), "");
+        assert_eq!(scrubber.feed(" visible after"), " visible after");
+        assert_eq!(scrubber.flush(), "");
+    }
+
+    #[test]
     fn test_build_memory_context_block_empty() {
         assert!(build_memory_context_block("").is_empty());
         assert!(build_memory_context_block("   ").is_empty());

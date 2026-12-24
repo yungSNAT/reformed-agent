@@ -215,9 +215,35 @@ impl StreamingContextScrubber {
         self.in_memory_span = false;
     }
 
+    fn consume_memory_span(&mut self) -> bool {
+        if let Some(close_idx) = find_ascii_case_insensitive(&self.buffer, MEMORY_CONTEXT_CLOSE_TAG)
+        {
+            let remove_end = close_idx + MEMORY_CONTEXT_CLOSE_TAG.len();
+            self.buffer.drain(..remove_end);
+            self.in_memory_span = false;
+            return true;
+        }
+
+        let hold = suffix_prefix_len(&self.buffer, MEMORY_CONTEXT_CLOSE_TAG);
+        if hold == 0 {
+            self.buffer.clear();
+        } else {
+            let keep_from = self.buffer.len() - hold;
+            self.buffer = self.buffer[keep_from..].to_string();
+        }
+        false
+    }
+
     pub fn feed(&mut self, delta: &str) -> String {
         if delta.is_empty() {
             return String::new();
+        }
+        if self.buffer.is_empty() && !delta.contains('<') {
+            return if self.in_memory_span {
+                String::new()
+            } else {
+                delta.to_string()
+            };
         }
 
         self.buffer.push_str(delta);
@@ -225,21 +251,8 @@ impl StreamingContextScrubber {
 
         loop {
             if self.in_memory_span {
-                if let Some(close_idx) =
-                    find_ascii_case_insensitive(&self.buffer, MEMORY_CONTEXT_CLOSE_TAG)
-                {
-                    let remove_end = close_idx + MEMORY_CONTEXT_CLOSE_TAG.len();
-                    self.buffer.drain(..remove_end);
-                    self.in_memory_span = false;
+                if self.consume_memory_span() {
                     continue;
-                }
-
-                let hold = suffix_prefix_len(&self.buffer, MEMORY_CONTEXT_CLOSE_TAG);
-                if hold == 0 {
-                    self.buffer.clear();
-                } else {
-                    let keep_from = self.buffer.len() - hold;
-                    self.buffer = self.buffer[keep_from..].to_string();
                 }
                 break;
             }

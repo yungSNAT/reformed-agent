@@ -3,7 +3,7 @@
 //! Implements the `PlatformAdapter` trait for WhatsApp using the Cloud API.
 //! Sends messages via `POST /v1/messages` and receives via webhook.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use async_trait::async_trait;
 use regex::Regex;
@@ -855,18 +855,25 @@ fn format_non_code_markdown(content: &str) -> String {
     out
 }
 
-fn format_markdown_segment(segment: &str) -> String {
-    let header = Regex::new(r"(?m)^(#{1,6})\s+(.+)$").expect("valid header regex");
-    let links = Regex::new(r"\[([^\]]+)\]\(([^)]+)\)").expect("valid link regex");
-    let bold_star = Regex::new(r"\*\*([^*\n][^*]*?)\*\*").expect("valid bold regex");
-    let bold_under = Regex::new(r"__([^_\n][^_]*?)__").expect("valid bold regex");
-    let strike = Regex::new(r"~~([^~\n][^~]*?)~~").expect("valid strike regex");
+static WHATSAPP_HEADER_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?m)^(#{1,6})\s+(.+)$").expect("valid header regex"));
+static WHATSAPP_LINKS_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\[([^\]]+)\]\(([^)]+)\)").expect("valid link regex"));
+static WHATSAPP_BOLD_STAR_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\*\*([^*\n][^*]*?)\*\*").expect("valid bold regex"));
+static WHATSAPP_BOLD_UNDER_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"__([^_\n][^_]*?)__").expect("valid bold regex"));
+static WHATSAPP_STRIKE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"~~([^~\n][^~]*?)~~").expect("valid strike regex"));
 
-    let segment = header.replace_all(segment, "*$2*");
-    let segment = links.replace_all(&segment, "$1 ($2)");
-    let segment = bold_star.replace_all(&segment, "*$1*");
-    let segment = bold_under.replace_all(&segment, "*$1*");
-    strike.replace_all(&segment, "~$1~").into_owned()
+fn format_markdown_segment(segment: &str) -> String {
+    let segment = WHATSAPP_HEADER_RE.replace_all(segment, "*$2*");
+    let segment = WHATSAPP_LINKS_RE.replace_all(&segment, "$1 ($2)");
+    let segment = WHATSAPP_BOLD_STAR_RE.replace_all(&segment, "*$1*");
+    let segment = WHATSAPP_BOLD_UNDER_RE.replace_all(&segment, "*$1*");
+    WHATSAPP_STRIKE_RE
+        .replace_all(&segment, "~$1~")
+        .into_owned()
 }
 
 fn string_array(value: Option<&serde_json::Value>) -> Vec<String> {
