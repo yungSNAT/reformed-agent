@@ -1990,3 +1990,20 @@
         assert_eq!(saved_path, auth_path);
         assert_eq!(resolved.refresh_token.as_deref(), Some("rt-fresh"));
     }
+
+    #[test]
+    fn platform_token_or_extra_accepts_token_and_legacy_access_token() {
+        let mut cfg = PlatformConfig::default();
+        assert_eq!(platform_token_or_extra(&cfg), None);
+
+        cfg.extra
+            .insert("access_token".into(), serde_json::json!("legacy-tok"));
+        assert_eq!(platform_token_or_extra(&cfg).as_deref(), Some("legacy-tok"));
+
+        cfg.extra
+            .insert("token".into(), serde_json::json!("extra-tok"));
+        assert_eq!(platform_token_or_extra(&cfg).as_deref(), Some("extra-tok"));
+
+        cfg.token = Some("top-tok".into());
+        assert_eq!(platform_token_or_extra(&cfg).as_deref(), Some("top-tok"));
+    }

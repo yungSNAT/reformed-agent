@@ -329,6 +329,12 @@ async fn whatsapp_status_and_art(home: &Path) {
         )
         .unwrap();
     handle_cli_whatsapp(Some("status".into())).await.unwrap();
+    std::fs::write(
+            &config,
+            "platforms:\n  whatsapp:\n    enabled: true\n    phone_number_id: fixture-phone\n    token: ''\n    access_token: ' '\n",
+        )
+        .unwrap();
+    handle_cli_whatsapp(Some("status".into())).await.unwrap();
     handle_cli_whatsapp(Some("bogus".into())).await.unwrap();
     render_qr_to_terminal("");
     render_qr_to_terminal("aabbababxx");
@@ -663,7 +669,11 @@ async fn isolated_worker() {
                 .mount(&server)
                 .await;
             whatsapp_setup_with_base(&server.uri()).await.unwrap();
-            assert!(home.join("config.yaml").exists());
+            let saved = std::fs::read_to_string(home.join("config.yaml")).unwrap();
+            let parsed: serde_yaml::Value = serde_yaml::from_str(&saved).unwrap();
+            let wa = &parsed["platforms"]["whatsapp"];
+            assert_eq!(wa["token"].as_str(), Some("fixture-token"));
+            assert!(wa.get("access_token").is_none(), "{saved}");
         }
         "pairing" => pairing(&home).await,
         "pairing-lifecycle" => pairing_lifecycle(&home).await,

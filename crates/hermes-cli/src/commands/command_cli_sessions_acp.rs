@@ -1791,7 +1791,7 @@ async fn whatsapp_setup_with_base(api_base: &str) -> Result<(), hermes_core::Age
         serde_yaml::Value::String(business_account_id),
     );
     wa_map.insert(
-        serde_yaml::Value::String("access_token".into()),
+        serde_yaml::Value::String("token".into()),
         serde_yaml::Value::String(access_token),
     );
     wa_map.insert(
@@ -1848,11 +1848,14 @@ async fn whatsapp_status() -> Result<(), hermes_core::AgentError> {
                 .get("enabled")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
-            let has_token = wa_cfg
-                .get("access_token")
-                .and_then(|v| v.as_str())
-                .map(|t| !t.is_empty())
-                .unwrap_or(false);
+            let token = ["token", "access_token"].into_iter().find_map(|key| {
+                wa_cfg
+                    .get(key)
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+            });
+            let has_token = token.is_some();
 
             println!("WhatsApp Status");
             println!("---------------");
@@ -1864,8 +1867,7 @@ async fn whatsapp_status() -> Result<(), hermes_core::AgentError> {
                 if has_token { "present" } else { "missing" }
             );
 
-            if has_token {
-                let token = wa_cfg.get("access_token").unwrap().as_str().unwrap();
+            if let Some(token) = token {
                 let url = format!("https://graph.facebook.com/v21.0/{}/messages", phone_id);
                 print!("  API Connectivity: ");
                 let connectivity = reqwest::Client::new()

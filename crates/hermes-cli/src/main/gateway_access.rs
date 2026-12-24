@@ -466,15 +466,8 @@ fn platform_token_or_extra(platform_cfg: &PlatformConfig) -> Option<String> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(String::from)
-        .or_else(|| {
-            platform_cfg
-                .extra
-                .get("token")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(String::from)
-        })
+        .or_else(|| extra_string(platform_cfg, "token"))
+        .or_else(|| extra_string(platform_cfg, "access_token"))
 }
 
 fn extra_string(platform_cfg: &PlatformConfig, key: &str) -> Option<String> {
