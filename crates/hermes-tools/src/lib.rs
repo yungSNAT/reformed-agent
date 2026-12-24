@@ -13,6 +13,7 @@ pub mod ansi_strip;
 pub mod approval;
 pub mod backends;
 pub mod circuit_breaker;
+pub mod cloud_guard;
 pub mod dispatch;
 mod file_state;
 pub mod gateway_approval;
