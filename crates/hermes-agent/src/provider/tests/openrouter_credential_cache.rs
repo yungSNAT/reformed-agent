@@ -68,13 +68,13 @@ fn or_cache_provider(server: &wiremock::MockServer, api_key: &str) -> OpenRouter
     provider.inner = provider
         .inner
         .with_base_url(format!("{}/api/v1", server.uri()));
-    provider.inner.client = Arc::new(Mutex::new(
+    provider.inner.client = Arc::new(Mutex::new(Some(
         reqwest::Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(5))
             .build()
             .unwrap(),
-    ));
+    )));
     provider
 }
 

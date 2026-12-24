@@ -9,7 +9,7 @@ impl Gateway {
     ) -> Result<RouteStep, GatewayError> {
         let replayed = drain.active_reservation.is_some();
         let access_policy = self.platform_access_policy(&incoming.platform).await;
-        let is_slash_command = incoming.text.trim_start().starts_with('/');
+        let is_slash_command = !sender.is_forwarded && incoming.text.trim_start().starts_with('/');
         if let Some(policy) = access_policy.as_ref() {
             let source_authorized = {
                 let dm_manager = self.dm_manager.read().await;
@@ -234,7 +234,8 @@ impl Gateway {
         self.bump_input_usage(&session_key, agent_text.chars().count())
             .await;
 
-        let reaction_plan = Self::reaction_lifecycle_plan(incoming, access_policy.as_ref());
+        let reaction_plan =
+            Self::reaction_lifecycle_plan(incoming, is_slash_command, access_policy.as_ref());
         let reaction_adapter = if reaction_plan.is_some() {
             self.get_adapter(&incoming.platform).await
         } else {
@@ -344,17 +345,30 @@ impl Gateway {
         original_error: &GatewayError,
     ) -> bool {
         let detail: String = original_error.to_string().chars().take(300).collect();
+        let advice = if may_have_arrived(original_error) {
+            "Look for the reply above before you try again."
+        } else {
+            "Try again or use /reset to start a fresh session."
+        };
         let notice = format!(
-            "Sorry, I encountered an error ({}).\n{}\nTry again or use /reset to start a fresh session.",
-            Self::gateway_error_variant_name(original_error),
-            detail
+            "Sorry, I encountered an error ({}).\n{detail}\n{advice}",
+            Self::gateway_error_variant_name(original_error)
         );
+        self.send_error_notice(incoming, &notice, original_error)
+            .await
+    }
 
+    pub(super) async fn send_error_notice(
+        &self,
+        incoming: &IncomingMessage,
+        notice: &str,
+        original_error: &GatewayError,
+    ) -> bool {
         match self
             .send_message_threaded(
                 &incoming.platform,
                 &incoming.chat_id,
-                &notice,
+                notice,
                 Some(ParseMode::Plain),
                 Self::reply_thread_id(incoming),
             )
@@ -436,7 +450,11 @@ impl Gateway {
     ) -> Result<String, GatewayError> {
         let mut cmd = tokio::process::Command::new(shell);
         cmd.env_clear()
-            .envs(hermes_core::subprocess_env::hermes_subprocess_env(false))
+            .envs(
+                hermes_core::subprocess_env::hermes_subprocess_env_with_passthrough(
+                    &hermes_tools::tools::env_passthrough::get_all_passthrough(),
+                ),
+            )
             .args(["-c", command])
             .suppress_windows_console();
         exec_bounds::execute_quick_command(cmd, name, Duration::from_secs(timeout_secs)).await
@@ -499,8 +517,7 @@ impl Gateway {
                     }
                     GatewayCommandResult::SwitchFast { reply, .. }
                     | GatewayCommandResult::SwitchPersonality { reply, .. }
-                    | GatewayCommandResult::SetTitle { reply, .. }
-                    | GatewayCommandResult::SetHome { reply, .. } => Some(reply),
+                    | GatewayCommandResult::SetTitle { reply, .. } => Some(reply),
                     _ => Some(format!("Quick command `{key}` routed to `{rewritten}`.")),
                 })
             }

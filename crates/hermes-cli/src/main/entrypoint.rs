@@ -134,7 +134,7 @@ fn command_uses_current_thread_runtime(command: &CliCommand) -> bool {
     ) || matches!(
         command,
         CliCommand::Cron(args)
-            if matches!(args.action.as_deref(), None | Some("list" | "status" | "history"))
+            if matches!(args.action.as_deref(), None | Some("list" | "status" | "history" | "inbox"))
     )
 }
 
@@ -691,7 +691,8 @@ async fn run_prepared_cli(
             lines,
             expire,
             local,
-        }) => run_debug(cli, action, url, lines, expire, local).await,
+            yes,
+        }) => run_debug(cli, action, url, lines, expire, local, yes).await,
         CliCommand::Logs(LogsArgs { lines, follow }) => run_logs(cli, lines, follow).await,
         CliCommand::Profile(ProfileArgs {
             action,

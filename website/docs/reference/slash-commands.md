@@ -265,8 +265,8 @@ The messaging gateway supports the following built-in commands in chats on the p
 | `/undo` | Removes the last turn from the conversation. |
 | `/rollback [steps]` | Removes the last messages from the conversation (default 2). It does not change your files. |
 | `/compress` | Shortens a conversation of more than 24 messages. It keeps recent messages and short extracts from up to 6 older ones, and drops the rest. |
-| `/stop` (alias: `/cancel`) | Interrupts the running turn and marks running background tasks as cancelled. |
-| `/background <prompt>` (alias: `/bg`) | Runs a prompt in the background and replies here when it finishes. `list` and `status <task-id>` show tasks, and `cancel <task-id>` marks one as cancelled. |
+| `/stop` (alias: `/cancel`) | Interrupts the running turn and marks this chat's running background tasks as cancelled. |
+| `/background <prompt>` (alias: `/bg`) | Runs a prompt in the background and replies here when it finishes. `list` and `status <task-id>` show this chat's tasks, and `cancel <task-id>` marks one as cancelled. People in one group share its tasks, except in Slack channels, where each person has their own. At most 8 tasks run at once across all chats, including those that `/btw` starts. At the limit, a new task does not start and a reply says what to do next. |
 | `/btw <prompt>` | Asks a side question in the background, using this conversation as context. |
 | `/queue <prompt>` (alias: `/q`) | Holds a prompt until the running turn ends. If nothing is running, it asks you to send the prompt normally. |
 | `/steer <prompt>` | Passes an instruction to the running turn, or queues it if the turn cannot take it. |
@@ -276,12 +276,11 @@ The messaging gateway supports the following built-in commands in chats on the p
 | `/sessions [<id>\|search <query>]` | Lists or searches your sessions, or replaces this chat's conversation and title with those of the session you name. |
 | `/resume` | Only prints a note about resuming. Use `/sessions <id>` to load a session. |
 | `/branch [name]` | Shows or sets the branch label that `/status` shows. |
-| `/sethome <path>` | Sets the home directory for this chat. The directory must exist on the gateway's computer. |
 | `/tools [list [filter]\|enable <name>\|disable <name>]` | Only prints a reply. It does not list the tools or change them. |
 | `/reload <mcp\|skills>` | `mcp` raises the MCP generation number that `/status` shows, but chats do not connect to MCP servers. `skills` scans for installed skills again and tells the agent on the next turn. |
 | `/mute [duration]` | Ignores ordinary messages in this chat for a time such as `30m`, `2h` or `1d`. With no argument it mutes the chat, or lifts the mute that is on. |
 | `/voice` | Only prints a note about voice routes. |
-| `/status` | Shows the settings and message count for this chat, and the number of running background tasks across the gateway. |
+| `/status` | Shows the settings and message count for this chat, and the number of its running background tasks. |
 | `/usage` (alias: `/cost`) | Shows message counts and estimated tokens for this chat. |
 | `/budget [amount]` | Shows or records a budget figure for this chat. |
 | `/insights` | Only prints a note. |
@@ -297,5 +296,5 @@ The messaging gateway supports the following built-in commands in chats on the p
 - In chats, most commands run straight away, even whilst the agent is working. `/compress` declines whilst a turn is running, so send it again after the turn ends.
 - Commands still work in a muted chat.
 - A platform can limit commands to the people on its allowlist with `slash_requires_allowlist`.
-- Commands that do different things in the command line and in chats include `/agents`, `/approve`, `/background`, `/branch`, `/btw`, `/deny`, `/fast`, `/learn`, `/mute`, `/profile`, `/provider`, `/queue`, `/reasoning`, `/resume`, `/rollback`, `/sethome`, `/steer`, `/tasks`, `/title`, `/tools`, `/topic`, `/update`, `/verbose` and `/yolo`.
+- Commands that do different things in the command line and in chats include `/agents`, `/approve`, `/background`, `/branch`, `/btw`, `/deny`, `/fast`, `/learn`, `/mute`, `/profile`, `/provider`, `/queue`, `/reasoning`, `/resume`, `/rollback`, `/steer`, `/tasks`, `/title`, `/tools`, `/topic`, `/update`, `/verbose` and `/yolo`.
 - To see the commands you can run from your shell instead, read the [CLI Commands Reference](/reference/cli-commands).

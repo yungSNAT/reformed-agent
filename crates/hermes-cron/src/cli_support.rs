@@ -9,6 +9,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use futures::stream::{self, StreamExt};
 use hermes_agent::agent_loop::ToolRegistry;
+use hermes_agent::local_policy::CloudEscalationPolicy;
 use hermes_core::{
     AgentError, LlmProvider, LlmResponse, Message, StreamChunk, StreamDelta, ToolSchema,
 };
@@ -77,7 +78,10 @@ pub fn cron_scheduler_for_data_dir(data_dir: PathBuf) -> CronScheduler {
     let persistence = Arc::new(FileJobPersistence::with_dir(data_dir));
     let llm: Arc<dyn LlmProvider> = Arc::new(MinimalCronLlm);
     let runner = Arc::new(
-        CronRunner::new(llm, Arc::new(ToolRegistry::new())).with_inbox_config(inbox_config),
+        CronRunner::new(llm, Arc::new(ToolRegistry::new()))
+            // `MinimalCronLlm` calls no model.
+            .with_provider_rule(CloudEscalationPolicy::Never)
+            .with_inbox_config(inbox_config),
     );
     CronScheduler::new(persistence, runner)
 }

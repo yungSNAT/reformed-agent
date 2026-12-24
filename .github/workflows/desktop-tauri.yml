@@ -1,16 +1,13 @@
 name: Desktop (Tauri v2)
 
+# Runs on every push and pull request, so its 3 jobs report on each one and can
+# be required checks. The changes job below skips them on pull requests that
+# cannot affect the app; a skipped job reports success.
 on:
   push:
     branches: ["main", "master"]
-    paths:
-      - desktop/**
-      - .github/workflows/desktop-tauri.yml
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - desktop/**
-      - .github/workflows/desktop-tauri.yml
   workflow_dispatch:
 
 permissions:
@@ -21,10 +18,45 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type != 'tag') }}
 
 jobs:
+  # Classifies a pull request's changed paths, as in ci-ready.yml. The real-engine
+  # tests run the reformed engine built from the root workspace and the Windows
+  # build links hermes-config, so any crate, root manifest, lockfile, toolchain
+  # or cargo configuration change can break the app. Pushes, manual runs and
+  # diff failures fail open (desktop=true).
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      desktop: ${{ steps.classify.outputs.desktop }}
+    steps:
+      - name: Checkout
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Classify changed paths
+        id: classify
+        shell: bash
+        run: |
+          set -euo pipefail
+          desktop=true
+          if [ "${GITHUB_EVENT_NAME}" = pull_request ] && git rev-parse --verify --quiet HEAD^2 >/dev/null &&
+            files="$(git diff --name-only --no-renames HEAD^1 HEAD -- desktop crates Cargo.toml Cargo.lock \
+              'rust-toolchain*' .cargo third_party packaging/desktop tests/desktop-ui .github/workflows/desktop-tauri.yml)" &&
+            [ -z "${files}" ]; then
+            desktop=false
+          fi
+          echo "desktop=${desktop}" >> "${GITHUB_OUTPUT}"
+
   linux:
     name: desktop-tauri (ubuntu-24.04)
+    needs: [changes]
+    if: >-
+      !cancelled() &&
+      (needs.changes.result != 'success' || needs.changes.outputs.desktop != 'false')
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -33,6 +65,10 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # This repository's own action at the running commit, so there is nothing to pin.
+      - uses: $/tests/desktop-ui # nosemgrep: yaml.github-actions.security.third-party-action-not-pinned-to-commit-sha.third-party-action-not-pinned-to-commit-sha
+        with:
+          upload: 'false'
       - name: Install WebKitGTK and Xvfb dependencies
         shell: bash
         run: |
@@ -55,10 +91,12 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          workspaces: desktop -> target
+          workspaces: |
+            desktop -> target
+            . -> target
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install coverage and supply-chain tools
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-llvm-cov@0.9.1,cargo-deny@0.22.3,cargo-audit@0.23.0
           fallback: none
@@ -83,14 +121,28 @@ jobs:
       - name: Clippy
         shell: bash
         run: cargo clippy --manifest-path desktop/Cargo.toml --locked --all-targets -- -D warnings
+      - name: Build the engine for the real-engine tests
+        shell: bash
+        run: &build_engine |
+          set -euo pipefail
+          cargo build --locked -p hermes-cli --bin reformed
+          mkdir -p desktop/target/debug
+          cp target/debug/reformed desktop/target/debug/reformed
       - name: Unit and integration tests
         shell: bash
+        env:
+          REFORMED_TEST_REQUIRE_ENGINE: "1"
         run: cargo test --manifest-path desktop/Cargo.toml --locked
       - name: Library line coverage gate (100%)
         shell: bash
         run: >-
           cargo llvm-cov --manifest-path desktop/Cargo.toml --locked --lib
           --fail-under-lines 100 --lcov --output-path desktop-coverage.lcov
+      - name: Include the webview in desktop coverage
+        run: |
+          # cargo-llvm-cov leaves out the last newline, which would join 2 records.
+          sed -i -e '$a\' desktop-coverage.lcov
+          cat tests/desktop-ui/lcov.info >> desktop-coverage.lcov
       - name: Keep the coverage report for Codecov
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -126,7 +178,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo build --manifest-path desktop/Cargo.toml --locked --release
-          bin="desktop/target/release/reformed-desktop-tauri"
+          bin="desktop/target/release/reformed-desktop"
           test -x "${bin}"
           ver_out="$("${bin}" --version)"
           echo "Version output: ${ver_out}"
@@ -135,7 +187,7 @@ jobs:
           glibc="$(LC_ALL=C readelf --version-info --wide "${bin}" |
             awk '$2 == "Name:" && $3 ~ /^GLIBC_[0-9]/ { print substr($3, 7) }' | sort -V | tail -n 1)"
           if [[ -z "${glibc}" ]] || ! dpkg --compare-versions "${glibc}" le 2.39; then
-            echo "::error::reformed-desktop-tauri requires glibc ${glibc:-unknown}, expected <= 2.39"
+            echo "::error::reformed-desktop requires glibc ${glibc:-unknown}, expected <= 2.39"
             exit 1
           fi
 
@@ -153,7 +205,9 @@ jobs:
             echo "- Max GLIBC symbol version: ${glibc}"
           } >> "${GITHUB_STEP_SUMMARY}"
 
-  # Keep upload permissions separate from the test job.
+  # Uploads the Linux library and webview coverage under one flag, so the required
+  # codecov/patch check counts desktop/ lines. Isolated from the test job as in
+  # ci-ready.yml; drafts skip, as the other coverage uploads do.
   codecov:
     name: upload desktop coverage to Codecov
     needs: [linux]
@@ -183,8 +237,12 @@ jobs:
 
   windows:
     name: desktop-tauri (windows-latest)
+    needs: [changes]
+    if: >-
+      !cancelled() &&
+      (needs.changes.result != 'success' || needs.changes.outputs.desktop != 'false')
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -207,15 +265,27 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          workspaces: desktop -> target
+          workspaces: |
+            desktop -> target
+            . -> target
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Clippy
         shell: pwsh
         run: cargo clippy --manifest-path desktop/Cargo.toml --locked --all-targets -- -D warnings
+      - name: Build the engine for the real-engine tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --locked -p hermes-cli --bin reformed
+          if ($LASTEXITCODE -ne 0) { throw "Engine build failed ($LASTEXITCODE)" }
+          New-Item -ItemType Directory -Force -Path desktop\target\debug | Out-Null
+          Copy-Item -LiteralPath target\debug\reformed.exe -Destination desktop\target\debug\reformed.exe
       - name: Unit and integration tests
         shell: pwsh
+        env:
+          REFORMED_TEST_REQUIRE_ENGINE: "1"
         run: cargo test --manifest-path desktop/Cargo.toml --locked
-      - name: Static-CRT release build, dumpbin gate and size telemetry
+      - name: Static-CRT release build, dumpbin gate and size gate
         shell: pwsh
         env:
           RUSTFLAGS: "-C target-feature=+crt-static"
@@ -225,7 +295,7 @@ jobs:
           cargo build --manifest-path desktop/Cargo.toml --locked --release --target $target
           if ($LASTEXITCODE -ne 0) { throw "Windows release build failed ($LASTEXITCODE)" }
 
-          $exe = "desktop\target\$target\release\reformed-desktop-tauri.exe"
+          $exe = "desktop\target\$target\release\reformed-desktop.exe"
           if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
             throw "Missing release binary: $exe"
           }
@@ -239,7 +309,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "dumpbin failed ($LASTEXITCODE)" }
           $runtime = @($imports | Where-Object { $_ -match '^\s*(?:vcruntime|msvcp|msvcr|concrt|vcomp)\d+\w*\.dll\s*$' })
           if ($runtime.Count -gt 0) {
-            throw "reformed-desktop-tauri.exe requires VC++ runtime DLLs: $($runtime -join ', ')"
+            throw "reformed-desktop.exe requires VC++ runtime DLLs: $($runtime -join ', ')"
           }
 
           $verOut = (& $exe --version | Out-String).Trim()
@@ -249,17 +319,35 @@ jobs:
 
           $sizeBytes = (Get-Item -LiteralPath $exe).Length
           $sizeMib = [math]::Round($sizeBytes / 1MB, 2)
+          if ($sizeBytes -ge 8MB) {
+            throw "reformed-desktop.exe is $sizeBytes bytes ($sizeMib MiB); the limit is under 8 MiB"
+          }
           @(
             '### Windows desktop-tauri telemetry (x86_64-pc-windows-msvc, +crt-static)'
             "- Stripped release binary: $sizeBytes bytes ($sizeMib MiB)"
             "- Version smoke: $verOut"
             '- VC++ runtime DLL imports: 0 (verified via dumpbin /DEPENDENTS)'
           ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+      # The window opens in WebView2 and the UI reports its first frame.
+      - name: First frame
+        timeout-minutes: 3
+        shell: pwsh
+        env:
+          HERMES_HOME: ${{ runner.temp }}\desktop-tauri-smoke-home
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path $env:HERMES_HOME | Out-Null
+          & desktop\target\x86_64-pc-windows-msvc\release\reformed-desktop.exe --exit-after-first-frame
+          if ($LASTEXITCODE -ne 0) { throw "First-frame smoke failed ($LASTEXITCODE)" }
 
   macos:
     name: desktop-tauri (macos-latest)
+    needs: [changes]
+    if: >-
+      !cancelled() &&
+      (needs.changes.result != 'success' || needs.changes.outputs.desktop != 'false')
     runs-on: macos-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -279,20 +367,27 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          workspaces: desktop -> target
+          workspaces: |
+            desktop -> target
+            . -> target
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Clippy
         shell: bash
         run: cargo clippy --manifest-path desktop/Cargo.toml --locked --all-targets -- -D warnings
+      - name: Build the engine for the real-engine tests
+        shell: bash
+        run: *build_engine
       - name: Unit and integration tests
         shell: bash
+        env:
+          REFORMED_TEST_REQUIRE_ENGINE: "1"
         run: cargo test --manifest-path desktop/Cargo.toml --locked
       - name: Release build, smoke and size telemetry
         shell: bash
         run: |
           set -euo pipefail
           cargo build --manifest-path desktop/Cargo.toml --locked --release
-          bin="desktop/target/release/reformed-desktop-tauri"
+          bin="desktop/target/release/reformed-desktop"
           test -x "${bin}"
           ver_out="$("${bin}" --version)"
           echo "Version output: ${ver_out}"
@@ -304,3 +399,13 @@ jobs:
             echo "- Stripped release binary: ${size_bytes} bytes (${size_mib} MiB)"
             echo "- Version smoke: ${ver_out}"
           } >> "${GITHUB_STEP_SUMMARY}"
+      # The window opens in WKWebView and the UI reports its first frame.
+      - name: First frame
+        timeout-minutes: 3
+        shell: bash
+        env:
+          HERMES_HOME: ${{ runner.temp }}/desktop-tauri-smoke-home
+        run: |
+          set -euo pipefail
+          mkdir -p "${HERMES_HOME}"
+          desktop/target/release/reformed-desktop --exit-after-first-frame

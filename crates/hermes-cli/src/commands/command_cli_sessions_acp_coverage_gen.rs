@@ -312,14 +312,7 @@ fn session_export_renderers_preserve_format_specific_content() {
 }
 
 #[test]
-fn shell_quoting_and_recursive_file_counts() {
-    assert_eq!(
-        quote_shell_arg(Path::new("plain/path-npx")),
-        "plain/path-npx"
-    );
-    assert_eq!(quote_shell_arg(Path::new("a b'c")), "'a b'\\''c'");
-    assert_eq!(quote_shell_arg(Path::new("")), "''");
-
+fn recursive_file_counts() {
     let root = tempfile::tempdir().unwrap();
     let child = root.path().join("child");
     assert_eq!(count_files_recursive(&child), 0);

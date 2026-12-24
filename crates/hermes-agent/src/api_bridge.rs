@@ -11,7 +11,7 @@ use reqwest::{
     Client,
 };
 use serde_json::Value;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use hermes_core::{
@@ -21,9 +21,9 @@ use hermes_core::{
 
 use crate::credential_pool::{mark_if_rate_limited, CredentialPool, ReplacedKey};
 use crate::provider::{
-    build_provider_http_client_with_policy, build_same_origin_provider_http_client,
-    codex_cloudflare_headers, format_reqwest_error, is_openai_dynamic_model_alias,
-    HttpTransportPolicy, OPENAI_CODEX_BASE_URL, OPENAI_CODEX_DYNAMIC_WIRE_MODEL,
+    build_provider_http_client_with_policy, cached_provider_http_client, codex_cloudflare_headers,
+    format_reqwest_error, is_openai_dynamic_model_alias, HttpTransportPolicy,
+    OPENAI_CODEX_BASE_URL, OPENAI_CODEX_DYNAMIC_WIRE_MODEL,
 };
 use crate::rate_limit::RateLimitTracker;
 use crate::sse_buffer::SseEvents;
@@ -48,7 +48,7 @@ pub struct CodexProvider {
     pub model: String,
     pub headers: Vec<(String, String)>,
     chatgpt_codex_backend: bool,
-    client: Client,
+    client: Arc<Mutex<Option<Client>>>,
     request_timeout: Option<Duration>,
     transport_policy: HttpTransportPolicy,
     pub rate_limiter: Option<Arc<RateLimitTracker>>,
@@ -61,15 +61,14 @@ pub struct CodexProvider {
 
 impl CodexProvider {
     pub fn new(api_key: impl Into<String>) -> Self {
-        let request_timeout = None;
         Self {
             base_url: "https://api.openai.com/v1".to_string(),
             api_key: api_key.into(),
             model: "codex-mini-latest".to_string(),
             headers: Vec::new(),
             chatgpt_codex_backend: false,
-            client: build_same_origin_provider_http_client(request_timeout),
-            request_timeout,
+            client: Arc::new(Mutex::new(None)),
+            request_timeout: None,
             transport_policy: HttpTransportPolicy::SameOriginRedirect,
             rate_limiter: None,
             credential_pool: None,
@@ -101,11 +100,7 @@ impl CodexProvider {
 
     pub fn with_optional_request_timeout_seconds(mut self, seconds: Option<f64>) -> Self {
         self.request_timeout = request_timeout_duration(seconds);
-        if let Ok(client) =
-            build_provider_http_client_with_policy(self.request_timeout, self.transport_policy)
-        {
-            self.client = client;
-        }
+        self.client = Arc::new(Mutex::new(None));
         self
     }
 
@@ -116,8 +111,8 @@ impl CodexProvider {
         policy: HttpTransportPolicy,
     ) -> Result<Self, AgentError> {
         self.transport_policy = policy;
-        self.client =
-            build_provider_http_client_with_policy(self.request_timeout, self.transport_policy)?;
+        let client = build_provider_http_client_with_policy(self.request_timeout, policy)?;
+        self.client = Arc::new(Mutex::new(Some(client)));
         Ok(self)
     }
 
@@ -182,6 +177,10 @@ impl CodexProvider {
         headers
     }
 
+    fn current_client(&self) -> Client {
+        cached_provider_http_client(&self.client, self.request_timeout, self.transport_policy)
+    }
+
     fn request_builder(&self, url: &str, api_key: &str, body: &Value) -> reqwest::RequestBuilder {
         let accept = if body.get("stream").and_then(Value::as_bool).unwrap_or(false) {
             "text/event-stream"
@@ -189,7 +188,7 @@ impl CodexProvider {
             "application/json"
         };
         let mut request = self
-            .client
+            .current_client()
             .post(url)
             .header(AUTHORIZATION, format!("Bearer {}", api_key))
             .header(CONTENT_TYPE, "application/json")
@@ -425,14 +424,21 @@ impl CodexProvider {
             .unwrap_or("unknown")
             .to_string();
 
+        let incomplete_reason = json
+            .pointer("/incomplete_details/reason")
+            .and_then(Value::as_str)
+            .unwrap_or("max_output_tokens");
         let stop_reason = json
             .get("status")
             .and_then(|s| s.as_str())
             .map(|s| match s {
-                "completed" => "stop".to_string(),
-                "incomplete" => "length".to_string(),
-                other => other.to_string(),
-            });
+                "completed" => "stop",
+                "incomplete" if incomplete_reason == "max_output_tokens" => "length",
+                // Such as `content_filter`, which asking for the rest would not lift.
+                "incomplete" => incomplete_reason,
+                other => other,
+            })
+            .map(str::to_string);
 
         let message = Message {
             role: MessageRole::Assistant,
@@ -603,10 +609,11 @@ impl LlmProvider for CodexProvider {
 
         if !resp.status().is_success() {
             let status = resp.status();
-            let body_text = resp
-                .text()
-                .await
-                .unwrap_or_else(|_| "<no body>".to_string());
+            let body_text = crate::sse_buffer::read_bounded_error_body(
+                resp,
+                crate::sse_buffer::MAX_ERROR_BODY_BYTES,
+            )
+            .await;
             return Err(AgentError::LlmApi(format!(
                 "API error {status}: {body_text}"
             )));
@@ -819,6 +826,26 @@ mod tests {
                 CodexProvider::new("sk-test").with_optional_request_timeout_seconds(value);
             assert_eq!(provider.configured_request_timeout(), None);
         }
+    }
+
+    #[test]
+    fn codex_provider_lazily_builds_and_resets_http_client() {
+        let provider = CodexProvider::new("sk-test").with_optional_request_timeout_seconds(None);
+        assert!(provider.client.lock().unwrap().is_none());
+
+        let _ = provider.current_client();
+        assert!(provider.client.lock().unwrap().is_some());
+
+        let detached = provider
+            .clone()
+            .with_optional_request_timeout_seconds(Some(15.0));
+        assert!(detached.client.lock().unwrap().is_none());
+        assert!(provider.client.lock().unwrap().is_some());
+
+        let restricted = detached
+            .with_transport_policy(HttpTransportPolicy::NoRedirect)
+            .unwrap();
+        assert!(restricted.client.lock().unwrap().is_some());
     }
 
     #[test]
@@ -1049,6 +1076,27 @@ mod tests {
     }
 
     #[test]
+    fn an_incomplete_response_is_cut_only_at_the_output_limit() {
+        for (details, finish_reason) in [
+            (Value::Null, "length"),
+            (serde_json::json!({"reason": "max_output_tokens"}), "length"),
+            (
+                serde_json::json!({"reason": "content_filter"}),
+                "content_filter",
+            ),
+            (serde_json::json!({"reason": "other"}), "other"),
+        ] {
+            let resp = CodexProvider::parse_response(&serde_json::json!({
+                "output": [],
+                "status": "incomplete",
+                "incomplete_details": details
+            }))
+            .unwrap();
+            assert_eq!(resp.finish_reason.as_deref(), Some(finish_reason));
+        }
+    }
+
+    #[test]
     fn responses_usage_counts_cached_prompt_tokens() {
         let json = serde_json::json!({
             "output": [],
@@ -1150,7 +1198,7 @@ mod tests {
             .chat_completion(&[Message::user("hi")], &[], None, None, None, None)
             .await
             .unwrap_err();
-        assert!(err.to_string().contains("<no body>"));
+        assert!(err.to_string().ends_with(": part...[truncated]"), "{err}");
         // After the 5ms retry-after elapses, check_rate_limit takes the no-wait path.
         provider.check_rate_limit().await;
 

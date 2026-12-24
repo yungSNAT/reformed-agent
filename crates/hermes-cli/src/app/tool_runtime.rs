@@ -50,7 +50,7 @@ pub fn bridge_tool_registry_for_cron(
             );
         }
     }
-    let offered = hermes_tool_planning::resolve_platform_tool_schemas(
+    let mut offered = hermes_tool_planning::resolve_platform_tool_schemas(
         config,
         "cron",
         &Arc::new(tools.clone()),
@@ -63,13 +63,12 @@ pub fn bridge_tool_registry_for_cron(
         .copied()
         .chain(crate::kanban::kanban_tool_names())
         .collect();
-    let mut bridged = bridge_tool_schemas(tools, &excluded, move |name, params| {
+    offered.retain(|schema| !excluded.contains(&schema.name.as_str()));
+    bridge_offered_schemas(tools, &offered, move |name, params| {
         Ok(weak
             .upgrade_for_call()?
             .dispatch_with(name, params, &overrides))
-    });
-    bridged.retain_offered(&offered);
-    bridged
+    })
 }
 
 /// Build a cron runner weakly bound to `tools` and scoped to the `"cron"`
@@ -107,7 +106,10 @@ fn build_cron_runner_with_optional_owner(
     ));
     let schemas_for_run = schemas.clone();
     let config_for_run = config.clone();
-    CronRunner::new(provider, schemas).with_planned_run_tools(move || {
+    let rule = CloudEscalationPolicy::from_config(config).unwrap_or(CloudEscalationPolicy::Never);
+    let runner = CronRunner::new(provider, schemas)
+        .with_provider_rule(CloudEscalationPolicy::effective(rule));
+    runner.with_planned_run_tools(move || {
         let _keep_owner_alive = &owner;
         let browser =
             hermes_tools::SharedBrowser::lazy(hermes_tools::isolated_browser_backend_from_env);

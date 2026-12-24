@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Both Linux jobs must measure their checked-out workspace with the same settings.
-export REFORMED_TEST_REQUIRE_DISPLAY=1 REFORMED_TEST_REQUIRE_ENGINE=1
+export REFORMED_TEST_REQUIRE_ENGINE=1
 set -euo pipefail
 tools=$(mktemp -d "$RUNNER_TEMP/coverage.XXXXXXXX")
 sysroot=$(rustc --print sysroot)

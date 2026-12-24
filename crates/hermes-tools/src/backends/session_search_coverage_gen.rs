@@ -152,55 +152,53 @@ fn legacy_branch_child_with_unparseable_times() {
 #[test]
 fn compression_root_and_tip_edge_cases() {
     let (_dir, backend) = new_backend();
-    let conn = backend.conn.lock().unwrap();
-    // Cycle of compression children.
-    insert_session(
-        &conn,
-        "a",
-        "cli",
-        Some("b"),
-        Some("compression"),
-        "2024-01-01 00:00:00",
-    );
-    insert_session(
-        &conn,
-        "b",
-        "cli",
-        Some("a"),
-        Some("compression"),
-        "2024-01-01 00:00:01",
-    );
-    // Parent with blank id.
-    insert_session(
-        &conn,
-        " ",
-        "cli",
-        None,
-        Some("compression"),
-        "2024-01-01 00:00:02",
-    );
-    insert_session(
-        &conn,
-        "orphan",
-        "cli",
-        Some(" "),
-        None,
-        "2024-01-01 00:00:03",
-    );
+    backend.with_open_conn(|conn| {
+        // Cycle of compression children.
+        insert_session(
+            conn,
+            "a",
+            "cli",
+            Some("b"),
+            Some("compression"),
+            "2024-01-01 00:00:00",
+        );
+        insert_session(
+            conn,
+            "b",
+            "cli",
+            Some("a"),
+            Some("compression"),
+            "2024-01-01 00:00:01",
+        );
+        // Parent with blank id.
+        insert_session(
+            conn,
+            " ",
+            "cli",
+            None,
+            Some("compression"),
+            "2024-01-01 00:00:02",
+        );
+        insert_session(
+            conn,
+            "orphan",
+            "cli",
+            Some(" "),
+            None,
+            "2024-01-01 00:00:03",
+        );
 
-    assert_eq!(
-        SqliteSessionSearchBackend::compression_root(&conn, "missing"),
-        "missing"
-    );
-    assert_eq!(
-        SqliteSessionSearchBackend::compression_root(&conn, "a"),
-        "a"
-    );
-    assert_eq!(SqliteSessionSearchBackend::compression_tip(&conn, "a"), "a");
-    assert_eq!(
-        SqliteSessionSearchBackend::compression_root(&conn, "orphan"),
-        "orphan"
-    );
+        assert_eq!(
+            SqliteSessionSearchBackend::compression_root(conn, "missing"),
+            "missing"
+        );
+        assert_eq!(SqliteSessionSearchBackend::compression_root(conn, "a"), "a");
+        assert_eq!(SqliteSessionSearchBackend::compression_tip(conn, "a"), "a");
+        assert_eq!(
+            SqliteSessionSearchBackend::compression_root(conn, "orphan"),
+            "orphan"
+        );
+    });
 }
 
 #[test]
@@ -212,24 +210,25 @@ fn compression_tip_without_schema_returns_input() {
 #[test]
 fn logical_key_and_resolve_to_parent() {
     let (_dir, backend) = new_backend();
-    let conn = backend.conn.lock().unwrap();
-    insert_session(&conn, "p", "cli", None, None, "2024-01-01 00:00:00");
-    insert_session(&conn, "c", "cli", Some("p"), None, "2024-01-01 00:00:01");
-    insert_session(&conn, "x", "cli", Some("y"), None, "2024-01-01 00:00:02");
-    insert_session(&conn, "y", "cli", Some("x"), None, "2024-01-01 00:00:03");
+    backend.with_open_conn(|conn| {
+        insert_session(conn, "p", "cli", None, None, "2024-01-01 00:00:00");
+        insert_session(conn, "c", "cli", Some("p"), None, "2024-01-01 00:00:01");
+        insert_session(conn, "x", "cli", Some("y"), None, "2024-01-01 00:00:02");
+        insert_session(conn, "y", "cli", Some("x"), None, "2024-01-01 00:00:03");
 
-    assert_eq!(
-        SqliteSessionSearchBackend::logical_session_key_for_session_id(&conn, "nope"),
-        "nope"
-    );
-    assert_eq!(
-        SqliteSessionSearchBackend::logical_session_key_for_session_id(&conn, "c"),
-        "p"
-    );
-    assert_eq!(
-        SqliteSessionSearchBackend::resolve_to_parent(&conn, "x"),
-        "x"
-    );
+        assert_eq!(
+            SqliteSessionSearchBackend::logical_session_key_for_session_id(conn, "nope"),
+            "nope"
+        );
+        assert_eq!(
+            SqliteSessionSearchBackend::logical_session_key_for_session_id(conn, "c"),
+            "p"
+        );
+        assert_eq!(
+            SqliteSessionSearchBackend::resolve_to_parent(conn, "x"),
+            "x"
+        );
+    });
 }
 
 #[test]
@@ -265,20 +264,21 @@ fn load_summary_task_prepare_failure() {
 #[test]
 fn load_summary_task_empty_session() {
     let (_dir, backend) = new_backend();
-    let conn = backend.conn.lock().unwrap();
-    insert_session(&conn, "s1", "discord", None, None, "2024-01-01 00:00:00");
-    assert!(
-        SqliteSessionSearchBackend::load_summary_task(&conn, "s1", "q", false)
+    backend.with_open_conn(|conn| {
+        insert_session(conn, "s1", "discord", None, None, "2024-01-01 00:00:00");
+        assert!(
+            SqliteSessionSearchBackend::load_summary_task(conn, "s1", "q", false)
+                .unwrap()
+                .is_none()
+        );
+        let task = SqliteSessionSearchBackend::load_summary_task(conn, "s1", "q", true)
             .unwrap()
-            .is_none()
-    );
-    let task = SqliteSessionSearchBackend::load_summary_task(&conn, "s1", "q", true)
-        .unwrap()
-        .expect("task");
-    assert_eq!(task.session_id, "s1");
-    assert_eq!(task.source, "discord");
-    assert_eq!(task.model.as_deref(), Some("gpt"));
-    assert_eq!(task.conversation_text, "Session ID: s1");
+            .expect("task");
+        assert_eq!(task.session_id, "s1");
+        assert_eq!(task.source, "discord");
+        assert_eq!(task.model.as_deref(), Some("gpt"));
+        assert_eq!(task.conversation_text, "Session ID: s1");
+    });
 }
 
 #[test]
@@ -433,21 +433,20 @@ fn new_fails_on_incompatible_schema() {
 #[test]
 fn index_message_inserts_row() {
     let (_dir, backend) = new_backend();
-    {
-        let conn = backend.conn.lock().unwrap();
-        insert_session(&conn, "s1", "cli", None, None, "2024-01-01 00:00:00");
-    }
+    backend.with_open_conn(|conn| {
+        insert_session(conn, "s1", "cli", None, None, "2024-01-01 00:00:00");
+    });
     backend
         .index_message("s1", "user", "hello world", "2024-01-01 00:00:00")
         .unwrap();
-    let conn = backend.conn.lock().unwrap();
-    let (role, content): (String, String) = conn
-        .query_row(
+    let (role, content): (String, String) = backend.with_open_conn(|conn| {
+        conn.query_row(
             "SELECT role, content FROM messages WHERE session_id = 's1'",
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
-        .unwrap();
+        .unwrap()
+    });
     assert_eq!(role, "user");
     assert_eq!(content, "hello world");
 }
@@ -468,10 +467,10 @@ async fn search_fails_on_poisoned_lock() {
 
 #[tokio::test]
 async fn recent_mode_prepare_failure() {
-    let backend = SqliteSessionSearchBackend {
-        conn: Mutex::new(Connection::open_in_memory().unwrap()),
-        fts_enabled: false,
-    };
+    let backend = SqliteSessionSearchBackend::from_open_connection(
+        Connection::open_in_memory().unwrap(),
+        false,
+    );
     let err = backend.search(None, None, 5, None).await.unwrap_err();
     assert!(err
         .to_string()
@@ -481,11 +480,10 @@ async fn recent_mode_prepare_failure() {
 #[tokio::test]
 async fn recent_mode_excludes_current_session() {
     let (_dir, backend) = new_backend();
-    {
-        let conn = backend.conn.lock().unwrap();
-        insert_session(&conn, "a", "cli", None, None, "2024-01-01 00:00:00");
-        insert_session(&conn, "b", "cli", None, None, "2024-01-02 00:00:00");
-    }
+    backend.with_open_conn(|conn| {
+        insert_session(conn, "a", "cli", None, None, "2024-01-01 00:00:00");
+        insert_session(conn, "b", "cli", None, None, "2024-01-02 00:00:00");
+    });
     let out = backend.search(None, None, 5, Some(" a ")).await.unwrap();
     let v: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(v["mode"], "recent");
@@ -497,11 +495,10 @@ async fn recent_mode_excludes_current_session() {
 #[tokio::test]
 async fn query_mode_excludes_current_session() {
     let (_dir, backend) = new_backend();
-    {
-        let conn = backend.conn.lock().unwrap();
-        insert_session(&conn, "alpha-1", "cli", None, None, "2024-01-01 00:00:00");
-        insert_session(&conn, "alpha-2", "cli", None, None, "2024-01-02 00:00:00");
-    }
+    backend.with_open_conn(|conn| {
+        insert_session(conn, "alpha-1", "cli", None, None, "2024-01-01 00:00:00");
+        insert_session(conn, "alpha-2", "cli", None, None, "2024-01-02 00:00:00");
+    });
     let out = backend
         .search(Some("alpha"), None, 5, Some("alpha-1"))
         .await
@@ -516,11 +513,10 @@ async fn query_mode_excludes_current_session() {
 #[tokio::test]
 async fn query_mode_role_filter() {
     let (_dir, backend) = new_backend();
-    {
-        let conn = backend.conn.lock().unwrap();
-        insert_session(&conn, "s1", "cli", None, None, "2024-01-01 00:00:00");
-        insert_session(&conn, "s2", "cli", None, None, "2024-01-02 00:00:00");
-    }
+    backend.with_open_conn(|conn| {
+        insert_session(conn, "s1", "cli", None, None, "2024-01-01 00:00:00");
+        insert_session(conn, "s2", "cli", None, None, "2024-01-02 00:00:00");
+    });
     backend
         .index_message("s1", "user", "kumquat recipe", "2024-01-01 00:00:00")
         .unwrap();
@@ -533,7 +529,7 @@ async fn query_mode_role_filter() {
         .unwrap();
     let v: Value = serde_json::from_str(&out).unwrap();
     let results = v["results"].as_array().unwrap();
-    if backend.fts_enabled {
+    if backend.is_fts_enabled() {
         assert_eq!(results.len(), 1);
         assert_eq!(results[0]["session_id"], "s2");
     } else {

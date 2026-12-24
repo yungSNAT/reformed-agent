@@ -568,8 +568,15 @@ async fn gateway_quick_exec_sanitizes_credential_environment() {
     let _env = EnvVarsGuard::set(&[
         ("OPENAI_API_KEY", "sk-should-not-leak"),
         ("GH_TOKEN", "ghp-should-not-leak"),
+        ("QUICK_WITHHELD_TOKEN", "should-not-leak"),
+        ("QUICK_PASSED_TOKEN", "passed"),
+        ("HERMES_SUBPROCESS_ENV_PASSTHROUGH", "GH_TOKEN"),
         ("SAFE_QUICK_ENV", "keep-me"),
     ]);
+    // Registering also writes the name to the variable. Without it there, the name can arrive
+    // only through the list, as one from `terminal.env_passthrough` does.
+    hermes_tools::tools::env_passthrough::register_env_passthrough(["QUICK_PASSED_TOKEN"]);
+    std::env::set_var("HERMES_SUBPROCESS_ENV_PASSTHROUGH", "GH_TOKEN");
     let session_mgr = Arc::new(SessionManager::new(SessionConfig::default()));
     let dm_manager = DmManager::with_pair_behavior();
     let mut cfg = GatewayConfig::default();
@@ -578,7 +585,7 @@ async fn gateway_quick_exec_sanitizes_credential_environment() {
         QuickCommandConfig {
             kind: "exec".to_string(),
             command: Some(
-                "printf '%s|%s|%s' \"${OPENAI_API_KEY:-}\" \"${GH_TOKEN:-}\" \"${SAFE_QUICK_ENV:-}\""
+                "printf '%s|%s|%s|%s|%s' \"${OPENAI_API_KEY:-}\" \"${GH_TOKEN:-}\" \"${QUICK_WITHHELD_TOKEN:-}\" \"${QUICK_PASSED_TOKEN:-}\" \"${SAFE_QUICK_ENV:-}\""
                     .to_string(),
             ),
             ..Default::default()
@@ -591,8 +598,9 @@ async fn gateway_quick_exec_sanitizes_credential_environment() {
         .await
         .expect("quick command")
         .expect("reply");
+    hermes_tools::tools::env_passthrough::clear_env_passthrough();
 
-    assert_eq!(reply, "||keep-me");
+    assert_eq!(reply, "|||passed|keep-me");
 }
 
 #[tokio::test]
@@ -1619,6 +1627,9 @@ async fn w1j_routing_send_and_slash_hook_edge_cases() {
     let gw_holder = Arc::new(tokio::sync::RwLock::new(Some(gw.clone())));
 
     // 3) Background task Ok and Err when adapter has been removed from gw.adapters.
+    let session = gw
+        .session_manager
+        .compose_session_key("test", "chat1", "user1");
     for fail in [false, true] {
         gw.register_adapter(
             "test",
@@ -1638,14 +1649,14 @@ async fn w1j_routing_send_and_slash_hook_edge_cases() {
             })
         }))
         .await;
-        let previous = gw.background_tasks.list_tasks();
+        let previous = gw.background_tasks.list_tasks(&session);
         gw.route_message(&test_incoming("/background run task"))
             .await
             .unwrap();
         assert!(gw.get_adapter("test").await.is_none());
         let created: Vec<_> = gw
             .background_tasks
-            .list_tasks()
+            .list_tasks(&session)
             .into_iter()
             .filter(|(id, _, _)| !previous.iter().any(|t| &t.0 == id))
             .collect();
@@ -1653,7 +1664,10 @@ async fn w1j_routing_send_and_slash_hook_edge_cases() {
         let id = &created[0].0;
         let status = tokio::time::timeout(Duration::from_secs(2), async {
             loop {
-                let status = gw.background_tasks.get_status(id).expect("new task exists");
+                let status = gw
+                    .background_tasks
+                    .get_status(&session, id)
+                    .expect("new task exists");
                 if status != TaskStatus::Running {
                     break status;
                 }
@@ -1669,7 +1683,10 @@ async fn w1j_routing_send_and_slash_hook_edge_cases() {
             );
         } else {
             assert_eq!(status, TaskStatus::Completed);
-            assert_eq!(gw.background_tasks.get_result(id).as_deref(), Some("bg ok"));
+            assert_eq!(
+                gw.background_tasks.get_result(&session, id).as_deref(),
+                Some("bg ok")
+            );
         }
     }
 
@@ -1713,6 +1730,7 @@ async fn w1j_routing_send_and_slash_hook_edge_cases() {
 include!("tests/status_profiles.rs");
 include!("tests/reply_recovery.rs");
 
+mod background_tasks;
 mod compress_approval_fencing;
 mod compress_drain_fencing;
 mod compress_fencing;
@@ -1720,4 +1738,6 @@ mod compress_recovery_fencing;
 mod hook_lifecycle;
 mod routing_contract;
 mod runtime_controls;
+mod send_limit;
+mod start_all;
 mod yolo_gate;

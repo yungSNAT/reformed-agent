@@ -9,6 +9,7 @@ use super::TelegramAdapter;
 use super::TelegramTextBatcher;
 use super::Update;
 use crate::gateway::IncomingMessage as GatewayIncomingMessage;
+use crate::gateway::IncomingSender;
 use crate::Gateway;
 
 #[path = "poll_checkpoint.rs"]
@@ -31,6 +32,15 @@ fn telegram_should_batch_text(msg: &IncomingMessage) -> bool {
         && !msg.is_video
         && msg.callback_query_id.is_none()
         && msg.callback_data.is_none()
+        && (msg.user_id.is_some() || msg.sender_chat_id.is_some())
+}
+
+fn telegram_is_command(msg: &IncomingMessage) -> bool {
+    !msg.is_forwarded
+        && msg
+            .text
+            .as_deref()
+            .is_some_and(|text| text.trim_start().starts_with('/'))
 }
 
 fn telegram_routable_topic_thread(thread_id: Option<i64>) -> Option<i64> {
@@ -84,8 +94,12 @@ fn telegram_gateway_message(msg: IncomingMessage) -> GatewayIncomingMessage {
 }
 
 async fn route_telegram_message(gateway: &Gateway, msg: IncomingMessage) {
+    let sender = IncomingSender {
+        is_forwarded: msg.is_forwarded,
+        ..IncomingSender::human()
+    };
     let incoming = telegram_gateway_message(msg);
-    if let Err(err) = gateway.route_message(&incoming).await {
+    if let Err(err) = gateway.route_message_from_sender(&incoming, sender).await {
         tracing::warn!("Failed to route telegram message: {}", err);
     }
 }
@@ -145,7 +159,14 @@ impl TelegramAdapter {
         let Some(msg) = self.parse_update_with_quote_trust(&update) else {
             return;
         };
-        if batch_delay.is_zero() || !telegram_should_batch_text(&msg) {
+        // Joined to earlier text, a command such as `/stop` would reach the agent as words.
+        let is_command = telegram_is_command(&msg);
+        if is_command {
+            if let Some(earlier) = text_batcher.take_from_sender_of(&msg) {
+                route_telegram_message(gateway, earlier).await;
+            }
+        }
+        if is_command || batch_delay.is_zero() || !telegram_should_batch_text(&msg) {
             route_telegram_message(gateway, msg).await;
         } else {
             text_batcher.enqueue(msg);
@@ -242,6 +263,14 @@ impl TelegramAdapter {
 #[cfg(test)]
 #[path = "gateway_polling_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "batch_isolation_tests.rs"]
+mod batch_isolation_tests;
+
+#[cfg(test)]
+#[path = "forwarded_tests.rs"]
+mod forwarded_tests;
 
 #[cfg(test)]
 #[path = "conformance_tests.rs"]

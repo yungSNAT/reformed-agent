@@ -5,7 +5,7 @@
 //! environment or stored credentials, and never logs or echoes secret values.
 
 use std::env::VarError;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::Path;
 use std::time::Duration;
 
@@ -64,7 +64,8 @@ pub(super) async fn verify_key_with_env(
 ) -> Result<Value, RpcError> {
     let parsed = parse_params(params)?;
     let config = load_config_value(home)?;
-    let effective_policy = resolve_effective_policy(config.as_ref(), env_policy)?;
+    let effective_policy =
+        resolve_effective_policy(hermes_config::files_allow_cloud(home), env_policy)?;
     let configured_url =
         configured_base_url(config.as_ref(), &parsed.provider, &parsed.runtime_provider);
 
@@ -145,7 +146,7 @@ fn load_config_value(home: &Path) -> Result<Option<Value>, RpcError> {
     hermes_config::try_load_effective_config_yaml_value(&path).map_err(|_| {
         (
             POLICY_ERROR,
-            "config.yaml could not be read to evaluate safety policy".into(),
+            "config.yaml could not be read to find the provider's address".into(),
         )
     })
 }
@@ -162,29 +163,17 @@ fn parse_strict_policy_value(raw: &str, source: &str) -> Result<CloudEscalationP
     }
 }
 
+/// The stricter of what the settings files say (`files_allow_cloud`) and the environment.
 pub(super) fn resolve_effective_policy(
-    config: Option<&Value>,
+    files: Result<bool, String>,
     env_policy: Result<String, VarError>,
 ) -> Result<CloudEscalationPolicy, RpcError> {
-    let configured = match config.and_then(|v| v.get("safety")) {
-        None => CloudEscalationPolicy::Allow,
-        Some(Value::Object(safety)) => match safety.get("cloud_escalation") {
-            None => CloudEscalationPolicy::Allow,
-            Some(Value::String(s)) => parse_strict_policy_value(s, "[safety].cloud_escalation")?,
-            Some(_) => {
-                return Err((
-                    POLICY_ERROR,
-                    "invalid [safety].cloud_escalation value".into(),
-                ))
-            }
-        },
-        Some(_) => {
-            return Err((
-                POLICY_ERROR,
-                "invalid [safety] section in config.yaml".into(),
-            ))
-        }
-    };
+    let allowed = files.map_err(|_| {
+        (
+            POLICY_ERROR,
+            "the settings files could not be read to evaluate safety policy".into(),
+        )
+    })?;
     let env = match env_policy {
         Err(VarError::NotPresent) => CloudEscalationPolicy::Allow,
         Err(VarError::NotUnicode(_)) => {
@@ -195,13 +184,10 @@ pub(super) fn resolve_effective_policy(
         }
         Ok(raw) => parse_strict_policy_value(&raw, CLOUD_ESCALATION_ENV)?,
     };
-    Ok(match (configured, env) {
-        (CloudEscalationPolicy::Never, _) | (_, CloudEscalationPolicy::Never) => {
-            CloudEscalationPolicy::Never
-        }
-        (CloudEscalationPolicy::Allow, CloudEscalationPolicy::Allow) => {
-            CloudEscalationPolicy::Allow
-        }
+    Ok(if allowed {
+        env
+    } else {
+        CloudEscalationPolicy::Never
     })
 }
 
@@ -249,6 +235,13 @@ async fn read_bounded_ollama_body(
     mut response: reqwest::Response,
     max_bytes: usize,
 ) -> Result<Vec<u8>, RpcError> {
+    let limit = u64::try_from(max_bytes).unwrap_or(u64::MAX);
+    if response.content_length().is_some_and(|len| len > limit) {
+        return Err((
+            PROVIDER_ERROR,
+            "local Ollama endpoint response exceeded size limit".into(),
+        ));
+    }
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|_| {
         (
@@ -265,6 +258,70 @@ async fn read_bounded_ollama_body(
         body.extend_from_slice(&chunk);
     }
     Ok(body)
+}
+
+fn build_local_ollama_client(parsed: &url::Url) -> Result<reqwest::Client, RpcError> {
+    let port = parsed.port_or_known_default().unwrap_or(11434);
+    let timeout = Duration::from_secs(DEFAULT_VERIFY_TIMEOUT_SECONDS);
+    let connect_timeout = Duration::from_secs(DEFAULT_VERIFY_TIMEOUT_SECONDS.min(5));
+    let mut builder = reqwest::Client::builder()
+        .no_proxy()
+        .referer(false)
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(connect_timeout)
+        .timeout(timeout);
+    if let Some(host) = parsed
+        .host_str()
+        .filter(|h| h.eq_ignore_ascii_case("localhost"))
+    {
+        let addrs = [
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port),
+            SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), port),
+        ];
+        builder = builder.resolve_to_addrs(host, &addrs);
+    }
+    builder
+        .build()
+        .map_err(|_| (TRANSPORT_ERROR, "failed to build local HTTP client".into()))
+}
+
+async fn handle_ollama_tags_response(
+    response: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Value, RpcError> {
+    let status = response.status();
+    if status.is_success() {
+        let body = read_bounded_ollama_body(response, max_bytes).await?;
+        let payload: Value = serde_json::from_slice(&body).map_err(|_| {
+            (
+                PROVIDER_ERROR,
+                "local Ollama endpoint returned an invalid JSON response".into(),
+            )
+        })?;
+        if !payload.get("models").is_some_and(Value::is_array) {
+            return Err((
+                PROVIDER_ERROR,
+                "local Ollama endpoint returned an unexpected response structure".into(),
+            ));
+        }
+        return Ok(json!({ "valid": true }));
+    }
+    if matches!(
+        status,
+        reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN
+    ) {
+        return Ok(json!({ "valid": false }));
+    }
+    if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        return Err((
+            RATE_LIMITED,
+            "local Ollama endpoint rate limited the verification request".into(),
+        ));
+    }
+    Err((
+        PROVIDER_ERROR,
+        format!("local Ollama endpoint returned HTTP {}", status.as_u16()),
+    ))
 }
 
 async fn probe_unauthenticated_local_ollama(endpoint: &str) -> Result<Value, RpcError> {
@@ -284,63 +341,15 @@ pub(super) async fn probe_unauthenticated_local_ollama_with_limit(
                 "unauthenticated Ollama verification requires a loopback endpoint".into(),
             )
         })?;
-    let port = parsed.port_or_known_default().unwrap_or(11434);
     let probe_url = format!("{}/api/tags", parsed.origin().ascii_serialization());
-
-    let mut builder = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(DEFAULT_VERIFY_TIMEOUT_SECONDS));
-    if parsed
-        .host_str()
-        .is_some_and(|h| h.eq_ignore_ascii_case("localhost"))
-    {
-        builder = builder.resolve(
-            "localhost",
-            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port),
-        );
-    }
-    let client = builder
-        .build()
-        .map_err(|_| (TRANSPORT_ERROR, "failed to build local HTTP client".into()))?;
-
+    let client = build_local_ollama_client(&parsed)?;
     let response = client.get(&probe_url).send().await.map_err(|_| {
         (
             TRANSPORT_ERROR,
             "could not reach local Ollama endpoint".into(),
         )
     })?;
-    let status = response.status();
-    if status.is_success() {
-        let body = read_bounded_ollama_body(response, max_bytes).await?;
-        let payload: Value = serde_json::from_slice(&body).map_err(|_| {
-            (
-                PROVIDER_ERROR,
-                "local Ollama endpoint returned an invalid JSON response".into(),
-            )
-        })?;
-        if !payload.get("models").is_some_and(Value::is_array) {
-            return Err((
-                PROVIDER_ERROR,
-                "local Ollama endpoint returned an unexpected response structure".into(),
-            ));
-        }
-        Ok(json!({ "valid": true }))
-    } else if status == reqwest::StatusCode::UNAUTHORIZED
-        || status == reqwest::StatusCode::FORBIDDEN
-    {
-        Ok(json!({ "valid": false }))
-    } else if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-        Err((
-            RATE_LIMITED,
-            "local Ollama endpoint rate limited the verification request".into(),
-        ))
-    } else {
-        Err((
-            PROVIDER_ERROR,
-            format!("local Ollama endpoint returned HTTP {}", status.as_u16()),
-        ))
-    }
+    handle_ollama_tags_response(response, max_bytes).await
 }
 
 pub(super) fn map_verification_status(status: ApiKeyVerificationStatus) -> Result<Value, RpcError> {
@@ -369,5 +378,103 @@ pub(super) fn map_verification_status(status: ApiKeyVerificationStatus) -> Resul
             PROVIDER_ERROR,
             "provider returned an unexpected verification error".into(),
         )),
+    }
+}
+
+#[cfg(test)]
+mod sec_tests {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    use super::*;
+
+    async fn serve_raw_once(
+        bind_addr: &str,
+        response: &'static [u8],
+    ) -> Option<(u16, tokio::task::JoinHandle<()>)> {
+        let listener = tokio::net::TcpListener::bind(bind_addr).await.ok()?;
+        let port = listener.local_addr().ok()?.port();
+        let task = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept test connection");
+            let mut buf = [0u8; 512];
+            let _ = stream.read(&mut buf).await;
+            let _ = stream.write_all(response).await;
+        });
+        Some((port, task))
+    }
+
+    #[tokio::test]
+    async fn ollama_probe_enforces_content_length_and_chunked_limits() {
+        let (cl_port, cl_task) = serve_raw_once(
+            "127.0.0.1:0",
+            b"HTTP/1.1 200 OK\r\nContent-Length: 5000\r\n\r\n{}",
+        )
+        .await
+        .expect("bind ipv4");
+        let cl_err = probe_unauthenticated_local_ollama_with_limit(
+            &format!("http://127.0.0.1:{cl_port}/v1"),
+            64,
+        )
+        .await
+        .expect_err("oversized content-length should fail");
+        let _ = cl_task.await;
+        assert_eq!(cl_err.0, PROVIDER_ERROR);
+        assert!(cl_err.1.contains("size limit"));
+
+        // A body of exactly the limit is read.
+        let (exact_port, exact_task) = serve_raw_once(
+            "127.0.0.1:0",
+            b"HTTP/1.1 200 OK\r\nContent-Length: 13\r\n\r\n{\"models\":[]}",
+        )
+        .await
+        .expect("bind ipv4 exact");
+        let exact = probe_unauthenticated_local_ollama_with_limit(
+            &format!("http://127.0.0.1:{exact_port}/v1"),
+            13,
+        )
+        .await
+        .expect("a body of exactly the limit should be read");
+        let _ = exact_task.await;
+        assert_eq!(exact, json!({ "valid": true }));
+
+        let (chunked_port, chunked_task) = serve_raw_once(
+            "127.0.0.1:0",
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nd\r\n{\"models\":[]}\r\n0\r\n\r\n",
+        )
+        .await
+        .expect("bind ipv4 chunked");
+        let chunked_err = probe_unauthenticated_local_ollama_with_limit(
+            &format!("http://127.0.0.1:{chunked_port}/v1"),
+            4,
+        )
+        .await
+        .expect_err("oversized chunked body should fail");
+        let _ = chunked_task.await;
+        assert_eq!(chunked_err.0, PROVIDER_ERROR);
+        assert!(chunked_err.1.contains("size limit"));
+    }
+
+    #[tokio::test]
+    async fn ollama_probe_pins_ipv6_localhost() {
+        // Hold a port on 127.0.0.1 without listening, so the probe's IPv4 attempt is refused and
+        // only the IPv6 server can answer. Most tests listen on 127.0.0.1, so take that port first.
+        let v4_hold = tokio::net::TcpSocket::new_v4().expect("ipv4 socket");
+        v4_hold
+            .bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+            .expect("hold a free port on 127.0.0.1");
+        let v4_port = v4_hold.local_addr().expect("held address").port();
+        let (v6_port, v6_task) = serve_raw_once(
+            &format!("[::1]:{v4_port}"),
+            b"HTTP/1.1 200 OK\r\nContent-Length: 13\r\n\r\n{\"models\":[]}",
+        )
+        .await
+        .expect("this test needs an IPv6 loopback address (::1)");
+        let ok = probe_unauthenticated_local_ollama_with_limit(
+            &format!("http://localhost:{v6_port}/v1"),
+            1024,
+        )
+        .await
+        .expect("ipv6 localhost probe should succeed");
+        let _ = v6_task.await;
+        assert_eq!(ok, json!({ "valid": true }));
     }
 }

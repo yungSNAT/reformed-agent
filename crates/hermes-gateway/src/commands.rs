@@ -48,8 +48,6 @@ pub enum GatewayCommandResult {
     ToggleYolo(String),
     /// Mute or unmute this chat (`/mute [duration]`).
     Mute(String),
-    /// Set the home/working directory.
-    SetHome { path: String, reply: String },
     /// Show the current session title.
     ShowTitle,
     /// Set or clear the current session title.
@@ -254,12 +252,6 @@ pub fn all_commands() -> Vec<CommandInfo> {
             aliases: &[],
             description: "Toggle auto-approve mode",
             usage: "/yolo",
-        },
-        CommandInfo {
-            name: "/sethome",
-            aliases: &[],
-            description: "Set the working directory",
-            usage: "/sethome <path>",
         },
         CommandInfo {
             name: "/status",
@@ -606,7 +598,7 @@ Body section order (omit a section only if it genuinely has no content):
 8. "## Verification" - one command/check that proves the skill worked.
 
 Hermes-tool framing:
-- Reference Hermes tools by name: `terminal`, `read_file`, `write_file`, `search_files`, `patch`, `web_extract`, `web_search`, `vision_analyze`, `browser_navigate`, `delegate_task`, `image_generate`, `text_to_speech`, `cronjob`, `memory`, `skill_view`, `execute_code`.
+- Reference Hermes tools by name: `terminal`, `read_file`, `write_file`, `search_files`, `patch`, `web_extract`, `web_search`, `vision_analyze`, `browser_navigate`, `delegate_task`, `image_generate`, `text_to_speech`, `cronjob`, `memory`, `skill_view`.
 - Do NOT name shell utilities the agent already has wrapped: say `read_file` not cat/head/tail, `search_files` not grep/rg/find/ls, `patch` not sed/awk, `web_extract` not curl-to-scrape, `write_file` not echo>file or heredocs.
 - Third-party CLIs are fine inside scripts, but prose still frames them as "invoke through the `terminal` tool".
 
@@ -803,16 +795,6 @@ pub fn handle_command(input: &str) -> GatewayCommandResult {
         "/yolo" => GatewayCommandResult::ToggleYolo(
             "🤠 YOLO mode toggled. Auto-approving all actions.".to_string(),
         ),
-        "/sethome" => {
-            if args.is_empty() {
-                GatewayCommandResult::Reply("Usage: /sethome <path>".to_string())
-            } else {
-                GatewayCommandResult::SetHome {
-                    path: args.clone(),
-                    reply: format!("🏠 Home directory set to: {}", args),
-                }
-            }
-        }
         "/status" => {
             GatewayCommandResult::ShowStatus("Status information will be shown.".to_string())
         }
@@ -1231,7 +1213,6 @@ mod tests {
             "usage",
             "reload-mcp",
             "reload",
-            "sethome",
             "topic",
         ] {
             assert!(should_bypass_active_session(Some(cmd)), "{cmd}");

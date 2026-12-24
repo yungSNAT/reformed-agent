@@ -227,13 +227,14 @@ fn replay_report_detects_parse_errors_and_chain_breaks() {
 
 #[test]
 fn agent_card_response_health_and_not_found() {
-    let (status, content_type, body) = agent_card_response_for_path("/healthz");
+    let addr = SocketAddr::from(([127, 0, 0, 1], 9127));
+    let (status, content_type, body) = agent_card_response_for_path("/healthz", addr);
     assert_eq!(status, 200);
     assert_eq!(content_type, "application/json");
     let parsed: Value = serde_json::from_str(&body).expect("json");
     assert_eq!(parsed["status"], "ok");
 
-    let (status, _, body) = agent_card_response_for_path("/missing");
+    let (status, _, body) = agent_card_response_for_path("/missing", addr);
     assert_eq!(status, 404);
     let parsed: Value = serde_json::from_str(&body).expect("json");
     assert_eq!(parsed["error"], "not_found");

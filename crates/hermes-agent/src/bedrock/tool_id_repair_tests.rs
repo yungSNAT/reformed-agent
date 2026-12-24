@@ -432,8 +432,7 @@ async fn bedrock_stream_normalizes_reused_ids_skips_empty_frames_and_reports_tra
 
 const TEXT_HI_DELTA: &[u8] =
     br#"{"contentBlockDelta":{"contentBlockIndex":0,"delta":{"text":"hi"}}}"#;
-const BODY_READ_503: &str = "LLM API error: Bedrock API error 503: <body read failed: \
-    error decoding response body for url (BASE/model/anthropic.claude/converse)>";
+const BODY_READ_503: &str = "LLM API error: Bedrock API error 503: bad...[truncated]";
 
 async fn raw_http_provider(response: &'static [u8]) -> BedrockProvider {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
@@ -470,8 +469,7 @@ async fn bedrock_reports_truncated_reads_and_frame_decode_errors() {
     let raw = b"HTTP/1.1 503 Service Unavailable\r\ncontent-length: 10\r\n\r\nbad";
     let p503 = raw_http_provider(raw).await;
     let e503 = send_hi(&p503, None).await.expect_err("503").to_string();
-    let base = p503.effective_base_url();
-    assert_eq!(e503, BODY_READ_503.replace("BASE", &base));
+    assert_eq!(e503, BODY_READ_503);
 }
 
 #[tokio::test]

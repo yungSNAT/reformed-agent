@@ -29,7 +29,6 @@ fn informational_gateway_commands_return_guidance_without_dispatching_work() {
     for (input, hint) in [
         ("/model", "/model <name> --session"),
         ("/personality", "/personality <name>"),
-        ("/sethome", "/sethome <path>"),
         ("/agents", "/background list"),
         ("/tasks", "/background list"),
         ("/voice", "platform-specific"),

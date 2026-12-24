@@ -4,7 +4,9 @@
 //! line 1 of the child's stdin pipe, keeping the pipe open so EOF stops the gateway cleanly on
 //! both Unix and Windows without requiring `unsafe` code.
 
+mod capture;
 pub mod durable;
+mod ensure;
 pub mod env;
 pub mod find;
 mod launch;

@@ -8,7 +8,7 @@ description: "Environment variables that this version of Reformed Agent reads"
 
 This page lists environment variables that this version of Reformed Agent reads. It does not name every one. Other settings live in `config.yaml`: see [Configuration](../user-guide/configuration.md).
 
-Put variables in `~/.reformed-agent/.env`, or export them in the shell that starts Reformed Agent. When both set the same variable, the file wins. Run `reformed config env-path` to print the path of the file.
+Put variables in `~/.reformed-agent/.env`, or export them in the shell that starts Reformed Agent. When both set the same variable, the file wins. Run `reformed config env-path` to print the path of the file. A `.env` file in the folder you start from is ignored unless `HERMES_ENABLE_PROJECT_ENV` is on.
 
 `reformed config set NAME value` saves API keys and tokens to that file: names that end in `_API_KEY` or `_TOKEN`, and a few others. It saves most other names to `config.yaml`, where they do not act as environment variables, so add those to the file by hand.
 
@@ -313,6 +313,8 @@ DingTalk, Home Assistant and Weixin also need `enabled: true` under `platforms.<
 
 Credentials for the Microsoft Graph REST client used by `reformed teams-pipeline`. See [Register a Microsoft Graph application](/guides/microsoft-graph-app-registration) for the Azure portal walkthrough and the exact API permissions required.
 
+Commands that the agent runs do not inherit `MSGRAPH_ACCESS_TOKEN`, `MSGRAPH_CLIENT_SECRET` or `TEAMS_GRAPH_ACCESS_TOKEN`. `reformed teams-pipeline` reads them from the profile's `.env`. If you set them only in the agent's environment, for example with `docker run -e`, add their names to `terminal.env_passthrough` in `config.yaml`.
+
 | Variable | Description |
 |----------|-------------|
 | `MSGRAPH_TENANT_ID` | Azure AD tenant ID (directory GUID) for the Graph app registration. |
@@ -362,6 +364,7 @@ The Telegram adapter waits briefly so that it can join text messages sent close 
 | `HERMES_IGNORE_RULES` | Skip the project instruction files, such as `AGENTS.md`, `CLAUDE.md` and `.cursorrules`, and the files in `~/.reformed-agent/context/`. `SOUL.md` and memory still load. Equivalent to `--ignore-rules`. |
 | `HERMES_STREAM_RETRIES` | Number of reconnect attempts after a transient network error in a stream (default: `2`, maximum: `10`). |
 | `HERMES_EXEC_ASK` | Set to `1` to mark a session as attended, which means that a person is there to supervise it. Commands that are refused in unattended sessions, such as `git push`, can then run. Set it only for a session that you supervise. |
+| `HERMES_ENABLE_PROJECT_ENV` | Load the `.env` file in the folder you start from (`1`/`true`/`yes`/`on`, default: off). It works only from the environment that Reformed Agent starts with: no `.env` file and no `reformed config set` can set it. The file only fills in variables that are not set and is never rewritten. It cannot set variables that `reformed config set` refuses, such as `HERMES_YOLO_MODE` or `PATH`, or those that choose shell start-up files, approval, tool policy, credential passthrough names, the dashboard's sign-in or the HTTP server's address, keys and limits. It can still choose the server your keys are sent to, change how commands run and loosen some safety checks, so set this for one run in a folder you trust: an export in a shell profile opts in every folder. |
 | `HERMES_ENABLE_PROJECT_PLUGINS` | Set to `true` to include plugins from `./.hermes/plugins/` when a desktop gateway client looks up the installed plugins (default: `false`). |
 | `HERMES_PREFILL_MESSAGES_FILE` | Path to a JSON file of ephemeral prefill messages injected at API-call time. |
 | `HERMES_ALLOW_PRIVATE_URLS` | `true`/`false`: allow tools to fetch localhost and private-network URLs (default: `false`). Overrides `security.allow_private_urls` in `config.yaml`. |
@@ -380,6 +383,7 @@ These related settings are in `config.yaml`:
 
 | Variable | Description |
 |----------|-------------|
+| `HERMES_ALLOW_SECRET_STDOUT` | Set to `1` to let commands such as `reformed config show` print secret values in full. By default they are masked. |
 | `HERMES_TUI_RESUME` | Session ID for the TypeScript TUI to resume at launch instead of starting a new session. Takes priority over `display.tui_auto_resume_recent`. The TypeScript TUI runs from the `ui-tui` folder of a source checkout. |
 | `HERMES_TUI_LIGHT` | Set the TypeScript TUI to light (`1`) or dark (`0`). This setting takes priority over the other theme hints. |
 | `HERMES_TUI_THEME` | Choose `light` or `dark` for the TypeScript TUI. |
