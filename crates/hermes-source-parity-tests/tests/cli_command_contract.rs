@@ -207,7 +207,7 @@ fn cli_action_contract_matches_fixture() {
 
     let action_sources: BTreeMap<&str, (&str, &str)> = [
         ("tools", ("main", "run_tools")),
-        ("gateway", ("main", "run_gateway")),
+        ("gateway", ("main", "run_gateway_with_config")),
         ("auth", ("main", "run_auth_with_hooks")),
         ("cron", ("main", "run_cron")),
         ("webhook", ("main", "run_webhook")),

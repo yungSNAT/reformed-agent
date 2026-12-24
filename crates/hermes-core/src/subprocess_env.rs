@@ -157,6 +157,7 @@ pub fn hermes_subprocess_env_with_passthrough(
 /// credentials are intentionally inherited for a model-driving child.
 pub const SUBPROCESS_ALWAYS_STRIP_KEYS: &[&str] = &[
     "DAYTONA_API_KEY",
+    "DINGTALK_CLIENT_SECRET",
     "DISCORD_BOT_TOKEN",
     "EMAIL_PASSWORD",
     "GATEWAY_ALLOW_ALL_USERS",
@@ -166,7 +167,10 @@ pub const SUBPROCESS_ALWAYS_STRIP_KEYS: &[&str] = &[
     "GITHUB_APP_INSTALLATION_ID",
     "GITHUB_APP_PRIVATE_KEY_PATH",
     "GITHUB_TOKEN",
+    "GOOGLE_CHAT_ACCESS_TOKEN",
     "HASS_TOKEN",
+    "IRC_NICKSERV_PASSWORD",
+    "IRC_SERVER_PASSWORD",
     "HERMES_DASHBOARD_SESSION_TOKEN",
     // A kanban worker's binding is its own process's alone: a terminal or
     // code child that inherited it could act as the worker.
@@ -174,16 +178,30 @@ pub const SUBPROCESS_ALWAYS_STRIP_KEYS: &[&str] = &[
     "HERMES_KANBAN_RUN_ID",
     "HERMES_KANBAN_TASK",
     "HERMES_POLICY_ADMIN_TOKEN",
+    "LINE_CHANNEL_ACCESS_TOKEN",
+    "LINE_CHANNEL_SECRET",
+    "MATRIX_ACCESS_TOKEN",
+    "MATTERMOST_TOKEN",
     "MODAL_TOKEN_ID",
     "MODAL_TOKEN_SECRET",
+    "NTFY_TOKEN",
     "OP_CONNECT_HOST",
     "OP_CONNECT_TOKEN",
     "OP_SERVICE_ACCOUNT_TOKEN",
     "OP_SESSION",
+    "QQ_CLIENT_SECRET",
+    // A supervised gateway's mark and its readiness proof: its tools are not its supervisor's
+    // children.
+    "REFORMED_SUPERVISOR_TOKEN",
     "SLACK_APP_TOKEN",
     "SLACK_BOT_TOKEN",
     "SLACK_SIGNING_SECRET",
     "TELEGRAM_BOT_TOKEN",
+    "TELEGRAM_WEBHOOK_SECRET",
+    "WEIXIN_TOKEN",
+    "WHATSAPP_CLOUD_ACCESS_TOKEN",
+    "WHATSAPP_CLOUD_APP_SECRET",
+    "WHATSAPP_CLOUD_VERIFY_TOKEN",
 ];
 
 /// Credential-like env vars stripped by default. Callers that legitimately
@@ -193,6 +211,7 @@ pub const SUBPROCESS_ENV_BLOCKLIST_EXACT: &[&str] = &[
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_TOKEN",
     "AWS_BEARER_TOKEN_BEDROCK",
+    "BF16_API_KEY",
     "BROWSERBASE_PROJECT_ID",
     "CLAUDE_CODE_OAUTH_TOKEN",
     "COHERE_API_KEY",
@@ -239,6 +258,8 @@ pub const SUBPROCESS_ENV_BLOCKLIST_EXACT: &[&str] = &[
     "MISTRAL_API_KEY",
     "MODAL_TOKEN_ID",
     "MODAL_TOKEN_SECRET",
+    "MSGRAPH_ACCESS_TOKEN",
+    "MSGRAPH_CLIENT_SECRET",
     "NVIDIA_API_KEY",
     "OPENAI_API_KEY",
     "OPENAI_BASE_URL",
@@ -262,6 +283,7 @@ pub const SUBPROCESS_ENV_BLOCKLIST_EXACT: &[&str] = &[
     "SLACK_HOME_CHANNEL",
     "SLACK_HOME_CHANNEL_NAME",
     "SLACK_SIGNING_SECRET",
+    "TEAMS_GRAPH_ACCESS_TOKEN",
     "TELEGRAM_BOT_TOKEN",
     "TELEGRAM_HOME_CHANNEL",
     "TELEGRAM_HOME_CHANNEL_NAME",

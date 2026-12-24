@@ -81,6 +81,7 @@ async fn smtp_exchange(listener: TcpListener, ehlo: &str, data_reply: &str) -> S
                 .await
                 .unwrap();
         } else {
+            reader.get_mut().shutdown().await.unwrap();
             let mut line = String::new();
             assert_eq!(reader.read_line(&mut line).await.unwrap(), 0);
         }
@@ -168,6 +169,24 @@ async fn data_rejection_is_reported_to_the_email_sender() {
 }
 
 #[tokio::test]
+async fn a_message_without_a_usable_reply_may_have_been_delivered() {
+    for reply in ["", "garbled\r\n"] {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let adapter = adapter(listener.local_addr().unwrap().port());
+        let server = tokio::spawn(smtp_exchange(listener, "250 fixture\r\n", reply));
+        let error = adapter
+            .send_message(RECIPIENT, "Hello", None)
+            .await
+            .unwrap_err();
+        server.await.unwrap();
+        assert_eq!(
+            error.to_string(),
+            "Send failed: SMTP DATA: the reply could not be read; the message may have been delivered"
+        );
+    }
+}
+
+#[tokio::test]
 async fn incomplete_or_inconsistent_replies_stop_the_session_before_auth() {
     for (greeting, error) in [
         ("220-fixture", "SMTP reply ended early"),
@@ -219,6 +238,23 @@ async fn rejected_handshake_steps_stop_sending_commands_and_credentials() {
             (STANDARD.encode(FIXTURE_PASSWORD), "535 Login rejected\r\n"),
         ],
         "SMTP AUTH failed: 535 Login rejected",
+    )
+    .await;
+    assert_smtp_aborted(
+        "220 fixture\r\n",
+        vec![
+            ("EHLO hermes-agent".into(), "250 fixture\r\n"),
+            ("AUTH LOGIN".into(), "334 VXNlcm5hbWU6\r\n"),
+            (STANDARD.encode(SENDER), "334 UGFzc3dvcmQ6\r\n"),
+            (STANDARD.encode(FIXTURE_PASSWORD), "235 Authenticated\r\n"),
+            (format!("MAIL FROM:<{SENDER}>"), "250 Sender accepted\r\n"),
+            (
+                format!("RCPT TO:<{RECIPIENT}>"),
+                "550 Unknown recipient\r\n",
+            ),
+            ("DATA".into(), "554 No valid recipients\r\n"),
+        ],
+        "SMTP DATA rejected: 554",
     )
     .await;
 }

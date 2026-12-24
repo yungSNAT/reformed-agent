@@ -1,6 +1,79 @@
 //! Splits a server-sent-events byte stream into event blocks.
 
 use hermes_core::AgentError;
+use std::time::Duration;
+
+/// Default maximum size in bytes for a single buffered SSE event block.
+pub(crate) const DEFAULT_MAX_EVENT_BYTES: usize = 4 * 1024 * 1024;
+
+/// Maximum number of bytes read from a non-2xx HTTP error response body.
+pub(crate) const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
+
+/// Default whole-body deadline for reading a non-2xx HTTP error response body.
+pub(crate) const DEFAULT_ERROR_BODY_READ_DEADLINE: Duration = Duration::from_secs(10);
+
+const TRUNCATED_SUFFIX: &str = "...[truncated]";
+
+/// Extracts the field value from an SSE `data:` line per WHATWG SSE,
+/// removing at most one optional leading ASCII space after the colon.
+#[must_use]
+pub(crate) fn extract_sse_data(line: &str) -> Option<&str> {
+    let value = line.strip_prefix("data:")?;
+    Some(value.strip_prefix(' ').unwrap_or(value))
+}
+
+fn event_too_large_error(max_event_bytes: usize) -> AgentError {
+    AgentError::LlmApi(format!(
+        "SSE event exceeded maximum size of {max_event_bytes} bytes"
+    ))
+}
+
+/// Reads up to `max_bytes` of an error response body within a single whole-body `deadline`.
+/// Returns `"<no body>"` if reading fails or hits `deadline` before any bytes arrive,
+/// or appends `"...[truncated]"` when the body exceeds `max_bytes`, fails mid-stream,
+/// or hits `deadline` after partial bytes.
+async fn read_bounded_error_body_with_deadline(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+    deadline: Duration,
+) -> String {
+    let deadline_at = tokio::time::Instant::now() + deadline;
+    let mut buf = Vec::new();
+    let mut truncated = false;
+    loop {
+        match tokio::time::timeout_at(deadline_at, response.chunk()).await {
+            Ok(Ok(Some(chunk))) => {
+                let remaining = max_bytes.saturating_sub(buf.len());
+                if chunk.len() > remaining {
+                    buf.extend_from_slice(&chunk[..remaining]);
+                    truncated = true;
+                    break;
+                }
+                buf.extend_from_slice(&chunk);
+            }
+            Ok(Ok(None)) => break,
+            Ok(Err(_)) | Err(_) if buf.is_empty() => return "<no body>".to_string(),
+            Ok(Err(_)) | Err(_) => {
+                truncated = true;
+                break;
+            }
+        }
+    }
+    let mut text = String::from_utf8_lossy(&buf).into_owned();
+    if truncated {
+        text.push_str(TRUNCATED_SUFFIX);
+    }
+    text
+}
+
+/// Reads up to `max_bytes` of an error response body within the default deadline.
+pub(crate) async fn read_bounded_error_body(
+    response: reqwest::Response,
+    max_bytes: usize,
+) -> String {
+    read_bounded_error_body_with_deadline(response, max_bytes, DEFAULT_ERROR_BODY_READ_DEADLINE)
+        .await
+}
 
 /// The event blocks of a streaming response, read chunk by chunk.
 pub(crate) struct SseEvents {
@@ -10,21 +83,27 @@ pub(crate) struct SseEvents {
 
 impl SseEvents {
     /// Starts reading the response's events, or returns its error status
-    /// with the body text.
+    /// with a bounded snippet of the body text.
     pub(crate) async fn open(response: reqwest::Response) -> Result<Self, AgentError> {
+        Self::open_with_limits(response, DEFAULT_MAX_EVENT_BYTES, MAX_ERROR_BODY_BYTES).await
+    }
+
+    /// Starts reading events with explicit per-event and error-body byte caps.
+    pub(crate) async fn open_with_limits(
+        response: reqwest::Response,
+        max_event_bytes: usize,
+        max_error_body_bytes: usize,
+    ) -> Result<Self, AgentError> {
         let status = response.status();
         if !status.is_success() {
-            let body_text = response
-                .text()
-                .await
-                .unwrap_or_else(|_| "<no body>".to_string());
+            let body_text = read_bounded_error_body(response, max_error_body_bytes).await;
             return Err(AgentError::LlmApi(format!(
                 "API error {status}: {body_text}"
             )));
         }
         Ok(Self {
             response,
-            buffer: SseBuffer::default(),
+            buffer: SseBuffer::new(max_event_bytes),
         })
     }
 
@@ -35,9 +114,15 @@ impl SseEvents {
                 return Some(Ok(event));
             }
             match self.response.chunk().await {
-                Ok(Some(chunk)) => self.buffer.push(&chunk),
+                Ok(Some(chunk)) => {
+                    if let Err(err) = self.buffer.push(&chunk) {
+                        return Some(Err(err));
+                    }
+                }
                 Ok(None) => return None,
-                Err(e) => return Some(Err(AgentError::LlmApi(format!("Stream read error: {e}")))),
+                Err(err) => {
+                    return Some(Err(AgentError::LlmApi(format!("Stream read error: {err}"))));
+                }
             }
         }
     }
@@ -49,24 +134,110 @@ impl SseEvents {
     }
 }
 
-/// Collects SSE bytes and hands out each complete event block. Bytes are
-/// decoded only once a whole block has arrived, so a character split across
-/// network chunks stays intact, and consumed bytes are dropped once per push
-/// rather than copied once per event.
-#[derive(Debug, Default)]
+/// Collects SSE bytes, normalizes WHATWG SSE line endings (`\r\n`, `\r`, `\n`)
+/// to `\n` across chunk boundaries, enforces a per-event byte cap, and hands
+/// out each complete event block. Bytes are decoded only once a whole block
+/// has arrived, so multi-byte UTF-8 characters split across network chunks
+/// stay intact.
+#[derive(Debug)]
 struct SseBuffer {
     bytes: Vec<u8>,
     /// Start of the bytes not yet handed out.
     start: usize,
     /// How many of those bytes are known to hold no event end.
     searched: usize,
+    /// Maximum permitted size in bytes of any single buffered event block.
+    max_event_bytes: usize,
+    /// Normalized byte length of the current incomplete event block.
+    current_event_len: usize,
+    /// Whether the most recently buffered byte is `\n` (possible start of `\n\n`).
+    prev_was_lf: bool,
+    /// Whether the previous chunk ended with `\r` so a leading `\n` completes CRLF.
+    skip_next_lf: bool,
+}
+
+impl Default for SseBuffer {
+    fn default() -> Self {
+        Self::new(DEFAULT_MAX_EVENT_BYTES)
+    }
 }
 
 impl SseBuffer {
-    fn push(&mut self, chunk: &[u8]) {
+    fn new(max_event_bytes: usize) -> Self {
+        Self {
+            bytes: Vec::new(),
+            start: 0,
+            searched: 0,
+            max_event_bytes,
+            current_event_len: 0,
+            prev_was_lf: false,
+            skip_next_lf: false,
+        }
+    }
+
+    fn strip_pending_lf<'a>(&mut self, chunk: &'a [u8]) -> &'a [u8] {
+        if self.skip_next_lf && !chunk.is_empty() {
+            self.skip_next_lf = false;
+            if let Some(after_lf) = chunk.strip_prefix(b"\n") {
+                return after_lf;
+            }
+        }
+        chunk
+    }
+
+    fn consume_cr_tail<'a>(&mut self, rest: &'a [u8]) -> &'a [u8] {
+        if let Some(after_lf) = rest.strip_prefix(b"\n") {
+            after_lf
+        } else {
+            if rest.is_empty() {
+                self.skip_next_lf = true;
+            }
+            rest
+        }
+    }
+
+    fn push_non_lf(&mut self, segment: &[u8]) -> Result<(), AgentError> {
+        if segment.is_empty() {
+            return Ok(());
+        }
+        let extra = usize::from(self.prev_was_lf);
+        let new_len = self
+            .current_event_len
+            .saturating_add(extra)
+            .saturating_add(segment.len());
+        if new_len > self.max_event_bytes {
+            return Err(event_too_large_error(self.max_event_bytes));
+        }
+        self.current_event_len = new_len;
+        self.prev_was_lf = false;
+        self.bytes.extend_from_slice(segment);
+        Ok(())
+    }
+
+    fn push_lf(&mut self) {
+        self.bytes.push(b'\n');
+        if self.prev_was_lf {
+            self.current_event_len = 0;
+            self.prev_was_lf = false;
+        } else {
+            self.prev_was_lf = true;
+        }
+    }
+
+    fn push(&mut self, chunk: &[u8]) -> Result<(), AgentError> {
         self.bytes.drain(..self.start);
         self.start = 0;
-        self.bytes.extend_from_slice(chunk);
+        let mut rest = self.strip_pending_lf(chunk);
+        while let Some(pos) = rest.iter().position(|&b| b == b'\n' || b == b'\r') {
+            self.push_non_lf(&rest[..pos])?;
+            let sep = rest[pos];
+            self.push_lf();
+            rest = &rest[pos + 1..];
+            if sep == b'\r' {
+                rest = self.consume_cr_tail(rest);
+            }
+        }
+        self.push_non_lf(rest)
     }
 
     /// The next complete event block, without the blank line that ends it.
@@ -96,90 +267,9 @@ impl SseBuffer {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+#[path = "sse_buffer_tests.rs"]
+mod tests;
 
-    #[test]
-    fn a_character_split_across_chunks_stays_intact() {
-        let event = "data: {\"content\":\"é😀\"}\n\n".as_bytes();
-        // Split inside the 2-byte é, then inside the 4-byte emoji.
-        let e_at = event.iter().position(|b| *b == 0xC3).unwrap();
-        let emoji_at = event.iter().position(|b| *b == 0xF0).unwrap();
-        let mut buffer = SseBuffer::default();
-        buffer.push(&event[..e_at + 1]);
-        assert_eq!(buffer.next_event(), None);
-        buffer.push(&event[e_at + 1..emoji_at + 2]);
-        assert_eq!(buffer.next_event(), None);
-        buffer.push(&event[emoji_at + 2..]);
-        assert_eq!(
-            buffer.next_event().as_deref(),
-            Some("data: {\"content\":\"é😀\"}")
-        );
-        assert_eq!(buffer.next_event(), None);
-    }
-
-    #[test]
-    fn events_split_at_blank_lines_and_the_rest_is_kept() {
-        let mut buffer = SseBuffer::default();
-        buffer.push(b"data: 1\n\nevent: x\ndata: 2\n");
-        assert_eq!(buffer.next_event().as_deref(), Some("data: 1"));
-        assert_eq!(buffer.next_event(), None);
-        // The blank line's second newline arrives in the next chunk.
-        buffer.push(b"\ndata: 3");
-        assert_eq!(buffer.next_event().as_deref(), Some("event: x\ndata: 2"));
-        assert_eq!(buffer.next_event(), None);
-        assert_eq!(buffer.rest(), "data: 3");
-    }
-
-    /// Answers one request with `raw` and closes the connection.
-    async fn serve(raw: &'static [u8]) -> reqwest::Response {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut request = vec![0u8; 65536];
-            let _ = socket.read(&mut request).await;
-            socket.write_all(raw).await.unwrap();
-        });
-        reqwest::get(format!("http://{addr}/")).await.unwrap()
-    }
-
-    #[tokio::test]
-    async fn events_come_in_order_and_the_rest_is_kept() {
-        let response =
-            serve(b"HTTP/1.1 200 OK\r\ncontent-length: 25\r\n\r\ndata: 1\n\ndata: 2\n\ndata: 3")
-                .await;
-        let mut events = SseEvents::open(response).await.unwrap();
-        assert_eq!(events.next().await.unwrap().unwrap(), "data: 1");
-        assert_eq!(events.next().await.unwrap().unwrap(), "data: 2");
-        assert!(events.next().await.is_none());
-        assert_eq!(events.rest(), "data: 3");
-    }
-
-    #[tokio::test]
-    async fn an_error_status_is_reported_with_its_body() {
-        let response =
-            serve(b"HTTP/1.1 503 Service Unavailable\r\ncontent-length: 4\r\n\r\nbusy").await;
-        let error = SseEvents::open(response)
-            .await
-            .err()
-            .expect("a 503 response opened as an event stream");
-        assert_eq!(
-            error.to_string(),
-            AgentError::LlmApi("API error 503 Service Unavailable: busy".into()).to_string()
-        );
-    }
-
-    #[tokio::test]
-    async fn a_body_cut_off_mid_chunk_is_a_stream_read_error() {
-        let response = serve(
-            b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n9\r\ndata: 1\n\n\r\n20\r\ndata",
-        )
-        .await;
-        let mut events = SseEvents::open(response).await.unwrap();
-        assert_eq!(events.next().await.unwrap().unwrap(), "data: 1");
-        let error = events.next().await.unwrap().unwrap_err();
-        assert!(error.to_string().contains("Stream read error"), "{error}");
-    }
-}
+#[cfg(test)]
+#[path = "sse_buffer_deadline_tests.rs"]
+mod deadline_tests;

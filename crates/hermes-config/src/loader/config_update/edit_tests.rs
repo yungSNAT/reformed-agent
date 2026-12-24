@@ -87,6 +87,25 @@ fn unrelated_edits_keep_nested_model_and_unrecognised_settings() {
 }
 
 #[test]
+fn an_unrelated_edit_keeps_an_unset_key_reference_in_custom_providers() {
+    let home = tempdir().unwrap();
+    let path = home.path().join("config.yaml");
+    let raw = "custom_providers:\n  - name: unresolved\n    api_key: ${MISSING_SECRET}\n    \
+               model: claude-opus-4-6\nmodel:\n  default: claude-opus-4-6\n";
+    fs::write(&path, raw).unwrap();
+    let (mut settings, edit) = UserConfigEdit::open(&path).unwrap();
+    settings.display.tool_progress = Some("new".into());
+    edit.save(&settings).unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("api_key: ${MISSING_SECRET}"), "{text}");
+    let before: Value = serde_yaml::from_str(raw).unwrap();
+    let saved: Value = serde_yaml::from_str(&text).unwrap();
+    assert_eq!(saved["display"]["tool_progress"], "new");
+    assert_eq!(saved["custom_providers"], before["custom_providers"]);
+    assert_eq!(saved["model"], before["model"]);
+}
+
+#[test]
 fn platform_updates_do_not_shadow_a_root_level_platform_block() {
     let home = tempdir().unwrap();
     let path = home.path().join("config.yaml");

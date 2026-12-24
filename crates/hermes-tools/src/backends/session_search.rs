@@ -7,6 +7,7 @@ use jiff::{SignedDuration, Timestamp, Zoned};
 use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 use tokio::task::JoinSet;
@@ -18,10 +19,15 @@ const MAX_SESSION_CHARS: usize = 100_000;
 const MAX_SUMMARY_TOKENS: usize = 10_000;
 const HIDDEN_SESSION_SOURCES: &[&str] = &["tool", "internal"];
 
+struct OpenSessionDb {
+    conn: Connection,
+    fts_enabled: bool,
+}
+
 /// Real session search backend using SQLite FTS5.
 pub struct SqliteSessionSearchBackend {
-    conn: Mutex<Connection>,
-    fts_enabled: bool,
+    db_path: PathBuf,
+    conn: Mutex<Option<OpenSessionDb>>,
 }
 
 #[derive(Clone)]
@@ -72,13 +78,102 @@ impl SqliteSessionSearchBackend {
         })
     }
 
+    const CORE_SCHEMA_SQL: &'static str = "CREATE TABLE IF NOT EXISTS sessions (
+            id TEXT PRIMARY KEY,
+            model TEXT,
+            platform TEXT DEFAULT 'cli',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            title TEXT,
+            message_count INTEGER DEFAULT 0,
+            parent_session_id TEXT,
+            model_config TEXT,
+            end_reason TEXT,
+            ended_at TEXT,
+            rewind_count INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS messages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id TEXT NOT NULL,
+            role TEXT NOT NULL,
+            content TEXT,
+            tool_call_id TEXT,
+            tool_calls TEXT,
+            created_at TEXT NOT NULL,
+            active INTEGER NOT NULL DEFAULT 1,
+            FOREIGN KEY (session_id) REFERENCES sessions(id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id);";
+
+    const FTS_SCHEMA_SQL: &'static str =
+        "CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+            content,
+            session_id UNINDEXED,
+            role UNINDEXED,
+            content='messages',
+            content_rowid='id'
+        );
+        CREATE TRIGGER IF NOT EXISTS messages_ai AFTER INSERT ON messages BEGIN
+            INSERT INTO messages_fts(rowid, content, session_id, role)
+            VALUES (new.id, new.content, new.session_id, new.role);
+        END;
+        CREATE TRIGGER IF NOT EXISTS messages_ad AFTER DELETE ON messages BEGIN
+            INSERT INTO messages_fts(messages_fts, rowid, content, session_id, role)
+            VALUES ('delete', old.id, old.content, old.session_id, old.role);
+        END;
+        CREATE TRIGGER IF NOT EXISTS messages_au AFTER UPDATE ON messages BEGIN
+            INSERT INTO messages_fts(messages_fts, rowid, content, session_id, role)
+            VALUES ('delete', old.id, old.content, old.session_id, old.role);
+            INSERT INTO messages_fts(rowid, content, session_id, role)
+            VALUES (new.id, new.content, new.session_id, new.role);
+        END;";
+
+    fn schema_err(err: rusqlite::Error) -> ToolError {
+        ToolError::ExecutionFailed(format!("Failed to ensure session schema: {err}"))
+    }
+
+    fn has_columns(conn: &Connection, table: &str, required: &[&str]) -> rusqlite::Result<bool> {
+        let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+        let cols: Vec<String> = stmt
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(required.iter().all(|req| cols.iter().any(|c| c == req)))
+    }
+
+    fn schema_ready(conn: &Connection) -> rusqlite::Result<bool> {
+        let objects: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE \
+                 (type = 'table' AND name IN ('sessions', 'messages', 'messages_fts')) \
+                 OR (type = 'index' AND name IN ('idx_messages_session', 'idx_messages_session_active')) \
+                 OR (type = 'trigger' AND name IN ('messages_ai', 'messages_ad', 'messages_au'))",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or_default();
+        if objects != 8 {
+            return Ok(false);
+        }
+        Ok(Self::has_columns(
+            conn,
+            "sessions",
+            &[
+                "parent_session_id",
+                "model_config",
+                "end_reason",
+                "ended_at",
+                "rewind_count",
+            ],
+        )? && Self::has_columns(conn, "messages", &["active"])?)
+    }
+
     /// The triggers match hermes-agent's session store, which also replaces the older delete and
     /// update triggers that damaged the index; search only reads, so it leaves that repair there.
     /// Messages saved before the index existed, or whilst its insert trigger was missing, are not
     /// in it, so the transaction that adds either also rebuilds the index from `messages`.
-    fn ensure_fts_schema(conn: &Connection, db_path: &str) -> Result<bool, ToolError> {
+    fn ensure_fts_in_tx(tx: &Connection, db_path: &str) -> Result<bool, ToolError> {
         // A store that cannot be inspected takes the rebuild, which reports its own failure.
-        let index_incomplete = conn
+        let index_incomplete = tx
             .query_row(
                 "SELECT COUNT(*) < 2 FROM sqlite_master
                  WHERE (type = 'table' AND name = 'messages_fts')
@@ -87,41 +182,45 @@ impl SqliteSessionSearchBackend {
                 |row| row.get::<_, bool>(0),
             )
             .unwrap_or(true);
-        let schema = "CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
-                content,
-                session_id UNINDEXED,
-                role UNINDEXED,
-                content='messages',
-                content_rowid='id'
-            );
-            CREATE TRIGGER IF NOT EXISTS messages_ai AFTER INSERT ON messages BEGIN
-                INSERT INTO messages_fts(rowid, content, session_id, role)
-                VALUES (new.id, new.content, new.session_id, new.role);
-            END;
-            CREATE TRIGGER IF NOT EXISTS messages_ad AFTER DELETE ON messages BEGIN
-                INSERT INTO messages_fts(messages_fts, rowid, content, session_id, role)
-                VALUES ('delete', old.id, old.content, old.session_id, old.role);
-            END;
-            CREATE TRIGGER IF NOT EXISTS messages_au AFTER UPDATE ON messages BEGIN
-                INSERT INTO messages_fts(messages_fts, rowid, content, session_id, role)
-                VALUES ('delete', old.id, old.content, old.session_id, old.role);
-                INSERT INTO messages_fts(rowid, content, session_id, role)
-                VALUES (new.id, new.content, new.session_id, new.role);
-            END;";
-        let created = if index_incomplete {
-            rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
-                .and_then(|tx| {
-                    tx.execute_batch(schema)?;
-                    tx.execute(
-                        "INSERT INTO messages_fts(messages_fts) VALUES('rebuild')",
-                        [],
-                    )?;
-                    tx.commit()
-                })
-        } else {
-            conn.execute_batch(schema)
-        };
+        let created = tx.execute_batch(Self::FTS_SCHEMA_SQL).and_then(|()| {
+            if index_incomplete {
+                tx.execute(
+                    "INSERT INTO messages_fts(messages_fts) VALUES('rebuild')",
+                    [],
+                )
+                .map(|_| ())
+            } else {
+                Ok(())
+            }
+        });
         Self::classify_fts_schema_result(created, db_path)
+    }
+
+    #[cfg(test)]
+    fn fts_schema_err(err: rusqlite::Error) -> ToolError {
+        ToolError::ExecutionFailed(format!("Failed to ensure session FTS schema: {err}"))
+    }
+
+    #[cfg(test)]
+    fn ensure_fts_schema(conn: &Connection, db_path: &str) -> Result<bool, ToolError> {
+        let tx =
+            rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+                .map_err(Self::fts_schema_err)?;
+        let enabled = Self::ensure_fts_in_tx(&tx, db_path)?;
+        tx.commit().map_err(Self::fts_schema_err)?;
+        Ok(enabled)
+    }
+
+    fn init_schema_in_tx(conn: &Connection, db_path: &str) -> Result<bool, ToolError> {
+        let tx =
+            rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+                .map_err(Self::schema_err)?;
+        tx.execute_batch(Self::CORE_SCHEMA_SQL)
+            .map_err(Self::schema_err)?;
+        Self::ensure_session_compat_columns(&tx)?;
+        let fts_enabled = Self::ensure_fts_in_tx(&tx, db_path)?;
+        tx.commit().map_err(Self::schema_err)?;
+        Ok(fts_enabled)
     }
 
     fn classify_fts_schema_result(
@@ -1010,9 +1109,8 @@ impl SqliteSessionSearchBackend {
         None
     }
 
-    /// Open or create the sessions database at the given path.
-    pub fn new(db_path: &str) -> Result<Self, ToolError> {
-        if let Some(parent) = std::path::Path::new(db_path).parent() {
+    fn open_connection(db_path: &Path) -> Result<OpenSessionDb, ToolError> {
+        if let Some(parent) = db_path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| {
                 ToolError::ExecutionFailed(format!("Failed to create session db directory: {}", e))
             })?;
@@ -1025,44 +1123,70 @@ impl SqliteSessionSearchBackend {
             })?;
 
         // Align with session persistence schema used by the agent loop.
-        conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS sessions (
-                id TEXT PRIMARY KEY,
-                model TEXT,
-                platform TEXT DEFAULT 'cli',
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                title TEXT,
-                message_count INTEGER DEFAULT 0,
-                parent_session_id TEXT,
-                model_config TEXT,
-                end_reason TEXT,
-                ended_at TEXT,
-                rewind_count INTEGER NOT NULL DEFAULT 0
-            );
-            CREATE TABLE IF NOT EXISTS messages (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                session_id TEXT NOT NULL,
-                role TEXT NOT NULL,
-                content TEXT,
-                tool_call_id TEXT,
-                tool_calls TEXT,
-                created_at TEXT NOT NULL,
-                active INTEGER NOT NULL DEFAULT 1,
-                FOREIGN KEY (session_id) REFERENCES sessions(id)
-            );
-            CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id);",
-        )
-        .map_err(|e| {
-            ToolError::ExecutionFailed(format!("Failed to ensure session schema: {}", e))
-        })?;
+        let db_label = db_path.to_string_lossy();
+        let fts_enabled = if Self::schema_ready(&conn).map_err(Self::schema_err)? {
+            true
+        } else {
+            Self::init_schema_in_tx(&conn, &db_label)?
+        };
 
-        Self::ensure_session_compat_columns(&conn)?;
-        let fts_enabled = Self::ensure_fts_schema(&conn, db_path)?;
+        Ok(OpenSessionDb { conn, fts_enabled })
+    }
 
+    fn ensure_open_locked<'a>(
+        &self,
+        guard: &'a mut Option<OpenSessionDb>,
+    ) -> Result<&'a mut OpenSessionDb, ToolError> {
+        match guard {
+            Some(open) => Ok(open),
+            slot => Ok(slot.insert(Self::open_connection(&self.db_path)?)),
+        }
+    }
+
+    #[cfg(test)]
+    fn from_open_connection(conn: Connection, fts_enabled: bool) -> Self {
+        Self {
+            db_path: PathBuf::new(),
+            conn: Mutex::new(Some(OpenSessionDb { conn, fts_enabled })),
+        }
+    }
+
+    #[cfg(test)]
+    fn with_open_conn<R>(&self, f: impl FnOnce(&Connection) -> R) -> R {
+        let guard = self.conn.lock().unwrap();
+        f(&guard.as_ref().unwrap().conn)
+    }
+
+    #[cfg(test)]
+    fn is_fts_enabled(&self) -> bool {
+        self.conn
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|open| open.fts_enabled)
+    }
+
+    /// Open or create the sessions database at the given path.
+    pub fn new(db_path: &str) -> Result<Self, ToolError> {
+        let path = PathBuf::from(db_path);
+        let open = Self::open_connection(&path)?;
         Ok(Self {
-            conn: Mutex::new(conn),
-            fts_enabled,
+            db_path: path,
+            conn: Mutex::new(Some(open)),
+        })
+    }
+
+    /// Create a backend that opens and initializes `db_path` on first database use.
+    pub fn new_lazy(db_path: PathBuf) -> Result<Self, ToolError> {
+        if db_path.is_dir() {
+            return Err(ToolError::ExecutionFailed(format!(
+                "Failed to open sessions DB: {} is a directory",
+                db_path.display()
+            )));
+        }
+        Ok(Self {
+            db_path,
+            conn: Mutex::new(None),
         })
     }
 
@@ -1085,15 +1209,17 @@ impl SqliteSessionSearchBackend {
         content: &str,
         timestamp: &str,
     ) -> Result<(), ToolError> {
-        let conn = self
+        let mut guard = self
             .conn
             .lock()
             .map_err(|e| ToolError::ExecutionFailed(e.to_string()))?;
-        conn.execute(
-            "INSERT INTO messages (session_id, role, content, created_at) VALUES (?1, ?2, ?3, ?4)",
-            rusqlite::params![session_id, role, content, timestamp],
-        )
-        .map_err(|e| ToolError::ExecutionFailed(format!("Failed to index message: {}", e)))?;
+        let open = self.ensure_open_locked(&mut guard)?;
+        open.conn
+            .execute(
+                "INSERT INTO messages (session_id, role, content, created_at) VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![session_id, role, content, timestamp],
+            )
+            .map_err(|e| ToolError::ExecutionFailed(format!("Failed to index message: {}", e)))?;
         Ok(())
     }
 }
@@ -1116,10 +1242,12 @@ impl SessionSearchBackend for SqliteSessionSearchBackend {
             Option<Value>,
             Option<&'static str>,
         ) = {
-            let conn = self
+            let mut guard = self
                 .conn
                 .lock()
                 .map_err(|e| ToolError::ExecutionFailed(e.to_string()))?;
+            let open = self.ensure_open_locked(&mut guard)?;
+            let conn = &open.conn;
 
             // Recent-mode parity: no query means list recent sessions metadata.
             if query.is_empty() {
@@ -1176,7 +1304,7 @@ impl SessionSearchBackend for SqliteSessionSearchBackend {
                     .expect("recent sessions query parameter binding");
 
                 let current_lineage_root = current_session_id
-                    .map(|sid| Self::logical_session_key_for_session_id(&conn, sid.trim()));
+                    .map(|sid| Self::logical_session_key_for_session_id(conn, sid.trim()));
                 let mut results = Vec::new();
                 let mut listed = HashSet::new();
                 for row in rows.flatten() {
@@ -1204,7 +1332,7 @@ impl SessionSearchBackend for SqliteSessionSearchBackend {
                         Some(&row_source),
                         parent_end_reason.as_deref(),
                     ) {
-                        Self::compression_root(&conn, &row_id)
+                        Self::compression_root(conn, &row_id)
                     } else if has_parent
                         && !Self::is_branch_child(
                             parent_session_id.as_deref(),
@@ -1222,7 +1350,7 @@ impl SessionSearchBackend for SqliteSessionSearchBackend {
                     {
                         continue;
                     }
-                    let session_id = Self::compression_tip(&conn, &root);
+                    let session_id = Self::compression_tip(conn, &root);
                     let Ok((started_at, title, source, last_active, message_count)) = conn
                         .query_row(
                             "SELECT r.created_at, COALESCE(t.title, r.title),
@@ -1286,12 +1414,12 @@ impl SessionSearchBackend for SqliteSessionSearchBackend {
             } else {
                 let mut seen = HashSet::new();
                 let current_lineage_root = current_session_id
-                    .map(|sid| Self::logical_session_key_for_session_id(&conn, sid.trim()));
+                    .map(|sid| Self::logical_session_key_for_session_id(conn, sid.trim()));
                 let mut tasks = Vec::new();
 
-                for row in Self::search_sessions_by_id(&conn, query, limit)? {
-                    let visible_session_id = Self::visible_session_id_for_row(&conn, &row);
-                    let logical_key = Self::logical_session_key_for_row(&conn, &row);
+                for row in Self::search_sessions_by_id(conn, query, limit)? {
+                    let visible_session_id = Self::visible_session_id_for_row(conn, &row);
+                    let logical_key = Self::logical_session_key_for_row(conn, &row);
                     if current_lineage_root.as_ref() == Some(&logical_key) {
                         continue;
                     }
@@ -1299,7 +1427,7 @@ impl SessionSearchBackend for SqliteSessionSearchBackend {
                         continue;
                     }
                     if let Some(task) =
-                        Self::load_summary_task(&conn, &visible_session_id, query, true)?
+                        Self::load_summary_task(conn, &visible_session_id, query, true)?
                     {
                         tasks.push(task);
                     }
@@ -1308,13 +1436,13 @@ impl SessionSearchBackend for SqliteSessionSearchBackend {
                     }
                 }
 
-                let fts_available = self.fts_enabled && Self::fts_table_exists(&conn)?;
+                let fts_available = open.fts_enabled && Self::fts_table_exists(conn)?;
                 let mut search_degraded = None;
                 let fts_query = Self::sanitize_fts5_query(query);
                 if tasks.len() < limit && fts_available {
                     if let Some(fts_query) = fts_query {
                         let (rows, degraded) =
-                            Self::search_message_rows(&conn, query, &fts_query, role_filter)?;
+                            Self::search_message_rows(conn, query, &fts_query, role_filter)?;
                         search_degraded = degraded.then_some("fts5_corrupt");
 
                         for row_context in rows {
@@ -1322,9 +1450,8 @@ impl SessionSearchBackend for SqliteSessionSearchBackend {
                                 break;
                             }
                             let resolved_session_id =
-                                Self::visible_session_id_for_row(&conn, &row_context);
-                            let logical_key =
-                                Self::logical_session_key_for_row(&conn, &row_context);
+                                Self::visible_session_id_for_row(conn, &row_context);
+                            let logical_key = Self::logical_session_key_for_row(conn, &row_context);
                             if let Some(ref current_root) = current_lineage_root {
                                 if &logical_key == current_root {
                                     continue;
@@ -1337,7 +1464,7 @@ impl SessionSearchBackend for SqliteSessionSearchBackend {
                             // holds them now: a compressed row's turns are no longer
                             // in its session's own transcript.
                             if let Some(mut task) =
-                                Self::load_summary_task(&conn, &row_context.id, query, false)?
+                                Self::load_summary_task(conn, &row_context.id, query, false)?
                             {
                                 task.session_id = resolved_session_id;
                                 tasks.push(task);

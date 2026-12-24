@@ -36,59 +36,301 @@
     </header>
 
     <main id="main-content" class="app-main" tabindex="-1">
-      <div id="runtime-banner" class="banner" role="status" aria-live="polite" hidden></div>
-
-      <section id="view-workspace" class="view-panel" aria-labelledby="workspace-heading">
-        <div class="card">
-          <h2 id="workspace-heading">Safe Markdown renderer</h2>
-          <p class="lead">
-            Markdown is parsed and sanitised in Rust before crossing IPC. Raw HTML tags
-            and unsafe URL schemes are neutralised.
+      <div id="background-error" class="banner" role="status" hidden></div>
+      <section id="background-choice" class="onboarding-banner" aria-labelledby="background-title" hidden>
+        <div class="onboarding-copy">
+          <h2 id="background-title">Keep turns running after you close the window?</h2>
+          <p class="onboarding-text">
+            From the next launch, Keep running starts or connects to this profile’s shared gateway.
+            It also runs configured messaging platforms and stays on after the window closes.
+            Stop with the window uses a private engine. It won’t stop a gateway already running.
           </p>
-
-          <div class="field-group">
-            <label for="md-input">Markdown input</label>
-            <textarea
-              id="md-input"
-              rows="8"
-              aria-describedby="md-hint md-error"
-              spellcheck="true"
-            ></textarea>
-            <p id="md-hint" class="field-hint">
-              Supports headings, emphasis, inline and fenced code, lists, quotes, links and GFM tables.
-            </p>
-            <p id="md-error" class="field-error" role="alert" hidden></p>
-          </div>
-
-          <div class="action-row">
-            <button type="button" id="md-render-btn" class="btn-primary">
-              Render Markdown
-            </button>
-            <button type="button" id="md-sample-btn" class="btn-secondary">
-              Load sample
-            </button>
-            <button type="button" id="md-clear-btn" class="btn-secondary">
-              Clear
-            </button>
-          </div>
+          <p class="onboarding-text">
+            To stop the shared gateway, run <code>reformed gateway stop</code> for this profile.
+          </p>
+          <p id="background-result" class="onboarding-text" role="status"></p>
         </div>
-
-        <div class="card" aria-live="polite">
-          <h2>Sanitised output</h2>
-          <p id="md-empty" class="empty-state">
-            Enter Markdown above and choose Render Markdown to preview safe output.
+        <div class="action-row">
+          <button type="button" class="btn-secondary" id="background-keep">Keep running</button>
+          <button type="button" class="btn-secondary" id="background-stop">Stop with the window</button>
+        </div>
+      </section>
+      <div id="background-saved" class="banner" role="status" hidden></div>
+      <section
+        id="onboarding-banner"
+        class="onboarding-banner"
+        role="region"
+        aria-labelledby="onboarding-title"
+        hidden
+      >
+        <div class="onboarding-copy">
+          <h2 id="onboarding-title">Provider setup needed</h2>
+          <p id="onboarding-reason" class="onboarding-text">
+            Configure a provider or connect to your local gateway before sending prompts.
+            Navigation, About, Gateway settings and saved sessions remain accessible.
           </p>
-          <p id="md-loading" class="status-note" hidden>Rendering in Rust...</p>
-          <div id="md-rendered" class="prose" hidden></div>
+        </div>
+        <div class="action-row">
+          <button type="button" id="onboarding-gateway-btn" class="btn-primary">
+            Set up provider
+          </button>
+          <button type="button" id="onboarding-about-btn" class="btn-secondary">
+            Open About
+          </button>
+          <button
+            type="button"
+            id="onboarding-dismiss-btn"
+            class="btn-secondary"
+            aria-label="Dismiss onboarding notice"
+          >
+            Dismiss
+          </button>
         </div>
       </section>
 
-      <section id="view-gateway" class="view-panel" aria-labelledby="gateway-heading" hidden>
+      <section
+        id="recovery-notice"
+        class="onboarding-banner"
+        role="region"
+        aria-labelledby="recovery-title"
+        hidden
+      >
+        <div class="onboarding-copy" aria-live="polite">
+          <h2 id="recovery-title">Previous turn</h2>
+          <p class="onboarding-text" hidden></p>
+          <p class="onboarding-text" hidden></p>
+          <p class="onboarding-text" hidden></p>
+          <p class="onboarding-text" hidden></p>
+          <p class="onboarding-text" hidden></p>
+        </div>
+        <div class="action-row">
+          <button
+            type="button"
+            id="recovery-dismiss-btn"
+            class="btn-secondary"
+            aria-label="Dismiss previous turn notice"
+          >
+            Dismiss
+          </button>
+        </div>
+      </section>
+
+      <div id="runtime-banner" class="banner" role="status" aria-live="polite" hidden></div>
+
+      <section id="view-workspace" class="view-panel" aria-labelledby="workspace-heading">
+        <div class="chat-layout">
+          <aside class="card session-sidebar" aria-label="Saved sessions">
+            <div class="panel-header">
+              <h2 id="sessions-heading">Sessions</h2>
+              <span id="sessions-count" class="badge badge-neutral tabular">0</span>
+            </div>
+
+            <div class="action-row sidebar-actions">
+              <button type="button" id="new-chat-btn" class="btn-primary">
+                New chat
+              </button>
+              <button type="button" id="sessions-refresh-btn" class="btn-secondary">
+                Refresh
+              </button>
+            </div>
+
+            <p id="sessions-loading" class="status-note" hidden>Loading saved sessions...</p>
+            <p id="sessions-error" class="field-error" role="alert" hidden></p>
+            <p id="sessions-empty" class="empty-state">
+              No saved sessions loaded yet. Connect to a local gateway to list history.
+            </p>
+            <ul id="session-list" class="session-list" aria-labelledby="sessions-heading"></ul>
+            <div id="sessions-pagination" class="sidebar-pagination" hidden>
+              <button type="button" id="sessions-load-more-btn" class="btn-secondary">
+                Load more sessions
+              </button>
+            </div>
+          </aside>
+
+          <div class="card chat-pane">
+            <div class="panel-header">
+              <h2 id="workspace-heading">Conversation</h2>
+              <span id="chat-stream-badge" class="badge badge-neutral" role="status">Idle</span>
+            </div>
+
+            <p id="chat-empty" class="empty-state">
+              Connect to a loopback gateway or select a saved session from the sidebar to view
+              transcript history.
+            </p>
+
+            <div
+              id="chat-transcript"
+              class="chat-transcript"
+              role="log"
+              aria-live="polite"
+              aria-relevant="additions text"
+              hidden
+            ></div>
+
+            <form id="chat-form" class="chat-composer" novalidate>
+              <div class="field-group">
+                <label for="chat-input">Message</label>
+                <textarea
+                  id="chat-input"
+                  rows="3"
+                  aria-describedby="chat-hint chat-error"
+                  spellcheck="true"
+                ></textarea>
+                <p id="chat-hint" class="field-hint">
+                  Send with the button or Ctrl+Enter. Assistant replies stream over Rust IPC and
+                  render from sanitised Markdown AST nodes.
+                </p>
+                <p id="chat-error" class="field-error" role="alert" hidden></p>
+              </div>
+
+              <div class="action-row">
+                <button type="submit" id="chat-send-btn" class="btn-primary">
+                  Send
+                </button>
+                <button type="button" id="chat-stop-btn" class="btn-secondary" disabled>
+                  Stop
+                </button>
+              </div>
+
+              <div class="chat-settings">
+                <div class="field-group">
+                  <label for="chat-model">Model</label>
+                  <select
+                    id="chat-model"
+                    aria-describedby="chat-settings-hint chat-settings-error"
+                    disabled
+                  >
+                    <option value="">Default</option>
+                  </select>
+                </div>
+                <div class="field-group">
+                  <label for="chat-effort">Effort</label>
+                  <select
+                    id="chat-effort"
+                    aria-describedby="chat-settings-hint chat-settings-error"
+                    disabled
+                  >
+                    <option value="">Automatic</option>
+                  </select>
+                </div>
+              </div>
+              <p id="chat-settings-hint" class="field-hint">Changes apply from your next message.</p>
+              <p id="chat-settings-error" class="field-error" role="alert" hidden></p>
+            </form>
+          </div>
+        </div>
+
+        <details class="card markdown-sandbox">
+          <summary>Safe Markdown preview (offline Rust AST check)</summary>
+          <div class="sandbox-body">
+            <p class="lead">
+              Markdown is parsed and sanitised in Rust before crossing IPC. Raw HTML tags
+              and unsafe URL schemes are neutralised.
+            </p>
+
+            <div class="field-group">
+              <label for="md-input">Markdown input</label>
+              <textarea
+                id="md-input"
+                rows="6"
+                aria-describedby="md-hint md-error"
+                spellcheck="true"
+              ></textarea>
+              <p id="md-hint" class="field-hint">
+                Supports headings, emphasis, inline and fenced code, lists, quotes, links and GFM tables.
+              </p>
+              <p id="md-error" class="field-error" role="alert" hidden></p>
+            </div>
+
+            <div class="action-row">
+              <button type="button" id="md-render-btn" class="btn-primary">
+                Render Markdown
+              </button>
+              <button type="button" id="md-sample-btn" class="btn-secondary">
+                Load sample
+              </button>
+              <button type="button" id="md-clear-btn" class="btn-secondary">
+                Clear
+              </button>
+            </div>
+
+            <div class="sandbox-output" aria-live="polite">
+              <h3>Sanitised output</h3>
+              <p id="md-empty" class="empty-state">
+                Enter Markdown above and choose Render Markdown to preview safe output.
+              </p>
+              <p id="md-loading" class="status-note" hidden>Rendering in Rust...</p>
+              <div id="md-rendered" class="prose" hidden></div>
+            </div>
+          </div>
+        </details>
+      </section>
+
+      <section id="view-gateway" class="view-panel" aria-label="Gateway" hidden>
         <div class="card">
-          <h2 id="gateway-heading">Loopback gateway status</h2>
+          <h2 id="provider-heading">Model provider</h2>
+          <form id="provider-form" aria-labelledby="provider-heading">
+            <div class="field-group">
+              <label for="provider-select">Provider</label>
+              <select id="provider-select">
+                <option value="ollama">Ollama on this computer</option>
+                <option value="openai">OpenAI</option>
+                <option value="anthropic">Anthropic</option>
+                <option value="openrouter">OpenRouter</option>
+              </select>
+            </div>
+            <div class="field-group">
+              <label for="provider-key">API key</label>
+              <input
+                id="provider-key"
+                type="password"
+                autocomplete="off"
+                spellcheck="false"
+                aria-describedby="provider-key-hint"
+                required
+                disabled
+              />
+              <p id="provider-key-hint" class="field-hint">
+                Ollama on this computer needs no key.
+              </p>
+            </div>
+            <div class="field-group">
+              <label for="provider-model">Model (optional)</label>
+              <input
+                id="provider-model"
+                type="text"
+                autocomplete="off"
+                spellcheck="false"
+                aria-describedby="provider-model-hint"
+              />
+              <p id="provider-model-hint" class="field-hint">
+                Used for the check and for the current chat.
+              </p>
+            </div>
+
+            <div class="action-row">
+              <button type="submit" id="provider-check-btn" class="btn-primary">
+                Check and save
+              </button>
+            </div>
+
+            <div id="provider-result" class="validation-result" role="status" hidden></div>
+          </form>
+          <details class="own-endpoint">
+            <summary>Use your own endpoint</summary>
+            <p>Run these commands in a terminal in this order, then reopen the app:</p>
+            <div class="prose">
+              <pre><code>reformed config set llm_providers.custom.base_url ADDRESS</code></pre>
+              <pre><code>reformed config set llm_providers.custom.api_key_env CUSTOM_API_KEY</code></pre>
+            </div>
+          </details>
+        </div>
+
+        <div class="card">
+          <h2>Loopback gateway status</h2>
           <p class="lead">
-            The desktop shell communicates only with a local loopback gateway. Tokens stay
-            exclusively in Rust and are never exposed to the WebView.
+            The desktop shell communicates only with a local loopback gateway over Rust IPC.
+            Tokens remain strictly in Rust memory and are never exposed to the WebView.
           </p>
 
           <dl class="meta-grid">
@@ -116,7 +358,7 @@
         </div>
 
         <div class="card">
-          <h2>Validate gateway URL</h2>
+          <h2>Connect or validate gateway URL</h2>
           <form id="gateway-form" novalidate>
             <div class="field-group">
               <label for="gateway-url-input">Gateway URL</label>
@@ -129,12 +371,15 @@
                 aria-describedby="gateway-url-hint gateway-url-result"
               />
               <p id="gateway-url-hint" class="field-hint">
-                Permitted hosts: 127.0.0.1, [::1] or localhost over ws, wss, http or https.
+                Permitted loopback hosts: 127.0.0.1, [::1] or localhost. WebSocket dials use ws:// or http://.
               </p>
             </div>
 
             <div class="action-row">
-              <button type="submit" id="gateway-validate-btn" class="btn-primary">
+              <button type="button" id="gateway-connect-btn" class="btn-primary">
+                Connect gateway
+              </button>
+              <button type="submit" id="gateway-validate-btn" class="btn-secondary">
                 Validate endpoint
               </button>
             </div>

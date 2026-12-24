@@ -5,6 +5,7 @@ mod report;
 mod target;
 #[cfg(test)]
 mod tests;
+mod webview;
 
 use std::{env, process::Command};
 
@@ -26,7 +27,8 @@ fn main() -> Result<()> {
     match env::args().nth(1).as_deref() {
         Some("target") => target::resolve(),
         Some("report") => report::read(),
+        Some("drop") => report::drop_changed(),
         Some("measure") => measure::check(),
-        _ => Err("expected target, report or measure".into()),
+        _ => Err("expected target, report, drop or measure".into()),
     }
 }

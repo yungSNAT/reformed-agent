@@ -236,40 +236,62 @@ pub fn refresh_loop_runtime_state(
     Ok(state)
 }
 
-async fn probe_contextlattice_health(
-    base_url: &str,
-    client_result: Result<reqwest::Client, reqwest::Error>,
-) -> String {
-    match client_result {
-        Ok(client) => match client.get(format!("{base_url}/health")).send().await {
-            Ok(resp) if resp.status().is_success() => {
-                format!("contextlattice: healthy ({base_url})")
-            }
-            Ok(resp) => format!("contextlattice: unhealthy (status {})", resp.status()),
-            Err(err) => format!("contextlattice: unreachable ({})", err),
+async fn read_health_status(base: &str, resp: reqwest::Response) -> String {
+    let s = resp.status();
+    match (s.is_redirection(), s.is_success()) {
+        (true, _) => format!("contextlattice: unhealthy (status {s} redirect blocked)"),
+        (_, false) => format!("contextlattice: unhealthy (status {s})"),
+        _ => match crate::http_client::read_bounded_body(resp, 16 * 1024).await {
+            Ok((_, true)) => "contextlattice: unhealthy (response exceeds size limit)".into(),
+            Ok((_, false)) => format!("contextlattice: healthy ({base})"),
+            Err(e) => format!("contextlattice: unreachable ({})", e.without_url()),
         },
-        Err(err) => format!("contextlattice: client_error ({})", err),
     }
 }
 
-pub async fn contextlattice_status() -> ContextLatticeStatus {
-    let base_url = std::env::var("CONTEXTLATTICE_ORCHESTRATOR_URL")
+async fn probe_contextlattice_health(
+    base_url: &str,
+    mut url: reqwest::Url,
+    client_result: Result<reqwest::Client, reqwest::Error>,
+) -> String {
+    let client = match client_result {
+        Ok(c) => c,
+        Err(err) => return format!("contextlattice: client_error ({err})"),
+    };
+    url.set_path(&format!("{}/health", url.path().trim_end_matches('/')));
+    match client.get(url).send().await {
+        Ok(resp) => read_health_status(base_url, resp).await,
+        Err(err) => format!("contextlattice: unreachable ({})", err.without_url()),
+    }
+}
+
+fn resolve_contextlattice_base_url() -> String {
+    let raw = std::env::var("CONTEXTLATTICE_ORCHESTRATOR_URL")
         .or_else(|_| std::env::var("MEMMCP_ORCHESTRATOR_URL"))
-        .unwrap_or_else(|_| "http://127.0.0.1:8075".to_string())
-        .trim_end_matches('/')
-        .to_string();
-    let health_line = probe_contextlattice_health(
-        &base_url,
-        reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(2))
-            .build(),
-    )
-    .await;
+        .unwrap_or_else(|_| "http://127.0.0.1:8075".into());
+    raw.trim_end_matches('/').to_string()
+}
 
-    let preflight_line = format!(
-        "contextlattice preflight: Rust-native memory write endpoint {base_url}/memory/write"
-    );
-
+pub async fn contextlattice_status() -> ContextLatticeStatus {
+    let u = resolve_contextlattice_base_url();
+    let (health_line, s) = match crate::http_client::parse_endpoint_url(&u) {
+        Ok((url, lo)) if url.query().is_none() && url.fragment().is_none() && !u.contains('@') => {
+            let none = reqwest::redirect::Policy::none();
+            let c = crate::http_client::build_http_client(none, lo, (2, 2));
+            let shown = hermes_core::redact_base_url(&u);
+            (probe_contextlattice_health(&shown, url, c).await, shown)
+        }
+        Ok(_) => (
+            "contextlattice: unreachable (invalid endpoint URL)".to_owned(),
+            "<invalid-url>".to_owned(),
+        ),
+        Err(reason) => (
+            format!("contextlattice: unreachable ({reason})"),
+            "<invalid-url>".to_owned(),
+        ),
+    };
+    let preflight_line =
+        format!("contextlattice preflight: Rust-native memory write endpoint {s}/memory/write");
     ContextLatticeStatus {
         health_line,
         preflight_line,
@@ -423,3 +445,7 @@ include!("runtime_status_mission_board.rs");
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "runtime_status_coverage_gen.rs"]
 mod coverage_gen_alpha_runtime_runtime_status;
+
+#[cfg(test)]
+#[path = "runtime_status_sec_tests.rs"]
+mod runtime_status_sec_tests;

@@ -34,7 +34,7 @@ impl App {
         merged
     }
 
-    fn prune_ui_after_current_messages(&mut self) {
+    pub(crate) fn prune_ui_after_current_messages(&mut self) {
         let cap = self.messages.len();
         self.ui_messages.retain(|m| m.insert_at <= cap);
     }
@@ -160,7 +160,7 @@ impl App {
         }
     }
 
-    fn enforce_session_snapshot_guardrails(
+    pub(crate) fn enforce_session_snapshot_guardrails(
         sessions_dir: &Path,
         preserve_path: &Path,
     ) -> Result<(), AgentError> {
@@ -168,7 +168,9 @@ impl App {
         // first, so one-shot runs do not shorten interactive retention. A
         // one-shot save prunes only one-shot snapshots, itself last, so it never
         // evicts an interactive snapshot; when that cannot meet a limit, its own
-        // snapshot is removed and the caller reports it. sessions.db is untouched.
+        // snapshot is removed and the caller reports it. When free disk space is
+        // short and pruning is not expected to free enough, no other snapshot is
+        // removed. sessions.db is untouched.
         let preserve = preserve_path.to_path_buf();
         let oneshot_save = is_oneshot_snapshot_path(preserve_path);
         let prunable = |entry: &SessionSnapshotEntry| {
@@ -214,6 +216,14 @@ impl App {
         let min_free_bytes = snapshot_min_free_bytes();
         if min_free_bytes > 0 {
             if let Some(mut free_bytes) = available_disk_space_bytes(sessions_dir) {
+                let prunable_bytes: u64 = entries
+                    .iter()
+                    .filter(|entry| prunable(entry))
+                    .map(|entry| entry.size_bytes)
+                    .sum();
+                if free_bytes.saturating_add(prunable_bytes) < min_free_bytes {
+                    entries.retain(|entry| entry.path == preserve);
+                }
                 while free_bytes < min_free_bytes {
                     let Some(idx) = entries.iter().position(&prunable) else {
                         break;
@@ -268,6 +278,24 @@ impl App {
         self.save_session(None, compressed)
     }
 
+    /// The shared pruning lock allows concurrent saves. Serialise interactive
+    /// writers separately through SQLite commit and any snapshot rollback.
+    pub(crate) fn open_snapshot_writer_lock(&self) -> std::io::Result<std::fs::File> {
+        std::fs::File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.state_root.join(".snapshot-writer.lock"))
+    }
+
+    /// Serialise the kept prefix without touching the active SQLite rows.
+    pub(crate) fn rewind_snapshot_json(&self, keep: usize) -> Result<String, AgentError> {
+        let mut info = self.session_info();
+        info.message_count = keep;
+        session_snapshot_json(&info, None, &self.messages[..keep])
+    }
+
     fn save_session(
         &self,
         name_override: Option<&str>,
@@ -282,8 +310,16 @@ impl App {
                 "Session names of the form '{ONESHOT_SESSION_ID_PREFIX}<uuid>' are reserved for one-shot runs."
             )));
         }
+        // A name with a folder in it would be saved where `/resume` cannot list it.
+        if Path::new(stem).file_name() != Some(stem.as_ref()) {
+            return Err(AgentError::Config(format!(
+                "'{stem}' cannot be a session name: it must be a plain file name."
+            )));
+        }
         let store = SessionPersistence::new(&self.state_root);
         let _saving = store.lock_for_snapshot_save()?;
+        let writer = self.open_snapshot_writer_lock()?;
+        writer.lock()?;
         let path = write_session_snapshot(
             &self.state_root,
             stem,
@@ -356,6 +392,24 @@ fn write_session_snapshot(
         ))
     })?;
     let path = sessions_dir.join(format!("{stem}.json"));
+    let json = session_snapshot_json(session_info, source, messages)?;
+    // Atomic, so a write that fails on a full disk keeps the last good snapshot.
+    hermes_config::atomic_write_bytes(&path, json.as_bytes()).map_err(|e| {
+        AgentError::Io(format!(
+            "Failed to write session snapshot {}: {}",
+            path.display(),
+            e
+        ))
+    })?;
+    App::enforce_session_snapshot_guardrails(&sessions_dir, &path)?;
+    Ok(path)
+}
+
+fn session_snapshot_json(
+    session_info: &SessionInfo,
+    source: Option<&str>,
+    messages: &[hermes_core::Message],
+) -> Result<String, AgentError> {
     let mut payload = serde_json::json!({
         "session_info": session_info,
         "messages": messages.iter().map(|m| {
@@ -372,17 +426,8 @@ fn write_session_snapshot(
     if let Some(source) = source {
         payload["source"] = Value::from(source);
     }
-    let json = serde_json::to_string_pretty(&payload)
-        .map_err(|e| AgentError::Config(format!("Failed to serialize session snapshot: {e}")))?;
-    std::fs::write(&path, json).map_err(|e| {
-        AgentError::Io(format!(
-            "Failed to write session snapshot {}: {}",
-            path.display(),
-            e
-        ))
-    })?;
-    App::enforce_session_snapshot_guardrails(&sessions_dir, &path)?;
-    Ok(path)
+    serde_json::to_string_pretty(&payload)
+        .map_err(|e| AgentError::Config(format!("Failed to serialize session snapshot: {e}")))
 }
 
 /// Save a finished one-shot run as a session: a `sessions.db` row (platform

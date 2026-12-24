@@ -339,7 +339,7 @@ async fn gateway_metadata_commands_are_scoped_to_the_addressed_session() {
             "/persona analyst",
             "Personality switched to: analyst",
         ),
-        ("chat2", "/sethome ..", "Home directory set to:"),
+        ("chat2", "/sethome ..", "Unknown command: /sethome"),
         ("chat1", "/title", "No explicit title set"),
         (
             "chat1",
@@ -353,12 +353,8 @@ async fn gateway_metadata_commands_are_scoped_to_the_addressed_session() {
             "/persona writer",
             "Personality switched to: writer",
         ),
-        ("chat1", "/sethome .", "Home directory set to:"),
-        (
-            "chat1",
-            invalid_home.as_str(),
-            "Path not found or not a directory",
-        ),
+        ("chat1", "/sethome .", "Unknown command: /sethome"),
+        ("chat1", invalid_home.as_str(), "Unknown command: /sethome"),
     ];
     for (chat_id, text, _) in cases {
         gateway
@@ -382,10 +378,10 @@ async fn gateway_metadata_commands_are_scoped_to_the_addressed_session() {
     let runtime = gateway.runtime_state.read().await;
     let selected = runtime.get(&primary).unwrap();
     assert_eq!(selected.personality.as_deref(), Some("writer"));
-    assert_eq!(selected.home.as_deref(), Some("."));
+    assert_eq!(selected.home, None, "a chat cannot move the home folder");
     let unaffected = runtime.get(&other).unwrap();
     assert_eq!(unaffected.personality.as_deref(), Some("analyst"));
-    assert_eq!(unaffected.home.as_deref(), Some(".."));
+    assert_eq!(unaffected.home, None);
 
     let replies = replies.lock().unwrap();
     assert_eq!(replies.len(), cases.len());
@@ -632,7 +628,8 @@ async fn gateway_mute_silences_the_pairing_challenge_in_a_muted_dm() {
     let _home = HermesHomeEnvGuard::set(tmp.path());
     let (gateway, adapter) = gateway_with_recorded_replies(GatewayConfig::default()).await;
     let muted = crate::chat_mute::chat_key("test", "muted-dm");
-    crate::chat_mute::set_mute(tmp.path(), &muted, None, 0.0).unwrap();
+    let store = crate::chat_mute::store_path(tmp.path());
+    crate::chat_mute::set_mute(&store, &muted, None, 0.0).unwrap();
 
     // An unpaired sender: the open DM gets the pairing challenge, the muted
     // DM gets nothing.
@@ -653,6 +650,55 @@ async fn gateway_mute_silences_the_pairing_challenge_in_a_muted_dm() {
         .map(|(chat, _)| chat.clone())
         .collect();
     assert_eq!(chats, ["open-dm"]);
+}
+
+#[tokio::test]
+async fn gateway_mute_unpaired_slash_mute_gets_pairing_challenge_without_unmuting() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let _home = HermesHomeEnvGuard::set(tmp.path());
+    let (gateway, adapter) = gateway_with_recorded_replies(GatewayConfig::default()).await;
+    let muted = crate::chat_mute::chat_key("test", "muted-dm");
+    let store = crate::chat_mute::store_path(tmp.path());
+    crate::chat_mute::set_mute(&store, &muted, None, 0.0).expect("mute dm");
+
+    // Slash commands bypass the mute filter, so an unpaired sender's `/mute`
+    // gets the pairing challenge without lifting the mute.
+    let mut incoming = IncomingMessage {
+        chat_id: "muted-dm".into(),
+        user_id: "stranger".into(),
+        ..test_incoming("/mute")
+    };
+    gateway.route_message(&incoming).await.expect("route /mute");
+
+    {
+        let replies = adapter.messages.lock().expect("messages lock");
+        assert_eq!(replies.len(), 1, "expected pairing challenge: {replies:?}");
+        let (chat, reply) = &replies[0];
+        assert_eq!(chat, "muted-dm", "unexpected reply chat: {replies:?}");
+        assert!(
+            reply.contains("pairing code"),
+            "unexpected reply: {reply:?}"
+        );
+        assert!(
+            !reply.contains("Unmuted") && !reply.contains("Muted."),
+            "ran mute: {reply:?}"
+        );
+    }
+    let now = crate::chat_mute::now();
+    assert!(
+        crate::chat_mute::is_muted(tmp.path(), &muted, now),
+        "mute must stay active"
+    );
+
+    // Ordinary text from the same unpaired sender remains silenced.
+    incoming.text = "hello".into();
+    gateway.route_message(&incoming).await.expect("route hello");
+    let replies = adapter.messages.lock().expect("messages lock");
+    assert_eq!(
+        replies.len(),
+        1,
+        "muted ordinary message replied: {replies:?}"
+    );
 }
 
 #[tokio::test]
@@ -1606,6 +1652,27 @@ async fn gateway_telegram_reactions_require_explicit_policy_enable() {
             "add:123:457:👍".to_string()
         ]
     );
+
+    // A command gets no reaction, and the same text forwarded does.
+    let command = IncomingMessage {
+        text: "/version".into(),
+        message_id: Some("458".into()),
+        ..second_incoming
+    };
+    gw.route_message(&command).await.unwrap();
+    assert_eq!(reactions.lock().unwrap().len(), 3);
+    let forwarded = IncomingMessage {
+        message_id: Some("459".into()),
+        ..command
+    };
+    let sender = IncomingSender {
+        is_forwarded: true,
+        ..IncomingSender::human()
+    };
+    gw.route_message_from_sender(&forwarded, sender)
+        .await
+        .unwrap();
+    assert_eq!(reactions.lock().unwrap().len(), 6);
 }
 
 #[tokio::test]

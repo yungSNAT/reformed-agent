@@ -319,28 +319,45 @@ fn unmet_model_requirements(
     missing
 }
 
+fn apply_provider_override_to_model_arg<S: AsRef<str>>(
+    provider: &str,
+    raw: &str,
+    known_providers: &[S],
+) -> String {
+    let model_id = hermes_core::providers::split_qualified_provider_model(
+        raw,
+        known_providers,
+        Some(provider),
+    )
+    .map(|(_, rhs)| rhs)
+    .unwrap_or_else(|| raw.trim());
+    format!("{}:{}", provider.trim(), model_id)
+}
+
 async fn handle_model_explain_command(
     app: &mut App,
     args: &[&str],
     strict_why_not: bool,
 ) -> Result<CommandResult, AgentError> {
     let (mut positional, requirements, provider_override) = parse_model_command_args(args)?;
-    if let Some(provider) = provider_override {
+    let known_providers = provider_slugs_for_config(&app.config);
+    if let Some(provider) = provider_override.as_deref() {
         if positional.is_empty() {
-            positional.push(provider);
+            positional.push(provider.to_string());
         } else {
-            let first = positional[0].clone();
-            let model_id = first
-                .split_once(':')
-                .map(|(_, rhs)| rhs.to_string())
-                .unwrap_or(first);
-            positional[0] = format!("{}:{}", provider, model_id.trim());
+            positional[0] =
+                apply_provider_override_to_model_arg(provider, &positional[0], &known_providers);
         }
     }
     let target = if positional.is_empty() {
         app.current_model.clone()
     } else {
-        normalize_model_target(&app.current_model, &positional[0])?
+        normalize_model_target_for_providers(
+            &app.current_model,
+            &positional[0],
+            &known_providers,
+            provider_override.as_deref(),
+        )
     };
     let (guarded, remap_note) =
         guard_provider_model_selection_for_config(&target, &app.config).await?;
@@ -429,7 +446,9 @@ fn parse_model_switch_request<S: AsRef<str>>(
     if trimmed.is_empty() {
         return ModelSwitchRequest::PickProviderThenModel;
     }
-    if trimmed.contains(':') {
+    if hermes_core::providers::split_qualified_provider_model(trimmed, known_providers, None)
+        .is_some()
+    {
         return ModelSwitchRequest::SetDirect(trimmed.to_string());
     }
     if known_providers
@@ -483,10 +502,29 @@ async fn guard_provider_model_selection_for_config(
     }
 
     let catalog = provider_model_ids_for_config(&provider, config).await;
+    let mut requested = model_id.trim().to_string();
+    // The OpenCode catalogue can lag behind the models the service accepts, and a
+    // close match is a different model, so an unlisted name is kept as it was typed.
+    if matches!(provider.as_str(), "opencode-go" | "opencode-zen") && !requested.is_empty() {
+        let listed = |id: &str| catalog.iter().any(|m| m.trim().eq_ignore_ascii_case(id));
+        if !listed(&requested) {
+            requested =
+                hermes_agent::model_normalize::normalize_model_for_provider(&requested, &provider);
+        }
+        if !listed(&requested) {
+            return Ok((
+                provider_model.to_string(),
+                Some(format!(
+                    "Note: `{}` was not found in the {provider} catalog. It may still work if the provider serves it. Use `/model {provider}` to pick a listed model.",
+                    model_id.trim()
+                )),
+            ));
+        }
+    }
     if catalog.is_empty() {
         return Ok((provider_model.to_string(), None));
     }
-    let Some(candidate) = resolve_catalog_model_candidate(model_id, &catalog) else {
+    let Some(candidate) = resolve_catalog_model_candidate(&requested, &catalog) else {
         return Err(AgentError::Config(format!(
             "Model '{}' is not available for provider '{}'. Close matches: (none). Use `/model {}` to pick a valid catalog entry.",
             model_id.trim(),
@@ -507,13 +545,25 @@ async fn guard_provider_model_selection_for_config(
     ))
 }
 
-fn normalize_model_target(current_model: &str, raw: &str) -> Result<String, AgentError> {
+fn normalize_model_target_for_providers<S: AsRef<str>>(
+    current_model: &str,
+    raw: &str,
+    known_providers: &[S],
+    explicit_provider: Option<&str>,
+) -> String {
     let trimmed = raw.trim();
-    if trimmed.contains(':') {
-        return normalize_provider_model(trimmed);
+    if hermes_core::providers::split_qualified_provider_model(
+        trimmed,
+        known_providers,
+        explicit_provider,
+    )
+    .is_some()
+    {
+        return trimmed.to_string();
     }
     let (provider, _) = split_provider_model(current_model);
-    normalize_provider_model(&format!("{}:{}", provider.trim(), trimmed))
+    let provider = provider.trim();
+    format!("{provider}:{trimmed}")
 }
 
 /// Run `curses_select` safely from both plain CLI and active TUI sessions.
@@ -650,6 +700,20 @@ async fn pick_model_for_provider(
     Ok(finalize_model_switch(app, &guarded, note, None, warning))
 }
 
+const HERMES_MODEL_WARNING: &str = "Nous Research Hermes 3 & 4 models are NOT agentic and are not designed for use with Reformed Agent. They lack the tool-calling capabilities required for agent workflows. Consider using an agentic model instead (Claude, GPT, Gemini, DeepSeek, etc.).";
+
+// Only the Nous Research chat families: a bare "hermes" also names local models
+// that can call tools, such as `hermes-brain:qwen3-14b-ctx16k`.
+static NOUS_HERMES_CHAT_MODEL: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+    Regex::new(r"(?i)(?:^|[/:])hermes[-_ ]?[34](?:[-_.:]|$)").expect("valid Hermes model pattern")
+});
+
+fn hermes_model_warning(model_id: &str) -> Option<&'static str> {
+    NOUS_HERMES_CHAT_MODEL
+        .is_match(model_id)
+        .then_some(HERMES_MODEL_WARNING)
+}
+
 fn finalize_model_switch(
     app: &mut App,
     guarded: &str,
@@ -664,6 +728,10 @@ fn finalize_model_switch(
     if let Some(n) = note {
         msg.push('\n');
         msg.push_str(&n);
+    }
+    if let Some(warning) = hermes_model_warning(split_provider_model(guarded).1) {
+        msg.push('\n');
+        msg.push_str(warning);
     }
     if let Some(req) = requirements {
         msg.push('\n');
@@ -682,7 +750,10 @@ fn finalize_model_switch(
     true
 }
 
-fn parse_failover_chain(raw: &str) -> Result<Vec<String>, AgentError> {
+fn parse_failover_chain_for_providers<S: AsRef<str>>(
+    raw: &str,
+    known_providers: &[S],
+) -> Result<Vec<String>, AgentError> {
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
     for token in raw.split(',') {
@@ -690,7 +761,7 @@ fn parse_failover_chain(raw: &str) -> Result<Vec<String>, AgentError> {
         if trimmed.is_empty() {
             continue;
         }
-        let normalized = normalize_provider_model(trimmed)?;
+        let normalized = normalize_provider_model_for_providers(trimmed, known_providers, None)?;
         let key = normalized.to_ascii_lowercase();
         if seen.insert(key) {
             out.push(normalized);
@@ -762,7 +833,8 @@ fn handle_model_failover_command(
                     )
                 })?
                 .trim();
-            let chain = parse_failover_chain(raw)?;
+            let known_providers = provider_slugs_for_config(&app.config);
+            let chain = parse_failover_chain_for_providers(raw, &known_providers)?;
             if chain.is_empty() {
                 return Err(AgentError::Config(
                     "Failover chain cannot be empty.".to_string(),

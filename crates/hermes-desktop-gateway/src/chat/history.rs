@@ -25,6 +25,10 @@ use super::{
     Chat, Handler, LiveSession, Reply, Request, RpcError, INVALID_PARAMS, SESSION_NOT_FOUND,
 };
 
+mod display_bounds;
+#[cfg(test)]
+mod display_bounds_tests;
+
 // Upstream's codes: 4006 no session id, 4007 no such session to resume, 4021 no title, 4022 a
 // title too long, 5000 the sessions database cannot be read on resume, 5007 a title cannot be
 // read or stored.
@@ -107,31 +111,66 @@ async fn saved_rows(chat: &Arc<Chat>, id: &str) -> Result<Vec<Value>, RpcError> 
     }
 }
 
+async fn saved_row_count(chat: &Chat, id: &str) -> Result<usize, RpcError> {
+    if !super::valid_session_id(id) {
+        return Err((RESUME_NOT_FOUND, "session not found".into()));
+    }
+    let lookup = id.to_string();
+    chat.with_store(move |store| store.chat_message_count(&lookup))
+        .await
+        .and_then(|read| read.map_err(|e| e.to_string()))
+        .map_err(|e| (RESUME_STORAGE, e))
+}
+
+async fn resolve_resume_session(
+    chat: &Arc<Chat>,
+    id: &str,
+    request: display_bounds::HistoryPageRequest,
+) -> Result<Arc<LiveSession>, RpcError> {
+    if let Some(session) = chat.lock_sessions().get(id).cloned() {
+        return Ok(session);
+    }
+    let count = saved_row_count(chat, id).await?;
+    // One made live during the read is taken as it is.
+    let mut sessions = chat.lock_sessions();
+    if let Some(session) = sessions.get(id) {
+        return Ok(Arc::clone(session));
+    }
+    if count == 0 {
+        return Err((RESUME_NOT_FOUND, "session not found".into()));
+    }
+    // A rejected cursor must not bring a saved session back to life.
+    request.end(count)?;
+    let session = chat.restore_session(id);
+    sessions.insert(id.to_owned(), Arc::clone(&session));
+    Ok(session)
+}
+
+/// Replaces each oversized inline image in a saved row's string `content` with a short notice,
+/// for the canonical wire's snapshot.
+pub(super) fn bound_inline_images(row: &mut Value) {
+    display_bounds::bound_row_content(row, display_bounds::DEFAULT_MAX_INLINE_IMAGE_BYTES);
+}
+
 /// Attaches the connection to a live session, or to one saved earlier, and answers with its
-/// saved messages (each with `text`, which the terminal UI reads, and `content`).
+/// saved messages (each with `text`, which the terminal UI reads, and `content`), oversized
+/// inline images replaced: all of them unless the client pages with `limit` or `before`.
 fn resume(req: Request) -> Reply {
     Box::pin(async move {
         let id = session_id(&req.params)?;
+        let page_request = display_bounds::parse_page_request(&req.params)?;
         // Nothing changes before the first wait, so a handler dropped there (a busy
         // connection's) leaves no subscription.
         tokio::task::yield_now().await;
-        let live = req.chat.lock_sessions().get(&id).cloned();
-        let session: Arc<LiveSession> = match live {
-            Some(session) => session,
-            None => {
-                // Not live: its saved rows decide whether it can be resumed.
-                let rows = saved_rows(&req.chat, &id).await?;
-                // One made live during the read is taken as it is.
-                let mut sessions = req.chat.lock_sessions();
-                if rows.is_empty() && !sessions.contains_key(&id) {
-                    return Err((RESUME_NOT_FOUND, "session not found".into()));
-                }
-                Arc::clone(
-                    sessions
-                        .entry(id.clone())
-                        .or_insert_with(|| req.chat.restore_session(&id)),
-                )
-            }
+        let session = resolve_resume_session(&req.chat, &id, page_request).await?;
+        // A turn can compress the history, even after a cold probe. Keep the cursor
+        // check and the subscribed read on the same side of that turn's save.
+        let publication = if page_request.before.is_some() {
+            let guard = session.publication.lock().await;
+            page_request.end(saved_row_count(&req.chat, &id).await?)?;
+            Some(guard)
+        } else {
+            None
         };
         // The session streams to this connection before the rows that answer are read, so a
         // turn that ends meanwhile, on this or another connection, is not lost: its last
@@ -139,25 +178,15 @@ fn resume(req: Request) -> Reply {
         // subscription stays on a failed read: the connection may have streamed it already.
         session.subscribe(req.conn.id, &req.conn.outbox);
         let rows = saved_rows(&req.chat, &id).await?;
+        drop(publication);
         let ((running, _, _), _) = session.status(&id);
-        let messages: Vec<Value> = rows
-            .into_iter()
-            .map(|mut row| {
-                row["text"] = row["content"].clone();
-                row
-            })
-            .collect();
-        Ok(json!({
-            "session_id": id,
-            "resumed": id,
-            "message_count": messages.len(),
-            "messages": messages,
-            "info": req.chat.session_info(),
-            "session_key": id,
-            "running": running,
-            "status": if running { "working" } else { "idle" },
-            "inflight": null,
-        }))
+        let page = display_bounds::build_resume_page(rows, page_request)?;
+        Ok(display_bounds::build_resume_reply(
+            &id,
+            page,
+            req.chat.session_info(),
+            running,
+        ))
     })
 }
 
@@ -239,6 +268,10 @@ fn clean_title(title: &str) -> Result<String, RpcError> {
     }
     Ok(cleaned)
 }
+
+#[cfg(test)]
+#[path = "cold_resume_tests.rs"]
+mod cold_resume_tests;
 
 #[cfg(test)]
 mod tests {

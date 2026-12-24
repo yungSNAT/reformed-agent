@@ -26,6 +26,10 @@ const BIN: &str = env!("CARGO_BIN_EXE_hermes-desktop-gateway");
 const KEY_ENV: &str = "DESKTOP_PROFILE_CHILDREN_TEST_KEY";
 /// A key only the parent has (the root's `.env`); no named profile sets it.
 const PARENT_KEY_ENV: &str = "DESKTOP_PROFILE_CHILDREN_PARENT_ONLY_KEY";
+/// How long these tests give a child to report ready, not the 20 seconds a parent gives. A
+/// freshly linked debug binary can take longer to launch the first time, when several start
+/// at once and real-time malware scanning reads each new executable before it runs.
+const CHILD_START: Duration = Duration::from_secs(120);
 
 type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
@@ -75,7 +79,11 @@ async fn start_at(limit: Option<usize>, at: &str) -> Started {
 /// As [`start_at`], with children running `program`.
 async fn start_running(limit: Option<usize>, at: &str, program: &Path) -> Started {
     // As the binary does: the child environment is taken before any configuration is loaded.
-    let children = limit.map(|limit| ChildGateways::new(program.to_path_buf()).with_limit(limit));
+    let children = limit.map(|limit| {
+        ChildGateways::new(program.to_path_buf())
+            .with_limit(limit)
+            .with_start_timeout(CHILD_START)
+    });
     let keys = Arc::new(Mutex::new(Vec::new()));
     let model_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let model_addr = model_listener.local_addr().unwrap();
@@ -502,27 +510,18 @@ async fn a_child_that_never_reports_ready_is_killed_and_reaped() {
     assert_gone(pid).await;
 }
 
-/// A child whose port refuses connections has lost its listener, even while its exit cannot be
-/// collected yet (a killed process whose last thread is still exiting): the next request
-/// replaces it instead of failing on the dead port.
+/// Runs a stub child whose first start announces `stub_port` and stays up until its input closes,
+/// whilst later starts `exec` the real gateway, and asserts the first turn succeeds after a single
+/// replacement. Shell builtins only: a child's `PATH` is not kept.
 #[cfg(unix)]
-#[tokio::test(flavor = "multi_thread")]
-async fn a_child_whose_port_refuses_is_replaced_before_the_request_fails() {
+async fn assert_stub_port_is_replaced(stub_port: u16) {
     use std::os::unix::fs::PermissionsExt;
     let scripts = tempfile::tempdir().unwrap();
-    // A connected client occupies its local port and refuses new connections to it.
-    let peer = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let socket = tokio::net::TcpStream::connect(peer.local_addr().unwrap())
-        .await
-        .unwrap();
-    let dead = socket.local_addr().unwrap().port();
     let mark = scripts.path().join("started");
     let program = scripts.path().join("child.sh");
-    // The first start reports a port nothing listens on and stays up until its input closes;
-    // later starts run the gateway. Shell builtins only: a child's PATH is not kept.
     let script = format!(
         "#!/bin/sh\nif [ ! -e '{mark}' ]; then\n  : > '{mark}'\n  \
-         echo 'HERMES_BACKEND_READY port={dead}'\n  while read -r _; do :; done\n  exit 0\nfi\n\
+         echo 'HERMES_BACKEND_READY port={stub_port}'\n  while read -r _; do :; done\n  exit 0\nfi\n\
          exec '{BIN}' \"$@\"\n",
         mark = mark.display()
     );
@@ -532,6 +531,36 @@ async fn a_child_whose_port_refuses_is_replaced_before_the_request_fails() {
     let mut client = connect(started.addr, Some("inbox")).await;
     client.turn(None).await;
     assert_eq!(*started.keys.lock().unwrap(), ["Bearer inbox-key"]);
+}
+
+/// A child whose port refuses connections has lost its listener, even while its exit cannot be
+/// collected yet (a killed process whose last thread is still exiting): the next request
+/// replaces it instead of failing on the dead port.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_child_whose_port_refuses_is_replaced_before_the_request_fails() {
+    // A connected client occupies its local port and refuses new connections to it.
+    let peer = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let socket = tokio::net::TcpStream::connect(peer.local_addr().unwrap())
+        .await
+        .unwrap();
+    let dead = socket.local_addr().unwrap().port();
+    assert_stub_port_is_replaced(dead).await;
+}
+
+/// A child that accepts the TCP connection and drops it before completing the WebSocket upgrade
+/// is replaced once before any RPC is sent.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_child_whose_handshake_closes_is_replaced_before_the_request_fails() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let closer = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        drop(stream);
+    });
+    assert_stub_port_is_replaced(port).await;
+    closer.await.unwrap();
 }
 
 #[cfg(target_os = "linux")]

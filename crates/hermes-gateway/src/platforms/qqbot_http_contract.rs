@@ -1,4 +1,5 @@
 use super::*;
+use crate::link_fallback_tests::check_link_fallback;
 use serde_json::json;
 use wiremock::matchers::{body_json, body_partial_json, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -174,6 +175,20 @@ async fn image_uploads_pass_file_info_and_a_rejected_media_message_falls_back() 
     assert_eq!(requests.len(), 6);
     let local_message: serde_json::Value = serde_json::from_slice(&requests[5].body).unwrap();
     assert!(local_message.get("content").is_none());
+}
+
+#[tokio::test]
+async fn an_image_that_may_have_arrived_is_not_repeated_as_a_link() {
+    let path = "/v2/users/u1/messages";
+    check_link_fallback(path, path, |server_url, proxy| {
+        let mut config = fixture_config();
+        config.proxy = proxy;
+        let mut adapter = QqBotAdapter::new(config).unwrap();
+        adapter.token_url = format!("{server_url}/token");
+        adapter.api_base = server_url;
+        adapter
+    })
+    .await;
 }
 
 #[test]

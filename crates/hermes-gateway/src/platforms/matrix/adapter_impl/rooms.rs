@@ -27,16 +27,13 @@ impl MatrixAdapter {
             .await
             .map_err(|e| GatewayError::ConnectionFailed(format!("Matrix join room failed: {e}")))?;
 
-        if !resp.status().is_success() {
-            let text = resp.text().await.unwrap_or_default();
-            return Err(GatewayError::ConnectionFailed(format!(
-                "Matrix join room error: {text}"
-            )));
-        }
-
-        let result: serde_json::Value = resp.json().await.map_err(|e| {
-            GatewayError::ConnectionFailed(format!("Matrix join parse failed: {e}"))
-        })?;
+        let result = read_matrix_json_response(
+            resp,
+            "Matrix join room error",
+            "Matrix join parse failed",
+            GatewayError::ConnectionFailed,
+        )
+        .await?;
 
         let joined_room = result
             .get("room_id")
@@ -52,6 +49,48 @@ impl MatrixAdapter {
         self.schedule_invite_join_with_timeout(invite, Duration::from_secs(45));
     }
 
+    async fn run_invite_join_task(
+        client: Client,
+        config: MatrixConfig,
+        room_id: String,
+        invite: MatrixInviteJoinRequest,
+        timeout: Duration,
+        pending: Arc<Mutex<HashSet<String>>>,
+    ) {
+        info!(room_id = %room_id, "Scheduling Matrix invite auto-join");
+        let join_result = tokio::time::timeout(
+            timeout,
+            Self::join_room_with_client(&client, &config, &room_id),
+        )
+        .await;
+
+        match join_result {
+            Ok(Ok(_joined_room)) if invite.is_direct => {
+                if let Some(inviter) = invite
+                    .inviter
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    if let Err(err) =
+                        Self::record_dm_room_with_client(&client, &config, &room_id, inviter).await
+                    {
+                        warn!(room_id = %room_id, inviter = %inviter, error = %err, "Matrix failed to record direct invite in m.direct");
+                    }
+                }
+            }
+            Ok(Ok(_joined_room)) => {}
+            Ok(Err(err)) => {
+                warn!(room_id = %room_id, error = %err, "Failed to auto-join Matrix invite");
+            }
+            Err(_) => {
+                warn!(room_id = %room_id, "Timed out auto-joining Matrix invite");
+            }
+        }
+
+        pending.lock_or_recover().remove(&room_id);
+    }
+
     fn schedule_invite_join_with_timeout(
         &self,
         invite: MatrixInviteJoinRequest,
@@ -63,9 +102,7 @@ impl MatrixAdapter {
         }
 
         {
-            let mut pending = self
-                .pending_invite_joins
-                .lock_or_recover();
+            let mut pending = self.pending_invite_joins.lock_or_recover();
             if !pending.insert(room_id.clone()) {
                 debug!(room_id = %room_id, "Matrix invite join already pending");
                 return;
@@ -75,50 +112,39 @@ impl MatrixAdapter {
         let pending = Arc::clone(&self.pending_invite_joins);
         let client = self.client.clone();
         let config = self.config.clone();
-        tokio::spawn(async move {
-            info!(room_id = %room_id, "Scheduling Matrix invite auto-join");
-            let join_result = tokio::time::timeout(
-                timeout,
-                Self::join_room_with_client(&client, &config, &room_id),
-            )
-            .await;
+        tokio::spawn(Self::run_invite_join_task(
+            client, config, room_id, invite, timeout, pending,
+        ));
+    }
 
-            match join_result {
-                Ok(Ok(_joined_room)) => {
-                    if invite.is_direct {
-                        if let Some(inviter) = invite
-                            .inviter
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                        {
-                            if let Err(err) = Self::record_dm_room_with_client(
-                                &client, &config, &room_id, inviter,
-                            )
-                            .await
-                            {
-                                warn!(
-                                    room_id = %room_id,
-                                    inviter = %inviter,
-                                    error = %err,
-                                    "Matrix failed to record direct invite in m.direct"
-                                );
-                            }
-                        }
-                    }
-                }
-                Ok(Err(err)) => {
-                    warn!(room_id = %room_id, error = %err, "Failed to auto-join Matrix invite");
-                }
-                Err(_) => {
-                    warn!(room_id = %room_id, "Timed out auto-joining Matrix invite");
-                }
-            }
-
-            pending
-                .lock_or_recover()
-                .remove(&room_id);
-        });
+    async fn fetch_direct_account_data(
+        client: &Client,
+        config: &MatrixConfig,
+        url: &str,
+    ) -> Result<serde_json::Map<String, serde_json::Value>, GatewayError> {
+        let resp = client
+            .get(url)
+            .header("Authorization", format!("Bearer {}", config.access_token))
+            .send()
+            .await
+            .map_err(|err| {
+                GatewayError::ConnectionFailed(format!("Matrix m.direct read failed: {err}"))
+            })?;
+        if resp.status().is_success() {
+            return read_bounded_json(resp, MATRIX_JSON_BODY_MAX_BYTES)
+                .await
+                .map_err(|err| {
+                    GatewayError::ConnectionFailed(format!("Matrix m.direct parse failed: {err}"))
+                });
+        }
+        if resp.status().as_u16() == 404 {
+            return Ok(serde_json::Map::new());
+        }
+        let status = resp.status();
+        let text = read_bounded_text(resp, MATRIX_ERROR_BODY_MAX_BYTES).await;
+        Err(GatewayError::ConnectionFailed(format!(
+            "Matrix m.direct read error ({status}): {text}"
+        )))
     }
 
     async fn record_dm_room_with_client(
@@ -133,41 +159,15 @@ impl MatrixAdapter {
             urlencoding::encode(&config.user_id)
         );
 
-        let mut account_data = match client
-            .get(&url)
-            .header("Authorization", format!("Bearer {}", config.access_token))
-            .send()
-            .await
-        {
-            Ok(resp) if resp.status().is_success() => resp
-                .json::<serde_json::Map<String, serde_json::Value>>()
-                .await
-                .unwrap_or_default(),
-            Ok(resp) if resp.status().as_u16() == 404 => serde_json::Map::new(),
-            Ok(resp) => {
-                let status = resp.status();
-                let text = resp.text().await.unwrap_or_default();
-                return Err(GatewayError::ConnectionFailed(format!(
-                    "Matrix m.direct read error ({status}): {text}"
-                )));
-            }
-            Err(err) => {
-                return Err(GatewayError::ConnectionFailed(format!(
-                    "Matrix m.direct read failed: {err}"
-                )));
-            }
+        let mut account_data = Self::fetch_direct_account_data(client, config, &url).await?;
+        let mut rooms = match account_data.remove(inviter) {
+            Some(serde_json::Value::Array(arr)) => arr,
+            _ => Vec::new(),
         };
-
-        let rooms = account_data
-            .entry(inviter.to_string())
-            .or_insert_with(|| serde_json::Value::Array(Vec::new()));
-        if !rooms.is_array() {
-            *rooms = serde_json::Value::Array(Vec::new());
-        }
-        let rooms = rooms.as_array_mut().expect("normalized array");
         if !rooms.iter().any(|room| room.as_str() == Some(room_id)) {
             rooms.push(serde_json::Value::String(room_id.to_string()));
         }
+        account_data.insert(inviter.to_string(), serde_json::Value::Array(rooms));
 
         let resp = client
             .put(&url)
@@ -180,17 +180,13 @@ impl MatrixAdapter {
             })?;
         if !resp.status().is_success() {
             let status = resp.status();
-            let text = resp.text().await.unwrap_or_default();
+            let text = read_bounded_text(resp, MATRIX_ERROR_BODY_MAX_BYTES).await;
             return Err(GatewayError::ConnectionFailed(format!(
                 "Matrix m.direct write error ({status}): {text}"
             )));
         }
 
-        info!(
-            room_id = %room_id,
-            inviter = %inviter,
-            "Recorded Matrix direct invite in m.direct"
-        );
+        info!(room_id = %room_id, inviter = %inviter, "Recorded Matrix direct invite in m.direct");
         Ok(())
     }
 
@@ -220,46 +216,18 @@ impl MatrixAdapter {
                 GatewayError::ConnectionFailed(format!("Matrix leave room failed: {e}"))
             })?;
 
-        if !resp.status().is_success() {
-            let text = resp.text().await.unwrap_or_default();
-            return Err(GatewayError::ConnectionFailed(format!(
-                "Matrix leave room error: {text}"
-            )));
-        }
+        check_matrix_status(
+            resp,
+            "Matrix leave room error",
+            GatewayError::ConnectionFailed,
+        )
+        .await?;
 
         info!(room_id, "Left room");
         Ok(())
     }
 
-    /// Get the list of members in a room.
-    pub async fn get_room_members(&self, room_id: &str) -> Result<Vec<RoomMember>, GatewayError> {
-        let url = format!(
-            "{}/_matrix/client/v3/rooms/{}/members",
-            self.config.homeserver_url, room_id
-        );
-
-        let resp = self
-            .client
-            .get(&url)
-            .header("Authorization", self.auth_header())
-            .send()
-            .await
-            .map_err(|e| {
-                GatewayError::ConnectionFailed(format!("Matrix get members failed: {e}"))
-            })?;
-
-        if !resp.status().is_success() {
-            let text = resp.text().await.unwrap_or_default();
-            return Err(GatewayError::ConnectionFailed(format!(
-                "Matrix get members error: {text}"
-            )));
-        }
-
-        let body: serde_json::Value = resp
-            .json()
-            .await
-            .map_err(|e| GatewayError::ConnectionFailed(format!("Matrix members parse: {e}")))?;
-
+    fn parse_room_members(body: &serde_json::Value) -> Vec<RoomMember> {
         let mut members = Vec::new();
         if let Some(chunks) = body.get("chunk").and_then(|v| v.as_array()) {
             for event in chunks {
@@ -286,7 +254,42 @@ impl MatrixAdapter {
                 });
             }
         }
+        members
+    }
 
+    async fn get_matrix_endpoint(
+        &self,
+        url: &str,
+        err_prefix: &str,
+    ) -> Result<reqwest::Response, GatewayError> {
+        self.client
+            .get(url)
+            .header("Authorization", self.auth_header())
+            .send()
+            .await
+            .map_err(|e| GatewayError::ConnectionFailed(format!("{err_prefix}: {e}")))
+    }
+
+    /// Get the list of members in a room.
+    pub async fn get_room_members(&self, room_id: &str) -> Result<Vec<RoomMember>, GatewayError> {
+        let url = format!(
+            "{}/_matrix/client/v3/rooms/{}/members",
+            self.config.homeserver_url, room_id
+        );
+
+        let resp = self
+            .get_matrix_endpoint(&url, "Matrix get members failed")
+            .await?;
+
+        let body = read_matrix_json_response(
+            resp,
+            "Matrix get members error",
+            "Matrix members parse",
+            GatewayError::ConnectionFailed,
+        )
+        .await?;
+
+        let members = Self::parse_room_members(&body);
         debug!(room_id, count = members.len(), "Fetched room members");
         Ok(members)
     }
@@ -386,27 +389,16 @@ impl MatrixAdapter {
         );
 
         let resp = self
-            .client
-            .get(&url)
-            .header("Authorization", self.auth_header())
-            .send()
-            .await
-            .map_err(|e| {
-                GatewayError::ConnectionFailed(format!("Matrix power levels failed: {e}"))
-            })?;
+            .get_matrix_endpoint(&url, "Matrix power levels failed")
+            .await?;
 
-        if !resp.status().is_success() {
-            let text = resp.text().await.unwrap_or_default();
-            return Err(GatewayError::ConnectionFailed(format!(
-                "Matrix power levels error: {text}"
-            )));
-        }
-
-        let body: serde_json::Value = resp.json().await.map_err(|e| {
-            GatewayError::ConnectionFailed(format!("Matrix power levels parse: {e}"))
-        })?;
-
-        Ok(body)
+        read_matrix_json_response(
+            resp,
+            "Matrix power levels error",
+            "Matrix power levels parse",
+            GatewayError::ConnectionFailed,
+        )
+        .await
     }
 
     /// Get the display name of a room.
@@ -417,27 +409,19 @@ impl MatrixAdapter {
         );
 
         let resp = self
-            .client
-            .get(&url)
-            .header("Authorization", self.auth_header())
-            .send()
-            .await
-            .map_err(|e| GatewayError::ConnectionFailed(format!("Matrix room name failed: {e}")))?;
+            .get_matrix_endpoint(&url, "Matrix room name failed")
+            .await?;
 
         if resp.status().as_u16() == 404 {
             return Ok(None);
         }
-        if !resp.status().is_success() {
-            let text = resp.text().await.unwrap_or_default();
-            return Err(GatewayError::ConnectionFailed(format!(
-                "Matrix room name error: {text}"
-            )));
-        }
-
-        let body: serde_json::Value = resp
-            .json()
-            .await
-            .map_err(|e| GatewayError::ConnectionFailed(format!("Matrix room name parse: {e}")))?;
+        let body = read_matrix_json_response(
+            resp,
+            "Matrix room name error",
+            "Matrix room name parse",
+            GatewayError::ConnectionFailed,
+        )
+        .await?;
 
         Ok(body.get("name").and_then(|v| v.as_str()).map(String::from))
     }

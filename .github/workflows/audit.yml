@@ -29,13 +29,18 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The audit reads Cargo.lock alone, so a manifest change without its
+      # The audit reads the lockfiles alone, so a manifest change without its
       # lockfile update would go unaudited. The runner's stable cargo does this
-      # check without installing the pinned toolchain.
-      - name: Cargo.lock matches the manifests
-        run: RUSTUP_TOOLCHAIN=stable cargo metadata --locked --format-version 1 > /dev/null
+      # check without installing the pinned toolchain. desktop/ is the shipped
+      # desktop app, a separate workspace with its own lockfile.
+      - name: Cargo.lock files match the manifests
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        run: |
+          cargo metadata --locked --format-version 1 > /dev/null
+          cargo metadata --locked --format-version 1 --manifest-path desktop/Cargo.toml > /dev/null
       - name: Install cargo-audit
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-audit@0.23.0
           fallback: none
@@ -43,29 +48,18 @@ jobs:
       # make rustup install a toolchain this job never uses.
       - name: cargo audit (push and PR)
         if: github.event_name != 'schedule'
-        run: cargo-audit audit --deny unsound --deny yanked
+        run: |
+          cargo-audit audit --deny unsound --deny yanked
+          cargo-audit audit --file desktop/Cargo.lock --deny unsound --deny yanked
       - name: cargo audit (scheduled)
         if: github.event_name == 'schedule'
-        run: cargo-audit audit --deny warnings
-      - name: Keep the 3 unmaintained D-Bus crates inside desktop accessibility
-        if: ${{ !cancelled() }}
-        shell: bash
-        env:
-          RUSTUP_TOOLCHAIN: stable
         run: |
-          # cargo-audit ignores IDs across the lockfile. Check both boundaries.
-          check_tree() {
-            cargo tree --locked --workspace --all-features --target all --color never --prefix none "$@" |
-              awk '$1 ~ /^(zbus_names|zvariant|zvariant_derive)$/ {
-                print "::error::Unexpected dependency on " $1 ". Check .cargo/audit.toml."
-                failed = 1
-              } END { exit failed }'
-          }
-          check_tree --exclude reformed-desktop
-          check_tree --prune accesskit_unix
+          cargo-audit audit --deny warnings
+          cargo-audit audit --file desktop/Cargo.lock --deny warnings
 
-  # Licence, source and yanked-crate policy from deny.toml. The runner's stable
-  # cargo reads the tree, so rust-toolchain.toml installs nothing here.
+  # Licence, source and yanked-crate policy from deny.toml and desktop/deny.toml.
+  # The runner's stable cargo reads the trees, so rust-toolchain.toml installs
+  # nothing here.
   deny:
     runs-on: ubuntu-latest
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
@@ -75,14 +69,16 @@ jobs:
         with:
           persist-credentials: false
       - name: Install cargo-deny
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-deny@0.22.3
           fallback: none
       - name: cargo deny check
         env:
           RUSTUP_TOOLCHAIN: stable
-        run: cargo-deny --locked check
+        run: |
+          cargo-deny --locked check
+          cargo-deny --manifest-path desktop/Cargo.toml --locked check
 
   # Fails a pull request that adds a dependency with a moderate or worse
   # advisory, using GitHub's dependency graph for all ecosystems in the repository.
@@ -109,14 +105,14 @@ jobs:
         with:
           persist-credentials: false
       - name: Install zizmor
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: zizmor@1.33.1
           fallback: none
       - name: zizmor
         env:
           GH_TOKEN: ${{ github.token }}
-        run: zizmor --no-progress --min-severity low .github/workflows
+        run: zizmor --no-progress --min-severity low .github/workflows tests/desktop-ui/action.yml
 
   npm:
     runs-on: ubuntu-latest
@@ -124,7 +120,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        dir: [ui-tui, website]
+        dir: [ui-tui, website, plugins/platforms/photon/sidecar, tests/desktop-ui]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -133,7 +129,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 26
+          node-version: ${{ matrix.dir == 'plugins/platforms/photon/sidecar' && '20.19.0' || '26' }}
       # npm ci refuses a package-lock.json out of step with package.json; the
       # dry run installs nothing.
       - name: package-lock.json matches package.json
@@ -166,3 +162,9 @@ jobs:
               process.exit(1);
             }
           ' "$RUNNER_TEMP/npm-audit.json"
+      - name: Check Photon metadata on its minimum supported Node.js
+        if: matrix.dir == 'plugins/platforms/photon/sidecar'
+        working-directory: ${{ matrix.dir }}
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          node --test metadata.test.mjs

@@ -6,15 +6,19 @@ type ToolStartCallback = Box<dyn Fn(&str, &serde_json::Value) + Send + Sync>;
 type ToolCompleteCallback = Box<dyn Fn(&str, &str) + Send + Sync>;
 
 fn resolve_cli_chat_provider_model(
-    config_model: Option<&str>,
+    config: &GatewayConfig,
     model_override: Option<&str>,
     provider_override: Option<&str>,
 ) -> Result<String, AgentError> {
-    resolve_cli_chat_provider_model_with(
-        config_model,
+    let configured_providers = provider_slugs_for_config(config);
+    resolve_cli_chat_provider_model_for_config_with(
+        config.model.as_deref(),
         model_override,
         provider_override,
-        normalize_provider_model,
+        &configured_providers,
+        |model| {
+            normalize_provider_model_for_providers(model, &configured_providers, provider_override)
+        },
     )
 }
 
@@ -142,6 +146,29 @@ pub async fn handle_cli_chat(
     provider_override: Option<String>,
     allow_tools_flag: bool,
 ) -> Result<Option<(i32, String)>, hermes_core::AgentError> {
+    handle_cli_chat_with_output(
+        query,
+        preload_skill,
+        yolo,
+        model_override,
+        provider_override,
+        allow_tools_flag,
+        crate::cli::QueryOutput::Text,
+    )
+    .await
+}
+
+/// Run a query with the selected stdout format and the usual exit codes.
+pub async fn handle_cli_chat_with_output(
+    query: Option<String>,
+    preload_skill: Option<String>,
+    yolo: bool,
+    model_override: Option<String>,
+    provider_override: Option<String>,
+    allow_tools_flag: bool,
+    format: crate::cli::QueryOutput,
+) -> Result<Option<(i32, String)>, hermes_core::AgentError> {
+    use crate::cli::QueryOutput;
     use crate::runtime_tool_wiring::{
         connect_configured_mcp_servers, register_cronjob_tool, wire_stdio_clarify_backend,
     };
@@ -151,11 +178,18 @@ pub async fn handle_cli_chat(
     use hermes_skills::{FileSkillStore, SkillManager};
     use hermes_tools::ToolRegistry;
 
+    let notice = |message: std::fmt::Arguments<'_>| {
+        if format == QueryOutput::Text {
+            println!("{message}");
+        } else {
+            eprintln!("{message}");
+        }
+    };
     if let Some(skill) = &preload_skill {
-        println!("[Preloading skill: {}]", skill);
+        notice(format_args!("[Preloading skill: {skill}]"));
     }
     if yolo {
-        println!("[YOLO mode: tool confirmations disabled]");
+        notice(format_args!("[YOLO mode: tool confirmations disabled]"));
     }
 
     let mut config =
@@ -174,14 +208,14 @@ pub async fn handle_cli_chat(
     let query_mode = query.is_some();
     let tools_enabled = query_mode_tools_enabled(query_mode, allow_tools_flag);
     if query_mode && !tools_enabled {
-        println!(
+        notice(format_args!(
             "[Query mode tools are disabled by {}=1. Unset it or pass --allow-tools to re-enable.]",
             QUERY_DISABLE_TOOLS_ENV_KEY
-        );
+        ));
     }
 
     let current_model = resolve_cli_chat_provider_model(
-        config.model.as_deref(),
+        &config,
         model_override.as_deref(),
         provider_override.as_deref(),
     )?;
@@ -227,8 +261,11 @@ pub async fn handle_cli_chat(
             cron_backend
         };
         register_cronjob_tool(&tool_registry, cron_backend);
-        let mut schemas =
-            hermes_tool_planning::resolve_platform_tool_schemas(&config, "cli", &tool_registry);
+        let mut schemas = hermes_tool_planning::resolve_query_tool_schemas(
+            &config,
+            &tool_registry,
+            query.as_deref(),
+        );
         crate::kanban::offer_kanban_worker_tools(&mut schemas, kanban_binding.as_ref());
         schemas
     } else {
@@ -273,22 +310,28 @@ pub async fn handle_cli_chat(
                     .ends_with(":dynamic");
             if !active_dynamic_selector {
                 if let Some(remediation) = query_mode_remediation_target(&active_model).await {
-                    println!(
+                    notice(format_args!(
                         "[Model remediation: {} -> {}. Close matches: {}]",
                         active_model,
                         remediation.next_model,
                         format_remediation_matches(&remediation.close_matches),
-                    );
+                    ));
                     active_model = remediation.next_model;
                 }
             }
+            let failure = Arc::new(std::sync::OnceLock::new());
+            let callbacks = match format {
+                QueryOutput::Text => build_query_callbacks(),
+                QueryOutput::Json => Default::default(),
+                QueryOutput::Ndjson => query_output::tool_events(Arc::clone(&failure)),
+            };
             let outcome = match run_noninteractive_query(
                 &config,
                 &active_model,
                 &q,
                 Arc::clone(&agent_tool_registry),
                 tool_schemas,
-                build_query_callbacks(),
+                callbacks,
                 crate::app::build_provider,
             )
             .await
@@ -307,7 +350,15 @@ pub async fn handle_cli_chat(
                     ));
                 }
             };
-            println!("{}", outcome.reply);
+            let stop = run_limit_stop(run_limits, &outcome.result);
+            let written = if format == QueryOutput::Text {
+                println!("{}", outcome.reply);
+                Ok(())
+            } else if let Some(err) = failure.get() {
+                Err(std::io::Error::new(err.kind(), err.to_string()))
+            } else {
+                query_output::write_result(&outcome, stop.as_ref().map_or(0, |s| s.0))
+            };
             // Scripts parse one-shot stdout and exit codes, so a failed save
             // only warns on stderr, and a failed warning is ignored.
             let warning = match crate::app::save_oneshot_session(
@@ -328,7 +379,8 @@ pub async fn handle_cli_chat(
                 use std::io::Write as _;
                 let _ = writeln!(std::io::stderr(), "{warning}");
             }
-            return Ok(run_limit_stop(run_limits, &outcome.result));
+            written?;
+            return Ok(stop);
         }
         None => {
             println!("Starting interactive chat session...");
@@ -512,6 +564,39 @@ fn confirm_pristine_skill_removal_from(reader: &mut impl std::io::BufRead, count
         return false;
     }
     matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+}
+
+/// The folder of skill `name`, which may include its category.
+///
+/// # Errors
+///
+/// Returns an error when `name` could point at the skills folder itself or outside it, or at a
+/// hidden folder such as `.hub`.
+fn skill_dir_to_remove(
+    skills_dir: &Path,
+    name: &str,
+) -> Result<std::path::PathBuf, hermes_core::AgentError> {
+    let target = skills_dir.join(name);
+    // Outside Windows a folder may keep an old name such as `essay.`, which must stay removable.
+    let named = name.split('/').all(|part| {
+        !part.is_empty()
+            && !part.starts_with('.')
+            && (cfg!(unix) || skill_snapshot::is_safe_segment(part))
+    });
+    // Removing a skill through a linked category would delete from the folder it links to.
+    let linked = target
+        .ancestors()
+        .skip(1)
+        .take_while(|dir| *dir != skills_dir)
+        .any(Path::is_symlink);
+    if named && !linked {
+        Ok(target)
+    } else {
+        Err(hermes_core::AgentError::Config(format!(
+            "Invalid skill name {name:?}: use a folder inside {} that is not hidden or behind a link",
+            skills_dir.display()
+        )))
+    }
 }
 
 pub async fn handle_cli_skills(
@@ -718,7 +803,7 @@ pub async fn handle_cli_skills(
                     "Missing skill name. Usage: hermes skills reset <name>".into(),
                 )
             })?;
-            let target = skills_dir.join(&skill_name);
+            let target = skill_dir_to_remove(&skills_dir, &skill_name)?;
             if target.exists() {
                 tokio::fs::remove_dir_all(&target).await.map_err(|e| {
                     hermes_core::AgentError::Io(format!("Failed to remove skill dir: {}", e))
@@ -811,7 +896,7 @@ pub async fn handle_cli_skills(
                     "Missing skill name. Usage: hermes skills uninstall <name>".into(),
                 )
             })?;
-            let target = skills_dir.join(&skill_name);
+            let target = skill_dir_to_remove(&skills_dir, &skill_name)?;
             if target.exists() {
                 tokio::fs::remove_dir_all(&target).await.map_err(|e| {
                     hermes_core::AgentError::Io(format!("Failed to remove skill: {}", e))
@@ -925,6 +1010,9 @@ fn package_skill_tarball_into<W: std::io::Write>(
 
 #[path = "command_cli_chat_skills/search.rs"]
 mod skill_search;
+
+#[path = "command_cli_chat_skills/snapshot_ops.rs"]
+mod skill_snapshot;
 
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "command_cli_chat_skills_coverage_gen.rs"]
@@ -1131,8 +1219,13 @@ mod cli_chat_skills_extra_tests {
         )
         .await
         .is_err());
-        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed = tokio::net::TcpSocket::new_v4().expect("socket");
+        closed
+            .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+            .expect("bind");
         let proxy = format!("http://{}", closed.local_addr().unwrap());
+        // macOS drops, not refuses, a connection to a port that is not listening.
+        #[cfg(target_os = "macos")]
         drop(closed);
         std::env::set_var("HTTPS_PROXY", &proxy);
         std::env::remove_var("NO_PROXY");
@@ -1241,6 +1334,62 @@ mod cli_chat_skills_extra_tests {
         )
         .await
         .is_err());
+        let outside = home.join("outside");
+        let nested = skills_dir.join("writing/essay");
+        tokio::fs::create_dir_all(outside.join("essay"))
+            .await
+            .unwrap();
+        #[cfg(unix)]
+        tokio::fs::symlink(&outside, skills_dir.join("linked"))
+            .await
+            .unwrap();
+        tokio::fs::create_dir_all(&nested).await.unwrap();
+        for action in ["reset", "uninstall"] {
+            for name in [
+                "",
+                "..",
+                "../outside",
+                "writing/../..",
+                ".hub",
+                #[cfg(unix)]
+                "linked/essay",
+                outside.to_str().unwrap(),
+            ] {
+                let err = handle_cli_skills(
+                    Some(action.into()),
+                    Some(name.into()),
+                    None,
+                    false,
+                    false,
+                    false,
+                )
+                .await
+                .unwrap_err();
+                assert!(err.to_string().contains("Invalid skill name"), "{err}");
+            }
+        }
+        assert!(tokio::fs::try_exists(outside.join("essay")).await.unwrap());
+        assert!(tokio::fs::try_exists(&nested).await.unwrap());
+        for name in [
+            "writing/essay",
+            #[cfg(unix)]
+            "essay.",
+        ] {
+            let folder = skills_dir.join(name);
+            tokio::fs::create_dir_all(&folder).await.unwrap();
+            handle_cli_skills(
+                Some("uninstall".into()),
+                Some(name.into()),
+                None,
+                false,
+                false,
+                false,
+            )
+            .await
+            .unwrap();
+            assert!(!tokio::fs::try_exists(&folder).await.unwrap(), "{name}");
+        }
+
         std::fs::remove_dir_all(&skills_dir).unwrap();
         std::fs::write(&skills_dir, "blocked").unwrap();
         assert!(handle_cli_skills(

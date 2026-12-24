@@ -18,7 +18,8 @@
 //! process, and a record is dropped once [`MAX_SEND_ATTEMPTS`] attempts have
 //! been recorded. Delivery is at least once, never exactly once: a process that
 //! stops after a send but before the record is deleted sends it again on the
-//! next start within the cap. None is lost short of the cap.
+//! next start within the cap. None is lost short of the cap, except that a reply
+//! whose failed send may have delivered it is dropped, so that it never repeats.
 //!
 //! On Unix the records, lock file, and their folders are created private and
 //! fail closed on permission errors (`0o700` dirs, `0o600` files). Elsewhere

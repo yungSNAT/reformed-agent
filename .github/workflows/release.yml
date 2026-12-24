@@ -12,7 +12,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - .github/workflows/release.yml
-      - crates/hermes-parity-tools/**
+      - crates/hermes-parity-tools/src/release_secret_scan.rs
       - Cross.toml
       - scripts/install.sh
       - scripts/install.ps1
@@ -20,8 +20,12 @@ on:
       - scripts/smoke-linux-package.sh
       - scripts/generate-homebrew-formula.sh
       - scripts/mcpb-launcher.sh
+      - desktop/icons/**
       - packaging/desktop/**
       - packaging/mcpb/**
+      - desktop/Cargo.toml
+      - desktop/Cargo.lock
+      - desktop/tauri.conf.json
       - server.json
       - docker/Dockerfile.release
 
@@ -136,7 +140,7 @@ jobs:
           cargo cyclonedx --manifest-path crates/hermes-cli/Cargo.toml --format json --override-filename release-sbom
           cp crates/hermes-cli/release-sbom.json release-sbom.cdx.json
           test -s release-sbom.cdx.json
-          cargo cyclonedx --manifest-path crates/reformed-desktop/Cargo.toml --format json --override-filename release-desktop-only-sbom
+          cargo cyclonedx --manifest-path desktop/Cargo.toml --format json --override-filename release-desktop-only-sbom
           python3 - <<'PY'
           import copy, json
 
@@ -200,7 +204,7 @@ jobs:
 
           with open("crates/hermes-cli/release-sbom.json", encoding="utf-8") as f:
               cli = json.load(f)
-          with open("crates/reformed-desktop/release-desktop-only-sbom.json", encoding="utf-8") as f:
+          with open("desktop/release-desktop-only-sbom.json", encoding="utf-8") as f:
               desk = json.load(f)
 
           desktop_sbom = merge_sbom(desk, cli)
@@ -424,14 +428,23 @@ jobs:
           - runner: windows-latest
             platform: windows
             artifact: reformed-desktop-windows-x86_64.msi
+            upload-name: release-desktop-windows-x86_64
           - runner: macos-latest
             platform: macos
+            lipo-arch: arm64
             artifact: reformed-desktop-macos-aarch64.dmg
+            upload-name: release-desktop-macos-aarch64
+          - runner: macos-15-intel
+            platform: macos
+            lipo-arch: x86_64
+            artifact: reformed-desktop-macos-x86_64.dmg
+            upload-name: release-desktop-macos-x86_64
           # Build and smoke-test on 24.04. A newer runner can silently raise
           # the AppImage's glibc requirement for the desktop or bundled engine.
           - runner: ubuntu-24.04
             platform: linux
             artifact: reformed-desktop-linux-x86_64.AppImage
+            upload-name: release-desktop-linux-x86_64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 75
     steps:
@@ -445,13 +458,13 @@ jobs:
         if: matrix.platform == 'linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libegl1-mesa-dev libgl1-mesa-dev xvfb libegl1 libgl1-mesa-dri libxkbcommon-x11-0 mesa-vulkan-drivers
+          sudo apt-get install -y -qq --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev pkg-config xvfb
       - name: Build release desktop and engine binaries
         if: matrix.platform != 'windows'
         env:
           AWS_LC_SYS_PREBUILT_NASM: "1"
         run: |
-          cargo build --locked --release -p reformed-desktop --bin reformed-desktop
+          cargo build --locked --release --manifest-path desktop/Cargo.toml
           cargo build --locked --release -p hermes-cli --bin reformed
       - name: Package and smoke Windows MSI (WiX 6.0.2)
         if: matrix.platform == 'windows'
@@ -469,8 +482,10 @@ jobs:
           }
           # The explicit target scopes the static CRT to the shipped binaries.
           $target = 'x86_64-pc-windows-msvc'
-          cargo build --locked --release --target $target -p reformed-desktop --bin reformed-desktop -p hermes-cli --bin reformed
-          if ($LASTEXITCODE -ne 0) { throw "Windows build failed ($LASTEXITCODE)" }
+          cargo build --locked --release --target $target --manifest-path desktop/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { throw "Windows desktop build failed ($LASTEXITCODE)" }
+          cargo build --locked --release --target $target -p hermes-cli --bin reformed
+          if ($LASTEXITCODE -ne 0) { throw "Windows engine build failed ($LASTEXITCODE)" }
           $wixDir = Join-Path $env:RUNNER_TEMP 'wix-tools'
           $nugetCfg = Join-Path $env:RUNNER_TEMP 'wix-nuget.config'
           $nugetXml = '<?xml version="1.0" encoding="utf-8"?><configuration><packageSources><clear /><add key="nuget.org" value="https://api.nuget.org/v3/index.json" /></packageSources></configuration>'
@@ -484,8 +499,11 @@ jobs:
           $tools = @(& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe')
           $dumpbin = $tools[0]
           if ($LASTEXITCODE -ne 0 -or !$dumpbin) { throw "Cannot find MSVC dumpbin" }
-          foreach ($file in 'reformed-desktop.exe', 'reformed.exe') {
-            $exe = "target\$target\release\$file"
+          $desktopExe = "desktop\target\$target\release\reformed-desktop.exe"
+          $desktopBytes = (Get-Item -LiteralPath $desktopExe).Length
+          if ($desktopBytes -ge 8MB) { throw "reformed-desktop.exe is $desktopBytes bytes; the limit is under 8 MiB" }
+          foreach ($exe in $desktopExe, "target\$target\release\reformed.exe") {
+            $file = Split-Path -Leaf $exe
             $imports = & $dumpbin /NOLOGO /DEPENDENTS $exe
             if ($LASTEXITCODE -ne 0) { throw "Cannot inspect $file" }
             $runtime = $imports -match '^\s*(?:vcruntime|msvcp|msvcr|concrt|vcomp)\d+\w*\.dll\s*$'
@@ -493,6 +511,10 @@ jobs:
             Copy-Item -LiteralPath $exe -Destination stage-win
           }
           Copy-Item LICENSE, NOTICE, UPSTREAM_ATTRIBUTION.md stage-win\
+          if (-not (Test-Path -LiteralPath 'desktop\icons\icon.ico') -or (Get-Item -LiteralPath 'desktop\icons\icon.ico').Length -le 0) {
+            throw "Missing or empty Windows icon: desktop\icons\icon.ico"
+          }
+          Copy-Item -LiteralPath 'desktop\icons\icon.ico' -Destination 'stage-win\icon.ico'
           & $wixExe build packaging\desktop\windows\reformed-desktop.wxs `
             -arch x64 `
             -d "Version=$ver" `
@@ -507,6 +529,24 @@ jobs:
           foreach ($f in @('reformed-desktop.exe', 'reformed.exe', 'LICENSE', 'NOTICE', 'UPSTREAM_ATTRIBUTION.md')) {
             if (-not (Test-Path (Join-Path $installDir $f))) { throw "Missing installed file: $f" }
           }
+          $startMenuDir = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'Reformed Agent Desktop'
+          $startMenuLnk = Join-Path $startMenuDir 'Reformed Agent Desktop.lnk'
+          $desktopLnk = Join-Path ([Environment]::GetFolderPath('CommonDesktopDirectory')) 'Reformed Agent Desktop.lnk'
+          $wsh = New-Object -ComObject WScript.Shell
+          $installer = New-Object -ComObject WindowsInstaller.Installer
+          $expectedExe = Join-Path $installDir 'reformed-desktop.exe'
+          foreach ($lnk in @($startMenuLnk, $desktopLnk)) {
+            if (-not (Test-Path -LiteralPath $lnk)) { throw "Missing installed shortcut: $lnk" }
+            $sc = $wsh.CreateShortcut($lnk)
+            # Advertised shortcuts identify an MSI component rather than a literal executable path.
+            $target = $installer.ShortcutTarget($lnk)
+            if (!$target -or $target.StringData(2) -ne 'MainFeature') { throw "Unexpected shortcut feature: $lnk" }
+            $exe = $installer.ComponentPath($target.StringData(1), $target.StringData(3))
+            if ($exe -ne $expectedExe) { throw "Unexpected shortcut target for ${lnk}: $exe" }
+            if ("$($sc.WorkingDirectory)".TrimEnd('\') -ne $installDir.TrimEnd('\')) {
+              throw "Unexpected shortcut working directory for ${lnk}: $($sc.WorkingDirectory)"
+            }
+          }
           $env:HERMES_HOME = Join-Path $env:RUNNER_TEMP 'desktop-smoke-home'
           $deskVer = & (Join-Path $installDir 'reformed-desktop.exe') --version
           if ($LASTEXITCODE -ne 0 -or $deskVer -notmatch [regex]::Escape($ver)) { throw "Unexpected desktop version: $deskVer" }
@@ -517,11 +557,15 @@ jobs:
           foreach ($f in @('reformed-desktop.exe', 'reformed.exe', 'LICENSE', 'NOTICE', 'UPSTREAM_ATTRIBUTION.md')) {
             if (Test-Path (Join-Path $installDir $f)) { throw "Uninstall left $f behind" }
           }
+          foreach ($leftover in @($startMenuLnk, $desktopLnk, $startMenuDir)) {
+            if (Test-Path -LiteralPath $leftover) { throw "Uninstall left shortcut artifact behind: $leftover" }
+          }
       - name: Package and smoke macOS DMG (hdiutil)
         if: matrix.platform == 'macos'
         env:
           VERSION: ${{ needs.qualify.outputs.version }}
           ARTIFACT: ${{ matrix.artifact }}
+          LIPO_ARCH: ${{ matrix.lipo-arch }}
         run: |
           ver="${VERSION#v}"
           if [[ ! "${ver}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -530,9 +574,11 @@ jobs:
           fi
           app="dmg-root/Reformed Agent Desktop.app"
           mkdir -p "${app}/Contents/MacOS" "${app}/Contents/Resources" dist
-          cp target/release/reformed-desktop "${app}/Contents/MacOS/reformed-desktop"
+          cp desktop/target/release/reformed-desktop "${app}/Contents/MacOS/reformed-desktop"
           cp target/release/reformed "${app}/Contents/MacOS/reformed"
           cp LICENSE NOTICE UPSTREAM_ATTRIBUTION.md "${app}/Contents/Resources/"
+          test -s desktop/icons/icon.icns
+          cp desktop/icons/icon.icns "${app}/Contents/Resources/icon.icns"
           chmod 0755 "${app}/Contents/MacOS/reformed-desktop" "${app}/Contents/MacOS/reformed"
           sed "s/@VERSION@/${ver}/g" packaging/desktop/macos/Info.plist.in > "${app}/Contents/Info.plist"
           plutil -lint "${app}/Contents/Info.plist"
@@ -545,15 +591,28 @@ jobs:
           trap 'hdiutil detach "${mnt}" -quiet || true' EXIT
           mounted_app="${mnt}/Reformed Agent Desktop.app"
           plutil -lint "${mounted_app}/Contents/Info.plist"
+          test -n "${LIPO_ARCH}"
           for bin in reformed-desktop reformed; do
-            lipo -archs "${mounted_app}/Contents/MacOS/${bin}" | grep -Fw arm64
+            test "$(lipo -archs "${mounted_app}/Contents/MacOS/${bin}")" = "${LIPO_ARCH}"
           done
-          for doc in LICENSE NOTICE UPSTREAM_ATTRIBUTION.md; do
-            test -s "${mounted_app}/Contents/Resources/${doc}"
+          for res in LICENSE NOTICE UPSTREAM_ATTRIBUTION.md icon.icns; do
+            test -s "${mounted_app}/Contents/Resources/${res}"
           done
           HERMES_HOME="${RUNNER_TEMP}/desktop-smoke-home" "${mounted_app}/Contents/MacOS/reformed-desktop" --version | grep -F "${ver}"
           HERMES_HOME="${RUNNER_TEMP}/desktop-smoke-home" "${mounted_app}/Contents/MacOS/reformed" --version | grep -F "${ver}"
-          HERMES_HOME="${RUNNER_TEMP}/desktop-smoke-home" "${mounted_app}/Contents/MacOS/reformed-desktop" --exit-after-first-frame
+      # Its own step, so a web view that never reports a frame fails in minutes
+      # rather than holding the job to its limit.
+      - name: Smoke the DMG app's first frame
+        if: matrix.platform == 'macos'
+        timeout-minutes: 3
+        env:
+          ARTIFACT: ${{ matrix.artifact }}
+        run: |
+          mnt="${RUNNER_TEMP}/dmg-first-frame"
+          mkdir -p "${mnt}"
+          hdiutil attach -readonly -nobrowse -mountpoint "${mnt}" "dist/${ARTIFACT}"
+          trap 'hdiutil detach "${mnt}" -quiet || true' EXIT
+          HERMES_HOME="${RUNNER_TEMP}/desktop-smoke-home" "${mnt}/Reformed Agent Desktop.app/Contents/MacOS/reformed-desktop" --exit-after-first-frame
       - name: Package and smoke Linux AppImage (appimagetool 1.9.1 + pinned runtime 20251108)
         if: matrix.platform == 'linux'
         env:
@@ -581,7 +640,7 @@ jobs:
             "https://github.com/AppImage/type2-runtime/releases/download/${APPIMAGE_RUNTIME_VERSION}/runtime-x86_64"
           echo "${APPIMAGE_RUNTIME_SHA256}  ${runtime}" | sha256sum --check --strict -
           mkdir -p AppDir/usr/bin AppDir/usr/share/doc/reformed-desktop dist
-          cp target/release/reformed-desktop AppDir/usr/bin/reformed-desktop
+          cp desktop/target/release/reformed-desktop AppDir/usr/bin/reformed-desktop
           cp target/release/reformed AppDir/usr/bin/reformed
           cp LICENSE NOTICE UPSTREAM_ATTRIBUTION.md AppDir/usr/share/doc/reformed-desktop/
           chmod 0755 AppDir/usr/bin/reformed-desktop AppDir/usr/bin/reformed
@@ -618,7 +677,7 @@ jobs:
       - name: Upload desktop package artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-desktop-${{ matrix.platform }}
+          name: ${{ matrix.upload-name }}
           if-no-files-found: error
           path: dist/${{ matrix.artifact }}
 
@@ -732,6 +791,7 @@ jobs:
           for expected in \
             reformed-desktop-windows-x86_64.msi \
             reformed-desktop-macos-aarch64.dmg \
+            reformed-desktop-macos-x86_64.dmg \
             reformed-desktop-linux-x86_64.AppImage; do
             if [ ! -f "dist/${expected}" ] || [ ! -s "dist/${expected}" ]; then
               echo "::error::Expected non-empty desktop package dist/${expected} is missing."
@@ -739,8 +799,8 @@ jobs:
             fi
           done
           count="$(find dist -maxdepth 1 \( -name '*.msi' -o -name '*.dmg' -o -name '*.AppImage' \) | wc -l)"
-          if [ "${count}" -ne 3 ]; then
-            echo "::error::Expected exactly 3 desktop packages, found ${count}."
+          if [ "${count}" -ne 4 ]; then
+            echo "::error::Expected exactly 4 desktop packages, found ${count}."
             exit 1
           fi
           cp scripts/install.sh scripts/install.ps1 Formula/reformed-agent.rb security/release-sbom.cdx.json security/release-desktop-sbom.cdx.json security/release-desktop-appimage-sbom.cdx.json dist/
@@ -1117,7 +1177,7 @@ jobs:
           name: signed-release
           path: dist
       - name: Publish release assets
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           fail_on_unmatched_files: true
           files: dist/*

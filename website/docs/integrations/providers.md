@@ -94,7 +94,6 @@ need to install `gemini-cli` or register your own GCP OAuth client.
 |---|---|
 | Personal Google account, want free tier | Nothing — sign in, start chatting |
 | Workspace / Standard / Enterprise account | Set `HERMES_GEMINI_PROJECT_ID` or `GOOGLE_CLOUD_PROJECT` to your GCP project ID |
-| VPC-SC-protected org | Hermes detects `SECURITY_POLICY_VIOLATED` and forces `standard-tier` automatically |
 
 Free tier auto-provisions a Google-managed project on first use. No GCP setup required.
 
@@ -495,6 +494,25 @@ These OpenAI-compatible providers are built in. They have not yet been tested ag
 - **CoreWeave Inference** bundles no model list: `hermes model` shows the models your account lists, or asks for a model ID.
 - **Together AI** lists only chat models.
 - **Reka** lists only models that can run an agent: tool support and at least 64,000 tokens of context. Reasoning effort is sent as a top-level `reasoning_effort`; turning reasoning off sends `none`, and `ultra` sends `max`. A model whose listing declares no reasoning levels is sent no reasoning effort.
+
+### bf16.ai
+
+Uncensored open-weight models and smart routers via [bf16.ai](https://bf16.ai/docs) — OpenAI-compatible API, 1M context windows, tool calling, and API key authentication (`--provider bf16`, aliases `bf16.ai`, `bf16-ai`).
+
+```bash
+# bf16.ai
+hermes chat --provider bf16 --model deepseek/deepseek-v4.1-flash-uncensored
+# Requires: BF16_API_KEY in ~/.hermes/.env
+```
+
+Or set it permanently in `config.yaml`:
+```yaml
+model:
+  provider: "bf16"
+  default: "deepseek/deepseek-v4.1-flash-uncensored"
+```
+
+The base URL can be overridden with `BF16_BASE_URL` (default: `https://api.bf16.ai/v1`). Built-in curated models include `deepseek/deepseek-v4.1-flash-uncensored`, `deepseek/deepseek-v4.1-flash-uncensored-fast`, `qwen/qwen4-35b-a3b-uncensored`, `zai-org/glm-5.3-flash-uncensored`, `zai-org/glm-5.3-uncensored`, `moonshotai/kimi-k3.1-pro-uncensored`, and smart routing aliases (`bf16/auto`, `bf16/auto:fast`, `bf16/auto:coding`, `bf16/auto:reasoning`).
 
 ### GMI Cloud
 

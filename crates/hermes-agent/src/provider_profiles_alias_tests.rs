@@ -1,16 +1,16 @@
 use super::{
     canonical_store_provider_id, normalize_runtime_provider_name, provider_base_url_from_env,
-    CANONICAL_STORE_PROVIDER_IDS,
+    provider_default_base_url, CANONICAL_STORE_PROVIDER_IDS, GEMINI_OPENAI_BASE_URL,
 };
 use hermes_core::providers::{canonical_provider_id, OAUTH_CAPABLE_PROVIDERS};
 
-struct ScopedEnv {
+pub(super) struct ScopedEnv {
     key: &'static str,
     previous: Option<std::ffi::OsString>,
 }
 
 impl ScopedEnv {
-    fn set(key: &'static str, value: &str) -> Self {
+    pub(super) fn set(key: &'static str, value: &str) -> Self {
         let previous = std::env::var_os(key);
         std::env::set_var(key, value);
         Self { key, previous }
@@ -67,6 +67,9 @@ fn canonical_store_provider_id_rejects_non_oauth_and_profile_only_spellings() {
         (" QWEN ", "qwen"),
         ("alibaba", "qwen"),
         ("alibaba-coding-plan", "qwen"),
+        ("moonshot", "kimi"),
+        ("kimi-coding", "kimi"),
+        ("kimi-coding-cn", "kimi"),
         ("gemini", "gemini"),
         (" Gemini ", "gemini"),
         ("google", "gemini"),
@@ -167,12 +170,20 @@ fn provider_base_url_from_env_separates_gemini_oauth_and_api_key_aliases() {
     let _blank_api = ScopedEnv::set("GEMINI_BASE_URL", "\t");
     for raw in ["gemini", "google"] {
         assert_eq!(provider_base_url_from_env(raw), None, "{raw}");
+        assert_eq!(
+            provider_default_base_url(raw),
+            Some(GEMINI_OPENAI_BASE_URL),
+            "{raw}"
+        );
     }
 }
 
 #[test]
 fn catalogue_plugin_providers_resolve_endpoints_and_base_url_overrides() {
-    use super::{provider_default_base_url, COREWEAVE_BASE_URL, REKA_BASE_URL, TOGETHER_BASE_URL};
+    use super::{
+        provider_default_base_url, BF16_BASE_URL, COREWEAVE_BASE_URL, REKA_BASE_URL,
+        TOGETHER_BASE_URL,
+    };
     for (raw, canonical, default_url) in [
         ("coreweave", "coreweave", COREWEAVE_BASE_URL),
         ("together", "together", TOGETHER_BASE_URL),
@@ -180,17 +191,28 @@ fn catalogue_plugin_providers_resolve_endpoints_and_base_url_overrides() {
         (" TogetherAI ", "together", TOGETHER_BASE_URL),
         ("reka", "reka", REKA_BASE_URL),
         ("reka-ai", "reka", REKA_BASE_URL),
+        ("bf16", "bf16", BF16_BASE_URL),
+        ("bf16.ai", "bf16", BF16_BASE_URL),
+        (" BF16-AI ", "bf16", BF16_BASE_URL),
     ] {
         assert_eq!(normalize_runtime_provider_name(raw), canonical, "{raw}");
         assert_eq!(provider_default_base_url(raw), Some(default_url), "{raw}");
     }
     // Read under the lock, assert after releasing it, so a failure cannot
     // poison the lock for other tests.
-    let raws = ["together", "togetherai", "reka-ai", "coreweave"];
+    let raws = [
+        "together",
+        "togetherai",
+        "reka-ai",
+        "bf16",
+        "bf16.ai",
+        "coreweave",
+    ];
     let read = {
         let _lock = crate::agent_loop::tests::env_test_lock();
         let _together = ScopedEnv::set("TOGETHER_BASE_URL", " https://together.example/v1 ");
         let _reka = ScopedEnv::set("REKA_BASE_URL", "https://reka.example/v1");
+        let _bf16 = ScopedEnv::set("BF16_BASE_URL", " https://bf16.example/v1 ");
         raws.map(provider_base_url_from_env)
     };
     assert_eq!(
@@ -199,6 +221,8 @@ fn catalogue_plugin_providers_resolve_endpoints_and_base_url_overrides() {
             Some("https://together.example/v1".to_string()),
             Some("https://together.example/v1".to_string()),
             Some("https://reka.example/v1".to_string()),
+            Some("https://bf16.example/v1".to_string()),
+            Some("https://bf16.example/v1".to_string()),
             // Upstream's CoreWeave profile declares no base URL variable.
             None,
         ]

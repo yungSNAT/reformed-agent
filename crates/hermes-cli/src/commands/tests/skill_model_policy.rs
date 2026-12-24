@@ -688,6 +688,104 @@ llm_providers:
     }
 
     #[tokio::test]
+    async fn model_switch_command_accepts_and_saves_an_unlisted_codex_model() {
+        let _lock = test_env_lock::lock_async().await;
+        let tmp = tempdir().expect("tempdir");
+        let _home_guard = TempHomeGuard::new(tmp.path());
+        let _catalog_guard = EnvVarGuard::remove("HERMES_MODEL_CATALOG_GUARD");
+        let mut app = build_test_app_with_stream(tmp.path()).await;
+        app.current_model = "openai-codex:gpt-5.4".to_string();
+
+        handle_model_command(&mut app, &["gpt-5.3-codex-spark"])
+            .await
+            .expect("model switch");
+
+        let out = latest_ui_assistant_text(&app);
+        assert!(
+            out.contains("Model switched to: openai-codex:gpt-5.3-codex-spark"),
+            "{out}"
+        );
+        assert!(
+            out.contains("soft-accepted unlisted Codex model `gpt-5.3-codex-spark`"),
+            "{out}"
+        );
+        assert_eq!(app.current_model, "openai-codex:gpt-5.3-codex-spark");
+        let saved = hermes_config::load_user_config_file(&app.state_root.join("config.yaml"))
+            .expect("load saved config");
+        assert_eq!(
+            saved.model.as_deref(),
+            Some("openai-codex:gpt-5.3-codex-spark")
+        );
+    }
+
+    #[test]
+    fn hermes_warning_covers_only_the_nous_hermes_3_and_4_models() {
+        for model in [
+            "NousResearch/Hermes-3-Llama-3.1-70B",
+            "NousResearch/Hermes-3-Llama-3.1-405B",
+            "hermes-3",
+            "Hermes-3",
+            "hermes-4",
+            "hermes-4-405b",
+            "hermes_4_70b",
+            "openrouter/hermes3:70b",
+            "openrouter/nousresearch/hermes-4-405b",
+            "NousResearch/Hermes3",
+            "hermes-3.1",
+        ] {
+            assert_eq!(
+                hermes_model_warning(model),
+                Some(HERMES_MODEL_WARNING),
+                "{model}"
+            );
+        }
+        for model in [
+            "hermes-brain:qwen3-14b-ctx16k",
+            "hermes-30b",
+            "qwen3:14b",
+            "claude-opus-4-6",
+            "",
+        ] {
+            assert_eq!(hermes_model_warning(model), None, "{model}");
+        }
+    }
+
+    #[tokio::test]
+    async fn model_switch_command_warns_about_a_nous_hermes_chat_model() {
+        let _lock = test_env_lock::lock_async().await;
+        let tmp = tempdir().expect("tempdir");
+        let _home_guard = TempHomeGuard::new(tmp.path());
+        let mut app = build_test_app_with_stream(tmp.path()).await;
+        // The provider's own name must not trigger the warning.
+        Arc::make_mut(&mut app.config).llm_providers.insert(
+            "hermes-4".to_string(),
+            LlmProviderConfig {
+                models: vec![
+                    "NousResearch/Hermes-4-405B".to_string(),
+                    "deepseek-chat".to_string(),
+                ],
+                discover_models: false,
+                ..LlmProviderConfig::default()
+            },
+        );
+
+        for (model, warns) in [
+            ("NousResearch/Hermes-4-405B", true),
+            ("deepseek-chat", false),
+        ] {
+            handle_model_command(&mut app, &[model, "--provider", "hermes-4"])
+                .await
+                .expect("model switch");
+            let out = latest_ui_assistant_text(&app);
+            assert!(
+                out.contains(&format!("Model switched to: hermes-4:{model}")),
+                "{out}"
+            );
+            assert_eq!(out.contains(HERMES_MODEL_WARNING), warns, "{out}");
+        }
+    }
+
+    #[tokio::test]
     async fn model_switch_command_failure_does_not_commit_or_claim_success() {
         let _lock = test_env_lock::lock_async().await;
         let tmp = tempdir().expect("tempdir");
@@ -942,6 +1040,95 @@ llm_providers:
             .is_some_and(|text| text.contains("Model catalog guard remapped")));
     }
 
+    #[tokio::test]
+    async fn guard_keeps_an_unlisted_opencode_model_instead_of_a_close_match() {
+        let _lock = test_env_lock::lock_async().await;
+        let _catalog_guard = EnvVarGuard::remove("HERMES_MODEL_CATALOG_GUARD");
+        let mut cfg = GatewayConfig::default();
+        for provider in ["opencode-go", "opencode-zen"] {
+            cfg.llm_providers.insert(
+                provider.to_string(),
+                LlmProviderConfig {
+                    models: vec!["kimi-k2.5".to_string(), "claude-opus-4-6".to_string()],
+                    discover_models: false,
+                    ..LlmProviderConfig::default()
+                },
+            );
+        }
+
+        for provider in ["opencode-go", "opencode-zen"] {
+            let listed = format!("{provider}:kimi-k2.5");
+            let accepted = guard_provider_model_selection_for_config(&listed, &cfg)
+                .await
+                .expect("listed model");
+            assert_eq!(accepted, (listed, None));
+            let unlisted = format!("{provider}:kimi-k2.5-turbo");
+            let (kept, note) = guard_provider_model_selection_for_config(&unlisted, &cfg)
+                .await
+                .expect("unlisted model");
+            assert_eq!(kept, unlisted);
+            let note = note.expect("unlisted note");
+            assert!(note.contains("`kimi-k2.5-turbo` was not found"), "{note}");
+        }
+
+        // Another spelling of a listed model still resolves to that model.
+        for (typed, expected) in [
+            ("opencode-go:opencode-go/kimi-k2.5", "opencode-go:kimi-k2.5"),
+            (
+                "opencode-go:moonshotai/kimi-k2.5",
+                "opencode-go:kimi-k2.5",
+            ),
+            (
+                "opencode-zen:moonshotai/kimi-k2.5",
+                "opencode-zen:kimi-k2.5",
+            ),
+            (
+                "opencode-zen:claude-opus-4.6",
+                "opencode-zen:claude-opus-4-6",
+            ),
+        ] {
+            let (resolved, _) = guard_provider_model_selection_for_config(typed, &cfg)
+                .await
+                .expect("respelled model");
+            assert_eq!(resolved, expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn opencode_go_switches_and_saves_with_only_the_built_in_catalogue() {
+        if !crate::isolated_test_profile::enter(
+            "commands::tests::skill_model_policy::opencode_go_switches_and_saves_with_only_the_built_in_catalogue",
+        ) {
+            return;
+        }
+        let home = hermes_config::hermes_home();
+        std::env::set_var("HTTP_PROXY", "http://127.0.0.1:9");
+        std::env::set_var("HTTPS_PROXY", "http://127.0.0.1:9");
+        // No models.dev rows for OpenCode, so only the built-in list can answer.
+        hermes_intelligence::models_dev::default_client().seed_cache(serde_json::json!({
+            "fixture": {"models": {}}
+        }));
+        let mut app = build_test_app_with_stream(&home).await;
+        let listed = crate::model_switch::provider_curated_models("opencode-go")[0];
+
+        for (model, has_note) in [(listed, false), ("some-brand-new-model", true)] {
+            handle_model_command(&mut app, &[model, "--provider", "opencode-go"])
+                .await
+                .expect("model switch");
+            let selected = format!("opencode-go:{model}");
+            let out = latest_ui_assistant_text(&app);
+            assert!(
+                out.contains(&format!("Model switched to: {selected}\n")),
+                "{out}"
+            );
+            assert_eq!(out.contains("was not found in the"), has_note, "{out}");
+            assert_eq!(app.current_model, selected);
+            let saved = hermes_config::load_user_config_file(&app.state_root.join("config.yaml"))
+                .expect("load saved config");
+            assert_eq!(saved.model, Some(selected));
+        }
+    }
+
     #[test]
     fn parse_model_switch_request_accepts_direct_provider_model() {
         let providers = vec!["openai", "nous", "anthropic"];
@@ -961,16 +1148,118 @@ llm_providers:
 
     #[test]
     fn normalize_model_target_uses_current_provider_for_bare_model() {
-        let normalized = normalize_model_target("nous:moonshotai/kimi-k2.6", "openai/gpt-5.5")
-            .expect("normalize");
+        let normalized = normalize_model_target_for_providers(
+            "nous:moonshotai/kimi-k2.6",
+            "openai/gpt-5.5",
+            &[] as &[&str],
+            None,
+        );
         assert_eq!(normalized, "nous:openai/gpt-5.5");
     }
 
     #[test]
     fn normalize_model_target_keeps_explicit_provider_model() {
-        let normalized = normalize_model_target("nous:moonshotai/kimi-k2.6", "openai:gpt-5.4")
-            .expect("normalize");
+        let normalized = normalize_model_target_for_providers(
+            "nous:moonshotai/kimi-k2.6",
+            "openai:gpt-5.4",
+            &[] as &[&str],
+            None,
+        );
         assert_eq!(normalized, "openai:gpt-5.4");
+    }
+
+    #[test]
+    fn colon_bearing_bf16_models_are_preserved_by_model_target_and_provider_override() {
+        let providers = vec![
+            "openai".to_string(),
+            "bf16".to_string(),
+            "custom-gw".to_string(),
+        ];
+        for model in ["bf16/auto:fast", "bf16/auto:coding", "bf16/auto:reasoning"] {
+            assert_eq!(
+                parse_model_switch_request(&[model], &providers),
+                ModelSwitchRequest::SetDirect(model.to_string())
+            );
+            assert_eq!(
+                apply_provider_override_to_model_arg("bf16", model, &providers),
+                format!("bf16:{model}")
+            );
+            assert_eq!(
+                normalize_model_target_for_providers(
+                    "bf16:bf16/auto",
+                    model,
+                    &[] as &[&str],
+                    None,
+                ),
+                format!("bf16:{model}")
+            );
+        }
+        assert_eq!(
+            apply_provider_override_to_model_arg("bf16", "bf16:bf16/auto:fast", &providers),
+            "bf16:bf16/auto:fast"
+        );
+        assert_eq!(
+            apply_provider_override_to_model_arg("bf16", "bf16.ai:bf16/auto:fast", &providers),
+            "bf16:bf16/auto:fast"
+        );
+        assert_eq!(
+            apply_provider_override_to_model_arg("bf16", "openai:gpt-4o", &providers),
+            "bf16:gpt-4o"
+        );
+        assert_eq!(
+            normalize_model_target_for_providers(
+                "openai:gpt-4o",
+                "custom-gw:bf16/auto:fast",
+                &providers,
+                None,
+            ),
+            "custom-gw:bf16/auto:fast"
+        );
+    }
+
+    #[tokio::test]
+    async fn model_and_explain_commands_support_bf16_colon_bearing_models() {
+        let _lock = test_env_lock::lock_async().await;
+        let tmp = tempdir().expect("tempdir");
+        let _home_guard = TempHomeGuard::new(tmp.path());
+        let _env = test_env_lock::EnvGuard::capture(&["BF16_API_KEY", "BF16_BASE_URL"]);
+        std::env::set_var("BF16_API_KEY", "bf16-test-token");
+        std::env::remove_var("BF16_BASE_URL");
+
+        let mut app = build_test_app_with_stream(tmp.path()).await;
+        app.current_model = "bf16:bf16/auto".to_string();
+
+        handle_model_command(&mut app, &["--provider", "bf16", "bf16/auto:fast"])
+            .await
+            .expect("/model --provider bf16 bf16/auto:fast");
+        assert_eq!(app.current_model, "bf16:bf16/auto:fast");
+
+        handle_model_command(&mut app, &["bf16/auto:coding"])
+            .await
+            .expect("/model bf16/auto:coding");
+        assert_eq!(app.current_model, "bf16:bf16/auto:coding");
+
+        handle_model_explain_command(&mut app, &["--provider", "bf16", "bf16/auto:fast"], false)
+            .await
+            .expect("/model explain --provider bf16 bf16/auto:fast");
+        let fast_report = latest_ui_assistant_text(&app);
+        assert!(fast_report.contains("target: bf16:bf16/auto:fast"), "{fast_report}");
+        assert!(fast_report.contains("provider: bf16"), "{fast_report}");
+        assert!(fast_report.contains("vision: true"), "{fast_report}");
+        assert!(fast_report.contains("reasoning: true"), "{fast_report}");
+        assert!(fast_report.contains("context_window: 1048576"), "{fast_report}");
+
+        handle_model_explain_command(
+            &mut app,
+            &["--provider", "bf16", "zai-org/glm-5.3-uncensored"],
+            false,
+        )
+        .await
+        .expect("/model explain glm-5.3-uncensored");
+        let glm_report = latest_ui_assistant_text(&app);
+        assert!(glm_report.contains("vision: false"), "{glm_report}");
+        assert!(glm_report.contains("reasoning: true"), "{glm_report}");
+        assert!(glm_report.contains("context_window: 1048576"), "{glm_report}");
     }
 
     #[test]

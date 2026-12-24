@@ -24,7 +24,7 @@ use hermes_intelligence::anthropic_adapter::{
 };
 use hermes_intelligence::supports_vision;
 
-use crate::sse_buffer::SseEvents;
+use crate::sse_buffer::{read_bounded_error_body, SseEvents, MAX_ERROR_BODY_BYTES};
 
 use hermes_core::{
     AgentError, FunctionCall, FunctionCallDelta, LlmProvider, LlmResponse, Message, MessageRole,
@@ -37,6 +37,7 @@ use crate::rate_limit::RateLimitTracker;
 use crate::tool_call_args::arguments_value_to_string;
 
 mod redirect_guard;
+mod strict_tool_call;
 pub(crate) use redirect_guard::{format_reqwest_error, CROSS_ORIGIN_REDIRECT_ERR_LOWER};
 
 struct ChatRequestParams<'a> {
@@ -157,6 +158,22 @@ fn provider_http_client_builder(
     builder
 }
 
+pub(crate) fn cached_provider_http_client(
+    slot: &Mutex<Option<Client>>,
+    request_timeout: Option<Duration>,
+    policy: HttpTransportPolicy,
+) -> Client {
+    let mut guard = slot
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard
+        .get_or_insert_with(|| {
+            build_provider_http_client_with_policy(request_timeout, policy)
+                .expect("provider HTTP client")
+        })
+        .clone()
+}
+
 #[cfg(test)]
 fn http_client_with_idle_timeout(request_timeout: Option<Duration>, idle: Duration) -> Client {
     provider_http_client_builder(request_timeout, idle)
@@ -210,17 +227,24 @@ pub fn openai_codex_provider_with_timeout(
         .with_model(model)
         .with_base_url(base_url.as_str())
         .with_optional_request_timeout_seconds(request_timeout_seconds);
-    if is_codex_cloudflare_base_url(base_url.as_str()) {
+    if is_chatgpt_codex_base_url(base_url.as_str()) {
         provider = provider.with_headers(codex_cloudflare_headers(Some(api_key.as_str())));
     }
     provider
 }
 
-fn is_codex_cloudflare_base_url(base_url: &str) -> bool {
-    base_url
-        .trim()
-        .to_ascii_lowercase()
-        .contains("chatgpt.com/backend-api/codex")
+pub(crate) fn is_chatgpt_codex_base_url(base_url: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(base_url.trim()) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    if !host.eq_ignore_ascii_case("chatgpt.com") {
+        return false;
+    }
+    let path = parsed.path().to_ascii_lowercase();
+    path == "/backend-api/codex" || path.starts_with("/backend-api/codex/")
 }
 
 pub fn codex_chatgpt_account_id(token: &str) -> Option<String> {
@@ -264,8 +288,13 @@ pub fn resolve_openai_chatgpt_dynamic_wire_model(requested_model: &str, api_key:
 }
 
 fn is_native_openai_base_url(base_url: &str) -> bool {
-    let base_url = base_url.trim().to_ascii_lowercase();
-    base_url.contains("api.openai.com") || base_url.contains("chatgpt.com/backend-api/codex")
+    if is_chatgpt_codex_base_url(base_url) {
+        return true;
+    }
+    url::Url::parse(base_url.trim())
+        .ok()
+        .and_then(|parsed| parsed.host_str().map(str::to_owned))
+        .is_some_and(|host| host.eq_ignore_ascii_case("api.openai.com"))
 }
 
 fn resolve_openai_compatible_dynamic_wire_model(
@@ -403,6 +432,12 @@ mod generic_redirect_tests;
 
 #[cfg(test)]
 mod codex_redirect_tests;
+
+#[cfg(test)]
+mod forwarding_tests;
+
+#[cfg(test)]
+mod native_url_tests;
 
 #[cfg(test)]
 mod coverage_extra {

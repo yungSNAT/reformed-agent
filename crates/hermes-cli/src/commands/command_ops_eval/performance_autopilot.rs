@@ -22,51 +22,8 @@ async fn run_autopilot_probe_command_with_timeout(
     max_tail: usize,
     timeout: Duration,
 ) -> serde_json::Value {
-    let started = jiff::Timestamp::now();
-    let mut child = tokio::process::Command::new("bash");
-    child
-        .arg("-lc")
-        .arg(command)
-        .current_dir(cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .suppress_windows_console()
-        .kill_on_drop(true);
-    let output = tokio::time::timeout(timeout, child.output()).await;
-    let finished = jiff::Timestamp::now();
-    match output {
-        Ok(Ok(output)) => serde_json::json!({
-            "command": command,
-            "exit_code": output.status.code().unwrap_or(-1),
-            "ok": output.status.success(),
-            "started_at": hermes_core::time::rfc3339(started),
-            "finished_at": hermes_core::time::rfc3339(finished),
-            "duration_ms": finished.duration_since(started).as_millis().max(0),
-            "stdout_tail": tail_chars(&String::from_utf8_lossy(&output.stdout), max_tail),
-            "stderr_tail": tail_chars(&String::from_utf8_lossy(&output.stderr), max_tail),
-        }),
-        Ok(Err(err)) => serde_json::json!({
-            "command": command,
-            "exit_code": -1,
-            "ok": false,
-            "started_at": hermes_core::time::rfc3339(started),
-            "finished_at": hermes_core::time::rfc3339(finished),
-            "duration_ms": finished.duration_since(started).as_millis().max(0),
-            "stdout_tail": "",
-            "stderr_tail": format!("spawn failed: {err}"),
-        }),
-        Err(_) => serde_json::json!({
-            "command": command,
-            "exit_code": -1,
-            "ok": false,
-            "started_at": hermes_core::time::rfc3339(started),
-            "finished_at": hermes_core::time::rfc3339(finished),
-            "duration_ms": finished.duration_since(started).as_millis().max(0),
-            "stdout_tail": "",
-            "stderr_tail": format!("timed out after {}ms", timeout.as_millis()),
-        }),
-    }
+    let shell = hermes_tools::tools::code_execution::host_bash;
+    run_autopilot_probe_with_shell(command, cwd, max_tail, timeout, shell).await
 }
 
 fn autopilot_native_section_from_report(
@@ -116,7 +73,7 @@ async fn contextlattice_preflight_section_with_client<E: std::fmt::Display>(
         Err(err) => {
             let finished = jiff::Timestamp::now();
             return serde_json::json!({
-                "command": format!("GET {base}/health + POST {base}/memory/search"),
+                "command": format!("GET {0}/health + POST {0}/memory/search", hermes_core::redact_base_url(&base)),
                 "exit_code": -1,
                 "ok": false,
                 "started_at": hermes_core::time::rfc3339(started),
@@ -142,13 +99,13 @@ async fn contextlattice_preflight_section_with_client<E: std::fmt::Display>(
             Err(err) => (
                 false,
                 serde_json::json!({}),
-                vec![format!("health_json_parse_failed: {err}")],
+                vec![format!("health_json_parse_failed: {}", err.without_url())],
             ),
         },
         Err(err) => (
             false,
             serde_json::json!({}),
-            vec![format!("health_request_failed: {err}")],
+            vec![format!("health_request_failed: {}", err.without_url())],
         ),
     };
 
@@ -168,12 +125,12 @@ async fn contextlattice_preflight_section_with_client<E: std::fmt::Display>(
         Ok(resp) => match resp.json::<serde_json::Value>().await {
             Ok(value) => value,
             Err(err) => {
-                warnings.push(format!("search_json_parse_failed: {err}"));
+                warnings.push(format!("search_json_parse_failed: {}", err.without_url()));
                 serde_json::json!({})
             }
         },
         Err(err) => {
-            warnings.push(format!("search_request_failed: {err}"));
+            warnings.push(format!("search_request_failed: {}", err.without_url()));
             serde_json::json!({})
         }
     };
@@ -207,7 +164,7 @@ async fn contextlattice_preflight_section_with_client<E: std::fmt::Display>(
         serde_json::to_string_pretty(&payload).unwrap_or_else(|_| payload.to_string());
     let finished = jiff::Timestamp::now();
     serde_json::json!({
-        "command": format!("GET {base}/health + POST {base}/memory/search"),
+        "command": format!("GET {0}/health + POST {0}/memory/search", hermes_core::redact_base_url(&base)),
         "exit_code": if health_ok && !degraded { 0 } else { 1 },
         "ok": health_ok && !degraded,
         "started_at": hermes_core::time::rfc3339(started),

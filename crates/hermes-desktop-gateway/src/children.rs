@@ -75,6 +75,28 @@ const ALLOWED_ENV: [&str; 25] = [
 ];
 const ALLOWED_ENV_PREFIXES: [&str; 2] = ["LC_", "XDG_"];
 
+/// Whether a child keeps the variable `name`. Windows ignores the case of a name, and how it is
+/// spelt depends on what started this process: `Path` from Explorer, `SYSTEMROOT` from an MSYS
+/// shell. Without `SystemRoot` a Windows child cannot open a socket.
+fn allowed_env_for(name: &str, ignore_case: bool) -> bool {
+    let same = |a: &str, b: &str| {
+        if ignore_case {
+            a.eq_ignore_ascii_case(b)
+        } else {
+            a == b
+        }
+    };
+    ALLOWED_ENV.iter().any(|allowed| same(allowed, name))
+        || ALLOWED_ENV_PREFIXES.iter().any(|prefix| {
+            name.get(..prefix.len())
+                .is_some_and(|start| same(prefix, start))
+        })
+}
+
+fn allowed_env(name: &str) -> bool {
+    allowed_env_for(name, cfg!(windows))
+}
+
 /// The header a parent's dial names its client's [`Origin`] in; a child (`--child`) trusts it
 /// on a dial with its private token, so a forwarded request keeps the client's restrictions.
 pub(crate) const CHILD_ORIGIN_HEADER: &str = "x-hermes-child-origin";
@@ -116,12 +138,7 @@ impl ChildGateways {
     /// Children run `program`, this crate's binary.
     pub fn new(program: PathBuf) -> Self {
         let env = std::env::vars_os()
-            .filter(|(name, _)| {
-                name.to_str().is_some_and(|name| {
-                    ALLOWED_ENV.contains(&name)
-                        || ALLOWED_ENV_PREFIXES.iter().any(|p| name.starts_with(p))
-                })
-            })
+            .filter(|(name, _)| name.to_str().is_some_and(allowed_env))
             .collect();
         Self {
             program,
@@ -296,8 +313,10 @@ impl Children {
         Ok(lease)
     }
 
-    /// Replaces the child behind `lease` when it still holds the lease's port: nothing listens
-    /// there, so it serves no one, even while its exit cannot be collected yet.
+    /// Replaces the child behind `lease` when it still holds the lease's port, after a
+    /// pre-upgrade connect or handshake drop left no link established (for example, a killed
+    /// child whose last thread is still closing its listener and cannot be collected by
+    /// `try_wait` yet).
     async fn replace(self: &Arc<Self>, lease: &mut Lease) -> Result<(), String> {
         let home = self.home_of(&lease.name).ok_or("the profile is gone")?;
         // A live lease keeps its entry: only entries with no lease are evicted or swept.
@@ -512,12 +531,32 @@ pub(crate) fn child_host_read(headers: &axum::http::HeaderMap) -> bool {
         .is_some_and(|v| v.as_bytes() == b"1")
 }
 
+/// Whether a dial error means the child's listener died before completing the WebSocket
+/// handshake (before any RPC was sent): for example, a killed multi-threaded child whose
+/// thread group leader is already a zombie whilst a sibling thread finishes closing its
+/// listening socket. Never matches HTTP refusals or live protocol errors.
+fn is_dead_child_dial_error(err: &tungstenite::Error) -> bool {
+    match err {
+        tungstenite::Error::Io(e) => matches!(
+            e.kind(),
+            std::io::ErrorKind::ConnectionRefused
+                | std::io::ErrorKind::ConnectionReset
+                | std::io::ErrorKind::BrokenPipe
+        ),
+        tungstenite::Error::Protocol(tungstenite::error::ProtocolError::HandshakeIncomplete) => {
+            true
+        }
+        _ => false,
+    }
+}
+
 impl Link {
     /// Dials the leased child on the client's wire, as the client's origin, and starts copying
-    /// its events to `conn`. A child whose port refuses the connection is replaced once.
+    /// its events to `conn`. A child whose listener died before completing the WebSocket
+    /// handshake is replaced once before any RPC is sent.
     async fn dial(mut lease: Lease, conn: &Conn) -> Result<Self, String> {
         let socket = match Self::connect(&lease, conn).await {
-            Err(tungstenite::Error::Io(e)) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
+            Err(err) if is_dead_child_dial_error(&err) => {
                 Arc::clone(&lease.children).replace(&mut lease).await?;
                 Self::connect(&lease, conn).await
             }
@@ -767,6 +806,41 @@ impl Forwards {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_child_keeps_only_allowed_variables_and_on_windows_whatever_their_case() {
+        use super::{allowed_env, allowed_env_for};
+        for name in [
+            "PATH",
+            "SystemRoot",
+            "http_proxy",
+            "LC_ALL",
+            "XDG_CONFIG_HOME",
+        ] {
+            assert!(allowed_env(name), "{name}");
+            assert!(allowed_env_for(name, false), "{name}");
+            assert!(allowed_env_for(name, true), "{name}");
+        }
+        for name in [
+            "OPENAI_API_KEY",
+            "HERMES_HOME",
+            "LC",
+            "XDG",
+            "PATHS",
+            "\u{e9}LC_ALL",
+            "aa\u{e9}",
+            "aaa\u{e9}",
+        ] {
+            assert!(!allowed_env(name), "{name}");
+            assert!(!allowed_env_for(name, false), "{name}");
+            assert!(!allowed_env_for(name, true), "{name}");
+        }
+        for name in ["Path", "SYSTEMROOT", "WINDIR", "lc_all", "Xdg_Data_Home"] {
+            assert!(allowed_env_for(name, true), "{name}");
+            assert!(!allowed_env_for(name, false), "{name}");
+            assert_eq!(allowed_env(name), cfg!(windows), "{name}");
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -1267,5 +1341,72 @@ mod tests {
         })
         .await;
         assert!(link.to_child.is_closed());
+    }
+
+    #[test]
+    fn dead_child_dial_errors_are_distinguished_from_live_refusals() {
+        use std::io::ErrorKind;
+        use tungstenite::error::ProtocolError;
+
+        for kind in [
+            ErrorKind::ConnectionRefused,
+            ErrorKind::ConnectionReset,
+            ErrorKind::BrokenPipe,
+        ] {
+            let err = tungstenite::Error::Io(std::io::Error::from(kind));
+            assert!(is_dead_child_dial_error(&err), "{kind:?}");
+        }
+        assert!(is_dead_child_dial_error(&tungstenite::Error::Protocol(
+            ProtocolError::HandshakeIncomplete
+        )));
+
+        for kind in [
+            ErrorKind::ConnectionAborted,
+            ErrorKind::UnexpectedEof,
+            ErrorKind::TimedOut,
+            ErrorKind::PermissionDenied,
+            ErrorKind::Other,
+        ] {
+            let err = tungstenite::Error::Io(std::io::Error::from(kind));
+            assert!(!is_dead_child_dial_error(&err), "{kind:?}");
+        }
+        assert!(!is_dead_child_dial_error(&tungstenite::Error::Protocol(
+            ProtocolError::ResetWithoutClosingHandshake
+        )));
+        assert!(!is_dead_child_dial_error(
+            &tungstenite::Error::ConnectionClosed
+        ));
+        let refused = tungstenite::http::Response::builder()
+            .status(401)
+            .body(None)
+            .unwrap();
+        assert!(!is_dead_child_dial_error(&tungstenite::Error::Http(
+            Box::new(refused)
+        )));
+    }
+
+    #[tokio::test]
+    async fn a_live_http_refusal_on_dial_fails_without_replacing_the_child() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf).await;
+            stream
+                .write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n")
+                .await
+                .unwrap();
+            let _ = stream.shutdown().await;
+        });
+        let (outbox, _events) = mpsc::unbounded_channel();
+        let err = Link::dial(lease_at(port), &Conn::new(1, outbox, false))
+            .await
+            .err()
+            .expect("HTTP 401 dial must fail");
+        assert!(err.contains("401"), "unexpected dial error: {err}");
+        within("refusing server to finish", server).await.unwrap();
     }
 }

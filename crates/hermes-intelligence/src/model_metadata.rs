@@ -143,6 +143,15 @@ static DEFAULT_CONTEXT_LENGTHS: &[(&str, u64)] = &[
     ("glm5.3-flash", 1_048_576),
     ("deepseek41-flash", 1_048_576),
     ("qwen3.6-27b", 262_144),
+    // bf16.ai's uncensored models and smart routers (1M context window).
+    // Full ids, so the shorter `deepseek`, `qwen`, `glm` and `kimi` family rows do not win.
+    ("deepseek/deepseek-v4.1-flash-uncensored", 1_048_576),
+    ("deepseek/deepseek-v4.1-flash-uncensored-fast", 1_048_576),
+    ("qwen/qwen4-35b-a3b-uncensored", 1_048_576),
+    ("zai-org/glm-5.3-flash-uncensored", 1_048_576),
+    ("zai-org/glm-5.3-uncensored", 1_048_576),
+    ("moonshotai/kimi-k3.1-pro-uncensored", 1_048_576),
+    ("bf16/auto", 1_048_576),
 ];
 
 // ---------------------------------------------------------------------------
@@ -164,9 +173,24 @@ pub struct ModelInfo {
     pub output_cost_per_million: Option<f64>,
 }
 
+/// Curated bf16.ai models and their vision capability, aligned with
+/// `GET https://api.bf16.ai/v1/models` (1M context, 131K max output, tools + reasoning).
+const BF16_KNOWN_MODELS: &[(&str, bool)] = &[
+    ("deepseek/deepseek-v4.1-flash-uncensored", true),
+    ("deepseek/deepseek-v4.1-flash-uncensored-fast", true),
+    ("qwen/qwen4-35b-a3b-uncensored", true),
+    ("zai-org/glm-5.3-flash-uncensored", true),
+    ("zai-org/glm-5.3-uncensored", false),
+    ("moonshotai/kimi-k3.1-pro-uncensored", true),
+    ("bf16/auto", true),
+    ("bf16/auto:fast", true),
+    ("bf16/auto:coding", true),
+    ("bf16/auto:reasoning", true),
+];
+
 /// Static database of well-known models.
 pub fn known_models() -> Vec<ModelInfo> {
-    vec![
+    let mut models = vec![
         ModelInfo {
             name: "gpt-4o".into(),
             provider: "openai".into(),
@@ -395,7 +419,24 @@ pub fn known_models() -> Vec<ModelInfo> {
             input_cost_per_million: Some(0.55),
             output_cost_per_million: Some(2.19),
         },
-    ]
+    ];
+    models.extend(
+        BF16_KNOWN_MODELS
+            .iter()
+            .map(|&(name, supports_vision)| ModelInfo {
+                name: name.into(),
+                provider: "bf16".into(),
+                context_window: 1_048_576,
+                max_output_tokens: Some(131_072),
+                supports_vision,
+                supports_tools: true,
+                supports_streaming: true,
+                supports_reasoning: true,
+                input_cost_per_million: None,
+                output_cost_per_million: None,
+            }),
+    );
+    models
 }
 
 // ---------------------------------------------------------------------------
@@ -669,6 +710,7 @@ pub fn infer_provider_from_url(base_url: &str) -> Option<&'static str> {
         ("api.inference.wandb.ai", "coreweave"),
         ("api.together.ai", "together"),
         ("api.reka.ai", "reka"),
+        ("api.bf16.ai", "bf16"),
     ];
 
     for (pattern, provider) in mappings {
@@ -699,26 +741,19 @@ pub fn is_local_endpoint(base_url: &str) -> bool {
 
     if host_lower == "localhost"
         || host_lower == "0.0.0.0"
-        || host_lower == "::1"
         || host_lower.ends_with(".docker.internal")
         || host_lower.ends_with(".containers.internal")
+        || host_lower.ends_with(".lima.internal")
     {
         return true;
     }
 
-    if !host_lower.is_empty() && !host_lower.contains('.') {
-        return true;
+    if let Some(local) = is_local_ip_literal(&host_lower) {
+        return local;
     }
 
-    if let Ok(addr) = host.parse::<IpAddr>() {
-        return match addr {
-            IpAddr::V4(v4) => {
-                v4.is_private() || v4.is_loopback() || v4.is_link_local() || is_tailscale_cgnat(v4)
-            }
-            IpAddr::V6(v6) => {
-                v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local()
-            }
-        };
+    if !host_lower.is_empty() && !host_lower.contains('.') && !host_lower.contains(':') {
+        return true;
     }
 
     // Fallback for dotted IPv4-like strings that fail Url/IP parsing.
@@ -733,6 +768,20 @@ pub fn is_local_endpoint(base_url: &str) -> bool {
     }
 
     false
+}
+
+fn is_local_ip_literal(host: &str) -> Option<bool> {
+    let addr = if let Some(v6) = host.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        IpAddr::V6(v6.parse().ok()?)
+    } else {
+        host.parse().ok()?
+    };
+    Some(match addr {
+        IpAddr::V4(v4) => {
+            v4.is_private() || v4.is_loopback() || v4.is_link_local() || is_tailscale_cgnat(v4)
+        }
+        IpAddr::V6(v6) => v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local(),
+    })
 }
 
 fn is_tailscale_cgnat(ip: Ipv4Addr) -> bool {
@@ -831,6 +880,24 @@ mod tests {
             ("qwen3.6-27b", 262_144),
         ] {
             assert_eq!(get_model_context_length(model), context, "{model}");
+        }
+    }
+
+    #[test]
+    fn bf16_models_take_their_own_context_lengths() {
+        for model in [
+            "deepseek/deepseek-v4.1-flash-uncensored",
+            "deepseek/deepseek-v4.1-flash-uncensored-fast",
+            "qwen/qwen4-35b-a3b-uncensored",
+            "zai-org/glm-5.3-flash-uncensored",
+            "zai-org/glm-5.3-uncensored",
+            "moonshotai/kimi-k3.1-pro-uncensored",
+            "bf16/auto",
+            "bf16/auto:fast",
+            "bf16/auto:coding",
+            "bf16/auto:reasoning",
+        ] {
+            assert_eq!(get_model_context_length(model), 1_048_576, "{model}");
         }
     }
 
@@ -984,6 +1051,37 @@ mod tests {
     }
 
     #[test]
+    fn bf16_known_models_report_accurate_capabilities() {
+        for (model, expect_vision) in [
+            ("deepseek/deepseek-v4.1-flash-uncensored", true),
+            ("deepseek/deepseek-v4.1-flash-uncensored-fast", true),
+            ("qwen/qwen4-35b-a3b-uncensored", true),
+            ("zai-org/glm-5.3-flash-uncensored", true),
+            ("zai-org/glm-5.3-uncensored", false),
+            ("moonshotai/kimi-k3.1-pro-uncensored", true),
+            ("bf16/auto", true),
+            ("bf16/auto:fast", true),
+            ("bf16/auto:coding", true),
+            ("bf16/auto:reasoning", true),
+        ] {
+            let qualified = format!("bf16:{model}");
+            for lookup in [model, qualified.as_str()] {
+                let info = get_model_info(lookup).expect(lookup);
+                assert_eq!(info.name, model, "{lookup}");
+                assert_eq!(info.provider, "bf16", "{lookup}");
+                assert_eq!(info.context_window, 1_048_576, "{lookup}");
+                assert_eq!(info.max_output_tokens, Some(131_072), "{lookup}");
+                assert_eq!(info.supports_vision, expect_vision, "{lookup}");
+                assert!(info.supports_tools, "{lookup}");
+                assert!(info.supports_streaming, "{lookup}");
+                assert!(info.supports_reasoning, "{lookup}");
+                assert_eq!(supports_vision(lookup), expect_vision, "{lookup}");
+                assert_eq!(max_output_tokens(lookup), Some(131_072), "{lookup}");
+            }
+        }
+    }
+
+    #[test]
     fn metadata_falls_back_for_unlisted_models() {
         assert!(supports_tools("gpt-4o-mini"));
         assert_eq!(max_output_tokens("openai/gpt-4o-mini"), Some(16_384));
@@ -1088,6 +1186,7 @@ mod tests {
             ("https://api.inference.wandb.ai/v1", "coreweave"),
             ("https://api.together.ai/v1", "together"),
             ("https://api.reka.ai/v1", "reka"),
+            ("https://api.bf16.ai/v1", "bf16"),
         ] {
             assert_eq!(infer_provider_from_url(url), Some(provider), "{url}");
         }

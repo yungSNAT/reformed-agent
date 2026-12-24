@@ -9,10 +9,12 @@ use tokio::sync::Notify;
 use tracing::{debug, info, warn};
 
 use hermes_core::errors::GatewayError;
-use hermes_core::traits::{ParseMode, PlatformAdapter};
+use hermes_core::traits::{image_fallback_text, ParseMode, PlatformAdapter};
 
 use crate::adapter::{AdapterProxyConfig, BasePlatformAdapter};
 use crate::platforms::helpers::download_media_url;
+use crate::platforms::remote_image::*;
+use crate::platforms::unconfirmed::{describe_lost_reply, may_have_arrived};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BlueBubblesConfig {
@@ -62,7 +64,9 @@ impl BlueBubblesAdapter {
             .json(&body)
             .send()
             .await
-            .map_err(|e| GatewayError::SendFailed(format!("BlueBubbles send failed: {}", e)))?;
+            .map_err(|e| {
+                GatewayError::SendFailed(describe_lost_reply("BlueBubbles send failed", e))
+            })?;
 
         if !resp.status().is_success() {
             let text = resp.text().await.unwrap_or_default();
@@ -72,72 +76,6 @@ impl BlueBubblesAdapter {
             )));
         }
         Ok(())
-    }
-}
-
-fn normalized_image_content_type(content_type: Option<&str>) -> Option<String> {
-    let normalized = content_type?
-        .split(';')
-        .next()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())?
-        .to_ascii_lowercase();
-    if normalized.starts_with("image/") {
-        Some(normalized)
-    } else {
-        None
-    }
-}
-
-fn image_extension_from_content_type(content_type: Option<&str>) -> Option<&'static str> {
-    let normalized = normalized_image_content_type(content_type)?;
-    match normalized.as_str() {
-        "image/jpeg" => Some("jpg"),
-        "image/png" => Some("png"),
-        "image/gif" => Some("gif"),
-        "image/webp" => Some("webp"),
-        "image/bmp" => Some("bmp"),
-        "image/tiff" => Some("tiff"),
-        "image/svg+xml" => Some("svg"),
-        "image/heic" => Some("heic"),
-        "image/heif" => Some("heif"),
-        "image/avif" => Some("avif"),
-        _ => None,
-    }
-}
-
-fn remote_image_file_name(image_url: &str, content_type: Option<&str>) -> String {
-    let stripped = image_url
-        .split('#')
-        .next()
-        .unwrap_or(image_url)
-        .split('?')
-        .next()
-        .unwrap_or(image_url)
-        .trim_end_matches('/');
-    let base = stripped.rsplit('/').next().unwrap_or("").trim();
-    let mut file_name = if base.is_empty() {
-        "image".to_string()
-    } else {
-        base.to_string()
-    };
-
-    let has_extension = std::path::Path::new(&file_name)
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some();
-    if !has_extension {
-        let ext = image_extension_from_content_type(content_type).unwrap_or("png");
-        file_name.push('.');
-        file_name.push_str(ext);
-    }
-    file_name
-}
-
-fn image_fallback_text(image_url: &str, caption: Option<&str>) -> String {
-    match caption.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(c) => format!("{c}\n{image_url}"),
-        None => image_url.to_string(),
     }
 }
 
@@ -229,7 +167,10 @@ impl PlatformAdapter for BlueBubblesAdapter {
             .send()
             .await
             .map_err(|e| {
-                GatewayError::SendFailed(format!("BlueBubbles attachment send failed: {e}"))
+                GatewayError::SendFailed(describe_lost_reply(
+                    "BlueBubbles attachment send failed",
+                    e,
+                ))
             })?;
 
         if !resp.status().is_success() {
@@ -295,6 +236,7 @@ impl PlatformAdapter for BlueBubblesAdapter {
 
         match send_result {
             Ok(()) => Ok(()),
+            Err(err) if may_have_arrived(&err) => Err(err),
             Err(err) => {
                 warn!(
                     image_url = %image_url,
@@ -319,6 +261,7 @@ impl PlatformAdapter for BlueBubblesAdapter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::link_fallback_tests::check_link_fallback;
 
     #[tokio::test]
     async fn local_bridge_sends_attachments_and_reports_rejected_messages() {
@@ -403,6 +346,20 @@ mod tests {
         assert!(!adapter.is_running());
     }
 
+    #[tokio::test]
+    async fn an_image_that_may_have_arrived_is_not_repeated_as_a_link() {
+        let paths = ("/api/v1/message/attachment", "/api/v1/message/text");
+        check_link_fallback(paths.0, paths.1, |server_url, proxy| {
+            BlueBubblesAdapter::new(BlueBubblesConfig {
+                server_url,
+                password: concat!("fixture", "-only").into(),
+                proxy,
+            })
+            .unwrap()
+        })
+        .await;
+    }
+
     #[test]
     fn remote_image_file_name_keeps_extension() {
         let file_name = remote_image_file_name(
@@ -472,6 +429,13 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, GatewayError::SendFailed(m) if m.contains("attachment send failed")));
+        let err = adapter
+            .send_message("chat", "text", None)
+            .await
+            .unwrap_err();
+        let shown = err.to_string();
+        assert!(shown.contains("BlueBubbles send failed"), "{shown}");
+        assert!(!shown.contains("fixture-only"), "{shown}");
 
         assert!(adapter
             .send_image_url("chat", "file:///nonexistent/%20a.png", None)

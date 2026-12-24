@@ -19,6 +19,11 @@ fn reload_env_drops_a_saved_key_removed_from_a_readable_file() {
     std::fs::write(&path, b"\xff\n").unwrap();
     assert_eq!(chat.reload_env(), 0);
     assert_eq!(chat.keys.value(var).as_deref(), Some("saved-key"));
+    // One over the size limit sets nothing either.
+    let padding = "x".repeat(1024 * 1024);
+    std::fs::write(&path, format!("{var}=large-file-key\n#{padding}\n")).unwrap();
+    assert_eq!(chat.reload_env(), 0);
+    assert_eq!(chat.keys.value(var).as_deref(), Some("saved-key"));
 }
 
 #[test]
@@ -184,8 +189,11 @@ fn entries_whose_names_differ_only_in_case_each_save_to_their_own_variable() {
         // `load_config` also loads a project `.env`; there is none in a test's folder.
         assert!(!Path::new(".env").exists());
         let config = hermes_config::load_config(dir.path().to_str()).unwrap();
-        // `load_config` keeps both entries, so the picker lists both.
-        assert_eq!(config.llm_providers.len(), 2);
+        // `load_config` keeps both entries, so the picker lists both. It also adds one for a
+        // provider key this machine exports (`OPENAI_API_KEY` adds `openai`).
+        for name in ["mimo", "MIMO"] {
+            assert!(config.llm_providers.contains_key(name), "{name}");
+        }
         let chat = Chat::new(config);
         for (slug, var) in [("mimo", lower), ("MIMO", upper)] {
             assert_eq!(chat.slug_key_vars(slug).unwrap()[0], var, "{slug}");
@@ -198,4 +206,88 @@ fn entries_whose_names_differ_only_in_case_each_save_to_their_own_variable() {
         let saved = chat.save_key("Mimo", "saved-key").unwrap();
         assert_eq!(saved["provider"]["key_env"], upper, "{saved}");
     }
+}
+
+/// A key made at run time, which no other test's text holds.
+fn made_up_key() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+
+/// Fails when a tool result holding one of `keys` would show it.
+fn assert_masked(keys: &[&str], when: &str) {
+    for key in keys {
+        assert_eq!(
+            hermes_core::secret_values::mask(&format!("token {key} end")),
+            "token *** end",
+            "{when}"
+        );
+    }
+}
+
+#[test]
+fn a_saved_key_is_masked_from_then_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let var = "DESKTOP_MODEL_UNIT_TEST_MASKED_KEY";
+    let chat = xiaomi_chat(dir.path(), json!({ "api_key_env": var }));
+    let (first, second) = (made_up_key(), made_up_key());
+    chat.save_key("xiaomi", &first).unwrap();
+    assert_masked(&[&first], "saved");
+    chat.save_key("xiaomi", &second).unwrap();
+    assert_masked(&[&first, &second], "replaced");
+    chat.disconnect_provider("xiaomi").unwrap();
+    assert_masked(&[&first, &second], "disconnected");
+
+    // A saved value too short or plain to be a secret leaves ordinary text alone.
+    for plain in ["k-1", "required"] {
+        chat.save_key("xiaomi", plain).unwrap();
+        let text = format!("the {plain} field");
+        assert_eq!(hermes_core::secret_values::mask(&text), text);
+    }
+}
+
+#[test]
+fn a_key_whose_save_fails_is_masked_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let var = "DESKTOP_MODEL_UNIT_TEST_MASKED_UNSAVED_KEY";
+    let chat = xiaomi_chat(dir.path(), json!({ "api_key_env": var }));
+    // A folder in the file's place makes the write fail.
+    let path = dir.path().join(".env");
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let key = made_up_key();
+    assert_eq!(chat.save_key("xiaomi", &key).unwrap_err().0, SAVE_FAILED);
+    assert!(!chat.keys.changed(var));
+    assert_masked(&[&key], "not saved");
+}
+
+#[test]
+fn a_key_a_reload_reads_is_masked_from_then_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let var = "DESKTOP_MODEL_UNIT_TEST_MASKED_RELOAD_KEY";
+    let chat = xiaomi_chat(dir.path(), json!({ "api_key_env": var }));
+    let path = dir.path().join(".env");
+    let (first, second, project) = (made_up_key(), made_up_key(), made_up_key());
+    std::fs::write(&path, format!("{var}={first}\n")).unwrap();
+    assert_eq!(chat.reload_env(), 1);
+    assert_masked(&[&first], "read");
+    std::fs::write(&path, format!("{var}={second}\n")).unwrap();
+    assert_eq!(chat.reload_env(), 1);
+    assert_masked(&[&first, &second], "replaced");
+    // Gone from the home `.env`, the key falls back to the project `.env`'s.
+    let values = HashMap::from([(var.to_string(), project.clone())]);
+    assert!(chat.keys.drop_home_value(var, Some(&values)));
+    assert_eq!(chat.keys.value(var).as_ref(), Some(&project));
+    assert_masked(&[&first, &second, &project], "taken from the project file");
+}
+
+#[test]
+fn a_start_up_key_under_a_plain_name_is_masked_once_changed() {
+    // Cargo sets this variable for a test run. Its name is no credential's, so its value is not
+    // masked for being in the process environment.
+    let var = "CARGO_PKG_DESCRIPTION";
+    let start_up = std::env::var(var).unwrap();
+    assert!(!hermes_core::secret_values::is_secret_name(var));
+    let keys = Keys::default();
+    keys.set(var, None);
+    assert_masked(&[&start_up], "removed");
 }
