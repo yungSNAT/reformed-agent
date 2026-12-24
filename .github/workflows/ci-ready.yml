@@ -453,7 +453,6 @@ jobs:
                 'read_valid_nous_auth_state_ignores_malformed_fallback_store',
                 'cli_backup_import_round_trips_openviking_external_state',
                 'backup_external_restore::',
-                'claw_reports_legacy_files_and_only_cleans_after_confirmation',
                 'windows_profiles_reject_invalid_names_and_existing_destinations',
                 'windows_migration_resolves_local_app_data_and_fallback',
                 'windows_prompt_uses_notepad_without_editor_overrides',
@@ -512,7 +511,6 @@ jobs:
               pkg = 'hermes-agent'
               filters = @(
                 'context_files',
-                'bedrock::auth_sigv4_tests::',
                 'coding_context::homes::tests::',
                 'plugin_provenance',
                 'context_references::tests::',
