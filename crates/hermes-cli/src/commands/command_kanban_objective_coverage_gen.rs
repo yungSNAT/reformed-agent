@@ -373,7 +373,7 @@ fn kanban_command_validation_leaves_the_board_unchanged() {
         (&["done", "missing", "resolved"], "Task not found: missing"),
         (
             &["dispatch"],
-            "Usage: kanban dispatch <task-id|title> [background-task-override]",
+            "Usage: kanban dispatch <task-id|title> [--force] [background-task-override]",
         ),
         (&["dispatch", "missing"], "Task not found: missing"),
         (
@@ -439,6 +439,50 @@ async fn kanban_dispatch_persists_the_bound_job_and_sync_respects_opt_out() {
         } else {
             assert_eq!(message, override_text);
         }
+    }
+    // A second worker, work before its parent is done, or finished work needs
+    // --force straight after the task. A later one is the worker's to read.
+    for (setup, task, reason) in [
+        (&["status"][..], "K-0001", "a live worker is running it"),
+        (
+            &["add", "Index notes", "--depends", "K-0001"],
+            "K-0003",
+            "unfinished parent(s) K-0001 (doing)",
+        ),
+        (
+            &["done", "K-0001", "--force"],
+            "K-0001",
+            "it is already done",
+        ),
+    ] {
+        run_kanban_command(setup).unwrap();
+        let before = run_kanban_command(&["status"]).unwrap();
+        let jobs = || {
+            std::fs::read_dir(home.join("background_jobs"))
+                .unwrap()
+                .count()
+        };
+        let queued = jobs();
+        for args in [
+            &["dispatch", task][..],
+            &["dispatch", task, "npm", "install", "--force"],
+        ] {
+            let error = run_kanban_command(args).unwrap_err().to_string();
+            assert!(error.contains(reason), "{error}");
+        }
+        assert_eq!(run_kanban_command(&["status"]).unwrap(), before);
+        assert_eq!(jobs(), queued);
+        let output =
+            run_kanban_command(&["dispatch", task, "--force", "npm", "install", "--force"])
+                .unwrap();
+        let run = output
+            .strip_prefix(&format!("Dispatched {task} as background job "))
+            .and_then(|rest| rest.lines().next())
+            .unwrap();
+        let path = home.join("background_jobs").join(format!("{run}.json"));
+        let job: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(job["task"], "npm install --force");
+        assert_eq!(jobs(), queued + 1);
     }
     let before = run_kanban_command(&["status"]).unwrap();
     assert_eq!(

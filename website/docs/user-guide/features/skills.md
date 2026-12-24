@@ -241,6 +241,8 @@ The agent can create, update, and delete its own skills via the `skill_manage` t
 - When the user corrected its approach
 - When it discovered a non-trivial workflow
 
+Every few turns or after a longer task, a background review may also add a memory, or create or update a skill, without asking. It cannot delete a skill, or change or remove a memory. Set `agent.background_review_enabled: false` in `config.yaml` to turn it off.
+
 ### Actions
 
 | Action | Use for | Key params |

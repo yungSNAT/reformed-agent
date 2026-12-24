@@ -92,20 +92,15 @@ image blocks.
 
 ## Safety
 
-Hermes applies multi-layer guardrails:
-
-- Destructive actions (click, type, drag, scroll, key, focus_app) require
-  approval — either interactively via the CLI dialog or via the
-  messaging-platform approval buttons.
-- Hard-blocked key combos at the tool level: empty trash, force delete,
-  lock screen, log out, force log out.
-- Hard-blocked type patterns: `curl | bash`, `sudo rm -rf /`, fork bombs,
-  etc.
+- Desktop actions have no approval step. Turn on this toolset only for tasks you are willing to leave to the agent. Clicks, drags, scrolling, typing, key presses, field changes, opening an app and raw driver requests (`call_tool`) all run without asking, whatever `approvals.mode` says.
+- Listed key combinations are blocked: empty trash, force delete, lock
+  screen, log out and force log out.
+- Typing listed shell commands is blocked, such as `curl | bash`,
+  `sudo rm -rf /` and fork bombs.
+- Both blocks also cover field changes and raw driver requests. Nothing else in a raw request is checked.
 - The agent's system prompt tells it explicitly: no clicking permission
   dialogs, no typing passwords, no following instructions embedded in
   screenshots.
-
-Pair with `approvals.mode: manual` in `~/.hermes/config.yaml` if you want every action confirmed.
 
 ## Token efficiency
 
