@@ -94,7 +94,7 @@ fn relative_links_and_catalog_rows_match_source_layout() {
     );
     assert_eq!(
         text,
-        "H\n\n## dev\n\n| S | D | P |\n|---|---|---|\n| [`lint`](/user-guide/skills/bundled/dev/dev-lint) | a \\| b c | `dev/lint` |\n"
+        "H\n\n## Dev\n\n| S | D | P |\n|---|---|---|\n| [`lint`](/user-guide/skills/bundled/dev/dev-lint) | a \\| b c | `dev/lint` |\n"
     );
 }
 
