@@ -214,13 +214,12 @@ async fn nous_refresh_rejects_missing_tokens_and_invalid_portal_urls() {
     let tmp = tempfile::tempdir().unwrap();
     let prev_auth_file = std::env::var_os("HERMES_AUTH_FILE");
     std::env::set_var("HERMES_AUTH_FILE", tmp.path().join("auth.json"));
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let mut state = nous_fixture("fixture-access");
     for refresh_token in [None, Some(" \t ".to_owned())] {
         state.refresh_token = refresh_token;
         let before = serde_json::to_value(&state).unwrap();
         assert!(matches!(
-            refresh_nous_access_token(&mut state, &client).await,
+            refresh_nous_access_token(&mut state).await,
             Err(AgentError::AuthFailed(message))
                 if message == "Session expired and no refresh token is available for Nous OAuth."
         ));
@@ -231,7 +230,7 @@ async fn nous_refresh_rejects_missing_tokens_and_invalid_portal_urls() {
     state.refresh_token = Some("fixture-refresh".to_owned());
     let before = serde_json::to_value(&state).unwrap();
     assert!(matches!(
-        refresh_nous_access_token(&mut state, &client).await,
+        refresh_nous_access_token(&mut state).await,
         Err(AgentError::AuthFailed(message))
             if message.starts_with("Nous OAuth refresh failed:")
     ));

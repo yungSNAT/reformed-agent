@@ -69,10 +69,6 @@ fn saved_refresh_token() -> Option<String> {
         .and_then(|state| state["refresh_token"].as_str().map(str::to_string))
 }
 
-fn client() -> reqwest::Client {
-    reqwest::Client::builder().no_proxy().build().unwrap()
-}
-
 #[test]
 fn probe_auth_store_write_stages_beside_the_store_and_leaves_nothing() {
     let tmp = tempfile::tempdir().unwrap();
@@ -127,7 +123,7 @@ async fn nous_refresh_keeps_its_token_when_the_store_cannot_be_written() {
     let mut state = nous_state(server.uri());
     let before = serde_json::to_value(&state).unwrap();
 
-    let result = refresh_nous_access_token(&mut state, &client()).await;
+    let result = refresh_nous_access_token(&mut state).await;
 
     assert!(matches!(result, Err(AgentError::Io(_))), "{result:?}");
     assert!(server.received_requests().await.unwrap().is_empty());
@@ -158,7 +154,7 @@ async fn nous_refresh_saves_the_rotated_token_whatever_its_lifetime_field_holds(
         .await;
         let mut state = nous_state(server.uri());
 
-        refresh_nous_access_token(&mut state, &client())
+        refresh_nous_access_token(&mut state)
             .await
             .unwrap_or_else(|e| panic!("case {case}: {e}"));
 
@@ -179,9 +175,7 @@ async fn nous_refresh_saves_the_rotated_token_whatever_its_lifetime_field_holds(
     }))
     .await;
     let mut state = nous_state(server.uri());
-    refresh_nous_access_token(&mut state, &client())
-        .await
-        .unwrap();
+    refresh_nous_access_token(&mut state).await.unwrap();
     assert_eq!(state.expires_in, Some(3600));
     assert!(state.expires_at.is_some());
 }
@@ -197,7 +191,7 @@ async fn nous_refresh_saves_the_rotated_token_before_a_bad_response_fails() {
     .await;
     let mut state = nous_state(server.uri());
 
-    let result = refresh_nous_access_token(&mut state, &client()).await;
+    let result = refresh_nous_access_token(&mut state).await;
 
     assert!(
         matches!(&result, Err(AgentError::AuthFailed(m)) if m.contains("missing access_token")),
@@ -238,7 +232,7 @@ async fn nous_refresh_saves_the_rotated_token_before_a_mistyped_field_fails() {
     .await;
     let mut state = nous_state(server.uri());
 
-    let result = refresh_nous_access_token(&mut state, &client()).await;
+    let result = refresh_nous_access_token(&mut state).await;
 
     assert!(
         matches!(&result, Err(AgentError::AuthFailed(m)) if m.contains("invalid Nous refresh response")),
@@ -336,15 +330,39 @@ fn a_store_saved_with_a_byte_order_mark_loads() {
 }
 
 #[tokio::test]
+async fn nous_refresh_uses_the_saved_portal_path_and_preserves_query_slashes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _auth = AuthFile::at(&tmp.path().join("auth.json")).await;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/tenant/api/oauth/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "access_token": "fixture-new-access",
+            "refresh_token": "fixture-next-refresh"
+        })))
+        .mount(&server)
+        .await;
+    let base = format!("{}/tenant/?org=a%2Fb/", server.uri());
+    save_nous_auth_state(&nous_state(base)).unwrap();
+    let mut state = read_nous_auth_state().unwrap().unwrap();
+    refresh_nous_access_token(&mut state).await.unwrap();
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].url.query(), Some("org=a%2Fb/"));
+    assert_eq!(
+        saved_refresh_token().as_deref(),
+        Some("fixture-next-refresh")
+    );
+}
+
+#[tokio::test]
 async fn nous_refresh_without_a_rotated_token_keeps_the_old_one_and_saves_nothing() {
     let tmp = tempfile::tempdir().unwrap();
     let _auth = AuthFile::at(&tmp.path().join("auth.json")).await;
     let server = portal_answering(json!({ "access_token": "fixture-new-access" })).await;
     let mut state = nous_state(server.uri());
 
-    refresh_nous_access_token(&mut state, &client())
-        .await
-        .unwrap();
+    refresh_nous_access_token(&mut state).await.unwrap();
 
     assert_eq!(state.access_token, "fixture-new-access");
     assert_eq!(state.refresh_token.as_deref(), Some("fixture-old-refresh"));

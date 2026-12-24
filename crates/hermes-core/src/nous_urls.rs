@@ -54,7 +54,14 @@ fn inference_url_allowed(url: &str, operator_override: Option<&str>) -> Option<S
     Some(cleaned.trim_end_matches('/').to_string())
 }
 
-/// `url` without trailing slashes when it names a Nous Portal host over HTTPS, or a loopback
+/// Trim trailing path separators without changing a tenant query or fragment.
+/// This formats a Portal base and does not check whether its host is trusted.
+pub fn trim_nous_portal_path(url: &str) -> String {
+    let (path, suffix) = url.split_at(url.find(['?', '#']).unwrap_or(url.len()));
+    format!("{}{suffix}", path.trim_end_matches('/'))
+}
+
+/// The URL without trailing path slashes when it names a Nous Portal host over HTTPS, or a loopback
 /// Portal over HTTP; otherwise `None`, with a warning.
 pub fn trusted_nous_portal_url(url: &str) -> Option<String> {
     let cleaned = url.trim();
@@ -69,7 +76,7 @@ pub fn trusted_nous_portal_url(url: &str) -> Option<String> {
         );
         return None;
     }
-    Some(cleaned.trim_end_matches('/').to_string())
+    Some(trim_nous_portal_path(cleaned))
 }
 
 #[cfg(test)]
@@ -140,6 +147,10 @@ mod tests {
             ),
             ("http://127.0.0.1:8080", Some("http://127.0.0.1:8080")),
             ("http://localhost:3000/", Some("http://localhost:3000")),
+            (
+                "http://localhost:3000/tenant///?org=a%2Fb/",
+                Some("http://localhost:3000/tenant?org=a%2Fb/"),
+            ),
             ("http://portal.nousresearch.com", None),
             ("https://api.nousresearch.com", None),
             ("https://attacker.example.com", None),

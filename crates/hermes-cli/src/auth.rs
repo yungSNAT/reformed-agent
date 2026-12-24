@@ -11,7 +11,9 @@ use base64::engine::general_purpose::{
 };
 use base64::Engine as _;
 use hermes_config::managed_gateway::auth::read_store_text;
-use hermes_core::nous_urls::{trusted_nous_inference_url, trusted_nous_portal_url};
+use hermes_core::nous_urls::{
+    trim_nous_portal_path, trusted_nous_inference_url, trusted_nous_portal_url,
+};
 use hermes_core::secret_values::register_credential_json;
 use hermes_core::AgentError;
 use jiff::Timestamp;
@@ -760,12 +762,10 @@ fn default_nous_inference_url() -> String {
 
 /// The operator's `HERMES_PORTAL_BASE_URL` or `NOUS_PORTAL_BASE_URL`, else the production Portal.
 fn default_nous_portal_url() -> String {
-    env_or_default(
+    trim_nous_portal_path(&env_or_default(
         "HERMES_PORTAL_BASE_URL",
         &env_or_default("NOUS_PORTAL_BASE_URL", DEFAULT_NOUS_PORTAL_URL),
-    )
-    .trim_end_matches('/')
-    .to_string()
+    ))
 }
 
 fn nous_auth_state_is_runtime_viable(state: &NousAuthState) -> bool {
@@ -1113,9 +1113,10 @@ pub fn nous_auth_state_from_runtime_token(
         ));
     }
     let mut state = NousAuthState {
-        portal_base_url: env_or_default("NOUS_PORTAL_BASE_URL", DEFAULT_NOUS_PORTAL_URL)
-            .trim_end_matches('/')
-            .to_string(),
+        portal_base_url: trim_nous_portal_path(&env_or_default(
+            "NOUS_PORTAL_BASE_URL",
+            DEFAULT_NOUS_PORTAL_URL,
+        )),
         inference_base_url: env_or_default("NOUS_INFERENCE_BASE_URL", DEFAULT_NOUS_INFERENCE_URL)
             .trim_end_matches('/')
             .to_string(),
@@ -1172,16 +1173,12 @@ fn assert_nous_invoke_jwt_usable(
 }
 
 #[cfg(test)]
-async fn refresh_nous_access_token(
-    state: &mut NousAuthState,
-    client: &reqwest::Client,
-) -> Result<(), AgentError> {
-    refresh_nous_access_token_in(state, client, &auth_json_path(), None).await
+async fn refresh_nous_access_token(state: &mut NousAuthState) -> Result<(), AgentError> {
+    refresh_nous_access_token_in(state, &auth_json_path(), None).await
 }
 
 async fn refresh_nous_access_token_in(
     state: &mut NousAuthState,
-    client: &reqwest::Client,
     store: &Path,
     refresh_lock: Option<&std::sync::Arc<std::fs::File>>,
 ) -> Result<(), AgentError> {
@@ -1201,11 +1198,15 @@ async fn refresh_nous_access_token_in(
     } else {
         state.client_id.trim().to_string()
     };
-    let portal_base_url = state.portal_base_url.trim_end_matches('/').to_string();
+    let (portal, client) = prepare_endpoint_http_client_for(
+        &state.portal_base_url,
+        default_http_timeout_seconds(15.0, 15.0),
+        "Nous OAuth refresh failed",
+    )?;
     probe_auth_store_write(store)?;
 
     let response = client
-        .post(format!("{portal_base_url}/api/oauth/token"))
+        .post(nous_portal_endpoint_url(portal, "token"))
         .header(reqwest::header::ACCEPT, "application/json")
         .form(&[
             ("grant_type", "refresh_token"),
@@ -1214,19 +1215,11 @@ async fn refresh_nous_access_token_in(
         ])
         .send()
         .await
-        .map_err(|e| AgentError::AuthFailed(format!("Nous OAuth refresh failed: {}", e)))?;
-    let status = response.status();
-    let body = response
-        .text()
-        .await
-        .map_err(|e| AgentError::AuthFailed(format!("Nous OAuth refresh read failed: {}", e)))?;
-    if !status.is_success() {
-        let detail = extract_error_message(&body).unwrap_or(body);
-        return Err(AgentError::AuthFailed(format!(
-            "Nous OAuth refresh failed ({}): {}",
-            status, detail
-        )));
-    }
+        .map_err(|e| {
+            AgentError::AuthFailed(format!("Nous OAuth refresh failed: {}", e.without_url()))
+        })?;
+    let body = read_oauth_checked_body(response, "Nous OAuth refresh", "Nous OAuth refresh failed")
+        .await?;
     let raw: Value = serde_json::from_str(&body)
         .map_err(|e| AgentError::AuthFailed(format!("invalid Nous refresh response: {}", e)))?;
 
@@ -1283,7 +1276,6 @@ async fn refresh_nous_access_token_in(
         state.inference_base_url =
             trusted_nous_inference_url(inference_url).unwrap_or_else(default_nous_inference_url);
     }
-    state.portal_base_url = portal_base_url;
     state.client_id = client_id;
     Ok(())
 }
@@ -1323,13 +1315,6 @@ pub async fn resolve_nous_runtime_credentials(
         state.scope = Some(DEFAULT_NOUS_SCOPE.to_string());
     }
 
-    let timeout = default_http_timeout_seconds(15.0, 15.0);
-    let client = reqwest::Client::builder()
-        .user_agent(format!("reformed-agent/{}", env!("CARGO_PKG_VERSION")))
-        .timeout(Duration::from_secs_f64(timeout))
-        .build()
-        .map_err(|e| AgentError::Io(format!("build Nous OAuth client: {}", e)))?;
-
     let invoke_jwt_status = nous_invoke_jwt_status(
         &state.access_token,
         state.scope.as_deref(),
@@ -1355,7 +1340,7 @@ pub async fn resolve_nous_runtime_credentials(
                 "Nous Portal access token is not a usable inference JWT ({reason}) and no refresh token is available. Re-authenticate with: hermes auth add nous"
             )));
         }
-        refresh_nous_access_token_in(&mut state, &client, &store, Some(&refresh_lock)).await?;
+        refresh_nous_access_token_in(&mut state, &store, Some(&refresh_lock)).await?;
     }
     assert_nous_invoke_jwt_usable(&state, None, refresh_skew_seconds)?;
     set_nous_agent_key_from_invoke_jwt(&mut state);
