@@ -592,10 +592,10 @@ async fn default_process_backend_reports_no_session_command() {
     #[async_trait]
     impl ProcessBackend for DefaultSessionBackend {
         async fn list_processes(&self) -> Result<String, ToolError> {
-            unimplemented!()
+            Ok(String::new())
         }
         async fn poll_process(&self, _session_id: &str) -> Result<String, ToolError> {
-            unimplemented!()
+            Ok(String::new())
         }
         async fn read_process_log(
             &self,
@@ -603,30 +603,30 @@ async fn default_process_backend_reports_no_session_command() {
             _offset: Option<u64>,
             _limit: Option<u64>,
         ) -> Result<String, ToolError> {
-            unimplemented!()
+            Ok(String::new())
         }
         async fn wait_process(
             &self,
             _session_id: &str,
             _timeout: Option<u64>,
         ) -> Result<String, ToolError> {
-            unimplemented!()
+            Ok(String::new())
         }
         async fn kill_process(&self, _session_id: &str) -> Result<String, ToolError> {
-            unimplemented!()
+            Ok(String::new())
         }
         async fn write_stdin(&self, _session_id: &str, _data: &str) -> Result<String, ToolError> {
-            unimplemented!()
+            Ok(String::new())
         }
         async fn submit_process(
             &self,
             _session_id: &str,
             _input: &str,
         ) -> Result<String, ToolError> {
-            unimplemented!()
+            Ok(String::new())
         }
         async fn close_process(&self, _session_id: &str) -> Result<String, ToolError> {
-            unimplemented!()
+            Ok(String::new())
         }
     }
 
