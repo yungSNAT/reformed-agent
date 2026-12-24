@@ -359,3 +359,147 @@ async fn a_stream_interrupt_propagates_budget_charge_failure() {
         "expected budget charge failure on stream interrupt, got: {err}"
     );
 }
+
+/// How a request ends without a reported cost.
+#[derive(Clone, Copy, Debug)]
+enum Unreported {
+    /// The provider answers with an error, as most do for a rate limit.
+    Refused,
+    /// A stop during a reply that is not streamed.
+    StoppedWaiting,
+    /// A stop during a streamed tool call.
+    StoppedInToolCall,
+}
+
+struct UnreportedThenPlain {
+    ending: Unreported,
+    stop: crate::interrupt::InterruptController,
+    requests: Mutex<Vec<Vec<Message>>>,
+}
+
+impl UnreportedThenPlain {
+    /// Whether this is the first request.
+    fn first(&self, messages: &[Message]) -> bool {
+        let mut requests = self.requests.lock().unwrap();
+        requests.push(messages.to_vec());
+        requests.len() == 1
+    }
+}
+
+#[async_trait::async_trait]
+impl LlmProvider for UnreportedThenPlain {
+    async fn chat_completion(
+        &self,
+        messages: &[Message],
+        _tools: &[ToolSchema],
+        _max_tokens: Option<u32>,
+        _temperature: Option<f64>,
+        _model: Option<&str>,
+        _extra_body: Option<&serde_json::Value>,
+    ) -> Result<hermes_core::LlmResponse, AgentError> {
+        if self.first(messages) {
+            if matches!(self.ending, Unreported::Refused) {
+                return Err(AgentError::LlmApi("API error 400: fixture".into()));
+            }
+            self.stop.interrupt(None);
+            return std::future::pending().await;
+        }
+        Ok(hermes_core::LlmResponse {
+            message: Message::assistant("The timetable is ready."),
+            usage: None,
+            model: "anthropic:claude-haiku-5-5".into(),
+            finish_reason: Some("stop".into()),
+        })
+    }
+
+    fn chat_completion_stream(
+        &self,
+        messages: &[Message],
+        _tools: &[ToolSchema],
+        _max_tokens: Option<u32>,
+        _temperature: Option<f64>,
+        _model: Option<&str>,
+        _extra_body: Option<&serde_json::Value>,
+    ) -> futures::stream::BoxStream<'static, Result<StreamChunk, AgentError>> {
+        assert!(self.first(messages), "only the first request is streamed");
+        let chunk = StreamChunk {
+            delta: Some(hermes_core::StreamDelta {
+                content: None,
+                tool_calls: Some(vec![hermes_core::ToolCallDelta {
+                    index: 0,
+                    id: Some("call-1".into()),
+                    function: Some(hermes_core::FunctionCallDelta {
+                        name: Some("terminal".into()),
+                        arguments: Some(r#"{"command":"#.into()),
+                    }),
+                }]),
+                extra: None,
+            }),
+            finish_reason: None,
+            usage: None,
+        };
+        let stop = self.stop.clone();
+        futures::stream::once(async move { Ok(chunk) })
+            .chain(futures::stream::once(async move {
+                stop.interrupt(None);
+                std::future::pending().await
+            }))
+            .boxed()
+    }
+}
+
+#[tokio::test]
+async fn a_session_goes_on_after_a_request_without_a_reported_cost() {
+    for ending in [
+        Unreported::Refused,
+        Unreported::StoppedWaiting,
+        Unreported::StoppedInToolCall,
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let mut config = AgentConfig {
+            model: "anthropic:claude-haiku-5-5".into(),
+            session_id: Some("fixture".into()),
+            skip_memory: true,
+            skip_context_files: true,
+            max_cost_usd: Some(1.0),
+            ..AgentConfig::default()
+        };
+        let _isolated = isolate_route_learning_home(&mut config);
+        let stop = crate::interrupt::InterruptController::new();
+        let provider = Arc::new(UnreportedThenPlain {
+            ending,
+            stop: stop.clone(),
+            requests: Mutex::default(),
+        });
+        let registry = Arc::new(ToolRegistry::new());
+        let agent = AgentLoop::with_interrupt(config, registry, provider.clone(), stop)
+            .with_session_budget_root(home.path().into());
+
+        let ask = vec![Message::user("Write a timetable. ".repeat(400))];
+        let first = if matches!(ending, Unreported::StoppedInToolCall) {
+            agent.run_stream(ask, None, Some(Box::new(|_| {}))).await
+        } else {
+            agent.run(ask, None).await
+        };
+        let mut history = match (ending, first) {
+            (Unreported::Refused, Err(_)) => vec![Message::user("one")],
+            (_, Ok(result)) if result.interrupted => result.messages,
+            (_, other) => panic!("{ending:?}: {other:?}"),
+        };
+        let store = crate::SessionPersistence::new(home.path());
+        let spent = store.session_spend_usd("fixture").unwrap();
+        let charged = !matches!(ending, Unreported::Refused);
+        assert_eq!(spent > 0.0, charged, "{ending:?}: {spent}");
+        assert!(spent < 0.1, "{ending:?}: {spent}");
+
+        history.push(Message::user("Go on"));
+        let second = agent.run(history, None).await;
+        assert!(second.is_ok(), "{ending:?}: {second:?}");
+        let requests = provider.requests.lock().unwrap();
+        assert_eq!(requests.len(), 2, "{ending:?}");
+        assert!(
+            requests[1].iter().all(|m| m.tool_calls.is_none()),
+            "{ending:?}: a call without a result is sent"
+        );
+    }
+}

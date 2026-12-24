@@ -228,14 +228,35 @@ impl AgentLoop {
         Ok(usd)
     }
 
-    fn settle_rejected_budget(&self, err: &AgentError) -> Result<(), AgentError> {
-        if matches!(
-            err,
-            AgentError::AuthFailed(_) | AgentError::RateLimited { .. } | AgentError::ContextTooLong
-        ) {
-            self.charge_session_budget(0.0)?;
-        }
-        Ok(())
+    /// Charges an estimate for a request that ended before its cost was known, such as one that was
+    /// stopped: the provider may bill for it, and the session must be able to go on. Returns 0 when
+    /// no request is outstanding.
+    fn charge_unreported_request(
+        &self,
+        ctx: &ContextManager,
+        model: &str,
+        reply: &str,
+    ) -> Result<f64, AgentError> {
+        let Some((store, id)) = self.session_budget() else {
+            return Ok(0.0);
+        };
+        // About 4 characters to a token.
+        let tokens = |chars: usize| chars.div_ceil(4) as u64;
+        let (prompt_tokens, completion_tokens) = (tokens(ctx.total_chars()), tokens(reply.len()));
+        let usage = UsageStats {
+            prompt_tokens,
+            completion_tokens,
+            total_tokens: prompt_tokens + completion_tokens,
+            estimated_cost: None,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+        };
+        let usd = estimate_usage_cost_usd(&usage, model, &self.config).unwrap_or(0.0);
+        Ok(if store.charge_outstanding(id, usd)? {
+            usd
+        } else {
+            0.0
+        })
     }
 
     /// The reservation belongs to one dispatched attempt, including fallback requests.
@@ -247,7 +268,8 @@ impl AgentLoop {
         let response = match request.await {
             Ok(response) => response,
             Err(error) => {
-                self.settle_rejected_budget(&error)?;
+                // A request that failed without a reply is not charged.
+                self.charge_session_budget(0.0)?;
                 return Err(error);
             }
         };

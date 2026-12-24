@@ -262,20 +262,30 @@ async fn call_streaming_attempt(
 fn handle_stream_interrupt(
     agent: &AgentLoop,
     state: &mut RunLoopState,
-    partial: LlmResponse,
+    mut partial: LlmResponse,
     llm_span: &mut otel_genai::LlmSpanRecorder,
 ) -> LlmAttemptOutcome {
-    if let Some(ref u) = partial.usage {
-        llm_span.observe_usage(partial.model.as_str(), u);
+    let model = partial.model.as_str();
+    let text = partial.message.content.as_deref().unwrap_or_default();
+    let charged = if let Some(ref u) = partial.usage {
+        llm_span.observe_usage(model, u);
         state.accumulated_usage = Some(merge_usage(state.accumulated_usage.clone(), u));
-        if let Some(cost) = estimate_usage_cost_usd(u, partial.model.as_str(), &agent.config) {
-            match agent.charge_session_budget(cost) {
-                Ok(charged) => state.session_cost_usd += charged,
-                Err(e) => return LlmAttemptOutcome::EarlyReturn(Err(e)),
-            }
-        }
+        agent.charge_session_budget(
+            estimate_usage_cost_usd(u, model, &agent.config).unwrap_or(0.0),
+        )
+    } else {
+        agent.charge_unreported_request(&state.ctx, model, text)
+    };
+    match charged {
+        Ok(charged) => state.session_cost_usd += charged,
+        Err(e) => return LlmAttemptOutcome::EarlyReturn(Err(e)),
     }
-    state.ctx.add_message(partial.message);
+    // Its calls never run, and a provider refuses a history with a call that has no result.
+    let only_calls = text.is_empty() && partial.message.tool_calls.take().is_some();
+    partial.message.tool_calls = None;
+    if !only_calls {
+        state.ctx.add_message(partial.message);
+    }
     LlmAttemptOutcome::EarlyReturn(Ok(state.graceful_interrupt(agent)))
 }
 
@@ -295,7 +305,9 @@ async fn call_blocking_attempt(
         biased;
         () = agent.interrupt.interrupted() => {
             agent.interrupt.take_interrupt_graceful();
-            Err(AgentError::Interrupted { message: None })
+            agent
+                .charge_unreported_request(&state.ctx, params.active_model, "")
+                .and(Err(AgentError::Interrupted { message: None }))
         }
         response = call => response,
     };

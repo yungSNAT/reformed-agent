@@ -1072,7 +1072,10 @@ impl AgentLoop {
                 let waited = match lifetime_deadline {
                     Some((cap, deadline)) => match tokio::time::timeout_at(deadline, next).await {
                         Ok(waited) if tokio::time::Instant::now() < deadline => waited,
-                        _ => return Ok(StreamCollectOutcome::LifetimeExceeded(cap)),
+                        _ => {
+                            self.charge_unreported_request(ctx, streamed_model, &content)?;
+                            return Ok(StreamCollectOutcome::LifetimeExceeded(cap));
+                        }
                     },
                     None => next.await,
                 };
@@ -1106,8 +1109,10 @@ impl AgentLoop {
                         chunk
                     }
                     Err(err) => {
-                        if !chunk_received {
-                            self.settle_rejected_budget(&err)?;
+                        if chunk_received {
+                            self.charge_unreported_request(ctx, streamed_model, &content)?;
+                        } else {
+                            self.charge_session_budget(0.0)?;
                         }
                         if !chunk_received
                             && unauthorized_retry.can_attempt()
