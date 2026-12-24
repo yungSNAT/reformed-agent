@@ -44,7 +44,8 @@ impl StreamingContextScrubber {
         self.buffer.push_str(delta);
         let mut out = String::new();
 
-        loop {
+        // A step that continues has removed a whole tag, so the length bounds the steps.
+        for _ in 0..=self.buffer.len() {
             let keep_going = if self.in_memory_span {
                 self.step_in_memory_span()
             } else {
