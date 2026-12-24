@@ -5,7 +5,7 @@ use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::OpenFlags;
 
 /// Held, in `state-snapshots`, for the length of a restore.
 const RESTORE_LOCK: &str = ".restore.lock";
@@ -13,9 +13,9 @@ const RESTORE_LOCK: &str = ".restore.lock";
 const MOVING: &str = "moving";
 
 use super::{
-    confined, copy_one, db_into, gateway_owns, gateway_refusal, new_dirs, printable, private_dir,
-    private_file, read_manifest, snapshot_ids, state_entries, READ, RESTART, RESTORE_STAGING,
-    SNAPSHOTS,
+    confined, copy_db_file, db_into, gateway_owns, gateway_refusal, integrity, new_dirs, printable,
+    private_dir, private_file, read_manifest, snapshot_ids, state_entries, Manifest, READ, RESTART,
+    RESTORE_STAGING, SNAPSHOTS,
 };
 
 /// Restores every file a snapshot lists, or changes nothing. `id` must be one `list` shows, or
@@ -58,55 +58,22 @@ fn restore_locked(home: &Path, root: &Path, id: &str) -> Result<String, String> 
         return Err(format!("snapshot {} lists no files", printable(id)));
     }
     let entries = state_entries();
-    let mut plan = Vec::new();
+    let ctx = PlanContext {
+        home,
+        snapshot: &snapshot,
+        manifest: &manifest,
+        entries: &entries,
+    };
+    let mut plan = Vec::with_capacity(manifest.files.len());
     let mut seen = HashMap::new();
-    for key in manifest.files.keys() {
-        let (src, dst) = (confined(&snapshot, key)?, confined(home, key)?);
-        let shown = printable(key);
-        // The join keeps only the names, so `cron//j.json` is `cron/j.json`: use that form, and
-        // refuse 2 keys for one file (on Windows and macOS disks names usually ignore case).
-        let rel = Path::new(key)
-            .iter()
-            .map(|c| c.to_string_lossy())
-            .collect::<Vec<_>>()
-            .join("/");
-        let folded = dst.to_string_lossy().into_owned();
-        #[cfg(any(windows, target_os = "macos"))]
-        let folded = folded.to_lowercase();
-        if let Some(first) = seen.insert(folded, key) {
-            return Err(format!(
-                "'{}' and '{shown}' name the same file",
-                printable(first)
-            ));
-        }
-        let under = |entry: &String| {
-            rel.strip_prefix(entry.as_str())
-                .is_some_and(|tail| tail.is_empty() || tail.starts_with('/'))
-        };
-        if !entries.iter().any(under) {
-            return Err(format!("'{shown}' is not a state file a snapshot holds"));
-        }
-        if !src.is_file() || fs::symlink_metadata(&dst).is_ok_and(|m| !m.is_file()) {
-            return Err(format!(
-                "'{shown}' is missing from the snapshot or is not a file in the home"
-            ));
-        }
-        // `join_confined` refused links, so `is_file` sees the home's own entries.
-        let mut parents = dst.ancestors().skip(1).take_while(|dir| *dir != home);
-        if parents.any(Path::is_file) {
-            return Err(format!(
-                "'{shown}' needs a folder where the home has a file"
-            ));
-        }
-        let db = rel.ends_with(".db");
-        if db {
-            sound_db(&src)
-                .map_err(|e| format!("'{shown}' in the snapshot is not a sound database ({e})"))?;
-        }
-        plan.push((rel, src, dst, db));
+    for (key, &expected_size) in &manifest.files {
+        plan.push(plan_entry(&ctx, &mut seen, key, expected_size)?);
+    }
+    for item in &plan {
+        verify_planned_entry(item)?;
     }
     // Databases go last: putting one back is the move most likely to fail.
-    plan.sort_by_key(|item| item.3);
+    plan.sort_by_key(|item| item.is_db);
     put_back_all(&plan, &confined(root, RESTORE_STAGING)?)?;
     Ok(format!(
         "Restored {} files from snapshot {}.\n{RESTART}",
@@ -115,23 +82,115 @@ fn restore_locked(home: &Path, root: &Path, id: &str) -> Result<String, String> 
     ))
 }
 
-/// `Ok` when SQLite's quick check passes on the database at `path`, else what it found.
-fn sound_db(path: &Path) -> Result<(), String> {
-    let verdict = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .and_then(|db| db.query_row("PRAGMA quick_check", [], |row| row.get::<_, String>(0)))
-        .map_err(|e| e.to_string())?;
-    (verdict == "ok").then_some(()).ok_or(verdict)
+struct PlanContext<'a> {
+    home: &'a Path,
+    snapshot: &'a Path,
+    manifest: &'a Manifest,
+    entries: &'a [String],
 }
 
-/// One file a restore puts back: its manifest path, its snapshot copy, its home path and whether
-/// it is a database.
-type Item = (String, PathBuf, PathBuf, bool);
+/// Validates a single manifest entry against the snapshot and live home before staging.
+fn plan_entry<'a>(
+    ctx: &PlanContext<'_>,
+    seen: &mut HashMap<String, &'a str>,
+    key: &'a str,
+    expected_size: u64,
+) -> Result<RestoreItem, String> {
+    let (src, dst) = (confined(ctx.snapshot, key)?, confined(ctx.home, key)?);
+    let shown = printable(key);
+    let rel = normalized_rel(key);
+    let folded = folded_key(&dst);
+    if let Some(first) = seen.insert(folded, key) {
+        return Err(format!(
+            "'{}' and '{shown}' name the same file",
+            printable(first)
+        ));
+    }
+    let under = |entry: &String| {
+        rel.strip_prefix(entry.as_str())
+            .is_some_and(|tail| tail.is_empty() || tail.starts_with('/'))
+    };
+    if !ctx.entries.iter().any(under) {
+        return Err(format!("'{shown}' is not a state file a snapshot holds"));
+    }
+    if !src.is_file() || fs::symlink_metadata(&dst).is_ok_and(|m| !m.is_file()) {
+        return Err(format!(
+            "'{shown}' is missing from the snapshot or is not a file in the home"
+        ));
+    }
+    // `join_confined` refused links, so `is_file` sees the home's own entries.
+    let mut parents = dst.ancestors().skip(1).take_while(|dir| *dir != ctx.home);
+    if parents.any(Path::is_file) {
+        return Err(format!(
+            "'{shown}' needs a folder where the home has a file"
+        ));
+    }
+    let expected_hash = integrity::expected_hash_for(&ctx.manifest.hashes, key)
+        .map_err(|e| format!("'{shown}' failed integrity check ({e})"))?;
+    let is_db = rel.ends_with(".db");
+    Ok(RestoreItem {
+        rel,
+        shown,
+        src,
+        dst,
+        is_db,
+        expected_size,
+        expected_hash: expected_hash.map(str::to_owned),
+    })
+}
+
+/// Verifies database soundness and recorded size/SHA-256 integrity for a planned entry.
+fn verify_planned_entry(item: &RestoreItem) -> Result<(), String> {
+    if item.is_db {
+        sound_db(&item.src).map_err(|e| {
+            format!(
+                "'{}' in the snapshot is not a sound database ({e})",
+                item.shown
+            )
+        })?;
+    }
+    integrity::verify_file_integrity(&item.src, item.expected_size, item.expected_hash.as_deref())
+        .map_err(|e| format!("'{}' failed integrity check ({e})", item.shown))
+}
+
+fn normalized_rel(key: &str) -> String {
+    Path::new(key)
+        .iter()
+        .map(|c| c.to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn folded_key(dst: &Path) -> String {
+    let folded = dst.to_string_lossy().into_owned();
+    #[cfg(any(windows, target_os = "macos"))]
+    let folded = folded.to_lowercase();
+    folded
+}
+
+/// `Ok` when a valid 100-byte SQLite header is present and SQLite's quick check passes on `path`.
+fn sound_db(path: &Path) -> Result<(), String> {
+    integrity::verify_sqlite_file_header(path)?;
+    super::db_guard::verify_untrusted_sqlite_db(path)
+}
+
+/// One file a restore puts back: its manifest path, snapshot copy, home destination, type and
+/// recorded integrity metadata.
+pub(super) struct RestoreItem {
+    pub(super) rel: String,
+    pub(super) shown: String,
+    pub(super) src: PathBuf,
+    pub(super) dst: PathBuf,
+    pub(super) is_db: bool,
+    pub(super) expected_size: u64,
+    pub(super) expected_hash: Option<String>,
+}
 
 /// Stages `plan` in `staging`, then moves it into the home. A failure while staging changes
 /// nothing in the home; a failure while moving puts back what was already moved from the copies
 /// kept in `staging/old/`. Only when that too fails does the staging folder stay, and the error
 /// names the files left restored; later restores then refuse until the user removes it.
-fn put_back_all(plan: &[Item], staging: &Path) -> Result<(), String> {
+fn put_back_all(plan: &[RestoreItem], staging: &Path) -> Result<(), String> {
     // A restore that was killed or could not undo itself leaves this folder. Without the marker
     // it stopped whilst staging, so `old/` holds only copies of live databases and the folder
     // goes; with it, `old/` may hold the only copy of a replaced file.
@@ -156,50 +215,64 @@ fn put_back_all(plan: &[Item], staging: &Path) -> Result<(), String> {
         match move_one(item, staging) {
             Ok(dir) => made.push(dir),
             Err((e, undo)) => {
-                let stuck: Vec<_> = plan[..n]
-                    .iter()
-                    .zip(&made)
-                    .rev()
-                    .filter(|(item, dir)| undo_one(item, staging, dir.as_deref()).is_err())
-                    .map(|(item, _)| printable(&item.0))
-                    .collect();
-                let rel = printable(&item.0);
-                let held = staging.join("old");
-                let head = match undo {
-                    None if stuck.is_empty() => {
-                        let _ = fs::remove_dir_all(staging);
-                        return Err(format!(
-                            "'{rel}' could not be restored ({e}); the {n} files moved before it \
-                             were put back, so nothing in the home was changed"
-                        ));
-                    }
-                    None => format!("'{rel}' could not be restored ({e})"),
-                    Some(u) if held.join(&item.0).exists() => format!(
-                        "'{rel}' could not be restored ({e}) or put back ({u}), so the home has none"
-                    ),
-                    Some(u) => format!(
-                        "'{rel}' could not be restored ({e}) or removed again ({u}), so the home \
-                         has one it did not have"
-                    ),
-                };
-                let tail = match stuck.is_empty() {
-                    true => String::new(),
-                    false => format!(
-                        ", and these restored files could not be put back: {}",
-                        stuck.join(", ")
-                    ),
-                };
-                return Err(format!(
-                    "{head}{tail}. The home's earlier copies are kept in {}; delete {} once \
-                     nothing in it is needed, as restores refuse until then.",
-                    held.display(),
-                    staging.display()
-                ));
+                return Err(rollback_moved_entries(plan, &made, n, staging, (e, undo)));
             }
         }
     }
     let _ = fs::remove_dir_all(staging);
     Ok(())
+}
+
+/// Rolls back entries already moved into the home after `plan[n]` failed, formatting the
+/// operator error message and removing `staging` only when every rollback succeeded.
+fn rollback_moved_entries(
+    plan: &[RestoreItem],
+    made: &[Option<PathBuf>],
+    n: usize,
+    staging: &Path,
+    (e, undo): (io::Error, Option<io::Error>),
+) -> String {
+    let item = &plan[n];
+    let stuck: Vec<_> = plan[..n]
+        .iter()
+        .zip(made)
+        .rev()
+        .filter(|(moved, dir)| undo_one(moved, staging, dir.as_deref()).is_err())
+        .map(|(moved, _)| printable(&moved.rel))
+        .collect();
+    let rel = printable(&item.rel);
+    let held = staging.join("old");
+    let head = match undo {
+        None if stuck.is_empty() => {
+            let _ = fs::remove_dir_all(staging);
+            return format!(
+                "'{rel}' could not be restored ({e}); the {n} files moved before it \
+                 were put back, so nothing in the home was changed"
+            );
+        }
+        None => format!("'{rel}' could not be restored ({e})"),
+        Some(u) if held.join(&item.rel).exists() => {
+            format!("'{rel}' could not be restored ({e}) or put back ({u}), so the home has none")
+        }
+        Some(u) => format!(
+            "'{rel}' could not be restored ({e}) or removed again ({u}), so the home \
+             has one it did not have"
+        ),
+    };
+    let tail = if stuck.is_empty() {
+        String::new()
+    } else {
+        format!(
+            ", and these restored files could not be put back: {}",
+            stuck.join(", ")
+        )
+    };
+    format!(
+        "{head}{tail}. The home's earlier copies are kept in {}; delete {} once \
+         nothing in it is needed, as restores refuse until then.",
+        held.display(),
+        staging.display()
+    )
 }
 
 /// Whether `dir` holds anything but folders; a folder that cannot be read counts as holding files.
@@ -212,26 +285,35 @@ fn holds_files(dir: &Path) -> bool {
     }
 }
 
-/// Copies each snapshot file to `staging/new/<rel>`, owner-only, and each live database it
-/// replaces to `staging/old/<rel>`, so every copy that can fail runs before the home changes;
-/// then writes the [`MOVING`] marker, which tells a later restore that the home may have changed.
-fn stage(plan: &[Item], staging: &Path) -> Result<(), String> {
-    for (rel, src, dst, db) in plan {
-        let (new, old) = (staging.join("new").join(rel), staging.join("old").join(rel));
-        fault("stage", rel)
+/// Copies each snapshot file to `staging/new/<rel>`, owner-only whilst verifying its recorded
+/// size and SHA-256 digest, and copies each live database it replaces to `staging/old/<rel>`,
+/// so every copy that can fail runs before the home changes; then writes the [`MOVING`] marker,
+/// which tells a later restore that the home may have changed.
+pub(super) fn stage(plan: &[RestoreItem], staging: &Path) -> Result<(), String> {
+    for item in plan {
+        let new = staging.join("new").join(&item.rel);
+        let old = staging.join("old").join(&item.rel);
+        fault("stage", &item.rel)
             .and_then(|()| private_dir(old.parent().unwrap_or(&old)))
-            .and_then(|()| match db {
-                true => copy_one(src, &new, true).map(drop),
-                false => private_dir(new.parent().unwrap_or(&new)).and_then(|()| {
-                    hermes_config::atomic_write_owner_only(&new, &fs::read(src)?)
-                        .map_err(|e| io::Error::other(e.to_string()))
-                }),
+            .and_then(|()| {
+                integrity::copy_and_verify_staged(
+                    &item.src,
+                    &new,
+                    item.expected_size,
+                    item.expected_hash.as_deref(),
+                )
             })
-            .and_then(|()| match *db && dst.exists() {
-                true => copy_one(dst, &old, true).map(drop),
+            .and_then(|()| {
+                if item.is_db {
+                    sound_db(&new).map_err(io::Error::other)?;
+                }
+                Ok(())
+            })
+            .and_then(|()| match item.is_db && item.dst.exists() {
+                true => copy_db_file(&item.dst, &old),
                 false => Ok(()),
             })
-            .map_err(|e| format!("'{}' could not be staged ({e})", printable(rel)))?;
+            .map_err(|e| format!("'{}' could not be staged ({e})", printable(&item.rel)))?;
     }
     fault("stage", MOVING)
         .and_then(|()| File::create(staging.join(MOVING))?.sync_all())
@@ -244,13 +326,16 @@ fn stage(plan: &[Item], staging: &Path) -> Result<(), String> {
 /// folder it had to create. On failure it undoes its own change and returns both errors, the
 /// second only when that undo failed too.
 fn move_one(
-    (rel, _, dst, db): &Item,
+    item: &RestoreItem,
     staging: &Path,
 ) -> Result<Option<PathBuf>, (io::Error, Option<io::Error>)> {
+    let rel = &item.rel;
+    let dst = &item.dst;
+    let db = item.is_db;
     let (new, old) = (staging.join("new").join(rel), staging.join("old").join(rel));
     // Only another key the disk treats as this name (case or Unicode forms) has put a file here;
     // moving this one aside would overwrite that key's kept original.
-    if !*db && fs::symlink_metadata(&old).is_ok() {
+    if !db && fs::symlink_metadata(&old).is_ok() {
         let e = "another manifest path names the same file";
         return Err((io::Error::new(io::ErrorKind::AlreadyExists, e), None));
     }
@@ -286,10 +371,12 @@ fn move_one(
 }
 
 /// Puts back what [`move_one`] replaced: the home's earlier copy, or no file where there was none.
-fn undo_one((rel, _, dst, db): &Item, staging: &Path, made: Option<&Path>) -> io::Result<()> {
+fn undo_one(item: &RestoreItem, staging: &Path, made: Option<&Path>) -> io::Result<()> {
+    let rel = &item.rel;
+    let dst = &item.dst;
     fault("undo", rel)?;
     let old = staging.join("old").join(rel);
-    let undone = match (old.exists(), db) {
+    let undone = match (old.exists(), item.is_db) {
         (false, _) => fs::remove_file(dst),
         (true, false) => fs::rename(&old, dst),
         (true, true) => db_into(&old, READ, dst, live_flags()),
@@ -348,12 +435,15 @@ mod tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, text).unwrap();
         }
-        let item = (
-            "cron/a.json".to_string(),
-            PathBuf::new(),
-            dst.clone(),
-            false,
-        );
+        let item = RestoreItem {
+            rel: "cron/a.json".to_string(),
+            shown: "cron/a.json".to_string(),
+            src: PathBuf::new(),
+            dst: dst.clone(),
+            is_db: false,
+            expected_size: 0,
+            expected_hash: None,
+        };
         let (e, undo) = move_one(&item, &staging).unwrap_err();
         assert_eq!(e.to_string(), "another manifest path names the same file");
         assert!(undo.is_none());

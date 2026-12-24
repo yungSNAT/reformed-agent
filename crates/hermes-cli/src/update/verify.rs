@@ -6,9 +6,168 @@ use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 use std::time::Duration;
 
+use hermes_core::subprocess::CommandNoWindowExt;
 use hermes_core::AgentError;
+use tokio::io::{AsyncRead, AsyncReadExt};
 
 use super::{refused, DEFAULT_REPO};
+
+/// Upper bound on captured stdout or stderr from update helper subprocesses.
+pub(super) const MAX_PROBE_OUTPUT_BYTES: usize = 256 * 1024;
+
+/// Minimal environment variables forwarded to version probes (`cosign version`
+/// and staged `binary --version`). Every other variable, including AI provider
+/// keys, cloud credentials, and GitHub tokens, is stripped via `env_clear()`.
+const PROBE_ENV_ALLOWLIST: [&str; 9] = [
+    "PATH",
+    "HOME",
+    "USERPROFILE",
+    "SYSTEMROOT",
+    "WINDIR",
+    "TEMP",
+    "TMP",
+    "LANG",
+    "LC_ALL",
+];
+
+/// Additional proxy and TLS variables forwarded to `cosign verify-blob` beyond
+/// [`PROBE_ENV_ALLOWLIST`]. All other variables, including credentials,
+/// Sigstore/TUF trust-root overrides, loader hooks, and non-UTF-8 keys, are
+/// cleared via `env_clear()`.
+const VERIFY_ENV_EXTRA_ALLOWLIST: [&str; 10] = [
+    "HTTP_PROXY",
+    "http_proxy",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "NO_PROXY",
+    "no_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+];
+
+fn key_matches(key: &str, allowed: &str, is_windows: bool) -> bool {
+    key == allowed || (is_windows && key.eq_ignore_ascii_case(allowed))
+}
+
+fn is_probe_env_allowed(key: &str, is_windows: bool) -> bool {
+    PROBE_ENV_ALLOWLIST
+        .iter()
+        .any(|allowed| key_matches(key, allowed, is_windows))
+        || (is_windows && key_matches(key, "PATHEXT", true))
+}
+
+fn is_verify_env_allowed(key: &str, is_windows: bool) -> bool {
+    is_probe_env_allowed(key, is_windows)
+        || VERIFY_ENV_EXTRA_ALLOWLIST
+            .iter()
+            .any(|allowed| key_matches(key, allowed, is_windows))
+}
+
+fn filter_env_vars<I, F>(vars: I, allow: F) -> Vec<(OsString, OsString)>
+where
+    I: IntoIterator<Item = (OsString, OsString)>,
+    F: Fn(&str) -> bool,
+{
+    let mut allowed = Vec::new();
+    for (key, value) in vars {
+        if key.to_str().is_some_and(&allow) {
+            allowed.push((key, value));
+        }
+    }
+    allowed
+}
+
+fn minimal_probe_env_from<I>(vars: I, is_windows: bool) -> Vec<(OsString, OsString)>
+where
+    I: IntoIterator<Item = (OsString, OsString)>,
+{
+    filter_env_vars(vars, |name| is_probe_env_allowed(name, is_windows))
+}
+
+fn verify_env_from<I>(vars: I, is_windows: bool) -> Vec<(OsString, OsString)>
+where
+    I: IntoIterator<Item = (OsString, OsString)>,
+{
+    filter_env_vars(vars, |name| is_verify_env_allowed(name, is_windows))
+}
+
+/// Clears a probe subprocess environment and restores only minimal system variables.
+pub(super) fn apply_minimal_probe_env(command: &mut tokio::process::Command) {
+    command.env_clear();
+    for (key, value) in minimal_probe_env_from(std::env::vars_os(), cfg!(windows)) {
+        command.env(key, value);
+    }
+}
+
+fn run_io_error(err: std::io::Error) -> String {
+    format!("could not run ({err})")
+}
+
+async fn read_bounded_stream<R: AsyncRead + Unpin>(
+    stream: Option<R>,
+    max_bytes: usize,
+    label: &'static str,
+) -> Result<Vec<u8>, String> {
+    let Some(reader) = stream else {
+        return Ok(Vec::new());
+    };
+    let limit = max_bytes.saturating_add(1) as u64;
+    let mut buf = Vec::new();
+    reader
+        .take(limit)
+        .read_to_end(&mut buf)
+        .await
+        .map_err(|err| format!("could not read {label} ({err})"))?;
+    if buf.len() > max_bytes {
+        return Err(format!("{label} exceeded {max_bytes} byte limit"));
+    }
+    Ok(buf)
+}
+
+async fn collect_bounded_output(
+    child: &mut tokio::process::Child,
+    max_bytes: usize,
+) -> Result<Output, String> {
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let streams = tokio::try_join!(
+        read_bounded_stream(stdout, max_bytes, "stdout"),
+        read_bounded_stream(stderr, max_bytes, "stderr"),
+    );
+    let (stdout, stderr) = match streams {
+        Ok(pair) => pair,
+        Err(err) => {
+            let _ = child.kill().await;
+            return Err(err);
+        }
+    };
+    let status = child.wait().await.map_err(run_io_error)?;
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+async fn wait_with_bounded_output<F>(
+    child: &mut tokio::process::Child,
+    deadline: tokio::time::Instant,
+    max_bytes: usize,
+    expired: F,
+) -> Result<Output, String>
+where
+    F: FnOnce() -> String,
+{
+    match tokio::time::timeout_at(deadline, collect_bounded_output(child, max_bytes)).await {
+        Ok(result) => result,
+        Err(_) => {
+            let _ = tokio::time::timeout(Duration::from_secs(2), child.kill()).await;
+            Err(expired())
+        }
+    }
+}
 
 /// The first `name` in an absolute `PATH` folder; relative entries such as `.` are skipped.
 pub(super) fn find_on_path(name: &str, path: Option<OsString>) -> Option<PathBuf> {
@@ -24,6 +183,7 @@ pub(super) async fn run(
     limit: Duration,
 ) -> Result<Output, String> {
     command
+        .suppress_windows_console()
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -38,18 +198,21 @@ pub(super) async fn run(
             return Err(expired());
         }
         match command.spawn() {
-            Ok(child) => {
-                return tokio::time::timeout_at(deadline, child.wait_with_output())
-                    .await
-                    .map_err(|_| expired())?
-                    .map_err(|e| format!("could not run ({e})"))
+            Ok(mut child) => {
+                return wait_with_bounded_output(
+                    &mut child,
+                    deadline,
+                    MAX_PROBE_OUTPUT_BYTES,
+                    expired,
+                )
+                .await;
             }
             Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && delay <= 80 => {
                 let wake = tokio::time::Instant::now() + Duration::from_millis(delay);
                 tokio::time::sleep_until(wake.min(deadline)).await;
                 delay *= 2;
             }
-            Err(e) => return Err(format!("could not run ({e})")),
+            Err(e) => return Err(run_io_error(e)),
         }
     }
 }
@@ -61,6 +224,7 @@ pub(super) async fn run(
 /// cannot be refused; the program that reads it must be a fixed one.
 async fn require_fixed_cosign(cosign: &Path, limit: Duration) -> Result<(), AgentError> {
     let mut command = tokio::process::Command::new(cosign);
+    apply_minimal_probe_env(&mut command);
     command.arg("version");
     let output = run(command, limit)
         .await
@@ -143,21 +307,14 @@ pub(super) async fn signature(
     )))
 }
 
-/// Variable prefixes through which cosign takes its trust root, flags and transparency log.
-const TRUST_ROOT_PREFIXES: [&str; 3] = ["COSIGN_", "SIGSTORE_", "TUF_"];
-
-/// Strips every variable cosign could read a trust root or flag from (the caller's
-/// environment or a `.env` file), and points its trust-root cache at `cache`, so it
-/// starts from its embedded root whatever `$HOME` holds.
+/// Clears inherited environment variables before `cosign verify-blob` and
+/// restores only minimal system, proxy, and TLS variables whilst pinning
+/// `TUF_ROOT` to `cache`, so cosign starts from its embedded root whatever
+/// `$HOME` holds.
 fn confine(command: &mut tokio::process::Command, cache: &Path) {
-    for (name, _) in std::env::vars_os() {
-        let bytes = name.as_encoded_bytes();
-        if TRUST_ROOT_PREFIXES
-            .iter()
-            .any(|prefix| bytes.starts_with(prefix.as_bytes()))
-        {
-            command.env_remove(name);
-        }
+    command.env_clear();
+    for (key, value) in verify_env_from(std::env::vars_os(), cfg!(windows)) {
+        command.env(key, value);
     }
     command.env("TUF_ROOT", cache);
 }
@@ -216,3 +373,7 @@ pub(super) fn expected_sha256(sums: &[u8], asset: &str) -> Result<String, AgentE
     }
     found.ok_or_else(|| refused(format!("{asset} is not listed in SHA256SUMS")))
 }
+
+#[cfg(test)]
+#[path = "verify_probe_tests.rs"]
+mod verify_probe_tests;

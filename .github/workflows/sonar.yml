@@ -14,6 +14,19 @@ on:
 
 permissions: {}
 
+concurrency:
+  group: >-
+    ${{ github.event_name == 'workflow_run' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event != 'workflow_dispatch' &&
+        format('sonar-{0}-{1}-{2}-{3}',
+          github.event.workflow_run.workflow_id,
+          github.event.workflow_run.event,
+          github.event.workflow_run.head_repository.id || github.run_id,
+          github.event.workflow_run.head_branch || github.run_id) ||
+        format('sonar-{0}-{1}', github.event_name, inputs.run_id || github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event != 'workflow_dispatch' }}
+
 env:
   RUN_ID: ${{ inputs.run_id || github.event.workflow_run.id }}
   MODE: ${{ vars.SONAR_CI_MODE }}
@@ -56,11 +69,16 @@ jobs:
           set -o pipefail
           rustc --edition 2021 -Dwarnings control/.github/sonar/main.rs -o "$RUNNER_TEMP/reader"
           "$RUNNER_TEMP/reader" target | tee "$RUNNER_TEMP/target" >> "$GITHUB_OUTPUT"
+          producer="$(gh api "repos/yungSNAT/reformed-agent/actions/runs/$RUN_ID" --jq .path)"
+          if [[ "$producer" == .github/workflows/ci-ready.yml ]]; then
+            echo 'merged=true' >> "$GITHUB_OUTPUT"
+          fi
       - name: Export verified sources without running checkout hooks
         if: steps.target.outputs.sha
         env:
           SHA: ${{ steps.target.outputs.sha }}
           BASE: ${{ steps.target.outputs.base }}
+          MERGED: ${{ steps.target.outputs.merged }}
         run: |
           # Prepare static files and SCM history with read-only permissions, without
           # checking out a fork, initialising submodules or running checkout filters.
@@ -83,6 +101,23 @@ jobs:
           git -C source diff --no-ext-diff --quiet
           [[ ! -e source/sonar-project.properties && ! -e source/.scannerwork ]]
           [[ $(git -C source rev-parse HEAD) == "$SHA" ]]
+          # CI (ready) measures the pull request's merge with the base, so list the
+          # Rust files that the base changed after this branch to drop their records.
+          # Without rename detection, a rename lists both the old and new names.
+          if [[ -n "$BASE" && "$MERGED" == true ]]; then
+            fork="$(git -C source merge-base HEAD "origin/$BASE")"
+            git -C source diff --no-renames --name-only -z "$fork" "origin/$BASE" -- 'crates/*.rs' > "$RUNNER_TEMP/base-changed"
+            if ! xargs -0r -a "$RUNNER_TEMP/base-changed" git -C source --literal-pathspecs \
+              diff --no-renames --name-only -z "$fork" HEAD -- > "$RUNNER_TEMP/shared"; then
+              echo "::error::Could not compare the Rust files that $BASE changed with this branch"
+              exit 1
+            fi
+            if [[ -s "$RUNNER_TEMP/shared" ]]; then
+              shared="$(tr '\0\r\n' '   ' < "$RUNNER_TEMP/shared")"
+              echo "::error::This branch and $BASE changed the same Rust files (${shared% }); update the branch"
+              exit 1
+            fi
+          fi
       - name: Require coverage for main and Rust changes
         id: scope
         if: steps.target.outputs.sha
@@ -151,7 +186,16 @@ jobs:
               echo "sonar.pullrequest.base=$BASE"
             fi
             if [[ "$RUST_CHANGED" == true ]]; then
-              "$RUNNER_TEMP/reader" report source "$RUNNER_TEMP/reports/coverage-rust.lcov" "$SCOPE" > "$RUNNER_TEMP/rust.lcov"
+              if [[ -s "$RUNNER_TEMP/base-changed" ]]; then
+                "$RUNNER_TEMP/reader" drop "$RUNNER_TEMP/reports/coverage-rust.lcov" "$RUNNER_TEMP/base-changed" > "$RUNNER_TEMP/head.lcov"
+                "$RUNNER_TEMP/reader" report source "$RUNNER_TEMP/head.lcov" "$SCOPE" > "$RUNNER_TEMP/rust.lcov"
+              else
+                "$RUNNER_TEMP/reader" report source "$RUNNER_TEMP/reports/coverage-rust.lcov" "$SCOPE" > "$RUNNER_TEMP/rust.lcov"
+              fi
+              dropped=$(( $(grep -c '^SF:' "$RUNNER_TEMP/reports/coverage-rust.lcov") - $(grep -c '^SF:' "$RUNNER_TEMP/rust.lcov") ))
+              if (( dropped > 0 )); then
+                echo "Dropped $dropped coverage records for Rust files that $BASE changed since this branch was last updated; update the branch for full coverage" >> "$GITHUB_STEP_SUMMARY"
+              fi
               if [[ -s "$RUNNER_TEMP/reader.lcov" ]]; then
                 "$RUNNER_TEMP/reader" report source "$RUNNER_TEMP/reader.lcov" reader >> "$RUNNER_TEMP/rust.lcov"
               fi

@@ -281,6 +281,8 @@ pub(crate) fn session_mcp_server_configs(
         };
         config.supports_parallel_tool_calls = server.supports_parallel_tool_calls;
         config.keepalive_interval = server.keepalive_interval;
+        config.allowed_tools = server.allowed_tools.clone();
+        config.denied_tools = server.denied_tools.clone();
         if url.is_some() {
             config.headers = server.headers.clone().into_iter().collect();
             config.modern_http = server.modern_http;
@@ -316,7 +318,19 @@ pub(crate) fn session_mcp_server_configs(
                     config.modern_http = config.modern_http.or(record.modern_http);
                 }
                 config.env = record.env.clone().into_iter().collect();
+                // YAML overrides the stored allowlist, even when empty. Denials accumulate.
+                if config.allowed_tools.is_none() {
+                    config.allowed_tools = record.allowed_tools.clone();
+                }
+                for denied in &record.denied_tools {
+                    if !config.denied_tools.contains(denied) {
+                        config.denied_tools.push(denied.clone());
+                    }
+                }
             }
+        }
+        if config.allowed_tools.is_some() || !config.denied_tools.is_empty() {
+            config = config.with_server_name(name);
         }
         configs.push((name.to_string(), config));
     }
@@ -336,11 +350,13 @@ pub async fn connect_configured_mcp_servers(
     if config.mcp_servers.is_empty() {
         return;
     }
-    let records =
-        load_mcp_config_if_exists(&state_root.join("mcp_servers.json")).unwrap_or_else(|err| {
-            tracing::warn!("Ignoring MCP launch records: {err}");
-            None
-        });
+    let records = match load_mcp_config_if_exists(&state_root.join("mcp_servers.json")) {
+        Ok(records) => records,
+        Err(err) => {
+            tracing::warn!("Skipping MCP discovery: cannot load launch records: {err}");
+            return;
+        }
+    };
     let servers = session_mcp_server_configs(&config.mcp_servers, records.as_ref());
     if servers.is_empty() {
         return;
@@ -641,6 +657,56 @@ mod tests {
     }
 
     #[test]
+    fn session_mcp_server_configs_preserve_explicit_empty_lists() {
+        let config: hermes_config::GatewayConfig = serde_yaml::from_str(
+            "mcp_servers:
+  - {name: docs, command: demo, allowed_tools: []}
+  - {name: other, command: demo}
+  - {name: inherit, command: demo, denied_tools: [drop_db]}
+  - {name: explicit, command: demo, allowed_tools: [mcp_explicit_read_doc, exec_sql]}",
+        )
+        .unwrap();
+        let servers = &config.mcp_servers;
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("mcp_servers.json");
+        std::fs::write(&path, r#"{
+            "docs":{"command":"demo","allowed_tools":["read"]},
+            "other":{"command":"demo","allowed_tools":[]},
+            "inherit":{"command":"demo","allowed_tools":["read_doc","write_doc"],"denied_tools":["drop_db","write_doc"]},
+            "explicit":{"command":"demo","allowed_tools":["other"],"denied_tools":["mcp_explicit_exec_sql"]}
+        }"#).unwrap();
+        let records = crate::mcp_config::load_mcp_config(&path).unwrap();
+        let configs = session_mcp_server_configs(servers, Some(&records));
+        assert_eq!(configs.len(), 4);
+        assert!(!configs[0].1.allows_tool("read"));
+        assert!(!configs[1].1.allows_tool("read"));
+        assert!(configs[2].1.allows_tool("read_doc"));
+        assert!(!configs[2].1.allows_tool("other"));
+        assert_eq!(configs[2].1.denied_tools, ["drop_db", "write_doc"]);
+        assert!(configs[3].1.allows_tool("read_doc"));
+        assert!(!configs[3].1.allows_tool("other"));
+        assert!(!configs[3].1.allows_tool("exec_sql"));
+
+        let standalone = session_mcp_server_configs(servers, None);
+        assert!(!standalone[0].1.allows_tool("read"));
+        assert!(standalone[1].1.allows_tool("read"));
+        assert!(standalone[3].1.allows_tool("read_doc"));
+        assert!(standalone[3].1.allows_tool("exec_sql"));
+        let yaml = serde_yaml::to_value(servers).unwrap();
+        assert_eq!(yaml[0]["allowed_tools"].as_sequence().unwrap().len(), 0);
+        assert!(yaml[1].get("allowed_tools").is_none());
+        let stored = serde_json::to_value(records.get("other").unwrap()).unwrap();
+        assert_eq!(stored["allowed_tools"], json!([]));
+        assert!(stored.get("denied_tools").is_none());
+        let round_trip =
+            crate::mcp_config::parse_mcp_config_json(&serde_json::to_string(&records).unwrap())
+                .unwrap();
+        assert_eq!(records, round_trip);
+        let debug = format!("{:?}", servers[2]);
+        assert!(debug.contains("allowed_tools") && debug.contains("denied_tools"));
+    }
+
+    #[test]
     fn session_mcp_servers_launch_config_yaml_entries() {
         let configs = session_mcp_server_configs(
             &[
@@ -913,6 +979,34 @@ mod tests {
         .unwrap();
         assert_eq!(received, 0);
         assert!(requests.lock().expect("requests").is_empty());
+    }
+
+    #[tokio::test]
+    async fn unreadable_launch_policy_blocks_discovery_and_gateway_registration() {
+        let _env = crate::test_env_lock::lock_async().await;
+        let (url, requests, _stub) = streamable_mcp_stub().await;
+        let home = TempDir::new().unwrap();
+        let config = hermes_config::GatewayConfig {
+            mcp_tool_mode: hermes_config::McpToolMode::Gateway,
+            mcp_servers: vec![hermes_config::McpServerEntry {
+                name: "restricted".into(),
+                url: Some(url),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let path = home.path().join("mcp_servers.json");
+        std::fs::write(&path, b"{").unwrap();
+        let registry = Arc::new(ToolRegistry::new());
+        connect_configured_mcp_servers(&config, home.path(), &registry).await;
+        assert!(requests.lock().unwrap().is_empty());
+        assert!(registry.list_tools().is_empty());
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        connect_configured_mcp_servers(&config, home.path(), &registry).await;
+        assert!(requests.lock().unwrap().is_empty());
+        assert!(registry.list_tools().is_empty());
+        assert!(load_mcp_config_if_exists(Path::new("invalid\0path")).is_err());
     }
 
     /// The hosted catalogue preset docs/mcp.md documents, pointed at a local

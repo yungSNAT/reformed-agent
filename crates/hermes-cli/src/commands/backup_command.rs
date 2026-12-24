@@ -34,6 +34,10 @@ use serde::{Deserialize, Serialize};
 use super::{emit_command_output, AgentError, App, CommandResult};
 use put_back::restore;
 
+mod db_guard;
+#[cfg(test)]
+mod db_guard_tests;
+
 const USAGE: &str = "Usage:\n  /backup snapshot [list|create [label]|restore <id|number>|prune [N]]\n  /backup storage [--json]\n  /backup status [--json]\n  /backup export [profile] [-o <file>]\n  /backup import <file> [--name <profile>]";
 const PRUNE_USAGE: &str =
     "Usage: /backup snapshot prune [N], where N is how many snapshots to keep";
@@ -96,7 +100,7 @@ fn state_entries() -> Vec<String> {
         .collect()
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Manifest {
     id: String,
@@ -106,6 +110,9 @@ struct Manifest {
     total_size: u64,
     /// Home-relative `/` path to size in bytes.
     files: BTreeMap<String, u64>,
+    /// Optional home-relative `/` path to lowercase hex SHA-256 digest.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    hashes: BTreeMap<String, String>,
     /// State files that could not be copied.
     failed: Vec<String>,
 }
@@ -245,50 +252,72 @@ fn prune(root: &Path, keep: usize) -> usize {
         .count()
 }
 
-fn create(home: &Path, label: &str) -> io::Result<String> {
-    let root = home.join(SNAPSHOTS);
-    private_dir(&root)?;
+struct SnapshotMeta {
+    id: String,
+    timestamp: String,
+    label: Option<String>,
+}
+
+struct CopiedState {
+    files: BTreeMap<String, u64>,
+    hashes: BTreeMap<String, String>,
+    failed: Vec<String>,
+}
+
+fn next_snapshot_meta(root: &Path, raw_label: &str) -> SnapshotMeta {
     // A label becomes part of a folder name, so it keeps only characters safe there.
-    let label: String = label
+    let label: String = raw_label
         .chars()
         .map(|c| match c {
             'a'..='z' | 'A'..='Z' | '0'..='9' | '.' | '_' | '-' => c,
             _ => '-',
         })
         .collect();
-    let stamp = jiff::Timestamp::now().strftime("%Y%m%d-%H%M%S").to_string();
+    let timestamp = jiff::Timestamp::now().strftime("%Y%m%d-%H%M%S").to_string();
     let base = match label.as_str() {
-        "" => stamp.clone(),
-        label => format!("{stamp}-{label}"),
+        "" => timestamp.clone(),
+        sanitized => format!("{timestamp}-{sanitized}"),
     };
-    let id = free_id(&root, &base);
-    let staging = root.join(format!(".{id}.{}.partial", std::process::id()));
+    let id = free_id(root, &base);
+    SnapshotMeta {
+        id,
+        timestamp,
+        label: (!label.is_empty()).then_some(label),
+    }
+}
+
+fn create(home: &Path, label: &str) -> io::Result<String> {
+    let root = home.join(SNAPSHOTS);
+    private_dir(&root)?;
+    let meta = next_snapshot_meta(&root, label);
+    let staging = root.join(format!(".{}.{}.partial", meta.id, std::process::id()));
     let _ = fs::remove_dir_all(&staging);
     private_dir(&staging)?;
-    let (files, failed) = copy_state(home, &staging);
-    if files.is_empty() {
+    let copied = copy_state(home, &staging);
+    if copied.files.is_empty() {
         let _ = fs::remove_dir_all(&staging);
-        return Ok(match failed.as_slice() {
+        return Ok(match copied.failed.as_slice() {
             [] => hermes_config::i18n::t("cli.commands.snapshot.nothing_to_snapshot", &[]),
             _ => format!(
                 "Snapshot aborted: no files captured; these files could not be copied: {}",
-                failed.join(", ")
+                copied.failed.join(", ")
             ),
         });
     }
     let manifest = Manifest {
-        id: id.clone(),
-        timestamp: stamp,
-        label: (!label.is_empty()).then_some(label),
-        file_count: files.len(),
-        total_size: files.values().sum(),
-        files,
-        failed,
+        id: meta.id.clone(),
+        timestamp: meta.timestamp,
+        label: meta.label,
+        file_count: copied.files.len(),
+        total_size: copied.files.values().sum(),
+        files: copied.files,
+        hashes: copied.hashes,
+        failed: copied.failed,
     };
-    publish(&staging, &root.join(&id), &manifest)?;
+    publish(&staging, &root.join(&meta.id), &manifest)?;
     let mut out = format!(
-        "State snapshot created: {id} ({} files, {} bytes)\nRestore with: /backup snapshot restore {id}",
-        manifest.file_count, manifest.total_size
+        "State snapshot created: {} ({} files, {} bytes)\nRestore with: /backup snapshot restore {}",
+        meta.id, manifest.file_count, manifest.total_size, meta.id
     );
     match manifest.failed.as_slice() {
         [] => {
@@ -325,11 +354,12 @@ fn free_id(root: &Path, base: &str) -> String {
         .unwrap_or_default()
 }
 
-/// Copies each present state file into `staging`. Returns the copied files with their sizes and
-/// the files that could not be copied. A top-level link is read through, as upstream does;
-/// links inside a state folder are skipped.
-fn copy_state(home: &Path, staging: &Path) -> (BTreeMap<String, u64>, Vec<String>) {
+/// Copies each present state file into `staging`. Returns the copied files with their sizes,
+/// SHA-256 digests and the files that could not be copied. A top-level link is read through, as
+/// upstream does; links inside a state folder are skipped.
+fn copy_state(home: &Path, staging: &Path) -> CopiedState {
     let mut files = BTreeMap::new();
+    let mut hashes = BTreeMap::new();
     let mut failed = Vec::new();
     for rel in state_entries() {
         let rel = rel.as_str();
@@ -352,15 +382,20 @@ fn copy_state(home: &Path, staging: &Path) -> (BTreeMap<String, u64>, Vec<String
         for rel in entries {
             let dst = staging.join(&rel);
             let db = rel.ends_with(".db");
-            if let Ok(size) = copy_one(&home.join(&rel), &dst, db) {
-                files.insert(rel, size);
+            if let Ok(streamed) = copy_one(&home.join(&rel), &dst, db) {
+                files.insert(rel.clone(), streamed.size);
+                hashes.insert(rel, streamed.sha256);
             } else {
                 let _ = fs::remove_file(&dst);
                 failed.push(rel);
             }
         }
     }
-    (files, failed)
+    CopiedState {
+        files,
+        hashes,
+        failed,
+    }
 }
 
 /// Regular files under `dir` as `rel/...` paths, skipping links and any `workspaces/` or
@@ -388,19 +423,25 @@ fn walk(dir: &Path, rel: &str, failed: &mut Vec<String>) -> Vec<String> {
     out
 }
 
-/// Copies one file, a database through SQLite's online backup so an open WAL is captured
-/// consistently. The copy is a new file, owner-only from creation on Unix. Returns its size.
-/// A database is read through a read-write connection (read-only when the file is), as closing a
-/// read-only one leaves its `-wal` and `-shm` files beside a live database.
-fn copy_one(src: &Path, dst: &Path, db: bool) -> io::Result<u64> {
+/// Copies a SQLite database through SQLite's online backup API into a new owner-only file at `dst`.
+fn copy_db_file(src: &Path, dst: &Path) -> io::Result<()> {
     private_dir(dst.parent().unwrap_or(dst))?;
-    if !db {
-        return io::copy(&mut File::open(src)?, &mut private_file(dst)?);
-    }
     private_file(dst)?;
     let read_write = OpenFlags::SQLITE_OPEN_READ_WRITE;
-    db_into(src, read_write, dst, read_write)?;
-    Ok(fs::metadata(dst)?.len())
+    db_into(src, read_write, dst, read_write)
+}
+
+/// Copies one file, a database through SQLite's online backup so an open WAL is captured
+/// consistently. The copy is a new file, owner-only from creation on Unix. Returns its byte size
+/// and SHA-256 hex digest. A database is read through a read-write connection (read-only when the
+/// file is), as closing a read-only one leaves its `-wal` and `-shm` files beside a live database.
+fn copy_one(src: &Path, dst: &Path, db: bool) -> io::Result<integrity::StreamDigest> {
+    if !db {
+        private_dir(dst.parent().unwrap_or(dst))?;
+        return integrity::copy_stream_with_sha256(&mut File::open(src)?, &mut private_file(dst)?);
+    }
+    copy_db_file(src, dst)?;
+    integrity::sha256_file(dst)
 }
 
 /// Copies the database at `from` over the one at `to`, each opened with its flags.
@@ -524,23 +565,18 @@ fn run_profile(argv: Vec<String>) -> String {
     // nosemgrep: rust.lang.security.current-exe.current-exe
     let exe = std::env::var_os("REFORMED_AGENT_BIN")
         .map_or_else(std::env::current_exe, |bin| Ok(bin.into()));
-    match exe.and_then(|exe| {
-        std::process::Command::new(exe)
-            .args(&argv)
-            .stdin(std::process::Stdio::null())
-            .output()
-    }) {
-        Ok(out) => format!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        )
-        .trim()
-        .to_string(),
-        Err(e) => format!("Could not run `profile {}`: {e}", argv[1]),
+    match exe.and_then(|exe| db_guard::run_profile_command(&exe, &argv)) {
+        Ok(out) => db_guard::format_profile_output(&out),
+        Err(e) => format!(
+            "Could not run `profile {}`: {e}",
+            argv.get(1).map_or("", String::as_str)
+        ),
     }
 }
 
+mod integrity;
+#[cfg(test)]
+mod integrity_tests;
 mod put_back;
 #[cfg(test)]
 mod restore_tests;

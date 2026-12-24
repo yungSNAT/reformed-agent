@@ -1,5 +1,5 @@
 {
-  // This file is not used in compilation. It is here just for a nice editor experience.
+  // Docusaurus does not compile with this file. It serves the editor and `npm run typecheck`, which CI runs.
   "extends": "@docusaurus/tsconfig",
   "compilerOptions": {
     "baseUrl": "."

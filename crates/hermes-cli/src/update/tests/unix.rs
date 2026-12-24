@@ -367,10 +367,14 @@ async fn cosign_runs_without_trust_root_variables_and_with_a_private_cache() {
         ("TUF_ROOT_JSON", "/attacker/root.json"),
         ("TUF_ROOT", "/attacker/cache"),
     ];
+    let saved_attack = crate::test_env_lock::EnvGuard::capture(&attack.map(|(k, _)| k));
+    let saved_extra =
+        crate::test_env_lock::EnvGuard::capture(&["HERMES_TEST_UNRELATED", "SSL_CERT_DIR"]);
     for (name, value) in attack {
         std::env::set_var(name, value);
     }
     std::env::set_var("HERMES_TEST_UNRELATED", "kept");
+    std::env::set_var("SSL_CERT_DIR", "/tmp/hermes-test-certs");
 
     let archive = binary_archive(NEW);
     let sums = sums(&archive);
@@ -383,10 +387,7 @@ async fn cosign_runs_without_trust_root_variables_and_with_a_private_cache() {
     );
     let (_dir, exe) = installed();
     let result = updater(&server, cosign).apply(&exe).await;
-    for (name, _) in attack {
-        std::env::remove_var(name);
-    }
-    std::env::remove_var("HERMES_TEST_UNRELATED");
+    drop((saved_extra, saved_attack));
     result.unwrap();
 
     let env = std::fs::read_to_string(tools.path().join("env")).unwrap();
@@ -394,7 +395,8 @@ async fn cosign_runs_without_trust_root_variables_and_with_a_private_cache() {
     for (name, _) in attack.iter().filter(|(name, _)| *name != "TUF_ROOT") {
         assert!(vars.iter().all(|(n, _)| n != name), "{name} reached cosign");
     }
-    assert!(vars.contains(&("HERMES_TEST_UNRELATED", "kept")));
+    assert!(vars.iter().all(|(n, _)| *n != "HERMES_TEST_UNRELATED"));
+    assert!(vars.contains(&("SSL_CERT_DIR", "/tmp/hermes-test-certs")));
     let cache = vars.iter().find(|(n, _)| *n == "TUF_ROOT").unwrap().1;
     assert!(cache.contains("/hermes-update-"), "{cache}");
     assert!(tools.path().join("cache-existed").exists(), "{cache}");

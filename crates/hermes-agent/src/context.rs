@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 use hermes_core::{BudgetConfig, Message, MessageRole};
 
 pub mod cache_keep_alive;
+pub mod cache_tier;
+pub mod refill_watch;
 pub mod tool_result_prune;
 
 /// Number of recent messages to preserve during compression.

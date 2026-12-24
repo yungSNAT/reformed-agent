@@ -118,7 +118,12 @@ pub const GEMINI_OPENAI_BASE_URL: &str = "https://generativelanguage.googleapis.
 pub const DEFAULT_NOUS_INFERENCE_URL: &str = "https://inference-api.nousresearch.com/v1";
 pub const STEPFUN_BASE_URL: &str = "https://api.stepfun.ai/step_plan/v1";
 pub const QWEN_BASE_URL: &str = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1";
+pub const ALIBABA_CN_BASE_URL: &str = "https://dashscope.aliyuncs.com/compatible-mode/v1";
 pub const ALIBABA_CODING_PLAN_BASE_URL: &str = "https://coding-intl.dashscope.aliyuncs.com/v1";
+pub const ALIBABA_TOKEN_PLAN_BASE_URL: &str =
+    "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1";
+pub const ALIBABA_TOKEN_PLAN_CN_BASE_URL: &str =
+    "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1";
 pub const GOOGLE_GEMINI_CLI_BASE_URL: &str = "cloudcode-pa://google";
 pub const AI_GATEWAY_BASE_URL: &str = "https://ai-gateway.vercel.sh/v1";
 pub const MINIMAX_CN_BASE_URL: &str = "https://api.minimaxi.com/anthropic";
@@ -143,6 +148,7 @@ pub const UPSTAGE_BASE_URL: &str = "https://api.upstage.ai/v1";
 pub const COREWEAVE_BASE_URL: &str = "https://api.inference.wandb.ai/v1";
 pub const TOGETHER_BASE_URL: &str = "https://api.together.ai/v1";
 pub const REKA_BASE_URL: &str = "https://api.reka.ai/v1";
+pub const BF16_BASE_URL: &str = "https://api.bf16.ai/v1";
 /// The User-Agent the upstream Together provider plugin sends.
 pub const TOGETHER_USER_AGENT: &str = "HermesAgent (hermes-together-provider)";
 
@@ -196,6 +202,10 @@ pub fn canonical_provider_profile_id(provider: &str) -> Option<&'static str> {
             Some("nous")
         }
         "qwen" | "qwen-oauth" | "qwen-portal" | "qwen-cli" => Some("qwen-oauth"),
+        "alibaba" | "dashscope" | "alibaba-cloud" | "qwen-dashscope" | "aliyun" => Some("alibaba"),
+        "alibaba-cn" | "dashscope-cn" | "alibaba-cloud-cn" => Some("alibaba-cn"),
+        "alibaba-token-plan" | "dashscope-token-plan" => Some("alibaba-token-plan"),
+        "alibaba-token-plan-cn" | "dashscope-token-plan-cn" => Some("alibaba-token-plan-cn"),
         "xiaomi" | "mimo" | "xiaomi-mimo" => Some("xiaomi"),
         "deepseek" => Some("deepseek"),
         "deepinfra" | "deep-infra" | "deepinfra-ai" => Some("deepinfra"),
@@ -204,6 +214,7 @@ pub fn canonical_provider_profile_id(provider: &str) -> Option<&'static str> {
         "coreweave" => Some("coreweave"),
         "together" | "together-ai" | "togetherai" => Some("together"),
         "reka" | "reka-ai" => Some("reka"),
+        "bf16" | "bf16.ai" | "bf16-ai" => Some("bf16"),
         "custom"
         | "ollama"
         | "ollama-local"
@@ -277,10 +288,24 @@ pub fn profile_auth_type(profile: &str) -> Option<&'static str> {
     match canonical_provider_profile_id(profile)? {
         "nous" => Some("oauth_device_code"),
         "qwen-oauth" => Some("oauth_external"),
-        "nvidia" | "kimi-coding" | "kimi-coding-cn" | "openrouter" | "minimax" | "xiaomi"
-        | "deepinfra" | "fireworks" | "upstage" | "coreweave" | "together" | "reka" | "custom" => {
-            Some("api_key")
-        }
+        "nvidia"
+        | "kimi-coding"
+        | "kimi-coding-cn"
+        | "openrouter"
+        | "minimax"
+        | "xiaomi"
+        | "alibaba"
+        | "alibaba-cn"
+        | "alibaba-token-plan"
+        | "alibaba-token-plan-cn"
+        | "deepinfra"
+        | "fireworks"
+        | "upstage"
+        | "coreweave"
+        | "together"
+        | "reka"
+        | "bf16"
+        | "custom" => Some("api_key"),
         _ => None,
     }
 }
@@ -294,6 +319,10 @@ pub fn profile_base_url(profile: &str) -> Option<&'static str> {
         "minimax" => Some("https://api.minimax.io/anthropic"),
         "nous" => Some("https://inference-api.nousresearch.com/v1"),
         "qwen-oauth" => Some("https://dashscope-intl.aliyuncs.com/compatible-mode/v1"),
+        "alibaba" => Some(QWEN_BASE_URL),
+        "alibaba-cn" => Some(ALIBABA_CN_BASE_URL),
+        "alibaba-token-plan" => Some(ALIBABA_TOKEN_PLAN_BASE_URL),
+        "alibaba-token-plan-cn" => Some(ALIBABA_TOKEN_PLAN_CN_BASE_URL),
         "xiaomi" => Some("https://api.xiaomimimo.com/v1"),
         "deepinfra" => Some(DEEPINFRA_BASE_URL),
         "fireworks" => Some(FIREWORKS_BASE_URL),
@@ -301,6 +330,7 @@ pub fn profile_base_url(profile: &str) -> Option<&'static str> {
         "coreweave" => Some(COREWEAVE_BASE_URL),
         "together" => Some(TOGETHER_BASE_URL),
         "reka" => Some(REKA_BASE_URL),
+        "bf16" => Some(BF16_BASE_URL),
         _ => None,
     }
 }
@@ -347,6 +377,26 @@ pub fn canonical_store_provider_id(provider: &str) -> Option<&'static str> {
     canonical_store_provider_id_normalized(&normalized)
 }
 
+const DASHSCOPE_RUNTIME_ALIASES: &[&str] = &[
+    "alibaba",
+    "alibaba-cn",
+    "alibaba-coding-plan",
+    "alibaba-token-plan",
+    "alibaba-token-plan-cn",
+    "dashscope",
+    "dashscope-cn",
+    "dashscope-token-plan",
+    "dashscope-token-plan-cn",
+    "alibaba-cloud",
+    "alibaba-cloud-cn",
+    "qwen-dashscope",
+    "aliyun",
+];
+
+fn is_dashscope_runtime_alias(provider: &str) -> bool {
+    DASHSCOPE_RUNTIME_ALIASES.contains(&provider)
+}
+
 /// Canonical runtime name for a provider alias, shared by the primary provider
 /// builder and the agent loop's runtime routes.
 pub fn normalize_runtime_provider_name(provider: &str) -> String {
@@ -364,7 +414,7 @@ pub fn normalize_runtime_provider_name(provider: &str) -> String {
         "azure" | "azure-ai-foundry" | "azure_ai_foundry" => "azure-foundry".to_string(),
         "step" | "step-plan" => "stepfun".to_string(),
         "moonshot" | "kimi-coding" | "kimi-coding-cn" => "kimi".to_string(),
-        "alibaba" | "alibaba-coding-plan" => "qwen".to_string(),
+        name if is_dashscope_runtime_alias(name) => "qwen".to_string(),
         "minimax-cn" => "minimax".to_string(),
         "novita-ai" | "novitaai" => "novita".to_string(),
         "glm" | "z-ai" | "z_ai" | "zhipu" => "zai".to_string(),
@@ -404,6 +454,9 @@ pub fn provider_base_url_from_env(provider: &str) -> Option<String> {
     }
     let env_var = match raw_provider.as_str() {
         "minimax-cn" | "minimax_cn" => "MINIMAX_CN_BASE_URL",
+        "alibaba-cn" | "dashscope-cn" | "alibaba-cloud-cn" => "DASHSCOPE_CN_BASE_URL",
+        "alibaba-token-plan" | "dashscope-token-plan" => "ALIBABA_TOKEN_PLAN_BASE_URL",
+        "alibaba-token-plan-cn" | "dashscope-token-plan-cn" => "ALIBABA_TOKEN_PLAN_CN_BASE_URL",
         _ => match normalized_provider.as_str() {
             "openai" => "OPENAI_BASE_URL",
             "openai-codex" | "codex" => "HERMES_OPENAI_CODEX_BASE_URL",
@@ -434,6 +487,7 @@ pub fn provider_base_url_from_env(provider: &str) -> Option<String> {
             "upstage" => "UPSTAGE_BASE_URL",
             "together" => "TOGETHER_BASE_URL",
             "reka" => "REKA_BASE_URL",
+            "bf16" => "BF16_BASE_URL",
             "tencent-tokenhub" => "TOKENHUB_BASE_URL",
             "deepseek" => "DEEPSEEK_BASE_URL",
             _ => return None,
@@ -454,8 +508,13 @@ pub fn provider_default_base_url(provider: &str) -> Option<&'static str> {
         "nous-api" | "nous_api" | "nousapi" | "nous-portal-api" => Some(DEFAULT_NOUS_INFERENCE_URL),
         "google-gemini-cli" | "gemini-cli" | "gemini-oauth" => Some(GOOGLE_GEMINI_CLI_BASE_URL),
         "gemini" | "google" | "google-gemini" | "google-ai-studio" => Some(GEMINI_OPENAI_BASE_URL),
-        "qwen" | "alibaba" => Some(QWEN_BASE_URL),
+        "qwen" | "alibaba" | "dashscope" | "alibaba-cloud" | "qwen-dashscope" | "aliyun" => {
+            Some(QWEN_BASE_URL)
+        }
+        "alibaba-cn" | "dashscope-cn" | "alibaba-cloud-cn" => Some(ALIBABA_CN_BASE_URL),
         "alibaba-coding-plan" => Some(ALIBABA_CODING_PLAN_BASE_URL),
+        "alibaba-token-plan" | "dashscope-token-plan" => Some(ALIBABA_TOKEN_PLAN_BASE_URL),
+        "alibaba-token-plan-cn" | "dashscope-token-plan-cn" => Some(ALIBABA_TOKEN_PLAN_CN_BASE_URL),
         "stepfun" | "step" | "step-plan" => Some(STEPFUN_BASE_URL),
         "ai-gateway" | "aigateway" | "vercel" => Some(AI_GATEWAY_BASE_URL),
         "kimi-coding" => Some(KIMI_CODE_BASE_URL),
@@ -480,6 +539,7 @@ pub fn provider_default_base_url(provider: &str) -> Option<&'static str> {
         "coreweave" => Some(COREWEAVE_BASE_URL),
         "together" | "together-ai" | "togetherai" => Some(TOGETHER_BASE_URL),
         "reka" | "reka-ai" => Some(REKA_BASE_URL),
+        "bf16" | "bf16.ai" | "bf16-ai" => Some(BF16_BASE_URL),
         "tencent-tokenhub" | "tencent" | "tokenhub" | "tencent-cloud" | "tencentmaas" => {
             Some(TENCENT_TOKENHUB_BASE_URL)
         }
@@ -766,6 +826,9 @@ pub fn apply_profile_to_body(
         "openrouter" => apply_openrouter_profile(body, effective_model, extra_body),
         "nous" => apply_nous_profile(body, extra_body),
         "qwen-oauth" => apply_qwen_profile(body, extra_body),
+        "alibaba" | "alibaba-cn" | "alibaba-token-plan" | "alibaba-token-plan-cn" => {
+            apply_dashscope_profile(body, effective_model);
+        }
         "deepseek" => apply_deepseek_profile(body, effective_model, extra_body),
         "custom" => apply_custom_profile(body, extra_body),
         // A Reka model that declares no reasoning levels is sent none.
@@ -980,6 +1043,33 @@ fn apply_qwen_profile(body: &mut Value, extra_body: Option<&Value>) {
     body["vl_high_resolution_images"] = Value::Bool(true);
     if let Some(metadata) = extra_body.and_then(|v| v.get("qwen_session_metadata")) {
         body["metadata"] = metadata.clone();
+    }
+}
+
+const DASHSCOPE_PRESERVE_THINKING_MODELS: &[&str] =
+    &["qwen3.6", "qwen3.7", "qwen3.8", "kimi-k2.6", "kimi-k2.7"];
+
+/// Returns the DashScope `extra_body` flag that preserves replayed prior-turn
+/// `reasoning_content` for models that otherwise drop it.
+pub fn dashscope_preserve_thinking_extras(model: &str) -> Option<(&'static str, bool)> {
+    let normalized = model.trim().to_ascii_lowercase();
+    if DASHSCOPE_PRESERVE_THINKING_MODELS
+        .iter()
+        .any(|token| normalized.contains(token))
+    {
+        return Some(("preserve_thinking", true));
+    }
+    if normalized.starts_with("glm-5") {
+        return Some(("clear_thinking", false));
+    }
+    None
+}
+
+fn apply_dashscope_profile(body: &mut Value, effective_model: &str) {
+    if let Some((key, value)) = dashscope_preserve_thinking_extras(effective_model) {
+        if let Some(obj) = body.as_object_mut() {
+            obj.entry(key.to_string()).or_insert(Value::Bool(value));
+        }
     }
 }
 
@@ -1231,6 +1321,10 @@ fn remove_key(body: &mut Value, key: &str) {
 }
 
 #[cfg(test)]
+#[path = "provider_profiles_dashscope_tests.rs"]
+mod dashscope_tests;
+
+#[cfg(test)]
 #[path = "provider_profiles_alias_tests.rs"]
 mod alias_tests;
 
@@ -1290,6 +1384,9 @@ mod tests {
             ("together", TOGETHER_BASE_URL),
             ("togetherai", TOGETHER_BASE_URL),
             ("reka-ai", REKA_BASE_URL),
+            ("bf16", BF16_BASE_URL),
+            ("bf16.ai", BF16_BASE_URL),
+            ("bf16-ai", BF16_BASE_URL),
         ] {
             assert_eq!(profile_auth_type(profile), Some("api_key"));
             assert_eq!(profile_base_url(profile), Some(url));
@@ -1306,6 +1403,7 @@ mod tests {
         // Upstream's Reka profile sends images in tool results as text.
         assert!(!supports_vision_tool_messages("reka-ai"));
         assert!(supports_vision_tool_messages("together"));
+        assert!(supports_vision_tool_messages("bf16"));
         assert!(!supports_vision("kimi"));
         assert!(is_kimi_code_base_url(KIMI_CODE_BASE_URL));
         assert_eq!(

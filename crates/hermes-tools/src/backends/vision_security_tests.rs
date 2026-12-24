@@ -124,7 +124,13 @@ fn ssrf_host_and_ip_rules_block_variants_on_image_and_provider_urls() {
     assert!(build_vision_http_client("https://api.openai.com/v1").is_ok());
     let bad_ctrl =
         OpenAiVisionBackend::new("k".into(), "https://api.openai.com/v1\n".into(), "m".into());
-    assert!(bad_ctrl.client.is_err());
+    assert!(bad_ctrl.http_client().is_err());
+    assert!(!has_proxy_env());
+    let lazy = OpenAiVisionBackend::new("k".into(), "https://api.openai.com/v1".into(), "m".into());
+    assert!(matches!(
+        &lazy.client,
+        VisionClientState::Ready { client, .. } if client.get().is_none()
+    ));
 }
 
 #[test]
