@@ -45,6 +45,18 @@ fn a_value_of_the_wrong_type_is_named_by_key_and_expected_type() {
         "invalid value"
     );
     assert_eq!(
+        safe_parse_fault(&format!("unknown field `{VALUE}`, there are no fields")),
+        "invalid value"
+    );
+    assert_eq!(
+        safe_parse_fault(&format!("unknown field `{VALUE}`, expected `max_turns`")),
+        "expected `max_turns`"
+    );
+    assert_eq!(
+        safe_parse_fault("invalid length 1, expected a sequence"),
+        "expected a sequence"
+    );
+    assert_eq!(
         safe_parse_fault(&format!("custom error quoting {VALUE}")),
         "invalid value"
     );

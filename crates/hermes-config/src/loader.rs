@@ -60,8 +60,19 @@ where
 }
 
 fn safe_parse_fault(message: &str) -> String {
-    // The type comes last, so a value that holds these words is still left out.
-    if let Some((_, expected)) = message.rsplit_once(", expected ") {
+    // Only standard serde shapes put a static expected type after the last `, expected `.
+    // `unknown variant`/`unknown field` with no choices end in `, there are no ...`,
+    // so matching `, expected ` there would echo text from the value itself.
+    let has_expected_clause = message.starts_with("invalid type: ")
+        || message.starts_with("invalid value: ")
+        || message.starts_with("invalid length ")
+        || ((message.starts_with("unknown variant ") || message.starts_with("unknown field "))
+            && !message.ends_with(", there are no variants")
+            && !message.ends_with(", there are no fields"));
+    if let Some((_, expected)) = message
+        .rsplit_once(", expected ")
+        .filter(|_| has_expected_clause)
+    {
         return format!("expected {expected}");
     }
     if message.starts_with("missing field ")
