@@ -44,7 +44,6 @@ For `/setcommands`, a useful starting set:
 ```
 help - Show help information
 new - Start a new conversation
-sethome - Set this chat as the home channel
 ```
 :::
 
@@ -243,9 +242,7 @@ The proxy applies to both the main Telegram connection and the fallback IP trans
 
 ## Home Channel
 
-Use the `/sethome` command in any Telegram chat (DM or group) to designate it as the **home channel**. Scheduled tasks (cron jobs) deliver their results to this channel.
-
-You can also set it manually in `~/.hermes/.env`:
+Scheduled tasks (cron jobs) deliver their results to the **home channel**. It can be a direct message or a group. Set it in `~/.hermes/.env`:
 
 ```bash
 TELEGRAM_HOME_CHANNEL=-1001234567890

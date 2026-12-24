@@ -1,7 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Reformed Agent Desktop",
-  "version": "0.25.2",
   "identifier": "dev.yungsnat.reformed-desktop",
   "build": {
     "frontendDist": "ui"

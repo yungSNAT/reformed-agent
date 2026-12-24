@@ -29,9 +29,8 @@ jobs:
       cross_build: ${{ steps.classify.outputs.cross_build }}
       release_sensitive: ${{ steps.classify.outputs.release_sensitive }}
       desktop_gateway: ${{ steps.classify.outputs.desktop_gateway }}
-      desktop: ${{ steps.classify.outputs.desktop }}
       macos_desktop_gateway: ${{ steps.classify.outputs.macos_desktop_gateway }}
-      macos_desktop: ${{ steps.classify.outputs.macos_desktop }}
+      webview: ${{ steps.classify.outputs.webview }}
     steps:
       - name: Checkout
         if: github.event_name == 'pull_request'
@@ -51,9 +50,8 @@ jobs:
               echo "cross_build=true"
               echo "release_sensitive=true"
               echo "desktop_gateway=true"
-              echo "desktop=true"
               echo "macos_desktop_gateway=true"
-              echo "macos_desktop=true"
+              echo "webview=true"
             } >> "$GITHUB_OUTPUT"
           }
 
@@ -73,12 +71,12 @@ jobs:
           cross_build=false
           release_sensitive=false
           desktop_gateway=false
-          desktop=false
           macos_desktop_gateway=false
-          macos_desktop=false
+          webview=false
 
           while IFS= read -r -d '' f; do
             [ -n "$f" ] || continue
+            if [[ "$f" == desktop/ui/app.js ]]; then webview=true; fi
             # Whitelist known-safe docs/metadata paths; fail open to rust_changed=true
             # on any unrecognised path (scripts, tests, config, etc.) so windows-test
             # and coverage are never bypassed for test-affecting changes.
@@ -115,13 +113,9 @@ jobs:
               .github/workflows/ci.yml | .github/workflows/ci-ready.yml | \
               crates/hermes-desktop-gateway/*)
                 desktop_gateway=true
-                desktop=true
                 ;;
               ui-tui/*)
                 desktop_gateway=true
-                ;;
-              packaging/desktop/* | crates/reformed-desktop/*)
-                desktop=true
                 ;;
             esac
             # Keep scarce macOS runners focused on required checks unless a PR
@@ -131,13 +125,9 @@ jobs:
               Cargo.toml | Cargo.lock | rust-toolchain* | .cargo/* | third_party/* | \
               .github/workflows/ci-ready.yml | crates/hermes-desktop-gateway/*)
                 macos_desktop_gateway=true
-                macos_desktop=true
                 ;;
               ui-tui/*)
                 macos_desktop_gateway=true
-                ;;
-              packaging/desktop/* | crates/reformed-desktop/*)
-                macos_desktop=true
                 ;;
             esac
           done < "$tmp"
@@ -147,9 +137,8 @@ jobs:
             echo "cross_build=$cross_build"
             echo "release_sensitive=$release_sensitive"
             echo "desktop_gateway=$desktop_gateway"
-            echo "desktop=$desktop"
             echo "macos_desktop_gateway=$macos_desktop_gateway"
-            echo "macos_desktop=$macos_desktop"
+            echo "webview=$webview"
           } >> "$GITHUB_OUTPUT"
 
   # The workspace tests once more under instrumentation, for Codecov, unless
@@ -239,7 +228,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install a virtual display and mold linker
         if: steps.reuse.outputs.reused != 'true'
-        run: &install_xvfb |
+        run: |
           retry_apt() {
             local attempt
             for attempt in 1 2 3; do
@@ -294,6 +283,9 @@ jobs:
           name: coverage-rust
           path: coverage-rust.lcov
           retention-days: 1
+      # This repository's own action at the running commit, so there is nothing to pin.
+      - uses: $/tests/desktop-ui # nosemgrep: yaml.github-actions.security.third-party-action-not-pinned-to-commit-sha.third-party-action-not-pinned-to-commit-sha
+        if: needs.changes.outputs.webview != 'false' && hashFiles('desktop/ui/app.js') != ''
 
   # Process trees, command lines, program lookup and file access lists differ
   # on Windows; this required check fast-passes on docs/YAML-only ready PRs.
@@ -362,7 +354,7 @@ jobs:
           $env:REFORMED_TEST_REQUIRE_ENGINE = '1'
           cargo llvm-cov nextest --locked --no-fail-fast --no-report --features hermes-environments/docker `
             -p hermes-config -p hermes-core -p hermes-environments -p hermes-mcp -p hermes-parity-tools -p hermes-py `
-            -p hermes-skills -p hermes-app-runtime -p reformed-desktop
+            -p hermes-skills -p hermes-app-runtime
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $suites = @(
             @{
@@ -378,6 +370,7 @@ jobs:
                 'chat::pty',
                 'attach::tests::',
                 'chat::host::tests::',
+                'chat::relay::tests::',
                 'chat::slash::tests::',
                 'lib_edge_cases_serve_origin_revoke_attach_ids_and_binary_frames',
                 'webapp::routes::store::tests::',
@@ -615,7 +608,7 @@ jobs:
             --ignore-filename-regex '(^|[/\\])tests[/\\]|[/\\](tests\.rs|[0-9a-zA-Z_-]+[_-]tests\.rs)$' `
             -p hermes-config -p hermes-core -p hermes-environments -p hermes-mcp -p hermes-parity-tools -p hermes-py `
             -p hermes-skills -p hermes-app-runtime -p hermes-auth -p hermes-desktop-gateway -p hermes-tools -p hermes-agent `
-            -p hermes-cron -p hermes-gateway -p hermes-cli -p hermes-acp -p reformed-desktop
+            -p hermes-cron -p hermes-gateway -p hermes-cli -p hermes-acp
           exit $LASTEXITCODE
       - name: Native documentation tests
         if: ${{ !cancelled() && env.RUN_RUST == 'true' && (steps.windows_coverage.outcome == 'success' || steps.windows_coverage.outcome == 'failure') }}
@@ -721,54 +714,6 @@ jobs:
           npm ci --ignore-scripts
           npm run build --prefix packages/hermes-ink
           npm test -- src/__tests__/gatewayClient.test.ts
-
-  desktop-linux-win:
-    name: desktop (${{ matrix.runner }})
-    needs: [changes]
-    if: >-
-      !cancelled() &&
-      (github.event_name != 'pull_request' ||
-        (!github.event.pull_request.draft && (needs.changes.result != 'success' || needs.changes.outputs.desktop == 'true')))
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
-    env:
-      CARGO_INCREMENTAL: 0
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      HERMES_HOME: ${{ github.workspace }}/../desktop-home
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install the pinned Rust toolchain
-        run: rustup toolchain install
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Install a virtual display
-        if: runner.os == 'Linux'
-        run: *install_xvfb
-      - name: Desktop app tests
-        env:
-          REFORMED_TEST_REQUIRE_DISPLAY: '1'
-        run: ${{ runner.os == 'Linux' && 'xvfb-run -a ' || '' }}cargo test --locked -p reformed-desktop
-      - name: Desktop app clippy
-        run: cargo clippy --locked -p reformed-desktop --all-targets -- -D warnings
-      - name: First frame
-        timeout-minutes: 3
-        shell: bash
-        run: ${{ runner.os == 'Linux' && 'xvfb-run -a ' || '' }}target/debug/reformed-desktop --exit-after-first-frame
-      - name: Release binary size
-        if: runner.os == 'Linux' && github.ref == 'refs/heads/main'
-        run: |
-          cargo build --locked --release -p reformed-desktop --bin reformed-desktop
-          size=$(stat -c %s target/release/reformed-desktop)
-          echo "reformed-desktop release binary: $size bytes" | tee -a "$GITHUB_STEP_SUMMARY"
 
   cross-build:
     needs: [changes]
@@ -994,7 +939,7 @@ jobs:
           REFORMED_TEST_REQUIRE_LIVE_REFUSING_MEMBER: '1'
         run: >-
           cargo llvm-cov nextest --locked --no-fail-fast --remap-path-prefix --lcov --output-path coverage-rust-macos.lcov
-          -p hermes-config -p hermes-environments -p hermes-mcp -p reformed-desktop -p hermes-upstream-sync
+          -p hermes-config -p hermes-environments -p hermes-mcp -p hermes-upstream-sync
       - name: Native documentation tests
         if: ${{ !cancelled() && (steps.macos_coverage.outcome == 'success' || steps.macos_coverage.outcome == 'failure') }}
         env:
@@ -1088,38 +1033,3 @@ jobs:
           npm ci --ignore-scripts
           npm run build --prefix packages/hermes-ink
           npm test -- src/__tests__/gatewayClient.test.ts
-
-  desktop:
-    name: desktop (macos-latest)
-    needs: [changes]
-    if: >-
-      !cancelled() &&
-      (github.event_name != 'pull_request' ||
-        (!github.event.pull_request.draft && (needs.changes.result != 'success' || needs.changes.outputs.macos_desktop == 'true')))
-    runs-on: macos-latest
-    timeout-minutes: 45
-    env:
-      CARGO_INCREMENTAL: 0
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      HERMES_HOME: ${{ github.workspace }}/../desktop-home
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install the pinned Rust toolchain
-        run: rustup toolchain install
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Desktop app tests
-        env:
-          REFORMED_TEST_REQUIRE_DISPLAY: '1'
-        run: cargo test --locked -p reformed-desktop
-      - name: Desktop app clippy
-        run: cargo clippy --locked -p reformed-desktop --all-targets -- -D warnings
-      - name: First frame
-        timeout-minutes: 3
-        shell: bash
-        run: target/debug/reformed-desktop --exit-after-first-frame

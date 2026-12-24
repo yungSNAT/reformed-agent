@@ -14,6 +14,7 @@ use hermes_core::traits::{image_fallback_text, ParseMode, PlatformAdapter};
 use crate::adapter::{AdapterProxyConfig, BasePlatformAdapter};
 use crate::platforms::helpers::download_media_url;
 use crate::platforms::remote_image::*;
+use crate::platforms::unconfirmed::{describe_lost_reply, may_have_arrived};
 
 const WECOM_API_BASE: &str = "https://qyapi.weixin.qq.com/cgi-bin";
 
@@ -313,7 +314,7 @@ impl PlatformAdapter for WeComAdapter {
             .send()
             .await
             .map_err(|e| {
-                GatewayError::SendFailed(format!("WeCom media send failed: {}", e.without_url()))
+                GatewayError::SendFailed(describe_lost_reply("WeCom media send failed", e))
             })?;
 
         if !resp.status().is_success() {
@@ -371,6 +372,7 @@ impl PlatformAdapter for WeComAdapter {
 
         match send_result {
             Ok(()) => Ok(()),
+            Err(err) if may_have_arrived(&err) => Err(err),
             Err(err) => {
                 warn!(
                     image_url = %image_url,
@@ -395,6 +397,7 @@ impl PlatformAdapter for WeComAdapter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::link_fallback_tests::check_link_fallback;
     use serde_json::json;
     use wiremock::matchers::{body_json, body_string_contains, method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -576,6 +579,23 @@ mod tests {
             ));
         }
         server.verify().await;
+    }
+
+    #[tokio::test]
+    async fn an_image_that_may_have_arrived_is_not_repeated_as_a_link() {
+        let path = "/message/send";
+        check_link_fallback(path, path, |server_url, proxy| {
+            let mut adapter = WeComAdapter::new(WeComConfig {
+                corp_id: "fixture-company".into(),
+                agent_id: "42".into(),
+                secret: "fixture".into(),
+                proxy,
+            })
+            .unwrap();
+            adapter.api_base = server_url;
+            adapter
+        })
+        .await;
     }
 
     #[test]

@@ -23,6 +23,10 @@ use super::launch::ManagedChild;
 use super::launch::start;
 use super::token::Token;
 
+/// Limit for anything that waits on a real child process. A busy computer can take seconds to
+/// start one, and a passing test never waits this long.
+pub(crate) const CHILD_WAIT: Duration = Duration::from_secs(30);
+
 /// Writes a tiny OS-native stand-in engine script inside `dir` and returns a configured `Config`.
 pub(crate) fn fake_engine_config(
     dir: &Path,
@@ -46,8 +50,8 @@ pub(crate) fn fake_engine_config(
     for (k, v) in extra {
         cfg.extra_env.push((OsString::from(k), OsString::from(v)));
     }
-    cfg.ready_deadline = Duration::from_secs(3);
-    cfg.probe_deadline = Duration::from_secs(3);
+    cfg.ready_deadline = CHILD_WAIT;
+    cfg.probe_deadline = CHILD_WAIT;
     cfg.grace = Duration::from_secs(2);
     cfg.log = Arc::new(move |line: &str| {
         log.lock().expect("log lock").push(line.to_owned());
@@ -66,6 +70,14 @@ if \"%~1\"==\"--version\" (\r\n\
   if \"!FAKE_VERSION!\"==\"hang\" goto hang\r\n\
   if defined FAKE_PROBE_MARKER echo done > \"!FAKE_PROBE_MARKER!\"\r\n\
   echo Reformed Agent !FAKE_VERSION!\r\n\
+  exit /b 0\r\n\
+)\r\n\
+if \"%~1\"==\"gateway\" (\r\n\
+  echo %*>>ensure.calls\r\n\
+  if \"!FAKE_MODE!\"==\"silent\" goto hang\r\n\
+  if \"!FAKE_MODE!\"==\"empty\" exit /b 0\r\n\
+  echo {\"state\":\"ready\"}\r\n\
+  if \"!FAKE_MODE!\"==\"refused\" exit 1\r\n\
   exit /b 0\r\n\
 )\r\n\
 if \"!FAKE_MODE!\"==\"exit-early\" exit /b 3\r\n\
@@ -93,14 +105,8 @@ exit /b 0\r\n\
 :hang\r\n\
 goto hang\r\n";
     fs::write(&script, body).expect("write fake engine cmd script");
-    (
-        PathBuf::from("cmd.exe"),
-        vec![
-            OsString::from("/D"),
-            OsString::from("/C"),
-            script.into_os_string(),
-        ],
-    )
+    let args = vec!["/D".into(), "/C".into(), script.into_os_string()];
+    (PathBuf::from("cmd.exe"), args)
 }
 
 #[cfg(not(windows))]
@@ -112,6 +118,14 @@ if [ \"$1\" = \"--version\" ]; then
   if [ \"$FAKE_VERSION\" = \"hang\" ]; then exec sleep 30; fi
   if [ -n \"$FAKE_PROBE_MARKER\" ]; then printf 'done\\n' > \"$FAKE_PROBE_MARKER\"; fi
   printf 'Reformed Agent %s\\n' \"$FAKE_VERSION\"
+  exit 0
+fi
+if [ \"$1\" = \"gateway\" ]; then
+  echo \"$*\" >>ensure.calls
+  if [ \"$FAKE_MODE\" = \"silent\" ]; then exec sleep 30; fi
+  if [ \"$FAKE_MODE\" = \"empty\" ]; then exit 0; fi
+  echo '{\"state\":\"ready\"}'
+  if [ \"$FAKE_MODE\" = \"refused\" ]; then exit 1; fi
   exit 0
 fi
 if [ \"$FAKE_MODE\" = \"exit-early\" ]; then exit 3; fi
@@ -167,7 +181,7 @@ impl Clock for FastClock {
 }
 
 fn wait_state(rx: &Receiver<EngineState>, want: impl Fn(&EngineState) -> bool) -> EngineState {
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + CHILD_WAIT;
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         let state = rx
@@ -180,7 +194,7 @@ fn wait_state(rx: &Receiver<EngineState>, want: impl Fn(&EngineState) -> bool) -
 }
 
 fn wait_running(rx: &Receiver<EngineState>) -> Endpoint {
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + CHILD_WAIT;
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         if let EngineState::Running(ep) = rx.recv_timeout(left).expect("expected Running state") {
@@ -204,8 +218,8 @@ fn start_with_channel(
     (sup, rx)
 }
 
-fn wait_for_file(path: &Path) -> String {
-    let deadline = Instant::now() + Duration::from_secs(5);
+pub(super) fn wait_for_file(path: &Path) -> String {
+    let deadline = Instant::now() + CHILD_WAIT;
     while !path.is_file() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -213,7 +227,7 @@ fn wait_for_file(path: &Path) -> String {
 }
 
 fn wait_for_log_line(log: &Arc<Mutex<Vec<String>>>, needle: &str) -> Vec<String> {
-    let end = Instant::now() + Duration::from_secs(2);
+    let end = Instant::now() + CHILD_WAIT;
     loop {
         std::thread::sleep(Duration::from_millis(10));
         let lines = log.lock().expect("log lock").clone();
@@ -344,7 +358,7 @@ fn running_child_stops_politely_waits_grace_on_stubborn_and_reaps_on_drop() {
     let (tx1, rx1) = channel();
     let mut polite = start(&polite_cfg, &Token::generate().expect("tok"), 1, &tx1).expect("spawn");
     assert!(matches!(
-        rx1.recv_timeout(Duration::from_secs(5)),
+        rx1.recv_timeout(CHILD_WAIT),
         Ok(Event::Ready(1, 43213))
     ));
     assert!(!polite.ended());
@@ -358,7 +372,7 @@ fn running_child_stops_politely_waits_grace_on_stubborn_and_reaps_on_drop() {
     let mut stubborn =
         start(&stubborn_cfg, &Token::generate().expect("tok"), 2, &tx2).expect("spawn");
     assert!(matches!(
-        rx2.recv_timeout(Duration::from_secs(5)),
+        rx2.recv_timeout(CHILD_WAIT),
         Ok(Event::Ready(2, 43214))
     ));
     let grace_start = Instant::now();
@@ -366,19 +380,13 @@ fn running_child_stops_politely_waits_grace_on_stubborn_and_reaps_on_drop() {
     assert!(grace_start.elapsed() >= Duration::from_millis(45));
     assert!(!stubborn.ended());
     drop(stubborn);
-    assert!(matches!(
-        rx2.recv_timeout(Duration::from_secs(5)),
-        Ok(Event::Closed(2))
-    ));
+    assert!(matches!(rx2.recv_timeout(CHILD_WAIT), Ok(Event::Closed(2))));
 
     let early_cfg = fake_engine_config(dir.path(), "exit-early", 43215, ver, &[], log);
     let (tx3, rx3) = channel();
     let mut early = start(&early_cfg, &Token::generate().expect("tok"), 3, &tx3).expect("spawn");
-    assert!(matches!(
-        rx3.recv_timeout(Duration::from_secs(5)),
-        Ok(Event::Closed(3))
-    ));
-    let wait_end = Instant::now() + Duration::from_secs(4);
+    assert!(matches!(rx3.recv_timeout(CHILD_WAIT), Ok(Event::Closed(3))));
+    let wait_end = Instant::now() + CHILD_WAIT;
     while !early.ended() && Instant::now() < wait_end {
         std::thread::sleep(Duration::from_millis(10));
     }
