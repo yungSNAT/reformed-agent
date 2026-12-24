@@ -516,6 +516,11 @@ async fn process_modal_confirm(state: &mut TuiState, app: &mut App) -> Result<()
     Ok(())
 }
 
+/// The line the conversation shows for a stopped turn, as `App::run_agent` words it.
+const INTERRUPTED_NOTICE: &str = "[Agent execution interrupted]";
+/// What the activity list says of a stopped turn, before its duration.
+const INTERRUPTED_ACTIVITY: &str = "⏹ interrupted after";
+
 fn handle_agent_run_complete(
     app: &mut App,
     state: &mut TuiState,
@@ -533,14 +538,18 @@ fn handle_agent_run_complete(
                 tracing::warn!("session autosave skipped: {}", err);
                 state.push_activity(format!("⚠ autosave skipped: {}", err));
             }
-            state.finish_processing_cycle("✔ completed in");
+            state.finish_processing_cycle(if interrupted {
+                INTERRUPTED_ACTIVITY
+            } else {
+                "✔ completed in"
+            });
             state.status_message.clear();
             state.push_activity(format!(
                 "run finished in {:.2}s (total_turns={})",
                 elapsed_secs, total_turns
             ));
             if interrupted {
-                app.push_ui_assistant("[Agent execution interrupted]");
+                app.push_ui_assistant(INTERRUPTED_NOTICE);
             } else if !finished_naturally {
                 state.push_activity("run stopped before natural finish".to_string());
                 if let Some(note) = app.cost_guard_note().or(cut_notice).map(str::to_string) {
@@ -571,7 +580,12 @@ fn handle_managed_app_run_complete(
     match result {
         Ok(completed_app) => {
             *app = *completed_app;
-            state.finish_processing_cycle("✔ completed in");
+            let interrupted = app.last_run_interrupted;
+            state.finish_processing_cycle(if interrupted {
+                INTERRUPTED_ACTIVITY
+            } else {
+                "✔ completed in"
+            });
             state.status_message.clear();
             state.push_activity(format!("managed run finished in {:.2}s", elapsed_secs));
         }

@@ -354,7 +354,7 @@ const SETUP_MODEL_OPTIONS: &[SetupModelOption] = &[
     },
     SetupModelOption {
         provider: "deepseek",
-        model: "deepseek:deepseek-chat",
+        model: "deepseek:deepseek-flash",
         label: "DeepSeek",
     },
     SetupModelOption {
@@ -1365,6 +1365,29 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
         io::stdout().flush().ok();
         stdin.read_line(&mut api_key).ok();
         api_key = api_key.trim().to_string();
+        // Scripted setup keeps its answers in step and sends nothing.
+        if !api_key.is_empty() && stdin.is_terminal() {
+            let provider = hermes_cli::setup_key_check::SetupProvider {
+                id: &selected_provider,
+                label: selected_provider_label,
+                model: &model,
+                base_url: selected_base_url_override.as_deref(),
+            };
+            let tested_at;
+            (api_key, tested_at) = hermes_cli::setup_key_check::offer_key_check(
+                &mut stdin.lock(),
+                &mut io::stdout(),
+                &config_path,
+                &provider,
+                api_key,
+            )
+            .await
+            .map_err(|e| AgentError::Io(format!("setup key prompt: {e}")))?;
+            // Overwriting config.yaml keeps the address the key was tested at.
+            if selected_base_url_override.is_some() && tested_at.is_some() {
+                selected_base_url_override = tested_at;
+            }
+        }
     }
 
     if !api_key.is_empty() {

@@ -727,18 +727,45 @@ fn set_extra_string_if_nonempty(platform: &mut PlatformConfig, key: &str, value:
     }
 }
 
+/// Offers to test a typed bot token. Only a terminal is asked, so scripted answers stay in step.
+async fn offer_bot_token_check(
+    platform: hermes_cli::bot_token_check::BotPlatform,
+    token: String,
+) -> Result<String, AgentError> {
+    let stdin = std::io::stdin();
+    if token.is_empty() || !stdin.is_terminal() {
+        return Ok(token);
+    }
+    hermes_cli::bot_token_check::offer_token_check(
+        &mut stdin.lock(),
+        &mut std::io::stdout(),
+        platform,
+        token,
+    )
+    .await
+    .map_err(|e| AgentError::Io(format!("bot token prompt: {e}")))
+}
+
 async fn configure_platform_basic_prompts(
     disk: &mut hermes_config::GatewayConfig,
     key: &str,
 ) -> Result<(), AgentError> {
+    use hermes_cli::bot_token_check::BotPlatform;
+
     let p = disk.platforms.entry(key.to_string()).or_default();
     p.enabled = true;
 
     match key {
         "discord" => {
             let token = prompt_line("Discord bot token: ").await?;
-            if !token.trim().is_empty() {
-                p.token = Some(token.trim().to_string());
+            // A token for another address is not sent to Discord.
+            let token = if p.extra.contains_key("api_base_url") {
+                token
+            } else {
+                offer_bot_token_check(BotPlatform::Discord, token).await?
+            };
+            if !token.is_empty() {
+                p.token = Some(token);
             }
             let app_id = prompt_line("Discord application_id (optional): ").await?;
             set_extra_string_if_nonempty(p, "application_id", &app_id);
@@ -754,8 +781,9 @@ async fn configure_platform_basic_prompts(
         }
         "slack" => {
             let token = prompt_line("Slack bot token (xoxb-...): ").await?;
-            if !token.trim().is_empty() {
-                p.token = Some(token.trim().to_string());
+            let token = offer_bot_token_check(BotPlatform::Slack, token).await?;
+            if !token.is_empty() {
+                p.token = Some(token);
             }
             let app_token = prompt_line("Slack app token (xapp-..., optional): ").await?;
             set_extra_string_if_nonempty(p, "app_token", &app_token);

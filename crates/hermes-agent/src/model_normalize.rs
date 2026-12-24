@@ -143,26 +143,15 @@ fn claude_dash_version_to_dot(model: &str) -> String {
     }
 }
 
+/// Replaces the 2 names DeepSeek retired on 24 July 2026 and leaves every other name alone.
 pub fn normalize_for_deepseek(model: &str) -> String {
-    let bare = strip_if_vendor_matches(model, &["deepseek"])
-        .trim()
-        .to_ascii_lowercase();
-    if matches!(bare.as_str(), "deepseek-chat" | "deepseek-reasoner") {
-        return bare;
+    let bare = strip_if_vendor_matches(model, &["deepseek"]).trim();
+    if bare.contains('/') {
+        return bare.to_string();
     }
-    if let Some(rest) = bare.strip_prefix("deepseek-v") {
-        if rest.chars().next().is_some_and(|c| c.is_ascii_digit()) {
-            return bare;
-        }
-    }
-    if bare.contains("r1")
-        || bare.contains("reason")
-        || bare.contains("think")
-        || bare.contains("cot")
-    {
-        "deepseek-reasoner".to_string()
-    } else {
-        "deepseek-chat".to_string()
+    match bare.to_ascii_lowercase().as_str() {
+        "deepseek-chat" | "deepseek-reasoner" => "deepseek-flash".to_string(),
+        name => name.to_string(),
     }
 }
 
@@ -354,12 +343,12 @@ mod tests {
             normalize_model_for_provider("claude-3-5-sonnet-latest", "copilot"),
             "claude-3-5-sonnet-latest"
         );
-        assert_eq!(normalize_for_deepseek("deepseek-vision"), "deepseek-chat");
     }
 
     #[test]
-    fn deepseek_v_series_passes_through_and_reasoners_fold() {
+    fn deepseek_replaces_retired_names_and_keeps_the_rest() {
         for model in [
+            "deepseek-flash",
             "deepseek-v4-pro",
             "deepseek-v4-flash",
             "deepseek/deepseek-v4-pro",
@@ -371,18 +360,17 @@ mod tests {
                 model.split('/').next_back().unwrap().to_ascii_lowercase()
             );
         }
-        assert_eq!(normalize_for_deepseek("deepseek-chat"), "deepseek-chat");
-        assert_eq!(normalize_for_deepseek("DEEPSEEK-CHAT"), "deepseek-chat");
         for model in [
-            "deepseek-r1",
-            "deepseek-r1-0528",
-            "deepseek-think-v3",
-            "deepseek-reasoning-preview",
-            "deepseek-cot-experimental",
+            "deepseek-chat",
+            "DEEPSEEK-CHAT",
+            "deepseek/deepseek-reasoner",
         ] {
-            assert_eq!(normalize_for_deepseek(model), "deepseek-reasoner");
+            assert_eq!(normalize_for_deepseek(model), "deepseek-flash");
         }
-        assert_eq!(normalize_for_deepseek("unknown-model"), "deepseek-chat");
+        assert_eq!(
+            normalize_for_deepseek("deepseek-ai/DeepSeek-V3.2"),
+            "deepseek-ai/DeepSeek-V3.2"
+        );
         assert_eq!(
             normalize_model_for_provider("deepseek-v4-pro", "deepseek"),
             "deepseek-v4-pro"

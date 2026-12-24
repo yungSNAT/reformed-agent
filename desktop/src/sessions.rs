@@ -91,12 +91,16 @@ pub struct SessionHistory {
     pub running: bool,
 }
 
+/// The status of a message whose arrival the gateway did not confirm.
+pub(crate) const UNCONFIRMED: &str = "unconfirmed";
+
 /// Receipt returned by `send_message`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SendMessageAck {
     pub session_id: String,
     pub submission_id: String,
     pub admission_id: Option<String>,
+    /// The gateway's own status, or `unconfirmed`.
     pub status: String,
 }
 
@@ -163,9 +167,7 @@ pub enum StreamEvent {
         state: ToolCallState,
         result: String,
     },
-    GatewayDisconnected {
-        reason: String,
-    },
+    GatewayDisconnected,
 }
 
 /// Clamps an optional `session.list` page size into `1..=MAX_SESSION_LIMIT`.
@@ -178,7 +180,8 @@ pub fn clamp_session_limit(limit: Option<u32>) -> u32 {
 
 /// Parses a `session.list` JSON-RPC result into a typed page.
 pub fn parse_session_list(value: Value) -> Result<SessionListPage, String> {
-    serde_json::from_value(value).map_err(|err| format!("invalid session.list payload: {err}"))
+    serde_json::from_value(value)
+        .map_err(|err| format!("The gateway sent a list of chats that this app cannot read: {err}"))
 }
 
 /// Parses a `session.resume` or `session.create` JSON-RPC result and renders every message
@@ -192,7 +195,7 @@ pub fn parse_session_history(fallback_id: &str, value: Value) -> Result<SessionH
     let running = value["running"].as_bool().unwrap_or(false);
     let raw_messages = value["messages"]
         .as_array()
-        .ok_or_else(|| "session history missing messages array".to_owned())?;
+        .ok_or_else(|| "The gateway opened this chat but did not send its messages.".to_owned())?;
 
     let mut messages = Vec::with_capacity(raw_messages.len());
     for (idx, row) in raw_messages.iter().enumerate() {
@@ -396,7 +399,8 @@ impl StreamAccumulator {
             (ToolCallState::Failed, error)
         } else {
             let summary = field("summary", MAX_TOOL_RESULT_BYTES).unwrap_or_default();
-            let state = if reports_failure(&summary) {
+            let failed = note.payload["is_error"].as_bool();
+            let state = if failed.unwrap_or_else(|| reports_failure(&summary)) {
                 ToolCallState::Failed
             } else {
                 ToolCallState::Done
@@ -415,7 +419,8 @@ impl StreamAccumulator {
     }
 }
 
-/// Whether the result of a finished tool call says that the tool failed.
+/// Whether the result of a finished tool call says that the tool failed, for a gateway that does
+/// not send `is_error`.
 ///
 /// The result can be cut short, so this looks for the text of an `error` key instead of parsing
 /// JSON. Quotation marks inside a JSON string are escaped, so quoted text cannot match.

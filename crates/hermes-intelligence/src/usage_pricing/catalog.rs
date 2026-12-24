@@ -97,15 +97,35 @@ const OFFICIAL_PRICING_ROWS: &[SnapshotRateRow] = &[
     ("google", "gemini-2.5-pro", 1.25, 10.0, None, None),
     ("google", "gemini-2.5-flash", 0.15, 0.60, None, None),
     ("google", "gemini-2.0-flash", 0.10, 0.40, None, None),
-    // DeepSeek (pinned historical entries)
-    ("deepseek", "deepseek-chat", 0.14, 0.28, None, None),
-    ("deepseek", "deepseek-reasoner", 0.55, 2.19, None, None),
+    // DeepSeek peak rates (23 December 2026), so spend limits never see too little. Off-peak
+    // hours cost half as much.
+    ("deepseek", "deepseek-flash", 0.30, 1.20, Some(0.006), None),
+    ("deepseek", "deepseek-v4-pro", 1.32, 3.96, Some(0.044), None),
+    // Other names for `deepseek-flash`, billed the same: the version it serves, 1 older name that
+    // still works, and 2 retired ones. A row also covers longer names that contain it.
     (
         "deepseek",
-        "deepseek-v4-pro",
-        1.74,
-        3.48,
-        Some(0.0145),
+        "deepseek-v4-flash",
+        0.30,
+        1.20,
+        Some(0.006),
+        None,
+    ),
+    (
+        "deepseek",
+        "deepseek-v4.1-flash",
+        0.30,
+        1.20,
+        Some(0.006),
+        None,
+    ),
+    ("deepseek", "deepseek-chat", 0.30, 1.20, Some(0.006), None),
+    (
+        "deepseek",
+        "deepseek-reasoner",
+        0.30,
+        1.20,
+        Some(0.006),
         None,
     ),
 ];

@@ -333,7 +333,7 @@ npm install
 ```
 
 :::info
-The `browser` toolset must be included in your config's `toolsets` list or enabled via `hermes config set toolsets '["hermes-cli", "browser"]'`.
+The command line does not offer the browser tools by default. Turn them on with `reformed tools enable browser`, or with `/tools enable browser` in a session.
 :::
 
 ## Available Tools

@@ -18,6 +18,10 @@ enum GuardEvent {
 
 #[derive(Default)]
 struct GuardProvider {
+    /// Raised by the summary request, which then never answers.
+    stop_at_summary: Option<InterruptController>,
+    /// Makes the summary request fail.
+    fail_summary: bool,
     complete_turns: std::sync::atomic::AtomicUsize,
     stream_turns: std::sync::atomic::AtomicUsize,
     summaries: std::sync::atomic::AtomicUsize,
@@ -162,6 +166,13 @@ impl LlmProvider for GuardProvider {
                     })
             }));
             self.events.lock().unwrap().push(GuardEvent::Summary);
+            if let Some(stop) = &self.stop_at_summary {
+                stop.interrupt(None);
+                std::future::pending::<()>().await;
+            }
+            if self.fail_summary {
+                return Err(AgentError::LlmApi("fixture summary failure".into()));
+            }
             self.summaries.fetch_add(1, Ordering::Relaxed);
             (Message::assistant(SUMMARY), "stop")
         } else {
@@ -249,6 +260,92 @@ async fn enter_guard_test(test: &str, max_consecutive_errors: &str) -> bool {
         String::from_utf8_lossy(&output.stderr)
     );
     false
+}
+
+/// Runs an agent whose tool calls all fail, so that the guard asks for a summary.
+async fn run_into_the_guard(
+    provider: GuardProvider,
+    interrupt: InterruptController,
+) -> Result<AgentResult, AgentError> {
+    let directory = tempfile::tempdir().unwrap();
+    let schema = ToolSchema::new(TOOL, "Fail the call", JsonSchema::new("object"));
+    let mut tools = ToolRegistry::new();
+    tools.register(
+        TOOL,
+        schema.clone(),
+        Arc::new(|_| Err(ToolError::ExecutionFailed("fixture tool failure".into()))),
+    );
+    let agent = AgentLoop::with_interrupt(
+        AgentConfig {
+            model: "openai:fixture-model".into(),
+            hermes_home: Some(directory.path().display().to_string()),
+            max_turns: 6,
+            skip_memory: true,
+            skip_context_files: true,
+            code_index_enabled: false,
+            ..Default::default()
+        },
+        Arc::new(tools),
+        Arc::new(provider),
+        interrupt,
+    );
+    let messages = vec![Message::user("Try the fixture tool.")];
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        agent.run(messages, Some(vec![schema])),
+    )
+    .await
+    .expect("the guard ends the run")
+}
+
+#[tokio::test]
+async fn a_failed_tool_loop_guard_summary_ends_the_run_with_its_error() {
+    if !enter_guard_test(
+        "agent_loop::guard_contract_tests::a_failed_tool_loop_guard_summary_ends_the_run_with_its_error",
+        "2",
+    )
+    .await
+    {
+        return;
+    }
+    let provider = GuardProvider {
+        fail_summary: true,
+        ..GuardProvider::default()
+    };
+    let error = run_into_the_guard(provider, InterruptController::new())
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("fixture summary failure"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn an_interrupt_ends_the_tool_loop_guard_summary_and_keeps_the_turns() {
+    if !enter_guard_test(
+        "agent_loop::guard_contract_tests::an_interrupt_ends_the_tool_loop_guard_summary_and_keeps_the_turns",
+        "2",
+    )
+    .await
+    {
+        return;
+    }
+    let interrupt = InterruptController::new();
+    let provider = GuardProvider {
+        stop_at_summary: Some(interrupt.clone()),
+        ..GuardProvider::default()
+    };
+    let result = run_into_the_guard(provider, interrupt.clone())
+        .await
+        .unwrap();
+    assert!(result.interrupted);
+    assert!(!interrupt.is_interrupted());
+    let answers = result
+        .messages
+        .iter()
+        .filter(|message| message.role == MessageRole::Tool);
+    assert_eq!(answers.count(), 2);
 }
 
 #[tokio::test]

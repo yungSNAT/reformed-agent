@@ -120,15 +120,13 @@ fn build_regional_compat_runtime_provider(
             }
             Some(Arc::new(p))
         }
-        "minimax" => {
-            let mut p = MiniMaxProvider::new(input.api_key)
-                .with_model(input.model_name)
-                .with_optional_request_timeout_seconds(timeout);
-            if let Some(url) = url {
-                p = p.with_base_url(url);
-            }
-            Some(Arc::new(p))
-        }
+        // Names keep the spelling they were given here, so match them all.
+        name if crate::provider_profiles::is_minimax(name) => Some(minimax_provider(
+            input.api_key,
+            input.model_name,
+            url.as_deref(),
+            timeout,
+        )),
         _ => None,
     }
 }

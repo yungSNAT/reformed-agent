@@ -199,6 +199,16 @@ fn test_azure_endpoint_keeps_context_1m_and_tool_streaming_betas() {
 }
 
 #[test]
+fn test_minimax_hosts_drop_the_tool_streaming_beta() {
+    for host in ["api.minimax.io", "api-us.minimax.io", "api.minimaxi.com"] {
+        let url = format!("https://{host}/anthropic");
+        let betas = common_betas_for_base_url(Some(&url));
+        assert!(!betas.contains(&TOOL_STREAMING_BETA), "{host}");
+        assert!(requires_bearer_auth(Some(&url)), "{host}");
+    }
+}
+
+#[test]
 fn test_requires_bearer_auth_and_context_1m_reject_spoofed_hosts() {
     assert!(requires_bearer_auth(Some(
         "https://api.minimax.io/anthropic"
