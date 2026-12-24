@@ -12,7 +12,7 @@ use hermes_core::ToolError;
 
 const DEFAULT_SPOTIFY_API_BASE_URL: &str = "https://api.spotify.com/v1";
 const SPOTIFY_AUTH_ERROR: &str =
-    "Spotify authentication failed or expired. Run `hermes auth spotify` again.";
+    "Spotify authentication failed or expired. Set a new token in SPOTIFY_ACCESS_TOKEN.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpotifyRuntimeCredentials {
@@ -206,7 +206,7 @@ fn friendly_spotify_error_message(
             "Spotify rejected this playback request. Playback control usually requires a Spotify Premium account and an active Spotify Connect device.".to_string()
         }
         403 if normalized_detail.contains("scope") || normalized_detail.contains("permission") => {
-            "Spotify rejected the request because the current auth scope is insufficient. Re-run `hermes auth spotify` to refresh permissions.".to_string()
+            "Spotify rejected the request because the current auth scope is insufficient. Set a token that has it in SPOTIFY_ACCESS_TOKEN.".to_string()
         }
         403 => {
             "Spotify rejected the request. The account may not have permission for this action."
@@ -422,7 +422,7 @@ mod tests {
             .await
             .unwrap_err()
             .to_string();
-        assert!(err.contains("Run `hermes auth spotify` again"));
+        assert!(err.contains("Set a new token in SPOTIFY_ACCESS_TOKEN"));
     }
 
     #[tokio::test]

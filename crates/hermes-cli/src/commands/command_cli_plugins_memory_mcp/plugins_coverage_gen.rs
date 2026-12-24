@@ -182,7 +182,7 @@ fn record_lines_report_each_recorded_plugin_no_row_shows() {
     );
     assert_eq!(
         note.as_deref(),
-        Some("  1 recorded plugin(s) of another project not checked: run `hermes plugins verify` in that project with HERMES_ENABLE_PROJECT_PLUGINS on")
+        Some("  1 recorded plugin(s) of another project not checked: run `reformed plugins verify` in that project with HERMES_ENABLE_PROJECT_PLUGINS on")
     );
 }
 
@@ -284,7 +284,7 @@ fn render_table_rows() {
     ];
     let out = render_plugin_surface_table(&rows);
     let expected = format!(
-        "  • alpha v1.0 [enabled; source=user, kind=exclusive; path={}]\n    Alpha desc\n    provenance: unrecorded; not verified; run `hermes plugins record alpha` to record it\n  • beta vunknown [disabled; source=project; path=-]\n    provenance: unrecorded; not verified; run `hermes plugins record beta` to record it",
+        "  • alpha v1.0 [enabled; source=user, kind=exclusive; path={}]\n    Alpha desc\n    provenance: unrecorded; not verified; run `reformed plugins record alpha` to record it\n  • beta vunknown [disabled; source=project; path=-]\n    provenance: unrecorded; not verified; run `reformed plugins record beta` to record it",
         p.display()
     );
     assert_eq!(out, expected);

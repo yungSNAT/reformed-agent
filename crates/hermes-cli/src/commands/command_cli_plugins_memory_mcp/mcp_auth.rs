@@ -136,11 +136,11 @@ impl McpAuthLookup {
             Self::Bound { .. } | Self::Missing => None,
             Self::UnboundLegacy => Some(format!(
                 "stored MCP auth token for '{shown}' has no bound server URL; \
-                 run `hermes mcp login {shown}` to re-authenticate"
+                 run `reformed mcp login {shown}` to re-authenticate"
             )),
             Self::UrlMismatch { .. } => Some(format!(
                 "stored MCP auth token for '{shown}' is bound to a different server URL; \
-                 run `hermes mcp login {shown}` to re-authenticate"
+                 run `reformed mcp login {shown}` to re-authenticate"
             )),
         }
     }

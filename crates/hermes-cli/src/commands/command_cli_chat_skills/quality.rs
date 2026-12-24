@@ -37,7 +37,7 @@
                 println!("\nFallback recommendations:");
                 for row in fallback {
                     println!(
-                        "- {}: run `hermes skills update --apply` or reinstall from a trusted registry source.",
+                        "- {}: run `reformed skills update --apply` or reinstall from a trusted registry source.",
                         row.name
                     );
                 }

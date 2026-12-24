@@ -66,7 +66,7 @@ fn read_gemini_cli_state() -> Result<GeminiOAuthFileState, AgentError> {
     let auth_path = gemini_cli_auth_path();
     if !auth_path.exists() {
         return Err(AgentError::AuthFailed(
-            "Google OAuth credentials not found. Run `hermes auth google-gemini-cli` first.".into(),
+            "Google OAuth credentials not found. Run `reformed auth login google-gemini-cli` first.".into(),
         ));
     }
     let raw = std::fs::read_to_string(&auth_path)
@@ -462,7 +462,7 @@ async fn refresh_gemini_cli_state_with_userinfo(
     let (refresh_token, _, _) = parse_packed_gemini_refresh(state.refresh.as_deref());
     let refresh_token = refresh_token.ok_or_else(|| {
         AgentError::AuthFailed(
-            "Google OAuth refresh token missing. Re-run `hermes auth google-gemini-cli`.".into(),
+            "Google OAuth refresh token missing. Re-run `reformed auth login google-gemini-cli`.".into(),
         )
     })?;
     let token_url = std::env::var("HERMES_GEMINI_OAUTH_TOKEN_URL")
@@ -580,7 +580,7 @@ pub async fn resolve_gemini_oauth_runtime_credentials(
         .filter(|s| !s.is_empty())
         .ok_or_else(|| {
             AgentError::AuthFailed(
-                "Google OAuth access token missing. Re-run `hermes auth google-gemini-cli`.".into(),
+                "Google OAuth access token missing. Re-run `reformed auth login google-gemini-cli`.".into(),
             )
         })?
         .to_string();

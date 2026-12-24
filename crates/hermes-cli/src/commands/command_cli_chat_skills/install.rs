@@ -1,7 +1,7 @@
 {
             let skill_spec = name.ok_or_else(|| {
                 hermes_core::AgentError::Config(
-                    "Missing skill name. Usage: hermes skills install <name>".into(),
+                    "Missing skill name. Usage: reformed skills install <name>".into(),
                 )
             })?;
             let (skill_name, _requested_version) = parse_skill_name_and_version(&skill_spec);

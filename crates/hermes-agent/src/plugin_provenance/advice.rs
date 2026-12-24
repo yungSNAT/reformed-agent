@@ -16,11 +16,11 @@ pub fn advice(verb: &str, flag: &str, name: &str, folder: &Path) -> String {
             .next()
             .is_some_and(|byte| !b".-".contains(&byte));
     if plain {
-        format!("run `hermes plugins {verb} {name}{flag}`")
+        format!("run `reformed plugins {verb} {name}{flag}`")
     } else {
         let folder = shown(&folder.to_string_lossy()).replace('"', "\\\"");
         format!(
-            "run `hermes plugins {verb} <name>{flag}` for the plugin whose folder is \"{folder}\""
+            "run `reformed plugins {verb} <name>{flag}` for the plugin whose folder is \"{folder}\""
         )
     }
 }

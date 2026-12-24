@@ -119,7 +119,7 @@ async fn skills_slash_lists_local_catalogue_and_explains_empty_states() {
     let skills = home.join("skills");
     assert!(!skills.exists());
     let output = command_output(&mut app, "/skills", &[]).await;
-    assert!(output.contains("No skills directory found") && output.contains("hermes setup"));
+    assert!(output.contains("No skills directory found") && output.contains("reformed setup"));
 
     std::fs::create_dir(&skills).unwrap();
     let output = command_output(&mut app, "/skills", &[]).await;

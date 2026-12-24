@@ -133,7 +133,7 @@ async fn run_computer_use(
                 );
             } else if available {
                 println!("cua-driver: available ({driver_cmd})");
-                println!("  doctor: hermes computer-use doctor");
+                println!("  doctor: reformed computer-use doctor");
             } else {
                 println!("cua-driver: not installed or not on PATH (looked for {driver_cmd})");
                 println!("{}", computer_use_install_hint());
@@ -212,11 +212,11 @@ async fn run_computer_use(
 fn computer_use_install_hint() -> &'static str {
     #[cfg(windows)]
     {
-        "Install cua-driver with:\n  irm https://raw.githubusercontent.com/trycua/cua/main/libs/cua-driver/scripts/install.ps1 | iex\nThen run:\n  hermes computer-use doctor"
+        "Install cua-driver with:\n  irm https://raw.githubusercontent.com/trycua/cua/main/libs/cua-driver/scripts/install.ps1 | iex\nThen run:\n  reformed computer-use doctor"
     }
     #[cfg(not(windows))]
     {
-        "Install cua-driver with:\n  /bin/bash -c \"$(curl -fsSL https://raw.githubusercontent.com/trycua/cua/main/libs/cua-driver/scripts/install.sh)\"\nThen run:\n  hermes computer-use doctor"
+        "Install cua-driver with:\n  /bin/bash -c \"$(curl -fsSL https://raw.githubusercontent.com/trycua/cua/main/libs/cua-driver/scripts/install.sh)\"\nThen run:\n  reformed computer-use doctor"
     }
 }
 

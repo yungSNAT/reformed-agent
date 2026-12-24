@@ -89,7 +89,7 @@ fn empty_mcp_status_distinguishes_missing_and_present_files() {
         assert_eq!(
             render_mcp_runtime_status(&[], None, &path),
             format!(
-                "No MCP servers configured.\n  config.yaml entries: 0\n  mcp_servers.json: {status} ({})\nAdd one with `hermes mcp add <name> --url <url>` or `hermes mcp add <name> --command <cmd>`.",
+                "No MCP servers configured.\n  config.yaml entries: 0\n  mcp_servers.json: {status} ({})\nAdd one with `reformed mcp add <name> --url <url>` or `reformed mcp add <name> --command <cmd>`.",
                 path.display()
             )
         );
@@ -197,7 +197,7 @@ fn memory_status_distinguishes_legacy_files_and_disabled_precedence() {
     assert_eq!(
         render_memory_backend_status(home),
         format!(
-            "Memory provider: legacy sqlite artifact only\n  File: {}\n  Size: 2 KB\nRun `hermes memory setup` to initialize the current file backend.",
+            "Memory provider: legacy sqlite artifact only\n  File: {}\n  Size: 2 KB\nRun `reformed memory setup` to initialize the current file backend.",
             legacy.display()
         )
     );
@@ -222,7 +222,7 @@ fn memory_status_distinguishes_legacy_files_and_disabled_precedence() {
     assert_eq!(
         render_memory_backend_status(home),
         format!(
-            "Memory provider: disabled\n  Marker: {}\nRun `hermes memory setup` to re-enable.",
+            "Memory provider: disabled\n  Marker: {}\nRun `reformed memory setup` to re-enable.",
             marker.display()
         )
     );

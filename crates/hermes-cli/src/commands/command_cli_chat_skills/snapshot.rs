@@ -28,7 +28,7 @@
         "import" => {
             let input = extra.ok_or_else(|| {
                 hermes_core::AgentError::Config(
-                    "Missing snapshot path. Usage: hermes skills snapshot import <path>".into(),
+                    "Missing snapshot path. Usage: reformed skills snapshot import <path>".into(),
                 )
             })?;
             println!("Importing skills snapshot from: {input}");
@@ -40,6 +40,6 @@
             .map_err(std::io::Error::from)??;
             println!("Snapshot imported successfully.");
         }
-        _ => println!("Usage: hermes skills snapshot export|import [path]"),
+        _ => println!("Usage: reformed skills snapshot export|import [path]"),
     }
 }

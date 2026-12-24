@@ -49,7 +49,7 @@ pub fn normalize_provider_model_for_providers<S: AsRef<str>>(
     }
     if trimmed.eq_ignore_ascii_case("list") || trimmed.eq_ignore_ascii_case("ls") {
         return Err(AgentError::Config(
-            "`hermes model list` is not a model setter. Run `hermes model` to list providers."
+            "`reformed model list` is not a model setter. Run `reformed model` to list providers."
                 .to_string(),
         ));
     }
@@ -112,7 +112,7 @@ pub fn format_stale_auxiliary_warning(
     let plural = if stale.len() == 1 { "" } else { "s" };
 
     Some(format!(
-        "Warning: {} auxiliary task{} ({}) still run on providers other than main '{}'. They will not follow this model switch. Reset with `hermes config set auxiliary.<task>.provider auto`.",
+        "Warning: {} auxiliary task{} ({}) still run on providers other than main '{}'. They will not follow this model switch. Reset with `reformed config set auxiliary.<task>.provider auto`.",
         stale.len(),
         plural,
         slots,

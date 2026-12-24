@@ -15,18 +15,18 @@ fn plugin_provenance_is_recorded_listed_and_enforced() {
             "    commit:      aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             "    fingerprint: ",
             "provenance: verified; from https://github.com/example/coverage-prov.git",
-            "provenance: changed; from https://github.com/example/coverage-prov.git @ aaaaaaaa; files differ from the record, not loaded; review them, then run `hermes plugins record <name>` for the plugin whose folder is \"",
+            "provenance: changed; from https://github.com/example/coverage-prov.git @ aaaaaaaa; files differ from the record, not loaded; review them, then run `reformed plugins record <name>` for the plugin whose folder is \"",
             // Re-pinning shows the state it replaces.
             "  Previously: changed; from https://github.com/example/coverage-prov.git",
             "No recorded plugin has changed or gone missing.",
             // A folder removed by hand is missing until its record is dropped.
             "  • Mock fixture [missing; path=",
-            "    provenance: missing; from https://github.com/example/coverage-prov.git; the recorded folder is gone; reinstall it, or run `hermes plugins remove <name>` for the plugin whose folder is \"",
+            "    provenance: missing; from https://github.com/example/coverage-prov.git; the recorded folder is gone; reinstall it, or run `reformed plugins remove <name>` for the plugin whose folder is \"",
             "Plugin 'Mock fixture' not found.",
             "  Dropped the provenance record of 1 missing plugin(s) named 'Mock fixture'.",
             "Provenance recorded for 'coverage-dev': local",
             "provenance: local-edited; from ",
-            "provenance: unrecorded; not verified; run `hermes plugins record coverage-plain` to record it",
+            "provenance: unrecorded; not verified; run `reformed plugins record coverage-plain` to record it",
             // The source given to git is the one recorded: rebuilt from its
             // parts, and refused when it holds a password or token.
             "    source:      https://github.com/example/coverage-case.git",
@@ -43,7 +43,7 @@ fn plugin_provenance_is_recorded_listed_and_enforced() {
             // Re-pinning says when the source changes.
             "  Source changed from https://github.com/example/elsewhere.git to https://github.com/example/coverage-remote.git",
             // An edited local checkout is not re-pinned by update.
-            "Skipped: local-edited; from https://github.com/example/coverage-devgit.git; files changed since they were recorded; review them, then run `hermes plugins record coverage-devgit --local`, or reinstall the plugin.",
+            "Skipped: local-edited; from https://github.com/example/coverage-devgit.git; files changed since they were recorded; review them, then run `reformed plugins record coverage-devgit --local`, or reinstall the plugin.",
             // A remote outside the plain grammar, or holding a token, is not
             // recorded.
             "  The checkout's remote is not recorded (the source is refused: give https://host/path, ssh://[user@]host[:port]/path, [user@]host:path or an absolute folder path, using letters, digits and . _ - ~ / only); recording the folder as the source.",
@@ -275,9 +275,9 @@ fn a_hostile_plugin_cannot_use_links_names_or_a_missing_manifest() {
         &stdout,
         &[
             "is a link",
-            "provenance: unrecorded; not verified; run `hermes plugins record <name>` for the plugin whose folder is \"",
+            "provenance: unrecorded; not verified; run `reformed plugins record <name>` for the plugin whose folder is \"",
             "odd$(id)`id`\"q\\n\\u{1b}[31m",
-            "developed in place: update it yourself, then run `hermes plugins record coverage-space --local`.",
+            "developed in place: update it yourself, then run `reformed plugins record coverage-space --local`.",
             "[not listed; local-edited; path=",
             "coverage-dangling v1 [disabled;",
             // A plugin recorded in a plugins folder that is gone is named.

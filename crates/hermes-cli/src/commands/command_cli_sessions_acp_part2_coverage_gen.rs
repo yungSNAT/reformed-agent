@@ -494,7 +494,7 @@ async fn pairing(home: &Path) {
             handle_cli_pairing(Some(action.into()), None)
                 .await
                 .unwrap_err(),
-            &format!("Missing --device-id. Usage: hermes pairing {action}"),
+            &format!("Missing --device-id. Usage: reformed pairing {action}"),
         );
     }
     for action in ["clear-pending", "bogus"] {

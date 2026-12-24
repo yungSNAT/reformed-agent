@@ -495,7 +495,7 @@ where
     let fallback_var = format!("{}_API_KEY", provider.to_uppercase().replace('-', "_"));
     let msg = format!(
         "No API key in env or config for provider '{}'.\n\
-         Set {} (or `hermes secrets set {}`; plaintext fallback: `hermes config set llm.{}.api_key ...`) or paste key now: ",
+         Set {} (or `reformed secrets set {}`; plaintext fallback: `reformed config set llm.{}.api_key ...`) or paste key now: ",
         provider, fallback_var, provider, provider
     );
     let pasted = prompt_fn(msg).await?;
@@ -662,7 +662,7 @@ async fn run_webhook(
         }
         "test" => {
             let route = name.ok_or_else(|| {
-                AgentError::Config("webhook test: usage `hermes webhook test <name>`".into())
+                AgentError::Config("webhook test: usage `reformed webhook test <name>`".into())
             })?;
             let sub = subs
                 .get(&route)
@@ -1137,7 +1137,7 @@ async fn run_lumio_with_setup(
             }
             None => {
                 println!("Lumio: not logged in");
-                println!("  Run `hermes lumio` to login.");
+                println!("  Run `reformed lumio` to login.");
             }
         },
         Some(other) => {

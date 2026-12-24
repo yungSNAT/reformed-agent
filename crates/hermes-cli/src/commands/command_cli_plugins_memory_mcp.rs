@@ -73,7 +73,7 @@ async fn handle_cli_plugins_with_registry(
         Some("enable") => {
             let plugin_name = name.ok_or_else(|| {
                 hermes_core::AgentError::Config(
-                    "Missing plugin name. Usage: hermes plugins enable <name>".into(),
+                    "Missing plugin name. Usage: reformed plugins enable <name>".into(),
                 )
             })?;
             let marker = plugin_folder(&plugins_dir, &plugin_name)
@@ -95,7 +95,7 @@ async fn handle_cli_plugins_with_registry(
         Some("disable") => {
             let plugin_name = name.ok_or_else(|| {
                 hermes_core::AgentError::Config(
-                    "Missing plugin name. Usage: hermes plugins disable <name>".into(),
+                    "Missing plugin name. Usage: reformed plugins disable <name>".into(),
                 )
             })?;
             let plugin_dir = plugin_folder(&plugins_dir, &plugin_name)
@@ -112,7 +112,7 @@ async fn handle_cli_plugins_with_registry(
         Some("install") => {
             let plugin_name = name.ok_or_else(|| {
                 hermes_core::AgentError::Config(
-                    "Missing plugin name. Usage: hermes plugins install <name|url>".into(),
+                    "Missing plugin name. Usage: reformed plugins install <name|url>".into(),
                 )
             })?;
             println!("Installing plugin: {}...", shown(&plugin_name));
@@ -328,8 +328,8 @@ async fn handle_cli_plugins_with_registry(
                     _ => {
                         println!("  Plugin '{}' not found in registry.", shown(&plugin_name));
                         println!("  Try installing from a URL or GitHub repo instead:");
-                        println!("    hermes plugins install https://github.com/user/repo");
-                        println!("    hermes plugins install gh:user/repo");
+                        println!("    reformed plugins install https://github.com/user/repo");
+                        println!("    reformed plugins install gh:user/repo");
                     }
                 }
             }
@@ -337,7 +337,7 @@ async fn handle_cli_plugins_with_registry(
         Some("remove") | Some("uninstall") => {
             let plugin_name = name.ok_or_else(|| {
                 hermes_core::AgentError::Config(
-                    "Missing plugin name. Usage: hermes plugins remove <name>".into(),
+                    "Missing plugin name. Usage: reformed plugins remove <name>".into(),
                 )
             })?;
             let target = plugin_folder(&plugins_dir, &plugin_name)
@@ -578,7 +578,7 @@ async fn handle_cli_plugins_with_registry(
         Some("record") => {
             let plugin_name = name.ok_or_else(|| {
                 hermes_core::AgentError::Config(
-                    "Missing plugin name. Usage: hermes plugins record <name> [--local]".into(),
+                    "Missing plugin name. Usage: reformed plugins record <name> [--local]".into(),
                 )
             })?;
             let named = plugins_named(&plugin_name);
@@ -632,7 +632,7 @@ async fn handle_cli_plugins_with_registry(
         Some("inspect") | Some("info") => {
             let plugin_name = name.ok_or_else(|| {
                 hermes_core::AgentError::Config(
-                    "Missing plugin name. Usage: hermes plugins inspect <name>".into(),
+                    "Missing plugin name. Usage: reformed plugins inspect <name>".into(),
                 )
             })?;
             let surface_rows = discover_plugin_surface(true);
@@ -931,12 +931,12 @@ pub async fn handle_cli_memory(
             .map_err(|e| hermes_core::AgentError::Io(e.to_string()))?;
             println!("Memory provider disabled.");
             println!("  Marker: {}", disabled_marker.display());
-            println!("Run `hermes memory setup` to re-enable.");
+            println!("Run `reformed memory setup` to re-enable.");
         }
         "reset" => {
             if !options.yes {
                 return Err(hermes_core::AgentError::Config(
-                    "memory reset requires confirmation flag: use `hermes memory reset [all|memory|user] -y`"
+                    "memory reset requires confirmation flag: use `reformed memory reset [all|memory|user] -y`"
                         .into(),
                 ));
             }

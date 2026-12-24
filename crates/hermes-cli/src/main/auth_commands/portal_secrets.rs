@@ -531,7 +531,7 @@ where
         "remove" => {
             let target = target.ok_or_else(|| {
                 AgentError::Config(
-                    "auth remove usage: hermes auth remove <provider> <index|id|label>".into(),
+                    "auth remove usage: reformed auth remove <provider> <index|id|label>".into(),
                 )
             })?;
             let Some(entries) = pool_store.providers.get_mut(&provider) else {
@@ -1295,7 +1295,7 @@ async fn run_secrets(
         }
         "set" => {
             let provider_input = provider.ok_or_else(|| {
-                AgentError::Config("secrets set: usage `hermes secrets set <provider>`".into())
+                AgentError::Config("secrets set: usage `reformed secrets set <provider>`".into())
             })?;
             let provider = normalize_secret_provider(&provider_input);
             let secret = match value {
@@ -1325,7 +1325,7 @@ async fn run_secrets(
         }
         "get" => {
             let provider_input = provider.ok_or_else(|| {
-                AgentError::Config("secrets get: usage `hermes secrets get <provider>`".into())
+                AgentError::Config("secrets get: usage `reformed secrets get <provider>`".into())
             })?;
             let provider = normalize_secret_provider(&provider_input);
             if let Some((stored_provider, secret)) =
@@ -1355,7 +1355,7 @@ async fn run_secrets(
         "remove" | "delete" | "rm" => {
             let provider_input = provider.ok_or_else(|| {
                 AgentError::Config(
-                    "secrets remove: usage `hermes secrets remove <provider>`".into(),
+                    "secrets remove: usage `reformed secrets remove <provider>`".into(),
                 )
             })?;
             let provider = normalize_secret_provider(&provider_input);

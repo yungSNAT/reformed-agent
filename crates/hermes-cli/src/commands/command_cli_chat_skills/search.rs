@@ -93,7 +93,7 @@ fn display_legacy_hub_results<F: FnMut(std::fmt::Arguments<'_>)>(
         let ver = skill.get("version").and_then(|v| v.as_str()).unwrap_or("?");
         state.show(format_args!("  \u{2022} {name} (v{ver}) \u{2014} {desc}"));
     }
-    state.show(format_args!("\nInstall with: hermes skills install <name>"));
+    state.show(format_args!("\nInstall with: reformed skills install <name>"));
 }
 
 async fn search_index_stage<F: FnMut(std::fmt::Arguments<'_>)>(
@@ -122,7 +122,7 @@ async fn search_index_stage<F: FnMut(std::fmt::Arguments<'_>)>(
         ));
     }
     state.show(format_args!(
-        "\nInstall with: hermes skills install <identifier> (example: skills.sh/anthropics/skills/skill-creator)"
+        "\nInstall with: reformed skills install <identifier> (example: skills.sh/anthropics/skills/skill-creator)"
     ));
 }
 
@@ -197,7 +197,7 @@ async fn search_skills_sh_stage<F: FnMut(std::fmt::Arguments<'_>)>(
         state.show(format_args!("  \u{2022} {name} \u{2014} {identifier}"));
     }
     state.show(format_args!(
-        "\nInstall with: hermes skills install skills.sh/<owner/repo/skill>"
+        "\nInstall with: reformed skills install skills.sh/<owner/repo/skill>"
     ));
 }
 
@@ -225,7 +225,7 @@ async fn search_taps_stage<T: SkillTapSource, F: FnMut(std::fmt::Arguments<'_>)>
             state.show(format_args!("  \u{2022} {name} \u{2014} {source}"));
         }
         state.show(format_args!(
-            "\nInstall with: hermes skills install <name> or hermes skills install <owner/repo/path>"
+            "\nInstall with: reformed skills install <name> or reformed skills install <owner/repo/path>"
         ));
     }
     Ok(())
@@ -245,7 +245,7 @@ pub(super) async fn search<T: SkillTapSource>(
         display,
     };
     if query.is_empty() {
-        state.show(format_args!("Usage: hermes skills search <query>"));
+        state.show(format_args!("Usage: reformed skills search <query>"));
         return Ok(());
     }
     state.show(format_args!("Searching registries for: \"{query}\"..."));
@@ -408,11 +408,11 @@ mod tests {
                 "Multi-registry matches:\n",
                 "  • [official] official/report — Renders report summaries.\n",
                 "  • [clawhub] report-audit — (no description)\n",
-                "\nInstall with: hermes skills install <identifier> (example: skills.sh/anthropics/skills/skill-creator)\n",
+                "\nInstall with: reformed skills install <identifier> (example: skills.sh/anthropics/skills/skill-creator)\n",
                 "\nLegacy Skills Hub matches:\n",
                 "  • report-archive (v1.2) — Older releases\n",
                 "  • ? (v?) — \n",
-                "\nInstall with: hermes skills install <name>\n",
+                "\nInstall with: reformed skills install <name>\n",
             )
         );
     }
@@ -466,7 +466,7 @@ mod tests {
                 "Searching registries for: \"report\"...\n",
                 "\nSkills.sh fallback matches:\n",
                 "  • Report snapshots — skills.sh/fixture/catalogue/report-snapshot\n",
-                "\nInstall with: hermes skills install skills.sh/<owner/repo/skill>\n",
+                "\nInstall with: reformed skills install skills.sh/<owner/repo/skill>\n",
             )
         );
     }

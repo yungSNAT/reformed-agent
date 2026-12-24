@@ -317,7 +317,7 @@ impl ChronosNasCronProvider {
         }
         read_nous_access_token(None).ok_or_else(|| {
             CronError::Scheduler(
-                "Chronos requires a Nous Portal access token; run `hermes auth add nous`"
+                "Chronos requires a Nous Portal access token; run `reformed auth add nous`"
                     .to_string(),
             )
         })

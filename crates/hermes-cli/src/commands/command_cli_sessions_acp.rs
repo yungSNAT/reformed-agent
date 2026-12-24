@@ -1299,7 +1299,7 @@ pub async fn handle_cli_sessions(
         "delete" => {
             let session_id = session_subject(session.clone(), id.clone()).ok_or_else(|| {
                 hermes_core::AgentError::Config(
-                    "Missing session ID. Usage: hermes sessions delete --id <id>".into(),
+                    "Missing session ID. Usage: reformed sessions delete --id <id>".into(),
                 )
             })?;
             let store = SessionPersistence::new(&home);
@@ -1442,13 +1442,13 @@ pub async fn handle_cli_sessions(
         "rename" => {
             let session_id = id.ok_or_else(|| {
                 hermes_core::AgentError::Config(
-                    "Missing session ID. Usage: hermes sessions rename --id <id> --name <new>"
+                    "Missing session ID. Usage: reformed sessions rename --id <id> --name <new>"
                         .into(),
                 )
             })?;
             let new_name = name.ok_or_else(|| {
                 hermes_core::AgentError::Config(
-                    "Missing new name. Usage: hermes sessions rename --id <id> --name <new>".into(),
+                    "Missing new name. Usage: reformed sessions rename --id <id> --name <new>".into(),
                 )
             })?;
             let old_path = sessions_dir.join(format!("{}.json", session_id));
@@ -1528,7 +1528,7 @@ pub async fn handle_cli_sessions(
                         age_str,
                     );
                 }
-                println!("\nUse `hermes sessions export --id <id>` to view a session.");
+                println!("\nUse `reformed sessions export --id <id>` to view a session.");
             }
         }
         other => {
@@ -2039,7 +2039,7 @@ pub async fn handle_cli_pairing(
         "approve" => {
             let did = device_id.ok_or_else(|| {
                 hermes_core::AgentError::Config(
-                    "Missing --device-id. Usage: hermes pairing approve --device-id <id>".into(),
+                    "Missing --device-id. Usage: reformed pairing approve --device-id <id>".into(),
                 )
             })?;
             match store.approve(&did) {
@@ -2056,7 +2056,7 @@ pub async fn handle_cli_pairing(
         "revoke" => {
             let did = device_id.ok_or_else(|| {
                 hermes_core::AgentError::Config(
-                    "Missing --device-id. Usage: hermes pairing revoke --device-id <id>".into(),
+                    "Missing --device-id. Usage: reformed pairing revoke --device-id <id>".into(),
                 )
             })?;
             match store.revoke(&did) {
@@ -2340,8 +2340,8 @@ fn report_openclaw_dir_status(found: Result<Option<PathBuf>, String>, home: Opti
                 println!("  sessions/:         not found");
             }
 
-            println!("\n  Run `hermes claw migrate` to import into Hermes.");
-            println!("  Run `hermes claw cleanup` to remove legacy files.");
+            println!("\n  Run `reformed claw migrate` to import into Hermes.");
+            println!("  Run `reformed claw cleanup` to remove legacy files.");
         }
         Ok(None) => {
             println!("  No OpenClaw directory found.");

@@ -58,7 +58,7 @@ fn advice_is_a_command_only_for_a_plain_name() {
                 assert!(
                     command.split(' ').all(|word| matches!(
                         word,
-                        "hermes" | "plugins" | "record" | "remove" | "<name>" | "--local"
+                        "reformed" | "plugins" | "record" | "remove" | "<name>" | "--local"
                     )),
                     "{line:?}"
                 );
@@ -73,7 +73,7 @@ fn advice_is_a_command_only_for_a_plain_name() {
     for name in ["notes", "my-plugin_2.0", "v1.2"] {
         assert_eq!(
             describe(PluginState::Unrecorded, name, "/plugins/notes"),
-            format!("unrecorded; not verified; run `hermes plugins record {name}` to record it")
+            format!("unrecorded; not verified; run `reformed plugins record {name}` to record it")
         );
     }
 }
@@ -83,7 +83,7 @@ fn a_folder_is_quoted_as_data_with_control_characters_shown() {
     let line = describe(PluginState::Unrecorded, "a b", "/plugins/a\u{1b}[31m\n\"x");
     assert_eq!(
         line,
-        "unrecorded; not verified; run `hermes plugins record <name>` for the plugin whose folder is \"/plugins/a\\u{1b}[31m\\n\\\"x\" to record it"
+        "unrecorded; not verified; run `reformed plugins record <name>` for the plugin whose folder is \"/plugins/a\\u{1b}[31m\\n\\\"x\" to record it"
     );
     assert_eq!(shown("a\u{1b}b\r\n"), "a\\u{1b}b\\r\\n");
     assert_eq!(shown("plain"), "plain");

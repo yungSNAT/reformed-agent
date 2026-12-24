@@ -59,7 +59,7 @@
         handle_slash_command(&mut app, "/memory", &["reset"])
             .await
             .unwrap();
-        assert!(latest_ui_assistant_text(&app).contains("Use `hermes memory status|setup|off|reset`"));
+        assert!(latest_ui_assistant_text(&app).contains("Use `reformed memory status|setup|off|reset`"));
         assert!(marker.is_file());
         assert_eq!(std::fs::read_to_string(&legacy).unwrap(), "legacy fixture");
     }

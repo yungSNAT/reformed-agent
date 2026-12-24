@@ -67,7 +67,7 @@ async fn credential_file_errors_status_and_cached_runtime_credentials() {
         read_gemini_cli_state(),
         "Google OAuth credentials not found.",
     );
-    assert!(missing.contains("hermes auth google-gemini-cli"));
+    assert!(missing.contains("reformed auth login google-gemini-cli"));
     let status = get_gemini_oauth_auth_status().await;
     assert!(!status.logged_in);
     assert_eq!(status.auth_file, path);
