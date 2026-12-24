@@ -8,9 +8,11 @@ use hermes_config::GatewayConfig;
 #[test]
 fn an_agent_takes_the_cloud_rule_of_its_settings() {
     for (rule, expected) in [("allow", Allow), ("never", Never), ("sometimes", Never)] {
-        let mut config = GatewayConfig::default();
-        config.safety =
-            serde_json::from_value(serde_json::json!({ "cloud_escalation": rule })).unwrap();
+        let config = GatewayConfig {
+            safety: serde_json::from_value(serde_json::json!({ "cloud_escalation": rule }))
+                .unwrap(),
+            ..GatewayConfig::default()
+        };
         let agent = build_agent_config(&config, "ollama:model");
         assert_eq!(agent.cloud_escalation, expected, "{rule}");
     }

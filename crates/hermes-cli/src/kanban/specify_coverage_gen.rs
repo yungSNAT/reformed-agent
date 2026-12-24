@@ -142,9 +142,11 @@ async fn specify_kanban_checks_its_own_endpoint_against_the_cloud_rule() {
         // An endpoint on this computer gets past the rule, to the check of its key.
         ("http://127.0.0.1:9/v1", "Invalid Kanban specifier API key."),
     ] {
-        let mut config = GatewayConfig::default();
-        config.safety =
-            serde_json::from_value(serde_json::json!({ "cloud_escalation": "never" })).unwrap();
+        let rule = serde_json::json!({ "cloud_escalation": "never" });
+        let mut config = GatewayConfig {
+            safety: serde_json::from_value(rule).unwrap(),
+            ..GatewayConfig::default()
+        };
         config
             .auxiliary
             .insert(TASK.to_string(), settings(endpoint, &too_long));
