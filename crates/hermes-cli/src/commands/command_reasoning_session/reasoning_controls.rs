@@ -449,7 +449,7 @@ mod reasoning_controls_unit_tests {
         let mut app = App::new(cli).await.unwrap();
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         app.set_stream_handle(Some(tx.into()));
-        for provider in ["deepseek", "openai", "openrouter"] {
+        for provider in ["deepseek", "minimax", "openai", "openrouter"] {
             Arc::make_mut(&mut app.config).llm_providers.insert(
                 provider.into(),
                 hermes_config::LlmProviderConfig {
@@ -486,6 +486,12 @@ mod reasoning_controls_unit_tests {
         );
         assert!(reply.ends_with("The effort is still `low`."), "{reply}");
         assert_eq!(sent(&app), serde_json::json!({"effort": "low"}));
+
+        // MiniMax's default address takes the switch for M3.
+        app.try_switch_model("minimax:MiniMax-M3").unwrap();
+        let reply = run(&mut app, &["none"]);
+        assert!(reply.starts_with("Reasoning is off for provider `minimax`"), "{reply}");
+        assert_eq!(sent(&app), off);
 
         // Off stored for one model is not claimed for another that always reasons.
         app.try_switch_model("openrouter:deepseek/deepseek-v4-pro").unwrap();

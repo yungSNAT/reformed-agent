@@ -1146,7 +1146,7 @@ In the terminal, the `/reasoning` command changes the active provider's effort u
 
 `/reasoning off` hides the thinking, as `/reasoning hide` does. It doesn't turn reasoning off.
 
-`/reasoning none` works with DeepSeek, DeepInfra, Fireworks, Reka, Upstage and OpenRouter, with Kimi K2 models before K2.7 on Kimi, with MiniMax M3 at `https://api.minimax.io/v1`, and with DeepSeek and those Kimi models on OpenCode Go. Some models always reason, whichever provider serves them. Where reasoning can't be turned off, the command says so and changes nothing. OpenRouter refuses requests that turn reasoning off for a model that always reasons. If that happens, run `/reasoning auto`.
+`/reasoning none` works with DeepSeek, DeepInfra, Fireworks, Reka, Upstage and OpenRouter, with Kimi K2 models before K2.7 on Kimi, with MiniMax M3 at MiniMax's default address or `https://api.minimax.io/v1`, and with DeepSeek and those Kimi models on OpenCode Go. Some models always reason, whichever provider serves them. Where reasoning can't be turned off, the command says so and changes nothing. OpenRouter refuses requests that turn reasoning off for a model that always reasons. If that happens, run `/reasoning auto`.
 
 To keep a setting for a provider that accepts it, put it in that provider's `extra_body`:
 

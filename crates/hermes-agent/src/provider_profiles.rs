@@ -15,7 +15,7 @@ use crate::local_backends;
 
 mod minimax;
 
-pub(crate) use minimax::apply_minimax_messages_reasoning;
+pub(crate) use minimax::{apply_minimax_messages_reasoning, is_minimax_messages_base_url};
 pub use minimax::{is_minimax, is_minimax_china, minimax_entry};
 
 static HYDRATED_OAUTH_ENV_TOKENS: Mutex<BTreeMap<String, [u8; 32]>> = Mutex::new(BTreeMap::new());
@@ -881,9 +881,7 @@ pub fn can_turn_reasoning_off(provider: &str, model: &str, base_url: Option<&str
             is_deepseek_thinking_model(&id) || id.starts_with("deepseek-v3")
         }
         "kimi" => kimi_can_stop_thinking(model),
-        "minimax" => {
-            base_url.is_some_and(is_minimax_global_openai_base_url) && is_minimax_m3(model)
-        }
+        "minimax" | "minimax-oauth" => minimax::minimax_can_stop_thinking(model, base_url),
         "openrouter" => !openrouter_always_reasons(model),
         "deepinfra" | "fireworks" => !open_model_always_reasons(model),
         "reka" => !open_model_always_reasons(model) && !reka_model_declares_no_reasoning(model),
