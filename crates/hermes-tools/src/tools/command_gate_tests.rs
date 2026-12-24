@@ -569,3 +569,99 @@ fn background_process_output_is_redacted() {
         assert!(output.contains("API_KEY=<redacted>"), "{action}: {output}");
     }
 }
+
+#[test]
+fn stdin_as_judged_keeps_readable_shell_as_shell() {
+    assert!(is_readable_shell("echo hi"));
+    assert!(matches!(
+        stdin_as_judged(StdinUse::MaybeShell, "echo hi").first(),
+        Some(Judged::Shell(_))
+    ));
+    assert!(matches!(
+        stdin_as_judged(StdinUse::WindowsShell, "echo hi").first(),
+        Some(Judged::Shell(_))
+    ));
+}
+
+#[tokio::test]
+async fn default_process_backend_reports_no_session_command() {
+    struct DefaultSessionBackend;
+
+    #[async_trait]
+    impl crate::tools::terminal::ProcessBackend for DefaultSessionBackend {
+        async fn list_processes(&self) -> Result<String, ToolError> {
+            unimplemented!()
+        }
+        async fn poll_process(&self, _session_id: &str) -> Result<String, ToolError> {
+            unimplemented!()
+        }
+        async fn read_process_log(
+            &self,
+            _session_id: &str,
+            _offset: Option<u64>,
+            _limit: Option<u64>,
+        ) -> Result<String, ToolError> {
+            unimplemented!()
+        }
+        async fn wait_process(
+            &self,
+            _session_id: &str,
+            _timeout: Option<u64>,
+        ) -> Result<String, ToolError> {
+            unimplemented!()
+        }
+        async fn kill_process(&self, _session_id: &str) -> Result<String, ToolError> {
+            unimplemented!()
+        }
+        async fn write_stdin(&self, _session_id: &str, _data: &str) -> Result<String, ToolError> {
+            unimplemented!()
+        }
+        async fn submit_process(
+            &self,
+            _session_id: &str,
+            _input: &str,
+        ) -> Result<String, ToolError> {
+            unimplemented!()
+        }
+        async fn close_process(&self, _session_id: &str) -> Result<String, ToolError> {
+            unimplemented!()
+        }
+    }
+
+    assert!(DefaultSessionBackend.session_command("s1").await.is_none());
+}
+
+#[test]
+fn judge_checks_non_empty_sudo_password_env() {
+    use hermes_core::authority::{
+        ApprovalPolicy, ExecutionAttendance, ExecutionOrigin, NetworkPolicy, PrincipalId,
+        PrincipalKind, ProfileId,
+    };
+    struct SudoEnvGuard(Option<String>);
+    impl Drop for SudoEnvGuard {
+        fn drop(&mut self) {
+            match &self.0 {
+                Some(prev) => std::env::set_var("SUDO_PASSWORD", prev),
+                None => std::env::remove_var("SUDO_PASSWORD"),
+            }
+        }
+    }
+    without_approval_env(|| {
+        let _guard = SudoEnvGuard(std::env::var("SUDO_PASSWORD").ok());
+        let gated = GatedText::terminal("sudo -S id", &json!({})).unwrap();
+        let authority = ExecutionAuthority::new(
+            ExecutionOrigin::Cli,
+            PrincipalId::opaque(PrincipalKind::Cli, "sudo-env-fixture"),
+            ProfileId::default_profile(),
+            ExecutionAttendance::Interactive,
+            ApprovalPolicy::Strict,
+            NetworkPolicy::Full,
+        );
+        std::env::set_var("SUDO_PASSWORD", "fixture-pw");
+        let with_pw = CommandGate::default().judge(&gated, false, &authority);
+        std::env::set_var("SUDO_PASSWORD", "   ");
+        let blank_pw = CommandGate::default().judge(&gated, false, &authority);
+        assert_ne!(with_pw, ApprovalDecision::Denied);
+        assert_eq!(blank_pw, ApprovalDecision::Denied);
+    });
+}

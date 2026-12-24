@@ -445,3 +445,36 @@ fn test_combined_guards_programming_errors_propagate() {
     assert_eq!(err.to_string(), "bug in wrapper");
 }
 
+#[test]
+fn check_lines_with_authority_separates_interactive_and_unattended() {
+    use hermes_core::authority::{
+        ApprovalPolicy, ExecutionAttendance, ExecutionAuthority, ExecutionOrigin, NetworkPolicy,
+        PrincipalId, PrincipalKind, ProfileId,
+    };
+    let authority = |attendance| {
+        ExecutionAuthority::new(
+            ExecutionOrigin::Cli,
+            PrincipalId::opaque(PrincipalKind::Cli, "lines-fixture"),
+            ProfileId::default_profile(),
+            attendance,
+            ApprovalPolicy::Strict,
+            NetworkPolicy::Full,
+        )
+    };
+    let manager = ApprovalManager::new();
+    let interactive = authority(ExecutionAttendance::Interactive);
+    let unattended = authority(ExecutionAttendance::Unattended);
+    assert_eq!(
+        manager.check_lines_with_authority("diskpart", false, false, &interactive),
+        ApprovalDecision::RequiresConfirmation
+    );
+    assert_eq!(
+        manager.check_lines_with_authority("diskpart", false, false, &unattended),
+        ApprovalDecision::Denied
+    );
+    assert_eq!(
+        manager.check_lines_with_authority("git push origin main", false, false, &unattended),
+        ApprovalDecision::Denied
+    );
+}
+

@@ -910,4 +910,16 @@ mod tests {
             assert!(!replays_history(input), "{input:?}");
         }
     }
+
+    #[test]
+    fn lexer_and_program_name_edge_cases() {
+        assert!(!replays_history("cat <<EOF\nhi\nEOF\n"));
+        assert!(!replays_history("cat <<$X\nhi\n$X\n"));
+        assert!(replays_history("f() { fc; }"));
+        assert!(!replays_history("echo \"{\" fc"));
+        assert_ne!(stdin_use("${dir}/cat"), StdinUse::Data);
+        assert_ne!(stdin_use("*/cat"), StdinUse::Data);
+        assert_eq!(stdin_use("bash -o errexit script.sh"), StdinUse::Shell);
+        assert!(is_whole_input("echo hi > if\n", StdinUse::Shell));
+    }
 }

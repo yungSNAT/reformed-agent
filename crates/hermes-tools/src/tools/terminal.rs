@@ -481,10 +481,7 @@ fn process_output_for_model(mut report: Value, window: usize) -> String {
                     if let ("output" | "output_preview", Value::String(text)) =
                         (key.as_str(), field)
                     {
-                        let mut start = text.len().saturating_sub(window);
-                        while !text.is_char_boundary(start) {
-                            start += 1;
-                        }
+                        let start = text.ceil_char_boundary(text.len().saturating_sub(window));
                         text.drain(..start);
                     }
                 }
