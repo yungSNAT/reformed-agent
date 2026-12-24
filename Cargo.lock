@@ -2175,6 +2175,7 @@ dependencies = [
  "hermes-agent",
  "hermes-config",
  "hermes-core",
+ "hermes-intelligence",
  "hermes-tools",
  "serde_json",
  "tempfile",

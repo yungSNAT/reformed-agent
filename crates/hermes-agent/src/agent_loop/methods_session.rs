@@ -240,24 +240,35 @@ impl AgentLoop {
     }
 
     /// The reservation belongs to one dispatched attempt, including fallback requests.
+    ///
+    /// A reply can name a version with no listed price. If the `requested` model costs more than
+    /// the guess for that name, the reply takes the requested name, as a streamed reply always
+    /// does, so a spend limit does not count too little.
     async fn metered_completion(
         &self,
+        requested: &str,
         request: impl std::future::Future<Output = Result<LlmResponse, AgentError>>,
     ) -> Result<LlmResponse, AgentError> {
         self.begin_budget_request()?;
-        let response = match request.await {
+        let mut response = match request.await {
             Ok(response) => response,
             Err(error) => {
                 self.settle_rejected_budget(&error)?;
                 return Err(error);
             }
         };
-        let cost = response
-            .usage
-            .as_ref()
-            .and_then(|usage| estimate_usage_cost_usd(usage, &response.model, &self.config))
-            .unwrap_or(0.0);
-        self.charge_session_budget(cost)?;
+        let price = |model: &str| {
+            let usage = response.usage.as_ref()?;
+            estimate_usage_cost_usd(usage, model, &self.config)
+        };
+        let mut cost = price(&response.model);
+        let requested_cost = price(requested);
+        if requested_cost > cost && !has_listed_price(&response.model, &self.config) {
+            tracing::debug!(reply = %response.model, requested, "no listed price for the reply's model");
+            cost = requested_cost;
+            response.model = requested.to_string();
+        }
+        self.charge_session_budget(cost.unwrap_or(0.0))?;
         Ok(response)
     }
 

@@ -718,7 +718,7 @@ async fn telegram_bot_token_from_env_or_prompt() -> Result<String, AgentError> {
             "Telegram bot token cannot be empty (set TELEGRAM_BOT_TOKEN or paste token)".into(),
         ));
     }
-    Ok(t)
+    offer_bot_token_check(hermes_cli::bot_token_check::BotPlatform::Telegram, t).await
 }
 
 async fn weixin_account_id_from_env_or_prompt() -> Result<String, AgentError> {

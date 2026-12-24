@@ -2483,7 +2483,8 @@ pub fn expand_env_vars_in_yaml(value: &mut serde_yaml::Value) {
     }
 }
 
-fn expand_env_refs_in_str(input: &str) -> String {
+/// Fills in each `${NAME}` in `input` from the environment. One that is not set stays as written.
+pub fn expand_env_refs_in_str(input: &str) -> String {
     let mut output = String::new();
     let mut rest = input;
     while let Some(start) = rest.find("${") {
