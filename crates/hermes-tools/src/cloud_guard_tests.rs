@@ -8,7 +8,7 @@ use wiremock::{matchers::any, Mock, MockServer, ResponseTemplate};
 use super::*;
 
 /// An address off this computer that leads nowhere, should a call to it be made after all.
-pub(crate) const ELSEWHERE: &str = "http://192.0.2.1:9";
+pub(crate) const ELSEWHERE: &str = "https://192.0.2.1:9";
 
 /// Runs `check` with `vars` set, on a home whose settings are `settings`.
 pub(crate) fn with_settings<T>(

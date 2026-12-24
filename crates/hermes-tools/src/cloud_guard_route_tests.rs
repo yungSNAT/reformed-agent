@@ -157,12 +157,12 @@ fn xai_video() -> BoxFuture<'static, Reply> {
 }
 
 fn text_routes() -> Vec<Route> {
-    let route = |name, vars, call, reply: Value| Route {
+    let route = |name, vars, call, reply: Option<Value>| Route {
         name,
         mode: DIRECT,
         vars,
         call,
-        reply: Some(reply.to_string()),
+        reply: reply.map(|reply| reply.to_string()),
     };
     vec![
         route(
@@ -172,15 +172,17 @@ fn text_routes() -> Vec<Route> {
                 ("HERMES_MOA_API_KEY", "fixture"),
             ],
             mix,
-            json!({"choices": [{"message": {"content": "fine"}}]}),
+            Some(json!({"choices": [{"message": {"content": "fine"}}]})),
         ),
+        // This search accepts no address outside x.ai.
         route(
             "web search through xAI",
-            &[("XAI_BASE_URL", "@"), ("XAI_API_KEY", "fixture")],
+            &[
+                ("XAI_BASE_URL", "https://api.x.ai/v1"),
+                ("XAI_API_KEY", "fixture"),
+            ],
             web,
-            json!({"output": [{"type": "message", "content": [
-                {"type": "output_text", "text": "[]", "annotations": []},
-            ]}]}),
+            None,
         ),
     ]
 }
