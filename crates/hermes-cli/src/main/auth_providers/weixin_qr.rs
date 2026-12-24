@@ -394,8 +394,10 @@ async fn apply_weixin_poll_status(
             let raw_host = poll_json
                 .get("redirect_host")
                 .and_then(|x| x.as_str())
-                .unwrap_or("");
-            state.current_base = validate_weixin_redirect_host(raw_host, state.initial_base)?;
+                .filter(|host| !host.trim().is_empty());
+            if let Some(raw_host) = raw_host {
+                state.current_base = validate_weixin_redirect_host(raw_host, state.initial_base)?;
+            }
             Ok(None)
         }
         "expired" => {

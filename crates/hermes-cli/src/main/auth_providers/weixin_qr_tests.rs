@@ -226,6 +226,40 @@ async fn weixin_qr_redirects_resets_origin_on_expired_refresh_and_confirms() {
     redir_srv.verify().await;
 }
 
+#[tokio::test]
+async fn weixin_qr_keeps_polling_when_a_redirect_names_no_host() {
+    for unnamed in [
+        json!({"status": "scaned_but_redirect"}),
+        json!({"status": "scaned_but_redirect", "redirect_host": null}),
+        json!({"status": "scaned_but_redirect", "redirect_host": ""}),
+        json!({"status": "scaned_but_redirect", "redirect_host": "  "}),
+    ] {
+        let srv = MockServer::start().await;
+        let confirmed = json!({"status": "confirmed", "ilink_bot_id": "ok", "bot_token": "t"});
+        for (route, body, times) in [
+            ("/s", json!({"qrcode": "qr-1"}), 1),
+            ("/p", unnamed, 1),
+            ("/p", confirmed, 1),
+        ] {
+            Mock::given(method("GET"))
+                .and(path(route))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                .up_to_n_times(times)
+                .expect(times)
+                .mount(&srv)
+                .await;
+        }
+        let interval = Duration::from_millis(5);
+        let limit = Duration::from_secs(5);
+        let (account, _, base, _) =
+            weixin_qr_login_flow_with_timing(&srv.uri(), "s", "p", None, interval, limit)
+                .await
+                .unwrap();
+        assert_eq!((account, base), ("ok".to_string(), srv.uri()));
+        srv.verify().await;
+    }
+}
+
 async fn assert_weixin_poll_stops_immediately(resp: ResponseTemplate) {
     let srv = MockServer::start().await;
     Mock::given(method("GET"))
