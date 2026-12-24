@@ -54,8 +54,25 @@ pub mod webhook_delivery;
 #[cfg(test)]
 mod isolated_test_profile;
 
+// Windows known folders ignore HOME. Keep test discovery and restores inside the fixture.
+#[cfg(test)]
+#[cfg(windows)]
+mod fixture_home {
+    use std::path::PathBuf;
+
+    pub(crate) fn account_home() -> Option<PathBuf> {
+        std::env::var_os("HOME")
+            .filter(|home| !home.is_empty())
+            .map(PathBuf::from)
+    }
+
+    pub(crate) fn account_homes() -> Vec<PathBuf> {
+        account_home().into_iter().collect()
+    }
+}
+
 #[cfg(all(test, windows))]
-use isolated_test_profile::{account_home, account_homes};
+use fixture_home::{account_home, account_homes};
 
 // Sign-in, backup and import use the home the memory providers read, which the file-write guard
 // also protects.
