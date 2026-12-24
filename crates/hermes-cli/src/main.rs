@@ -199,6 +199,9 @@ mod config_cmd;
 mod cron_inbox;
 #[cfg(test)]
 mod isolated_test_profile;
+#[cfg(all(test, windows))]
+#[path = "main/windows_bin_cov_tests.rs"]
+mod windows_bin_cov_tests;
 
 #[cfg(test)]
 mod test_subprocess_helpers {

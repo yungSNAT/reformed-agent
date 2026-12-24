@@ -445,6 +445,7 @@ jobs:
                 'gateway_supervise_tests',
                 'absent_streams_are_skipped_and_an_unusable_one_is_reported',
                 'windows_local_mode_off_',
+                'windows_bin_cov_tests::',
                 'isolated_test_profile',
                 'debug_redaction'
               )
