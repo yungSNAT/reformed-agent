@@ -1,0 +1,10 @@
+{
+  "$schema": "https://schema.tauri.app/config/2/capability",
+  "identifier": "zoom",
+  "description": "Lets the zoom keys work where Tauri handles them in the page. On Windows the web view handles them itself.",
+  "windows": ["main"],
+  "platforms": ["macOS", "linux"],
+  "permissions": [
+    "core:webview:allow-set-webview-zoom"
+  ]
+}

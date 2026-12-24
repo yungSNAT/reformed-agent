@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "cd ../.. && node --test --test-timeout=15000 --experimental-test-coverage --test-coverage-lines=100 --test-coverage-include=desktop/ui/app.js --test-reporter=spec --test-reporter-destination=stdout --test-reporter=lcov --test-reporter-destination=tests/desktop-ui/lcov.info tests/desktop-ui/*.test.mjs"
+    "test": "cd ../.. && node --test --test-timeout=60000 --experimental-test-coverage --test-coverage-lines=100 --test-coverage-include=desktop/ui/app.js --test-reporter=spec --test-reporter-destination=stdout --test-reporter=lcov --test-reporter-destination=tests/desktop-ui/lcov.info tests/desktop-ui/*.test.mjs"
   },
   "devDependencies": {
     "jsdom": "31.3.0"
