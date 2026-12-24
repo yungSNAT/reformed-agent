@@ -1,19 +1,9 @@
-import { execFileSync } from 'node:child_process'
-import { dirname, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { readFileSync } from 'node:fs'
 
 import { describe, expect, it } from 'vitest'
 
-import { SLASH_COMMANDS } from '../app/slash/registry.js'
-
-type CommandRoute = 'fallback' | 'local' | 'native'
-
-interface CommandRegistryLoad {
-  error?: string
-  names: string[]
-}
-
-const NATIVE_MUTATING_COMMANDS = new Set(['browser', 'busy', 'fast', 'reload-mcp', 'rollback', 'stop'])
+import { findSlashCommand, SLASH_COMMANDS } from '../app/slash/registry.js'
+import { stripJsonComments } from '../lib/terminalSetup.js'
 
 const MUTATING_COMMANDS = [
   'background',
@@ -41,73 +31,38 @@ const MUTATING_COMMANDS = [
   'yolo'
 ] as const
 
-const loadCommandRegistryNames = (): CommandRegistryLoad => {
-  const here = dirname(fileURLToPath(import.meta.url))
+// Use the same catalogue boundary as hermes-parity-tools' upstream slash gate.
+const source = readFileSync(new URL('../../../crates/hermes-cli/src/commands/command_catalog.rs', import.meta.url), 'utf8')
 
-  try {
-    const names = JSON.parse(
-      execFileSync(
-        process.env.PYTHON ?? 'python3',
-        [
-          '-c',
-          'import json; from hermes_cli.commands import COMMAND_REGISTRY; print(json.dumps([c.name for c in COMMAND_REGISTRY]))'
-        ],
-        { cwd: resolve(here, '../../..'), encoding: 'utf8' }
-      )
-    ) as string[]
+const readCatalogue = (src: string) => {
+  const catalogue = stripJsonComments(src).split('pub const SLASH_COMMANDS')[1]?.split('];')[0] ?? ''
 
-    return { names: [...new Set(names)] }
-  } catch (error) {
-    return {
-      error: error instanceof Error ? error.message : String(error),
-      names: []
-    }
-  }
+  return new Set(Array.from(catalogue.matchAll(/\(\s*"\/([^"]+)"/g), match => match[1]))
 }
 
-const commandRegistry = loadCommandRegistryNames()
-const registryIt = commandRegistry.error ? it.skip : it
-const skipReason = commandRegistry.error ? commandRegistry.error.split('\n')[0] : ''
-
-const LOCAL_COMMAND_NAMES = new Set(
-  SLASH_COMMANDS.flatMap(command => [command.name, ...(command.aliases ?? [])].map(name => name.toLowerCase()))
-)
-
-const classifyRoute = (name: string): CommandRoute => {
-  const normalized = name.toLowerCase()
-
-  if (NATIVE_MUTATING_COMMANDS.has(normalized)) {
-    return 'native'
-  }
-
-  if (LOCAL_COMMAND_NAMES.has(normalized)) {
-    return 'local'
-  }
-
-  return 'fallback'
-}
+const commands = readCatalogue(source)
 
 describe('slash parity matrix', () => {
-  if (commandRegistry.error) {
-    it.skip(`Python command registry unavailable: ${skipReason}`, () => {})
-  }
+  it('ignores commented tuples without truncating a description containing a URL', () => {
+    const names = readCatalogue(`pub const SLASH_COMMANDS: &[(&str, &str)] = &[
+      // ("/one", "inactive"),
+      /* ("/two", "inactive"), */
+      ("/live", "https://example.org"), ("/next", "active")
+    ];`)
 
-  registryIt('classifies each command registry command as local/native/fallback', () => {
-    const routes = Object.fromEntries(commandRegistry.names.map(name => [name, classifyRoute(name)]))
-
-    expect(routes['model']).toBe('local')
-    expect(routes['browser']).toBe('native')
-    expect(routes['reload-mcp']).toBe('native')
-    expect(routes['rollback']).toBe('native')
-    expect(routes['stop']).toBe('native')
+    expect([...names]).toEqual(['live', 'next'])
   })
 
-  registryIt('keeps every mutating command off slash-worker fallback', () => {
-    const routes = Object.fromEntries(commandRegistry.names.map(name => [name, classifyRoute(name)]))
+  it.each(MUTATING_COMMANDS)('keeps /%s in the Rust catalogue and routes it before the generic fallback', name => {
+    expect(commands.has(name)).toBe(true)
+    expect(findSlashCommand(name)?.run).toBeTypeOf('function')
+  })
 
-    for (const name of MUTATING_COMMANDS) {
-      expect(routes[name], `missing command in registry: ${name}`).toBeDefined()
-      expect(routes[name], `mutating command must not fallback: ${name}`).not.toBe('fallback')
+  it('routes every command and alias to its registered handler', () => {
+    for (const command of SLASH_COMMANDS) {
+      for (const name of [command.name, ...(command.aliases ?? [])]) {
+        expect(findSlashCommand(name), name).toBe(command)
+      }
     }
   })
 })

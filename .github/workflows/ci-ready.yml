@@ -362,6 +362,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           foreach ($suite in @(
             @{
+              pkg = 'hermes-acp'
+              filters = @('handler::file_uri::tests::')
+            },
+            @{
               pkg = 'hermes-desktop-gateway'
               filters = @(
                 'local::windows::tests::',
@@ -423,7 +427,14 @@ jobs:
                 'try_run_command_bounded_kills_hung_child',
                 'configured_home_keeps_the_channel_cache_and_provider_discovery_local',
                 'a_start_takes_over_only_records_that_stopped_processes_left',
-                'windows_reaps_a_running_bridge_child'
+                'windows_reaps_a_running_bridge_child',
+                'stop_child_kills_descendant_process_tree',
+                'stop_child_kills_descendant_after_graceful_exit',
+                'hooks::exec_guard_tests::collect_and_timeout_resolution_cover_wait_and_timeout_cleanup',
+                'hooks::exec_guard_tests::run_bounded_command_captures_stdin_stdout_and_stderr',
+                'hooks::exec_guard_tests::run_bounded_command_kills_child_on_timeout_and_on_spawn_error',
+                'hooks::exec_guard_tests::run_bounded_command_returns_when_leader_exits_with_detached_background_descendant',
+                'hooks::exec_guard_tests::run_bounded_command_kills_child_when_future_is_dropped'
               )
             },
             @{
@@ -432,6 +443,7 @@ jobs:
               filters = @(
                 'gateway_pid_repair_tests',
                 'gateway_service_cov_tests',
+                'gateway_supervise_tests',
                 'absent_streams_are_skipped_and_an_unusable_one_is_reported',
                 'windows_local_mode_off_',
                 'isolated_test_profile',
@@ -448,6 +460,7 @@ jobs:
                 'read_provider_auth_state_falls_back_to_global_store_when_primary_missing_provider',
                 'read_valid_nous_auth_state_ignores_malformed_fallback_store',
                 'cli_backup_import_round_trips_openviking_external_state',
+                'backup_external_restore::',
                 'windows_profiles_reject_invalid_names_and_existing_destinations',
                 'windows_migration_resolves_local_app_data_and_fallback',
                 'windows_prompt_uses_notepad_without_editor_overrides',
@@ -482,6 +495,7 @@ jobs:
                 'apply_moves_every_item_privately',
                 'state_db_sessions_match_the_jsonl_import',
                 'test_generate_shared_secret_length',
+                'fs_bounded::tests::bounded_reader_checks_exact_limit_utf8_and_links',
                 'handle_cli_policy_dispatches_validate_end_to_end',
                 'status_reports_absent_active_and_fails_closed_on_error',
                 'validate_accepts_valid_file_and_rejects_unsafe_or_invalid_inputs',
@@ -512,7 +526,8 @@ jobs:
                 'memory_plugins::honcho::coverage_gen::persist_oauth_replaces_non_object_hosts',
                 'memory_plugins::honcho::coverage_gen::config_refresh_lock_acquires_and_fails_gracefully',
                 'memory_plugins::honcho::config_refresh_lock_handles_parentless_invalid_path',
-                'memory_plugins::tests::'
+                'memory_plugins::tests::',
+                'sub_agent_orchestrator::recovery::attempts::tests::'
               )
             }
           )) {
@@ -564,7 +579,7 @@ jobs:
             --ignore-filename-regex '(^|[/\\])tests[/\\]|[/\\](tests\.rs|[0-9a-zA-Z_-]+[_-]tests\.rs)$' `
             -p hermes-config -p hermes-core -p hermes-environments -p hermes-mcp -p hermes-parity-tools -p hermes-py `
             -p hermes-skills -p hermes-app-runtime -p hermes-auth -p hermes-desktop-gateway -p hermes-tools -p hermes-agent `
-            -p hermes-cron -p hermes-gateway -p hermes-cli -p reformed-desktop
+            -p hermes-cron -p hermes-gateway -p hermes-cli -p hermes-acp -p reformed-desktop
           exit $LASTEXITCODE
       - name: Native documentation tests
         if: ${{ !cancelled() && env.RUN_RUST == 'true' && (steps.windows_coverage.outcome == 'success' || steps.windows_coverage.outcome == 'failure') }}
@@ -893,7 +908,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: >-
           cargo llvm-cov --locked --remap-path-prefix --lcov --output-path coverage-rust-macos-reply.lcov
-          -p hermes-gateway --lib -- reply_recovery
+          -p hermes-gateway --lib -- reply_recovery a_separate_tool_group_ends_on_
       - name: Native tests with line coverage
         id: macos_coverage
         if: ${{ !cancelled() }}

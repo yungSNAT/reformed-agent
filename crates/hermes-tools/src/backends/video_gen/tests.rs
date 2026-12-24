@@ -434,7 +434,15 @@ mod tests {
     async fn xai_unconfigured_backend_errors_before_network() {
         let _env = EnvScope::new();
         let backend = XaiVideoGenBackend::unconfigured();
+        assert!(backend.client.get().is_none());
         let err = backend.generate_video(request(None)).await.unwrap_err();
         assert!(err.to_string().contains("No xAI credentials"));
+        let _ = backend.http_client();
+        assert!(backend.client.get().is_some());
+
+        let fal = FalVideoGenBackend::unconfigured();
+        assert!(fal.client.get().is_none());
+        let _ = fal.http_client();
+        assert!(fal.client.get().is_some());
     }
 }

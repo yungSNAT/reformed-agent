@@ -149,26 +149,6 @@ pub(crate) fn is_unauthorized_error(err: &str) -> bool {
         .is_some_and(|at| err[at + PREFIX.len()..].starts_with("401 "))
 }
 
-/// True when `code` stands alone in `lower` as an HTTP status, not as part of
-/// a longer number (`50312`, `1.503`, `1,503`), an identifier (`req_503a`) or
-/// a `host:port`. The provider errors are plain text, so the text is all
-/// there is to read.
-fn has_status_code(lower: &str, code: &str) -> bool {
-    let bytes = lower.as_bytes();
-    let at = |i: Option<usize>| i.and_then(|i| bytes.get(i)).copied();
-    let is_word = |b: Option<u8>| b.is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_');
-    let is_digit = |b: Option<u8>| b.is_some_and(|b| b.is_ascii_digit());
-    lower.match_indices(code).any(|(start, _)| {
-        let end = start + code.len();
-        let (before, before2) = (at(start.checked_sub(1)), at(start.checked_sub(2)));
-        let (after, after2) = (at(Some(end)), at(Some(end + 1)));
-        let in_number = (matches!(before, Some(b'.' | b',')) && is_digit(before2))
-            || (matches!(after, Some(b'.' | b',')) && is_digit(after2));
-        let is_port = before == Some(b':') && (is_word(before2) || before2 == Some(b']'));
-        !(is_word(before) || is_word(after) || in_number || is_port)
-    })
-}
-
 const MODEL_NOT_FOUND_PHRASES: &[&str] = &[
     "model not found",
     "invalid model",
@@ -190,11 +170,15 @@ const CONTEXT_OVERFLOW_PHRASES: &[&str] = &[
 ];
 
 pub(crate) fn classify_error(err: &str) -> ErrorClass {
+    use hermes_intelligence::error_classifier::{
+        classify_llm_api_message, has_http_status, names_missing_model, ErrorCategory,
+    };
+
     let lower = err.to_lowercase();
     if lower.contains(crate::provider::CROSS_ORIGIN_REDIRECT_ERR_LOWER) {
         return ErrorClass::Fatal;
     }
-    let status = |code| has_status_code(&lower, code);
+    let status = |code| has_http_status(&lower, code);
     let model_not_found = MODEL_NOT_FOUND_PHRASES.iter().any(|p| lower.contains(p));
     let openrouter_privacy_guardrail =
         lower.contains("privacy guardrail") || lower.contains("openrouter privacy");
@@ -206,13 +190,16 @@ pub(crate) fn classify_error(err: &str) -> ErrorClass {
     {
         ErrorClass::RateLimit
     } else if status("404") || lower.contains("not found") {
-        if model_not_found || openrouter_privacy_guardrail {
+        if model_not_found || openrouter_privacy_guardrail || names_missing_model(err).is_some() {
             ErrorClass::Fatal
         } else {
             ErrorClass::Retryable
         }
     } else if status("413") || CONTEXT_OVERFLOW_PHRASES.iter().any(|p| lower.contains(p)) {
-        ErrorClass::ContextOverflow
+        match classify_llm_api_message(err) {
+            ErrorCategory::ResponseTooLarge | ErrorCategory::ImageTooLarge => ErrorClass::Fatal,
+            _ => ErrorClass::ContextOverflow,
+        }
     } else if status("401")
         || status("403")
         || lower.contains("unauthorized")

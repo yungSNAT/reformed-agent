@@ -9,6 +9,8 @@ use std::fs::{self, File};
 use std::io;
 use std::path::Path;
 
+use crate::errors::storage_error::format_durable_write_error;
+
 #[cfg(unix)]
 use std::ffi::CString;
 #[cfg(unix)]
@@ -299,6 +301,45 @@ pub(super) fn sync_artifact_and_chain(export_root: &Path, sha256: &str) -> Resul
     Ok(())
 }
 
+#[cfg(unix)]
+fn prepare_artifact_dir_unix(export_root: &Path) -> Result<OwnedFd, String> {
+    let root_fd = open_root_dir(export_root)
+        .map_err(|e| format_durable_write_error("open export root", export_root, &e))?;
+    let artifacts_path = export_root.join("artifacts");
+    let art_fd = ensure_dir_at(root_fd.as_fd(), "artifacts")
+        .map_err(|e| format_durable_write_error("prepare artifacts dir", &artifacts_path, &e))?;
+    let sha_path = artifacts_path.join("sha256");
+    ensure_dir_at(art_fd.as_fd(), "sha256")
+        .map_err(|e| format_durable_write_error("prepare sha256 dir", &sha_path, &e))
+}
+
+#[cfg(unix)]
+fn commit_artifact_file_unix(
+    sha_fd: BorrowedFd<'_>,
+    mut file: File,
+    bytes: &[u8],
+    c_tmp: &std::ffi::CStr,
+    c_dst: &std::ffi::CStr,
+) -> io::Result<()> {
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    // SAFETY: `sha_fd` is a valid directory fd; `c_tmp` and `c_dst` are NUL-terminated.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let rc = unsafe {
+        libc::renameat(
+            sha_fd.as_raw_fd(),
+            c_tmp.as_ptr(),
+            sha_fd.as_raw_fd(),
+            c_dst.as_ptr(),
+        )
+    }; // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    if rc == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    fsync_fd(sha_fd)
+}
+
 /// Atomically writes an artifact under `<export_root>/artifacts/sha256/<digest>` using
 /// descriptor-relative `mkdirat`/`openat`/`renameat` and fsyncs every directory entry.
 #[cfg(unix)]
@@ -307,12 +348,8 @@ pub(super) fn write_artifact_anchored(
     digest: &str,
     bytes: &[u8],
 ) -> Result<(), String> {
-    let root_fd =
-        open_root_dir(export_root).map_err(|e| format!("open export root failed: {e}"))?;
-    let art_fd = ensure_dir_at(root_fd.as_fd(), "artifacts")
-        .map_err(|e| format!("prepare artifacts dir failed: {e}"))?;
-    let sha_fd = ensure_dir_at(art_fd.as_fd(), "sha256")
-        .map_err(|e| format!("prepare sha256 dir failed: {e}"))?;
+    let sha_fd = prepare_artifact_dir_unix(export_root)?;
+    let target_path = export_root.join("artifacts").join("sha256").join(digest);
     let tmp_name = format!(".tmp-{}-{}", digest, uuid::Uuid::new_v4());
     let c_tmp = c_name(&tmp_name).map_err(|e| format!("invalid temp name: {e}"))?;
     let c_dst = c_name(digest).map_err(|e| format!("invalid digest name: {e}"))?;
@@ -328,32 +365,15 @@ pub(super) fn write_artifact_anchored(
         )
     }; // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     if raw < 0 {
-        return Err(format!(
-            "create temp artifact failed: {}",
-            io::Error::last_os_error()
+        return Err(format_durable_write_error(
+            "create temp artifact",
+            &target_path,
+            &io::Error::last_os_error(),
         ));
     }
     // SAFETY: `raw` is a freshly opened valid file descriptor.
-    let mut file = unsafe { File::from_raw_fd(raw) }; // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let res = (|| -> io::Result<()> {
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
-        // SAFETY: `sha_fd` is a valid directory fd; `c_tmp` and `c_dst` are NUL-terminated.
-        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        let rc = unsafe {
-            libc::renameat(
-                sha_fd.as_raw_fd(),
-                c_tmp.as_ptr(),
-                sha_fd.as_raw_fd(),
-                c_dst.as_ptr(),
-            )
-        }; // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        if rc == -1 {
-            return Err(io::Error::last_os_error());
-        }
-        fsync_fd(sha_fd.as_fd())
-    })();
+    let file = unsafe { File::from_raw_fd(raw) }; // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let res = commit_artifact_file_unix(sha_fd.as_fd(), file, bytes, &c_tmp, &c_dst);
     if res.is_err() {
         // SAFETY: best-effort cleanup of temp file in `sha_fd`.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
@@ -361,7 +381,7 @@ pub(super) fn write_artifact_anchored(
             libc::unlinkat(sha_fd.as_raw_fd(), c_tmp.as_ptr(), 0);
         } // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     }
-    res.map_err(|e| format!("write artifact failed: {e}"))
+    res.map_err(|e| format_durable_write_error("write artifact", &target_path, &e))
 }
 
 #[cfg(not(unix))]
@@ -428,7 +448,8 @@ pub(super) fn write_artifact_anchored(
             }
         }
     }
-    fs::create_dir_all(&sha_dir).map_err(|e| format!("create artifacts dir failed: {e}"))?;
+    fs::create_dir_all(&sha_dir)
+        .map_err(|e| format_durable_write_error("create artifacts dir", &sha_dir, &e))?;
     let target = sha_dir.join(digest);
     let tmp = sha_dir.join(format!(".tmp-{}-{}", digest, uuid::Uuid::new_v4()));
     let res = (|| -> io::Result<()> {
@@ -441,7 +462,7 @@ pub(super) fn write_artifact_anchored(
     if res.is_err() {
         let _ = fs::remove_file(&tmp);
     }
-    res.map_err(|e| format!("write artifact failed: {e}"))
+    res.map_err(|e| format_durable_write_error("write artifact", &target, &e))
 }
 
 #[cfg(test)]

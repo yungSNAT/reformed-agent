@@ -48,7 +48,7 @@ fn normalize_auth_provider(provider: &str) -> String {
         "step" | "step-plan" => "stepfun".to_string(),
         "moonshot" | "kimi" => "kimi-coding".to_string(),
         "minimax-cn" | "minimax_cn" | "minimax-china" => "minimax-cn".to_string(),
-        "dashscope" | "aliyun" | "alibaba-cloud" => "alibaba".to_string(),
+        "dashscope" | "aliyun" | "alibaba-cloud" | "qwen-dashscope" => "alibaba".to_string(),
         "alibaba_coding" | "alibaba-coding" | "alibaba_coding_plan" => {
             "alibaba-coding-plan".to_string()
         }
@@ -156,7 +156,7 @@ fn normalize_secret_provider(provider: &str) -> String {
         "tencent" | "tokenhub" | "tencent-cloud" | "tencentmaas" => "tencent-tokenhub".to_string(),
         "aws" | "aws-bedrock" | "amazon-bedrock" | "amazon" => "bedrock".to_string(),
         "google-vertex" | "vertex-ai" | "gcp-vertex" | "vertexai" => "vertex".to_string(),
-        "dashscope" | "aliyun" | "alibaba-cloud" => "alibaba".to_string(),
+        "dashscope" | "aliyun" | "alibaba-cloud" | "qwen-dashscope" => "alibaba".to_string(),
         "alibaba_coding" | "alibaba-coding" | "alibaba_coding_plan" => {
             "alibaba-coding-plan".to_string()
         }
@@ -312,8 +312,10 @@ fn provider_env_var(provider: &str) -> Option<&'static str> {
         "google-gemini-cli" => Some("HERMES_GEMINI_OAUTH_API_KEY"),
         "gemini" => Some("GOOGLE_API_KEY"),
         "openrouter" => Some("OPENROUTER_API_KEY"),
-        "qwen" | "alibaba" => Some("DASHSCOPE_API_KEY"),
+        "qwen" | "alibaba" | "alibaba-cn" => Some("DASHSCOPE_API_KEY"),
         "alibaba-coding-plan" => Some("ALIBABA_CODING_PLAN_API_KEY"),
+        "alibaba-token-plan" => Some("ALIBABA_TOKEN_PLAN_API_KEY"),
+        "alibaba-token-plan-cn" => Some("ALIBABA_TOKEN_PLAN_CN_API_KEY"),
         "qwen-oauth" => Some("HERMES_QWEN_OAUTH_API_KEY"),
         "kimi-coding" => Some("KIMI_CODING_API_KEY"),
         "kimi-coding-cn" => Some("KIMI_CN_API_KEY"),
@@ -579,6 +581,8 @@ async fn hydrate_provider_env_from_vault_for_cli_with_options(
         ("OPENROUTER_API_KEY", "openrouter"),
         ("DASHSCOPE_API_KEY", "qwen"),
         ("ALIBABA_CODING_PLAN_API_KEY", "alibaba-coding-plan"),
+        ("ALIBABA_TOKEN_PLAN_API_KEY", "alibaba-token-plan"),
+        ("ALIBABA_TOKEN_PLAN_CN_API_KEY", "alibaba-token-plan-cn"),
         ("HERMES_QWEN_OAUTH_API_KEY", "qwen-oauth"),
         ("KIMI_API_KEY", "kimi-coding"),
         ("KIMI_CODING_API_KEY", "kimi-coding"),
@@ -1464,5 +1468,51 @@ mod vault_hydration_tests {
             resolve_env_key("nous", "NOUS_API_KEY"),
             Some(("vault-nous-token".to_string(), true))
         );
+    }
+
+    #[test]
+    fn alibaba_dashscope_profiles_normalize_and_map_env_vars() {
+        use crate::{normalize_auth_provider, normalize_secret_provider, provider_env_var};
+        let cases = [
+            ("qwen-dashscope", "alibaba", "DASHSCOPE_API_KEY"),
+            ("alibaba-cn", "alibaba-cn", "DASHSCOPE_API_KEY"),
+            ("dashscope-cn", "alibaba-cn", "DASHSCOPE_API_KEY"),
+            (
+                "alibaba-token-plan",
+                "alibaba-token-plan",
+                "ALIBABA_TOKEN_PLAN_API_KEY",
+            ),
+            (
+                "dashscope-token-plan",
+                "alibaba-token-plan",
+                "ALIBABA_TOKEN_PLAN_API_KEY",
+            ),
+            (
+                "alibaba-token-plan-cn",
+                "alibaba-token-plan-cn",
+                "ALIBABA_TOKEN_PLAN_CN_API_KEY",
+            ),
+            (
+                "dashscope-token-plan-cn",
+                "alibaba-token-plan-cn",
+                "ALIBABA_TOKEN_PLAN_CN_API_KEY",
+            ),
+        ];
+        for (raw, canonical, env_var) in cases {
+            assert_eq!(normalize_auth_provider(raw), canonical, "{raw}");
+            assert_eq!(normalize_secret_provider(raw), canonical, "{raw}");
+            assert_eq!(provider_env_var(raw), Some(env_var), "{raw}");
+        }
+    }
+
+    #[test]
+    fn alibaba_token_plan_secret_aliases_include_dashscope_names() {
+        use crate::secret_provider_aliases;
+        assert!(secret_provider_aliases("alibaba-token-plan")
+            .iter()
+            .any(|alias| alias == "dashscope-token-plan"));
+        assert!(secret_provider_aliases("alibaba-token-plan-cn")
+            .iter()
+            .any(|alias| alias == "dashscope-token-plan-cn"));
     }
 }

@@ -180,3 +180,19 @@ fn non_unix_artifact_missing_and_rename_cleanup_paths() {
         let _ = fs::remove_dir(&junction);
     }
 }
+
+#[test]
+fn write_artifact_anchored_surfaces_structured_durable_write_diagnostics() {
+    let dir = tempfile::tempdir().expect("create tempdir");
+    let artifacts_dir = dir.path().join("artifacts");
+    fs::create_dir_all(&artifacts_dir).expect("create artifacts dir");
+    fs::write(artifacts_dir.join("sha256"), b"blocker").expect("write sha256 blocker");
+
+    let digest = "c".repeat(64);
+    let err = write_artifact_anchored(dir.path(), &digest, b"payload")
+        .expect_err("blocked sha256 dir must fail");
+    assert!(
+        err.contains("failed for"),
+        "expected structured durable write error, got: {err}"
+    );
+}

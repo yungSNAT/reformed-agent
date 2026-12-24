@@ -213,6 +213,7 @@ const config: Config = {
           items: [
             { label: 'Getting Started', to: '/getting-started/quickstart' },
             { label: 'Installation', to: '/getting-started/installation' },
+            { label: 'Verify downloads', to: '/getting-started/install-scripts' },
             { label: 'Reference', to: '/reference/cli-commands' },
           ],
         },

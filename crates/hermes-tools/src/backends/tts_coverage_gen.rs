@@ -30,7 +30,7 @@ async fn elevenlabs_speech_round_trip() {
     let server = MockServer::start().await;
     assert!(server.address().ip().is_loopback());
     let backend = MultiTtsBackend {
-        client: loopback_audio_client(),
+        client: OnceLock::from(loopback_audio_client()),
         elevenlabs_base_url: format!("{}/v1", server.uri()),
         ..MultiTtsBackend::default()
     };

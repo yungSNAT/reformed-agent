@@ -9,6 +9,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use crate::authority::{validate_audit_token, AuthorityDecision, AuthorityDecisionSink};
+use crate::errors::storage_error::format_durable_write_error;
 
 use super::verify::verify_ledger_file;
 use super::{
@@ -54,6 +55,16 @@ fn lock_file_io(lock_path: &Path) -> std::io::Result<File> {
     Ok(lock_file)
 }
 
+fn append_ledger_line(ledger_path: &Path, line: &[u8]) -> Result<(), String> {
+    append_line_io(ledger_path, line)
+        .map_err(|e| format_durable_write_error("append ledger record", ledger_path, &e))
+}
+
+fn acquire_ledger_lock(lock_path: &Path) -> Result<File, String> {
+    lock_file_io(lock_path)
+        .map_err(|e| format_durable_write_error("acquire exclusive ledger lock", lock_path, &e))
+}
+
 impl FileDecisionLedger {
     /// Opens or prepares a decision ledger at `ledger_path` with a stable opaque `ledger_id`.
     /// Validates parent directory and fails closed if an existing ledger is corrupt.
@@ -62,7 +73,7 @@ impl FileDecisionLedger {
         validate_audit_token(&ledger_id).map_err(|e| format!("invalid ledger_id: {e}"))?;
         let parent = super::fs_ops::effective_parent(&ledger_path);
         super::fs_ops::create_dir_all_durable(parent)
-            .map_err(|e| format!("create ledger directory failed: {e}"))?;
+            .map_err(|e| format_durable_write_error("create ledger directory", parent, &e))?;
 
         let mut lock_os = ledger_path.as_os_str().to_os_string();
         lock_os.push(".lock");
@@ -172,8 +183,7 @@ impl FileDecisionLedger {
             }
             let mut line = canonical_record_line(&record)?;
             line.push('\n');
-            append_line_io(&s.ledger_path, line.as_bytes())
-                .map_err(|e| format!("append ledger record failed: {e}"))?;
+            append_ledger_line(&s.ledger_path, line.as_bytes())?;
             Ok(record)
         })
     }
@@ -228,8 +238,7 @@ impl FileDecisionLedger {
     where
         F: FnOnce(&Self) -> Result<T, String>,
     {
-        let lock_file = lock_file_io(&self.lock_path)
-            .map_err(|e| format!("acquire exclusive ledger lock failed: {e}"))?;
+        let lock_file = acquire_ledger_lock(&self.lock_path)?;
         let res = f(self);
         let _ = lock_file.unlock();
         res
@@ -241,3 +250,7 @@ impl AuthorityDecisionSink for FileDecisionLedger {
         self.append_decision(decision, Vec::new()).map(|_| ())
     }
 }
+
+#[cfg(test)]
+#[path = "store_tests.rs"]
+mod tests;

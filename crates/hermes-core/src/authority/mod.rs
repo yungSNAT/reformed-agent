@@ -11,6 +11,12 @@ mod permission_tests;
 pub use decision::*;
 pub use permission::*;
 
+pub mod hosted_effects;
+
+pub use hosted_effects::{
+    HostedEffectError, HostedEffectGuard, HostedEffectLease, HostedEffectOutcome, UnconfirmedEffect,
+};
+
 use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 

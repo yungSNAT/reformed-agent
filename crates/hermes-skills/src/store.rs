@@ -417,16 +417,9 @@ impl FileSkillStore {
             if !file_type.is_dir() && !file_type.is_symlink() {
                 continue;
             }
-            let canonical = fs::canonicalize(&path)
-                .await
-                .map_err(|e| SkillError::Io(e.to_string()))?;
-            if !fs::metadata(&canonical)
-                .await
-                .map_err(|e| SkillError::Io(e.to_string()))?
-                .is_dir()
-            {
+            let Some(canonical) = resolve_listed_dir(&path).await else {
                 continue;
-            }
+            };
             if !canonical.starts_with(&root) {
                 tracing::warn!("Skipping category outside root: {}", path.display());
                 continue;
@@ -489,16 +482,9 @@ impl FileSkillStore {
                 }
 
                 let path = entry.path();
-                let canonical = fs::canonicalize(&path)
-                    .await
-                    .map_err(|e| SkillError::Io(e.to_string()))?;
-                if !fs::metadata(&canonical)
-                    .await
-                    .map_err(|e| SkillError::Io(e.to_string()))?
-                    .is_dir()
-                {
+                let Some(canonical) = resolve_listed_dir(&path).await else {
                     continue;
-                }
+                };
                 let in_root = canonical.starts_with(&root);
 
                 let skill_file = path.join("SKILL.md");
@@ -549,6 +535,21 @@ impl FileSkillStore {
 
         Ok(())
     }
+}
+
+/// Resolves a listed entry to its canonical directory, or `None` for anything
+/// else. An entry that cannot be resolved, such as a dangling link, is logged and
+/// skipped rather than failing the whole listing.
+async fn resolve_listed_dir(path: &Path) -> Option<PathBuf> {
+    let resolved = async {
+        let canonical = fs::canonicalize(path).await?;
+        let is_dir = fs::metadata(&canonical).await?.is_dir();
+        Ok::<_, std::io::Error>(is_dir.then_some(canonical))
+    };
+    resolved.await.unwrap_or_else(|e| {
+        tracing::warn!("Skipping unreadable entry {}: {}", path.display(), e);
+        None
+    })
 }
 
 // ---------------------------------------------------------------------------

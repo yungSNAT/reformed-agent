@@ -1002,4 +1002,88 @@ mod tests {
         release.join().expect("writer");
         assert!(opened.is_ok(), "an open during another write fails at once");
     }
+
+    #[test]
+    fn schema_ready_requires_all_objects_and_messages_active() {
+        let conn = Connection::open_in_memory().expect("in-memory sqlite");
+        assert!(
+            !SqliteSessionSearchBackend::schema_ready(&conn).expect("check empty"),
+            "empty db must not be ready"
+        );
+        assert!(
+            SqliteSessionSearchBackend::init_schema_in_tx(&conn, "mem").expect("batched init"),
+            "batched init must enable fts5"
+        );
+        assert!(
+            SqliteSessionSearchBackend::schema_ready(&conn).expect("check ready"),
+            "initialised db must be ready"
+        );
+        // Dropping any required index must fail readiness even when all columns exist.
+        conn.execute("DROP INDEX idx_messages_session_active", [])
+            .expect("drop index");
+        assert!(
+            !SqliteSessionSearchBackend::schema_ready(&conn).expect("check missing index"),
+            "missing index must fail readiness"
+        );
+        // Missing messages.active column must fail readiness even when all 8 objects exist.
+        // Recreating `messages` drops its triggers, so reinstall FTS triggers before asserting.
+        conn.execute_batch(
+            "DROP TABLE messages;
+             CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT, created_at TEXT NOT NULL);
+             CREATE INDEX idx_messages_session ON messages(session_id);
+             CREATE INDEX idx_messages_session_active ON messages(session_id, id);",
+        )
+        .expect("recreate messages without active");
+        conn.execute_batch(SqliteSessionSearchBackend::FTS_SCHEMA_SQL)
+            .expect("reinstall triggers so all 8 objects exist");
+        assert!(
+            !SqliteSessionSearchBackend::schema_ready(&conn).expect("check missing active"),
+            "missing messages.active must fail readiness"
+        );
+    }
+
+    #[test]
+    fn schema_ready_requires_session_compat_columns_and_handles_read_only() {
+        let (tmp, initial) = backend_with_db();
+        assert!(initial.fts_enabled, "cold init must enable fts5");
+        drop(initial);
+        let warm = reopen(&tmp).expect("warm reopen");
+        assert!(warm.fts_enabled, "warm schema_ready reopen must keep fts5 enabled");
+        drop(warm);
+
+        let legacy = Connection::open_in_memory().expect("legacy sqlite");
+        legacy
+            .execute_batch(
+                "CREATE TABLE sessions (id TEXT PRIMARY KEY, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, parent_session_id TEXT, model_config TEXT, end_reason TEXT, ended_at TEXT);
+                 CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT, created_at TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1);
+                 CREATE INDEX idx_messages_session ON messages(session_id);
+                 CREATE INDEX idx_messages_session_active ON messages(session_id, active, id);",
+            )
+            .expect("seed legacy without rewind_count");
+        assert!(
+            SqliteSessionSearchBackend::ensure_fts_schema(&legacy, "legacy").expect("fts helper"),
+            "ensure_fts_schema must install fts5 on existing tables"
+        );
+        assert!(
+            !SqliteSessionSearchBackend::schema_ready(&legacy).expect("check missing rewind_count"),
+            "missing sessions.rewind_count must fail readiness"
+        );
+        assert!(
+            SqliteSessionSearchBackend::ensure_fts_schema(&legacy, "legacy")
+                .expect("idempotent fts"),
+            "already-complete fts must remain enabled"
+        );
+
+        let ro = Connection::open_in_memory().expect("ro sqlite");
+        ro.execute_batch("PRAGMA query_only = ON;")
+            .expect("enable query_only");
+        assert!(
+            SqliteSessionSearchBackend::init_schema_in_tx(&ro, "ro").is_err(),
+            "read-only init must propagate error"
+        );
+        assert!(
+            SqliteSessionSearchBackend::ensure_fts_schema(&ro, "ro").is_err(),
+            "read-only fts helper must propagate error"
+        );
+    }
 }

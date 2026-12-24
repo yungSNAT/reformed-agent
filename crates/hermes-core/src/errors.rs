@@ -309,6 +309,12 @@ pub fn is_fts5_unavailable_message(message: &str) -> bool {
         || lower.contains("fts5")
 }
 
+pub mod storage_error;
+
+pub use storage_error::{
+    classify_error_text, classify_io_error, format_durable_write_error, StorageFailureKind,
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -45,38 +45,7 @@ fn extract_session_objective(messages: &[Message]) -> Option<String> {
 }
 
 fn detect_repo_review_intent(messages: &[Message]) -> bool {
-    let user = latest_user_content(messages)
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let objective = extract_session_objective(messages)
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-
-    let combined = format!("{} {}", user, objective);
-    let review_terms = [
-        "repo",
-        "repository",
-        "codebase",
-        "review",
-        "audit",
-        "inspect",
-        "diagnose",
-        "debug",
-        "patch",
-        "implement",
-        "fix",
-        "research",
-        "analyze",
-        "analysis",
-        "assess",
-        "report",
-        "read-only",
-        "readonly",
-    ];
-    let has_review_signal = review_terms.iter().any(|needle| combined.contains(needle));
-    let has_path_signal =
-        combined.contains('/') || combined.contains(".rs") || combined.contains(".py");
-    has_review_signal && has_path_signal
+    repo_report_intent::repo_review_request(messages).is_some()
 }
 
 fn detect_communication_intent(messages: &[Message]) -> bool {
@@ -147,35 +116,19 @@ fn repo_review_tool_profile_mode() -> RepoReviewToolProfileMode {
 }
 
 fn detect_exploratory_repo_research_intent(messages: &[Message]) -> bool {
-    if !detect_repo_review_intent(messages) {
-        return false;
-    }
-    let user = latest_user_content(messages)
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let objective = extract_session_objective(messages)
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let combined = format!("{} {}", user, objective);
-    [
-        "explore",
-        "investigate",
-        "understand",
-        "diagnose",
-        "audit",
-        "research",
-        "analyze",
-        "analysis",
-        "assess",
-        "report",
-        "read-only",
-        "readonly",
-        "deep",
-        "root cause",
-        "why",
-    ]
-    .iter()
-    .any(|needle| combined.contains(needle))
+    repo_report_intent::repo_research_matches(
+        messages,
+        &[
+            "explore",
+            "investigate",
+            "understand",
+            "diagnose",
+            "audit",
+            "deep",
+            "root cause",
+            "why",
+        ],
+    )
 }
 
 fn exploratory_problem_solving_system_hint(messages: &[Message]) -> Option<String> {

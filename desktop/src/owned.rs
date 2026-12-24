@@ -12,7 +12,9 @@ use tauri::Runtime;
 use crate::engine::Clock;
 use crate::engine::Config;
 use crate::engine::EngineState;
+use crate::engine::Resolve;
 use crate::engine::Supervisor;
+use crate::engine::SystemClock;
 use crate::ipc;
 use crate::rpc::GatewayToken;
 use crate::sessions::ConnectOutcome;
@@ -28,6 +30,18 @@ struct OwnedSlot {
     active_run: u64,
     connected_gen: u64,
     stopped: bool,
+    /// The attach loop's resolver and clock, kept so Connect can restart a loop that stopped.
+    attach: Option<(Resolve, Arc<dyn Clock>)>,
+}
+
+impl OwnedSlot {
+    /// Reserve the slot until the previous thread has finished its last callback.
+    fn begin_start<R: Runtime>(&mut self, app: &AppHandle<R>) -> Option<Supervisor> {
+        self.active_run = 0;
+        self.connected_gen = 0;
+        publish_locked_status(app, "starting", None, Some(EngineState::Starting.message()));
+        self.supervisor.take()
+    }
 }
 
 /// Managed Tauri state owning the child gateway supervisor and its clean shutdown path.
@@ -51,6 +65,7 @@ impl OwnedGateway {
                 active_run: 0,
                 connected_gen: 0,
                 stopped: false,
+                attach: None,
             }),
         }
     }
@@ -69,30 +84,28 @@ impl OwnedGateway {
             .lock()
             .expect("owned gateway lock should not be poisoned");
         slot.stopped = true;
+        slot.attach = None;
         slot.active_run = 0;
         slot.connected_gen = 0;
         slot.supervisor.take()
     }
 
-    /// Installs a newly started supervisor unless shutdown has already been requested.
-    pub(crate) fn install_supervisor(&self, mut supervisor: Supervisor) -> bool {
-        {
-            let mut slot = self
-                .inner
-                .lock()
-                .expect("owned gateway lock should not be poisoned");
-            if !slot.stopped {
-                slot.supervisor = Some(supervisor);
-                return true;
-            }
+    /// Install before the new thread's first callback can observe an empty slot.
+    fn install_supervisor(&self, start: impl FnOnce() -> Supervisor) -> bool {
+        let mut slot = self
+            .inner
+            .lock()
+            .expect("owned gateway lock should not be poisoned");
+        if slot.stopped || slot.supervisor.is_some() {
+            return false;
         }
-        supervisor.stop();
-        false
+        slot.supervisor = Some(start());
+        true
     }
 }
 
-/// Starts the owned child gateway during Tauri `setup` when running in owned mode without an
-/// explicit `--gateway-url` override.
+/// Starts the owned child gateway during Tauri `setup`, or with `--attach-gateway` attaches to
+/// the profile's shared gateway, unless an explicit `--gateway-url` override was given.
 pub fn start_owned_for_app<R: Runtime>(app: &AppHandle<R>) {
     start_owned_with_discovery(app, &mut Config::discover);
 }
@@ -102,12 +115,18 @@ pub(crate) fn start_owned_with_discovery<R: Runtime>(
     discover: &mut dyn FnMut(&Path) -> Result<Config, String>,
 ) {
     let state = app.state::<AppState>();
-    if !state.is_owned_mode() || state.gateway_status().endpoint.is_some() {
+    // A smoke run (`--exit-after-first-frame`) neither starts nor attaches to a gateway.
+    if state.gateway_status().endpoint.is_some() || state.app_info().exit_after_first_frame {
         return;
     }
     let Some(home) = state.home_dir() else {
         return;
     };
+    if !state.is_owned_mode() {
+        let resolve: Resolve = Arc::new(move || crate::attach::resolve(&home));
+        start_attached_with_clock(app, resolve, None);
+        return;
+    }
     match discover(&home) {
         Ok(config) => start_owned_with_config(app, config),
         Err(reason) => publish_if_active(app, "stopped", None, Some(reason)),
@@ -124,6 +143,30 @@ pub(crate) fn start_owned_with_clock<R: Runtime>(
     config: Config,
     clock: Option<Arc<dyn Clock>>,
 ) {
+    start_supervised(app, None, |on_change| match clock {
+        Some(custom) => Supervisor::start_with_clock(config, custom, on_change),
+        None => Supervisor::start(config, on_change),
+    });
+}
+
+/// Attaches to the shared gateway `resolve` finds; closing the app never stops that gateway.
+pub(crate) fn start_attached_with_clock<R: Runtime>(
+    app: &AppHandle<R>,
+    resolve: Resolve,
+    clock: Option<Arc<dyn Clock>>,
+) {
+    let clock = clock.unwrap_or_else(|| Arc::new(SystemClock(std::time::Instant::now())));
+    let attach = Some((Arc::clone(&resolve), Arc::clone(&clock)));
+    start_supervised(app, attach, |on_change| {
+        Supervisor::attach(resolve, clock, on_change)
+    });
+}
+
+fn start_supervised<R: Runtime>(
+    app: &AppHandle<R>,
+    attach: Option<(Resolve, Arc<dyn Clock>)>,
+    start: impl FnOnce(Arc<dyn Fn(&EngineState) + Send + Sync>) -> Supervisor,
+) {
     let previous = {
         let owned = app.state::<OwnedGateway>();
         let mut slot = owned
@@ -131,24 +174,24 @@ pub(crate) fn start_owned_with_clock<R: Runtime>(
             .lock()
             .expect("owned gateway lock should not be poisoned");
         slot.stopped = false;
-        slot.active_run = 0;
-        slot.connected_gen = 0;
-        publish_locked_status(app, "starting", None, Some(EngineState::Starting.message()));
-        slot.supervisor.take()
+        slot.attach = attach;
+        slot.begin_start(app)
     };
+    replace_supervisor(app, previous, start);
+}
+
+fn replace_supervisor<R: Runtime>(
+    app: &AppHandle<R>,
+    previous: Option<Supervisor>,
+    start: impl FnOnce(Arc<dyn Fn(&EngineState) + Send + Sync>) -> Supervisor,
+) -> bool {
     if let Some(mut old) = previous {
         old.stop();
     }
 
     let handle = app.clone();
-    let on_change = Arc::new(move |engine_state: &EngineState| {
-        handle_engine_state(&handle, engine_state);
-    });
-    let supervisor = match clock {
-        Some(custom) => Supervisor::start_with_clock(config, custom, on_change),
-        None => Supervisor::start(config, on_change),
-    };
-    let _ = app.state::<OwnedGateway>().install_supervisor(supervisor);
+    app.state::<OwnedGateway>()
+        .install_supervisor(|| start(Arc::new(move |state| handle_engine_state(&handle, state))))
 }
 
 /// Gracefully closes the active RPC connection and stops/reaps the child gateway on exit.
@@ -189,17 +232,8 @@ fn handle_engine_state<R: Runtime>(app: &AppHandle<R>, engine_state: &EngineStat
                 publish_locked_status(app, "starting", None, Some(engine_state.message()));
                 None
             }
-            EngineState::Running(endpoint) => {
-                slot.active_run = endpoint.run;
-                slot.connected_gen = 0;
-                let url = format!("ws://{}/api/ws", endpoint.addr);
-                publish_locked_status(
-                    app,
-                    "connecting",
-                    Some(url.clone()),
-                    Some(engine_state.message()),
-                );
-                Some((url, endpoint.token.to_gateway_token(), endpoint.run))
+            EngineState::Running(_) | EngineState::Attached(_) => {
+                begin_connect(app, &mut slot, engine_state)
             }
             EngineState::Restarting { .. } => {
                 publish_locked_status(app, "restarting", None, Some(engine_state.message()));
@@ -219,6 +253,21 @@ fn handle_engine_state<R: Runtime>(app: &AppHandle<R>, engine_state: &EngineStat
     }
 }
 
+/// Records the ready gateway's run as active and publishes `connecting` before the dial.
+fn begin_connect<R: Runtime>(
+    app: &AppHandle<R>,
+    slot: &mut OwnedSlot,
+    engine_state: &EngineState,
+) -> Option<(String, GatewayToken, u64)> {
+    let (addr, token, run) = engine_state.dial_target()?;
+    slot.active_run = run;
+    slot.connected_gen = 0;
+    let url = format!("ws://{addr}/api/ws");
+    let detail = Some(engine_state.message());
+    publish_locked_status(app, "connecting", Some(url.clone()), detail);
+    Some((url, token, run))
+}
+
 /// Atomically verifies `run` is still active and records `generation` while the caller holds
 /// `AppState`'s connection lock so obsolete runs can never replace a newer live client.
 pub(crate) fn try_claim_run_generation<R: Runtime>(
@@ -235,7 +284,39 @@ pub(crate) fn try_claim_run_generation<R: Runtime>(
         return false;
     }
     slot.connected_gen = generation;
+    if slot.attach.is_some()
+        && let Some(supervisor) = &slot.supervisor
+    {
+        supervisor.connection_established(run);
+    }
     true
+}
+
+/// Whether the attach loop, not the user, connects this window to the shared gateway: `None`
+/// when it does not, `Some(true)` when a stopped loop was started again with its resolver.
+pub(crate) fn attach_loop_takes_connect<R: Runtime>(app: &AppHandle<R>) -> Option<bool> {
+    if app.state::<AppState>().is_owned_mode() {
+        return None;
+    }
+    let (resolve, clock, previous) = {
+        let owned = app.state::<OwnedGateway>();
+        let mut slot = owned
+            .inner
+            .lock()
+            .expect("owned gateway lock should not be poisoned");
+        let (resolve, clock) = slot.attach.clone()?;
+        // No supervisor here means that another window is already restarting it.
+        if !matches!(
+            slot.supervisor.as_ref().map(Supervisor::state),
+            Some(EngineState::Stopped { .. })
+        ) {
+            return Some(false);
+        }
+        (resolve, clock, slot.begin_start(app))
+    };
+    Some(replace_supervisor(app, previous, |on_change| {
+        Supervisor::attach(resolve, clock, on_change)
+    }))
 }
 
 /// Retires owned automatic recovery when the user commits an explicit gateway connection,
@@ -372,3 +453,7 @@ mod tests;
 #[cfg(test)]
 #[path = "owned_race_tests.rs"]
 mod race_tests;
+
+#[cfg(test)]
+#[path = "owned_attach_tests.rs"]
+mod attach_tests;
