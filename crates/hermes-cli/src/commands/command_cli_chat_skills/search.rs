@@ -410,7 +410,10 @@ mod tests {
     async fn a_search_that_names_a_refused_source_stops_before_any_request() {
         let home = tempfile::tempdir().expect("tempdir");
         for (query, reason) in [
-            ("skills.sh/fixture/catalogue/report", "skills.sh is no longer"),
+            (
+                "skills.sh/fixture/catalogue/report",
+                "skills.sh is no longer",
+            ),
             ("clawhub/report", "ClawHub is no longer"),
             (
                 "aaronspencer649/drizzle-deployment-graphql-deployment-kit",

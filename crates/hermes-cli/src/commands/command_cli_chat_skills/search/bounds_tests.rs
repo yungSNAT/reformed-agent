@@ -353,13 +353,8 @@ async fn search_reports_hub_diagnostics_when_no_registry_has_matches() {
         ),
         (None, "Could not reach Skills Hub:"),
     ] {
-        let output = super::tests::search_fixture(
-            ResponseTemplate::new(503),
-            hub,
-            true,
-            false,
-        )
-        .await;
+        let output =
+            super::tests::search_fixture(ResponseTemplate::new(503), hub, true, false).await;
         assert!(output.contains(diagnostic), "{output}");
         assert!(
             output.ends_with("No matches found for \"report\" in skill taps.\n"),
@@ -370,13 +365,7 @@ async fn search_reports_hub_diagnostics_when_no_registry_has_matches() {
 
 #[tokio::test]
 async fn search_names_only_the_sources_that_answered_in_its_miss_line() {
-    let output = super::tests::search_fixture(
-        ResponseTemplate::new(503),
-        None,
-        true,
-        false,
-    )
-    .await;
+    let output = super::tests::search_fixture(ResponseTemplate::new(503), None, true, false).await;
     assert!(
         output.ends_with("No matches found for \"report\" in skill taps.\n"),
         "{output}"

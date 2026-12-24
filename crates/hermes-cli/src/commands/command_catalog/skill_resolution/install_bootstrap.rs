@@ -162,12 +162,12 @@ fn install_skill_files(
     let (recorded_hash, listed) = read_skills_hub_lock(skills_dir)?
         .installed
         .into_iter()
-        .find(|entry| entry.name == install_name)
+        .find(|entry| entry.install_path == install_name)
         .map(|entry| (entry.content_hash, entry.files))
         .unwrap_or_default();
     if skill_has_local_edits(&target, &recorded_hash, &listed) {
         return Err(AgentError::Config(format!(
-            "{} holds a skill that you wrote or edited, so it was not replaced. To replace it, uninstall it first with `hermes skills uninstall {install_name}`.",
+            "{} holds a skill that you wrote or edited, so it was not replaced. To replace it, move or delete that folder first.",
             target.display()
         )));
     }

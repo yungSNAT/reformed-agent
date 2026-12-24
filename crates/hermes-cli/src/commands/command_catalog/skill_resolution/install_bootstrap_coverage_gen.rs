@@ -96,7 +96,10 @@ fn install_skill_files_replaces_only_an_unedited_hub_skill() {
     let install = || install_skill_files(&skills, "demo", &files);
     let refused = || {
         let message = install().expect_err("not replaced").to_string();
-        assert!(message.contains("skills uninstall demo"), "{message}");
+        assert!(
+            message.contains("move or delete that folder first"),
+            "{message}"
+        );
     };
 
     // The first install writes the skill. Nothing records it yet, so it could be the user's own.

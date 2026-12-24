@@ -408,7 +408,7 @@ All hub-installed skills go through a **security scanner** that checks for data 
 
 Important behavior:
 - No flag skips the scan. `--yes` answers only the question asked before a removal, and `--force` works only with `skills update`.
-- `install` does not replace a skill that you wrote or edited. Uninstall that skill first.
+- `install` does not replace a skill that you wrote or edited. Move or delete its folder first.
 - Official optional skills (`official/...`) are treated as built-in trust and do not show the third-party warning panel.
 
 ### Revoked skill repositories

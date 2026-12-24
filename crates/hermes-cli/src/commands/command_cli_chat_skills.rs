@@ -624,7 +624,9 @@ fn skill_dir_to_remove(
             skills_dir.display()
         )));
     }
-    if !target.join("SKILL.md").is_file()
+    // Removing a link leaves the folder it links to.
+    if !target.is_symlink()
+        && !target.join("SKILL.md").is_file()
         && !hermes_skills::discover_bundled_skills(&target).is_empty()
     {
         return Err(hermes_core::AgentError::Config(format!(
@@ -1543,6 +1545,9 @@ mod cli_chat_skills_extra_tests {
 
             // Only the link goes, whether or not its target is still there.
             let link = skills_dir.join("heron");
+            tokio::fs::write(outside.join("essay/SKILL.md"), "# Essay\n")
+                .await
+                .unwrap();
             for linked_to in [outside.join("gone"), outside.clone()] {
                 tokio::fs::symlink(&linked_to, &link).await.unwrap();
                 let uninstall = |yes| {

@@ -22,19 +22,39 @@ pub(super) struct PendingUpdate {
     pub(super) upstream_hash: String,
 }
 
-/// The tracked skills to check: all of them, or only the one called `name`.
+/// The tracked skills to check: all of them, or those in the folder `name`, or else those called
+/// `name`.
+///
+/// # Errors
+///
+/// Returns an error when no skill matches, or when `replace_edits` is set and several do, because
+/// the user may mean only 1 of them.
 pub(super) fn tracked_skills(
     installed: Vec<SkillHubInstalledEntry>,
     name: Option<&str>,
+    replace_edits: bool,
 ) -> Result<Vec<SkillHubInstalledEntry>, AgentError> {
     let Some(name) = name else {
         return Ok(installed);
     };
-    match installed.into_iter().find(|entry| entry.name == name) {
-        Some(entry) => Ok(vec![entry]),
-        None => Err(AgentError::Config(format!(
+    let (in_folder, others): (Vec<_>, Vec<_>) = installed
+        .into_iter()
+        .partition(|entry| entry.install_path == name);
+    let found = if in_folder.is_empty() {
+        others.into_iter().filter(|e| e.name == name).collect()
+    } else {
+        in_folder
+    };
+    let folders: Vec<&str> = found.iter().map(|e| e.install_path.as_str()).collect();
+    match folders.len() {
+        0 => Err(AgentError::Config(format!(
             "'{name}' is not a hub-installed skill."
         ))),
+        2.. if replace_edits => Err(AgentError::Config(format!(
+            "More than 1 skill is called '{name}'. Name the folder to replace: {}.",
+            folders.join(", ")
+        ))),
+        _ => Ok(found),
     }
 }
 
@@ -121,9 +141,10 @@ pub(super) async fn finish_updates(
                 names.push_str(&format!(" and {} more", left_out.len()));
             }
             show(&format!(
-                "  - {name} kept, because {} holds files that you wrote or edited. {} file(s) differ from the new version: {names}\n    To install the update over everything in that folder, run `hermes skills update {name} --force`.",
+                "  - {name} kept, because {} holds files that you wrote or edited. {} file(s) differ from the new version: {names}\n    To install the update over everything in that folder, run `hermes skills update {} --force`.",
                 dir.display(),
-                differing.len()
+                differing.len(),
+                entry.install_path
             ));
             continue;
         }

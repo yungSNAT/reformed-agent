@@ -26,7 +26,9 @@ fn install_bundle(skills: &Path, name: &str, files: &[(String, Bytes)]) -> Skill
     };
     record_skill_install_in_hub_lock(skills, name, &target, files, &provenance).unwrap();
     let installed = read_skills_hub_lock(skills).unwrap().installed;
-    tracked_skills(installed, Some(name)).unwrap().remove(0)
+    tracked_skills(installed, Some(name), false)
+        .unwrap()
+        .remove(0)
 }
 
 /// Offers version 2 of each entry and returns what the user is told.
@@ -103,7 +105,9 @@ async fn an_update_keeps_and_names_edited_files_until_told_to_replace_them() {
     assert_eq!(read(skills.join("wren/SKILL.md")).await, "# Version 2\n");
     let recorded = |name| {
         let installed = read_skills_hub_lock(skills).unwrap().installed;
-        tracked_skills(installed, Some(name)).unwrap().remove(0)
+        tracked_skills(installed, Some(name), false)
+            .unwrap()
+            .remove(0)
     };
     assert_eq!(recorded("heron").content_hash, entries[0].content_hash);
     let updated = recorded("wren");
@@ -140,7 +144,8 @@ async fn an_update_stays_in_the_recorded_folder() {
     let shown = update(skills, &entries, Some("--apply")).await;
     let folder = skills.join("writing/essay").display().to_string();
     assert!(
-        shown.contains(&format!("essay kept, because {folder} holds")),
+        shown.contains(&format!("essay kept, because {folder} holds"))
+            && shown.contains("update writing/essay --force"),
         "{shown}"
     );
 
@@ -358,6 +363,38 @@ async fn a_kept_skill_names_new_files_without_terminal_controls() {
     assert!(!shown.contains('\u{1b}'), "{shown:?}");
 }
 
+#[test]
+fn a_shared_name_covers_each_folder_but_replaces_edits_only_in_1() {
+    let root = tempfile::tempdir().unwrap();
+    let installed = install(root.path(), "kit");
+    let find = |folders: &[&str], name: &str, replace_edits: bool| {
+        let entries = folders.iter().map(|folder| {
+            let mut entry = installed.clone();
+            entry.install_path = (*folder).into();
+            entry
+        });
+        let found = tracked_skills(entries.collect(), Some(name), replace_edits);
+        found.map(|found| {
+            let folders: Vec<_> = found.into_iter().map(|e| e.install_path).collect();
+            folders.join(" ")
+        })
+    };
+    let both = ["research/kit", "writing/kit"];
+    assert_eq!(
+        find(&both, "kit", false).unwrap(),
+        "research/kit writing/kit"
+    );
+    let error = find(&both, "kit", true).unwrap_err().to_string();
+    assert!(
+        error.contains("Name the folder to replace: research/kit, writing/kit."),
+        "{error}"
+    );
+    assert_eq!(find(&both, "writing/kit", true).unwrap(), "writing/kit");
+    // The skill in the folder of that name comes before one that only shares the name.
+    let found = find(&["research/kit", "kit"], "kit", true);
+    assert_eq!(found.unwrap(), "kit");
+}
+
 #[tokio::test]
 async fn an_update_covers_only_the_named_skill() {
     let root = tempfile::tempdir().unwrap();
@@ -366,11 +403,11 @@ async fn an_update_covers_only_the_named_skill() {
     let names = |entries: Vec<SkillHubInstalledEntry>| {
         entries.into_iter().map(|e| e.name).collect::<Vec<_>>()
     };
-    let all = tracked_skills(entries.clone(), None).unwrap();
+    let all = tracked_skills(entries.clone(), None, true).unwrap();
     assert_eq!(names(all), ["heron", "wren"]);
-    let one = tracked_skills(entries.clone(), Some("wren")).unwrap();
+    let one = tracked_skills(entries.clone(), Some("wren"), true).unwrap();
     assert_eq!(names(one), ["wren"]);
-    let error = tracked_skills(entries, Some("robin")).unwrap_err();
+    let error = tracked_skills(entries, Some("robin"), false).unwrap_err();
     assert!(
         error
             .to_string()

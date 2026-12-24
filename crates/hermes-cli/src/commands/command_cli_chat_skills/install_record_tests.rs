@@ -267,6 +267,24 @@ fn the_install_record_is_replaced_rather_than_written_in_place() {
 }
 
 #[test]
+fn an_install_compares_the_record_of_its_own_folder() {
+    let record = json!({"installed": {"kit": entry("kit", "research/kit", "openai/skills")}});
+    let home = skills_home(&["research/kit", "kit"], &record.to_string());
+    let skills = home.path();
+    let install = || install_skill_files(skills, "kit", &bundle("# Field notes\n"));
+    // Only the other folder is recorded, so this one could be the user's own.
+    let error = install().unwrap_err().to_string();
+    assert!(
+        error.contains("move or delete that folder first"),
+        "{error}"
+    );
+
+    record_clean_install(skills, "kit");
+    assert_eq!(recorded_paths(skills), ["research/kit", "kit"]);
+    install().unwrap();
+}
+
+#[test]
 fn an_update_goes_into_the_recorded_folder() {
     let record = json!({"installed": {"kit": entry("kit", "research/kit", "openai/skills")}});
     let home = skills_home(&["research/kit"], &record.to_string());

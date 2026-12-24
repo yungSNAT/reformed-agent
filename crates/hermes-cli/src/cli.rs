@@ -959,7 +959,7 @@ impl SkillsArgs {
         }
         if self.action.as_deref() != Some("update") {
             return Err(hermes_core::AgentError::Config(
-                "`--apply` and `--force` only work with `skills update`. To install over a skill you have edited, uninstall it first.".into(),
+                "`--apply` and `--force` only work with `skills update`. To install over a skill you have edited, move or delete its folder first.".into(),
             ));
         }
         parts.extend(self.extra.as_deref());

@@ -34,7 +34,10 @@
             use skill_update::PendingUpdate;
             let mut pending: Vec<PendingUpdate> = Vec::new();
 
-            for entry in skill_update::tracked_skills(lock.installed, name.as_deref())? {
+            let replace_edits = skills_extra_has_flag(extra.as_deref(), "--force");
+            for entry in
+                skill_update::tracked_skills(lock.installed, name.as_deref(), replace_edits)?
+            {
                 let local_dir = skills_dir.join(&entry.install_path);
                 let local_hash = hash_installed_skill_dir(&local_dir, &entry.files)
                     .unwrap_or_else(|_| entry.content_hash.clone());
