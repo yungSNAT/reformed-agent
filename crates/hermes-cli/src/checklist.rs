@@ -179,7 +179,7 @@ fn truncate_for_terminal(text: &str, max_chars: usize) -> String {
     text.chars().take(max_chars).collect()
 }
 
-fn sanitize_display_text(text: &str) -> String {
+pub(crate) fn sanitize_display_text(text: &str) -> String {
     let replaced: String = text
         .chars()
         .map(|ch| match ch {

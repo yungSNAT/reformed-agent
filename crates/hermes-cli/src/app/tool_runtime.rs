@@ -35,6 +35,15 @@ fn bridge_stoppable_tools(
     })
 }
 
+/// `config` with `model`, the one the session runs, so the tool list is planned
+/// for it: a flag, a fallback or `/model` can differ from the configured one.
+pub(crate) fn with_active_model(config: &GatewayConfig, model: &str) -> GatewayConfig {
+    GatewayConfig {
+        model: Some(model.to_string()),
+        ..config.clone()
+    }
+}
+
 /// The MCP tools a cron run's gateway may reach under `config`.
 fn cron_mcp_gateway_scope(config: &GatewayConfig) -> hermes_tools::mcp_gateway::McpGatewayScope {
     let config = config.clone();

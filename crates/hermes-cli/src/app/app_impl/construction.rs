@@ -79,8 +79,11 @@ impl App {
             hermes_cron::ScheduledCronjobBackend::new(cron_scheduler.clone())
                 .with_creator(crate::runtime_tool_wiring::local_cron_owner(&config)),
         );
-        let mut tool_schemas =
-            hermes_tool_planning::resolve_platform_tool_schemas(&config, "cli", &tool_registry);
+        let mut tool_schemas = hermes_tool_planning::resolve_platform_tool_schemas(
+            &crate::app::with_active_model(&config, &current_model),
+            "cli",
+            &tool_registry,
+        );
         crate::kanban::offer_kanban_worker_tools(&mut tool_schemas, kanban_binding.as_ref());
         let interrupt_controller = InterruptController::new();
         let agent_tool_registry = Arc::new(bridge_stoppable_tools(

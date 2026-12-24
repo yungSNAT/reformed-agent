@@ -14,7 +14,7 @@ Every tool belongs to exactly one toolset. When you enable a toolset, all tools 
 
 - **Core** — A single logical group of related tools (e.g., `file` bundles `read_file`, `write_file`, `patch`, `search_files`)
 - **Composite** — Combines multiple core toolsets for a common scenario (e.g., `debugging` bundles file, terminal, and web tools)
-- **Platform** — A complete tool configuration for a specific deployment context (e.g., `hermes-cli` is the default for interactive CLI sessions)
+- **Platform** — A complete tool configuration for a specific deployment context (for example, `hermes-telegram` for Telegram)
 
 ## Configuring Toolsets
 
@@ -29,10 +29,26 @@ hermes chat --toolsets all              # everything
 ### Per-platform (config.yaml)
 
 ```yaml
-toolsets:
-  - hermes-cli          # default for CLI
-  # - hermes-telegram   # override for Telegram gateway
+platform_toolsets:
+  cli: [file, terminal, web]  # replaces the default list for the command line
 ```
+
+A list you save here is used as it is. MCP server tools join it only if you name their toolsets.
+
+The command line and terminal interface offer the 16 tools in `core` by default, because every
+request carries each tool's description. They also offer `vision_analyze`, unless the model is known
+to take no images, and the tools of your MCP servers. Chat platforms, editors and scheduled jobs keep
+their own lists.
+
+To add to the command line default, turn on a toolset or a single tool:
+
+```bash
+reformed tools enable browser
+reformed tools enable hermes-cli        # the full list offered before `core`
+```
+
+A toolset name applies to the command line only. The name of a single tool, such as `cronjob`, adds it
+on every platform, including chat platforms with a list of their own.
 
 ### Interactive management
 
@@ -44,8 +60,8 @@ Or in-session:
 
 ```
 /tools list
-/tools disable browser
-/tools enable rl
+/tools enable browser            # a toolset or a single tool
+/tools disable browser_navigate  # a single tool
 ```
 
 ## Core Toolsets
@@ -62,6 +78,7 @@ Or in-session:
 | `discord_admin` | `discord_admin` | Discord moderation (bans, role changes, channel management). Active on the `hermes-discord` toolset; requires the bot to hold the relevant Discord permissions. |
 | `feishu_doc` | `feishu_doc_read` | Read Feishu/Lark document content. Used by the Feishu document-comment intelligent-reply handler. |
 | `feishu_drive` | `feishu_drive_add_comment`, `feishu_drive_list_comments`, `feishu_drive_list_comment_replies`, `feishu_drive_reply_comment` | Feishu/Lark drive comment operations. Scoped to the comment agent; not exposed on `hermes-cli` or other messaging toolsets. |
+| `core` | `clarify`, `delegate_task`, `memory`, `patch`, `process`, `read_file`, `search_files`, `session_search`, `skill_manage`, `skill_view`, `skills_list`, `terminal`, `todo`, `web_extract`, `web_search`, `write_file` | The command line default. |
 | `file` | `patch`, `read_file`, `search_files`, `write_file` | File reading, writing, searching, and editing. |
 | `homeassistant` | `ha_call_service`, `ha_get_state`, `ha_list_entities`, `ha_list_services` | Smart home control via Home Assistant. Only available when `HASS_TOKEN` is set. |
 | `computer_use` | `computer_use` | Background macOS desktop control via cua-driver — does not steal cursor/focus. Works with any tool-capable model. macOS only; requires `cua-driver` on `$PATH`. |
@@ -89,7 +106,7 @@ Platform toolsets define the complete tool configuration for a deployment target
 
 | Toolset | Differences from `hermes-cli` |
 |---------|-------------------------------|
-| `hermes-cli` | Full toolset — the default for interactive CLI sessions. Includes file, terminal, web, browser, memory, skills, vision, image_gen, todo, tts, delegation, cronjob, session_search, clarify, and `safe` (read-only) bundles plus the standard messaging tools. |
+| `hermes-cli` | Full toolset, and the command line default before `core`. Includes file, terminal, web, browser, memory, skills, vision, image_gen, todo, tts, delegation, cronjob, session_search, clarify, and `safe` (read-only) bundles plus the standard messaging tools. |
 | `hermes-acp` | Drops `clarify`, `cronjob`, `image_generate`, `send_message`, `text_to_speech`, and all four Home Assistant tools. Focused on coding tasks in IDE context. |
 | `hermes-api-server` | Drops `clarify`, `send_message`, and `text_to_speech`. Keeps everything else — suitable for programmatic access where user interaction isn't possible. |
 | `hermes-cron` | Same as `hermes-cli`. |

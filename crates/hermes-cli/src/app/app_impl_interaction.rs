@@ -381,9 +381,10 @@ impl App {
 impl App {
     /// Switch the active model transactionally.
     ///
-    /// The new provider/agent is built before mutating `current_model`, runtime
-    /// env, or session persistence so a failed rebuild is a no-op for the
-    /// current conversation.
+    /// The new provider/agent and tool list are built before mutating
+    /// `current_model`, runtime env, or session persistence so a failed rebuild
+    /// is a no-op for the current conversation. A virtual MoA model keeps both:
+    /// each model it runs is switched to in turn.
     pub fn try_switch_model(&mut self, provider_model: &str) -> Result<(), AgentError> {
         let next_model = provider_model.trim();
         if next_model.is_empty() {
@@ -405,10 +406,13 @@ impl App {
             return Ok(());
         }
 
-        let next_agent = self.build_agent_for_model(next_model)?;
+        let next_schemas = self.plan_tool_schemas(next_model);
+        let next_agent = self.build_agent_for_model_with_schemas(next_model, &next_schemas)?;
         self.current_model = next_model.to_string();
         sync_runtime_model_env(&self.config, &self.current_model);
         self.agent = next_agent;
+        self.tool_schemas = next_schemas;
+        self.tool_snapshot_sync_error = None;
         self.persist_session_model_switch("model switch");
 
         tracing::info!("Switched model to: {}", provider_model);
@@ -567,13 +571,23 @@ impl App {
         }
     }
 
-    pub fn refresh_agent_tool_snapshot(&mut self) -> AgentToolSnapshotRefresh {
-        let before = sorted_tool_schema_names(&self.tool_schemas);
-        let next_schemas = hermes_tool_planning::resolve_platform_tool_schemas(
-            &self.config,
+    /// The tools this session offers `model`.
+    fn plan_tool_schemas(&self, model: &str) -> Vec<ToolSchema> {
+        let mut schemas = hermes_tool_planning::resolve_platform_tool_schemas(
+            &crate::app::with_active_model(&self.config, model),
             "cli",
             &self.tool_registry,
         );
+        crate::kanban::offer_kanban_worker_tools(
+            &mut schemas,
+            crate::kanban::KanbanWorkerBinding::from_env().as_ref(),
+        );
+        schemas
+    }
+
+    pub fn refresh_agent_tool_snapshot(&mut self) -> AgentToolSnapshotRefresh {
+        let before = sorted_tool_schema_names(&self.tool_schemas);
+        let next_schemas = self.plan_tool_schemas(&self.current_model);
         let rebuild_error =
             match self.build_agent_for_model_with_schemas(&self.current_model, &next_schemas) {
                 Ok(agent) => {
