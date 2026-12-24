@@ -245,6 +245,7 @@ async fn native_tui_handles_pasted_commands_and_restores_the_terminal_on_interru
     .await
     .expect("pasted objective command produces a contract");
     assert_eq!(objective["objective_text"], "Check the synthetic fixture");
+    read_until(&mut terminal, b"objective_injected=yes").await;
     terminal.write_all(b"\x03").unwrap();
     let restored = read_until(&mut terminal, b"\x1b[?1049l").await;
     assert!(restored.windows(8).any(|bytes| bytes == b"\x1b[?2004l"));
