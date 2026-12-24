@@ -180,6 +180,9 @@ pub const SUBPROCESS_ALWAYS_STRIP_KEYS: &[&str] = &[
     "OP_CONNECT_TOKEN",
     "OP_SERVICE_ACCOUNT_TOKEN",
     "OP_SESSION",
+    // A supervised gateway's mark and its readiness proof: its tools are not its supervisor's
+    // children.
+    "REFORMED_SUPERVISOR_TOKEN",
     "SLACK_APP_TOKEN",
     "SLACK_BOT_TOKEN",
     "SLACK_SIGNING_SECRET",
@@ -193,6 +196,7 @@ pub const SUBPROCESS_ENV_BLOCKLIST_EXACT: &[&str] = &[
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_TOKEN",
     "AWS_BEARER_TOKEN_BEDROCK",
+    "BF16_API_KEY",
     "BROWSERBASE_PROJECT_ID",
     "CLAUDE_CODE_OAUTH_TOKEN",
     "COHERE_API_KEY",

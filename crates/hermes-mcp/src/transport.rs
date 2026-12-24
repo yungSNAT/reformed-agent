@@ -32,6 +32,7 @@ use crate::http_security::{
 };
 use crate::McpError;
 
+mod error_sanitize;
 mod modern_http;
 use modern_http::ModernHttp;
 
@@ -95,7 +96,7 @@ fn mcp_max_message_bytes(profile: McpSandboxProfile) -> usize {
         })
 }
 
-fn max_message_bytes_from_env() -> usize {
+pub(crate) fn max_message_bytes_from_env() -> usize {
     mcp_max_message_bytes(sandbox_profile_from_env())
 }
 
@@ -492,7 +493,8 @@ fn mcp_stderr_log(command: &str) -> Stdio {
 }
 
 fn classify_http_status_error(status: reqwest::StatusCode, body: &str) -> McpError {
-    let msg = format!("HTTP error {}: {}", status, body);
+    let safe_body = error_sanitize::sanitize_http_rejection_body(body);
+    let msg = format!("HTTP error {}: {}", status, safe_body);
     match status.as_u16() {
         401 => McpError::Auth(msg),
         403 => McpError::Forbidden(msg),

@@ -143,7 +143,10 @@ pub fn discord_looks_like_non_conversational_history_message(content: &str) -> b
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiscordHistoryMessage {
     pub id: String,
+    pub author_id: Option<String>,
     pub author_name: Option<String>,
+    pub author_role_ids: BTreeSet<String>,
+    pub author_role_guild_id: Option<String>,
     pub author_is_bot: bool,
     pub author_is_self: bool,
     pub message_type: u8,
@@ -159,7 +162,10 @@ impl DiscordHistoryMessage {
     ) -> Self {
         Self {
             id: id.into(),
+            author_id: None,
             author_name: Some(author_name.into()),
+            author_role_ids: BTreeSet::new(),
+            author_role_guild_id: None,
             author_is_bot: false,
             author_is_self: false,
             message_type: 0,
@@ -171,7 +177,10 @@ impl DiscordHistoryMessage {
     pub fn self_message(id: impl Into<String>, content: impl Into<String>) -> Self {
         Self {
             id: id.into(),
+            author_id: None,
             author_name: Some("Hermes".into()),
+            author_role_ids: BTreeSet::new(),
+            author_role_guild_id: None,
             author_is_bot: true,
             author_is_self: true,
             message_type: 0,
@@ -187,7 +196,10 @@ impl DiscordHistoryMessage {
     ) -> Self {
         Self {
             id: id.into(),
+            author_id: None,
             author_name: Some(author_name.into()),
+            author_role_ids: BTreeSet::new(),
+            author_role_guild_id: None,
             author_is_bot: true,
             author_is_self: false,
             message_type: 0,
@@ -195,9 +207,74 @@ impl DiscordHistoryMessage {
             has_attachments: false,
         }
     }
+
+    #[must_use]
+    pub fn with_author_id(mut self, author_id: impl Into<String>) -> Self {
+        self.author_id = Some(author_id.into());
+        self
+    }
+
+    #[must_use]
+    pub fn with_author_roles(
+        mut self,
+        guild_id: impl Into<String>,
+        roles: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.author_role_guild_id = Some(guild_id.into());
+        self.author_role_ids = roles.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Parse a raw Discord REST/gateway message object into a [`DiscordHistoryMessage`],
+    /// retaining author identity and optional member roles for allowlist trust checks.
+    #[must_use]
+    pub fn from_discord_json(
+        data: &serde_json::Value,
+        self_bot_id: Option<&str>,
+        guild_id: Option<&str>,
+    ) -> Option<Self> {
+        let id = trust_context::non_empty_str(data.get("id"))?;
+        let (author_id, author_name, author_is_bot, author_is_self) =
+            trust_context::parse_message_author_identity(
+                data.get("author"),
+                data.get("webhook_id"),
+                self_bot_id,
+            );
+        let author_role_ids = trust_context::extract_role_ids(data.get("member"));
+        let author_role_guild_id = (!author_role_ids.is_empty())
+            .then(|| {
+                let fallback = guild_id.map(str::trim).filter(|g| !g.is_empty());
+                trust_context::non_empty_str(data.get("guild_id"))
+                    .or_else(|| fallback.map(str::to_string))
+            })
+            .flatten();
+        let message_type = data
+            .get("type")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|v| u8::try_from(v).ok())
+            .unwrap_or(0);
+        let content = data.get("content").and_then(serde_json::Value::as_str);
+        let has_attachments = data
+            .get("attachments")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|items| !items.is_empty());
+
+        Some(Self {
+            id,
+            author_id,
+            author_name,
+            author_role_ids,
+            author_role_guild_id,
+            author_is_bot,
+            author_is_self,
+            message_type,
+            content: content.unwrap_or("").to_string(),
+            has_attachments,
+        })
+    }
 }
 
-fn discord_history_message_is_non_conversational(
+pub(super) fn discord_history_message_is_non_conversational(
     message: &DiscordHistoryMessage,
     non_conversational_ids: &BTreeSet<String>,
 ) -> bool {
@@ -206,36 +283,20 @@ fn discord_history_message_is_non_conversational(
         || discord_looks_like_non_conversational_history_message(&message.content)
 }
 
+#[cfg(test)]
 pub(super) fn discord_history_line(
     message: &DiscordHistoryMessage,
     include_other_bots: bool,
     non_conversational_ids: &BTreeSet<String>,
 ) -> Option<String> {
-    if !discord_message_type_is_user_visible(message.message_type)
-        || discord_history_message_is_non_conversational(message, non_conversational_ids)
-    {
-        return None;
-    }
-    if message.author_is_bot && !message.author_is_self && !include_other_bots {
-        return None;
-    }
-
-    let content = match message.content.trim() {
-        "" if message.has_attachments => "(attachment)".to_string(),
-        "" => return None,
-        text => text.to_string(),
-    };
-    let mut name = message
-        .author_name
-        .as_deref()
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .unwrap_or("unknown")
-        .to_string();
-    if message.author_is_bot {
-        name.push_str(" [bot]");
-    }
-    Some(format!("[{name}] {content}"))
+    trust_context::discord_history_line_with_trust(
+        message,
+        include_other_bots,
+        non_conversational_ids,
+        &DiscordContextTrustPolicy::default(),
+        None,
+    )
+    .map(|(line, _)| line)
 }
 
 pub fn discord_format_channel_context(
@@ -245,71 +306,15 @@ pub fn discord_format_channel_context(
     reply_target_id: Option<&str>,
     non_conversational_ids: &BTreeSet<String>,
 ) -> String {
-    let mut collected = Vec::<(String, String)>::new();
-    let mut seen_ids = BTreeSet::<String>::new();
-
-    for message in primary_newest_first {
-        if discord_history_message_is_non_conversational(message, non_conversational_ids) {
-            continue;
-        }
-        if message.author_is_self {
-            break;
-        }
-        let Some(line) = discord_history_line(message, include_other_bots, non_conversational_ids)
-        else {
-            continue;
-        };
-        let id = message.id.trim().to_string();
-        if !id.is_empty() {
-            seen_ids.insert(id.clone());
-        }
-        collected.push((id, line));
-    }
-
-    let reply_target_id = reply_target_id.map(str::trim).filter(|id| !id.is_empty());
-    let mut reply_collected = Vec::<(String, String)>::new();
-    if reply_target_id.is_some_and(|target_id| !seen_ids.contains(target_id)) {
-        for message in reply_newest_first {
-            let id = message.id.trim().to_string();
-            if !id.is_empty() && seen_ids.contains(&id) {
-                continue;
-            }
-            let Some(line) =
-                discord_history_line(message, include_other_bots, non_conversational_ids)
-            else {
-                continue;
-            };
-            if !id.is_empty() {
-                seen_ids.insert(id.clone());
-            }
-            reply_collected.push((id, line));
-        }
-    }
-
-    let mut blocks = Vec::new();
-    if !reply_collected.is_empty() {
-        reply_collected.reverse();
-        blocks.push(format!(
-            "[Context around the replied-to message]\n{}",
-            reply_collected
-                .into_iter()
-                .map(|(_, line)| line)
-                .collect::<Vec<_>>()
-                .join("\n")
-        ));
-    }
-    if !collected.is_empty() {
-        collected.reverse();
-        blocks.push(format!(
-            "[Recent channel messages]\n{}",
-            collected
-                .into_iter()
-                .map(|(_, line)| line)
-                .collect::<Vec<_>>()
-                .join("\n")
-        ));
-    }
-    blocks.join("\n\n")
+    discord_format_channel_context_with_trust(
+        primary_newest_first,
+        reply_newest_first,
+        include_other_bots,
+        reply_target_id,
+        non_conversational_ids,
+        &DiscordContextTrustPolicy::default(),
+        None,
+    )
 }
 
 pub fn discord_should_fetch_channel_context(

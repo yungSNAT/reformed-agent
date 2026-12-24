@@ -2,7 +2,9 @@ name: Sonar PR coverage
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, converted_to_draft, ready_for_review]
+    # Omit ready_for_review: promoting a draft keeps the same head SHA already
+    # measured while draft, and CI (ready) supplies or reuses the ready report.
+    types: [opened, synchronize, reopened, converted_to_draft]
 
 permissions:
   contents: read
@@ -83,6 +85,8 @@ jobs:
         if: steps.changes.outputs.rust == 'true'
         with:
           save-if: "false"
+      # CI (ready) hands this report to Codecov when the head is ready unchanged,
+      # so keep the command and environment the same as its coverage job's.
       - name: Measure the PR head under the workspace feature set
         if: steps.changes.outputs.rust == 'true'
         env:

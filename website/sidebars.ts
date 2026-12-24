@@ -1,13 +1,12 @@
 import type {SidebarsConfig} from '@docusaurus/plugin-content-docs';
 import {excludedDocs} from './excludedDocs';
 
-type Item = string | {type: string; items?: Item[]; [key: string]: unknown};
+type Item = string | {type: 'category'; label: string; collapsed?: boolean; items: Item[]};
 
-// Drops excluded doc ids, then categories left empty.
+// Drop excluded doc IDs and any categories left empty.
 function withoutExcluded(items: Item[]): Item[] {
-  return items.flatMap((item) => {
+  return items.flatMap<Item>((item) => {
     if (typeof item === 'string') return excludedDocs.includes(item) ? [] : [item];
-    if (!item.items) return [item];
     const kept = withoutExcluded(item.items);
     return kept.length ? [{...item, items: kept}] : [];
   });
@@ -194,6 +193,7 @@ const sidebars: SidebarsConfig = {
         'guides/azure-foundry',
         'guides/microsoft-graph-app-registration',
         'guides/operate-teams-meeting-pipeline',
+        'guides/local-first-accounting-workflows',
       ],
     },
     {

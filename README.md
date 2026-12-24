@@ -11,6 +11,7 @@
 
 [![CI](https://github.com/yungSNAT/reformed-agent/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/yungSNAT/reformed-agent/actions/workflows/ci.yml?query=branch%3Amain) [![Codecov](https://codecov.io/gh/yungSNAT/reformed-agent/branch/main/graph/badge.svg)](https://app.codecov.io/gh/yungSNAT/reformed-agent/tree/main) [![Mutation score (cron notifications)](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2FyungSNAT%2Freformed-agent%2Fmain%2F.github%2Fmutation-score%2Fbadge.json)](.github/mutation-score/report.md) [![Audit](https://github.com/yungSNAT/reformed-agent/actions/workflows/audit.yml/badge.svg?branch=main)](https://github.com/yungSNAT/reformed-agent/actions/workflows/audit.yml?query=branch%3Amain) [![SonarCloud](https://sonarcloud.io/api/project_badges/measure?project=yungSNAT_reformed-agent&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=yungSNAT_reformed-agent)<br> [![VirusTotal lookup](.github/assets/badges/virustotal.svg)](https://www.virustotal.com/gui/home/search)
 [![rust: 1.100.1](.github/assets/badges/rust.svg)](docs/releases/v0.25.0.md#rust-11001) [![licence: MIT](.github/assets/badges/licence.svg)](#licence)
+[![Listed on Rustyard](https://rustyard.store/badge.svg)](https://rustyard.store/apps/reformed-agent/)
 
 [![CodeQL](https://github.com/yungSNAT/reformed-agent/actions/workflows/github-code-scanning/codeql/badge.svg?branch=main)](https://github.com/yungSNAT/reformed-agent/actions/workflows/github-code-scanning/codeql) [![OpenSSF Scorecard](https://img.shields.io/ossf-scorecard/github.com/yungSNAT/reformed-agent?label=Scorecard&labelColor=000000&style=flat)](https://scorecard.dev/viewer/?uri=github.com/yungSNAT/reformed-agent) [![Glama MCP server](https://glama.ai/mcp/servers/yungSNAT/reformed-agent/badges/score.svg)](https://glama.ai/mcp/servers/yungSNAT/reformed-agent)
 
@@ -553,6 +554,12 @@ What Reformed has against [OpenClaw v2026.11.4](https://github.com/openclaw/open
 Reformed Agent v0.22.0 had the smallest installed payload of the 4 Linux builds in the
 [28 November 2026 footprint benchmark](docs/installed-footprint-benchmark.md) (43,504,416 bytes / 41.49 MiB, 18.1% smaller than the next smallest build).
 
+In the [18 December 2026 benchmark](docs/installed-footprint-benchmark.md#18-december-2026-benchmark) on 1 x86_64 Linux machine (AMD Ryzen 7 4800H, CachyOS, Linux 7.3.8-1-cachyos) with no other job running (300 timed trials, all exiting 0), Reformed Agent was ahead on every row:
+
+- **Against mercury-hermes-rust-rewrite (v0.4.0 release assets; binaries built at `4150bcd5`):** 18,409,516 B vs 116,954,277 B Linux `.tar.gz` download (6.35x smaller; 2.83x with the Reformed desktop AppImage added), 20,201,472 B vs 85,879,031 B Windows desktop installer (4.25x smaller) and 41,759,784 B vs 119,723,040 B stripped headless binary (2.87x smaller; 4.11x against its 171,780,992 B desktop binary). `--version` took 3.089 ms vs 6.790 ms warm (2.20x faster) and 56.905 ms vs 78.262 ms cold (1.38x faster) against its headless gateway, and 22.646 ms warm (7.33x) and 410.751 ms cold (7.22x) against its desktop binary, with 5,756 KiB peak RSS vs 10,764 KiB and 25,732 KiB warm.
+- **Against Hermes Agent at `a4c1df0f` (v1.0.6 plus 361 commits):** `--version` 56.905 ms / 5,600 KiB peak RSS vs 1,312.643 ms / 37,024 KiB cold (23.07x faster, 6.61x less RAM) and 3.089 ms / 5,756 KiB vs 566.373 ms / 37,508 KiB warm (183.34x faster, 6.52x less RAM); 41,759,784 B stripped binary vs 158,142,489 B `.venv` (3.79x smaller).
+- **[15 December 2026](docs/installed-footprint-benchmark.md#15-december-2026-benchmark) against mercury-hermes-rust-rewrite v0.3.1:** 16,113,142 B `.tar.gz` of the built binary, compressed locally, vs its 114,441,654 B release `.tar.gz` (7.1x smaller), 34,935,984 B vs 177,400,624 B binary (5.1x smaller) and `--version` 2.37 ms vs 23.43 ms warm (9.9x faster).
+
 In the [12 December 2026 benchmark](docs/installed-footprint-benchmark.md#12-december-2026-benchmark) on 1 x86_64 Linux machine (CachyOS, Linux 7.3.8-1-cachyos, 16 CPU threads, 31 GiB RAM, manifest SHA-256 `bb2490df707a386d1affe72f9254fb4324e100693c4702d73a7e8b57f5d38153`):
 
 - **Against Hermes Agent v1.0.2 (`750c82d8c6ea`):** 43,504,416 B vs 1,100,662,323 B installed payload (25.3x smaller); `--version` 60.111 ms / 8,036 KiB peak RSS vs 1,544.649 ms / 37,336 KiB cold (25.7x faster, 4.6x less RAM) and 5.795 ms / 8,418 KiB vs 610.519 ms / 37,654 KiB warm (105.4x faster, 4.5x less RAM).
@@ -841,6 +848,15 @@ Reformed Agent loads project and persona context:
 - `MEMORY.md` / `USER.md`
 
 Subdirectory discovery is enabled so context follows the code path being edited.
+
+### Perplexity web search
+
+Set `HERMES_WEB_SEARCH_BACKEND=perplexity` (or `web.search_backend: perplexity` in
+your profile configuration) and set `PERPLEXITY_API_KEY` in the profile's `.env`.
+A key alone does not select Perplexity. `PERPLEXITY_BASE_URL` is an optional
+HTTPS API base override (HTTP is allowed for loopback IPs for development).
+This uses the direct Search API only; `web_extract`, `web_crawl`, and managed
+Nous routing are unchanged.
 
 ### Skills and Registry Surface
 

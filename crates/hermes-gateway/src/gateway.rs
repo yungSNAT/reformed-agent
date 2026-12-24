@@ -12,7 +12,6 @@
 use jiff::Timestamp;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
@@ -561,6 +560,7 @@ mod slash_command_text;
 include!("gateway/slash_command_methods.rs");
 
 include!("gateway/routing_send.rs");
+mod agent_turn;
 mod reply_recovery_methods;
 #[cfg(test)]
 use reply_recovery_methods::*;

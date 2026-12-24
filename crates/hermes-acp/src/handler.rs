@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -19,7 +19,6 @@ use hermes_mcp::{
 use hermes_tools::ToolRegistry;
 use serde_json::{json, Value};
 use tokio::sync::Mutex as AsyncMutex;
-use url::Url;
 
 use crate::auth::{
     build_auth_methods_for_provider, detect_provider, TERMINAL_SETUP_AUTH_METHOD_ID,
@@ -30,6 +29,12 @@ use crate::protocol::*;
 use crate::session::{
     QueuedOrFinished, SessionManager, SessionMetaUpdate, SessionPhase, SessionState, TurnStart,
 };
+
+mod file_uri;
+use file_uri::path_from_file_uri;
+
+mod session_meta;
+use session_meta::session_meta_from_params;
 
 /// Trait for handling ACP requests.
 #[async_trait::async_trait]
@@ -106,6 +111,8 @@ include!("handler/hermes_handler_impl.rs");
 
 include!("handler/session_helpers.rs");
 include!("handler/request_dispatch.rs");
+
+mod session_close;
 
 /// A test's step for one session, run when a prompt for it finds the turn
 /// busy, at the last point before the handler answers: it forces another

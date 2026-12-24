@@ -30,6 +30,8 @@ mod web_search_env_tests {
                 "BRAVE_SEARCH_API_KEY",
                 "BRAVE_SEARCH_URL",
                 "KEENABLE_API_KEY",
+                "PERPLEXITY_API_KEY",
+                "PERPLEXITY_BASE_URL",
                 "DDG_SEARCH_URL",
                 "DDG_SEARCH_TIMEOUT_SECONDS",
                 "HERMES_DDGS_TIMEOUT_SECONDS",
@@ -297,6 +299,47 @@ mod web_search_env_tests {
         assert_eq!(search_backend_choice_from_env(), "ddgs");
     }
 
+    #[tokio::test]
+    async fn perplexity_requires_the_explicit_search_override() {
+        use crate::tools::web::WebSearchHandler;
+        use hermes_core::ToolHandler;
+        use wiremock::matchers::{header, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/search"))
+            .and(header("Authorization", "Bearer mock"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"results": []})))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let backend = {
+            let _scope = EnvScope::new();
+            std::env::set_var("PERPLEXITY_API_KEY", "mock");
+            std::env::set_var("PERPLEXITY_BASE_URL", server.uri());
+            assert_eq!(search_backend_choice_from_env(), "fallback");
+            std::env::set_var("HERMES_WEB_BACKEND", "perplexity");
+            assert_eq!(search_backend_choice_from_env(), "fallback");
+            std::env::set_var("EXA_API_KEY", "mock");
+            assert_eq!(search_backend_choice_from_env(), "exa");
+
+            std::env::set_var("HERMES_WEB_SEARCH_BACKEND", " PerPLeXiTY ");
+            assert_eq!(search_backend_choice_from_env(), "perplexity");
+            assert_eq!(extract_backend_choice_from_env(), "exa");
+            assert_eq!(crawl_backend_choice_from_env(), "fallback");
+            search_backend_from_env_or_fallback()
+        };
+        let output = WebSearchHandler::new(backend)
+            .execute(json!({"query": "Rust", "num_results": 1}))
+            .await
+            .unwrap();
+        let output: Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(output["provider"], "perplexity");
+        assert_eq!(output["results"], json!([]));
+    }
+
     #[test]
     fn keenable_requires_the_explicit_search_override() {
         let _scope = EnvScope::new();
@@ -488,10 +531,21 @@ mod web_search_env_tests {
             "data": {
                 "web": [{"title": "Rust", "url": "https://rust-lang.org", "description": "lang"}]
             }
-        }));
+        }))
+        .unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["title"], "Rust");
         assert_eq!(rows[0]["text"], "lang");
+        assert!(normalize_firecrawl_search_results(&json!({"data": "bad"}))
+            .unwrap()
+            .is_empty());
+        assert!(normalize_firecrawl_search_results(&json!([])).is_err());
+        let rows = normalize_firecrawl_search_results(&json!({
+            "data": ["stray", {"title": "Kept", "url": "https://kept.example"}]
+        }))
+        .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["title"], "Kept");
     }
 
     #[test]
@@ -551,10 +605,22 @@ mod web_search_env_tests {
                 ]
             }),
             1,
-        );
+        )
+        .unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["description"], "one two");
         assert_eq!(rows[0]["position"], 1);
+        assert!(normalize_parallel_search_results(&json!({"results": "bad"}), 1)
+            .unwrap()
+            .is_empty());
+        assert!(normalize_parallel_search_results(&json!("bad"), 1).is_err());
+        let rows = normalize_parallel_search_results(
+            &json!({"results": [7, {"url": "https://kept.example", "title": "Kept"}]}),
+            5,
+        )
+        .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["title"], "Kept");
 
         let docs = normalize_parallel_extract_documents(
             &json!({
