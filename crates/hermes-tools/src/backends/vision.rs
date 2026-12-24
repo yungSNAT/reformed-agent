@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use reqwest::Client;
 use serde_json::{json, Value};
 
-use crate::cloud_guard::client_for;
+use crate::cloud_guard::{client_for, is_strict_loopback_url, parse_checked_http_url};
 use crate::tools::vision::VisionBackend;
 use hermes_core::ToolError;
 
@@ -17,8 +17,8 @@ use hermes_core::ToolError;
 mod guard;
 
 use guard::{
-    exec_err, extract_url_scheme, invalid, is_strict_loopback_vision_url, parse_checked_http_url,
-    read_local_image_data_url, validate_remote_image_url_content, MAX_LOCAL_IMAGE_BYTES,
+    exec_err, extract_url_scheme, invalid, read_local_image_data_url,
+    validate_remote_image_url_content, MAX_LOCAL_IMAGE_BYTES,
 };
 
 const VISION_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -54,7 +54,7 @@ fn client_setup_err(err: impl std::fmt::Display) -> ToolError {
 }
 
 fn validate_vision_base_url(base_url: &str) -> Result<bool, ToolError> {
-    let loopback = is_strict_loopback_vision_url(base_url);
+    let loopback = is_strict_loopback_url(base_url);
     if loopback {
         return Ok(true);
     }

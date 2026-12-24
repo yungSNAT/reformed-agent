@@ -81,7 +81,7 @@ pub(crate) fn parse_checked_http_url(raw: &str) -> Option<reqwest::Url> {
     matches!(parsed.scheme(), "http" | "https").then_some(parsed)
 }
 
-fn is_strict_loopback_url(raw: &str) -> bool {
+pub(crate) fn is_strict_loopback_url(raw: &str) -> bool {
     parse_checked_http_url(raw).is_some_and(|parsed| {
         parsed.host_str().is_some_and(|host| {
             host.eq_ignore_ascii_case("localhost")
