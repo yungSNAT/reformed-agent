@@ -30,11 +30,9 @@ fn bridge_stoppable_tools(
     stop: &InterruptController,
 ) -> AgentToolRegistry {
     let (registry, stop) = (tools.clone(), stop.clone());
-    let mut bridged = bridge_tool_schemas(tools, &[], move |name, params| {
+    bridge_offered_schemas(tools, offered, move |name, params| {
         Ok(registry.dispatch_until(name, params, stop.interrupted()))
-    });
-    bridged.retain_offered(offered);
-    bridged
+    })
 }
 
 /// The MCP tools a cron run's gateway may reach under `config`.
