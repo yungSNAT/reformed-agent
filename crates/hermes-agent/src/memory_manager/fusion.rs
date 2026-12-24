@@ -1,14 +1,20 @@
 //! Memory recall fusion, entity-graph enrichment, and bounded trace logging.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::fs::TryLockError;
 use std::io::{Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
+use std::time::Duration;
 
 use regex::Regex;
 
 /// Maximum size in bytes (10 MiB) for `memory-fusion-trace.jsonl`, including the final newline.
 const MAX_FUSION_TRACE_BYTES: u64 = 10_485_760;
+
+/// Another session holds the trace lock only for one row, so a busy lock is worth a short wait.
+const TRACE_LOCK_ATTEMPTS: usize = 20;
+const TRACE_LOCK_WAIT: Duration = Duration::from_millis(5);
 
 static ENTITY_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[A-Za-z_][A-Za-z0-9_]{2,}").expect("entity regex is valid"));
@@ -104,9 +110,22 @@ fn ensure_trace_parent(path: &Path) -> Option<()> {
     std::fs::create_dir_all(parent).ok()
 }
 
-fn open_trace_file(path: &Path) -> Option<std::fs::File> {
+pub(super) fn lock_trace(
+    mut try_lock: impl FnMut() -> Result<(), TryLockError>,
+    mut wait: impl FnMut(Duration),
+) -> Result<(), TryLockError> {
+    for _ in 1..TRACE_LOCK_ATTEMPTS {
+        match try_lock() {
+            Err(TryLockError::WouldBlock) => wait(TRACE_LOCK_WAIT),
+            outcome => return outcome,
+        }
+    }
+    try_lock()
+}
+
+fn open_trace_file(path: &Path) -> std::io::Result<std::fs::File> {
     if std::fs::symlink_metadata(path).is_ok_and(|meta| !meta.file_type().is_file()) {
-        return None;
+        return Err(std::io::Error::other("the trace is not a regular file"));
     }
     let mut opts = std::fs::OpenOptions::new();
     // Append-only handles cannot truncate a partial row on Windows. Read access keeps the
@@ -117,10 +136,10 @@ fn open_trace_file(path: &Path) -> Option<std::fs::File> {
         use std::os::unix::fs::OpenOptionsExt as _;
         opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
-    let mut file = opts.open(path).ok()?;
-    file.try_lock().ok()?;
-    file.seek(SeekFrom::End(0)).ok()?;
-    Some(file)
+    let mut file = opts.open(path)?;
+    lock_trace(|| file.try_lock(), std::thread::sleep)?;
+    file.seek(SeekFrom::End(0))?;
+    Ok(file)
 }
 
 pub(super) fn append_trace_row(path: &Path, max_bytes: u64, row: &str) {
@@ -133,16 +152,27 @@ pub(super) fn append_trace_row_with(
     row: &str,
     write: impl FnOnce(&mut std::fs::File, &[u8]) -> std::io::Result<()>,
 ) {
-    let Some(mut file) = open_trace_file(path) else {
-        return;
-    };
-    let Ok(meta) = file.metadata() else { return };
-    if !meta.is_file() || row.len() as u64 > max_bytes.saturating_sub(meta.len()) {
-        return;
+    if let Err(err) = write_trace_row(path, max_bytes, row, write) {
+        tracing::debug!(error = %err, "memory fusion trace row dropped");
     }
-    if write(&mut file, row.as_bytes()).is_err() {
+}
+
+fn write_trace_row(
+    path: &Path,
+    max_bytes: u64,
+    row: &str,
+    write: impl FnOnce(&mut std::fs::File, &[u8]) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let mut file = open_trace_file(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || row.len() as u64 > max_bytes.saturating_sub(meta.len()) {
+        return Err(std::io::Error::other("the trace has no room for the row"));
+    }
+    let written = write(&mut file, row.as_bytes());
+    if written.is_err() {
         let _ = file.set_len(meta.len());
     }
+    written
 }
 
 pub(super) fn append_memory_fusion_trace_to(
@@ -153,6 +183,7 @@ pub(super) fn append_memory_fusion_trace_to(
     selected: &[serde_json::Value],
 ) {
     if ensure_trace_parent(path).is_none() {
+        tracing::debug!("memory fusion trace row dropped: its folder cannot be used");
         return;
     }
     let redacted_query = super::redact_memory_text(query);

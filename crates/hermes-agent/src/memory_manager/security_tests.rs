@@ -1,11 +1,12 @@
 use std::collections::HashMap;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use serde_json::json;
 
 use super::fusion::{
     append_memory_fusion_trace_to, extract_graph_entities, fuse_memory_candidates,
-    graph_enrich_candidates, memory_fusion_trace_path, score_memory_candidate,
+    graph_enrich_candidates, lock_trace, memory_fusion_trace_path, score_memory_candidate,
     FusedMemoryCandidate,
 };
 use super::{build_memory_context_block, StreamingContextScrubber};
@@ -81,6 +82,80 @@ fn a_partial_trace_write_cannot_corrupt_the_next_row() {
         Err(std::io::Error::other("partial write"))
     });
     assert!(attempted);
+    super::fusion::append_trace_row(&path, 64, "{}\n");
+    assert_eq!(std::fs::read(path).unwrap(), b"[]\n{}\n");
+}
+
+#[test]
+fn a_busy_trace_lock_is_tried_twenty_times_and_a_failed_lock_once() {
+    use std::fs::TryLockError;
+
+    for (free_at, attempts, locked) in [(1, 1, true), (20, 20, true), (21, 20, false)] {
+        let mut tries = 0;
+        let mut waits = Vec::new();
+        let outcome = lock_trace(
+            || {
+                tries += 1;
+                if tries < free_at {
+                    return Err(TryLockError::WouldBlock);
+                }
+                Ok(())
+            },
+            |wait| waits.push(wait),
+        );
+        assert_eq!(outcome.is_ok(), locked);
+        assert_eq!(tries, attempts);
+        assert_eq!(waits, vec![Duration::from_millis(5); attempts - 1]);
+    }
+
+    let mut tries = 0;
+    let unsupported = lock_trace(
+        || {
+            tries += 1;
+            Err(TryLockError::Error(std::io::ErrorKind::Unsupported.into()))
+        },
+        |_| panic!("only a busy lock is worth a wait"),
+    );
+    assert!(matches!(unsupported, Err(TryLockError::Error(_))));
+    assert_eq!(tries, 1);
+}
+
+#[test]
+fn a_trace_row_waits_for_the_lock_and_a_dropped_row_is_logged() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("trace");
+    std::fs::write(&path, "[]\n").unwrap();
+    let held = std::fs::File::open(&path).unwrap();
+    held.lock().unwrap();
+    let log_path = tmp.path().join("debug.log");
+    let log = std::fs::File::create(&log_path).unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::DEBUG)
+        .with_ansi(false)
+        .with_writer(std::sync::Mutex::new(log))
+        .finish();
+    let started = Instant::now();
+    tracing::subscriber::with_default(subscriber, || {
+        // The first pass registers both events, so the rebuild can undo an interest that
+        // another test's thread cached for them.
+        for _ in 0..2 {
+            super::fusion::append_trace_row(&path, 64, "{}\n");
+            append_memory_fusion_trace_to(&path.join("child"), 64, "ignored", 1, &[]);
+            tracing::callsite::rebuild_interest_cache();
+        }
+    });
+    // 19 waits of 5 ms for each row.
+    assert!(started.elapsed() >= Duration::from_millis(190));
+    let log = std::fs::read_to_string(log_path).unwrap();
+    let dropped = "DEBUG hermes_agent::memory_manager::fusion: memory fusion trace row dropped";
+    let busy = std::io::Error::from(std::io::ErrorKind::WouldBlock);
+    assert!(log.contains(&format!("{dropped} error={busy}")), "{log}");
+    assert!(log.contains(&format!("{dropped}: its folder")), "{log}");
+
+    let file = std::fs::File::open(&path).unwrap();
+    let mut held = Some(held);
+    lock_trace(|| file.try_lock(), |_| drop(held.take())).unwrap();
+    drop(file);
     super::fusion::append_trace_row(&path, 64, "{}\n");
     assert_eq!(std::fs::read(path).unwrap(), b"[]\n{}\n");
 }
