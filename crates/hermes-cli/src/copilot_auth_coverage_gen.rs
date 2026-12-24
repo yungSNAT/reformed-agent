@@ -484,11 +484,8 @@ fn device_prompt_shows_the_user_code_and_bounded_wait() {
         .env(TEST_CHILD, "1")
         .output()
         .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
     let prompt = String::from_utf8(out.stdout).unwrap();
     assert_eq!(
         prompt
@@ -499,5 +496,5 @@ fn device_prompt_shows_the_user_code_and_bounded_wait() {
     assert_eq!(prompt.matches("Enter code: FIXTURE-1").count(), 1);
     assert!(prompt.contains("timeout 47s"));
     assert!(!prompt.contains("private-fixture-value"));
-    assert!(!String::from_utf8_lossy(&out.stderr).contains("private-fixture-value"));
+    assert!(!stderr.contains("private-fixture-value"));
 }

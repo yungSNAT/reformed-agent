@@ -72,3 +72,36 @@ async fn device_poll_backs_off_after_a_request_timeout() {
         assert!(started.elapsed() >= interval + cfg.policy.total_timeout + retry);
     }
 }
+
+struct StalledResolver(Arc<Mutex<Vec<Instant>>>);
+
+impl reqwest::dns::Resolve for StalledResolver {
+    fn resolve(&self, _name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        self.0.lock().unwrap().push(Instant::now());
+        Box::pin(std::future::pending())
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn device_poll_doubles_its_interval_after_each_connection_timeout() {
+    let attempts = Arc::new(Mutex::new(Vec::new()));
+    let mut cfg = DeviceFlowConfig::from_env();
+    cfg.github_base = "https://stalled.invalid".into();
+    cfg.policy.test_hooks.disable_proxy = true;
+    cfg.policy.test_hooks.dns_resolver = Some(Arc::new(StalledResolver(Arc::clone(&attempts))));
+    let (_, _, endpoint) = build_device_flow_endpoints(&cfg.github_base).unwrap();
+    let started = Instant::now();
+    let deadline = compute_deadline(Duration::from_secs(150)).unwrap();
+    let err = poll_device_token(&endpoint, &cfg, "dev-1", cfg.min_poll_interval, deadline)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("Device authorization timed out"));
+    let seconds: Vec<u64> = attempts
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|at| at.duration_since(started).as_secs())
+        .collect();
+    // Waits of 5, 10, 20 and 40 s, each followed by the 10 s connection timeout.
+    assert_eq!(seconds, [5, 25, 55, 105]);
+}
