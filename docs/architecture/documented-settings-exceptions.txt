@@ -55,7 +55,6 @@ any|OLLAMA_HOST|Setting of the Ollama server.
 any|OLLAMA_KEEP_ALIVE|Setting of the Ollama server.
 any|OPENAI_API_BASE_URL|Setting of Open WebUI.
 any|OPENAI_API_CONFIGS|Setting of Open WebUI.
-any|PASTED_URL|Placeholder for the address that the user pastes.
 any|RAM_PCT|Shell variable that the example script sets.
 any|SERPAPI_KEY|Example key in the profile distribution guide.
 any|SERP_API_KEY|Example key in the tools guide.
