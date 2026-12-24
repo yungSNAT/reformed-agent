@@ -498,11 +498,11 @@ fn config_yaml_problem(path: &Path) -> Option<String> {
             serde_yaml::from_str::<GatewayConfig>(&text)
                 .err()
                 .filter(|raw| {
-                    // The loader's error gives only the key and the expected type; the raw one
-                    // has the value between them.
+                    // The loader's error gives the key and expected type; anchor the key prefix and
+                    // expected suffix so another field whose name or value matches cannot claim the line.
                     let raw = raw.to_string();
                     matches!(&error, hermes_core::ConfigError::ParseError(message)
-                        if message.split(": expected ").all(|part| raw.contains(part)))
+                        if raw_error_matches_key_and_expected(&raw, message))
                 })
                 .and_then(|raw| raw.location()),
         ),
@@ -511,6 +511,19 @@ fn config_yaml_problem(path: &Path) -> Option<String> {
         Some(at) => format!("{kind}: line {}, column {}", at.line(), at.column()),
         None => kind.to_string(),
     })
+}
+
+fn raw_error_matches_key_and_expected(raw: &str, message: &str) -> bool {
+    let Some((key, expected)) = message.split_once(": expected ") else {
+        return false;
+    };
+    let Some(rest) = raw.strip_prefix(&format!("{key}: ")) else {
+        return false;
+    };
+    let before_location = rest.split_once(" at line ").map_or(rest, |(head, _)| head);
+    before_location
+        .rsplit_once(", expected ")
+        .is_some_and(|(_, raw_expected)| raw_expected == expected)
 }
 
 async fn append_deep_doctor_checks(

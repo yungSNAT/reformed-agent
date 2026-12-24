@@ -37,8 +37,8 @@ fn io_to_config_error(e: std::io::Error) -> ConfigError {
     ConfigError::ParseError(e.to_string())
 }
 
-/// Reads configuration. An error names the key, and for a value of the wrong type the type expected
-/// there; serde's own message quotes the value too, which may be a secret.
+/// Reads configuration. An error names the key and, for known-safe serde/YAML shapes, the fault
+/// or expected type; serde's own message can quote the invalid value, which may be a secret.
 fn read_config<'de, T, D>(deserializer: D) -> Result<T, ConfigError>
 where
     T: serde::Deserialize<'de>,
@@ -47,15 +47,31 @@ where
 {
     serde_path_to_error::deserialize(deserializer).map_err(|err| {
         let message = err.inner().to_string();
-        // The type comes last, so a value that holds these words is still left out.
-        let fault = match message.rsplit_once(", expected ") {
-            Some((_, expected)) => format!("expected {expected}"),
-            None => message,
-        };
-        let named = format!("{}: {fault}", err.path());
+        let fault = safe_parse_fault(&message);
+        let path = err.path().to_string();
         // The path of the whole file is a dot.
-        ConfigError::ParseError(named.trim_start_matches(".: ").to_string())
+        let named = if path == "." {
+            fault
+        } else {
+            format!("{path}: {fault}")
+        };
+        ConfigError::ParseError(named)
     })
+}
+
+fn safe_parse_fault(message: &str) -> String {
+    // The type comes last, so a value that holds these words is still left out.
+    if let Some((_, expected)) = message.rsplit_once(", expected ") {
+        return format!("expected {expected}");
+    }
+    if message.starts_with("missing field ")
+        || message.starts_with("duplicate field ")
+        || message.starts_with("unknown anchor")
+        || message.starts_with("trailing characters")
+    {
+        return message.to_string();
+    }
+    "invalid value".to_string()
 }
 
 static ATOMIC_WRITE_COUNTER: AtomicU64 = AtomicU64::new(0);

@@ -40,6 +40,14 @@ fn a_value_of_the_wrong_type_is_named_by_key_and_expected_type() {
         let error = load_from_yaml(&yaml).unwrap_err().to_string();
         assert_eq!(error, format!("Parse error: {expected}"));
     }
+    assert_eq!(
+        safe_parse_fault(&format!("unknown variant `{VALUE}`, there are no variants")),
+        "invalid value"
+    );
+    assert_eq!(
+        safe_parse_fault(&format!("custom error quoting {VALUE}")),
+        "invalid value"
+    );
 
     let json = dir.path().join("gateway.json");
     for (text, expected) in [
