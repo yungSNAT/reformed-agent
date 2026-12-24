@@ -48,8 +48,8 @@ Azure AI Foundry has no variables of its own. For an OpenAI-style endpoint, set 
 | `GMI_API_KEY` | GMI Cloud API key ([gmicloud.ai](https://www.gmicloud.ai/)) |
 | `GMI_BASE_URL` | Override GMI Cloud base URL (default: `https://api.gmi-serving.com/v1`) |
 | `MINIMAX_API_KEY` | MiniMax API key for the global endpoint and for text-to-speech ([minimax.io](https://www.minimax.io)) |
-| `MINIMAX_BASE_URL` | Override MiniMax base URL (default: `https://api.minimax.chat/v1`). MiniMax text-to-speech reads the same variable as its full endpoint URL (default: `https://api.minimax.io/v1/t2a_v2`) |
-| `MINIMAX_CN_API_KEY` | MiniMax API key for the China endpoint ([minimaxi.com](https://www.minimaxi.com)). The `minimax-cn` provider uses `MINIMAX_API_KEY` when this is not set. If you set both, also set `llm_providers.minimax-cn.api_key_env` to `MINIMAX_CN_API_KEY` in `config.yaml`; otherwise `MINIMAX_API_KEY` is used |
+| `MINIMAX_BASE_URL` | Override MiniMax base URL (default: `https://api.minimax.io/anthropic`). MiniMax text-to-speech reads the same variable as its full endpoint URL (default: `https://api.minimax.io/v1/t2a_v2`) |
+| `MINIMAX_CN_API_KEY` | MiniMax API key for the China endpoint ([minimaxi.com](https://www.minimaxi.com)). The `minimax-cn` provider uses `MINIMAX_API_KEY` when this is not set. The standalone HTTP server and desktop gateway do not read this key from the vault, so there a key saved only in the vault counts as not set |
 | `MINIMAX_CN_BASE_URL` | Override MiniMax China base URL (default: `https://api.minimaxi.com/anthropic`) |
 | `KILOCODE_API_KEY` | Kilo Code API key ([kilo.ai](https://kilo.ai)) |
 | `KILOCODE_BASE_URL` | Override Kilo Code base URL (default: `https://api.kilo.ai/api/gateway`) |
@@ -372,6 +372,7 @@ The Telegram adapter waits briefly so that it can join text messages sent close 
 | `HERMES_DISABLE_FILE_STATE_GUARD` | Set to `1` to let `write_file` replace a file that the session has not read in full, or that has changed since it was read. By default, `write_file` refuses to do this. |
 | `HERMES_BUNDLED_SKILLS` | Folder that holds the bundled skills, used by `reformed skills sync`, `opt-out` and `opt-in` (default: `skills` in the source checkout). |
 | `HERMES_OPTIONAL_SKILLS` | Folder that holds the optional skills. `reformed skills sync` uses it to recognise the ones you have installed (default: `optional-skills` in the source checkout). |
+| `HERMES_SKILL_BOOTSTRAP_TIMEOUT_SECS` | Seconds a skill's bootstrap command (run by `skills install`) may take before it is stopped (default: `900`). Set a larger whole number for slow builds or large package installs. Bootstrap commands cannot prompt: they have no terminal or standard input, so one that asks for a password or sign-in fails. |
 
 These related settings are in `config.yaml`:
 

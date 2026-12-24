@@ -296,11 +296,18 @@ fn handle_stream_interrupt(
         }
     }
     state.join_cut_reply(&mut partial.message);
-    // Its calls never run, and a provider refuses a history with a call that has no result.
-    partial.message = AgentLoop::without_tool_calls(partial.message);
-    let has_text = |text: &Option<String>| text.as_ref().is_some_and(|text| !text.is_empty());
-    if has_text(&partial.message.content) || has_text(&partial.message.reasoning_content) {
-        state.ctx.add_message(partial.message);
+    // Its calls never run, and providers refuse an empty reply or a call without a result.
+    let message = AgentLoop::without_tool_calls(partial.message);
+    let has_content = message
+        .content
+        .as_deref()
+        .is_some_and(|text| !text.trim().is_empty());
+    let has_reasoning = message
+        .reasoning_content
+        .as_deref()
+        .is_some_and(|text| !text.trim().is_empty());
+    if has_content || has_reasoning {
+        state.ctx.add_message(message);
     }
     LlmAttemptOutcome::EarlyReturn(Ok(state.graceful_interrupt(agent)))
 }
@@ -333,7 +340,8 @@ async fn call_blocking_attempt(
     };
     match response {
         Ok(r) => LlmAttemptOutcome::Response(r),
-        Err(AgentError::Interrupted { .. }) => {
+        // A fallback request words an interrupt as its own failure.
+        Err(_) if agent.interrupt.take_interrupt_graceful().is_some() => {
             LlmAttemptOutcome::EarlyReturn(Ok(state.graceful_interrupt(agent)))
         }
         Err(e) => {

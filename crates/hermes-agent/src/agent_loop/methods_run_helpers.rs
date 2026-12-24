@@ -18,6 +18,9 @@ impl AgentLoop {
             if let Some(ref cb) = self.callbacks.on_tool_complete {
                 cb(&tc.function.name, &res.content);
             }
+            if let Some(ref cb) = self.callbacks.on_tool_outcome {
+                cb(&tc.function.name, &res.content, res.is_error);
+            }
         }
     }
 

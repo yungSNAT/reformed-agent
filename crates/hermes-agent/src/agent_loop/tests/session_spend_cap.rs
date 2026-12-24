@@ -1,6 +1,8 @@
 /// Each request: 60,000 Haiku prompt tokens, $0.006.
 struct SixMilliDollarHaiku {
     calls: std::sync::atomic::AtomicUsize,
+    /// The model name a non-streamed reply carries.
+    reply_model: &'static str,
 }
 
 fn six_milli_dollar_usage() -> UsageStats {
@@ -26,7 +28,7 @@ impl LlmProvider for SixMilliDollarHaiku {
         Ok(hermes_core::LlmResponse {
             message: Message::assistant("done"),
             usage: Some(six_milli_dollar_usage()),
-            model: "claude-haiku-5-5".to_string(),
+            model: self.reply_model.to_string(),
             finish_reason: Some("end_turn".to_string()),
         })
     }
@@ -61,8 +63,16 @@ impl LlmProvider for SixMilliDollarHaiku {
 }
 
 fn capped_haiku_agent(cap: f64) -> (AgentLoop, Arc<SixMilliDollarHaiku>, tempfile::TempDir) {
+    capped_agent(cap, "anthropic:claude-haiku-5-5", "claude-haiku-5-5")
+}
+
+fn capped_agent(
+    cap: f64,
+    requested: &str,
+    reply_model: &'static str,
+) -> (AgentLoop, Arc<SixMilliDollarHaiku>, tempfile::TempDir) {
     let mut config = AgentConfig {
-        model: "anthropic:claude-haiku-5-5".to_string(),
+        model: requested.to_string(),
         skip_memory: true,
         skip_context_files: true,
         max_cost_usd: Some(cap),
@@ -71,9 +81,36 @@ fn capped_haiku_agent(cap: f64) -> (AgentLoop, Arc<SixMilliDollarHaiku>, tempfil
     let home = isolate_route_learning_home(&mut config);
     let provider = Arc::new(SixMilliDollarHaiku {
         calls: std::sync::atomic::AtomicUsize::new(0),
+        reply_model,
     });
     let agent = AgentLoop::new(config, Arc::new(ToolRegistry::new()), provider.clone());
     (agent, provider, home)
+}
+
+#[tokio::test]
+async fn a_reply_with_no_listed_price_costs_at_least_what_the_requested_model_does() {
+    const HAIKU: &str = "anthropic:claude-haiku-5-5";
+    const OPUS: &str = "anthropic:claude-opus-5-6";
+    for (requested, reply, expected) in [
+        (HAIKU, "fixture-unlisted-version", 0.006),
+        (HAIKU, "unknown", 0.006),
+        // The name alone suggests $2.50 a million, less than Opus's listed $4.
+        (OPUS, "fixture-sonnet-next", 0.24),
+        // A listed reply keeps its own price, and a model with no price stays free.
+        (OPUS, "claude-haiku-5-5", 0.006),
+        ("fixture-local", "fixture-local", 0.0),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let (mut agent, _, _home) = capped_agent(0.005, requested, reply);
+        agent.config.session_id = Some("fixture".into());
+        let agent = agent.with_session_budget_root(root.path().into());
+        let result = agent.run(vec![Message::user("one")], None).await.unwrap();
+        let spent = result.session_cost_usd.unwrap_or(0.0);
+        assert!((spent - expected).abs() < 1e-9, "{requested}, {reply}: {spent}");
+        assert_eq!(tripped(&result), expected > 0.005, "{requested}, {reply}");
+        let saved = crate::SessionPersistence::new(root.path()).session_spend_usd("fixture");
+        assert!((saved.unwrap() - expected).abs() < 1e-9, "{requested}, {reply}");
+    }
 }
 
 fn tripped(result: &AgentResult) -> bool {
@@ -175,7 +212,7 @@ async fn a_rejected_attempt_preserves_confirmed_spend_and_unblocks_the_next_requ
     drop(held);
     agent.run(vec![Message::user("one")], None).await.unwrap();
     assert!(agent
-        .metered_completion("fixture", &[], &[], async {
+        .metered_completion("fixture-model", &[], &[], async {
             Err(AgentError::AuthFailed("fixture rejection".into()))
         })
         .await
@@ -183,6 +220,30 @@ async fn a_rejected_attempt_preserves_confirmed_spend_and_unblocks_the_next_requ
     assert!((store.session_spend_usd("fixture").unwrap() - 0.006).abs() < 1e-9);
     agent.run(vec![Message::user("two")], None).await.unwrap();
     assert!((store.session_spend_usd("fixture").unwrap() - 0.012).abs() < 1e-9);
+}
+
+#[tokio::test]
+async fn an_already_interrupted_metered_completion_returns_without_polling() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let home = tempfile::tempdir().unwrap();
+    let (mut agent, _, _config_home) = capped_haiku_agent(0.03);
+    agent.config.session_id = Some("fixture".into());
+    let agent = agent.with_session_budget_root(home.path().into());
+    let store = crate::SessionPersistence::new(home.path());
+    agent.interrupt.interrupt(None);
+    let polled = AtomicBool::new(false);
+    let err = agent
+        .metered_completion("fixture-model", async {
+            polled.store(true, Ordering::SeqCst);
+            Err(AgentError::AuthFailed("should not run".into()))
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AgentError::Interrupted { .. }));
+    assert!(!polled.load(Ordering::SeqCst));
+    assert_eq!(store.session_spend_usd("fixture").unwrap(), 0.0);
+    // Budget spend must not be left unconfirmed.
+    assert!(store.reset_session_spend("fixture").is_ok());
 }
 
 #[tokio::test]

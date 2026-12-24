@@ -480,18 +480,22 @@ impl AgentLoop {
                 "total_calls": total_calls,
             }),
         );
-        if let Some(summary) = self
+        let summary = self
             .handle_tool_loop_guard_summary(
                 &mut state.ctx,
                 state.governor_consecutive_error_turns,
                 turn_tool_error_count,
                 total_calls,
             )
-            .await?
-        {
-            state.ctx.add_message(summary);
-        }
+            .await;
         mode.unmute_if_muted();
+        match summary {
+            Ok(summary) => state.ctx.add_message(summary),
+            Err(_) if self.interrupt.take_interrupt_graceful().is_some() => {
+                return Ok(state.graceful_interrupt(self));
+            }
+            Err(error) => return Err(error),
+        }
         self.memory_on_session_end(state.ctx.get_messages());
         Ok(self.stopped_result(state))
     }

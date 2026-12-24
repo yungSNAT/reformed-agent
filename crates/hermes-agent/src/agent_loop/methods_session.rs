@@ -315,24 +315,43 @@ impl AgentLoop {
     }
 
     /// The reservation belongs to one dispatched attempt, including fallback requests.
+    /// An interrupt drops the request, whose spend stays unconfirmed.
+    ///
+    /// A reply can name a version with no listed price. If the `requested` model costs more than
+    /// the guess for that name, the reply takes the requested name, as a streamed reply always
+    /// does, so a spend limit does not count too little.
     async fn metered_completion(
         &self,
-        model: &str,
+        requested: &str,
         messages: &[Message],
         tool_schemas: &[ToolSchema],
         request: impl std::future::Future<Output = Result<LlmResponse, AgentError>>,
     ) -> Result<LlmResponse, AgentError> {
-        let mut reservation = self.begin_budget_request(model, messages, tool_schemas)?;
-        let response = match request.await {
+        if self.interrupt.is_interrupted() {
+            return Err(AgentError::Interrupted { message: None });
+        }
+        let mut reservation = self.begin_budget_request(requested, messages, tool_schemas)?;
+        let reply = tokio::select! {
+            biased;
+            reply = request => reply,
+            () = self.interrupt.interrupted() => Err(AgentError::Interrupted { message: None }),
+        };
+        let mut response = match reply {
             Ok(response) => response,
             Err(error) => return Err(reservation.refuse(error)),
         };
-        let cost = response
-            .usage
-            .as_ref()
-            .and_then(|usage| estimate_usage_cost_usd(usage, &response.model, &self.config))
-            .unwrap_or(0.0);
-        reservation.settle(cost)?;
+        let price = |model: &str| {
+            let usage = response.usage.as_ref()?;
+            estimate_usage_cost_usd(usage, model, &self.config)
+        };
+        let mut cost = price(&response.model);
+        let requested_cost = price(requested);
+        if requested_cost > cost && !has_listed_price(&response.model, &self.config) {
+            tracing::debug!(reply = %response.model, requested, "no listed price for the reply's model");
+            cost = requested_cost;
+            response.model = requested.to_string();
+        }
+        reservation.settle(cost.unwrap_or(0.0))?;
         Ok(response)
     }
 

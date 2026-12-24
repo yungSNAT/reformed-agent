@@ -52,6 +52,11 @@ fn gateway(
     }
 }
 
+/// A gateway of this app's version.
+fn same_version(_: SocketAddr) -> Result<(), String> {
+    Ok(())
+}
+
 #[test]
 fn an_explicit_default_port_is_kept_and_a_missing_port_is_refused() {
     let v4: SocketAddr = "127.0.0.1:80".parse().expect("addr");
@@ -77,7 +82,7 @@ fn an_explicit_default_port_is_kept_and_a_missing_port_is_refused() {
     ] {
         assert_eq!(
             parse_loopback_origin(origin),
-            Err("gateway api_origin is missing a port".to_owned()),
+            Err("The shared gateway gave an address that this app cannot use (no port)".to_owned()),
             "{origin}"
         );
     }
@@ -91,7 +96,8 @@ fn loopback_origins_parse_and_every_other_host_is_refused() {
     assert_eq!(parse_loopback_origin("ws://127.0.0.1:9191/api"), Ok(v4));
     assert_eq!(parse_loopback_origin("http://[::1]:9191"), Ok(v6));
     assert_eq!(parse_loopback_origin("http://LocalHost:9191"), Ok(v4));
-    let refused = Err("refusing non-loopback gateway api_origin".to_owned());
+    let refused =
+        Err("The shared gateway is not on this computer, so the app did not connect".to_owned());
     for origin in [
         "http://10.0.0.1:9191",
         "http://192.168.1.2:9191",
@@ -104,15 +110,18 @@ fn loopback_origins_parse_and_every_other_host_is_refused() {
     }
     assert_eq!(
         parse_loopback_origin("https://127.0.0.1:9191"),
-        Err("unsupported gateway api_origin scheme".to_owned())
+        Err(
+            "The shared gateway gave an address that this app cannot use (not http or ws)"
+                .to_owned()
+        )
     );
     assert_eq!(
         parse_loopback_origin("http://127.0.0.1"),
-        Err("gateway api_origin is missing a port".to_owned())
+        Err("The shared gateway gave an address that this app cannot use (no port)".to_owned())
     );
     assert_eq!(
         parse_loopback_origin("not a url"),
-        Err("invalid gateway api_origin".to_owned())
+        Err("The shared gateway gave an address that this app cannot use".to_owned())
     );
 }
 
@@ -138,17 +147,17 @@ fn status_reply_refusals_and_unready_states_are_errors() {
     );
     assert_eq!(
         parse_status_reply(&json!({"ok": "true"})),
-        Err("gateway status refused".to_owned())
+        Err("The shared gateway refused to give its status".to_owned())
     );
     let mut starting = ready_status("/h");
     starting["result"]["state"] = json!("starting");
     assert_eq!(
         parse_status_reply(&starting),
-        Err("shared gateway is not ready (state: starting)".to_owned())
+        Err("The shared gateway is not ready (it reports: starting)".to_owned())
     );
     assert_eq!(
         parse_status_reply(&json!({"ok": true, "result": 7})),
-        Err("shared gateway is not ready (state: unknown)".to_owned())
+        Err("The shared gateway is not ready (it reports: unknown)".to_owned())
     );
 }
 
@@ -158,32 +167,32 @@ fn status_reply_missing_or_wrongly_typed_fields_are_errors() {
         (
             "api_origin",
             json!(9191),
-            "gateway status missing api_origin",
+            "The answer from the shared gateway is incomplete (no api_origin)",
         ),
         (
             "instance_id",
             json!(""),
-            "gateway status missing instance_id",
+            "The answer from the shared gateway is incomplete (no instance_id)",
         ),
         (
             "instance_id",
             json!(null),
-            "gateway status missing instance_id",
+            "The answer from the shared gateway is incomplete (no instance_id)",
         ),
         (
             "hermes_home",
             json!(""),
-            "gateway status missing hermes_home",
+            "The answer from the shared gateway is incomplete (no hermes_home)",
         ),
         (
             "hermes_home",
             json!(["/h"]),
-            "gateway status missing hermes_home",
+            "The answer from the shared gateway is incomplete (no hermes_home)",
         ),
         (
             "api_origin",
             json!("http://10.1.1.1:1"),
-            "refusing non-loopback gateway api_origin",
+            "The shared gateway is not on this computer, so the app did not connect",
         ),
     ];
     for (key, value, want) in cases {
@@ -207,14 +216,18 @@ fn ticket_reply_validates_the_ticket() {
     );
     assert_eq!(
         parse_ticket_reply(&json!({"ok": false})),
-        Err("gateway refused session ticket".to_owned())
+        Err("The shared gateway refused the connection".to_owned())
     );
     assert_eq!(
         parse_ticket_reply(&json!({"ok": true, "result": {"ticket": 5}})),
-        Err("gateway reply missing ticket".to_owned())
+        Err("The answer from the shared gateway is incomplete (no ticket)".to_owned())
     );
     let short = parse_ticket_reply(&json!({"ok": true, "result": {"ticket": "short"}}));
-    assert!(short.expect_err("short ticket").contains("ticket must be"));
+    // The attach loop puts its own full stop after a reason.
+    assert_eq!(
+        short.expect_err("short ticket"),
+        "The app cannot use its gateway token: it must be 32 to 4,095 letters, digits or the signs . _ ~ -"
+    );
 }
 
 #[test]
@@ -224,6 +237,7 @@ fn resolve_local_identifies_then_mints_a_bound_ticket() {
     let (addr, ticket) = resolve_local(
         Path::new(home),
         gateway(ready_status(home), ticket_reply(home), &verbs),
+        same_version,
     )
     .expect("attach target");
     assert_eq!(addr, "127.0.0.1:9191".parse().expect("addr"));
@@ -238,14 +252,15 @@ fn resolve_local_identifies_then_mints_a_bound_ticket() {
 fn ticket_request_names_the_identified_profile_and_instance() {
     let seen = RefCell::new(Vec::new());
     let home = "/home/a";
-    let result = resolve_local(Path::new(home), |request: &Value| {
+    let answer = |request: &Value| {
         seen.borrow_mut().push(request.clone());
         Ok(if request["verb"] == "identify" {
             ready_status(home)
         } else {
             ticket_reply(home)
         })
-    });
+    };
+    let result = resolve_local(Path::new(home), answer, same_version);
     assert!(result.is_ok());
     let seen = seen.borrow();
     assert_eq!(
@@ -262,7 +277,7 @@ fn ticket_request_names_the_identified_profile_and_instance() {
 
 #[test]
 fn a_gateway_for_another_profile_or_protocol_is_never_asked_for_a_ticket() {
-    let mismatch = Err("permanent: gateway does not match this profile or protocol".to_owned());
+    let mismatch = Err("permanent: The shared gateway is for another profile or does not work with this version of the app".to_owned());
     let cases: [(&str, Value); 4] = [
         ("hermes_home", json!("/home/b")),
         ("runtime_protocol", json!(2)),
@@ -280,6 +295,7 @@ fn a_gateway_for_another_profile_or_protocol_is_never_asked_for_a_ticket() {
         let result = resolve_local(
             Path::new("/home/a"),
             gateway(status, ticket_reply("/home/a"), &verbs),
+            same_version,
         );
         assert_eq!(result.map(|_| ()), mismatch.clone(), "{key}");
         assert_eq!(*verbs.borrow(), ["identify"], "{key}: no ticket requested");
@@ -287,8 +303,23 @@ fn a_gateway_for_another_profile_or_protocol_is_never_asked_for_a_ticket() {
 }
 
 #[test]
+fn a_gateway_of_another_version_is_never_asked_for_a_ticket() {
+    let verbs = RefCell::new(Vec::new());
+    let result = resolve_local(
+        Path::new("/home/a"),
+        gateway(ready_status("/home/a"), ticket_reply("/home/a"), &verbs),
+        |addr| Err(format!("{addr} is another version")),
+    );
+    assert_eq!(
+        result.map(|_| ()),
+        Err("127.0.0.1:9191 is another version".to_owned())
+    );
+    assert_eq!(*verbs.borrow(), ["identify"], "no ticket requested");
+}
+
+#[test]
 fn crossed_or_mismatched_tickets_are_refused() {
-    let crossed = Err("gateway ticket does not match this profile and instance".to_owned());
+    let crossed = Err("The answer from the shared gateway did not match this profile".to_owned());
     let cases: [(&str, Value); 5] = [
         ("profile_id", json!("/home/b")),
         ("instance_id", json!("theirs")),
@@ -307,6 +338,7 @@ fn crossed_or_mismatched_tickets_are_refused() {
         let result = resolve_local(
             Path::new("/home/a"),
             gateway(ready_status("/home/a"), ticket, &verbs),
+            same_version,
         );
         assert_eq!(result.map(|_| ()), crossed.clone(), "{key}");
     }
@@ -316,7 +348,7 @@ fn crossed_or_mismatched_tickets_are_refused() {
 fn transport_and_refusal_errors_pass_through_without_a_ticket() {
     let failing = |_: &Value| -> Result<Value, String> { Err("no gateway".to_owned()) };
     assert_eq!(
-        resolve_local(Path::new("/h"), failing).map(|_| ()),
+        resolve_local(Path::new("/h"), failing, same_version).map(|_| ()),
         Err("no gateway".to_owned())
     );
     let verbs = RefCell::new(Vec::new());
@@ -324,6 +356,7 @@ fn transport_and_refusal_errors_pass_through_without_a_ticket() {
     let result = resolve_local(
         Path::new("/h"),
         gateway(ready_status("/h"), refused, &verbs),
+        same_version,
     );
     assert_eq!(result.map(|_| ()), Err("authorization".to_owned()));
     let garbage = resolve_local(
@@ -333,9 +366,10 @@ fn transport_and_refusal_errors_pass_through_without_a_ticket() {
             json!(null),
             &RefCell::new(Vec::new()),
         ),
+        same_version,
     );
     assert_eq!(
         garbage.map(|_| ()),
-        Err("gateway status refused".to_owned())
+        Err("The shared gateway refused to give its status".to_owned())
     );
 }

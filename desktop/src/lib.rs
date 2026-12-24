@@ -7,6 +7,7 @@ pub mod engine;
 pub mod gateway;
 pub mod instance;
 pub mod ipc;
+mod links;
 pub mod markdown;
 pub mod onboarding;
 pub mod owned;
@@ -154,7 +155,7 @@ mod tests {
         )
         .expect_err("remote gateway url must fail");
         assert_eq!(bad_url.exit_code(), 2);
-        assert!(bad_url.to_string().contains("loopback"));
+        assert!(bad_url.to_string().contains("on this computer"));
     }
 
     #[test]
