@@ -146,7 +146,11 @@ async fn refused_client_still_sending_a_body_reads_the_403() {
     );
     let _ = client.write_all(head.as_bytes()).await;
     let _ = client.write_all(&vec![b'x'; body_len]).await;
-    server.await.expect("join server");
+    // Leave the write side open. A refused connection must still finish.
+    tokio::time::timeout(Duration::from_secs(5), server)
+        .await
+        .expect("refusal must not wait indefinitely for EOF")
+        .expect("join server");
 
     let mut response = Vec::new();
     let mut chunk = [0_u8; 4096];
