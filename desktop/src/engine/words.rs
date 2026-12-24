@@ -64,20 +64,20 @@ pub fn judge_version(output: &str, own: &str) -> Result<(), String> {
         .next()
         .and_then(|line| line.split_whitespace().last());
     let Some(reported) = reported else {
-        return Err("The engine did not report its version.".to_owned());
+        return Err("The gateway did not report its version.".to_owned());
     };
     if reported == own {
         return Ok(());
     }
     match (triple(reported), triple(own)) {
         (Some(engine), Some(app)) if engine < app => Err(format!(
-            "The engine is version {reported}, older than Reformed Agent Desktop {own}. Update the engine to {own}."
+            "The gateway is version {reported}, older than this app ({own}). Update the gateway to {own}."
         )),
         (Some(engine), Some(app)) if engine > app => Err(format!(
-            "The engine is version {reported}, newer than Reformed Agent Desktop {own}. Update Reformed Agent Desktop to match."
+            "The gateway is version {reported}, newer than this app ({own}). Update the app to match."
         )),
         _ => Err(format!(
-            "The engine reports version '{reported}', which this app cannot compare with its own ({own}). Update both to the same release."
+            "The gateway reports version '{reported}', which this app cannot compare with its own ({own}). Update both to the same release."
         )),
     }
 }

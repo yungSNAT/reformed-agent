@@ -64,7 +64,7 @@ pub async fn open_websocket(
 ) -> Result<(WsStream, ReadyInfo), RpcError> {
     if !target.addr.ip().is_loopback() {
         return Err(RpcError::InvalidEndpoint(
-            "gateway address must be loopback".to_owned(),
+            "The gateway must be on this computer.".to_owned(),
         ));
     }
     let deadline = time::Instant::now() + config.handshake_timeout;
@@ -125,9 +125,9 @@ async fn dial_raw(
     let addr = target.addr;
 
     within(remaining_until(deadline), async move {
-        let stream = TcpStream::connect(addr)
-            .await
-            .map_err(|err| RpcError::Connect(err.kind().to_string()))?;
+        let stream = TcpStream::connect(addr).await.map_err(|err| {
+            RpcError::Connect(format!("{}. Check that it is running", err.kind()))
+        })?;
         Ok(tokio_tungstenite::client_async_with_config(request, stream, Some(ws_config)).await)
     })
     .await
@@ -188,7 +188,9 @@ pub(super) fn verify_negotiated_protocol(response: &Response) -> Result<(), RpcE
     if negotiated == Some(GATEWAY_PROTOCOL) {
         Ok(())
     } else {
-        Err(RpcError::Protocol("subprotocol not negotiated"))
+        Err(RpcError::Protocol(
+            "the gateway does not work with this version of the app",
+        ))
     }
 }
 
@@ -200,8 +202,12 @@ async fn read_ready_frame(
     let first = within(limit, async { socket.next().await.ok_or(RpcError::Closed) }).await?;
     match first.map_err(map_ws_error)? {
         Message::Text(text) => wire::parse_ready_info(text.as_str(), require_session_authority)
-            .ok_or(RpcError::Protocol("missing gateway.ready announcement")),
-        _ => Err(RpcError::Protocol("expected text gateway.ready frame")),
+            .ok_or(RpcError::Protocol(
+                "the gateway did not say that it was ready",
+            )),
+        _ => Err(RpcError::Protocol(
+            "the gateway's first message is not text",
+        )),
     }
 }
 
@@ -217,10 +223,13 @@ pub(super) async fn within<T>(
 /// Maps WebSocket library errors without leaking URLs, query parameters, or tokens.
 pub fn map_ws_error(err: WsError) -> RpcError {
     match err {
-        WsError::Http(resp) => RpcError::Connect(format!("HTTP {}", resp.status().as_u16())),
-        WsError::Capacity(_) => RpcError::Protocol("frame exceeds maximum size"),
+        WsError::Http(resp) => RpcError::Connect(format!(
+            "it refused, with the code HTTP {}",
+            resp.status().as_u16()
+        )),
+        WsError::Capacity(_) => RpcError::Protocol("it is too large"),
         WsError::Protocol(ProtocolError::SecWebSocketSubProtocolError(_)) => {
-            RpcError::Protocol("subprotocol not negotiated")
+            RpcError::Protocol("the gateway does not work with this version of the app")
         }
         _ => RpcError::Closed,
     }

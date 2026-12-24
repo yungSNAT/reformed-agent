@@ -37,6 +37,8 @@ pub type TextCallback = Box<dyn Fn(&str) + Send + Sync>;
 pub type TextValueCallback = Box<dyn Fn(&str, &Value) + Send + Sync>;
 /// Boxed callback that receives 2 strings.
 pub type TextPairCallback = Box<dyn Fn(&str, &str) + Send + Sync>;
+/// Boxed callback that receives a finished tool call's name, its result and whether it failed.
+pub type ToolOutcomeCallback = Box<dyn Fn(&str, &str, bool) + Send + Sync>;
 /// Boxed callback that receives a step number.
 pub type StepCallback = Box<dyn Fn(u32) + Send + Sync>;
 /// Shared callback that receives one string.
@@ -53,6 +55,9 @@ pub struct AgentCallbacks {
     pub on_tool_start: Option<TextValueCallback>,
     /// Called when a tool call finishes.
     pub on_tool_complete: Option<TextPairCallback>,
+    /// Called straight after `on_tool_complete`, for a caller that also needs to know whether
+    /// the call failed.
+    pub on_tool_outcome: Option<ToolOutcomeCallback>,
     /// Called for each stream delta.
     pub on_stream_delta: Option<TextCallback>,
     /// Called after each completed LLM step (full response assembled).

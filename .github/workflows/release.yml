@@ -137,10 +137,10 @@ jobs:
       - name: Generate SBOM (CycloneDX)
         run: |
           cargo install cargo-cyclonedx --locked --version 0.5.10
-          cargo cyclonedx --manifest-path crates/hermes-cli/Cargo.toml --format json --override-filename release-sbom
+          cargo cyclonedx --manifest-path crates/hermes-cli/Cargo.toml --target all --format json --override-filename release-sbom
           cp crates/hermes-cli/release-sbom.json release-sbom.cdx.json
           test -s release-sbom.cdx.json
-          cargo cyclonedx --manifest-path desktop/Cargo.toml --format json --override-filename release-desktop-only-sbom
+          cargo cyclonedx --manifest-path desktop/Cargo.toml --target all --format json --override-filename release-desktop-only-sbom
           python3 - <<'PY'
           import copy, json
 
@@ -548,7 +548,8 @@ jobs:
             }
           }
           $env:HERMES_HOME = Join-Path $env:RUNNER_TEMP 'desktop-smoke-home'
-          $deskVer = & (Join-Path $installDir 'reformed-desktop.exe') --version
+          # Out-String makes PowerShell wait for a GUI program.
+          $deskVer = & (Join-Path $installDir 'reformed-desktop.exe') --version | Out-String
           if ($LASTEXITCODE -ne 0 -or $deskVer -notmatch [regex]::Escape($ver)) { throw "Unexpected desktop version: $deskVer" }
           $engVer = & (Join-Path $installDir 'reformed.exe') --version
           if ($LASTEXITCODE -ne 0 -or $engVer -notmatch [regex]::Escape($ver)) { throw "Unexpected engine version: $engVer" }
@@ -560,6 +561,63 @@ jobs:
           foreach ($leftover in @($startMenuLnk, $desktopLnk, $startMenuDir)) {
             if (Test-Path -LiteralPath $leftover) { throw "Uninstall left shortcut artifact behind: $leftover" }
           }
+      # Opens the package only and installs nothing. Its own step, as it keeps a handle to the MSI open.
+      - name: Check the MSI's WebView2 condition
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        env:
+          ARTIFACT: ${{ matrix.artifact }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          # PowerShell does not see the members of these objects, so each call names its member.
+          function Invoke-Com($Object, [string]$Name, [string]$Kind, [object[]]$Arguments) {
+            [System.__ComObject].InvokeMember($Name, $Kind, $null, $Object, $Arguments)
+          }
+
+          $installer = New-Object -ComObject WindowsInstaller.Installer
+          $installer.UILevel = 2 # No windows.
+          $session = $installer.OpenPackage((Resolve-Path -LiteralPath "dist\$env:ARTIFACT").Path, 1) # 1 ignores what is installed here.
+
+          function Get-MsiProperty([string]$Name) { Invoke-Com $session 'Property' 'GetProperty' @($Name) }
+          function Get-SequenceNumber([string]$Action) {
+            $database = Invoke-Com $session 'Database' 'GetProperty'
+            $view = Invoke-Com $database 'OpenView' 'InvokeMethod' @("SELECT ``Sequence`` FROM ``InstallExecuteSequence`` WHERE ``Action`` = '$Action'")
+            [void](Invoke-Com $view 'Execute' 'InvokeMethod')
+            $row = Invoke-Com $view 'Fetch' 'InvokeMethod'
+            if (!$row) { throw "The MSI does not run $Action" }
+            Invoke-Com $row 'IntegerData' 'GetProperty' @(1)
+          }
+
+          $order = 'AppSearch', 'LaunchConditions', 'RemoveExistingProducts' | ForEach-Object { Get-SequenceNumber $_ }
+          if ($order[0] -ge $order[1] -or $order[1] -ge $order[2]) { throw "The MSI checks for WebView2 too late: $order" }
+
+          $key = 'Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+          $places = @{ WEBVIEW2MACHINE = "HKLM:\SOFTWARE\WOW6432Node\$key"; WEBVIEW2USER = "HKCU:\Software\$key" }
+          $secure = (Get-MsiProperty 'SecureCustomProperties') -split ';'
+          [void](Invoke-Com $session 'DoAction' 'InvokeMethod' @('AppSearch'))
+          foreach ($name in $places.Keys) {
+            if ($name -notin $secure) { throw "$name does not reach the part of the install that runs as administrator" }
+            $expected = "$((Get-ItemProperty -LiteralPath $places[$name] -ErrorAction SilentlyContinue).pv)"
+            $found = Get-MsiProperty $name
+            if ($found -ne $expected) { throw "$name is '$found', but the registry has '$expected'" }
+          }
+
+          $cases = @(
+            @{ Machine = ''; User = ''; Installed = ''; Allowed = $false }
+            @{ Machine = '0.0.0.0'; User = '0.0.0.0'; Installed = ''; Allowed = $false }
+            @{ Machine = '120.0.1.2'; User = ''; Installed = ''; Allowed = $true }
+            @{ Machine = '0.0.0.0'; User = '120.0.1.2'; Installed = ''; Allowed = $true }
+            @{ Machine = ''; User = ''; Installed = '1'; Allowed = $true } # Repair and removal.
+          )
+          foreach ($case in $cases) {
+            [void](Invoke-Com $session 'Property' 'SetProperty' @('WEBVIEW2MACHINE', $case.Machine))
+            [void](Invoke-Com $session 'Property' 'SetProperty' @('WEBVIEW2USER', $case.User))
+            [void](Invoke-Com $session 'Property' 'SetProperty' @('Installed', $case.Installed))
+            $allowed = (Invoke-Com $session 'DoAction' 'InvokeMethod' @('LaunchConditions')) -eq 1
+            if ($allowed -ne $case.Allowed) { throw "Wrong WebView2 answer '$allowed' for $($case | ConvertTo-Json -Compress)" }
+          }
+          'The MSI stops without WebView2, before it replaces anything, and can still be removed.'
       - name: Package and smoke macOS DMG (hdiutil)
         if: matrix.platform == 'macos'
         env:
@@ -649,7 +707,35 @@ jobs:
           cat <<'EOF' > AppDir/AppRun
           #!/bin/sh
           HERE="$(dirname "$(readlink -f "$0")")"
-          exec "${HERE}/usr/bin/reformed-desktop" "$@"
+          app="${HERE}/usr/bin/reformed-desktop"
+
+          # Without WebKitGTK the app stops before its own code runs, and a double-click shows nothing.
+          # This setting makes the system list the libraries of the app without starting it, as ldd does.
+          case "$(LD_TRACE_LOADED_OBJECTS=1 "${app}" 2>/dev/null)" in
+            *"libwebkit2gtk-4.1.so.0 => not found"*)
+              title="Reformed Agent Desktop"
+              message="Reformed Agent Desktop needs WebKitGTK 4.1, which is not on this computer.
+          Install the package for your system, then open the app again.
+
+          Debian and Ubuntu: libwebkit2gtk-4.1-0
+          Fedora: webkit2gtk4.1
+          Arch Linux: webkit2gtk-4.1
+          openSUSE: libwebkit2gtk-4_1-0"
+              printf '%s\n' "${message}" >&2
+              if [ -n "${DISPLAY}${WAYLAND_DISPLAY}" ]; then
+                if command -v zenity >/dev/null; then
+                  zenity --error --title="${title}" --text="${message}"
+                elif command -v kdialog >/dev/null; then
+                  kdialog --title "${title}" --error "${message}"
+                elif command -v xmessage >/dev/null; then
+                  xmessage -center "${message}"
+                fi
+              fi
+              exit 1
+              ;;
+          esac
+
+          exec "${app}" "$@"
           EOF
           chmod 0755 AppDir/AppRun
           ARCH=x86_64 VERSION="${ver}" APPIMAGE_EXTRACT_AND_RUN=1 "${tool}" --runtime-file "${runtime}" AppDir "dist/${ARTIFACT}"
@@ -674,6 +760,14 @@ jobs:
           HERMES_HOME="${RUNNER_TEMP}/desktop-smoke-home" smoke-extract/squashfs-root/AppRun --version | grep -F "${ver}"
           HERMES_HOME="${RUNNER_TEMP}/desktop-smoke-home" smoke-extract/squashfs-root/usr/bin/reformed --version | grep -F "${ver}"
           HERMES_HOME="${RUNNER_TEMP}/desktop-smoke-home" timeout 60 xvfb-run -a smoke-extract/squashfs-root/AppRun --exit-after-first-frame
+          # Without WebKitGTK the AppImage names the missing package instead of opening nothing.
+          webkit="$(ldconfig -p | awk '$1 == "libwebkit2gtk-4.1.so.0" { print $NF }')"
+          sudo mv "${webkit}" "${webkit}.off"
+          if message="$(smoke-extract/squashfs-root/AppRun --version 2>&1)"; then
+            echo "::error::AppRun started the app without WebKitGTK"
+            exit 1
+          fi
+          grep -F "Debian and Ubuntu: libwebkit2gtk-4.1-0" <<< "${message}"
       - name: Upload desktop package artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
