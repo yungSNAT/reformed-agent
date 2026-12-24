@@ -117,8 +117,8 @@ cargo test -p hermes-core -p hermes-agent -p hermes-provider-runtime
 Set the key, choose the model and send a message:
 
 ```bash
-hermes model your-provider:your-model
-hermes chat
+reformed model your-provider:your-model
+reformed chat
 ```
 
 Try a tool call and a streamed reply too.

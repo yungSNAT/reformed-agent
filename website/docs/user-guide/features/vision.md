@@ -15,9 +15,7 @@ Hermes Agent supports **multimodal vision** — you can paste images from your c
 2. Type your question and press Enter
 3. Hermes adds the image's path to that message
 
-In the CLI, Hermes holds 1 image for your next message. Another `/image <path>` replaces it. Run `/image clear` to remove it. `Ctrl+C` does not clear the image: it closes the CLI.
-
-Images are saved to `~/.reformed-agent/images/` as PNG files with timestamped filenames.
+In the CLI, Hermes holds 1 image path for your next message (it does not copy or convert the file into `~/.reformed-agent/images/`). Another `/image <path>` replaces it. Run `/image clear` to remove it. `Ctrl+C` does not clear the image: it closes the CLI.
 
 ## Paste Methods
 

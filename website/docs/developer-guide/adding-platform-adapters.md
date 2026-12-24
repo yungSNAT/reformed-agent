@@ -59,7 +59,7 @@ impl NewPlatConfig {
 }
 ```
 
-`PlatformConfig` already has the shared fields: `enabled`, `token`, `webhook_url`, `require_mention`, `home_channel`, `allowed_users` and `admin_users`. Any other key under `platforms.newplat` is in the `extra` field, so a user writes it beside the shared ones.
+`PlatformConfig` already has the shared fields: `enabled`, `token`, `webhook_url`, `require_mention`, `unauthorized_dm_behavior`, `group_sessions_per_user`, `typing_indicator`, `home_channel`, `allowed_users` and `admin_users`. Any other key under `platforms.newplat` is in the `extra` field, so a user writes it beside the shared ones.
 
 `BasePlatformAdapter` in `crates/hermes-gateway/src/adapter.rs` holds what most adapters share: the token check, proxy settings, HTTP clients and the running state.
 

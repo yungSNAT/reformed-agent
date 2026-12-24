@@ -153,16 +153,14 @@ The classic CLI just prints `/agents` as a text summary; the TUI is where the ov
 
 ## Depth Limit and Nested Orchestration
 
-A subagent can delegate too. The parent is at depth 0 and its children are at depth 1. `delegation.max_spawn_depth` sets the depth at which an agent can no longer delegate. The default is **4** and the lowest value is 1, which stops children from delegating.
+`delegation.max_spawn_depth` configures the maximum spawn depth (default **4**, minimum 1; `HERMES_MAX_DELEGATE_DEPTH` takes priority):
 
 ```yaml
 delegation:
   max_spawn_depth: 1
 ```
 
-`HERMES_MAX_DELEGATE_DEPTH` takes priority over this setting.
-
-**Cost warning:** Each extra level can multiply spend. Lower `max_spawn_depth` if you don't need nested delegation.
+In this revision, a child agent's loop is created without an orchestrator, so a child's `delegate_task` call reaches `SignalDelegationBackend` and returns a `delegation_request` JSON envelope with `"status": "pending"` instead of starting a grandchild subagent.
 
 ## Lifetime and Durability
 
@@ -178,8 +176,8 @@ For **durable long-running work** that must survive interrupts or outlive the cu
 ## Key Properties
 
 - Each subagent gets its **own terminal session** (separate from the parent)
-- **Nested delegation is on by default**, up to `max_spawn_depth` (default 4). Set it to 1 to stop children from delegating.
-- **Interrupt propagation** — interrupting the parent interrupts all active children, including grandchildren
+- **Child delegation is not executed in this revision** — child loops have no orchestrator attached, so nested `delegate_task` calls return a pending `delegation_request` envelope without spawning grandchildren (see Depth Limit above)
+- **Interrupt propagation** — interrupting the parent interrupts all active children
 - Only the final summary enters the parent's context, keeping token usage efficient
 - Subagents inherit the parent's **API key, provider configuration, and credential pool** (enabling key rotation on rate limits)
 

@@ -803,16 +803,14 @@ Model Context Protocol (MCP) servers register their own tools into Hermes withou
 
 ```yaml
 mcp_servers:
-  filesystem:
-    command: "npx"
-    args: ["-y", "@modelcontextprotocol/server-filesystem", "/home/user/projects"]
-    timeout: 120
+  - name: "filesystem"
+    command: "npx -y @modelcontextprotocol/server-filesystem /home/user/projects"
 
-  linear:
+  - name: "linear"
     url: "https://mcp.linear.app/sse"
-    auth:
-      type: "oauth"
 ```
+
+Each entry in `mcp_servers` is a sequence item with a `name` plus either a single `command` string (stdio) or a `url` (HTTP). Optional fields include `headers`, `stdio_mode`, `modern_http`, `supports_parallel_tool_calls`, `keepalive_interval`, `allowed_tools` and `denied_tools`.
 
 Hermes connects to each server at startup, lists its tools, and registers them alongside built-ins. The LLM sees them exactly like any other tool. **Full guide:** [MCP](/user-guide/features/mcp).
 
@@ -896,7 +894,7 @@ STT_OPENAI_MODEL=whisper-1
 VOICE_TOOLS_OPENAI_KEY=your-key
 ```
 
-A key is required, even if your server does not check it.
+A key is required, even if your server does not check it. If managed tools are enabled and a Nous token is available, OpenAI transcription requests (`HERMES_STT_PROVIDER` unset or `openai`) route to the managed gateway instead of `STT_OPENAI_BASE_URL`; disable managed tools to use a local server.
 
 **Full guides:** [TTS custom command providers](/user-guide/features/tts#custom-command-providers) · [STT](/user-guide/features/tts#voice-message-transcription-stt).
 

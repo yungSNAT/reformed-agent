@@ -143,12 +143,14 @@ Several Hermes processes can share one `sessions.db`:
 From the terminal:
 
 ```bash
-hermes sessions list                       # List stored sessions
-hermes sessions export <session-id>        # Export a session
-hermes sessions delete <session-id>        # Delete a session and its messages
-hermes sessions prune 30                   # Delete sessions older than 30 days
-hermes sessions stats                      # Show store statistics
+reformed sessions list                       # List saved snapshot files
+reformed sessions export <session-id>        # Export a saved snapshot file
+reformed sessions delete <session-id>        # Delete a session and its messages
+reformed sessions prune 30                   # Delete snapshot files older than 30 days
+reformed sessions stats                      # Show snapshot directory statistics
 ```
+
+`list` and `export` read JSON snapshot files in `sessions/`, not `sessions.db`. Gateway conversations that exist only in `sessions.db` do not appear in `list`, and `export` reports them as not found. `prune` also removes eligible snapshot files only, leaving rows in `sessions.db` intact; use automatic database pruning (`sessions.auto_prune`) to remove old database history.
 
 From Rust, open the store with the Hermes home folder:
 

@@ -174,7 +174,7 @@ CAMOFOX_CDP_URL=http://localhost:9222
 
 `CAMOFOX_URL` selects Camofox when you have not set a CDP endpoint, a `browser.cloud_provider` or the credentials of Browserbase or Browser Use. To select Camofox whatever else is set, use `HERMES_BROWSER_BACKEND=camofox`.
 
-Hermes sends its browser commands to the CDP endpoint in `CAMOFOX_CDP_URL`, not to `CAMOFOX_URL`. If `CAMOFOX_CDP_URL` is unset, it uses `CHROME_CDP_URL`, then `BROWSER_CDP_URL`, then `http://localhost:9222`.
+Hermes sends its browser commands to the CDP endpoint in `CAMOFOX_CDP_URL`, not to `CAMOFOX_URL`. If `CAMOFOX_CDP_URL` is unset, it uses `CHROME_CDP_URL`, then `BROWSER_CDP_URL`, then `http://localhost:9222`. The `docker run` command above publishes ports `9377`, `6080` and `5901`, not a CDP port on `9222`, so `CAMOFOX_CDP_URL` requires a separate compatible CDP endpoint exposed on that port (otherwise browser commands fail, or reach an unrelated Chrome instance listening on `9222`).
 
 If Camofox runs in Docker and must open pages on the host, set `CAMOFOX_REWRITE_LOOPBACK_URLS=true`. Hermes then replaces `localhost` in a URL with `host.docker.internal`, or with the name in `CAMOFOX_LOOPBACK_HOST_ALIAS`.
 
@@ -243,7 +243,7 @@ See the MCP guide for the practical setup:
 
 ### Local browser mode
 
-If you do **not** set any cloud credentials, `CAMOFOX_URL` or CDP endpoint, the browser tools connect to Chrome's debugging port at `http://localhost:9222`. Set `CHROME_CDP_URL` to use another endpoint. If it is unset, Hermes reads `BROWSER_CDP_URL`.
+If you do **not** set `browser.cloud_provider`, cloud credentials, `CAMOFOX_URL` or a CDP endpoint, the browser tools connect to Chrome's debugging port at `http://localhost:9222`. If `browser.cloud_provider` is set (for example to `browserbase`), Hermes selects that provider even without cloud credentials or a CDP endpoint; remove or change it to use local Chrome. Set `CHROME_CDP_URL` to use another endpoint. If it is unset, Hermes reads `BROWSER_CDP_URL`.
 
 ### Optional Environment Variables
 

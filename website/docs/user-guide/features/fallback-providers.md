@@ -86,7 +86,7 @@ At the start of a session, an entry counts only if its provider has what this ta
 | Azure AI Foundry | `azure-foundry` | `base_url` + `api_key_env` (see [Azure AI Foundry](/guides/azure-foundry)) |
 | LM Studio (local) | `lmstudio` | None for a local server (optional: `LMSTUDIO_API_KEY`, `LMSTUDIO_BASE_URL`, default `http://127.0.0.1:1234/v1`) |
 | Hugging Face | `huggingface` | `HF_TOKEN` |
-| Custom endpoint | `custom` | `base_url`, and `api_key_env` if it needs a key (see below) |
+| Custom endpoint | `custom` | `base_url`, and `api_key_env` if it needs a key (see below; keyless checks allow `localhost` and literal private/loopback/link-local IPs only, not private DNS hostnames or public addresses) |
 
 ### Custom Endpoint Fallback
 

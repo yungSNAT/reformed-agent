@@ -29,12 +29,12 @@ cua-driver is the open-source equivalent.
 
 1. Print the upstream installer command, then run it yourself:
    ```
-   hermes computer-use install
+   reformed computer-use install
    ```
 2. Check that Hermes finds the driver and that the driver is healthy:
    ```
-   hermes computer-use status
-   hermes computer-use doctor
+   reformed computer-use status
+   reformed computer-use doctor
    ```
 3. Grant macOS permissions when prompted:
    - **System Settings → Privacy & Security → Accessibility** → allow the

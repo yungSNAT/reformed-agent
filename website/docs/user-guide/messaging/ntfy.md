@@ -141,7 +141,9 @@ The mobile app supports a subset of CommonMark — bold, italic, lists, links, f
 
 ## Outgoing-only setup (notifications without inbound)
 
-If you only want Hermes to *push* notifications to ntfy (cron summaries, alerts), set `NTFY_PUBLISH_TOPIC` to the topic your phone follows and `NTFY_TOPIC` to a different topic that nobody else knows. Don't add either topic to `allowed_users`.
+If you only want Hermes to *push* notifications to ntfy (cron summaries, alerts), set `NTFY_PUBLISH_TOPIC` to the topic your phone follows and `NTFY_TOPIC` to a different topic that nobody else knows. Don't add either topic to `allowed_users`, and do not set `GATEWAY_ALLOW_ALL_USERS=true`.
+
+Leaving topics out of `allowed_users` blocks inbound messages only whilst `GATEWAY_ALLOW_ALL_USERS` is unset. When `GATEWAY_ALLOW_ALL_USERS=true`, the gateway authorises `*` globally and ntfy treats the topic name as the user ID, so anyone who knows the subscribed topic can start an agent run.
 
 ## Limits
 

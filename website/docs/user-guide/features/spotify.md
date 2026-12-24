@@ -159,7 +159,7 @@ Full cron reference: [Cron Jobs](./cron).
 
 ## Sign out
 
-Remove the token from `~/.reformed-agent/.env`, and `providers.spotify` from `~/.reformed-agent/auth.json` if you put it there.
+Remove the token from `~/.reformed-agent/.env`, unset any inherited `HERMES_SPOTIFY_ACCESS_TOKEN` or `SPOTIFY_ACCESS_TOKEN` environment variables, and remove `providers.spotify` from your auth store if present (`HERMES_AUTH_FILE`, `~/.reformed-agent/auth.json` or `~/.hermes/auth.json`). Then stop or restart Hermes, because the registered Spotify backend keeps the token in memory until it stops.
 
 To revoke the app on Spotify's side, visit [Apps connected to your account](https://www.spotify.com/account/apps/) and click **REMOVE ACCESS**.
 

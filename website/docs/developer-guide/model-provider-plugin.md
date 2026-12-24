@@ -66,7 +66,7 @@ For a provider that you name yourself, Hermes uses the first key that it finds:
 
 A built-in provider can also use its own variables and, if it supports one, a stored sign-in. For many of them, such as `anthropic`, `openai` and `openrouter`, the provider's own variable comes first. Unset it to use the key that `api_key_env` names.
 
-A server on your own machine or private network needs no key.
+A server addressed by `localhost` or a literal private, loopback or link-local IP address needs no key. Private DNS hostnames and public addresses are not recognised as keyless, so if a credentialed fallback is configured, startup can select that fallback instead.
 
 ## Change a built-in provider
 

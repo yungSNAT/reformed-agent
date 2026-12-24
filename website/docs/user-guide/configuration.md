@@ -98,7 +98,6 @@ terminal:
   timeout: 180      # Per-command timeout in seconds
   home_mode: auto   # auto | real | profile for local host subprocess HOME policy
   env_passthrough: []  # Env var names to pass to terminal commands, gateway hooks and quick commands
-  singularity_image: "docker://nikolaik/python-nodejs:python3.11-nodejs20"  # Container image for Singularity backend
   modal_image: "nikolaik/python-nodejs:python3.11-nodejs20"                 # Container image for Modal backend
   daytona_image: "nikolaik/python-nodejs:python3.11-nodejs20"               # Container image for Daytona backend
 ```
@@ -296,10 +295,15 @@ Runs commands in a [Singularity/Apptainer](https://apptainer.org) container. Des
 ```yaml
 terminal:
   backend: singularity
-  singularity_image: "docker://nikolaik/python-nodejs:python3.11-nodejs20"
   container_cpu: 1                 # CPU cores
   container_memory: 5120           # MB
   container_persistent: true       # Writable overlay persists across sessions
+```
+
+Set the image path in `~/.reformed-agent/.env` (`terminal.singularity_image` is not read from `config.yaml`):
+
+```bash
+SINGULARITY_IMAGE=docker://nikolaik/python-nodejs:python3.11-nodejs20
 ```
 
 **Requirements:** `apptainer` or `singularity` binary in `$PATH`.

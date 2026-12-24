@@ -10,6 +10,8 @@ In a CLI session, run:
 /kanban dispatch <task-id|title>
 ```
 
+The interactive command splits arguments on whitespace, so use the task ID if a task's title contains spaces (otherwise words after the first are read as the message override).
+
 You start each worker yourself. Hermes does not start 1 when a task gets an assignee. Keep the session open until the worker ends, because closing the session stops it.
 
 The command moves the task to `doing` and starts a background chat. The first message holds the task's title, details, dependencies and attachments. To send your own message instead, add it after the task:

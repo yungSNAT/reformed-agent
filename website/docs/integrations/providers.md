@@ -1236,7 +1236,7 @@ fallback_model:
 
 Hermes uses the list in 2 ways:
 
-- **When a request fails** (rate limits, server errors), it tries each model name on the provider that you are already using. The next request tries the primary model again. A failed sign-in does not start the fallback.
+- **When a request fails** (rate limits, server errors), it tries each model name on the provider that you are already using. The next request tries the primary model again. A failed sign-in does not start the fallback. Streamed requests (`streaming.enabled: true`) do not use this fallback chain; a failed stream returns the error directly.
 - **When a chat session or the gateway starts** and your main provider has no credentials, it uses the first entry whose provider has them. `hermes chat -q` does not do this.
 
 :::tip

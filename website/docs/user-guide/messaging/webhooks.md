@@ -189,7 +189,7 @@ platforms:
 
 Hermes keeps the agent's replies in a queue. Your service collects them with `GET /webhook/outbound` (`<path>/outbound` if you changed `path`). The response is a JSON list of messages, each with `chat_id` and `text`. Collecting the messages empties the queue, and a gateway restart clears it.
 
-Sign this request with the global `secret` and the `generic` scheme, whatever scheme your routes use. The body is empty, so sign the timestamp and a full stop.
+Sign this request with the global `secret` and the `generic` scheme, whatever scheme your routes use. The body is empty, so sign the timestamp and a full stop. Use a fresh timestamp for each poll: 2 polls with the same timestamp and empty body share the same replay identity, so the second returns `404` even if new replies are queued.
 
 ---
 
@@ -224,9 +224,9 @@ platforms:
 |--------|---------|
 | `200 OK` | Direct delivery: the message is in the queue. Body: `{"status":"delivered"}` |
 | `200 OK` | A POST to `path`: Hermes received the message. Body: `{"status":"ok"}` |
-| `202 Accepted` | `accepted`: an agent run was started. `ignored`: the event type is not in `event_types`. `duplicate`: this delivery ID was already used. |
+| `202 Accepted` | `accepted`: the payload was admitted to the inbound queue (gateway DM authorisation runs afterwards and may still deny it, so this does not guarantee a run started). `ignored`: the event type is not in `event_types`. `duplicate`: this delivery ID was already seen with a different body, or more than 600 seconds after the original request (an identical signed body resent within 600 seconds returns `404`). |
 | `400 Bad Request` | Malformed request or JSON body, or a POST to `path` without `chat_id` or `text`. |
-| `404 Not Found` | Unknown route name, or the signature is missing or wrong. |
+| `404 Not Found` | Unknown route name, missing or wrong signature, or a replayed identical signed request within 600 seconds. |
 | `413 Payload Too Large` | Body exceeded `max_body_bytes`. |
 | `429 Too Many Requests` | Route rate limit exceeded. |
 | `502 Bad Gateway` | Direct delivery without a `chat_id`. |

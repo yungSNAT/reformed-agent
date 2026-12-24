@@ -113,7 +113,11 @@ apptainer build ~/python.sif docker://python:3.11-slim
 # In ~/.reformed-agent/config.yaml
 terminal:
   backend: singularity
-  singularity_image: /home/you/python.sif
+```
+
+```bash
+# In ~/.reformed-agent/.env
+SINGULARITY_IMAGE=/home/you/python.sif
 ```
 
 ### Modal (Serverless Cloud)

@@ -274,15 +274,15 @@ For XML/JSON parsing or complex logic, include helper scripts in `scripts/` — 
 
 #### Referencing bundled scripts from SKILL.md
 
-The agent receives the SKILL.md body as you wrote it, with no variables filled in and no line that gives the skill's folder. Write the script's path in full, as it is after installation:
+The agent receives the SKILL.md body as you wrote it, with no variables filled in and no line that gives the skill's folder. Installed skills live directly under the active profile's `skills/<skill-name>` directory (for the default profile, `~/.reformed-agent/skills/my-skill`; named profiles use their own root):
 
 ```markdown
-To analyse the input, run:
+To analyse the input, run (replacing `<profile-root>` if you use a named profile):
 
-    node ~/.reformed-agent/skills/my-category/my-skill/scripts/analyse.js <input>
+    node ~/.reformed-agent/skills/my-skill/scripts/analyse.js <input>
 ```
 
-The agent can also read a bundled file with the `skill_view` tool. Give it the skill's name and a `file_path` relative to the skill's folder, such as `scripts/analyse.js`.
+Avoid hard-coding a category segment such as `skills/my-category/my-skill`: `reformed skills install my-skill` places the files at `skills/my-skill` under the active profile. The agent can also read a bundled file with the `skill_view` tool. Give it the skill's name and a `file_path` relative to the skill's folder, such as `scripts/analyse.js`.
 
 ### Test It
 
