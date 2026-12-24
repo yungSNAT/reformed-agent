@@ -27,9 +27,24 @@ pub(in crate::attach) fn ok(body: &Value) -> Vec<u8> {
 /// Answers one request with `answer` and returns that request.
 pub(in crate::attach) fn serve(answer: Vec<u8>) -> (SocketAddr, JoinHandle<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    listener.set_nonblocking(true).expect("nonblocking");
     let addr = listener.local_addr().expect("addr");
     let server = thread::spawn(move || {
-        let (mut stream, _) = listener.accept().expect("accept");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut stream = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(
+                        Instant::now() < deadline,
+                        "timed out waiting for health check connection"
+                    );
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(err) => panic!("accept: {err}"),
+            }
+        };
+        stream.set_nonblocking(false).expect("blocking");
         let mut request = String::new();
         let mut reader = BufReader::new(&stream);
         while !request.ends_with("\r\n\r\n") {

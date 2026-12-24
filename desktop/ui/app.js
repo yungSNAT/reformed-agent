@@ -210,13 +210,20 @@ function announce(message) {
   }
 }
 
-function wireCopyButton(button, text, errorEl, report) {
+// `shown` names what the button copies, so that a late answer about something else is dropped.
+function wireCopyButton(button, text, errorEl, report, shown = () => null) {
   const label = button.textContent;
   let timer;
   button.addEventListener("click", async () => {
+    const copying = shown();
+    let copied = true;
     try {
       await navigator.clipboard.writeText(text());
     } catch {
+      copied = false;
+    }
+    if (copying !== shown()) return;
+    if (!copied) {
       errorEl.textContent = COPY_FAILED;
       errorEl.hidden = false;
       return;
@@ -1426,7 +1433,8 @@ async function handleSelectSession(sessionId, returning = false) {
     appState.openingGen = null;
     // A restarted gateway does not keep a chat that has no message.
     const gone = String(err).includes("session_not_found");
-    if (returning && gone && appState.messages.length === 0) {
+    const unsent = ({ role, status }) => role === "user" && status === "failed";
+    if (returning && gone && appState.messages.every(unsent)) {
       await replaceEmptyChat();
       return;
     }
@@ -1462,7 +1470,11 @@ function keepUnsentMessages({ messages }) {
 async function replaceEmptyChat() {
   const { chatSettings } = appState;
   const own = chatSettings?.session?.override;
+  const unsent = { messages: [] };
+  keepUnsentMessages(unsent);
   applySessionHistory(null);
+  appState.messages = unsent.messages;
+  renderTranscript(true);
   appState.chatSettings = chatSettings;
   for (const setting of ["model", "reasoning_effort"]) {
     if (own?.[setting] && (await changeChatSetting(setting, own[setting])) !== "") return;
@@ -1499,6 +1511,7 @@ function showUnsentMessage(sessionId, text, reason) {
 
 // What a command answers when the connection closes under it (`RpcError::Closed` in the app).
 const CONNECTION_CLOSED = "The connection to the gateway closed.";
+const UNCONFIRMED = "The gateway did not confirm that it arrived.";
 
 async function handleSendMessage(event) {
   event.preventDefault();
@@ -1547,11 +1560,17 @@ async function handleSendMessage(event) {
   renderTranscript(true);
   syncChatSettings();
 
+  // The chat of a message that the gateway may hold.
+  let sentTo = null;
   try {
     const ack = await invokeCommand("send_message", {
       sessionId: targetSessionId,
       text,
     });
+    if (ack.status === "unconfirmed") {
+      sentTo = ack.session_id;
+      throw new Error(UNCONFIRMED);
+    }
     optimisticMsg.id = `user-${ack.submission_id}`;
     if (claimPendingSend(sendContext)) {
       appState.activeSessionId = ack.session_id;
@@ -1584,18 +1603,28 @@ async function handleSendMessage(event) {
     // Whilst another chat opens, the message box already belongs to that chat.
     const here = claimPendingSend(sendContext) && !openingChat();
     // The page may hear of the failed send before it hears that the connection closed.
-    if (here && String(err) === CONNECTION_CLOSED) optimisticMsg.status = "failed";
+    if (here && (sentTo || String(err) === CONNECTION_CLOSED)) optimisticMsg.status = "failed";
     const stillHere = here && optimisticMsg.status !== "failed";
-    // A lost connection leaves the message in the chat, marked as failed.
+    // A message that may have arrived stays in the chat, marked as failed.
     const kept =
       optimisticMsg.status === "failed" &&
       appState.messages.some(({ id }) => id === optimisticMsg.id);
     if (!stillHere && !kept) {
       appState.messages = appState.messages.filter((msg) => msg !== optimisticMsg);
       renderTranscript();
-      showUnsentMessage(targetSessionId, text, String(err));
+      showUnsentMessage(targetSessionId, text, sentTo ? UNCONFIRMED : String(err));
     }
-    if (kept) renderTranscript();
+    if (kept) {
+      // A first message made its chat; reopen it if reconnect already passed by.
+      const created = appState.activeSessionId === null && sentTo;
+      appState.activeSessionId ??= sentTo;
+      renderTranscript();
+      if (created && appState.gatewayConnected) {
+        if (here) void loadChatSettings();
+        else void handleSelectSession(sentTo, true);
+        void refreshSessions();
+      }
+    }
     if (stillHere) {
       if (inputEl && !inputEl.value) {
         const idx = appState.messages.indexOf(optimisticMsg);
@@ -2231,10 +2260,12 @@ function wireEvents() {
     document.getElementById("link-error"),
     (text) => {
       linkStatus.textContent = text;
-    }
+    },
+    () => appState.linkDialogGen
   );
   document.getElementById("link-cancel-btn").addEventListener("click", () => linkDialog.close());
   linkDialog.addEventListener("close", () => {
+    appState.linkDialogGen += 1;
     // The browser returns focus to the link, unless the link was drawn again meanwhile.
     if (document.activeElement === document.body) {
       document.getElementById("main-content").focus({ preventScroll: true });

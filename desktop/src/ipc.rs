@@ -267,7 +267,13 @@ pub async fn send_message<R: Runtime>(
             reply = Ok(ack);
         }
     }
-    let reply = reply.map_err(|err| err.to_string())?;
+    let reply = match reply {
+        Ok(ack) => ack,
+        // Refused, so the page offers the text again.
+        Err(err @ RpcError::Rpc { .. }) => return Err(err.to_string()),
+        // The gateway may hold the message, so the page keeps it in the chat it was sent to.
+        Err(_) => json!({ "status": sessions::UNCONFIRMED }),
+    };
     Ok(sessions::parse_submit_ack(sid, submission_id, &reply))
 }
 

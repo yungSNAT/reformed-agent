@@ -317,10 +317,6 @@ fn mock_builder_validates_disconnected_and_malformed_ipc_inputs() {
         ("load_session_history", json!({ "sessionId": "s1" })),
         ("load_session_history", json!({})),
         ("send_message", json!({ "text": "   " })),
-        (
-            "send_message",
-            json!({ "text": "x".repeat(MAX_INPUT_BYTES + 1) }),
-        ),
         ("send_message", json!({ "text": "hi" })),
         ("cancel_turn", json!({ "sessionId": "" })),
         ("cancel_turn", json!({ "sessionId": "s1" })),
@@ -328,6 +324,29 @@ fn mock_builder_validates_disconnected_and_malformed_ipc_inputs() {
     for (cmd, body) in invalid_calls {
         assert!(invoke_raw(&webview, cmd, body).is_err(), "{cmd} must fail");
     }
+
+    let too_long = invoke_raw(
+        &webview,
+        "send_message",
+        json!({ "text": "x".repeat(MAX_INPUT_BYTES + 1) }),
+    )
+    .expect_err("oversized message must be rejected before checking connection")
+    .to_string();
+    assert!(
+        too_long.contains("This message is too long to send."),
+        "{too_long}"
+    );
+    let at_limit = invoke_raw(
+        &webview,
+        "send_message",
+        json!({ "text": "x".repeat(MAX_INPUT_BYTES) }),
+    )
+    .expect_err("disconnected webview still refuses a message at the limit")
+    .to_string();
+    assert!(
+        at_limit.contains("The app is not connected to a gateway."),
+        "{at_limit}"
+    );
 
     let raw_req = InvokeRequest {
         cmd: "list_sessions".to_owned(),

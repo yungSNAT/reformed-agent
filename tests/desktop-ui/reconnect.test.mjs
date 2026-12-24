@@ -11,6 +11,9 @@ const newest = () => ({
   sessions: [session("newest")], active_session: history("newest", [message("n", "Newest")]),
 });
 const drop = (emit) => emit(stream, { kind: "gateway_disconnected", reason: "closed" });
+const unconfirmed = (session_id) => ({
+  session_id, submission_id: "sub", admission_id: null, status: "unconfirmed",
+});
 
 // Opens the older chat of 2, as a person does.
 async function openOlder(t, commands = {}) {
@@ -202,10 +205,13 @@ test("text typed before the first connection is not moved to another chat", asyn
   assert.equal(get("chat-input").value, "early draft");
 });
 
-for (const [arrived, failsFirst] of [[false, false], [false, true], [true, false], [true, true]]) {
+for (const [arrived, failsFirst, answer] of [
+  [false, false, "an error"], [false, true, "an error"], [true, false, "an error"], [true, true, "an error"],
+  [false, false, "no answer"], [false, true, "no answer"], [true, false, "no answer"], [true, true, "no answer"],
+]) {
   const what = arrived ? "is shown once" : "stays in the chat";
   const order = failsFirst ? "before" : "after";
-  test(`a message that ${arrived ? "arrived" : "was lost"} and failed ${order} the drop ${what}`, async (t) => {
+  test(`a message that ${arrived ? "arrived" : "was lost"} with ${answer} ${order} the drop ${what}`, async (t) => {
     const sending = Promise.withResolvers();
     const { emit, get, loads } = await openOlder(t, {
       list_sessions: () => ({ sessions: [session("older")], next_offset: null }),
@@ -223,7 +229,8 @@ for (const [arrived, failsFirst] of [[false, false], [false, true], [true, false
     get("chat-input").value = "on its way";
     get("chat-send-btn").click();
     if (!failsFirst) drop(emit);
-    sending.reject("The connection to the gateway closed.");
+    if (answer === "no answer") sending.resolve(unconfirmed("older"));
+    else sending.reject("The connection to the gateway closed.");
     await settle();
     assert.equal(get("chat-input").value, "");
     if (failsFirst) drop(emit);
@@ -265,6 +272,126 @@ for (const arrived of [false, true]) {
     assert.equal(label, !arrived);
   });
 }
+
+// Sends the first message of a new chat, and loses the connection before the gateway answers.
+async function loseFirstMessage(t, failsFirst, load) {
+  const sending = Promise.withResolvers();
+  const desktop = await openDesktop(t, {
+    list_sessions: () => ({ sessions: [session("made")], next_offset: null }),
+    load_session_history: load,
+    send_message: ({ text }) => (text === "first words" ? sending.promise : new Promise(() => {})),
+  });
+  const { emit, get } = desktop;
+  emit(attached, outcome({ sessions: [], active_session: null }));
+  await settle();
+  get("chat-input").value = "first words";
+  get("chat-send-btn").click();
+  if (!failsFirst) drop(emit);
+  sending.resolve(unconfirmed("made"));
+  await settle();
+  if (failsFirst) drop(emit);
+  assert.equal(get("chat-input").value, "");
+  assert.match(get("chat-transcript").textContent, /May not have been sent.*first words/);
+  emit(attached, outcome(newest()));
+  await settle();
+  assert.deepEqual(desktop.calls("load_session_history"), [{ sessionId: "made" }]);
+  return desktop;
+}
+
+for (const failsFirst of [false, true]) {
+  const order = failsFirst ? "before" : "after";
+  test(`a first message with no answer ${order} the drop opens its chat and shows the reply`, async (t) => {
+    const { emit, get } = await loseFirstMessage(t, failsFirst, () => ({
+      ...history("made", [{ ...message("u", "first words"), role: "user" }]), running: true,
+    }));
+    emit(stream, {
+      kind: "message_delta", session_id: "made", message_id: "r", seq: null, delta: "On it", blocks: [],
+    });
+    const transcript = get("chat-transcript").textContent;
+    assert.match(transcript, /first words.*On it/);
+    assert.doesNotMatch(transcript, /May not have been sent/);
+    assert.equal(transcript.match(/first words/g).length, 1);
+  });
+
+  test(`a first message with no answer ${order} the drop stays when the gateway lost its chat`, async (t) => {
+    const { calls, get } = await loseFirstMessage(t, failsFirst, () => { throw "session_not_found"; });
+    assert.equal(get("workspace-heading").textContent, "New chat");
+    assert.match(get("chat-transcript").textContent, /May not have been sent.*first words/);
+    assert.equal(get("chat-error").hidden, true);
+    // The lost chat is not used again.
+    get("chat-input").value = "again";
+    get("chat-send-btn").click();
+    assert.deepEqual(calls("send_message").at(-1), { sessionId: null, text: "again" });
+  });
+}
+
+test("a first message whose chat reconnects before no answer still opens it", async (t) => {
+  const sending = Promise.withResolvers();
+  const desktop = await openDesktop(t, {
+    list_sessions: () => ({ sessions: [session("made")], next_offset: null }),
+    load_session_history: () => ({
+      ...history("made", [{ ...message("u", "first words"), role: "user" }]), running: true,
+    }),
+    send_message: () => sending.promise,
+  });
+  const { emit, get } = desktop;
+  emit(attached, outcome({ sessions: [], active_session: null }));
+  await settle();
+  get("chat-input").value = "first words";
+  get("chat-send-btn").click();
+  drop(emit);
+  emit(attached, outcome(newest()));
+  await settle();
+  sending.resolve(unconfirmed("made"));
+  await settle();
+  assert.deepEqual(desktop.calls("load_session_history"), [{ sessionId: "made" }]);
+  emit(stream, {
+    kind: "message_delta", session_id: "made", message_id: "r", seq: null, delta: "On it", blocks: [],
+  });
+  const transcript = get("chat-transcript").textContent;
+  assert.match(transcript, /first words.*On it/);
+  assert.doesNotMatch(transcript, /May not have been sent/);
+});
+
+test("a message with no answer on a working connection is not offered again", async (t) => {
+  const answers = [];
+  const { calls, emit, get } = await openDesktop(t, {
+    list_sessions: () => ({ sessions: [session("made")], next_offset: null }),
+    send_message: () => {
+      answers.push(Promise.withResolvers());
+      return answers.at(-1).promise;
+    },
+  });
+  const send = (text) => {
+    get("chat-input").value = text;
+    get("chat-send-btn").click();
+  };
+  emit(attached, outcome({ sessions: [session("newest")], active_session: null }));
+  await settle();
+  send("first words");
+  // Text typed whilst the message is on its way is left alone.
+  get("chat-input").value = "next thought";
+  answers[0].resolve(unconfirmed("made"));
+  await settle();
+  assert.equal(get("chat-input").value, "next thought");
+  assert.equal(get("chat-error").hidden, true);
+  assert.match(get("chat-transcript").textContent, /May not have been sent.*first words/);
+
+  // The next message goes to the chat that the first one made.
+  send("second");
+  assert.deepEqual(calls("send_message").at(-1), { sessionId: "made", text: "second" });
+
+  // Someone who left the chat meanwhile still learns of it.
+  get("new-chat-btn").click();
+  answers[1].resolve(unconfirmed("made"));
+  await settle();
+  assert.equal(get("workspace-heading").textContent, "New chat");
+  assert.equal(get("chat-transcript").children.length, 0);
+  assert.match(
+    get("unsent-messages").textContent,
+    /may not have been sent\. The gateway did not confirm that it arrived\.second/
+  );
+});
 
 test("a failed Connect does not lose the chat either", async (t) => {
   let read = () => standby;

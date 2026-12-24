@@ -40,12 +40,34 @@ fn home_with_socket(mode: u32) -> (TempDir, PathBuf, UnixListener) {
     (temp, home, listener)
 }
 
+/// Accepts one connection within a bounded wait so a failed caller does not hang tests.
+fn accept_within(listener: &UnixListener) -> std::os::unix::net::UnixStream {
+    listener.set_nonblocking(true).expect("nonblocking");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                stream.set_nonblocking(false).expect("blocking");
+                return stream;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "timed out waiting for unix socket connection"
+                );
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(err) => panic!("accept: {err}"),
+        }
+    }
+}
+
 /// Answers one request per raw reply in order, returning the parsed requests.
 fn serve(listener: UnixListener, replies: Vec<Vec<u8>>) -> JoinHandle<Vec<Value>> {
     thread::spawn(move || {
         let mut requests = Vec::new();
         for reply in replies {
-            let (stream, _) = listener.accept().expect("accept");
+            let stream = accept_within(&listener);
             let mut line = String::new();
             BufReader::new(&stream)
                 .read_line(&mut line)
@@ -264,7 +286,7 @@ async fn assert_disconnected_request(read_first_byte: bool) {
 fn a_trickle_of_bytes_cannot_extend_the_control_deadline() {
     let (_temp, home, listener) = home_with_socket(0o600);
     let server = thread::spawn(move || {
-        let (mut stream, _) = listener.accept().expect("accept");
+        let mut stream = accept_within(&listener);
         let mut request = String::new();
         BufReader::new(&stream)
             .read_line(&mut request)
@@ -287,8 +309,8 @@ fn a_gateway_that_never_answers_times_out() {
     let (_temp, home, listener) = home_with_socket(0o600);
     let (release, released) = mpsc::channel::<()>();
     let server = thread::spawn(move || {
-        let held = listener.accept().expect("accept");
-        let _ = released.recv();
+        let held = accept_within(&listener);
+        let _ = released.recv_timeout(Duration::from_secs(10));
         drop(held);
     });
     let err = resolve(&home).expect_err("silent gateway");

@@ -165,6 +165,26 @@ test("the link window copies the address and reports it inside the window", asyn
   assert.equal(get("link-status").textContent, "");
 });
 
+test("a late copy of an earlier address leaves the next link window alone", async (t) => {
+  const answers = [Promise.withResolvers(), Promise.withResolvers()];
+  const queue = [...answers];
+  const { get, press, showLink } = await open(t, {
+    messages: [linked()], clipboard: { writeText: () => queue.shift().promise },
+  });
+  for (const _ of answers) {
+    showLink();
+    await press(get("link-copy-btn"));
+    get("link-cancel-btn").click();
+  }
+  showLink();
+  answers[0].resolve();
+  answers[1].reject(new Error("refused"));
+  await settle();
+  assert.equal(get("link-copy-btn").textContent, "Copy address");
+  assert.equal(get("link-status").textContent, "");
+  assert.equal(get("link-error").hidden, true);
+});
+
 test("a web view without a clipboard reports the failure where the button is", async (t) => {
   const { buttons, get, press, showLink } = await open(t, { messages: [linked()], clipboard: null });
   showLink();

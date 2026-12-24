@@ -297,6 +297,10 @@ button {
   color: var(--text);
 }
 
+#main-content:has(#gateway-notice:not([hidden])) .onboarding-banner:not(#gateway-notice) :focus-visible {
+  outline-color: var(--frame);
+}
+
 .onboarding-copy {
   flex: 1 1 280px;
   min-width: 0;

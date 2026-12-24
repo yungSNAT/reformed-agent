@@ -335,11 +335,22 @@ fn send_unanswered(
     tauri::WebviewWindow<tauri::test::MockRuntime>,
     Result<SendMessageAck, String>,
 ) {
+    send_unanswered_with_mode(home, faults, true)
+}
+
+fn send_unanswered_with_mode(
+    home: &Path,
+    faults: MockFaults,
+    ticket_mode: bool,
+) -> (
+    tauri::WebviewWindow<tauri::test::MockRuntime>,
+    Result<SendMessageAck, String>,
+) {
     let faults = MockFaults {
         ignore_submit: true,
         ..faults
     };
-    let server = BlockingMockGateway::start(None, SetupMode::Ready, faults, true);
+    let server = BlockingMockGateway::start(None, SetupMode::Ready, faults, ticket_mode);
     let webview = attached_app(home, &server);
     let sent = tauri::async_runtime::block_on(async {
         let target = resolve_loopback_target(&server.url).expect("loopback");
@@ -396,8 +407,10 @@ fn a_message_the_gateway_does_not_accept_in_time_can_be_dismissed() {
             ..MockFaults::default()
         };
         let (webview, sent) = send_unanswered(home.path(), faults);
-        let error = sent.expect_err("the gateway stays silent");
-        assert!(error.contains("did not answer in time"), "{error}");
+        // An error would put the text back in the box, and it could be sent twice.
+        let sent = sent.expect("the gateway may hold the message");
+        assert_eq!(sent.status, "unconfirmed");
+        assert_eq!(sent.session_id, SEEDED_SESSION);
 
         // Only the next connection can ask about a message sent on one that closed.
         let view = notice(&webview);
@@ -408,4 +421,18 @@ fn a_message_the_gateway_does_not_accept_in_time_can_be_dismissed() {
             assert!(!home.path().join(SHARED_RECORD).exists());
         }
     }
+}
+
+#[test]
+fn a_shared_token_gateway_does_not_probe_an_unanswered_submit() {
+    let home = TempDir::new().expect("tempdir");
+    let faults = MockFaults {
+        submitted: Some("started"),
+        ..MockFaults::default()
+    };
+    let (webview, sent) = send_unanswered_with_mode(home.path(), faults, false);
+    let sent = sent.expect("the gateway may hold the message");
+    assert_eq!(sent.status, "unconfirmed");
+    assert_eq!(sent.admission_id, None);
+    assert!(notice(&webview).lines.is_empty());
 }

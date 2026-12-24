@@ -4,10 +4,16 @@ use std::io;
 use std::os::windows::io::{AsHandle, AsRawHandle};
 use std::ptr;
 
+use windows_sys::core::PCWSTR;
+use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    MessageBoxW, MB_ICONERROR, MB_OK, MB_SETFOREGROUND,
+    MessageBoxW, MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MESSAGEBOX_RESULT, MESSAGEBOX_STYLE,
 };
+
+/// The type of `MessageBoxW`.
+type MessageBox =
+    unsafe extern "system" fn(HWND, PCWSTR, PCWSTR, MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT;
 
 /// Lets this process print in the terminal that started it, when there is one.
 ///
@@ -23,14 +29,20 @@ pub fn attach_parent_console() {
 /// Otherwise returns at once, so that the caller can print the message.
 pub fn show_error_without_console(title: &str, message: &str) {
     attach_parent_console();
-    if can_write(&io::stderr()) {
+    show_unless(can_write(&io::stderr()), title, message, MessageBoxW);
+}
+
+/// Shows the message with `show` unless the caller can print it. A test passes its own `show`,
+/// because a message box waits for someone to close it.
+fn show_unless(can_print: bool, title: &str, message: &str, show: MessageBox) {
+    if can_print {
         return;
     }
     let (title, message) = (wide(title), wide(message));
     // SAFETY: both strings end in NUL and outlive the call. A null owner window is allowed.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     unsafe {
-        MessageBoxW(
+        show(
             ptr::null_mut(),
             message.as_ptr(),
             title.as_ptr(),
@@ -51,6 +63,8 @@ fn wide(text: &str) -> Vec<u16> {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
     use super::*;
 
     #[test]
@@ -58,6 +72,33 @@ mod tests {
         // A message box would wait here for someone to close it.
         show_error_without_console("Test", "Not shown");
         assert!(can_write(&io::stderr()), "the test runner reads stderr");
+    }
+
+    #[test]
+    fn without_a_readable_stderr_a_message_box_shows_the_error() {
+        thread_local! {
+            static SHOWN: RefCell<Vec<(u16, u16, MESSAGEBOX_STYLE)>> =
+                const { RefCell::new(Vec::new()) };
+        }
+        unsafe extern "system" fn record(
+            owner: HWND,
+            message: PCWSTR,
+            title: PCWSTR,
+            style: MESSAGEBOX_STYLE,
+        ) -> MESSAGEBOX_RESULT {
+            assert!(owner.is_null(), "message box has no owner window");
+            // SAFETY: `show_unless` passes valid, non-null, aligned NUL-terminated
+            // UTF-16 pointers that remain live for the duration of this call.
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+            let first = unsafe { (*title, *message, style) };
+            SHOWN.with_borrow_mut(|shown| shown.push(first));
+            0
+        }
+        SHOWN.with_borrow_mut(Vec::clear);
+        show_unless(true, "Title", "Printed", record);
+        show_unless(false, "Title", "Message", record);
+        let style = MB_OK | MB_ICONERROR | MB_SETFOREGROUND;
+        assert_eq!(SHOWN.take(), [(u16::from(b'T'), u16::from(b'M'), style)]);
     }
 
     #[test]

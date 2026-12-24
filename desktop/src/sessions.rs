@@ -91,12 +91,16 @@ pub struct SessionHistory {
     pub running: bool,
 }
 
+/// The status of a message whose arrival the gateway did not confirm.
+pub(crate) const UNCONFIRMED: &str = "unconfirmed";
+
 /// Receipt returned by `send_message`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SendMessageAck {
     pub session_id: String,
     pub submission_id: String,
     pub admission_id: Option<String>,
+    /// The gateway's own status, or `unconfirmed`.
     pub status: String,
 }
 

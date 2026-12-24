@@ -29,6 +29,12 @@ fn test_token() -> GatewayToken {
         .expect("synthetic test token must validate")
 }
 
+async fn recv_within(events: &mut tokio::sync::mpsc::Receiver<RpcEvent>) -> Option<RpcEvent> {
+    tokio::time::timeout(Duration::from_secs(10), events.recv())
+        .await
+        .expect("timed out waiting for rpc event")
+}
+
 #[tokio::test]
 async fn connects_authenticates_and_multiplexes_rpc_requests() {
     let token_str = "0123456789abcdef0123456789abcdef".to_owned();
@@ -69,7 +75,7 @@ async fn connects_authenticates_and_multiplexes_rpc_requests() {
 
     client.close();
     assert!(matches!(
-        events.recv().await,
+        recv_within(&mut events).await,
         Some(RpcEvent::Disconnected { .. })
     ));
     assert_eq!(
@@ -100,7 +106,7 @@ async fn streams_assistant_turn_notifications_in_order() {
 
     let mut seen_kinds = Vec::new();
     for _ in 0..5 {
-        let Some(RpcEvent::Notification(note)) = events.recv().await else {
+        let Some(RpcEvent::Notification(note)) = recv_within(&mut events).await else {
             panic!("expected streamed gateway notification");
         };
         seen_kinds.push(note.kind);
@@ -240,7 +246,9 @@ async fn enforces_frame_size_and_binary_frame_rejection() {
     let (_client, mut over_events, _) = RpcClient::connect(&over_tgt, None, small_cfg)
         .await
         .expect("ready frame fits within 512 bytes");
-    let disc = over_events.recv().await.expect("disconnect event");
+    let disc = recv_within(&mut over_events)
+        .await
+        .expect("disconnect event");
     assert!(matches!(disc, RpcEvent::Disconnected { reason } if reason.contains("too large")));
 
     let srv = MockGateway::start(MockBehavior::Standard, None, SetupMode::Ready, false).await;
@@ -256,7 +264,7 @@ async fn enforces_frame_size_and_binary_frame_rejection() {
         binary_err,
         RpcError::Protocol("it is not in the expected form")
     ));
-    let _ = events.recv().await;
+    let _ = recv_within(&mut events).await;
 }
 
 #[tokio::test]
@@ -289,7 +297,7 @@ async fn enforces_pending_limit_pruning_and_request_timeout() {
     // Immediately reuse the slot while slow_task's entry is still in `pending` with a closed waiter.
     let _ = client.request::<Value>("setup.status", Value::Null).await;
     client.close();
-    let _ = events.recv().await;
+    let _ = recv_within(&mut events).await;
 }
 
 #[tokio::test]
@@ -321,7 +329,7 @@ async fn handles_refused_port_close_frame_dropped_socket_and_ws_mapping() {
         Err(RpcError::Closed)
     );
     assert!(matches!(
-        ev_drop.recv().await,
+        recv_within(&mut ev_drop).await,
         Some(RpcEvent::Disconnected { .. })
     ));
 
@@ -335,7 +343,7 @@ async fn handles_refused_port_close_frame_dropped_socket_and_ws_mapping() {
         Err(RpcError::Closed)
     );
     assert!(matches!(
-        ev_close.recv().await,
+        recv_within(&mut ev_close).await,
         Some(RpcEvent::Disconnected { .. })
     ));
 
@@ -388,7 +396,7 @@ async fn connects_to_shared_token_mode_gateway() {
         Err(RpcError::Rpc { code: 4000, .. })
     ));
     shared_client.close();
-    let _ = shared_events.recv().await;
+    let _ = recv_within(&mut shared_events).await;
 }
 
 #[tokio::test]
@@ -420,5 +428,5 @@ async fn connects_to_ticket_mode_gateway_and_rejects_query_token() {
     assert!(ticket_client.has_session_authority());
     assert_eq!(ticket_client.protocol_name(), "hermes-gateway-v1");
     ticket_client.close();
-    let _ = ticket_events.recv().await;
+    let _ = recv_within(&mut ticket_events).await;
 }

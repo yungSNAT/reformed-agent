@@ -81,8 +81,17 @@ test("the stylesheet marks fields that are off, cut names and separate tool call
   const [gateway, setup] = [get("gateway-notice"), get("onboarding-banner")];
   gateway.hidden = setup.hidden = false;
   assert.notEqual(style(setup).backgroundColor, style(gateway).backgroundColor);
+  // Focus must show on the background that its notice has.
+  const outline = (notice) => {
+    const control = notice.querySelector("button, [tabindex]");
+    control.focus();
+    return style(control).outlineColor;
+  };
+  const strong = outline(gateway);
+  assert.notEqual(outline(setup), strong);
   gateway.hidden = true;
   assert.equal(style(setup).backgroundColor, style(gateway).backgroundColor);
+  assert.equal(outline(setup), strong);
 
   const reason = style(get("gateway-reason"));
   assert.equal(reason.overflowWrap, "anywhere");
