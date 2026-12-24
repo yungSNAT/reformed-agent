@@ -400,10 +400,7 @@ impl CodeIndex {
 }
 
 fn open_workspace(path: &Path) -> Option<PinnedDir> {
-    let PinnedDirOpen::Opened(root) = PinnedDir::open_existing_checked(path) else {
-        return None;
-    };
-    Some(root)
+    PinnedDir::open_tree(path).ok().flatten()
 }
 
 /// Reopen each component from the pinned workspace, never through a replaceable parent path.

@@ -220,6 +220,23 @@ fn replacing_the_workspace_with_a_link_cannot_retarget_a_refresh() {
 
 #[cfg(unix)]
 #[test]
+fn a_workspace_below_a_folder_that_cannot_be_listed_is_indexed() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let (tmp, root, _, _) = repo_with_outside_source("lib.rs", "fn outside() {}\n");
+    fs::write(root.join("lib.rs"), "fn inside() {}\n").unwrap();
+    let mode = |bits| fs::set_permissions(tmp.path(), fs::Permissions::from_mode(bits)).unwrap();
+    mode(0o311);
+    let mut index = CodeIndex::new(&root, CodeIndexConfig::default());
+    let indexed = index.refresh_full().files_indexed;
+    index.refresh_paths([PathBuf::from("lib.rs")]);
+    mode(0o700);
+    assert_eq!(indexed, 1);
+    assert_eq!(index.find_references("inside", 4).len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
 fn refresh_paths_refuses_symlink_escaping_workspace() {
     let (_tmp, root, outside, target) =
         repo_with_outside_source("escape.rs", "pub fn escape_fn() {}\n");
