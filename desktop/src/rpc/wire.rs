@@ -53,7 +53,7 @@ pub fn resolve_loopback_target(raw: &str) -> Result<LoopbackTarget, RpcError> {
         .map_err(|err| RpcError::InvalidEndpoint(err.to_string()))?;
     if !matches!(validated.scheme.as_str(), "ws" | "http") {
         return Err(RpcError::InvalidEndpoint(
-            "loopback WebSocket requires ws:// or http:// scheme".to_owned(),
+            "The gateway address must start with ws:// or http://.".to_owned(),
         ));
     }
     let ip = if validated.host == "[::1]" {
@@ -140,7 +140,7 @@ pub fn encode_request(id: u64, method: &str, params: Value) -> String {
 
 /// Parses one text frame as either a JSON-RPC reply or a gateway `event` notification.
 pub fn parse_frame(text: &str) -> Result<RpcFrame, RpcError> {
-    let malformed = || RpcError::Protocol("malformed JSON-RPC frame");
+    let malformed = || RpcError::Protocol("it is not in the expected form");
     let wire: WireFrame = serde_json::from_str(text).map_err(|_| malformed())?;
     match (wire.id, wire.method.as_deref()) {
         (Some(id), None) => {

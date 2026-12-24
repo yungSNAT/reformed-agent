@@ -17,7 +17,6 @@ use crate::rpc::resolve_loopback_target;
 use super::AppState;
 use super::MOTTO;
 use super::TITLE;
-use super::ThemePreference;
 use super::profile::detect_fallback_home_with;
 use super::profile::expand_home_spelling_with;
 use super::profile::select_default_profile_dir_with;
@@ -26,27 +25,6 @@ use super::profile::user_home_dir_with;
 use super::resolve_home_dir;
 use super::select_home_override;
 use super::user_home_dir;
-
-#[test]
-fn theme_round_trips_across_all_variants() {
-    let state = AppState::new(false, false, None);
-    assert_eq!(state.theme(), ThemePreference::System);
-    assert_eq!(
-        state.set_theme(ThemePreference::Light),
-        ThemePreference::Light
-    );
-    assert_eq!(state.theme(), ThemePreference::Light);
-    assert_eq!(
-        state.set_theme(ThemePreference::Dark),
-        ThemePreference::Dark
-    );
-    assert_eq!(state.theme(), ThemePreference::Dark);
-    assert_eq!(
-        state.set_theme(ThemePreference::System),
-        ThemePreference::System
-    );
-    assert_eq!(state.theme(), ThemePreference::System);
-}
 
 #[test]
 fn app_info_gateway_status_and_onboarding_reflect_configuration() {

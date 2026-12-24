@@ -1,6 +1,10 @@
 //! Thin binary entrypoint: parses CLI flags before Tauri initializes GTK or WebView2.
 
+// Without this, Windows opens a console beside the window, and closing it ends the app.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use std::env;
+use std::fmt;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -25,12 +29,14 @@ fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().collect();
     let (state, _lock) = match prepare_launch(&args, env_home, fallback_home) {
         Ok(LaunchPlan::DisplayAndExit(output)) => {
+            #[cfg(windows)]
+            hermes_config::windows_app::attach_parent_console();
             print!("{output}");
             return ExitCode::SUCCESS;
         }
         Ok(LaunchPlan::Launch { state, lock }) => (state, lock),
         Err(err) => {
-            eprintln!("{err}");
+            report(&err);
             return ExitCode::from(err.exit_code());
         }
     };
@@ -44,7 +50,7 @@ fn main() -> ExitCode {
     {
         Ok(app) => app,
         Err(err) => {
-            eprintln!("Couldn't open the window: {err}");
+            report(&format_args!("Couldn't open the window: {err}"));
             return ExitCode::FAILURE;
         }
     };
@@ -55,4 +61,14 @@ fn main() -> ExitCode {
         }
     });
     ExitCode::SUCCESS
+}
+
+/// Says why the app did not start: in a message box when no terminal or program reads stderr.
+fn report(problem: &dyn fmt::Display) {
+    #[cfg(windows)]
+    hermes_config::windows_app::show_error_without_console(
+        "Reformed Agent Desktop",
+        &problem.to_string(),
+    );
+    eprintln!("{problem}");
 }
