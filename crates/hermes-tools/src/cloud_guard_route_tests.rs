@@ -101,7 +101,7 @@ fn live_speech() -> BoxFuture<'static, Reply> {
 async fn transcribe(provider: &str) -> Reply {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("note.wav");
-    std::fs::write(&file, b"private").unwrap();
+    tokio::fs::write(&file, b"private").await.unwrap();
     TranscriptionHandler
         .execute(json!({"audio_path": file, "provider": provider}))
         .await
