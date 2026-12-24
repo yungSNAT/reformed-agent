@@ -1241,11 +1241,11 @@ mod tests {
         let policy = test_media_policy(&fake_home, &hermes_home, vec![fake_home.clone()]);
 
         for path in [&link, &linked_out] {
+            let label = path.display();
             assert!(
                 validate_media_delivery_path_with_policy(&path.to_string_lossy(), &policy)
                     .is_none(),
-                "{}",
-                path.display()
+                "{label}"
             );
         }
     }
@@ -1275,13 +1275,13 @@ mod tests {
                 ("report.pdf", true),
             ] {
                 let path = home.join(file);
+                let label = path.display();
                 std::fs::create_dir_all(path.parent().unwrap()).unwrap();
                 std::fs::write(&path, b"fixture").unwrap();
                 assert_eq!(
                     validate_media_delivery_path_with_policy(&path.to_string_lossy(), &policy),
                     delivered.then(|| std::fs::canonicalize(&path).unwrap()),
-                    "{}",
-                    path.display()
+                    "{label}"
                 );
             }
         }
