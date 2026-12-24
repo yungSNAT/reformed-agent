@@ -54,13 +54,8 @@ pub mod webhook_delivery;
 #[cfg(test)]
 mod isolated_test_profile;
 
-// Windows known folders ignore HOME. Keep test discovery and restores inside the fixture.
 #[cfg(all(test, windows))]
-fn account_home() -> Option<std::path::PathBuf> {
-    std::env::var_os("HOME")
-        .filter(|home| !home.is_empty())
-        .map(std::path::PathBuf::from)
-}
+use isolated_test_profile::{account_home, account_homes};
 
 // Sign-in, backup and import use the home the memory providers read, which the file-write guard
 // also protects.
@@ -70,11 +65,6 @@ fn account_home() -> Option<std::path::PathBuf> {
 }
 
 // The homes to look in for another tool's files, the selected one first.
-#[cfg(all(test, windows))]
-fn account_homes() -> Vec<std::path::PathBuf> {
-    account_home().into_iter().collect()
-}
-
 #[cfg(not(all(test, windows)))]
 fn account_homes() -> Vec<std::path::PathBuf> {
     hermes_config::paths::account_home_dirs()
