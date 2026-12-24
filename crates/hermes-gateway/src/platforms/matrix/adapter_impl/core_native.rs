@@ -125,13 +125,15 @@ impl MatrixAdapter {
 
         let status = response.status();
         let headers = response.headers().clone();
-        let bytes = response.bytes().await.map_err(|e| {
-            GatewayError::ConnectionFailed(format!(
-                "Matrix native decrypt {operation} read response failed: {e}"
-            ))
-        })?;
+        let bytes = read_bounded_bytes(response, MATRIX_RPC_BODY_MAX_BYTES)
+            .await
+            .map_err(|e| {
+                GatewayError::ConnectionFailed(format!(
+                    "Matrix native decrypt {operation} read response failed: {e}"
+                ))
+            })?;
 
-        let mut response = http::Response::new(bytes.to_vec());
+        let mut response = http::Response::new(bytes);
         *response.status_mut() = status;
         *response.headers_mut() = headers;
         Ok(response)
@@ -203,14 +205,13 @@ impl MatrixAdapter {
 
         if !resp.status().is_success() {
             let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
+            let body = read_bounded_text(resp, MATRIX_ERROR_BODY_MAX_BYTES).await;
             return Err(GatewayError::ConnectionFailed(format!(
                 "Matrix whoami error ({status}): {body}"
             )));
         }
 
-        let body: serde_json::Value = resp
-            .json()
+        let body: serde_json::Value = read_bounded_json(resp, MATRIX_JSON_BODY_MAX_BYTES)
             .await
             .map_err(|e| GatewayError::ConnectionFailed(format!("Matrix whoami parse: {e}")))?;
 

@@ -106,12 +106,19 @@ impl SessionPersistence {
         })
     }
 
-    /// Whether active history contains a user or assistant message. Check even the rows
-    /// after a match so a failed load still prevents a cold resume from subscribing.
+    /// Whether active history contains a user or assistant message.
     pub fn has_chat_messages(&self, session_id: &str) -> Result<bool, AgentError> {
-        let mut found = false;
+        self.chat_message_count(session_id).map(|count| count != 0)
+    }
+
+    /// Count visible messages without projecting their contents. Validate hidden rows too
+    /// so a failed load still prevents a cold resume from subscribing.
+    pub fn chat_message_count(&self, session_id: &str) -> Result<usize, AgentError> {
+        let mut count = 0;
         self.visit_session_rows(session_id, |role, row| {
-            found |= matches!(role, MessageRole::User | MessageRole::Assistant);
+            if matches!(role, MessageRole::User | MessageRole::Assistant) {
+                count += 1;
+            }
             // Validate nullable text in place. On failure use the loader's conversion
             // for the same column name, index and SQLite error.
             for column in 1..6 {
@@ -121,7 +128,7 @@ impl SessionPersistence {
             }
             Ok(())
         })?;
-        Ok(found)
+        Ok(count)
     }
 
     pub(super) fn visit_session_rows(
@@ -270,5 +277,14 @@ mod tests {
             vec![Message::system("sys"), Message::assistant("yo")],
         );
         assert!(store.has_chat_messages("assistant-only").unwrap());
+        persist(
+            "mixed",
+            vec![
+                Message::user("one"),
+                Message::system("hidden"),
+                Message::assistant("two"),
+            ],
+        );
+        assert_eq!(store.chat_message_count("mixed").unwrap(), 2);
     }
 }
