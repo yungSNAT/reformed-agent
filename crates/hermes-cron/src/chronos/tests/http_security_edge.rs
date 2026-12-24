@@ -124,7 +124,7 @@ async fn collect_redirect_and_status_errors(
     let l = provider.list_armed().await.unwrap_err().to_string();
     let c1 = provider.cancel_one("j1").await.unwrap_err().to_string();
     let c2 = provider.cancel_one("j1").await.unwrap_err().to_string();
-    let j = decoding_key_for_token(&Some("k1".into()), jwks_url)
+    let j = decoding_key_for_token(Some("k1"), jwks_url)
         .await
         .unwrap_err()
         .to_string();
@@ -167,9 +167,7 @@ async fn redirects_and_error_statuses_never_follow_and_redact_sensitive_details(
         assert_redacted_error(&actual, expected, &secrets);
     }
 
-    let ok_key = decoding_key_for_token(&Some("k1".into()), &jwks_url)
-        .await
-        .unwrap();
+    let ok_key = decoding_key_for_token(Some("k1"), &jwks_url).await.unwrap();
     assert_eq!(ok_key.family(), AlgorithmFamily::Ed);
     server.await.unwrap();
     assert!(
@@ -223,12 +221,10 @@ async fn jwks_and_portal_list_enforce_exact_cap_and_reject_cap_plus_one() {
     let server = spawn_cap_boundary_server(listener);
 
     let url = format!("http://{addr}/jwks");
-    let key = decoding_key_for_token(&Some("k1".into()), &url)
-        .await
-        .unwrap();
+    let key = decoding_key_for_token(Some("k1"), &url).await.unwrap();
     assert_eq!(key.family(), AlgorithmFamily::Ed);
     for _ in 0..2 {
-        let err = decoding_key_for_token(&Some("k1".into()), &url)
+        let err = decoding_key_for_token(Some("k1"), &url)
             .await
             .unwrap_err()
             .to_string();
@@ -276,7 +272,7 @@ async fn truncated_bodies_and_bad_json_fail_closed_without_body_echo() {
         .to_string()
         .contains("Chronos list failed: response body truncated"));
     assert!(
-        decoding_key_for_token(&Some("k1".into()), &format!("http://{addr}/jwks"))
+        decoding_key_for_token(Some("k1"), &format!("http://{addr}/jwks"))
             .await
             .unwrap_err()
             .to_string()
@@ -305,19 +301,19 @@ fn env_and_yaml_raw_loaders_preserve_whitespace_and_retain_blank_fallback() {
         }
     }));
     assert_eq!(
-        yaml_raw_string(&yaml, &["cron", "chronos", "portal_url"]).as_deref(),
+        yaml_raw_string(yaml.as_ref(), &["cron", "chronos", "portal_url"]).as_deref(),
         Some(" https://yaml-portal.example\n")
     );
     assert_eq!(
-        yaml_raw_string(&yaml, &["cron", "chronos", "nas_jwks_url"]),
+        yaml_raw_string(yaml.as_ref(), &["cron", "chronos", "nas_jwks_url"]),
         None
     );
     assert_eq!(
-        yaml_raw_string(&yaml, &["cron", "chronos", "num_field"]),
+        yaml_raw_string(yaml.as_ref(), &["cron", "chronos", "num_field"]),
         None
     );
-    assert_eq!(yaml_raw_string(&None, &["cron"]), None);
-    assert_eq!(yaml_raw_string(&yaml, &["cron", "missing"]), None);
+    assert_eq!(yaml_raw_string(None, &["cron"]), None);
+    assert_eq!(yaml_raw_string(yaml.as_ref(), &["cron", "missing"]), None);
 
     let env = super::tests::EnvGuard::new(&[
         "HERMES_HOME",
@@ -424,7 +420,7 @@ async fn timeout_overflow_and_hostile_jwt_diagnostics_fail_closed() {
         .to_string();
     assert_eq!(hdr_err, "Scheduler error: Chronos token header invalid");
     let kid_err = decoding_key_for_token(
-        &Some("https://evil.example/kid\ninject".into()),
+        Some("https://evil.example/kid\ninject"),
         &sample_jwks_json(),
     )
     .await
