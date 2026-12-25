@@ -300,6 +300,8 @@ $GAPI docs create --title "Draft" --body "First paragraph..."
 $GAPI docs append DOC_ID --text "Additional content to append"
 ```
 
+In a Doc with several tabs, `get` reads only the first tab and names the others in `warning`, and `append` writes nothing and exits with an error. Tell the user which tabs were not read. A `google-api-python-client` older than 2.140.0 cannot list tabs: `get` then warns that other tabs may be missing, and `append` is refused until the package is upgraded.
+
 ## Output Format
 
 All commands return JSON. Parse with `jq` or read directly. Key fields:

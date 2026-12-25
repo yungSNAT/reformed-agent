@@ -765,8 +765,10 @@ impl Gateway {
         };
         self.send_message(&incoming.platform, &incoming.chat_id, &ack, None)
             .await
-            .inspect_err(|_| {
+            .inspect_err(|error| {
                 self.background_tasks.cancel(session_key, &task_id);
+                // No run will start, so this frees the cancelled task's place.
+                let _ = self.background_tasks.fail(&task_id, error.to_string());
             })?;
         let manager = self.background_tasks.clone();
         let task_id_for_task = task_id.clone();
@@ -783,7 +785,7 @@ impl Gateway {
                 .turn_messages(session_key, generation)
                 .await
             else {
-                manager.fail(
+                let _ = manager.fail(
                     &task_id_for_task,
                     "The gateway conversation has ended.".to_string(),
                 );
@@ -802,6 +804,9 @@ impl Gateway {
         let mut runtime_context = self
             .build_runtime_context(incoming, session_key, browser, generation)
             .await;
+        if let Some(control) = &mut runtime_context.busy_control {
+            control.background_task = Some((manager.clone(), task_id.clone()));
+        }
         // Saved under the chat's key, this run would replace the chat's history.
         runtime_context.background_session = Some(if isolated_context {
             String::new()
@@ -809,16 +814,26 @@ impl Gateway {
             task_id
         });
         tokio::spawn(async move {
-            let result = if let Some(handler) = context_handler {
-                handler(original_messages, runtime_context).await
-            } else {
-                let handler = legacy_handler.expect("message handler checked before submission");
-                handler(original_messages).await
+            let run = async move {
+                if let Some(handler) = context_handler {
+                    handler(original_messages, runtime_context).await
+                } else {
+                    let handler =
+                        legacy_handler.expect("message handler checked before submission");
+                    handler(original_messages).await
+                }
             };
+            // A run that panics has ended too, and must not keep its place.
+            let result = tokio::spawn(run).await.unwrap_or_else(|_| {
+                let error = "The task stopped unexpectedly.";
+                Err(GatewayError::Platform(error.into()))
+            });
 
             match result {
                 Ok(result) => {
-                    manager.complete(&task_id_for_task, result.clone());
+                    if !manager.complete(&task_id_for_task, result.clone()) {
+                        return;
+                    }
                     if let Some(adapter) = adapters.get(&platform) {
                         let prefix = if isolated_context {
                             "💬 /btw result".to_string()
@@ -837,7 +852,9 @@ impl Gateway {
                 }
                 Err(err) => {
                     let error = err.to_string();
-                    manager.fail(&task_id_for_task, error.clone());
+                    if !manager.fail(&task_id_for_task, error.clone()) {
+                        return;
+                    }
                     if let Some(adapter) = adapters.get(&platform) {
                         let prefix = if isolated_context {
                             "❌ /btw failed".to_string()

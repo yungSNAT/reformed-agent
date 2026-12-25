@@ -6,6 +6,9 @@
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
+use hermes_config::paths::{
+    AUTH_STORE_FILES, HOME_CREDENTIAL_FOLDERS, HOME_TOKEN_FOLDERS, HOME_TOKEN_SOURCES,
+};
 use hermes_core::ToolError;
 use regex::Regex;
 
@@ -90,31 +93,10 @@ const WRITE_DENY_HOME_EXACT: &[&str] = &[
     ".pypirc",
     ".pgpass",
 ];
-/// Home files that claw migrate, import-agent and auth discovery read as
-/// tokens, and the memory plugins' shared configs (an API key and the
-/// endpoint it is sent to). Matched as stores are: by any case or stream
-/// spelling, and where the file or a folder above it links.
-const HOME_TOKEN_SOURCES: &[&str] = &[
-    ".claude/.credentials.json",
-    ".codex/auth.json",
-    ".pi/agent/auth.json",
-    ".hermes/auth.json",
-    ".reformed-agent/auth.json",
-    ".hermes/.anthropic_oauth.json",
-    ".hermes/.nous_oauth.json",
-    ".qwen/oauth_creds.json",
-    ".honcho/config.json",
-    ".hermes/honcho.json",
-    ".hindsight/config.json",
-];
 /// Git's global configuration. A `url.<base>.insteadOf` or `core.sshCommand` planted here
 /// steers every clone, the plugin installer's included, and can run a command. Matched as
 /// stores are; Git's other files in `.config/git` stay writable.
 const HOME_GIT_CONFIGS: &[&str] = &[".gitconfig", ".config/git/config"];
-/// Home folders whose every file is a token source: the Hindsight plugin
-/// writes `<name>.env` here with the LLM key and base URL its local daemon
-/// starts with. Matched as stores are.
-const HOME_TOKEN_FOLDERS: &[&str] = &[".hindsight/profiles"];
 /// Memory plugin configs under each profile's Hermes home, matched as
 /// `HOME_TOKEN_SOURCES` are. The plugins and `hermes memory setup` write them
 /// without the file tools.
@@ -125,22 +107,6 @@ const HERMES_HOME_TOKEN_SOURCES: &[&str] = &[
     "mem0.json",
     "supermemory.json",
     "contextlattice.json",
-];
-const WRITE_DENY_HOME_PREFIX: &[&str] = &[
-    ".ssh",
-    ".aws",
-    ".gnupg",
-    ".kube",
-    ".docker",
-    ".azure",
-    ".config/gh",
-];
-/// The files this fork writes in `auth/`.
-const AUTH_STORE_FILES: &[&str] = &[
-    "tokens.json",
-    "pool.json",
-    "provenance.key",
-    "google_oauth.json",
 ];
 
 /// A key for comparing a path with a store: each component folded to lower
@@ -389,11 +355,11 @@ pub fn is_link_target_write_denied(path: &Path) -> bool {
 }
 
 /// `path` as an absolute path where the local backend writes it
-/// (`resolve_path` in hermes-environments): `~` is the `HOME` or
-/// `USERPROFILE` value as set, another relative path sits under a non-empty
-/// `TERMINAL_CWD`, else under the process folder. A tool that writes a file
-/// itself takes its path from here, so it judges and writes one file. None
-/// for a `~user` path, which `is_write_denied` refuses.
+/// (`resolve_path` in hermes-environments): `~` is `HOME`, else
+/// `USERPROFILE`, skipping an empty value, and another relative path sits
+/// under a non-empty `TERMINAL_CWD`, else under the process folder. A tool
+/// that writes a file itself takes its path from here, so it judges and
+/// writes one file. None for a `~user` path, which `is_write_denied` refuses.
 pub fn local_write_path(path: &Path) -> Option<PathBuf> {
     let terminal_cwd = std::env::var_os("TERMINAL_CWD").filter(|cwd| !cwd.is_empty());
     let path = match terminal_cwd {
@@ -402,10 +368,7 @@ pub fn local_write_path(path: &Path) -> Option<PathBuf> {
         }
         _ => path.to_path_buf(),
     };
-    let backend_home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from);
-    let path = expand_home(&path, backend_home.as_deref())?;
+    let path = expand_home(&path, hermes_config::paths::env_home_dir().as_deref())?;
     Some(std::path::absolute(&path).unwrap_or(path))
 }
 
@@ -483,17 +446,9 @@ fn judge_write(path: &Path, safe_root: Option<&Path>) -> bool {
     let Some(path) = local_write_path(path) else {
         return true;
     };
-    let account = dirs::home_dir();
-    // On Windows the backend and sign-in discovery use HOME, else USERPROFILE,
-    // but the known folder ignores both. Keep both roots protected.
-    #[cfg(windows)]
-    if let Some(home) = hermes_config::paths::env_home_dir() {
-        let home = home.as_path();
-        if Some(home) != account.as_deref()
-            && is_expanded_write_denied(&path, Some(home), None, None, None)
-        {
-            return true;
-        }
+    let (account, selected) = account_homes();
+    if selected.is_some_and(|home| is_expanded_write_denied(&path, Some(&home), None, None, None)) {
+        return true;
     }
     is_expanded_write_denied(
         &path,
@@ -502,6 +457,17 @@ fn judge_write(path: &Path, safe_root: Option<&Path>) -> bool {
         hermes_config::paths::auth_json_override().as_deref(),
         safe_root,
     )
+}
+
+/// The account's profile folder, and the home selected by `HOME`, else
+/// `USERPROFILE`, when that is another folder. The local backend expands `~`
+/// with the selected home and account files resolve under it, whilst on
+/// Windows the profile folder ignores both variables: both stay protected.
+fn account_homes() -> (Option<PathBuf>, Option<PathBuf>) {
+    let account = dirs::home_dir();
+    let selected =
+        hermes_config::paths::env_home_dir().filter(|home| Some(home) != account.as_ref());
+    (account, selected)
 }
 
 /// `path` with a leading `~` or `~/` expanded once to `home`, as the local
@@ -784,14 +750,19 @@ pub struct ProtectedPaths {
 }
 
 impl ProtectedPaths {
-    /// The paths the file tools protect now: the account's home, the active
-    /// Hermes home and a configured auth store.
+    /// The paths the file tools protect now: both homes `account_homes`
+    /// names, the active Hermes home and a configured auth store.
     pub fn current() -> Self {
-        Self::build(
-            dirs::home_dir().as_deref(),
+        let (account, selected) = account_homes();
+        let protected = Self::build(
+            account.as_deref(),
             Some(&hermes_config::hermes_home()),
             hermes_config::paths::auth_json_override().as_deref(),
-        )
+        );
+        match selected {
+            Some(home) => protected.merged(Self::build(Some(&home), None, None)),
+            None => protected,
+        }
     }
 
     /// The paths under the given roots.
@@ -800,8 +771,11 @@ impl ProtectedPaths {
     }
 
     /// These paths and another Hermes home's stores and sources.
-    pub fn and_hermes_home(mut self, hermes_home: &Path) -> Self {
-        let other = Self::build(None, Some(hermes_home), None);
+    pub fn and_hermes_home(self, hermes_home: &Path) -> Self {
+        self.merged(Self::build(None, Some(hermes_home), None))
+    }
+
+    fn merged(mut self, other: Self) -> Self {
         self.incomplete |= other.incomplete;
         self.members.extend(other.members);
         self
@@ -825,7 +799,7 @@ impl ProtectedPaths {
                     .map(|name| (home.join(name), true)),
             );
             paths.extend(
-                WRITE_DENY_HOME_PREFIX
+                HOME_CREDENTIAL_FOLDERS
                     .iter()
                     .map(|name| (home.join(name), false)),
             );
@@ -1040,7 +1014,7 @@ fn is_hard_link_to_protected_file(
     let mut pending: Vec<PathBuf> = home
         .into_iter()
         .flat_map(|home| {
-            WRITE_DENY_HOME_PREFIX
+            HOME_CREDENTIAL_FOLDERS
                 .iter()
                 .map(move |name| home.join(name))
         })
@@ -1172,7 +1146,7 @@ fn is_expanded_write_denied(
                 if WRITE_DENY_HOME_EXACT
                     .iter()
                     .any(|candidate| rel == store_key(Path::new(candidate)))
-                    || WRITE_DENY_HOME_PREFIX
+                    || HOME_CREDENTIAL_FOLDERS
                         .iter()
                         .any(|prefix| rel.starts_with(store_key(Path::new(prefix))))
                 {

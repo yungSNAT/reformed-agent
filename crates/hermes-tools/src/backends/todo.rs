@@ -3,7 +3,6 @@
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::sync::Mutex;
 
 use crate::tools::todo::TodoBackend;
 use hermes_core::ToolError;
@@ -16,50 +15,63 @@ struct TodoItem {
     status: String,
     priority: String,
     created_at: String,
+    /// Fields from a newer version or added by hand, written back as they were.
+    #[serde(flatten)]
+    extra: serde_json::Map<String, serde_json::Value>,
 }
 
 /// File-based todo backend storing tasks as JSON.
 pub struct FileTodoBackend {
     file_path: std::path::PathBuf,
-    items: Mutex<Vec<TodoItem>>,
+}
+
+fn check_title(title: &str) -> Result<(), ToolError> {
+    if title.trim().is_empty() {
+        return Err(ToolError::InvalidParams("'title' cannot be blank".into()));
+    }
+    Ok(())
 }
 
 impl FileTodoBackend {
     pub fn new(file_path: std::path::PathBuf) -> Self {
-        let items = if file_path.exists() {
-            std::fs::read_to_string(&file_path)
-                .ok()
-                .and_then(|s| serde_json::from_str(&s).ok())
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-        Self {
-            file_path,
-            items: Mutex::new(items),
-        }
+        Self { file_path }
     }
 
     pub fn default_path() -> Self {
         Self::new(hermes_config::hermes_home().join("todos.json"))
     }
 
-    fn lock_items(&self) -> Result<std::sync::MutexGuard<'_, Vec<TodoItem>>, ToolError> {
-        self.items
-            .lock()
-            .map_err(|e| ToolError::ExecutionFailed(e.to_string()))
+    /// Keeps other running copies out from before the read until after the save.
+    /// The lock sits beside the file that a link names, as the save replaces that
+    /// file and another home may link to it too.
+    fn lock(&self) -> Result<std::fs::File, ToolError> {
+        let target = hermes_config::resolve_symlink_target(&self.file_path);
+        hermes_config::loader::lock_for_update(&target)
+            .map_err(|e| ToolError::ExecutionFailed(format!("Failed to lock todos: {}", e)))
+    }
+
+    /// Reads the file each time, as another running copy may have changed it.
+    /// Only a missing file is an empty list: a file that cannot be read is an
+    /// error, so that nothing is saved over it.
+    fn load(&self) -> Result<Vec<TodoItem>, ToolError> {
+        match std::fs::read(&self.file_path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            read => read
+                .map_err(|e| e.to_string())
+                .and_then(|bytes| serde_json::from_slice(&bytes).map_err(|e| e.to_string()))
+                .map_err(|e| {
+                    ToolError::ExecutionFailed(format!(
+                        "Cannot read the to-do list {}, so it was left unchanged: {}. Repair or move the file.",
+                        self.file_path.display(),
+                        e
+                    ))
+                }),
+        }
     }
 
     fn save(&self, items: &[TodoItem]) -> Result<(), ToolError> {
-        if let Some(parent) = self.file_path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| ToolError::ExecutionFailed(format!("Failed to create dir: {}", e)))?;
-        }
-        let json = serde_json::to_string_pretty(items)
-            .map_err(|e| ToolError::ExecutionFailed(format!("Failed to serialize todos: {}", e)))?;
-        std::fs::write(&self.file_path, json)
-            .map_err(|e| ToolError::ExecutionFailed(format!("Failed to write todos: {}", e)))?;
-        Ok(())
+        hermes_config::atomic_json_write_pretty(&self.file_path, &json!(items))
+            .map_err(|e| ToolError::ExecutionFailed(format!("Failed to write todos: {}", e)))
     }
 }
 
@@ -71,7 +83,9 @@ impl TodoBackend for FileTodoBackend {
         description: Option<&str>,
         priority: Option<&str>,
     ) -> Result<String, ToolError> {
-        let mut items = self.lock_items()?;
+        check_title(title)?;
+        let _lock = self.lock()?;
+        let mut items = self.load()?;
         let id = uuid::Uuid::new_v4().to_string();
         let item = TodoItem {
             id: id.clone(),
@@ -80,6 +94,7 @@ impl TodoBackend for FileTodoBackend {
             status: "pending".to_string(),
             priority: priority.unwrap_or("medium").to_string(),
             created_at: hermes_core::time::now_rfc3339(),
+            extra: Default::default(),
         };
         items.push(item.clone());
         self.save(&items)?;
@@ -94,7 +109,9 @@ impl TodoBackend for FileTodoBackend {
         status: Option<&str>,
         priority: Option<&str>,
     ) -> Result<String, ToolError> {
-        let mut items = self.lock_items()?;
+        title.map_or(Ok(()), check_title)?;
+        let _lock = self.lock()?;
+        let mut items = self.load()?;
         let item = items
             .iter_mut()
             .find(|i| i.id == id)
@@ -118,7 +135,7 @@ impl TodoBackend for FileTodoBackend {
     }
 
     async fn list(&self, status: Option<&str>) -> Result<String, ToolError> {
-        let items = self.lock_items()?;
+        let items = self.load()?;
         let filtered: Vec<&TodoItem> = match status {
             Some(s) => items.iter().filter(|i| i.status == s).collect(),
             None => items.iter().collect(),
@@ -145,18 +162,27 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn save_without_parent_and_poisoned_lock_report_errors() {
-        let root_backend = FileTodoBackend::new(std::path::PathBuf::from("/"));
-        assert!(root_backend.save(&[]).is_err());
-
+    async fn a_failed_save_or_lock_is_reported() {
         let tmp = tempfile::tempdir().unwrap();
-        let backend = FileTodoBackend::new(tmp.path().join("todos.json"));
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _guard = backend.items.lock().unwrap();
-            panic!("poison mutex");
-        }));
-        assert!(backend.create("a", None, None).await.is_err());
-        assert!(backend.update("id", None, None, None, None).await.is_err());
-        assert!(backend.list(None).await.is_err());
+        let folder = tmp.path().join("todos.json");
+        tokio::fs::create_dir(&folder).await.unwrap();
+        let error = FileTodoBackend::new(folder).save(&[]).unwrap_err();
+        assert!(error.to_string().contains("Failed to write todos: "));
+
+        let file = tmp.path().join("file");
+        tokio::fs::write(&file, "").await.unwrap();
+        let backend = FileTodoBackend::new(file.join("todos.json"));
+        for error in [
+            backend.create("a", None, None).await.unwrap_err(),
+            backend
+                .update("id", None, None, None, None)
+                .await
+                .unwrap_err(),
+        ] {
+            assert!(
+                error.to_string().contains("Failed to lock todos: "),
+                "{error}"
+            );
+        }
     }
 }

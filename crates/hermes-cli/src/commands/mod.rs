@@ -77,7 +77,7 @@ use crate::kanban::{
 use crate::mcp_config::{load_mcp_config, load_mcp_config_if_exists, McpTransportKind};
 use crate::model_switch::{
     cached_provider_catalog_status, clear_provider_catalog_cache, curated_provider_slugs,
-    format_stale_auxiliary_warning, normalize_provider_model_for_providers,
+    format_stale_auxiliary_warning, local_base_url_refusal, normalize_provider_model_for_providers,
     provider_catalog_entries_for_config, provider_model_ids, provider_model_ids_for_config,
     provider_slug_from_provider_model, provider_slugs_for_config,
 };
@@ -102,6 +102,7 @@ mod hermes_migrate;
 mod init_command;
 mod query_output;
 mod skill_config_cmd;
+mod skill_sources;
 mod skills_cli_runner;
 pub use hermes_migrate::{default_hermes_home, migrate_hermes, MigrateReport, MigrateRequest};
 

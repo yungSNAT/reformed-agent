@@ -44,6 +44,9 @@ impl TerminalBackend for RecordingTerminal {
     async fn file_exists(&self, _path: &str) -> Result<bool, AgentError> {
         unreachable!()
     }
+    async fn poll_process(&self, _session_id: &str) -> Result<Value, AgentError> {
+        Ok(json!({}))
+    }
 }
 
 const CONFIRM: &str = "git reset --hard HEAD~1";
@@ -121,6 +124,34 @@ async fn a_bound_terminal_makes_a_confirm_command_the_pending_request() {
         Resolution::Resolved
     );
     gateway_approval::clear(session_key);
+}
+
+#[tokio::test]
+async fn every_bound_command_tool_asks_the_same_user() {
+    let session_key = "app-runtime-test:command-tools";
+    let backend = Arc::new(RecordingTerminal::default());
+    let mut overrides = ToolOverrides::new();
+    bind_terminal_approval(&mut overrides, backend.clone(), binding(session_key));
+    assert_eq!(overrides.len(), 2);
+    for (tool, params) in [
+        ("terminal", json!({"command": CONFIRM})),
+        (
+            "process",
+            json!({"action": "submit", "session_id": "p1", "data": CONFIRM}),
+        ),
+    ] {
+        let err = overrides[tool].execute(params).await.unwrap_err();
+        assert!(
+            err.to_string().contains("can reply /approve or /deny"),
+            "{tool}: {err}"
+        );
+        assert_eq!(
+            gateway_approval::deny(session_key, "4242"),
+            Resolution::Resolved,
+            "{tool}"
+        );
+    }
+    assert!(backend.ran.lock().unwrap().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]

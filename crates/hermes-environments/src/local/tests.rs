@@ -954,13 +954,36 @@ fn test_resolve_path_expands_tilde_username_with_suffix() {
     let Some(user) = current_username() else {
         return;
     };
-    let Some(home) = home_dir() else {
+    let Some(home) = env_home_dir() else {
         return;
     };
 
     let resolved = resolve_path(&format!("~{user}/workspace/file.txt")).unwrap();
     assert!(resolved.starts_with(&home));
     assert!(resolved.ends_with("workspace/file.txt"));
+}
+
+#[test]
+fn tilde_paths_and_the_real_home_skip_an_empty_home() {
+    let _lock = lock_env();
+    let td = tempdir().unwrap();
+    let _home = EnvGuard::set("HOME", "");
+    let _profile = EnvGuard::set("USERPROFILE", td.path().to_str().unwrap());
+    let _real_home = EnvGuard::remove("HERMES_REAL_HOME");
+    // No account has this name, so `/etc/passwd` names no home for it.
+    let _user = EnvGuard::set("USER", "wattle-fixture");
+
+    let notes = td.path().join("notes.txt");
+    assert_eq!(resolve_path("~").unwrap(), td.path());
+    assert_eq!(resolve_path("~/notes.txt").unwrap(), notes);
+    assert_eq!(resolve_path("~wattle-fixture/notes.txt").unwrap(), notes);
+    assert_eq!(real_home_dir().as_deref(), Some(td.path()));
+    #[cfg(unix)]
+    assert_eq!(shell_home_dir(None).as_deref(), Some(td.path()));
+
+    std::env::remove_var("USERPROFILE");
+    assert!(resolve_path("~").is_err());
+    assert!(resolve_path("~/notes.txt").is_err());
 }
 
 #[test]
@@ -1481,9 +1504,15 @@ async fn process_readers_keep_output_and_report_a_read_error() {
 #[tokio::test]
 async fn background_output_keeps_the_tail_on_a_utf8_boundary() {
     let output = Arc::new(Mutex::new(String::new()));
-    LocalBackend::read_stream_to_buffer("dropé留".as_bytes(), output.clone(), 4).await;
-
+    // "dropé 留" is 10 bytes (drop=4, é=2, ' '=1, 留=3); keep=5 cuts inside é at byte 5,
+    // rounds forward to byte 6 (' '), and keeps the whole word "留".
+    LocalBackend::read_stream_to_buffer("dropé 留".as_bytes(), output.clone(), 5).await;
     assert_eq!(*output.lock().unwrap(), "留");
+
+    // Without a safe boundary after a mid-UTF-8 cut, the cut word is dropped without panicking.
+    let cut = Arc::new(Mutex::new(String::new()));
+    LocalBackend::read_stream_to_buffer("dropé留".as_bytes(), cut.clone(), 4).await;
+    assert_eq!(*cut.lock().unwrap(), "");
 }
 
 /// A value no UTF-8 string can hold: a lone 0xFF byte on Unix, a lone
@@ -3183,4 +3212,58 @@ async fn unix_env_shell_and_reap_fallback_edge_cases() {
         PathBuf::from("~/.bashrc")
     );
     assert!(auto_shell_init_candidates_with_home("bash", None).is_empty());
+}
+
+#[test]
+fn a_process_output_tail_starts_at_a_whole_line() {
+    let tail = LocalBackend::slice_to_tail_chars;
+    assert_eq!(tail("KEY=secret\nnext\n", 100), "KEY=secret\nnext\n");
+    // Cut inside the first line, which goes whole.
+    assert_eq!(tail("KEY=secret\nnext\n", 8), "next\n");
+    // Cut at the start of a line, which stays.
+    assert_eq!(tail("KEY=secret\nnext\n", 5), "next\n");
+    // Nothing follows the cut line, so only the cut word goes.
+    assert_eq!(tail("KEY=secret next word", 13), "next word");
+    // Nothing follows the cut word either, so drop it instead of leaking a cut secret tail.
+    assert_eq!(tail("KEY=secret", 6), "");
+    assert_eq!(tail("KEY=secret\n", 7), "");
+    // Tab counts as a word boundary.
+    assert_eq!(tail("KEY=secret\tvisible", 12), "visible");
+    // Multi-byte UTF-8 boundary is rounded forward safely.
+    assert_eq!(tail("éé ok", 6), "ok");
+}
+
+/// The tool redacts output before it cuts it, so a report must hold every byte kept.
+#[tokio::test]
+async fn process_reports_hold_the_output_uncut() {
+    let backend = LocalBackend::new(10, 1_048_576);
+    let session_id = started_session_id(
+        &backend
+            .execute_command("cat", None, None, true, false)
+            .await
+            .unwrap(),
+    );
+    let line = "x".repeat(5_000);
+    backend
+        .submit_process_stdin(&session_id, &line)
+        .await
+        .unwrap();
+    let preview = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let poll = backend.poll_process(&session_id).await.unwrap();
+            let preview = poll["output_preview"].as_str().unwrap().to_string();
+            if preview.ends_with('\n') {
+                break preview;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("background process did not echo its input");
+    assert_eq!(preview.trim_end(), line);
+    let running = backend.wait_process(&session_id, Some(0)).await.unwrap();
+    assert_eq!(running["output"], json!(preview));
+    backend.close_process_stdin(&session_id).await.unwrap();
+    let exited = backend.wait_process(&session_id, Some(10)).await.unwrap();
+    assert_eq!(exited["output"], json!(preview));
 }

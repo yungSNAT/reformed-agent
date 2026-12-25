@@ -216,7 +216,7 @@ Each entry supports:
 
 3. **Runtime injection:** When a skill loads, its config values are resolved and appended to the skill message:
    ```
-   [Skill config (from ~/.hermes/config.yaml):
+   [Skill config (from ~/.reformed-agent/config.yaml):
      myplugin.path = /home/user/my-data
    ]
    ```
@@ -228,7 +228,7 @@ Each entry supports:
    ```
 
 :::tip When to use which
-Use `required_environment_variables` for API keys, tokens, and other **secrets** (stored in `~/.hermes/.env`, never shown to the model). Use `config` for **paths, preferences, and non-sensitive settings** (stored in `config.yaml`, visible in config show).
+Use `required_environment_variables` for API keys, tokens, and other **secrets** (stored in `~/.reformed-agent/.env`, never shown to the model). Use `config` for **paths, preferences, and non-sensitive settings** (stored in `config.yaml`, visible in config show).
 :::
 
 ### Credential File Requirements (OAuth tokens, etc.)
@@ -244,7 +244,7 @@ required_credential_files:
 ```
 
 Each entry supports:
-- `path` (required) — file path relative to `~/.hermes/`
+- `path` (required) — file path relative to `~/.reformed-agent/`
 - `description` (optional) — explains what the file is and how it's created
 
 When loaded, Hermes checks if these files exist. Missing files trigger `setup_needed`. Existing files are automatically:
@@ -253,7 +253,7 @@ When loaded, Hermes checks if these files exist. Missing files trigger `setup_ne
 - Available on **local** backend without any special handling
 
 :::tip When to use which
-Use `required_environment_variables` for simple API keys and tokens (strings stored in `~/.hermes/.env`). Use `required_credential_files` for OAuth token files, client secrets, service account JSON, certificates, or any credential that's a file on disk.
+Use `required_environment_variables` for simple API keys and tokens (strings stored in `~/.reformed-agent/.env`). Use `required_credential_files` for OAuth token files, client secrets, service account JSON, certificates, or any credential that's a file on disk.
 :::
 
 See the `skills/productivity/google-workspace/SKILL.md` for a complete example using both.
@@ -274,42 +274,15 @@ For XML/JSON parsing or complex logic, include helper scripts in `scripts/` — 
 
 #### Referencing bundled scripts from SKILL.md
 
-When a skill is loaded, the activation message exposes the absolute skill directory as `[Skill directory: /abs/path]` and also substitutes two template tokens anywhere in the SKILL.md body:
-
-| Token | Replaced with |
-|---|---|
-| `${HERMES_SKILL_DIR}` | Absolute path to the skill's directory |
-| `${HERMES_SESSION_ID}` | The active session id (left in place if there is no session) |
-
-So a SKILL.md can tell the agent to run a bundled script directly with:
+The agent receives the SKILL.md body as you wrote it, with no variables filled in and no line that gives the skill's folder. Installed skills live directly under the active profile's `skills/<skill-name>` directory (for the default profile, `~/.reformed-agent/skills/my-skill`; named profiles use their own root):
 
 ```markdown
-To analyse the input, run:
+To analyse the input, run (replacing `~/.reformed-agent` with the profile root if you use a named profile):
 
-    node ${HERMES_SKILL_DIR}/scripts/analyse.js <input>
+    node ~/.reformed-agent/skills/my-skill/scripts/analyse.js <input>
 ```
 
-The agent sees the substituted absolute path and invokes the `terminal` tool with a ready-to-run command — no path math, no extra `skill_view` round-trip. Disable substitution globally with `skills.template_vars: false` in `config.yaml`.
-
-#### Inline shell snippets (opt-in)
-
-Skills can also embed inline shell snippets written as `` !`cmd` `` in the SKILL.md body. When enabled, each snippet's stdout is inlined into the message before the agent reads it, so skills can inject dynamic context:
-
-```markdown
-Current date: !`date -u +%Y-%m-%d`
-Git branch: !`git -C ${HERMES_SKILL_DIR} rev-parse --abbrev-ref HEAD`
-```
-
-This is **off by default** — any snippet in a SKILL.md runs on the host without approval, so only enable it for skill sources you trust:
-
-```yaml
-# config.yaml
-skills:
-  inline_shell: true
-  inline_shell_timeout: 10   # seconds per snippet
-```
-
-Snippets run with the skill directory as their working directory, and output is capped at 4000 characters. Failures (timeouts, non-zero exits) show up as a short `[inline-shell error: ...]` marker instead of breaking the whole skill.
+Avoid hard-coding a category segment such as `skills/my-category/my-skill`: `reformed skills install my-skill` places the files at `skills/my-skill` under the active profile. The agent can also read a bundled file with the `skill_view` tool. Give it the skill's name and a `file_path` relative to the skill's folder, such as `scripts/analyse.js`.
 
 ### Test It
 
@@ -361,11 +334,10 @@ Trust levels:
 - `builtin` — ships with Hermes (always trusted)
 - `official` — from `optional-skills/` in the repo (built-in trust, no third-party warning)
 - `trusted` — from openai/skills, anthropics/skills
-- `community` — non-dangerous findings can be overridden with `--force`; `dangerous` verdicts remain blocked
+- `community` — everything else; skills that the scan blocks stay blocked
 
 Hermes can now consume third-party skills from multiple external discovery models:
 - direct GitHub identifiers (for example `openai/skills/k8s`)
-- `skills.sh` identifiers (for example `skills-sh/vercel-labs/json-render/json-render-react`)
 - well-known endpoints served from `/.well-known/skills/index.json`
 
 If you want your skills to be discoverable without a GitHub-specific installer, consider serving them from a well-known endpoint in addition to publishing them in a repo or marketplace.

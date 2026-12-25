@@ -196,8 +196,7 @@ fn real_home_dir() -> Option<std::path::PathBuf> {
     std::env::var_os("HERMES_REAL_HOME")
         .filter(|value| !value.is_empty())
         .map(std::path::PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(std::path::PathBuf::from))
-        .or_else(|| std::env::var_os("USERPROFILE").map(std::path::PathBuf::from))
+        .or_else(hermes_config::paths::env_home_dir)
 }
 
 fn code_subprocess_home() -> Option<std::path::PathBuf> {

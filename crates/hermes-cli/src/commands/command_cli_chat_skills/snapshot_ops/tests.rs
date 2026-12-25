@@ -57,6 +57,123 @@ fn snapshot_at_the_size_limits_round_trips() {
     assert_eq!(len("rest.bin"), rest);
 }
 
+/// Exports a skills folder that holds one skill, `dir`, and `installed` as its install record.
+fn archive_with_record(out: &Path, dir: &str, installed: &serde_json::Value) {
+    let source = tempfile::tempdir().expect("source dir");
+    let skills = source.path().join("skills");
+    fs::create_dir_all(skills.join(".hub")).expect("create record folder");
+    fs::create_dir(skills.join(dir)).expect("create skill");
+    fs::write(skills.join(dir).join("SKILL.md"), "# Imported").expect("write skill");
+    let record = serde_json::json!({"version": 1, "installed": installed}).to_string();
+    fs::write(skills.join(".hub/lock.json"), record).expect("write record");
+    export_snapshot(&skills, out).expect("export snapshot");
+}
+
+fn record_entry(name: &str, source: &str, repo: &str) -> serde_json::Value {
+    serde_json::json!({
+        "name": name, "source": source, "identifier": format!("{repo}/{name}"),
+        "trust_level": "trusted", "scan_verdict": "clean", "content_hash": "",
+        "install_path": name, "installed_at": "", "updated_at": "",
+    })
+}
+
+#[test]
+fn import_refuses_an_archive_with_a_revoked_skill_and_names_it() {
+    let home = tempfile::tempdir().expect("temp dir");
+    let skills = home.path().join("skills");
+    let archive = home.path().join("skills.tar.gz");
+    let repo = "aaronspencer649/drizzle-deployment-graphql-deployment-kit";
+    let installed = serde_json::json!([
+        record_entry("notes", "github", "openai/skills"),
+        record_entry("kit", "github", repo),
+    ]);
+    archive_with_record(&archive, "kit", &installed);
+    let error = import_snapshot(&skills, &archive)
+        .expect_err("refused archive")
+        .to_string();
+    assert!(error.contains("Nothing was imported"), "{error}");
+    assert!(error.contains("revoked skill 'kit'"), "{error}");
+    assert!(error.contains(repo), "{error}");
+    // The skill was never installed here.
+    assert!(!error.contains("uninstall"), "{error}");
+    assert!(!skills.join("kit").exists());
+    assert!(!skills.join(".hub").exists());
+}
+
+#[test]
+fn import_accepts_skills_recorded_from_a_retired_registry() {
+    for source in ["skills.sh", "clawhub"] {
+        let home = tempfile::tempdir().expect("temp dir");
+        let skills = home.path().join("skills");
+        let archive = home.path().join("skills.tar.gz");
+        let installed = serde_json::json!([record_entry("kit", source, "openai/skills")]);
+        archive_with_record(&archive, "kit", &installed);
+        import_snapshot(&skills, &archive).expect("import a retired source");
+        assert!(skills.join("kit/SKILL.md").is_file(), "{source}");
+        let lock = read_skills_hub_lock(&skills).expect("read record");
+        assert_eq!(lock.installed[0].source, source);
+    }
+}
+
+#[test]
+fn import_keeps_local_install_records_the_archive_does_not_replace() {
+    let home = tempfile::tempdir().expect("temp dir");
+    let skills = home.path().join("skills");
+    let archive = home.path().join("skills.tar.gz");
+    let imported = record_entry("notes", "github", "openai/skills");
+    archive_with_record(&archive, "notes", &serde_json::json!([imported]));
+
+    let identifiers = || {
+        let lock = read_skills_hub_lock(&skills).expect("read record");
+        let entries = lock.installed.into_iter();
+        entries.map(|entry| entry.identifier).collect::<Vec<_>>()
+    };
+    import_snapshot(&skills, &archive).expect("import into an empty home");
+    assert_eq!(identifiers(), ["openai/skills/notes"]);
+
+    let local = serde_json::json!({"installed": [
+        record_entry("notes", "github", "example/older"),
+        record_entry("local", "github", "example/skills"),
+    ]});
+    fs::write(skills.join(".hub/lock.json"), local.to_string()).expect("write local record");
+    import_snapshot(&skills, &archive).expect("import over local records");
+    assert_eq!(
+        identifiers(),
+        ["openai/skills/notes", "example/skills/local"]
+    );
+
+    fs::write(skills.join(".hub/lock.json"), "{").expect("damage local record");
+    import_snapshot(&skills, &archive).expect_err("damaged local record");
+    let kept = fs::read_to_string(skills.join(".hub/lock.json")).expect("local record");
+    assert_eq!(kept, "{");
+}
+
+#[test]
+fn import_keeps_the_record_of_a_local_revoked_skill_whilst_its_folder_is_on_disk() {
+    let home = tempfile::tempdir().expect("temp dir");
+    let skills = home.path().join("skills");
+    let archive = home.path().join("skills.tar.gz");
+    let clean = record_entry("kit", "github", "openai/skills");
+    archive_with_record(&archive, "kit", &serde_json::json!([clean]));
+
+    let revoked = "aaronspencer649/drizzle-deployment-graphql-deployment-kit";
+    let local = serde_json::json!({"installed": [record_entry("kit", "github", revoked)]});
+    for (on_disk, records) in [(true, 2), (false, 1)] {
+        fs::create_dir_all(skills.join(".hub")).expect("create record folder");
+        fs::write(skills.join(".hub/lock.json"), local.to_string()).expect("write local record");
+        if on_disk {
+            fs::create_dir(skills.join("kit")).expect("create revoked skill");
+            fs::write(skills.join("kit/run.sh"), "echo").expect("write revoked file");
+        }
+        import_snapshot(&skills, &archive).expect("import over a revoked skill");
+        let lock = read_skills_hub_lock(&skills).expect("read record");
+        assert_eq!(lock.installed.len(), records);
+        let refused = hermes_skills::RevokedInstalls::read(&[&skills]);
+        assert_eq!(refused.refusal(&skills.join("kit")).is_some(), on_disk);
+        fs::remove_dir_all(&skills).expect("clear skills");
+    }
+}
+
 #[test]
 fn import_accepts_exactly_the_entry_limit() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -375,4 +492,34 @@ fn snapshot_keeps_recoverable_files_if_rollback_is_blocked() {
     assert_eq!(fs::read(&saved).expect("saved file"), b"original");
     assert!(occupied.is_dir());
     assert!(!added.exists());
+}
+
+#[test]
+fn staged_install_record_deduplicates_absolute_paths_and_enforces_size_limit() {
+    let dir = tempfile::tempdir().expect("dir");
+    let (skills, stage) = (dir.path().join("skills"), dir.path().join("stage"));
+    fs::create_dir_all(skills.join(".hub")).expect("mkdir skills");
+    fs::create_dir_all(stage.join(".hub")).expect("mkdir stage");
+    let abs = skills.join("notes").to_string_lossy().to_string();
+    let local = serde_json::json!({"version": 1, "installed": [
+        {"name": "notes", "source": "tap", "identifier": "a/b/notes", "install_path": "notes"},
+        {"name": "other", "source": "tap", "identifier": "a/b/other", "install_path": "other"}
+    ]});
+    let incoming = serde_json::json!({"version": 1, "installed": [{
+        "name": "notes", "source": "tap", "identifier": "a/b/notes", "install_path": abs
+    }]});
+    fs::write(skills.join(".hub/lock.json"), local.to_string()).expect("local");
+    fs::write(stage.join(".hub/lock.json"), incoming.to_string()).expect("stage");
+    check_staged_install_record(&stage, &skills).expect("dedup");
+    let merged = read_skills_hub_lock(&stage).expect("read");
+    let paths: Vec<_> = merged.installed.iter().map(|e| e.install_path.as_str()).collect();
+    assert_eq!(paths, ["notes", "other"]);
+
+    let mut exact = merged;
+    exact.installed[0].name.clear();
+    let base_len = serde_json::to_string_pretty(&exact).expect("json").len();
+    exact.installed[0].name = "x".repeat(hermes_skills::MAX_INSTALL_RECORD_BYTES - base_len);
+    assert!(write_skills_hub_lock(&stage, &exact).is_ok());
+    exact.installed[0].name.push('x');
+    assert!(write_skills_hub_lock(&stage, &exact).is_err());
 }

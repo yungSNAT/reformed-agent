@@ -6,13 +6,16 @@
 mod support;
 
 use serde_json::json;
-use support::{call, connect, start};
+use support::{call, connect, start, start_as};
 
 /// The review pane's request: the `commit_message` template with the diff, recent subjects and
 /// the message to avoid, at the temperature it asks for; the fence the model added is removed.
+/// The configured model carries its provider (`mock:mock-model`), which the request leaves out.
 #[tokio::test]
 async fn the_commit_message_template_goes_to_the_model() {
-    let (addr, requests, _home) = start(true).await;
+    let (addr, requests, home) = start(true).await;
+    let config = hermes_config::load_config(home.path().to_str()).unwrap();
+    assert_eq!(config.model.as_deref(), Some("mock:mock-model"));
     let mut socket = connect(addr).await;
     let params = json!({
         "template": "commit_message",
@@ -30,6 +33,7 @@ async fn the_commit_message_template_goes_to_the_model() {
     let requests = requests.lock().unwrap();
     assert_eq!(requests.len(), 1);
     let body = &requests[0];
+    assert_eq!(body["model"], "mock-model");
     assert_eq!(body["temperature"], 0.8);
     assert_eq!(body["max_tokens"], 1024);
     let messages = body["messages"].as_array().unwrap();
@@ -51,16 +55,18 @@ async fn the_commit_message_template_goes_to_the_model() {
 }
 
 /// Raw instructions and input, as the new-project dialog sends them; an unknown `session_id`
-/// is not an error, as upstream.
+/// is not an error, as upstream. A DeepSeek model is asked for by the name configured, not by
+/// one DeepSeek no longer lists.
 #[tokio::test]
 async fn instructions_and_input_go_as_they_are() {
-    let (addr, requests, _home) = start(true).await;
+    let (addr, requests, _home) = start_as("deepseek", "deepseek-flash", true, None).await;
     let mut socket = connect(addr).await;
     let params = json!({"instructions": "Write an idea.", "input": "Project name: x",
                         "max_tokens": 50, "session_id": "not-a-session"});
     let reply = call(&mut socket, 2, params).await;
     assert!(reply["result"]["text"].is_string(), "{reply}");
     let body = requests.lock().unwrap()[0].clone();
+    assert_eq!(body["model"], "deepseek-flash");
     assert_eq!(body["max_tokens"], 50);
     assert_eq!(body["temperature"], 0.3);
     let sent: Vec<(&str, &str)> = body["messages"]

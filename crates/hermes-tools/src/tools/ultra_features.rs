@@ -641,13 +641,35 @@ fn github_repo_from_remote(root: &Path) -> Result<(String, String), ToolError> {
 }
 
 fn read_skill_resource(name: &str) -> Result<String, ToolError> {
-    for root in skill_roots() {
+    read_skill_from(skill_roots(), name)
+}
+
+fn read_skill_from(roots: Vec<PathBuf>, name: &str) -> Result<String, ToolError> {
+    let root_refs: Vec<&Path> = roots.iter().map(PathBuf::as_path).collect();
+    let revoked = hermes_skills::RevokedInstalls::read(&root_refs);
+    for root in &roots {
         let direct = root.join(name).join("SKILL.md");
-        if direct.is_file() {
-            return fs::read_to_string(direct).map_err(io_err("read skill"));
-        }
-        if let Some(found) = find_named_skill(&root, name) {
-            return fs::read_to_string(found).map_err(io_err("read skill"));
+        let found = if direct.is_file() {
+            Some(direct)
+        } else {
+            find_named_skill(root, name)
+        };
+        if let Some(skill_md) = found {
+            let resolved_parent = fs::canonicalize(&skill_md)
+                .ok()
+                .and_then(|path| path.parent().map(Path::to_path_buf));
+            let refusal = skill_md
+                .parent()
+                .and_then(|dir| revoked.refusal(dir))
+                .or_else(|| {
+                    resolved_parent
+                        .as_deref()
+                        .and_then(|dir| revoked.refusal(dir))
+                });
+            if let Some(refusal) = refusal {
+                return Err(ToolError::ExecutionFailed(refusal.to_string()));
+            }
+            return fs::read_to_string(skill_md).map_err(io_err("read skill"));
         }
     }
     Err(ToolError::NotFound(format!("skill not found: {name}")))
@@ -655,7 +677,7 @@ fn read_skill_resource(name: &str) -> Result<String, ToolError> {
 
 fn skill_roots() -> Vec<PathBuf> {
     let mut roots = vec![PathBuf::from("skills")];
-    if let Some(home) = home_dir() {
+    if let Some(home) = hermes_config::paths::account_home_dir() {
         roots.push(home.join(".codex/skills"));
         roots.push(home.join(".agents/skills"));
     }
@@ -684,8 +706,8 @@ fn find_named_skill(root: &Path, name: &str) -> Option<PathBuf> {
 }
 
 fn read_session_resource(id: &str) -> Result<String, ToolError> {
-    let root = home_dir()
-        .ok_or_else(|| ToolError::NotFound("HOME not set".into()))?
+    let root = hermes_config::paths::account_home_dir()
+        .ok_or_else(|| ToolError::NotFound("home directory not found".into()))?
         .join(".codex/sessions");
     let mut matches = Vec::new();
     collect_matching_files(&root, id, &mut matches, 20);
@@ -696,8 +718,8 @@ fn read_session_resource(id: &str) -> Result<String, ToolError> {
 }
 
 fn read_memory_resource(query: &str) -> Result<String, ToolError> {
-    let path = home_dir()
-        .ok_or_else(|| ToolError::NotFound("HOME not set".into()))?
+    let path = hermes_config::paths::account_home_dir()
+        .ok_or_else(|| ToolError::NotFound("home directory not found".into()))?
         .join(".codex/memories/MEMORY.md");
     let content = fs::read_to_string(path).map_err(io_err("read memory"))?;
     let terms = query
@@ -2110,10 +2132,6 @@ fn io_err(context: &'static str) -> impl FnOnce(std::io::Error) -> ToolError {
 
 fn to_tool_err<E: std::fmt::Display>(e: E) -> ToolError {
     ToolError::ExecutionFailed(e.to_string())
-}
-
-fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(PathBuf::from)
 }
 
 fn collect_matching_files(root: &Path, needle: &str, out: &mut Vec<PathBuf>, max: usize) {

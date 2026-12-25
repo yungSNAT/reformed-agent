@@ -22,7 +22,6 @@ use crate::provider::{
     GenericProvider, HttpTransportPolicy,
 };
 use crate::provider_profiles;
-use crate::smart_model_routing::{detect_api_mode_for_url, ApiMode};
 
 fn openrouter_compatible_extra_body(extra_body: Option<&Value>) -> Option<Value> {
     let Some(Value::Object(map)) = extra_body else {
@@ -152,10 +151,7 @@ pub fn minimax_provider_with_policy(
     policy: HttpTransportPolicy,
 ) -> Result<Arc<dyn LlmProvider>, AgentError> {
     let url = base_url.unwrap_or(provider_profiles::MINIMAX_BASE_URL);
-    // The client adds `/v1`, but people also save the address with it.
-    let root = url.trim().trim_end_matches('/');
-    let root = root.strip_suffix("/v1").unwrap_or(root);
-    if detect_api_mode_for_url(root) == Some(ApiMode::AnthropicMessages) {
+    if provider_profiles::is_minimax_messages_base_url(url) {
         return Ok(Arc::new(
             AnthropicProvider::new(api_key)
                 .for_minimax()

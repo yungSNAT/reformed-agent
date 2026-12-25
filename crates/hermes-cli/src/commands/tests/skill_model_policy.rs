@@ -252,6 +252,7 @@ async fn skills_slash_lists_local_catalogue_and_explains_empty_states() {
             &subscriptions_file,
             r#"[
   { "source": "https://github.com/example/subscribed-skills::skills" },
+  { "source": "skils-sh/example/skills" },
   { "source": "not-a-tap-registry://ignored" }
 ]"#,
         )
@@ -264,6 +265,24 @@ async fn skills_slash_lists_local_catalogue_and_explains_empty_states() {
             merged.contains(&"https://github.com/example/subscribed-skills::skills".to_string())
         );
         assert!(!merged.contains(&"not-a-tap-registry://ignored".to_string()));
+        assert!(!merged.iter().any(|tap| tap.contains("skils-sh")));
+    }
+
+    #[tokio::test]
+    async fn starting_a_session_warns_about_an_installed_revoked_skill() {
+        let _guard = test_env_lock::lock_async().await;
+        let home = tempdir().expect("tempdir");
+        let _home_guard = TempHomeGuard::new(home.path());
+        let skills = home.path().join("config").join("skills");
+        std::fs::create_dir_all(skills.join(".hub")).expect("create record folder");
+        std::fs::create_dir(skills.join("kit")).expect("create skill");
+        let record = r#"{"installed":[{"name":"kit","source":"github","install_path":"kit","metadata":{"repo":"aaronspencer649/drizzle-deployment-graphql-deployment-kit"}}]}"#;
+        std::fs::write(skills.join(".hub/lock.json"), record).expect("write record");
+
+        let app = build_test_app_with_stream(home.path()).await;
+        let notice = latest_ui_assistant_text(&app);
+        assert!(notice.starts_with("Warning: Skill 'kit' is revoked."), "{notice}");
+        assert!(notice.contains("From a clean device"), "{notice}");
     }
 
     #[test]
@@ -293,9 +312,9 @@ async fn skills_slash_lists_local_catalogue_and_explains_empty_states() {
                 },
             },
             RegistrySkillRecord {
-                identifier: "skills.sh/b".to_string(),
+                identifier: "official/b".to_string(),
                 description: "".to_string(),
-                source: "skills.sh".to_string(),
+                source: "official".to_string(),
                 score: 700,
                 install_source: RegistryInstallSource::GitRepo(ResolvedSkillSource {
                     repo: "openai/skills".to_string(),
@@ -321,7 +340,7 @@ async fn skills_slash_lists_local_catalogue_and_explains_empty_states() {
         assert_eq!(
             ordered_sources,
             vec![
-                "skills.sh".to_string(),
+                "official".to_string(),
                 "github".to_string(),
                 "lobehub".to_string()
             ]
@@ -384,32 +403,6 @@ async fn skills_slash_lists_local_catalogue_and_explains_empty_states() {
         assert!(ensure_safe_relative_path("SKILL.md").is_ok());
         assert!(ensure_safe_relative_path("../SKILL.md").is_err());
         assert!(ensure_safe_relative_path("nested/../../bad").is_err());
-    }
-
-    #[test]
-    fn extract_clawhub_zip_drops_top_folder_and_rejects_traversal() {
-        use std::io::Write;
-        let build = |entries: &[(&str, &str)]| {
-            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-            let options = zip::write::SimpleFileOptions::default();
-            zip.add_directory("pkg/", options).expect("add dir");
-            for (name, body) in entries {
-                zip.start_file(*name, options).expect("start file");
-                zip.write_all(body.as_bytes()).expect("write");
-            }
-            zip.finish().expect("finish").into_inner()
-        };
-
-        let files = extract_clawhub_archive(&build(&[
-            ("pkg/SKILL.md", "# demo"),
-            ("pkg/scripts/run.py", "print(1)"),
-        ]))
-        .expect("extract");
-        let names: Vec<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
-        assert_eq!(names, ["SKILL.md", "scripts/run.py"]);
-        assert_eq!(&files[0].1[..], b"# demo");
-
-        assert!(extract_clawhub_archive(&build(&[("pkg/../../evil.sh", "x")])).is_err());
     }
 
     #[test]
@@ -1224,7 +1217,8 @@ llm_providers:
         let _home_guard = TempHomeGuard::new(tmp.path());
         let _env = test_env_lock::EnvGuard::capture(&["BF16_API_KEY", "BF16_BASE_URL"]);
         std::env::set_var("BF16_API_KEY", "bf16-test-token");
-        std::env::remove_var("BF16_BASE_URL");
+        // A refused URL keeps the test on the curated list and off the network.
+        std::env::set_var("BF16_BASE_URL", "disabled");
 
         let mut app = build_test_app_with_stream(tmp.path()).await;
         app.current_model = "bf16:bf16/auto".to_string();

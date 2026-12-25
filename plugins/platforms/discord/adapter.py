@@ -3008,13 +3008,13 @@ class DiscordAdapter(BasePlatformAdapter):
         async def slash_insights(interaction: discord.Interaction, days: int = 7):
             await self._run_simple_slash(interaction, f"/insights {days}")
 
-        @tree.command(name="reload-mcp", description="Reload MCP servers from config")
-        async def slash_reload_mcp(interaction: discord.Interaction):
-            await self._run_simple_slash(interaction, "/reload-mcp")
-
-        @tree.command(name="reload-skills", description="Re-scan ~/.hermes/skills/ for new or removed skills")
-        async def slash_reload_skills(interaction: discord.Interaction):
-            await self._run_simple_slash(interaction, "/reload-skills")
+        @tree.command(name="reload", description="Request an MCP reload or rescan installed skills")
+        @discord.app_commands.choices(target=[
+            discord.app_commands.Choice(name="Record an MCP request without reconnecting servers", value="mcp"),
+            discord.app_commands.Choice(name="Rescan installed skills", value="skills"),
+        ])
+        async def slash_reload(interaction: discord.Interaction, target: str):
+            await self._run_simple_slash(interaction, f"/reload {target}")
 
         @tree.command(name="voice", description="Toggle voice reply mode")
         @discord.app_commands.describe(mode="Voice mode: join, channel, leave, on, tts, off, or status")
@@ -3255,7 +3255,7 @@ class DiscordAdapter(BasePlatformAdapter):
 
         The entries list and lookup dict are stored on ``self`` rather
         than captured in closure variables so :meth:`refresh_skill_group`
-        can repopulate them when the user runs ``/reload-skills`` without
+        can repopulate them when the user runs ``/reload skills`` without
         needing to touch the Discord slash-command tree or trigger a
         ``tree.sync()`` call.
         """
@@ -3296,7 +3296,7 @@ class DiscordAdapter(BasePlatformAdapter):
                 ephemeral rejection would produce a barrage of error
                 popups during typing.
 
-                Reads ``self._skill_entries`` so a ``/reload-skills`` run
+                Reads ``self._skill_entries`` so a ``/reload skills`` run
                 since process start shows up on the very next keystroke.
                 """
                 try:
@@ -3376,7 +3376,7 @@ class DiscordAdapter(BasePlatformAdapter):
 
         Called once from :meth:`_register_skill_group` at startup and
         again from :meth:`refresh_skill_group` whenever the user runs
-        ``/reload-skills``. No Discord API calls are made — autocomplete
+        ``/reload skills``. No Discord API calls are made. Autocomplete
         and the handler both read from these instance attributes
         directly, so an in-place mutation is sufficient.
         """
@@ -5106,7 +5106,7 @@ def _define_discord_view_classes() -> None:
     class SlashConfirmView(discord.ui.View):
         """Three-button view for generic slash-command confirmations.
 
-        Used by ``/reload-mcp`` and any future slash command routed through
+        Used by ``/reload mcp`` and any future slash command routed through
         ``GatewayRunner._request_slash_confirm``.  Buttons map to the
         gateway's three choices:
 

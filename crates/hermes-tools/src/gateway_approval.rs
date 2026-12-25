@@ -154,6 +154,8 @@ pub enum Resolution {
 struct Request {
     id: u64,
     user_id: String,
+    /// The tool that asked, by its own name: the model chooses `params`.
+    tool: &'static str,
     params: Value,
     at: Instant,
 }
@@ -178,27 +180,62 @@ fn refusal(reason: &str, command: &str) -> String {
     )
 }
 
-/// Decides a terminal call that needs confirmation. `Ok` consumes the
-/// session's grant for exactly these parameters. Otherwise the call is
-/// refused with the returned message; when the command can be shown in full
-/// and the user is told, it becomes the session's pending request.
+/// Decides a `terminal` call that needs confirmation, as `authorise_tool` does for any tool.
 pub async fn authorise(
     binding: &GatewayApprovalBinding,
     command: &str,
     params: &Value,
 ) -> Result<(), String> {
-    authorise_at(binding, command, params, Instant::now()).await
+    authorise_tool(binding, "terminal", command, params).await
+}
+
+/// Decides a call of `tool` that needs confirmation. `Ok` consumes the
+/// session's grant for exactly this tool and these parameters. Otherwise the
+/// call is refused with the returned message, which names only `command`; when
+/// the `command` in `params` can be shown in full and the user is told, it
+/// becomes the session's pending request.
+pub(crate) async fn authorise_tool(
+    binding: &GatewayApprovalBinding,
+    tool: &'static str,
+    command: &str,
+    params: &Value,
+) -> Result<(), String> {
+    authorise_tool_exact(binding, tool, command, params, params).await
+}
+
+/// As [`authorise_tool`], but displays `display_params` whilst binding the
+/// pending request and one-shot grant to `exact_params`.
+pub(crate) async fn authorise_tool_exact(
+    binding: &GatewayApprovalBinding,
+    tool: &'static str,
+    command: &str,
+    display_params: &Value,
+    exact_params: &Value,
+) -> Result<(), String> {
+    authorise_at(
+        binding,
+        tool,
+        command,
+        display_params,
+        exact_params,
+        Instant::now(),
+    )
+    .await
 }
 
 async fn authorise_at(
     binding: &GatewayApprovalBinding,
+    tool: &'static str,
     command: &str,
-    params: &Value,
+    display_params: &Value,
+    exact_params: &Value,
     now: Instant,
 ) -> Result<(), String> {
     let result = binding
         .generation
-        .while_current(|| consume_or_reserve(binding, command, params, now))
+        .while_current(|| {
+            consume_or_reserve(binding, tool, command, display_params, exact_params, now)
+        })
         .ok_or_else(|| refusal("the conversation has ended", command))?;
     let Some((id, prompt)) = result? else {
         return Ok(());
@@ -231,8 +268,10 @@ async fn authorise_at(
 /// the prompt to send once the request is pending.
 fn consume_or_reserve(
     binding: &GatewayApprovalBinding,
+    tool: &'static str,
     command: &str,
-    params: &Value,
+    display_params: &Value,
+    exact_params: &Value,
     now: Instant,
 ) -> Result<Option<(u64, String)>, String> {
     let mut guard = state();
@@ -242,7 +281,9 @@ fn consume_or_reserve(
         .grants
         .get(key)
         .filter(|grant| now.duration_since(grant.at) < GRANT_TTL);
-    if live_grant.is_some_and(|grant| grant.user_id == binding.user_id && grant.params == *params) {
+    if live_grant.is_some_and(|grant| {
+        grant.user_id == binding.user_id && grant.tool == tool && grant.params == *exact_params
+    }) {
         state.grants.remove(key);
         return Ok(None);
     }
@@ -252,7 +293,7 @@ fn consume_or_reserve(
             command,
         ));
     }
-    let Some(prompt) = approval_prompt(command, params) else {
+    let Some(prompt) = approval_prompt(display_params) else {
         return Err(refusal(
             "it cannot be shown to the user exactly as it would run",
             command,
@@ -274,21 +315,23 @@ fn consume_or_reserve(
         Request {
             id,
             user_id: binding.user_id.clone(),
-            params: params.clone(),
+            tool,
+            params: exact_params.clone(),
             at: now,
         },
     );
     Ok(Some((id, prompt)))
 }
 
-/// The text the user approves: the whole command in one code block and every
+/// The text the user approves: the `command` in one code block and every
 /// other parameter the grant is bound to in another, which the command cannot
 /// reach since it holds no backticks. `None` when the user might not see
 /// exactly what runs: the text would be cut or redacted, or a chat client
 /// could render it differently.
-fn approval_prompt(command: &str, params: &Value) -> Option<String> {
+fn approval_prompt(params: &Value) -> Option<String> {
     let mut others = params.as_object()?.clone();
-    others.remove("command");
+    let command = others.remove("command")?;
+    let command = command.as_str()?;
     let others = (!others.is_empty()).then(|| Value::Object(others).to_string());
     let shown = [Some(command), others.as_deref()];
     if shown
@@ -688,19 +731,24 @@ mod tests {
         let params = rm("/tmp/h");
         let start = Instant::now();
 
-        let _ = authorise_at(&alice, "rm -rf /tmp/h", &params, start).await;
+        let _ = authorise_at(&alice, "terminal", "rm -rf /tmp/h", &params, &params, start).await;
         assert_eq!(
             approve_at("t:expiry", "alice", start + PENDING_TTL),
             Resolution::NothingPending
         );
 
-        let _ = authorise_at(&alice, "rm -rf /tmp/h", &params, start).await;
+        let _ = authorise_at(&alice, "terminal", "rm -rf /tmp/h", &params, &params, start).await;
         assert_eq!(approve_at("t:expiry", "alice", start), Resolution::Resolved);
-        assert!(
-            authorise_at(&alice, "rm -rf /tmp/h", &params, start + GRANT_TTL)
-                .await
-                .is_err()
-        );
+        assert!(authorise_at(
+            &alice,
+            "terminal",
+            "rm -rf /tmp/h",
+            &params,
+            &params,
+            start + GRANT_TTL
+        )
+        .await
+        .is_err());
         clear("t:expiry");
         assert_eq!(approve("t:expiry", "alice"), Resolution::NothingPending);
     }

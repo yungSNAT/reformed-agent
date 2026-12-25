@@ -20,6 +20,7 @@
                             "Missing tap URL. Usage: hermes skills tap add <url>".into(),
                         )
                     })?;
+                    skill_sources::check_source(&url)?;
                     let mut taps: Vec<String> = read_skill_taps(&taps_file);
                     if effective_skill_taps(&taps_file, &subscriptions_file).contains(&url) {
                         println!("Tap already exists: {}", url);

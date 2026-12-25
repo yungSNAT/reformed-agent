@@ -1,6 +1,5 @@
 use super::*;
 
-#[cfg(unix)]
 #[test]
 fn discover_setup_env_sources_orders_the_isolated_legacy_profiles() {
     if !crate::isolated_test_profile::enter(
@@ -9,7 +8,7 @@ fn discover_setup_env_sources_orders_the_isolated_legacy_profiles() {
         return;
     }
 
-    let root = std::env::current_dir().unwrap();
+    let root = PathBuf::from(std::env::var_os("HOME").unwrap());
     let working = root.join("working");
     std::fs::create_dir(&working).unwrap();
     std::env::set_current_dir(working).unwrap();
@@ -43,6 +42,22 @@ fn discover_setup_env_sources_orders_the_isolated_legacy_profiles() {
 
     std::env::set_var("HERMES_SETUP_IMPORT_ENV_PATH", &python);
     assert_eq!(discover_setup_env_sources(), [python, first, second, claw]);
+}
+
+#[test]
+fn older_env_files_are_sought_in_both_homes() {
+    let homes = ["selected", "profile"].map(PathBuf::from);
+    let expected: Vec<PathBuf> = [
+        "selected/Documents/Projects/hermes-agent/.env",
+        "selected/Projects/hermes-agent/.env",
+        "selected/Documents/Projects/hermes-agent-python/.env",
+        "profile/Documents/Projects/hermes-agent/.env",
+        "profile/Projects/hermes-agent/.env",
+        "profile/Documents/Projects/hermes-agent-python/.env",
+    ]
+    .map(PathBuf::from)
+    .to_vec();
+    assert_eq!(older_env_files(&homes), expected);
 }
 
 #[test]

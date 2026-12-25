@@ -148,8 +148,8 @@ reformed skills install ID    Install a skill (ID can be a hub identifier OR a d
 reformed skills inspect ID    Preview without installing
 reformed skills config        Enable/disable skills per platform
 reformed skills check         Check for updates
-reformed skills update        Update outdated skills
-reformed skills uninstall N   Remove a hub skill
+reformed skills update [NAME] --apply  Install available updates (--apply or --force installs; without either, only lists them)
+reformed skills uninstall N   Remove a hub skill. Asks first; without a terminal it needs --yes, to be added only after the user agrees to the removal
 reformed skills publish PATH  Publish to registry
 reformed skills browse        Browse all available skills
 reformed skills tap add REPO  Add a GitHub repo as skill source
@@ -307,9 +307,10 @@ The registry of record is `hermes_cli/commands.py` — every consumer
 /toolsets            List toolsets (CLI)
 /skills              Search/install skills (CLI)
 /skill <name>        Load a skill into session
-/reload-skills       Re-scan ~/.reformed-agent/skills/ for added/removed skills
-/reload              Reload .env variables into the running session (CLI)
-/reload-mcp          Reload MCP servers
+/reload skills       Re-scan ~/.reformed-agent/skills/ for added/removed skills
+/reload              Reload the environment (CLI) or list subcommands (messaging)
+/reload mcp          Refresh registered tools (CLI) or record a request (messaging)
+                     Restart the CLI to reconnect MCP servers. Chats do not connect to them.
 /cron                Manage cron jobs (CLI)
 /curator [sub]       Background skill maintenance (status, run, pin, archive, …)
 /kanban [sub]        Multi-profile collaboration board (tasks, links, comments)

@@ -584,14 +584,14 @@ mcp_servers:
 - Ensure the server responds to the `tools/list` RPC method
 - Review any `tools.include`, `tools.exclude`, `tools.resources`, `tools.prompts`, or `enabled` settings under that server
 - Remember that resource/prompt utility tools are only registered when the session actually supports those capabilities
-- Use `/reload-mcp` after changing config
+- Restart the CLI after changing the MCP configuration. To refresh the list of tools already registered, use `/reload mcp`.
 
 ```bash
 # Verify MCP servers are configured
-hermes config show | grep -A 12 mcp_servers  # addresses and commands show as ***
+reformed mcp list
 
-# Restart Hermes or reload MCP after config changes
-hermes chat
+# Reconnect the servers after changing the configuration
+reformed chat
 ```
 
 See also:

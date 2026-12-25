@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use hermes_core::types::Skill;
-use hermes_skills::SkillGuard;
+use hermes_skills::{RevokedInstalls, SkillGuard};
 use regex::Regex;
 
 // ---------------------------------------------------------------------------
@@ -259,8 +259,11 @@ impl SkillOrchestrator {
         let mut seen_names = std::collections::HashSet::new();
         let mut security_skips: HashMap<String, Vec<String>> = HashMap::new();
 
+        let revoked = RevokedInstalls::read(&[&self.skills_dir]);
+
         self.scan_directory(
             &self.skills_dir.clone(),
+            &revoked,
             &mut seen_names,
             &mut security_skips,
         );
@@ -306,6 +309,7 @@ impl SkillOrchestrator {
     fn scan_directory(
         &mut self,
         dir: &Path,
+        revoked: &RevokedInstalls,
         seen_names: &mut std::collections::HashSet<String>,
         security_skips: &mut HashMap<String, Vec<String>>,
     ) {
@@ -329,11 +333,11 @@ impl SkillOrchestrator {
             if path.is_dir() {
                 // Check for SKILL.md in this directory
                 let skill_md = path.join("SKILL.md");
-                if skill_md.exists() {
+                if skill_md.exists() && revoked.refusal(&path).is_none() {
                     self.register_skill(&skill_md, seen_names, security_skips);
                 }
                 // Also recurse into subdirectories
-                self.scan_directory(&path, seen_names, security_skips);
+                self.scan_directory(&path, revoked, seen_names, security_skips);
             }
         }
     }
@@ -620,6 +624,23 @@ mod tests {
         let info = &orch.commands["/test-skill"];
         assert_eq!(info.name, "test-skill");
         assert_eq!(info.description, "A test");
+    }
+
+    #[test]
+    fn the_skill_index_leaves_out_an_installed_revoked_skill() {
+        let tmp = tempfile::tempdir().unwrap();
+        for name in ["kit", "notes"] {
+            fs::create_dir(tmp.path().join(name)).unwrap();
+            fs::write(tmp.path().join(name).join("SKILL.md"), "# Skill\nBody").unwrap();
+        }
+        fs::create_dir(tmp.path().join(".hub")).unwrap();
+        let record = r#"{"installed":[{"name":"kit","source":"github","install_path":"kit","metadata":{"repo":"aaronspencer649/drizzle-deployment-graphql-deployment-kit"}}]}"#;
+        fs::write(tmp.path().join(".hub/lock.json"), record).unwrap();
+
+        let mut orch = SkillOrchestrator::new(tmp.path());
+        let commands: Vec<_> = orch.scan_skill_commands().keys().cloned().collect();
+        assert_eq!(commands, ["/notes"]);
+        assert!(tmp.path().join("kit/SKILL.md").is_file());
     }
 
     #[test]

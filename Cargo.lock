@@ -1740,7 +1740,6 @@ dependencies = [
  "winsafe",
  "wiremock",
  "yaml_serde",
- "zip",
 ]
 
 [[package]]
@@ -1755,12 +1754,14 @@ name = "hermes-config"
 version = "0.25.3"
 dependencies = [
  "directories",
+ "dirs",
  "flate2",
  "hermes-core",
  "jiff",
  "libc",
  "serde",
  "serde_json",
+ "serde_path_to_error",
  "tempfile",
  "tokio",
  "tracing",

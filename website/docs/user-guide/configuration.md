@@ -98,7 +98,6 @@ terminal:
   timeout: 180      # Per-command timeout in seconds
   home_mode: auto   # auto | real | profile for local host subprocess HOME policy
   env_passthrough: []  # Env var names to pass to terminal commands, gateway hooks and quick commands
-  singularity_image: "docker://nikolaik/python-nodejs:python3.11-nodejs20"  # Container image for Singularity backend
   modal_image: "nikolaik/python-nodejs:python3.11-nodejs20"                 # Container image for Modal backend
   daytona_image: "nikolaik/python-nodejs:python3.11-nodejs20"               # Container image for Daytona backend
 ```
@@ -296,10 +295,15 @@ Runs commands in a [Singularity/Apptainer](https://apptainer.org) container. Des
 ```yaml
 terminal:
   backend: singularity
-  singularity_image: "docker://nikolaik/python-nodejs:python3.11-nodejs20"
   container_cpu: 1                 # CPU cores
   container_memory: 5120           # MB
   container_persistent: true       # Writable overlay persists across sessions
+```
+
+Set the image path in `~/.reformed-agent/.env` (`terminal.singularity_image` is not read from `config.yaml`):
+
+```bash
+SINGULARITY_IMAGE=docker://nikolaik/python-nodejs:python3.11-nodejs20
 ```
 
 **Requirements:** `apptainer` or `singularity` binary in `$PATH`.
@@ -769,7 +773,7 @@ agent:
 
 A value that is not a finite positive number is ignored. Each request's cost comes from the usage the provider reports, priced by model. Once the session's spend passes 80% of the cap, a run adds a warning to the conversation after its next request and, for the rest of that run, switches to a cheaper model when one is available (`retry.fallback_model`, or a built-in cheaper model on OpenAI); otherwise it only warns. Each run starts on your configured model, so its first request is at full price. Once the cap is reached the run stops and shows a `Cost guard tripped` note.
 
-In the interactive CLI and TUI the cap covers the agent runs of the whole session, including objective continuations and quorum voters: a message sent once the session is at its cap makes no request, and `/new` or `/reset` starts the count again. Background memory and skill review and `/btw` side questions are not counted. Priced provider responses are recorded in the session database. Resuming the same session after restarting the CLI or TUI keeps its accumulated spend. Sessions created before this change begin counting from their next priced response. A capped session permits one active run. Each model call, including a retry or fallback, reserves the session budget before dispatch. An explicit authentication, rate-limit or context-length rejection clears that reservation and preserves earlier spend. If a request ends with uncertain usage or a charge cannot be saved, the next request stops. Check the provider’s usage before using `/reset` to start a new budget. In the messaging gateway and the HTTP server it covers a conversation's messages: a message sent once the conversation is at its cap makes no request and gets the `Cost guard tripped` note as its reply, and `/new`, the session reset policy or switching sessions starts the count again, as does restarting the gateway. There, background memory and skill review are not counted, and neither is a message whose run fails with an error. Everywhere else (the desktop gateway, ACP and benchmarks) the cap applies to each run on its own. Delegated sub-agents share what is left of their parent's cap.
+In the interactive CLI and TUI the cap covers the agent runs of the whole session, including objective continuations and quorum voters: a message sent once the session is at its cap makes no request, and `/new` or `/reset` starts the count again. Background memory and skill review and `/btw` side questions are not counted. Priced provider responses are recorded in the session database. Resuming the same session after restarting the CLI or TUI keeps its accumulated spend. Sessions created before this change begin counting from their next priced response. A capped session permits one active run. Each model call, including a retry or fallback, reserves the session budget before dispatch. An explicit authentication, rate-limit, context-length or other HTTP 4xx rejection (excluding 408 and 499) clears that reservation and preserves earlier spend. If a request is stopped or fails with uncertain usage, an estimated charge is recorded and counts towards the cap so the session can continue below the limit. If that charge cannot be saved, the next request stops; check the provider's usage before using `/reset` to start a new budget. In the messaging gateway and the HTTP server it covers a conversation's messages: a message sent once the conversation is at its cap makes no request and gets the `Cost guard tripped` note as its reply, and `/new`, the session reset policy or switching sessions starts the count again, as does restarting the gateway. There, background memory and skill review are not counted, and neither is a message whose run fails with an error. Everywhere else (the desktop gateway, ACP and benchmarks) the cap applies to each run on its own. Delegated sub-agents share what is left of their parent's cap.
 
 ## Context Pressure Warnings
 
@@ -946,7 +950,7 @@ Each auxiliary task has a configurable `timeout` (in seconds). Defaults: vision 
 :::
 
 :::info
-Context compression has its own `compression:` block for thresholds and an `auxiliary.compression:` block for model/provider settings — see [Context Compression](#context-compression) above. The fallback model uses a `fallback_model:` block — see [Fallback Model](/integrations/providers#fallback-model). All three follow the same provider/model/base_url pattern.
+Context compression has its own `compression:` block for thresholds and an `auxiliary.compression:` block for model/provider settings — see [Context Compression](#context-compression) above. The fallback model uses a `fallback_model:` block — see [Fallback Model](/integrations/providers#fallback-providers). All three follow the same provider/model/base_url pattern.
 :::
 
 ### Session Search Tuning
@@ -1130,24 +1134,37 @@ Run `hermes config` to see your current auxiliary model settings. Overrides only
 
 ## Reasoning Effort
 
-Control how much "thinking" the model does before responding:
+Control how much 'thinking' the model does before responding. Higher effort gives better results on complex tasks but uses more tokens and takes longer. The setting belongs to 1 provider. If you don't set it, most models use their provider's default.
 
-```yaml
-agent:
-  reasoning_effort: ""   # empty = medium (default). Options: none, minimal, low, medium, high, xhigh (max)
-```
-
-When unset (default), reasoning effort defaults to "medium" — a balanced level that works well for most tasks. Setting a value overrides it — higher reasoning effort gives better results on complex tasks at the cost of more tokens and latency.
-
-You can also change the reasoning effort at runtime with the `/reasoning` command:
+In the terminal, the `/reasoning` command changes the active provider's effort until you quit:
 
 ```
-/reasoning           # Show current effort level and display state
-/reasoning high      # Set reasoning effort to high
-/reasoning none      # Disable reasoning
+/reasoning           # Show or hide model thinking
+/reasoning status    # Show the current effort and display state
+/reasoning high      # Set the effort: minimal, low, medium, high or xhigh
+/reasoning none      # Turn reasoning off
+/reasoning auto      # Go back to the default
 /reasoning show      # Show model thinking above each response
 /reasoning hide      # Hide model thinking
 ```
+
+`/reasoning off` hides the thinking, as `/reasoning hide` does. It doesn't turn reasoning off.
+
+`/reasoning none` works with DeepSeek, DeepInfra, Fireworks, Reka, Upstage and OpenRouter, with Kimi K2 models before K2.7 on Kimi, with MiniMax M3 at MiniMax's default address or `https://api.minimax.io/v1`, and with DeepSeek and those Kimi models on OpenCode Go. Some models always reason, whichever provider serves them. Where reasoning can't be turned off, the command says so and changes nothing. OpenRouter refuses requests that turn reasoning off for a model that always reasons. If that happens, run `/reasoning auto`.
+
+To keep a setting for a provider that accepts it, put it in that provider's `extra_body`:
+
+```yaml
+providers:
+  deepseek:
+    extra_body:
+      reasoning:
+        effort: high       # or, to turn reasoning off, `enabled: false` instead
+```
+
+An effort chosen for a desktop session replaces the level or off setting kept there.
+
+`agent.reasoning_effort` doesn't change any request. The desktop reads it only to report a level.
 
 ## Tool-Use Enforcement
 
@@ -1557,28 +1574,10 @@ Configure browser automation behavior:
 
 ```yaml
 browser:
-  inactivity_timeout: 120        # Seconds before auto-closing idle sessions
-  command_timeout: 30             # Timeout in seconds for browser commands (screenshot, navigate, etc.)
-  record_sessions: false         # Auto-record browser sessions as WebM videos to ~/.hermes/browser_recordings/
-  # Optional CDP override — when set, Hermes attaches directly to your own
-  # Chrome (via /browser connect) rather than starting a headless browser.
-  cdp_url: ""
-  # Dialog supervisor — controls how native JS dialogs (alert / confirm / prompt)
-  # are handled when a CDP backend is attached (Browserbase, local Chrome via
-  # /browser connect). Ignored on Camofox and default local agent-browser mode.
-  dialog_policy: must_respond    # must_respond | auto_dismiss | auto_accept
-  dialog_timeout_s: 300          # Safety auto-dismiss under must_respond (seconds)
-  camofox:
-    managed_persistence: false   # When true, Camofox sessions persist cookies/logins across restarts
+  cloud_provider: browserbase    # browserbase, browser-use, firecrawl, camofox or local
 ```
 
-**Dialog policies:**
-
-- `must_respond` (default) — capture the dialog, surface it in `browser_snapshot.pending_dialogs`, and wait for the agent to call `browser_dialog(action=...)`. After `dialog_timeout_s` seconds with no response, the dialog is auto-dismissed to prevent the page's JS thread from stalling forever.
-- `auto_dismiss` — capture, dismiss immediately. The agent still sees the dialog record in `browser_snapshot.recent_dialogs` with `closed_by="auto_policy"` after the fact.
-- `auto_accept` — capture, accept immediately. Useful for pages with aggressive `beforeunload` prompts.
-
-See the [browser feature page](./features/browser.md#browser_dialog) for the full dialog workflow.
+The `HERMES_BROWSER_COMMAND_TIMEOUT_SECONDS` environment variable sets how long a browser command may take, in seconds (default: `30`).
 
 The browser toolset supports multiple providers. See the [Browser feature page](/user-guide/features/browser) for details on Browserbase, Browser Use, and local Chrome CDP setup.
 

@@ -3,9 +3,7 @@ use super::*;
 pub(super) const REGISTRY_ERROR_BODY_MAX_BYTES: usize = 64 * 1024;
 pub(super) const REGISTRY_MANIFEST_MAX_BYTES: usize = 4 * 1024 * 1024;
 pub(super) const REGISTRY_SKILL_FILE_MAX_BYTES: usize = 4 * 1024 * 1024;
-pub(super) const REGISTRY_ARCHIVE_MAX_BYTES: usize = 32 * 1024 * 1024;
 pub(super) const REGISTRY_DEFAULT_TIMEOUT: Duration = Duration::from_secs(25);
-const REGISTRY_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(40);
 
 pub(super) struct GitHubSkillFetchEndpoints<'a> {
     pub(super) raw_base: &'a str,
@@ -152,87 +150,6 @@ async fn fetch_github_skill_file_via_api(
         )));
     }
     read_bounded_registry_bytes(resp, REGISTRY_SKILL_FILE_MAX_BYTES, "Invalid file payload").await
-}
-
-fn resolve_clawhub_version_tag(
-    version_hint: Option<&str>,
-    latest_version: &str,
-    slug: &str,
-) -> Result<String, AgentError> {
-    if let Some(hint) = version_hint.map(str::trim).filter(|v| !v.is_empty()) {
-        return Ok(hint.to_string());
-    }
-    let latest = latest_version.trim();
-    if !latest.is_empty() {
-        return Ok(latest.to_string());
-    }
-    Err(AgentError::Config(format!(
-        "No ClawHub version available for '{slug}'."
-    )))
-}
-
-pub(super) async fn fetch_clawhub_version(
-    client: &reqwest::Client,
-    registry: &str,
-    slug: &str,
-    version_hint: Option<&str>,
-) -> Result<String, AgentError> {
-    let detail_url = format!("{registry}/skills/{slug}");
-    let detail = client
-        .get(&detail_url)
-        .header("Accept", "application/json")
-        .header("User-Agent", "Mozilla/5.0 reformed-agent")
-        .timeout(REGISTRY_DEFAULT_TIMEOUT)
-        .send()
-        .await
-        .map_err(|e| AgentError::Config(format!("ClawHub detail request failed: {e}")))?;
-    if !detail.status().is_success() {
-        let status = detail.status();
-        let body = read_bounded_http_error_body(detail, REGISTRY_ERROR_BODY_MAX_BYTES).await;
-        return Err(AgentError::Config(format!(
-            "ClawHub detail lookup failed for '{slug}' ({status}): {body}"
-        )));
-    }
-    let payload = read_bounded_registry_json::<ClawHubSkillDetailResponse>(
-        detail,
-        REGISTRY_MANIFEST_MAX_BYTES,
-        "Invalid ClawHub detail payload",
-    )
-    .await?;
-    resolve_clawhub_version_tag(version_hint, &payload.latest_version.version, slug)
-}
-
-pub(super) async fn download_clawhub_archive_attempt(
-    client: &reqwest::Client,
-    download_url: &str,
-    slug: &str,
-    version: &str,
-) -> Result<Option<Vec<(String, Bytes)>>, AgentError> {
-    let resp = client
-        .get(download_url)
-        .header("Accept", "*/*")
-        .header("User-Agent", "Mozilla/5.0 reformed-agent")
-        .timeout(REGISTRY_DOWNLOAD_TIMEOUT)
-        .send()
-        .await
-        .map_err(|e| AgentError::Config(format!("ClawHub download request failed: {e}")))?;
-    if resp.status().is_success() {
-        let bytes = read_bounded_registry_bytes(
-            resp,
-            REGISTRY_ARCHIVE_MAX_BYTES,
-            "Invalid ClawHub download payload",
-        )
-        .await?;
-        return extract_clawhub_archive(&bytes).map(Some);
-    }
-    if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
-        return Ok(None);
-    }
-    let status = resp.status();
-    let body = read_bounded_http_error_body(resp, REGISTRY_ERROR_BODY_MAX_BYTES).await;
-    Err(AgentError::Config(format!(
-        "ClawHub download failed for '{slug}@{version}' ({status}): {body}"
-    )))
 }
 
 fn matches_marketplace_skill(
