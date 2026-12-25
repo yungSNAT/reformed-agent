@@ -52,7 +52,10 @@ impl AgentLoop {
         let (results, turn_tool_error_count) = self
             .run_and_record_tool_batch(state, &tool_calls, response, turn_governor_runtime)
             .await;
-        if self.maybe_rollback_after_tool_errors(state, turn_tool_error_count) {
+        // Calls that a stop skipped are not failures to roll back.
+        if !self.interrupt.is_interrupted()
+            && self.maybe_rollback_after_tool_errors(state, turn_tool_error_count)
+        {
             return ToolStepOutcome::Continue;
         }
         self.commit_tool_results_and_guards(
@@ -259,7 +262,7 @@ impl AgentLoop {
         let remaining_budget = self
             .config
             .max_cost_usd
-            .map(|limit| (limit - state.spent_before_run_usd - state.session_cost_usd).max(0.0));
+            .map(|limit| (limit - self.session_spent_usd() - state.session_cost_usd).max(0.0));
         let results = self
             .execute_tool_calls(
                 tool_calls,
@@ -477,18 +480,22 @@ impl AgentLoop {
                 "total_calls": total_calls,
             }),
         );
-        if let Some(summary) = self
+        let summary = self
             .handle_tool_loop_guard_summary(
                 &mut state.ctx,
                 state.governor_consecutive_error_turns,
                 turn_tool_error_count,
                 total_calls,
             )
-            .await?
-        {
-            state.ctx.add_message(summary);
-        }
+            .await;
         mode.unmute_if_muted();
+        match summary {
+            Ok(summary) => state.ctx.add_message(summary),
+            Err(_) if self.interrupt.take_interrupt_graceful().is_some() => {
+                return Ok(state.graceful_interrupt(self));
+            }
+            Err(error) => return Err(error),
+        }
         self.memory_on_session_end(state.ctx.get_messages());
         Ok(self.stopped_result(state))
     }
@@ -506,7 +513,7 @@ impl AgentLoop {
             usage: state.accumulated_usage.take(),
             interrupted: false,
             reply_cut_off: false,
-            session_cost_usd: Some(state.session_cost_usd),
+            session_cost_usd: Some(state.run_cost_usd(self)),
             session_started_hooks_fired: state.session_started_hooks_fired,
             compressed_transcripts: state.ctx.take_compressed_transcripts(),
         }

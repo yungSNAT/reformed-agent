@@ -8,6 +8,7 @@ all_features = true
 exclude_globs = [
     "crates/hermes-config/src/managed_policy/windows.rs",
     "crates/hermes-config/src/pinned_dir/windows.rs",
+    "crates/hermes-config/src/windows_app.rs",
     "crates/hermes-desktop-gateway/src/chat/image_path_windows.rs",
     "crates/hermes-parity-tools/src/script_helpers_windows.rs",
     # The Linux runner has no battery hardware and cannot exercise the Windows API.
@@ -26,7 +27,11 @@ exclude_globs = [
 #   mutant stays in the gate.
 # - `+` to `*` in SseBuffer::push leaves the separator at the front of `rest`,
 #   so the loop finds it again for ever. The `+` to `-` mutant stays in the gate.
+# Print-only mutant: deleting `!` in execute_bootstrap_command_with_limits only
+# changes whether a stdout summary is printed to the console; tests cannot
+# read the process's own stdout.
 exclude_re = [
+    "bootstrap_exec\\.rs:.*delete ! in execute_bootstrap_command_with_limits$",
     "error_body_reset\\.rs:.*replace > with >= in positive_duration_until",
     "command_cli_chat_skills/scan\\.rs:.*replace \\| with \\^ in open_regular_file",
     "webhook_replay\\.rs:.*replace match guard .* with true in retry_sqlite_busy",
@@ -74,4 +79,7 @@ exclude_re = [
     "store_guard\\.rs:.*replace \\| with \\^ in open_store_file$",
     "store_guard\\.rs:.*replace \\| with [&^] in write_new_owner_only$",
     "relay\\.rs:.*replace (& with [|^]|!= with ==) in is_windows_reparse_point$",
+    # - ask and ask_again (setup_key_check): a prompt that always gets an answer makes setup test
+    #   a key for ever. Their `None` mutants stay in the gate.
+    "setup_key_check\\.rs:.*replace ask(_again)? -> .* with Ok\\(Some\\(",
 ]

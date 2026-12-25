@@ -212,9 +212,11 @@ system web view:
 - **Linux:** the AppImage needs WebKitGTK 4.1 from the system. On Debian or
   Ubuntu, install it with `apt install libwebkit2gtk-4.1-0` (with
   administrator privileges). Then launch the app from the download directory.
+  If WebKitGTK is missing, the app names the package to install, in a window
+  when `zenity`, `kdialog` or `xmessage` is there and always in the terminal.
 - **Windows:** the app needs the WebView2 Runtime. Windows 11 includes it. If
-  the app does not open on Windows 10, install the WebView2 Runtime from
-  Microsoft.
+  it is missing, the installer stops, says where to get it and leaves any
+  earlier version of the app as it was.
 - **macOS:** no extra package is needed.
 
 ```bash
@@ -222,19 +224,42 @@ chmod +x reformed-desktop-linux-x86_64.AppImage
 ./reformed-desktop-linux-x86_64.AppImage
 ```
 
+#### Remove the app
+
+Removing the app leaves your profile in place. It also leaves the folder where
+the web view keeps your light or dark theme and its own files. To remove that
+folder too, close the app and delete it:
+
+- **Windows:** `%LOCALAPPDATA%\dev.yungsnat.reformed-desktop`
+- **Linux:** `~/.local/share/dev.yungsnat.reformed-desktop`, or the same name in
+  `$XDG_DATA_HOME` if you set it
+
 #### Keep a turn running after closing the window
 
-The desktop normally starts a private engine.
-Closing the window stops that engine. When you reopen the same profile, the
-app warns you about an interrupted turn. Check whether any tools ran before
-choosing **Dismiss**. The app does not resend the prompt.
+If this profile's shared gateway is already running, the app joins it and leaves
+it running when you close the window, so a turn continues. Otherwise the app
+starts a private engine, which stops when you close the window.
 
-On first use, open the desktop without `--attach-gateway`, then close it.
-The desktop creates its profile folder if it is missing.
+To let turns continue every time, choose **Keep running** when the app asks
+'Keep replies going after you close the window?'. From the next launch, the app
+starts the shared gateway if it is not already running. That gateway also runs
+the messaging platforms you have set up, and it stays on after the window
+closes. **Stop with the window** uses the private engine, unless the shared
+gateway is already running. You can change your choice in the **Gateway** view.
 
-To let a turn continue, start a shared gateway for an existing profile and
-open the desktop with `--attach-gateway`. On Windows, use matching builds of
-both executables from [v0.24.0](./docs/releases/v0.24.0.md) or later. Earlier installers cannot attach.
+To stop the shared gateway, run `reformed gateway stop`. To use a private engine
+for one launch, whatever you chose, open the app with `--private-engine`. Stop
+the shared gateway first, as the private engine cannot start beside it.
+
+If a private engine stopped during a turn, the app warns you when you reopen the
+same profile. Check whether any tools ran before choosing **Dismiss**. The app
+does not resend the prompt.
+
+You can also start the shared gateway yourself and open the app with
+`--attach-gateway`, which never starts a private engine. On first use, open the
+app without options and close it, as that creates a missing profile folder. On
+Windows, use matching builds of both executables from
+[v0.24.0](./docs/releases/v0.24.0.md) or later. Earlier installers cannot attach.
 
 ```powershell
 $install = Join-Path $env:ProgramFiles 'Reformed Agent Desktop'
@@ -244,7 +269,7 @@ if ($LASTEXITCODE -eq 0) {
 }
 ```
 
-Reopen with the same option and profile. The window can rejoin a running
+Reopen the app with the same profile. The window can rejoin a running
 turn or show its completed reply. Keep the gateway running until the result
 appears. If the gateway restarts, the app may have to report an unknown
 outcome. Check the gateway with `reformed gateway status` and stop it with
@@ -884,11 +909,13 @@ Skills commands support multi-registry search/install and local tap flows.
   and MiniMax roots where those repos expose a clear skill directory.
 - Registry-aware installs include:
   - `official/...`
-  - `skills.sh/...`
   - `github/...`
   - `lobehub/...`
-  - `clawhub/...`
   - `claude-marketplace/...`
+- `skills.sh` and ClawHub are not skill sources, because nobody reviews the skills they list. Install
+  the skill from its GitHub repository instead.
+- Each release ships with a list of skill repositories revoked as malicious. Install, update and load
+  refuse skills from them.
 - Mandatory skill security scanning runs before install and before use.
 
 Use `/harness` in the TUI or the `harness_cockpit` tool for the curated

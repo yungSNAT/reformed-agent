@@ -1874,6 +1874,83 @@
     }
 
     #[tokio::test]
+    async fn minimax_sign_in_never_takes_the_other_services_key() {
+        let _guard = env_lock_async().await;
+        struct EnvRestore(Vec<(&'static str, Option<std::ffi::OsString>)>);
+        impl Drop for EnvRestore {
+            fn drop(&mut self) {
+                for (k, v) in self.0.drain(..) {
+                    v.map_or_else(|| std::env::remove_var(k), |val| std::env::set_var(k, val));
+                }
+            }
+        }
+        let _restore = EnvRestore(
+            [
+                "HERMES_HOME",
+                "HERMES_IGNORE_USER_CONFIG",
+                "MINIMAX_API_KEY",
+                "MINIMAX_CN_API_KEY",
+            ]
+            .into_iter()
+            .map(|k| (k, std::env::var_os(k)))
+            .collect(),
+        );
+        std::env::remove_var("HERMES_IGNORE_USER_CONFIG");
+
+        let global = ("minimax", "MINIMAX_API_KEY", "mini-max");
+        let china = ("minimax-cn", "MINIMAX_CN_API_KEY", "minimax-china");
+        for ((provider, own_var, spelling), (other, other_var, _)) in
+            [(china, global), (global, china)]
+        {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            std::env::set_var("HERMES_HOME", tmp.path());
+            std::env::remove_var(own_var);
+            std::env::set_var(other_var, "other-variable-key");
+            let cli = cli_for_temp_state_root(tmp.path());
+            let sign_in = || async {
+                resolve_llm_login_token_with_prompt(&cli, provider, |_| async {
+                    Ok("pasted-key".to_string())
+                })
+                .await
+                .expect("sign-in key")
+            };
+            let save_entry = |key: &str| {
+                let yaml = format!(
+                    "llm_providers:\n  {other}:\n    api_key: other-saved-key\n  {spelling}:\n    api_key: {key}\n"
+                );
+                std::fs::write(tmp.path().join("config.yaml"), yaml).expect("write config");
+            };
+
+            assert_eq!(sign_in().await, "pasted-key", "{provider}");
+            save_entry(&format!("${{{own_var}}}"));
+            assert_eq!(sign_in().await, "pasted-key", "{provider}");
+            save_entry("own-saved-key");
+            assert_eq!(sign_in().await, "own-saved-key", "{provider}");
+
+            let store = FileTokenStore::new(secret_vault_path_for_cli(&cli))
+                .await
+                .expect("vault store");
+            for (name, key) in [(other, "other-vault-key"), (provider, "own-vault-key")] {
+                AuthManager::new(store.clone())
+                    .save_credential(OAuthCredential {
+                        provider: name.to_string(),
+                        access_token: key.to_string(),
+                        refresh_token: None,
+                        token_type: "bearer".to_string(),
+                        scope: None,
+                        expires_at: None,
+                    })
+                    .await
+                    .expect("save vault credential");
+            }
+            assert_eq!(sign_in().await, "own-vault-key", "{provider}");
+
+            std::env::set_var(own_var, "own-variable-key");
+            assert_eq!(sign_in().await, "own-variable-key", "{provider}");
+        }
+    }
+
+    #[tokio::test]
     async fn auth_verify_nous_clears_temp_state_when_vault_token_is_unusable() {
         let _guard = env_lock_async().await;
         let tmp = tempfile::tempdir().expect("tempdir");

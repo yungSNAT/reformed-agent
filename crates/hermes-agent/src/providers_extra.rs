@@ -18,8 +18,8 @@ use hermes_core::{AgentError, LlmProvider, LlmResponse, Message, StreamChunk, To
 
 use crate::api_bridge::CodexProvider;
 use crate::provider::{
-    forward_chat, is_openai_dynamic_model_alias, provider_options, GenericProvider,
-    HttpTransportPolicy,
+    forward_chat, is_openai_dynamic_model_alias, provider_options, AnthropicProvider,
+    GenericProvider, HttpTransportPolicy,
 };
 use crate::provider_profiles;
 
@@ -111,9 +111,10 @@ forward_chat!(KimiProvider);
 // MiniMaxProvider
 // ---------------------------------------------------------------------------
 
-/// MiniMax provider.
+/// MiniMax provider for its OpenAI-compatible addresses. [`minimax_provider`]
+/// picks between this and the Anthropic client.
 ///
-/// Default base URL: `https://api.minimax.chat/v1`
+/// Default base URL: `https://api.minimax.io/v1`
 /// Default model: `abab6.5s-chat`
 #[derive(Debug, Clone)]
 pub struct MiniMaxProvider {
@@ -123,7 +124,7 @@ pub struct MiniMaxProvider {
 impl MiniMaxProvider {
     pub fn new(api_key: impl Into<String>) -> Self {
         Self {
-            inner: GenericProvider::new("https://api.minimax.chat/v1", api_key, "abab6.5s-chat")
+            inner: GenericProvider::new("https://api.minimax.io/v1", api_key, "abab6.5s-chat")
                 .with_provider_profile("minimax"),
         }
     }
@@ -132,6 +133,59 @@ impl MiniMaxProvider {
 }
 
 forward_chat!(MiniMaxProvider);
+
+/// Builds the MiniMax client for `base_url`, or for the global address MiniMax
+/// documents when there is none.
+///
+/// MiniMax serves two formats, so the address picks the client. Every caller
+/// builds here, so chat, subagents, helper calls and the key test agree.
+///
+/// # Errors
+///
+/// Returns an error when the HTTP client for `policy` cannot be built.
+pub fn minimax_provider_with_policy(
+    api_key: &str,
+    model: &str,
+    base_url: Option<&str>,
+    timeout_seconds: Option<f64>,
+    policy: HttpTransportPolicy,
+) -> Result<Arc<dyn LlmProvider>, AgentError> {
+    let url = base_url.unwrap_or(provider_profiles::MINIMAX_BASE_URL);
+    if provider_profiles::is_minimax_messages_base_url(url) {
+        return Ok(Arc::new(
+            AnthropicProvider::new(api_key)
+                .for_minimax()
+                .with_model(model)
+                .with_base_url(url)
+                .with_optional_request_timeout_seconds(timeout_seconds)
+                .with_transport_policy(policy)?,
+        ));
+    }
+    Ok(Arc::new(
+        MiniMaxProvider::new(api_key)
+            .with_model(model)
+            .with_base_url(url)
+            .with_optional_request_timeout_seconds(timeout_seconds)
+            .with_transport_policy(policy)?,
+    ))
+}
+
+/// [`minimax_provider_with_policy`] with the transport other providers use.
+pub fn minimax_provider(
+    api_key: &str,
+    model: &str,
+    base_url: Option<&str>,
+    timeout_seconds: Option<f64>,
+) -> Arc<dyn LlmProvider> {
+    minimax_provider_with_policy(
+        api_key,
+        model,
+        base_url,
+        timeout_seconds,
+        HttpTransportPolicy::SameOriginRedirect,
+    )
+    .expect("same-origin provider HTTP client")
+}
 
 // ---------------------------------------------------------------------------
 // NousProvider — Nous Research
@@ -688,8 +742,10 @@ mod tests {
     #[test]
     fn minimax_provider_defaults() {
         let p = MiniMaxProvider::new("test-key");
-        assert_eq!(p.inner.base_url, "https://api.minimax.chat/v1");
+        assert_eq!(p.inner.base_url, "https://api.minimax.io/v1");
         assert_eq!(p.inner.model, "abab6.5s-chat");
+        // The profile adds `reasoning_split` at this address.
+        assert_eq!(p.inner.provider_profile.as_deref(), Some("minimax"));
     }
 
     #[test]

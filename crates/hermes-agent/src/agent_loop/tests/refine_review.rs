@@ -133,6 +133,59 @@ mod refine_review {
         assert!((store.session_spend_usd("refine-fixture").unwrap() - 0.006).abs() < 1e-9);
     }
 
+    /// A stopped turn can still end with an answer: its review must not call the model.
+    #[tokio::test]
+    async fn a_stopped_turn_starts_no_background_review() {
+        let home = tempfile::tempdir().unwrap();
+        let mut cfg = base_cfg(home.path());
+        cfg.background_review_enabled = true;
+        cfg.code_index_enabled = false;
+        let provider = Arc::new(LastMessageProvider::default());
+        let agent = AgentLoop::new(cfg, Arc::new(ToolRegistry::new()), provider);
+        agent.interrupt.interrupt(None);
+        let ctx = ContextManager::new(1000);
+        assert!(agent.spawn_background_review(1, &ctx, true).is_none());
+    }
+
+    #[test]
+    fn a_review_can_add_but_not_lose_memories_or_skills() {
+        let home = tempfile::tempdir().unwrap();
+        let mut registry = ToolRegistry::new();
+        for name in ["memory", "skill_manage"] {
+            registry.register(name, make_schema(name), Arc::new(|_| Ok("ran".into())));
+        }
+        let agent = AgentLoop::new(
+            base_cfg(home.path()),
+            Arc::new(registry),
+            Arc::new(LastMessageProvider::default()),
+        );
+        let review = agent.review_tools(true, true);
+        for (tool, action, allowed) in [
+            ("memory", "add", true),
+            ("memory", "trace", true),
+            ("memory", "replace", false),
+            ("memory", "remove", false),
+            ("skill_manage", "create", true),
+            ("skill_manage", "update", true),
+            ("skill_manage", "delete", false),
+        ] {
+            let args = json!({"action": action});
+            let run = |tools: &ToolRegistry| {
+                let handler = tools.get(tool).unwrap().handler.clone();
+                handler(args.clone()).map_err(|error| error.to_string())
+            };
+            // The user's own turn keeps every action.
+            assert_eq!(run(&agent.tool_registry), Ok("ran".to_string()));
+            match run(&review) {
+                Ok(output) => assert!(allowed && output == "ran", "{tool} {action}"),
+                Err(error) => assert!(
+                    !allowed && error.contains(&format!("may not use {tool} action '{action}'")),
+                    "{tool} {action}: {error}"
+                ),
+            }
+        }
+    }
+
     #[test]
     fn review_dispatch_rejects_unrelated_and_out_of_scope_handlers() {
         let home = tempfile::tempdir().unwrap();

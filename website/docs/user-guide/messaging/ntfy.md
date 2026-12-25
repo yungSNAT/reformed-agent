@@ -10,7 +10,7 @@ ntfy makes a great lightweight push channel for Hermes: subscribe to a topic fro
 - The [ntfy mobile app](https://ntfy.sh/docs/subscribe/phone/) installed and subscribed to that topic
 - Optional: a self-hosted ntfy server, or an `ntfy.sh` account token for private/reserved topics
 
-That's it. No SDK, no daemon, no Node.js. The adapter uses `httpx` which is already a Hermes dependency.
+That's it. No SDK, no daemon, no Node.js.
 
 ## Configure Hermes
 
@@ -24,13 +24,23 @@ Select **ntfy** and follow the prompts.
 
 ### Via environment variables
 
-Add these to `~/.hermes/.env`:
+Add these to `~/.reformed-agent/.env`:
 
 ```
 NTFY_TOPIC=hermes-myname-2026
-NTFY_ALLOWED_USERS=hermes-myname-2026
 NTFY_HOME_CHANNEL=hermes-myname-2026
 ```
+
+Then allow the topic in `~/.reformed-agent/config.yaml`:
+
+```yaml
+platforms:
+  ntfy:
+    enabled: true
+    allowed_users: ["hermes-myname-2026"]
+```
+
+`allowed_users` lists topic names, because the topic is the user ID (see below).
 
 | Variable | Required | Description |
 |---|---|---|
@@ -39,8 +49,6 @@ NTFY_HOME_CHANNEL=hermes-myname-2026
 | `NTFY_TOKEN` | Optional | Bearer token (e.g. `tk_xyz`) or `user:pass` for Basic auth |
 | `NTFY_PUBLISH_TOPIC` | Optional | Different topic for outgoing replies (defaults to `NTFY_TOPIC`) |
 | `NTFY_MARKDOWN` | Optional | Set `true` to send replies with `X-Markdown: true` header |
-| `NTFY_ALLOWED_USERS` | Recommended | Comma-separated topic names allowed (treated as user IDs; see below) |
-| `NTFY_ALLOW_ALL_USERS` | Optional | Set `true` to allow every publisher — only safe for private topics with read tokens |
 | `NTFY_HOME_CHANNEL` | Optional | Default topic for cron / notification delivery |
 | `NTFY_HOME_CHANNEL_NAME` | Optional | Human label for the home channel |
 
@@ -48,7 +56,7 @@ NTFY_HOME_CHANNEL=hermes-myname-2026
 
 ntfy has no native authenticated user identity. The `title` field on a published message is **publisher-controlled** and can be anything the sender wants. The Hermes adapter does NOT use `title` for authorization — it would let any publisher who knows the topic spoof an allowed user.
 
-Instead, **the topic name itself is the identity**. Every message published to the topic is treated as coming from the same logical user (the topic). `NTFY_ALLOWED_USERS` is therefore typically just the topic name itself — a single-entry allowlist that gates the whole channel.
+Instead, **the topic name itself is the identity**. Every message published to the topic is treated as coming from the same logical user (the topic). `platforms.ntfy.allowed_users` is therefore typically just the topic name itself — a single-entry allowlist that gates the whole channel.
 
 This means **anyone who knows the topic can talk to the agent**. To make that a real trust boundary:
 
@@ -64,11 +72,10 @@ In all cases, do not put sensitive data through ntfy unless the underlying topic
 2. On your phone: install the [ntfy app](https://ntfy.sh/docs/subscribe/phone/), tap **+**, enter `hermes-myname-2026`
 3. On the host:
    ```bash
-   echo 'NTFY_TOPIC=hermes-myname-2026' >> ~/.hermes/.env
-   echo 'NTFY_ALLOWED_USERS=hermes-myname-2026' >> ~/.hermes/.env
-   hermes gateway restart
+   echo 'NTFY_TOPIC=hermes-myname-2026' >> ~/.reformed-agent/.env
    ```
-4. From the ntfy app, send a message to the topic. The agent's reply lands as a push notification.
+4. Add the topic to `platforms.ntfy.allowed_users` in `~/.reformed-agent/config.yaml`, as shown above, then run `hermes gateway restart`.
+5. From the ntfy app, send a message to the topic. The agent's reply lands as a push notification.
 
 ## Using ntfy with cron jobs
 
@@ -127,15 +134,16 @@ Or in `config.yaml`:
 ```yaml
 platforms:
   ntfy:
-    extra:
-      markdown: true
+    markdown: true
 ```
 
 The mobile app supports a subset of CommonMark — bold, italic, lists, links, fenced code blocks. See [ntfy's markdown docs](https://docs.ntfy.sh/publish/#markdown-formatting) for the exact set.
 
 ## Outgoing-only setup (notifications without inbound)
 
-If you only want Hermes to *push* notifications to ntfy (cron summaries, alerts) and never accept messages back, set both `NTFY_TOPIC` and `NTFY_PUBLISH_TOPIC` to the same value and skip `NTFY_ALLOWED_USERS` entirely. With no allowlist, the agent never responds to inbound messages — your phone gets the pushes, but the conversation is one-way.
+If you only want Hermes to *push* notifications to ntfy (cron summaries, alerts), set `NTFY_PUBLISH_TOPIC` to the topic your phone follows and `NTFY_TOPIC` to a different topic that nobody else knows. Don't add either topic to `allowed_users`, and do not set `GATEWAY_ALLOW_ALL_USERS=true`.
+
+Leaving topics out of `allowed_users` blocks inbound messages only whilst `GATEWAY_ALLOW_ALL_USERS` is unset. When `GATEWAY_ALLOW_ALL_USERS=true`, the gateway authorises `*` globally and ntfy treats the topic name as the user ID, so anyone who knows the subscribed topic can start an agent run.
 
 ## Limits
 
@@ -150,6 +158,6 @@ If you only want Hermes to *push* notifications to ntfy (cron summaries, alerts)
 
 **Topic not found / 404** — `NTFY_TOPIC` doesn't exist on the configured server. For ntfy.sh, topics are auto-created on first publish, so a 404 means you're pointed at a self-hosted server that doesn't have the topic provisioned. The adapter halts its reconnect loop with `fatal: ntfy_topic_not_found`.
 
-**Connected but no messages** — Check that `NTFY_ALLOWED_USERS` includes the topic name itself. With ntfy's identity model, the topic IS the user; leaving the allowlist empty rejects everything.
+**Connected but no messages** — Check that `platforms.ntfy.allowed_users` includes the topic name itself. With ntfy's identity model, the topic IS the user.
 
 **Reconnects every 60s** — The stream keepalive default is 55s; ntfy may have intermittent network issues. The adapter applies exponential backoff (2 → 5 → 10 → 30 → 60s) and resets to 0 once a stream stays alive ≥60s.

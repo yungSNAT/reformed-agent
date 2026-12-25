@@ -416,6 +416,28 @@ fn a_finished_tool_call_is_failed_only_when_it_reports_an_error() {
 }
 
 #[test]
+fn the_gateways_verdict_on_a_tool_call_outranks_its_text() {
+    let mut acc = StreamAccumulator::default();
+    for (is_error, text, state) in [
+        (json!(true), "The disk is full", "failed"),
+        (json!(true), r#"{"success":false}"#, "failed"),
+        (
+            json!(false),
+            "Error: is the first word of this file",
+            "done",
+        ),
+        (json!(null), "Error: the tool stopped", "failed"),
+        (json!("true"), "3 lines", "done"),
+    ] {
+        let payload = json!({ "tool_id": "t-1", "summary": text, "is_error": is_error });
+        let note = make_note("tool.complete", 1, Some("adm-1"), payload);
+        let event = tool_call(&mut acc, &note).expect("a finished call must be forwarded");
+        assert_eq!(event["state"], state, "{text}");
+        assert_eq!(event["result"], text);
+    }
+}
+
+#[test]
 fn drops_a_tool_call_without_an_id_and_bounds_long_text() {
     let mut acc = StreamAccumulator::default();
     for payload in [json!({ "name": "todo" }), json!({ "tool_id": "" })] {

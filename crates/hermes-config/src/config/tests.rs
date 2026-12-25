@@ -16,7 +16,9 @@ mod tests {
         // No entry is set; each platform falls back to its default.
         assert!(cfg.platform_toolsets.is_empty());
         let defaults = default_platform_toolsets();
-        assert_eq!(defaults["cli"], ["hermes-cli"]);
+        assert_eq!(defaults["cli"], ["core"]);
+        assert_eq!(defaults["tui"], ["core"]);
+        assert_eq!(defaults["desktop"], ["hermes-cli"]);
         assert_eq!(defaults["telegram"], ["hermes-telegram"]);
         assert_eq!(defaults["cron"], ["hermes-cron"]);
     }
@@ -474,7 +476,9 @@ display:
 
         let invalid = serde_yaml::from_str::<DisplayConfig>("tool_progress_command: maybe")
             .unwrap_err();
-        assert!(invalid.to_string().contains("invalid bool-like value"));
+        assert!(invalid.to_string().contains(
+            "invalid value: another value, expected a bool or a bool-like string"
+        ));
         for input in ["tool_progress_command: [true]", "busy_ack_enabled: [true]"] {
             let wrong_type = serde_yaml::from_str::<DisplayConfig>(input).unwrap_err();
             assert!(wrong_type.to_string().contains("a bool or a bool-like string"));

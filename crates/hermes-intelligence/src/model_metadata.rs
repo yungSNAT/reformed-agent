@@ -99,6 +99,7 @@ static DEFAULT_CONTEXT_LENGTHS: &[(&str, u64)] = &[
     ("gemma-3", 131_072),
     ("gemma", 8_192),
     // DeepSeek
+    ("deepseek-flash", 1_000_000),
     ("deepseek", 128_000),
     // Meta
     ("llama", 131_072),
@@ -256,7 +257,7 @@ pub fn known_models() -> Vec<ModelInfo> {
             provider: "openai".into(),
             context_window: 200_000,
             max_output_tokens: Some(100_000),
-            supports_vision: false,
+            supports_vision: true,
             supports_tools: true,
             supports_streaming: true,
             supports_reasoning: true,
@@ -418,6 +419,19 @@ pub fn known_models() -> Vec<ModelInfo> {
             supports_reasoning: true,
             input_cost_per_million: Some(0.55),
             output_cost_per_million: Some(2.19),
+        },
+        // Listed so that it does not match the `o3` row.
+        ModelInfo {
+            name: "solar-pro3".into(),
+            provider: "upstage".into(),
+            context_window: 128_000,
+            max_output_tokens: None,
+            supports_vision: false,
+            supports_tools: true,
+            supports_streaming: true,
+            supports_reasoning: true,
+            input_cost_per_million: None,
+            output_cost_per_million: None,
         },
     ];
     models.extend(
@@ -872,6 +886,12 @@ mod tests {
     }
 
     #[test]
+    fn deepseek_flash_takes_its_own_context_length() {
+        assert_eq!(get_model_context_length("deepseek-flash"), 1_000_000);
+        assert_eq!(get_model_context_length("deepseek-v3.2"), 128_000);
+    }
+
+    #[test]
     fn reka_models_take_their_own_context_lengths() {
         for (model, context) in [
             ("qwen3.8-27b", 262_144),
@@ -1127,6 +1147,9 @@ mod tests {
         assert!(supports_vision("xiaomi/mimo-v2.5-pro"));
         assert!(supports_vision("mimo-v2.5"));
         assert!(!supports_vision("deepseek-chat"));
+        assert!(supports_vision("o3"));
+        assert!(!supports_vision("o3-mini"));
+        assert!(!supports_vision("solar-pro3"));
     }
 
     #[test]

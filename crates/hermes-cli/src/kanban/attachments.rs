@@ -131,13 +131,11 @@ fn copy_attachment(source: &Path, dest: &Path) -> Result<u64, AgentError> {
 
 fn expand_tilde_path(raw: &str) -> PathBuf {
     if raw == "~" {
-        return std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(raw));
+        return hermes_config::paths::env_home_dir().unwrap_or_else(|| PathBuf::from(raw));
     }
     if let Some(rest) = raw.strip_prefix("~/") {
-        if let Some(home) = std::env::var_os("HOME") {
-            return PathBuf::from(home).join(rest);
+        if let Some(home) = hermes_config::paths::env_home_dir() {
+            return home.join(rest);
         }
     }
     PathBuf::from(raw)
@@ -333,11 +331,19 @@ mod tests {
             let fallback = super::attachments_root(&board);
             assert!(fallback.parent().unwrap().ends_with("attachments"));
 
-            std::env::remove_var("HOME");
+            let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+            std::env::set_var("HOME", "");
+            std::env::set_var("USERPROFILE", &home);
+            assert_eq!(super::expand_tilde_path("~"), home);
             assert_eq!(
                 super::expand_tilde_path("~/custom-att"),
-                std::path::PathBuf::from("~/custom-att")
+                home.join("custom-att")
             );
+
+            std::env::remove_var("USERPROFILE");
+            for raw in ["~", "~/custom-att"] {
+                assert_eq!(super::expand_tilde_path(raw), std::path::PathBuf::from(raw));
+            }
             return;
         }
         let sandbox = tempfile::tempdir().unwrap();

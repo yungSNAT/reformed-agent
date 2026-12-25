@@ -7,6 +7,7 @@
 //! - Dispatch with error catching that always returns JSON
 
 use std::collections::{HashMap, HashSet};
+use std::future::Future;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
@@ -73,6 +74,9 @@ impl ToolEntry {
 /// Handlers that [`ToolRegistry::dispatch_with`] runs in place of the
 /// registered tools of the same name.
 pub type ToolOverrides = HashMap<String, Arc<dyn ToolHandler>>;
+
+/// The result of a call [`ToolRegistry::dispatch_until`] stopped.
+const STOPPED_CALL: &str = "[stopped by the user before it finished]";
 
 /// Typed outcome of a tool dispatch, distinguishing success from error without
 /// string-sniffing serialized JSON payloads.
@@ -467,6 +471,28 @@ impl ToolRegistry {
         params: Value,
         overrides: &ToolOverrides,
     ) -> ToolExecutionOutcome {
+        self.dispatch_blocking(name, params, overrides, std::future::pending())
+    }
+
+    /// [`Self::dispatch`], ending the call once `stop` resolves: the handler's future is dropped,
+    /// which ends what it started, and the result says the user stopped it.
+    pub fn dispatch_until(
+        &self,
+        name: &str,
+        params: Value,
+        stop: impl Future<Output = ()>,
+    ) -> String {
+        self.dispatch_blocking(name, params, &HashMap::new(), stop)
+            .into_content()
+    }
+
+    fn dispatch_blocking(
+        &self,
+        name: &str,
+        params: Value,
+        overrides: &ToolOverrides,
+        stop: impl Future<Output = ()>,
+    ) -> ToolExecutionOutcome {
         let name = hermes_core::tool_schema::canonical_tool_name(name);
         let mut prepared = match self.prepare_dispatch(name, &params, Some(overrides)) {
             Ok(prepared) => prepared,
@@ -481,7 +507,13 @@ impl ToolRegistry {
         let exec_params = prepared.effective_params.clone();
         // Use tokio to run the async handler.
         let result = tokio::task::block_in_place(|| {
-            tokio::runtime::Handle::current().block_on(async { handler.execute(exec_params).await })
+            tokio::runtime::Handle::current().block_on(async {
+                tokio::select! {
+                    biased;
+                    () = stop => Ok(STOPPED_CALL.to_string()),
+                    done = handler.execute(exec_params) => done,
+                }
+            })
         });
         self.complete_dispatch(name, prepared, guard, deferred, result)
     }

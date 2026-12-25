@@ -957,24 +957,59 @@ def sheets_create(args):
 # =========================================================================
 
 
-def docs_get(args):
-    if _gws_binary():
-        doc = _run_gws(["docs", "documents", "get"], params={"documentId": args.doc_id})
-        result = {
-            "title": doc.get("title", ""),
-            "documentId": doc.get("documentId", ""),
-            "body": _extract_doc_text(doc),
-        }
-        print(json.dumps(result, indent=2, ensure_ascii=False))
-        return
+def _flatten_doc_tabs(tabs: list[dict]) -> list[dict]:
+    """A Doc's tabs in reading order, nested tabs included."""
+    flat = []
+    for tab in tabs:
+        flat += [tab, *_flatten_doc_tabs(tab.get("childTabs", []))]
+    return flat
 
-    service = build_service("docs", "v1")
-    doc = service.documents().get(documentId=args.doc_id).execute()
+
+_TABS_UNKNOWN = (
+    "The installed google-api-python-client cannot list tabs, so other tabs may be missing. "
+    "Upgrade it to 2.140.0 or later."
+)
+
+
+def _get_doc(doc_id: str) -> tuple[dict, list[str] | None]:
+    """Fetch a Doc with its first tab as `body`, and the titles of any further tabs.
+
+    The titles are None when the installed client package is too old to ask for them.
+    """
+    params = {"documentId": doc_id, "includeTabsContent": True}
+    if _gws_binary():
+        doc = _run_gws(["docs", "documents", "get"], params=params)
+    else:
+        documents = build_service("docs", "v1").documents()
+        try:
+            request = documents.get(**params)
+        except TypeError as e:
+            # The package checks arguments against the API description it ships.
+            # Before 2.15.0 it put the argument name in double quotes.
+            if "keyword argument includeTabsContent" not in str(e).replace('"', ""):
+                raise
+            return documents.get(documentId=doc_id).execute(), None
+        doc = request.execute()
+
+    tabs = _flatten_doc_tabs(doc.get("tabs", []))
+    if tabs:
+        doc["body"] = tabs[0].get("documentTab", {}).get("body", {})
+    return doc, [tab.get("tabProperties", {}).get("title", "") for tab in tabs[1:]]
+
+
+def docs_get(args):
+    doc, further_tabs = _get_doc(args.doc_id)
     result = {
         "title": doc.get("title", ""),
         "documentId": doc.get("documentId", ""),
         "body": _extract_doc_text(doc),
     }
+    if further_tabs is None:
+        result["warning"] = _TABS_UNKNOWN
+    elif further_tabs:
+        result["warning"] = (
+            "Only the first tab was read. Tabs not read: " + ", ".join(further_tabs)
+        )
     print(json.dumps(result, indent=2, ensure_ascii=False))
 
 
@@ -1002,12 +1037,18 @@ def docs_create(args):
 
 
 def docs_append(args):
-    """Append text to the end of an existing Doc."""
-    if _gws_binary():
-        doc = _run_gws(["docs", "documents", "get"], params={"documentId": args.doc_id})
-    else:
-        service = build_service("docs", "v1")
-        doc = service.documents().get(documentId=args.doc_id).execute()
+    """Append text to the end of an existing Doc that has a single tab."""
+    doc, further_tabs = _get_doc(args.doc_id)
+    if further_tabs is None:
+        print(f"ERROR: Nothing was written. {_TABS_UNKNOWN}", file=sys.stderr)
+        sys.exit(1)
+    if further_tabs:
+        print(
+            "ERROR: Nothing was written. This document has more than one tab, and append "
+            "cannot choose between them. Further tabs: " + ", ".join(further_tabs),
+            file=sys.stderr,
+        )
+        sys.exit(1)
 
     # The end-of-body index is one less than the segment endIndex of the body
     # (trailing newline is always at length-1). Docs indexes are 1-based; use

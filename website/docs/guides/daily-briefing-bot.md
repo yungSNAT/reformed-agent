@@ -94,7 +94,7 @@ Before creating cron jobs, ensure Hermes has a default model and provider config
 
 ### Option A: Natural Language (in chat)
 
-Just tell Hermes what you want:
+On the command line, first run `/tools enable cronjob`. Then tell Hermes what you want:
 
 ```
 Every morning at 8am, search the web for the latest news about AI agents
@@ -230,7 +230,7 @@ In chat:
 /cron remove a1b2c3d4
 ```
 
-Or ask conversationally:
+Or ask conversationally, with `cronjob` enabled as in Option A:
 ```
 Remove my morning briefing cron job.
 ```

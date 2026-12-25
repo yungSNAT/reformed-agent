@@ -11,11 +11,7 @@ fn discover_setup_env_sources() -> Vec<PathBuf> {
             candidates.push(PathBuf::from(py_home).join(".env"));
         }
     }
-    if let Some(home) = dirs::home_dir() {
-        candidates.push(home.join("Documents/Projects/hermes-agent/.env"));
-        candidates.push(home.join("Projects/hermes-agent/.env"));
-        candidates.push(home.join("Documents/Projects/hermes-agent-python/.env"));
-    }
+    candidates.extend(older_env_files(&setup_homes()));
     if let Ok(Some(claw_dir)) = hermes_cli::claw_migrate::find_openclaw_dir(None) {
         candidates.push(claw_dir.join(".env"));
     }
@@ -25,6 +21,32 @@ fn discover_setup_env_sources() -> Vec<PathBuf> {
         .into_iter()
         .filter(|p| p.is_file())
         .filter(|p| seen.insert(p.clone()))
+        .collect()
+}
+
+// Windows known folders ignore HOME. Keep test discovery inside the fixture.
+#[cfg(all(test, windows))]
+fn setup_homes() -> Vec<PathBuf> {
+    hermes_config::paths::env_home_dir().into_iter().collect()
+}
+
+#[cfg(not(all(test, windows)))]
+fn setup_homes() -> Vec<PathBuf> {
+    hermes_config::paths::account_home_dirs()
+}
+
+/// Where earlier installs keep their `.env` file, in each of `homes`.
+fn older_env_files(homes: &[PathBuf]) -> Vec<PathBuf> {
+    homes
+        .iter()
+        .flat_map(|home| {
+            [
+                "Documents/Projects/hermes-agent/.env",
+                "Projects/hermes-agent/.env",
+                "Documents/Projects/hermes-agent-python/.env",
+            ]
+            .map(|file| home.join(file))
+        })
         .collect()
 }
 
@@ -332,7 +354,7 @@ const SETUP_MODEL_OPTIONS: &[SetupModelOption] = &[
     },
     SetupModelOption {
         provider: "deepseek",
-        model: "deepseek:deepseek-chat",
+        model: "deepseek:deepseek-flash",
         label: "DeepSeek",
     },
     SetupModelOption {
@@ -1343,6 +1365,29 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
         io::stdout().flush().ok();
         stdin.read_line(&mut api_key).ok();
         api_key = api_key.trim().to_string();
+        // Scripted setup keeps its answers in step and sends nothing.
+        if !api_key.is_empty() && stdin.is_terminal() {
+            let provider = hermes_cli::setup_key_check::SetupProvider {
+                id: &selected_provider,
+                label: selected_provider_label,
+                model: &model,
+                base_url: selected_base_url_override.as_deref(),
+            };
+            let tested_at;
+            (api_key, tested_at) = hermes_cli::setup_key_check::offer_key_check(
+                &mut stdin.lock(),
+                &mut io::stdout(),
+                &config_path,
+                &provider,
+                api_key,
+            )
+            .await
+            .map_err(|e| AgentError::Io(format!("setup key prompt: {e}")))?;
+            // Overwriting config.yaml keeps the address the key was tested at.
+            if selected_base_url_override.is_some() && tested_at.is_some() {
+                selected_base_url_override = tested_at;
+            }
+        }
     }
 
     if !api_key.is_empty() {

@@ -397,7 +397,6 @@ where
         if let Some(base_url) = provider_cfg
             .base_url
             .as_deref()
-            .map(str::trim)
             .filter(|value| !value.is_empty())
         {
             let api_key = resolve_configured_api_key(provider_cfg);
@@ -553,10 +552,13 @@ pub async fn provider_model_ids_with_client(
             }
         }
 
-        if !huggingface_live_catalog_disabled() {
-            let (base_url, token) = resolve_huggingface_catalog_endpoint_and_token();
+        if let Some((base_url, token)) = (!huggingface_live_catalog_disabled())
+            .then(resolve_huggingface_catalog_endpoint_and_token)
+            .flatten()
+        {
             let live =
-                fetch_openai_compatible_live_models("", base_url.as_str(), token.as_deref()).await;
+                fetch_openai_compatible_live_models(catalog_provider, &base_url, token.as_deref())
+                    .await;
             for model in live.into_iter().take(huggingface_catalog_limit()) {
                 let key = model.to_ascii_lowercase();
                 if seen.insert(key) {
@@ -590,8 +592,8 @@ pub async fn provider_model_ids_with_client(
     {
         let mut seen: HashSet<String> = HashSet::new();
         let mut merged: Vec<String> = Vec::new();
-        let live = fetch_openai_compatible_live_models(
-            "",
+        let live = fetch_local_override_live_models(
+            catalog_provider,
             base_url.as_str(),
             local_provider_api_key(catalog_provider).as_deref(),
         )
@@ -699,36 +701,107 @@ mod tests {
     const TEST_PROVENANCE_SIGNING_KEY: &str =
         "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
 
+    const LOCAL_PROVIDER_BASE_URL_ENVS: &[&str] = &[
+        "OLLAMA_BASE_URL",
+        "LLAMA_CPP_BASE_URL",
+        "VLLM_BASE_URL",
+        "MLX_BASE_URL",
+        "APPLE_ANE_BASE_URL",
+        "SGLANG_BASE_URL",
+        "TGI_BASE_URL",
+        "LMSTUDIO_BASE_URL",
+        "LMDEPLOY_BASE_URL",
+        "LOCALAI_BASE_URL",
+        "KOBOLDCPP_BASE_URL",
+        "TEXT_GENERATION_WEBUI_BASE_URL",
+        "TABBYAPI_BASE_URL",
+    ];
+
+    const CATALOG_CLEARED_ENVS: &[&str] = &[
+        "NOUS_API_KEY",
+        "NOUS_INFERENCE_BASE_URL",
+        "HF_TOKEN",
+        "HUGGINGFACE_API_KEY",
+        "HF_BASE_URL",
+        "HUGGINGFACE_BASE_URL",
+        "GMI_API_KEY",
+        "GMI_BASE_URL",
+        "ARCEEAI_API_KEY",
+        "ARCEE_API_KEY",
+        "ARCEE_BASE_URL",
+        "DEEPINFRA_API_KEY",
+        "DEEPINFRA_BASE_URL",
+        "UPSTAGE_API_KEY",
+        "UPSTAGE_BASE_URL",
+        "XIAOMI_API_KEY",
+        "XIAOMI_BASE_URL",
+        "TOKENHUB_API_KEY",
+        "TOKENHUB_BASE_URL",
+        "COREWEAVE_API_KEY",
+        "TOGETHER_API_KEY",
+        "TOGETHER_BASE_URL",
+        "REKA_API_KEY",
+        "REKA_BASE_URL",
+        "BF16_API_KEY",
+        "BF16_BASE_URL",
+    ];
+
     struct ScopedCatalogEnv {
-        prior_home: Option<String>,
-        prior_signing: Option<String>,
+        _guard: test_env_lock::EnvGuard,
     }
 
     impl ScopedCatalogEnv {
         fn new(home: &std::path::Path) -> Self {
-            let prior_home = std::env::var("HERMES_HOME").ok();
-            let prior_signing = std::env::var("HERMES_PROVENANCE_SIGNING_KEY").ok();
+            let mut keys = vec![
+                "HOME",
+                "HERMES_HOME",
+                "HERMES_AUTH_FILE",
+                "HERMES_NOUS_OAUTH_FILE",
+                "HERMES_PROVENANCE_SIGNING_KEY",
+                "HERMES_HF_CATALOG_DISABLE_LIVE",
+            ];
+            keys.extend_from_slice(LOCAL_PROVIDER_BASE_URL_ENVS);
+            keys.extend_from_slice(CATALOG_CLEARED_ENVS);
+            let guard = test_env_lock::EnvGuard::capture(&keys);
+            // Sign-in discovery also reads HOME, whatever the other variables say.
+            std::env::set_var("HOME", home);
             std::env::set_var("HERMES_HOME", home);
+            std::env::set_var("HERMES_AUTH_FILE", home.join("auth.json"));
+            std::env::set_var("HERMES_NOUS_OAUTH_FILE", home.join("nous-oauth.json"));
             std::env::set_var("HERMES_PROVENANCE_SIGNING_KEY", TEST_PROVENANCE_SIGNING_KEY);
-            Self {
-                prior_home,
-                prior_signing,
+            std::env::set_var("HERMES_HF_CATALOG_DISABLE_LIVE", "1");
+            for key in LOCAL_PROVIDER_BASE_URL_ENVS {
+                std::env::set_var(key, "disabled");
             }
+            for key in CATALOG_CLEARED_ENVS {
+                std::env::remove_var(key);
+            }
+            Self { _guard: guard }
         }
     }
 
-    impl Drop for ScopedCatalogEnv {
-        fn drop(&mut self) {
-            if let Some(value) = self.prior_home.take() {
-                std::env::set_var("HERMES_HOME", value);
-            } else {
-                std::env::remove_var("HERMES_HOME");
-            }
-            if let Some(value) = self.prior_signing.take() {
-                std::env::set_var("HERMES_PROVENANCE_SIGNING_KEY", value);
-            } else {
-                std::env::remove_var("HERMES_PROVENANCE_SIGNING_KEY");
-            }
+    #[test]
+    fn scoped_catalog_env_hides_the_real_home_and_every_direct_provider_key() {
+        const KEYS: [&str; 4] = [
+            "COREWEAVE_API_KEY",
+            "TOGETHER_API_KEY",
+            "REKA_API_KEY",
+            "BF16_API_KEY",
+        ];
+        let _guard = env_guard();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let _keys = test_env_lock::EnvGuard::capture(&KEYS);
+        for key in KEYS {
+            std::env::set_var(key, concat!("fixture", "-only"));
+        }
+        let _env = ScopedCatalogEnv::new(tmp.path());
+        assert_eq!(crate::account_home().as_deref(), Some(tmp.path()));
+        for provider in curated_provider_slugs() {
+            assert_eq!(
+                super::openai_compatible_catalog_credentials(provider),
+                None,
+                "{provider}"
+            );
         }
     }
 
@@ -779,6 +852,8 @@ mod tests {
             std::env::remove_var(name);
         }
         std::env::set_var("HERMES_AUTH_FILE", &auth_path);
+        let _home = test_env_lock::EnvGuard::capture(&["HOME"]);
+        std::env::set_var("HOME", tmp.path());
 
         let endpoint = resolve_nous_catalog_endpoint_and_token().await;
 
@@ -906,6 +981,9 @@ mod tests {
     #[test]
     fn deepseek_curated_models_include_v4_variants() {
         let models = provider_curated_models("deepseek");
+        assert_eq!(models.first(), Some(&"deepseek-flash"));
+        assert!(!models.contains(&"deepseek-chat"));
+        assert!(!models.contains(&"deepseek-v3.2"));
         assert!(models.contains(&"deepseek-v4-pro"));
         assert!(models.contains(&"deepseek-v4-flash"));
         assert!(
@@ -1375,11 +1453,18 @@ mod tests {
 
     #[tokio::test]
     async fn configured_provider_falls_back_to_explicit_models_when_probe_empty() {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path("/v1/models"))
+            .respond_with(wiremock::ResponseTemplate::new(503))
+            .expect(1)
+            .mount(&server)
+            .await;
         let mut cfg = hermes_config::GatewayConfig::default();
         cfg.llm_providers.insert(
             "my-gateway".to_string(),
             hermes_config::LlmProviderConfig {
-                base_url: Some("https://gateway.example.com/v1".to_string()),
+                base_url: Some(format!("{}/v1", server.uri())),
                 api_key: Some("sk-test".to_string()),
                 models: vec!["fallback-a".to_string(), "fallback-b".to_string()],
                 ..hermes_config::LlmProviderConfig::default()
@@ -1389,6 +1474,7 @@ mod tests {
         let out = provider_model_ids_for_config("my-gateway", &cfg).await;
 
         assert_eq!(out, vec!["fallback-a", "fallback-b"]);
+        server.verify().await;
     }
 
     #[tokio::test]
@@ -1481,7 +1567,7 @@ mod tests {
         let _guard = env_guard();
         std::env::set_var("HF_BASE_URL", "https://example-hf-router.test/v1");
         std::env::set_var("HF_TOKEN", "hf_test_token");
-        let (base_url, token) = resolve_huggingface_catalog_endpoint_and_token();
+        let (base_url, token) = resolve_huggingface_catalog_endpoint_and_token().unwrap();
         assert_eq!(base_url, "https://example-hf-router.test/v1");
         assert_eq!(token.as_deref(), Some("hf_test_token"));
         std::env::remove_var("HF_BASE_URL");

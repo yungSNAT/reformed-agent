@@ -5,6 +5,8 @@ import { getOverlayState, resetOverlayState } from '../app/overlayStore.js'
 import { getUiState, patchUiState, resetUiState } from '../app/uiStore.js'
 import { TUI_SESSION_MODEL_FLAG } from '../domain/slash.js'
 
+import { advertisedGateway } from './advertisedGateway.js'
+
 describe('createSlashHandler', () => {
   beforeEach(() => {
     resetOverlayState()
@@ -46,7 +48,9 @@ describe('createSlashHandler', () => {
     const sections = ctx.transcript.panel.mock.calls[0]![1] as Array<{ title: string; rows?: [string, string][] }>
     const rows = sections.find(section => section.title === 'TUI')!.rows!
 
-    expect(rows.map(([name]) => name)).toEqual(expect.arrayContaining(['/quit, /exit, /q', '/status', '/reload-skills, /reload_skills']))
+    const names = rows.map(([name]) => name)
+    expect(names).toEqual(expect.arrayContaining(['/quit, /exit, /q', '/status', '/reload [mcp|skills]']))
+    expect(names.some(name => /reload[-_]|mcp[-_]reload/.test(name))).toBe(false)
     expect(sections.find(section => section.title === 'Backend')?.rows).toEqual([['/version', 'Version']])
     expect(sections.some(section => section.title === 'Old shortcuts')).toBe(false)
   })
@@ -241,7 +245,7 @@ describe('createSlashHandler', () => {
 
     const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
 
-    createSlashHandler(ctx)('/reload-skills')
+    createSlashHandler(ctx)('/reload skills')
 
     expect(rpc).toHaveBeenCalledWith('skills.reload', {})
     await vi.waitFor(() => {
@@ -256,7 +260,7 @@ describe('createSlashHandler', () => {
     expect(ctx.gateway.gw.request).not.toHaveBeenCalled()
   })
 
-  it('runs a skill added mid-session after /reload-skills, whether or not the reload succeeds', async () => {
+  it('runs a skill added mid-session after /reload skills, whether or not the reload succeeds', async () => {
     const canon = { '/git': '/git', '/git-commit': '/git-commit' }
 
     for (const reloaded of [{ output: 'Reloaded' }, null]) {
@@ -268,7 +272,7 @@ describe('createSlashHandler', () => {
 
       const before = buildCtx({ gateway: { ...buildGateway(), rpc }, local: { catalog: { canon: { '/git-commit': '/git-commit' } } } })
 
-      createSlashHandler(before)('/reload-skills')
+      createSlashHandler(before)('/reload skills')
       await vi.waitFor(() => expect(before.local.setCatalog).toHaveBeenCalledWith(expect.objectContaining({ canon })))
 
       // The app builds a new handler when the catalogue changes.
@@ -409,7 +413,10 @@ describe('createSlashHandler', () => {
   it.each([
     ['/browser status', 'browser.manage', { action: 'status', session_id: null }],
     ['/browser connect', 'browser.manage', { action: 'connect', session_id: null, url: 'http://127.0.0.1:9222' }],
-    ['/reload-mcp', 'reload.mcp', { session_id: null }],
+    ['/reload mcp', 'reload.mcp', { session_id: null }],
+    ['/RELOAD MCP now', 'reload.mcp', { confirm: true, session_id: null }],
+    ['/reload mcp always', 'reload.mcp', { always: true, confirm: true, session_id: null }],
+    ['/reload mcp always later', 'reload.mcp', { session_id: null }],
     ['/reload', 'reload.env', {}],
     ['/stop', 'process.stop', {}],
     ['/fast status', 'config.get', { key: 'fast', session_id: null }],
@@ -423,6 +430,83 @@ describe('createSlashHandler', () => {
     expect(rpc).toHaveBeenCalledWith(method, params)
     expect(ctx.gateway.gw.request).not.toHaveBeenCalled()
   })
+
+  it.each([
+    ['/reload-mcp always', '`/reload-mcp` is now `/reload mcp`.'],
+    ['/reload_mcp', '`/reload-mcp` is now `/reload mcp`.'],
+    ['/mcp-reload', '`/mcp-reload` is now `/reload mcp`.'],
+    ['/MCP_RELOAD', '`/mcp-reload` is now `/reload mcp`.'],
+    ['/reload-skills', '`/reload-skills` is now `/reload skills`.'],
+    ['/reload_skills', '`/reload-skills` is now `/reload skills`.'],
+    ['/reload env', 'Usage: /reload [mcp|skills]']
+  ])('explains %s without invoking a reload', (command, notice) => {
+    const ctx = buildCtx()
+    expect(createSlashHandler(ctx)(command)).toBe(true)
+    expect(ctx.transcript.sys).toHaveBeenCalledWith(notice)
+    expect(ctx.gateway.rpc).not.toHaveBeenCalled()
+    expect(ctx.gateway.gw.request).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['Cache will reset. Use /reload-mcp now.', 'Cache will reset. Use /reload mcp now.'],
+    ['Run /mcp_reload always to remember.', 'Run /reload mcp always to remember.'],
+    [undefined, 'MCP reload requires confirmation. Use /reload mcp now.']
+  ])('keeps MCP confirmation explicit for %s', async (message, prompt) => {
+    const rpc = vi.fn().mockResolvedValue({ message, status: 'confirm_required' })
+    const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
+
+    createSlashHandler(ctx)('/reload mcp')
+    await vi.waitFor(() => expect(ctx.transcript.sys).toHaveBeenCalledWith(prompt))
+    expect(rpc).toHaveBeenCalledExactlyOnceWith('reload.mcp', { session_id: null })
+  })
+
+  it.each([
+    ['/reload mcp now', 'MCP tools refreshed'],
+    ['/reload mcp always', 'MCP tools refreshed · future /reload mcp will run without confirmation']
+  ])('reports a confirmed tool refresh for %s', async (command, message) => {
+    const rpc = vi.fn().mockResolvedValue({ status: 'reloaded' })
+    const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
+
+    createSlashHandler(ctx)(command)
+    await vi.waitFor(() => expect(ctx.transcript.sys).toHaveBeenCalledExactlyOnceWith(message))
+  })
+
+  it('reports a refused MCP reload without claiming success', async () => {
+    const rpc = vi.fn().mockResolvedValue({ message: 'Server is busy', status: 'refused' })
+    const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
+
+    createSlashHandler(ctx)('/reload mcp')
+    await vi.waitFor(() => expect(ctx.transcript.sys).toHaveBeenCalledExactlyOnceWith('Server is busy'))
+  })
+
+  it.each([
+    ['present', ['reload.mcp']],
+    ['not advertised', undefined]
+  ])('reloads MCP tools when the method is %s', async (_case, methods) => {
+    const { gw, sent } = advertisedGateway(methods, async () => ({ status: 'reloaded' }))
+    const rpc = vi.fn((method, params) => gw.request(method, params)) as any
+    const ctx = buildCtx({ gateway: { gw, rpc } as any })
+
+    createSlashHandler(ctx)('/reload mcp now')
+    await vi.waitFor(() => expect(ctx.transcript.sys).toHaveBeenCalledExactlyOnceWith('MCP tools refreshed'))
+    expect(sent).toHaveBeenCalledExactlyOnceWith('reload.mcp', { confirm: true, session_id: null })
+  })
+
+  it.each(['/reload mcp', '/reload mcp now', '/reload mcp always'])(
+    'says nothing was reloaded for %s when the gateway leaves the method out',
+    command => {
+      const { gw, sent } = advertisedGateway(['config.get'], async () => ({ status: 'reloaded' }))
+      const rpc = vi.fn()
+      const ctx = buildCtx({ gateway: { gw, rpc } as any })
+
+      expect(createSlashHandler(ctx)(command)).toBe(true)
+      expect(ctx.transcript.sys).toHaveBeenCalledExactlyOnceWith(
+        'Nothing was reloaded: this gateway cannot refresh MCP tools. Use the classic CLI for them.'
+      )
+      expect(rpc).not.toHaveBeenCalled()
+      expect(sent).not.toHaveBeenCalled()
+    }
+  )
 
   it('renders browser connect progress messages from the gateway', async () => {
     const rpc = vi.fn(() =>
@@ -1049,7 +1133,8 @@ const buildComposer = () => ({
 const buildGateway = () => ({
   gw: {
     getLogTail: vi.fn(() => ''),
-    request: vi.fn(() => Promise.resolve({}))
+    request: vi.fn(() => Promise.resolve({})),
+    supports: vi.fn(() => true)
   },
   rpc: vi.fn(() => Promise.resolve({}))
 })

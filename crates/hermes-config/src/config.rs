@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use serde::de::{Error as DeError, Visitor};
+use serde::de::{Error as DeError, Unexpected, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use hermes_core::BudgetConfig;
@@ -667,9 +667,10 @@ where
     match Option::<serde_json::Value>::deserialize(deserializer)? {
         None | Some(serde_json::Value::Null) => Ok(String::new()),
         Some(serde_json::Value::String(value)) => Ok(value),
-        Some(value) => Err(D::Error::custom(format!(
-            "expected string or null, got {value}"
-        ))),
+        Some(_) => Err(D::Error::invalid_type(
+            Unexpected::Other("another type"),
+            &"string or null",
+        )),
     }
 }
 
@@ -680,9 +681,10 @@ where
     match Option::<serde_json::Value>::deserialize(deserializer)? {
         None | Some(serde_json::Value::Null) => Ok(default_auxiliary_provider()),
         Some(serde_json::Value::String(value)) => Ok(value),
-        Some(value) => Err(D::Error::custom(format!(
-            "expected provider string or null, got {value}"
-        ))),
+        Some(_) => Err(D::Error::invalid_type(
+            Unexpected::Other("another type"),
+            &"provider string or null",
+        )),
     }
 }
 
@@ -887,8 +889,8 @@ fn default_sessions_min_interval_hours() -> u32 {
 /// Default platform-to-toolset mapping, aligned with Python gateway defaults.
 pub fn default_platform_toolsets() -> HashMap<String, Vec<String>> {
     let mut map = HashMap::new();
-    map.insert("cli".to_string(), vec!["hermes-cli".to_string()]);
-    map.insert("tui".to_string(), vec!["hermes-cli".to_string()]);
+    map.insert("cli".to_string(), vec!["core".to_string()]);
+    map.insert("tui".to_string(), vec!["core".to_string()]);
     map.insert("desktop".to_string(), vec!["hermes-cli".to_string()]);
     map.insert("acp".to_string(), vec!["hermes-acp".to_string()]);
     map.insert("telegram".to_string(), vec!["hermes-telegram".to_string()]);

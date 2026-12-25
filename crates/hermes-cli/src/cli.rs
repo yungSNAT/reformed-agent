@@ -941,6 +941,37 @@ pub struct SkillsArgs {
     /// Re-seed bundled skills immediately for `skills opt-in`.
     #[arg(long)]
     pub sync: bool,
+    /// Install the updates that `skills update` finds.
+    #[arg(long)]
+    pub apply: bool,
+    /// With `skills update`: install the updates and replace skills you have edited.
+    #[arg(long)]
+    pub force: bool,
+}
+
+impl SkillsArgs {
+    /// The additional argument, with the `skills update` flags joined on.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `--apply` or `--force` is given to another action, so that neither
+    /// is ignored without a word.
+    pub fn extra_with_update_flags(&self) -> Result<Option<String>, hermes_core::AgentError> {
+        let mut parts: Vec<&str> = [(self.apply, "--apply"), (self.force, "--force")]
+            .into_iter()
+            .filter_map(|(set, flag)| set.then_some(flag))
+            .collect();
+        if parts.is_empty() {
+            return Ok(self.extra.clone());
+        }
+        if self.action.as_deref() != Some("update") {
+            return Err(hermes_core::AgentError::Config(
+                "`--apply` and `--force` only work with `skills update`. To install over a skill you have edited, move or delete its folder first.".into(),
+            ));
+        }
+        parts.extend(self.extra.as_deref());
+        Ok(Some(parts.join(" ")))
+    }
 }
 
 #[derive(Debug, Clone, Args)]

@@ -5,8 +5,7 @@
                 return Ok(());
             }
 
-            let apply_updates = extra.as_deref() == Some("--apply");
-            let lock = read_skills_hub_lock(&skills_dir);
+            let lock = read_skills_hub_lock(&skills_dir)?;
             if lock.installed.is_empty() {
                 println!(
                     "No hub-installed skills tracked in {}.",
@@ -32,15 +31,26 @@
             )
             .map_err(crate::http_client::map_client_err)?;
 
-            struct PendingUpdate {
-                entry: SkillHubInstalledEntry,
-                files: Vec<(String, Bytes)>,
-                upstream_hash: String,
-            }
+            use skill_update::PendingUpdate;
             let mut pending: Vec<PendingUpdate> = Vec::new();
 
-            for entry in lock.installed {
-                let local_hash = hash_installed_skill_dir(&skills_dir.join(&entry.install_path))
+            let replace_edits = skills_extra_has_flag(extra.as_deref(), "--force");
+            for entry in
+                skill_update::tracked_skills(lock.installed, name.as_deref(), replace_edits)?
+            {
+                if let Some(reason) = skill_sources::installed_refusal(&entry) {
+                    println!(
+                        "{:28} {:14} {:14} {:16} skipped: {}",
+                        entry.name,
+                        entry.source,
+                        entry.content_hash.chars().take(14).collect::<String>(),
+                        "-",
+                        reason
+                    );
+                    continue;
+                }
+                let local_dir = skills_dir.join(&entry.install_path);
+                let local_hash = hash_installed_skill_dir(&local_dir, &entry.files)
                     .unwrap_or_else(|_| entry.content_hash.clone());
 
                 match fetch_bundle_for_lock_entry(&client, &entry, &merged_taps).await {
@@ -79,38 +89,8 @@
             }
 
             println!();
-            if pending.is_empty() {
-                println!("All tracked hub skills are up to date.");
-            } else {
-                println!("{} update(s) available.", pending.len());
-                if apply_updates {
-                    println!("\nApplying updates...");
-                    for update in pending {
-                        let install_name = sanitize_skill_install_name(&update.entry.name);
-                        let target =
-                            install_skill_files(&skills_dir, &install_name, &update.files)?;
-                        let prov = SkillInstallProvenance {
-                            source: update.entry.source.clone(),
-                            identifier: update.entry.identifier.clone(),
-                            trust_level: update.entry.trust_level.clone(),
-                            metadata: update.entry.metadata.clone(),
-                        };
-                        record_skill_install_in_hub_lock(
-                            &skills_dir,
-                            &install_name,
-                            &target,
-                            &update.files,
-                            &prov,
-                        )?;
-                        println!(
-                            "  ✓ {} updated (new hash: {})",
-                            install_name,
-                            update.upstream_hash.chars().take(16).collect::<String>()
-                        );
-                        maybe_run_skill_bootstrap(&install_name, &target, &update.files).await?;
-                    }
-                } else {
-                    println!("Run `hermes skills update --apply` to install updates.");
-                }
-            }
+            skill_update::finish_updates(&skills_dir, pending, extra.as_deref(), |line| {
+                println!("{line}")
+            })
+            .await?;
         }

@@ -389,7 +389,10 @@ fn test_provider_profile_request_body_openrouter_nous_and_custom_contracts() {
         })),
         stream: false,
     });
-    assert!(anthropic_disabled.get("reasoning").is_none());
+    assert_eq!(
+        anthropic_disabled["reasoning"],
+        serde_json::json!({"enabled": false})
+    );
     assert!(anthropic_disabled.get("verbosity").is_none());
 
     let nous = GenericProvider::new(
@@ -902,14 +905,30 @@ fn test_sanitize_drops_empty_reasoning_except_for_providers_that_echo_it() {
     };
     assert_eq!(field(None, "gpt-4o"), None);
     assert_eq!(field(Some("deepseek"), "deepseek-chat"), None);
-    assert_eq!(field(Some("deepseek"), "deepseek-v4"), Some("".into()));
-    assert_eq!(field(Some("openrouter"), "deepseek/deepseek-reasoner"), Some("".into()));
+    assert_eq!(field(Some("deepseek"), "deepseek-v4"), Some(" ".into()));
+    assert_eq!(field(Some("deepseek"), "deepseek-flash"), Some(" ".into()));
+    assert_eq!(field(Some("openrouter"), "deepseek/deepseek-reasoner"), Some(" ".into()));
     assert_eq!(field(Some("kimi"), "k2"), Some("".into()));
 
     call.reasoning_content = Some("thought".to_string());
     let messages = [call];
     let kept = GenericProvider::sanitize_messages_for_api(&messages, true, "gpt-4o", None, None, None);
     assert_eq!(kept[0]["reasoning_content"], "thought");
+
+    // A chat that moves to a DeepSeek thinking model has earlier replies with no reasoning.
+    let [reasoned] = messages;
+    let messages = [Message::user("hi"), Message::assistant("hello"), reasoned];
+    let sent = GenericProvider::sanitize_messages_for_api(
+        &messages,
+        true,
+        "deepseek-flash",
+        Some("deepseek"),
+        None,
+        None,
+    );
+    assert_eq!(sent[0].get("reasoning_content"), None);
+    assert_eq!(sent[1]["reasoning_content"], " ");
+    assert_eq!(sent[2]["reasoning_content"], "thought");
 }
 
 #[tokio::test(start_paused = true)]

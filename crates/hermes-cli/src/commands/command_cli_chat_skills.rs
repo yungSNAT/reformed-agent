@@ -262,7 +262,7 @@ pub async fn handle_cli_chat_with_output(
         };
         register_cronjob_tool(&tool_registry, cron_backend);
         let mut schemas = hermes_tool_planning::resolve_query_tool_schemas(
-            &config,
+            &crate::app::with_active_model(&config, &current_model),
             &tool_registry,
             query.as_deref(),
         );
@@ -562,39 +562,68 @@ fn annotate_model_not_found_error(
     ))
 }
 
-fn confirm_pristine_skill_removal(count: usize) -> bool {
-    confirm_pristine_skill_removal_from(&mut std::io::stdin().lock(), count)
+/// Whether a question printed on `output` can be seen, and answered on `input`. A piped or
+/// scheduled run would otherwise wait for an answer that nobody can give.
+fn can_ask(input: &impl std::io::IsTerminal, output: &impl std::io::IsTerminal) -> bool {
+    input.is_terminal() && output.is_terminal()
 }
 
-fn confirm_pristine_skill_removal_from(reader: &mut impl std::io::BufRead, count: usize) -> bool {
-    print!(
-        "Delete {} pristine bundled skill(s)? User-modified and local/hub skills are kept. [y/N]: ",
-        count
-    );
+/// Asks `question` before skill files are deleted, unless `yes` already answers it.
+///
+/// # Errors
+///
+/// Returns an error when the answer is not yes, or when there is no terminal to ask on.
+fn confirm_skill_removal(yes: bool, question: &str) -> Result<(), AgentError> {
+    let stdin = std::io::stdin();
+    let interactive = can_ask(&stdin, &std::io::stdout());
+    confirm_skill_removal_from(&mut stdin.lock(), interactive, yes, question)
+}
+
+fn confirm_skill_removal_from(
+    reader: &mut impl std::io::BufRead,
+    interactive: bool,
+    yes: bool,
+    question: &str,
+) -> Result<(), AgentError> {
+    if yes {
+        return Ok(());
+    }
+    if !interactive {
+        return Err(AgentError::Config(
+            "there is no terminal to confirm on, so nothing was deleted. Add --yes to go ahead."
+                .into(),
+        ));
+    }
+    print!("{question} [y/N]: ");
     let _ = std::io::stdout().flush();
     let mut answer = String::new();
-    if reader.read_line(&mut answer).is_err() {
-        return false;
+    // A failed read leaves the answer empty, which is a no.
+    let _ = reader.read_line(&mut answer);
+    match answer.trim().to_ascii_lowercase().as_str() {
+        "y" | "yes" => Ok(()),
+        _ => Err(AgentError::Interrupted {
+            message: Some("nothing was deleted".into()),
+        }),
     }
-    matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
 }
 
 /// The folder of skill `name`, which may include its category.
 ///
 /// # Errors
 ///
-/// Returns an error when `name` could point at the skills folder itself or outside it, or at a
-/// hidden folder such as `.hub`.
+/// Returns an error when `name` could point at the skills folder itself or outside it, at a hidden
+/// folder such as `.hub`, or at a category that holds other skills.
 fn skill_dir_to_remove(
     skills_dir: &Path,
     name: &str,
 ) -> Result<std::path::PathBuf, hermes_core::AgentError> {
     let target = skills_dir.join(name);
     // Outside Windows a folder may keep an old name such as `essay.`, which must stay removable.
+    // On Windows a short name such as `HUB~1` can stand for a folder with another name.
     let named = name.split('/').all(|part| {
         !part.is_empty()
             && !part.starts_with('.')
-            && (cfg!(unix) || skill_snapshot::is_safe_segment(part))
+            && (cfg!(unix) || (skill_snapshot::is_safe_segment(part) && !part.contains('~')))
     });
     // Removing a skill through a linked category would delete from the folder it links to.
     let linked = target
@@ -602,14 +631,154 @@ fn skill_dir_to_remove(
         .skip(1)
         .take_while(|dir| *dir != skills_dir)
         .any(Path::is_symlink);
-    if named && !linked {
-        Ok(target)
-    } else {
-        Err(hermes_core::AgentError::Config(format!(
+    if !named || linked {
+        return Err(hermes_core::AgentError::Config(format!(
             "Invalid skill name {name:?}: use a folder inside {} that is not hidden or behind a link",
             skills_dir.display()
-        )))
+        )));
     }
+    // Removing a link leaves the folder it links to.
+    if !target.is_symlink() && !target.join("SKILL.md").is_file() && contains_nested_skill(&target)
+    {
+        return Err(hermes_core::AgentError::Config(format!(
+            "{} is a category that holds other skills, so it was left alone",
+            target.display()
+        )));
+    }
+    Ok(target)
+}
+
+fn contains_nested_skill(root: &Path) -> bool {
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                continue;
+            }
+            let child = entry.path();
+            if child.join("SKILL.md").is_file() {
+                return true;
+            }
+            stack.push(child);
+        }
+    }
+    false
+}
+
+/// The folder that the record `entry` names.
+///
+/// # Errors
+///
+/// Returns an error when that folder is not the skill's own, by its folder name or the name in its
+/// `SKILL.md`, because a record can be edited or imported and could name another skill's folder.
+fn recorded_skill_dir(
+    skills_dir: &Path,
+    entry: &SkillHubInstalledEntry,
+) -> Result<PathBuf, AgentError> {
+    let target = skill_dir_to_remove(skills_dir, &entry.install_path)?;
+    let folder = target.file_name().unwrap_or_default().to_string_lossy();
+    let declared = hermes_skills::read_skill_name(&target.join("SKILL.md"), &folder);
+    if !target.exists() || folder == entry.name || declared == entry.name {
+        return Ok(target);
+    }
+    Err(AgentError::Config(format!(
+        "The record of skill '{}' names the folder of another skill, {}, so it was left alone. If that folder is this skill's own, remove it with `hermes skills uninstall {}`",
+        entry.name,
+        target.display(),
+        entry.install_path
+    )))
+}
+
+/// Removes the folder of each record named `name`, or `<skills_dir>/<name>` when there is none, and
+/// returns what to tell the user. A record that cannot be read or updated does not stop the removal.
+/// Asks before it deletes anything, unless `yes` already answers that.
+fn uninstall_skill(skills_dir: &Path, name: &str, yes: bool) -> Result<String, AgentError> {
+    let recorded = read_skills_hub_lock(skills_dir)
+        .unwrap_or_default()
+        .installed;
+    let mut targets = recorded
+        .iter()
+        .filter(|entry| entry.name == name)
+        .map(|entry| recorded_skill_dir(skills_dir, entry))
+        .collect::<Result<Vec<_>, _>>()?;
+    if targets.is_empty() {
+        targets.push(skill_dir_to_remove(skills_dir, name)?);
+    }
+    let mut present = Vec::new();
+    let mut deletes = Vec::new();
+    for target in targets {
+        // 2 records may name the same folder.
+        if present.contains(&target) {
+            continue;
+        }
+        let is_link = target.is_symlink();
+        let exists = target.try_exists();
+        if is_link || exists.map_err(|e| skill_io_err("Failed to check", &target, e))? {
+            let what = if is_link {
+                "only the link"
+            } else {
+                "everything in"
+            };
+            deletes.push(format!("{what} {}", target.display()));
+            present.push(target);
+        }
+    }
+    if !present.is_empty() {
+        let question = format!(
+            "Uninstall '{name}'? This deletes {}.",
+            deletes.join(" and ")
+        );
+        confirm_skill_removal(yes, &question)?;
+    }
+    for target in &present {
+        remove_skill_folder(target)
+            .map_err(|e| AgentError::Io(format!("Failed to remove skill: {e}")))?;
+    }
+    let (removed, warning) = match record_skill_uninstall_in_hub_lock(skills_dir, name) {
+        Ok(removed) => (removed, String::new()),
+        Err(e) => {
+            let path = skills_hub_lock_path(skills_dir);
+            let path = path.display();
+            let warning = format!("\nWarning: the record at {path} could not be updated. {e}");
+            (Vec::new(), warning)
+        }
+    };
+    let outcome = match (!present.is_empty(), removed.first()) {
+        (true, Some(entry)) => format!(
+            "Skill '{name}' uninstalled (source={}, id={}).",
+            entry.source, entry.identifier
+        ),
+        (true, None) => format!("Skill '{name}' uninstalled."),
+        (false, Some(entry)) => format!(
+            "Skill '{name}' not found locally, but removed stale lock entry (source={}, id={}).",
+            entry.source, entry.identifier
+        ),
+        (false, None) => format!("Skill '{name}' not found."),
+    };
+    Ok(outcome + &warning)
+}
+
+/// Replaces the installed skill `entry` with `files`, in the folder its record names.
+fn install_skill_update(
+    skills_dir: &Path,
+    entry: &SkillHubInstalledEntry,
+    files: &[(String, Bytes)],
+) -> Result<PathBuf, AgentError> {
+    let target = recorded_skill_dir(skills_dir, entry)?;
+    let category = target.parent().unwrap_or(skills_dir);
+    std::fs::create_dir_all(category).map_err(|e| skill_io_err("Failed to create", category, e))?;
+    let target = replace_skill_files(skills_dir, &entry.install_path, files)?;
+    let provenance = SkillInstallProvenance {
+        source: entry.source.clone(),
+        identifier: entry.identifier.clone(),
+        trust_level: entry.trust_level.clone(),
+        metadata: entry.metadata.clone(),
+    };
+    record_skill_install_in_hub_lock(skills_dir, &entry.name, &target, files, &provenance)?;
+    Ok(target)
 }
 
 pub async fn handle_cli_skills(
@@ -715,8 +884,12 @@ pub async fn handle_cli_skills(
                     .join(", ");
                 println!("Keeping {} skill(s): {}", preview.skipped.len(), kept);
             }
-            if !skip_confirm && !confirm_pristine_skill_removal(preview.removed.len()) {
-                println!("Marker kept; no skills deleted.");
+            let question = format!(
+                "Delete {} pristine bundled skill(s)? User-modified and local/hub skills are kept.",
+                preview.removed.len()
+            );
+            if let Err(reason) = confirm_skill_removal(skip_confirm, &question) {
+                println!("Marker kept; no skills deleted. {reason}");
                 return Ok(());
             }
 
@@ -801,7 +974,6 @@ pub async fn handle_cli_skills(
                 [
                     HERMES_SKILLS_INDEX_URL,
                     "https://skills.hermes.run/api/search",
-                    SKILLS_SH_SEARCH_URL,
                 ],
                 reqwest::Client::new,
                 reqwest::Client::clone,
@@ -818,6 +990,11 @@ pub async fn handle_cli_skills(
             })?;
             let target = skill_dir_to_remove(&skills_dir, &skill_name)?;
             if target.exists() {
+                let question = format!(
+                    "Reset '{skill_name}'? This deletes everything in {} and leaves a placeholder SKILL.md.",
+                    target.display()
+                );
+                confirm_skill_removal(yes, &question)?;
                 tokio::fs::remove_dir_all(&target).await.map_err(|e| {
                     hermes_core::AgentError::Io(format!("Failed to remove skill dir: {}", e))
                 })?;
@@ -842,6 +1019,7 @@ pub async fn handle_cli_skills(
                     "Missing source. Usage: hermes skills subscribe <name-or-url>".into(),
                 )
             })?;
+            skill_sources::check_source(&source)?;
             tokio::fs::create_dir_all(&skills_dir)
                 .await
                 .map_err(|e| hermes_core::AgentError::Io(e.to_string()))?;
@@ -909,30 +1087,7 @@ pub async fn handle_cli_skills(
                     "Missing skill name. Usage: hermes skills uninstall <name>".into(),
                 )
             })?;
-            let target = skill_dir_to_remove(&skills_dir, &skill_name)?;
-            if target.exists() {
-                tokio::fs::remove_dir_all(&target).await.map_err(|e| {
-                    hermes_core::AgentError::Io(format!("Failed to remove skill: {}", e))
-                })?;
-                let removed = record_skill_uninstall_in_hub_lock(&skills_dir, &skill_name)?;
-                if let Some(entry) = removed {
-                    println!(
-                        "Skill '{}' uninstalled (source={}, id={}).",
-                        skill_name, entry.source, entry.identifier
-                    );
-                } else {
-                    println!("Skill '{}' uninstalled.", skill_name);
-                }
-            } else if let Some(entry) =
-                record_skill_uninstall_in_hub_lock(&skills_dir, &skill_name)?
-            {
-                println!(
-                    "Skill '{}' not found locally, but removed stale lock entry (source={}, id={}).",
-                    skill_name, entry.source, entry.identifier
-                );
-            } else {
-                println!("Skill '{}' not found.", skill_name);
-            }
+            println!("{}", uninstall_skill(&skills_dir, &skill_name, yes)?);
         }
         "check" => {
             let skill_name = name.unwrap_or_default();
@@ -1027,9 +1182,16 @@ mod skill_search;
 #[path = "command_cli_chat_skills/snapshot_ops.rs"]
 mod skill_snapshot;
 
+#[path = "command_cli_chat_skills/update_apply.rs"]
+mod skill_update;
+
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "command_cli_chat_skills_coverage_gen.rs"]
 mod coverage_gen_commands_command_cli_chat_skills;
+
+#[cfg(test)]
+#[path = "command_cli_chat_skills/install_record_tests.rs"]
+mod install_record_tests;
 
 #[cfg(test)]
 mod cli_chat_skills_extra_tests {
@@ -1089,17 +1251,6 @@ mod cli_chat_skills_extra_tests {
         let mut sync_res = hermes_skills::SkillSyncResult::default();
         sync_res.errors.push("boom".into());
         print_skill_sync_summary(&sync_res);
-
-        struct FailReader;
-        impl std::io::Read for FailReader {
-            fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
-                Err(std::io::Error::other("broken"))
-            }
-        }
-        assert!(!confirm_pristine_skill_removal_from(
-            &mut std::io::BufReader::new(FailReader),
-            1,
-        ));
 
         let server = wiremock::MockServer::start().await;
         wiremock::Mock::given(wiremock::matchers::method("POST"))
@@ -1327,26 +1478,19 @@ mod cli_chat_skills_extra_tests {
         assert!(finish_err.to_string().contains("Tar finish error:"));
 
         std::fs::write(skills_dir.join("not-a-dir"), "file").unwrap();
-        assert!(handle_cli_skills(
-            Some("reset".into()),
-            Some("not-a-dir".into()),
-            None,
-            false,
-            false,
-            false,
-        )
-        .await
-        .is_err());
-        assert!(handle_cli_skills(
-            Some("uninstall".into()),
-            Some("not-a-dir".into()),
-            None,
-            false,
-            false,
-            false,
-        )
-        .await
-        .is_err());
+        for action in ["reset", "uninstall"] {
+            let err = handle_cli_skills(
+                Some(action.into()),
+                Some("not-a-dir".into()),
+                None,
+                false,
+                true,
+                false,
+            )
+            .await
+            .unwrap_err();
+            assert!(err.to_string().contains("Failed to remove skill"), "{err}");
+        }
         let outside = home.join("outside");
         let nested = skills_dir.join("writing/essay");
         tokio::fs::create_dir_all(outside.join("essay"))
@@ -1382,25 +1526,78 @@ mod cli_chat_skills_extra_tests {
             }
         }
         assert!(tokio::fs::try_exists(outside.join("essay")).await.unwrap());
-        assert!(tokio::fs::try_exists(&nested).await.unwrap());
-        for name in [
-            "writing/essay",
-            #[cfg(unix)]
-            "essay.",
-        ] {
-            let folder = skills_dir.join(name);
-            tokio::fs::create_dir_all(&folder).await.unwrap();
+        // Standard input here is not a terminal, so nobody can answer the question.
+        tokio::fs::write(nested.join("SKILL.md"), "# My essay\n")
+            .await
+            .unwrap();
+        let run = |action: &str, yes| {
             handle_cli_skills(
-                Some("uninstall".into()),
-                Some(name.into()),
+                Some(action.into()),
+                Some("writing/essay".into()),
                 None,
                 false,
+                yes,
                 false,
+            )
+        };
+        for action in ["reset", "uninstall"] {
+            let err = run(action, false).await.unwrap_err();
+            assert!(err.to_string().contains("Add --yes"), "{action}: {err}");
+            assert_eq!(
+                tokio::fs::read_to_string(nested.join("SKILL.md"))
+                    .await
+                    .unwrap(),
+                "# My essay\n"
+            );
+        }
+        run("reset", true).await.unwrap();
+        assert!(tokio::fs::read_to_string(nested.join("SKILL.md"))
+            .await
+            .unwrap()
+            .contains("Reset by CLI."));
+        run("uninstall", true).await.unwrap();
+        assert!(!tokio::fs::try_exists(&nested).await.unwrap());
+        // Outside Windows a folder may keep an old name that ends in a dot.
+        #[cfg(unix)]
+        {
+            let old = skills_dir.join("essay.");
+            tokio::fs::create_dir_all(&old).await.unwrap();
+            handle_cli_skills(
+                Some("uninstall".into()),
+                Some("essay.".into()),
+                None,
+                false,
+                true,
                 false,
             )
             .await
             .unwrap();
-            assert!(!tokio::fs::try_exists(&folder).await.unwrap(), "{name}");
+            assert!(!tokio::fs::try_exists(&old).await.unwrap());
+
+            // Only the link goes, whether or not its target is still there.
+            let link = skills_dir.join("heron");
+            tokio::fs::write(outside.join("essay/SKILL.md"), "# Essay\n")
+                .await
+                .unwrap();
+            for linked_to in [outside.join("gone"), outside.clone()] {
+                tokio::fs::symlink(&linked_to, &link).await.unwrap();
+                let uninstall = |yes| {
+                    handle_cli_skills(
+                        Some("uninstall".into()),
+                        Some("heron".into()),
+                        None,
+                        false,
+                        yes,
+                        false,
+                    )
+                };
+                let err = uninstall(false).await.unwrap_err();
+                assert!(err.to_string().contains("Add --yes"), "{err}");
+                assert!(link.is_symlink());
+                uninstall(true).await.unwrap();
+                assert!(!link.is_symlink(), "{}", linked_to.display());
+                assert!(tokio::fs::try_exists(outside.join("essay")).await.unwrap());
+            }
         }
 
         std::fs::remove_dir_all(&skills_dir).unwrap();
@@ -1415,6 +1612,44 @@ mod cli_chat_skills_extra_tests {
         )
         .await
         .is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_question_needs_a_terminal_for_the_prompt_and_for_the_answer() {
+        // Opening this device gives one end of a new pseudoterminal, which counts as a terminal.
+        let terminal = std::fs::File::open("/dev/ptmx").unwrap();
+        let file = tempfile::tempfile().unwrap();
+        assert!(can_ask(&terminal, &terminal));
+        for (input, output) in [(&terminal, &file), (&file, &terminal), (&file, &file)] {
+            assert!(!can_ask(input, output), "{input:?} {output:?}");
+        }
+    }
+
+    #[test]
+    fn skill_removal_needs_a_yes_from_a_terminal_or_the_flag() {
+        // Without a terminal, or with the flag, the input is never read.
+        let mut input = &b"n\n"[..];
+        for interactive in [false, true] {
+            confirm_skill_removal_from(&mut input, interactive, true, "Delete?").unwrap();
+        }
+        let err = confirm_skill_removal_from(&mut input, false, false, "Delete?").unwrap_err();
+        assert!(err.to_string().contains("Add --yes"), "{err}");
+        assert_eq!(input, b"n\n");
+
+        for (answer, expected) in [
+            ("y\n", true),
+            (" YES \n", true),
+            ("n\n", false),
+            ("\n", false),
+            ("", false),
+        ] {
+            let asked = confirm_skill_removal_from(&mut answer.as_bytes(), true, false, "Delete?");
+            assert_eq!(asked.is_ok(), expected, "{answer:?}");
+            if let Err(err) = asked {
+                assert!(err.to_string().contains("nothing was deleted"), "{err}");
+            }
+        }
     }
 
     #[test]

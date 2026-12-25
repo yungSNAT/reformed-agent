@@ -202,6 +202,7 @@ fn effective_skill_taps(
             merged.push(tap);
         }
     }
+    merged.retain(|tap| skill_sources::retired_registry(tap).is_none());
     merged
 }
 

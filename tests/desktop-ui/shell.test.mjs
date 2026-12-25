@@ -6,7 +6,10 @@ test("preview leaves native commands inactive but supports local navigation", as
   const { get, document, key, log } = await openDesktop(t, null);
   assert.equal(get("header-status").textContent, "Preview mode");
   assert.equal(get("runtime-banner").hidden, false);
-  assert.match(get("runtime-banner").textContent, /inactive/);
+  assert.equal(
+    get("runtime-banner").textContent,
+    "This page works only in the Reformed Agent Desktop app. Open the app to use it."
+  );
   get("theme-toggle").click();
   assert.equal(document.documentElement.dataset.theme, "light");
   const about = document.querySelector('[data-view="about"]');
@@ -28,9 +31,10 @@ test("boot subscribes before reading native state and signals the first frame", 
     "desktop://chat-stream", "desktop://gateway-status", "desktop://gateway-connected",
   ]);
   assert.deepEqual(log.at(-1), ["first_frame_ready", {}]);
-  assert.equal(get("header-status").textContent, "Ready v1.2.3");
-  assert.equal(get("gw-boundary").textContent, "Loopback only");
-  assert.equal(get("gw-endpoint").textContent, "None configured");
+  assert.equal(get("header-status").textContent, "Not connected");
+  assert.equal(get("chat-send-btn").disabled, true);
+  assert.equal(get("gw-boundary").textContent, "This computer only");
+  assert.equal(get("gw-endpoint").textContent, "None set");
   assert.equal(get("onboarding-banner").hidden, true);
   assert.equal(get("about-version").textContent, info.version);
   assert.equal(get("about-license").textContent, info.license);
@@ -40,39 +44,72 @@ test("boot subscribes before reading native state and signals the first frame", 
 test("command-only shells can load the page without event subscriptions", async (t) => {
   const { calls, get } = await openDesktop(t, {}, { events: false });
   assert.deepEqual(calls("plugin:event|listen"), []);
-  assert.equal(get("header-status").textContent, "Ready v1.2.3");
+  assert.equal(get("header-status").textContent, "Not connected");
   assert.deepEqual(calls("first_frame_ready"), [{}]);
 });
 
-test("IPC failure still signals readiness and exposes the error", async (t) => {
+test("a failed start still signals readiness and exposes the error", async (t) => {
   const { get, calls } = await openDesktop(t, {
     gateway_status() { throw new Error("no status"); },
   });
-  assert.equal(get("header-status").textContent, "IPC error");
+  assert.equal(get("header-status").textContent, "Could not start");
   assert.ok(get("header-status").classList.contains("badge-error"));
-  assert.equal(get("runtime-banner").hidden, false);
-  assert.match(get("runtime-banner").textContent, /no status/);
+  assert.equal(get("gateway-notice").hidden, false);
+  const reason = "The app could not finish starting. Error: no status.";
+  assert.equal(get("gateway-reason").textContent, reason);
+  assert.equal(
+    get("sr-live").textContent,
+    `${reason} To try again, close the app and open it again.`
+  );
+  assert.equal(get("runtime-banner").hidden, true);
   assert.deepEqual(calls("first_frame_ready"), [{}]);
 });
 
-test("an invalid saved theme falls back and changes cycle even on save failure", async (t) => {
-  const { get, document, calls } = await openDesktop(t, {
-    app_info: () => ({ ...info, theme: "unknown" }),
-    set_theme({ theme }) {
-      if (theme === "light") throw new Error("read only");
-    },
+test("each saved theme is used before the app answers, and the button saves the next one", async (t) => {
+  for (const [saved, shown, next] of [
+    ["system", "system", "light"],
+    ["light", "light", "dark"],
+    ["dark", "dark", "system"],
+    ["unknown", "system", "light"],
+    [null, "system", "light"],
+  ]) {
+    const { document, get, window } = await openDesktop(t, { app_info: () => new Promise(() => {}) }, {
+      before: ({ localStorage }) => saved && localStorage.setItem("theme", saved),
+    });
+    assert.equal(document.documentElement.dataset.theme, shown);
+    get("theme-toggle").click();
+    assert.equal(document.documentElement.dataset.theme, next);
+    const label = { system: "Match system", light: "Light", dark: "Dark" }[next];
+    assert.equal(get("theme-toggle").textContent, `Colour theme: ${label}`);
+    assert.equal(window.localStorage.getItem("theme"), next);
+    assert.equal(get("theme-error").hidden, true);
+  }
+});
+
+test("a theme that cannot be read or saved still applies and says so", async (t) => {
+  let broken = true;
+  const store = new Map();
+  const refuse = (use) => (...args) => {
+    if (broken) throw new Error("storage is off");
+    return use(...args);
+  };
+  const { document, get } = await openDesktop(t, {}, {
+    before: (window) => Object.defineProperty(window, "localStorage", {
+      value: { getItem: refuse((key) => store.get(key)), setItem: refuse((...pair) => store.set(...pair)) },
+    }),
   });
   const root = document.documentElement;
+  assert.equal(get("header-status").textContent, "Not connected");
   assert.equal(root.dataset.theme, "system");
-  for (const theme of ["light", "dark", "system"]) {
-    get("theme-toggle").click();
-    await settle();
-    assert.equal(root.dataset.theme, theme);
-  }
-  assert.deepEqual(calls("set_theme"), [
-    { theme: "light" }, { theme: "dark" }, { theme: "system" },
-  ]);
-  assert.match(get("sr-live").textContent, /Theme update failed: .*read only/);
+  get("theme-toggle").click();
+  assert.equal(root.dataset.theme, "light");
+  assert.equal(get("theme-error").hidden, false);
+  assert.match(get("theme-error").textContent, /Could not save the colour theme/);
+  broken = false;
+  get("theme-toggle").click();
+  assert.equal(root.dataset.theme, "dark");
+  assert.equal(get("theme-error").hidden, true);
+  assert.equal(store.get("theme"), "dark");
 });
 
 test("only unmodified keys on About reveal the motto", async (t) => {
@@ -92,11 +129,15 @@ test("only unmodified keys on About reveal the motto", async (t) => {
 });
 
 for (const [reason, copy] of [
-  ["no_config", /No provider configuration/],
-  ["no_key", /key is missing/],
-  ["key_removed", /key was removed/],
+  ["no_config", /^This profile has no model provider yet\. Set one up to start a chat\.$/],
+  ["no_key", /^A model is set, but its provider has no key\. Add the key under Model provider in Gateway\.$/],
+  ["cloud_blocked", /^This profile does not allow cloud providers, and its default model needs one\. Messages to that model are not sent\. Use Ollama on this computer/],
+  ...["policy_unreadable", "config_unreadable"].map((reason) => [
+    reason, /^The app cannot tell whether this profile allows cloud providers, .* No message is sent until you correct the file\. If this stays/,
+  ]),
+  ["key_removed", /^The key for your model provider was removed\. Add a key under Model provider in Gateway\.$/],
   ["no_model", /default model/],
-  ["unknown", /Complete provider setup/],
+  ["unknown", /^Finish setting up a model provider before you start a chat\.$/],
 ]) {
   test(`onboarding explains ${reason} without trapping navigation`, async (t) => {
     const { get, key, calls } = await openDesktop(t, {
@@ -111,6 +152,7 @@ for (const [reason, copy] of [
     key("Escape");
     await settle();
     assert.equal(get("onboarding-banner").hidden, true);
+    assert.equal(get("sr-live").textContent, "Setup notice dismissed.");
     assert.equal(get("view-about").hidden, false);
     key("Escape");
     assert.equal(get("view-workspace").hidden, false);
@@ -126,7 +168,7 @@ test("failed dismissal hides the notice for this view and reports the failure", 
   get("onboarding-dismiss-btn").click();
   await settle();
   assert.equal(get("onboarding-banner").hidden, true);
-  assert.match(get("sr-live").textContent, /Could not dismiss notice: .*busy/);
+  assert.match(get("sr-live").textContent, /^Could not dismiss the setup notice: .*busy/);
   get("onboarding-dismiss-btn").click();
   assert.deepEqual(calls("dismiss_onboarding"), [{}]);
 });

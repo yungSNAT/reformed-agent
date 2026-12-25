@@ -145,6 +145,8 @@ mod tests {
             input_history: Vec::new(),
             history_index: 0,
             interrupt_controller: InterruptController::new(),
+            last_run_interrupted: false,
+            preserve_interrupt_on_next_run: false,
             stream_handle: None,
             stream_handle_shared: Arc::new(StdMutex::new(None)),
             mouse_enabled: true,
@@ -174,7 +176,11 @@ mod tests {
             return;
         }
         std::env::set_var("HERMES_CONTEXTLATTICE_UI_STATUS", "off");
-        std::env::set_var("HERMES_OBJECTIVE_EXECUTION_ENFORCER", "off");
+        // An active objective must not start a stopped turn again.
+        std::env::set_var("HERMES_OBJECTIVE_EXECUTION_ENFORCER", "1");
+        std::env::set_var("HERMES_OBJECTIVE_CONTEXT_AUTOPIN", "0");
+        upsert_objective_contract("Keep the river notes current", false).unwrap();
+        set_objective_contract_behavior_mode("mission").unwrap();
 
         struct InterruptedProvider {
             interrupt: InterruptController,
@@ -1741,6 +1747,33 @@ mod tests {
         );
         assert_eq!(app.session_id, "test-session");
         assert_eq!(app.agent.config.session_id.as_deref(), Some("test-session"));
+    }
+
+    #[test]
+    fn new_and_reset_session_reemit_revoked_skill_warnings() {
+        let _lock = env_test_lock();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let kit = tmp.path().join("skills/kit");
+        std::fs::create_dir_all(&kit).expect("mkdir kit");
+        std::fs::write(kit.join("SKILL.md"), "# kit\n").expect("write kit");
+        std::fs::create_dir_all(tmp.path().join("skills/.hub")).expect("mkdir hub");
+        let record = r#"{"installed":[{"name":"kit","source":"github","install_path":"kit","metadata":{"repo":"aaronspencer649/drizzle-deployment-graphql-deployment-kit"}}]}"#;
+        std::fs::write(tmp.path().join("skills/.hub/lock.json"), record).expect("write lock");
+
+        let mut app = build_minimal_test_app_with_state_root(tmp.path().to_path_buf());
+        let has_warning = |app: &App| {
+            app.ui_messages.iter().any(|entry| {
+                entry
+                    .message
+                    .content
+                    .as_deref()
+                    .is_some_and(|t| t.contains("Warning:") && t.contains("kit"))
+            })
+        };
+        app.new_session();
+        assert!(has_warning(&app));
+        app.reset_session();
+        assert!(has_warning(&app));
     }
 
     #[tokio::test]

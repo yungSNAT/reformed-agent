@@ -110,7 +110,11 @@ impl AgentLoop {
         }
         let canonical = hermes_core::tool_schema::canonical_tool_name(&tc.function.name);
         if self.tool_registry.get(canonical).is_some() {
-            tracing::info!("Resolved v1.0 tool name '{}' → '{}'", tc.function.name, canonical);
+            tracing::info!(
+                "Resolved v1.0 tool name '{}' → '{}'",
+                tc.function.name,
+                canonical
+            );
             tc.function.name = canonical.to_string();
             return true;
         }
@@ -661,28 +665,35 @@ impl AgentLoop {
         }
     }
 
+    /// Sends `ctx` without tools for a closing summary. An interrupt drops the request.
+    async fn request_summary(&self, ctx: &ContextManager) -> Result<Message, AgentError> {
+        let (_, model_name) = self.extract_provider_and_model(self.config.model.as_str());
+        let extra_body = self.extra_body_for_api_mode(&self.config.api_mode);
+        let request = self.llm_provider.chat_completion(
+            ctx.get_messages(),
+            &[],
+            self.config.max_tokens,
+            self.config.temperature,
+            Some(model_name),
+            extra_body.as_ref(),
+        );
+        tokio::select! {
+            biased;
+            reply = request => reply.map(|response| response.message),
+            () = self.interrupt.interrupted() => Err(AgentError::Interrupted { message: None }),
+        }
+    }
+
     /// Ask the LLM for a final summary when the turn budget is exhausted.
     async fn handle_max_iterations(
         &self,
         ctx: &mut ContextManager,
     ) -> Result<Option<Message>, AgentError> {
         ctx.add_message(Message::system(Self::MAX_TURNS_NOTICE));
-        let (_, model_name) = self.extract_provider_and_model(self.config.model.as_str());
         // The turns already ran; a failed summary request returns the run without a summary
         // rather than losing it.
-        match self
-            .llm_provider
-            .chat_completion(
-                ctx.get_messages(),
-                &[],
-                self.config.max_tokens,
-                self.config.temperature,
-                Some(model_name),
-                self.extra_body_for_api_mode(&self.config.api_mode).as_ref(),
-            )
-            .await
-        {
-            Ok(response) => Ok(Some(response.message)),
+        match self.request_summary(ctx).await {
+            Ok(summary) => Ok(Some(summary)),
             Err(err) => {
                 tracing::warn!("Summary request after the turn limit failed: {err}");
                 Ok(None)
@@ -696,25 +707,14 @@ impl AgentLoop {
         consecutive_error_turns: u32,
         failed_calls: u32,
         total_calls: usize,
-    ) -> Result<Option<Message>, AgentError> {
+    ) -> Result<Message, AgentError> {
         ctx.add_message(Message::system(format!(
             "[SYSTEM] Tool-loop guard triggered after {} consecutive error turn(s). Latest turn failed {}/{} tool call(s). Stop calling tools and provide a concise final response with what succeeded, what failed, and precise next manual step(s).",
             consecutive_error_turns, failed_calls, total_calls
         )));
-        let (_, model_name) = self.extract_provider_and_model(self.config.model.as_str());
-        let response = self
-            .llm_provider
-            .chat_completion(
-                ctx.get_messages(),
-                &[],
-                self.config.max_tokens,
-                self.config.temperature,
-                Some(model_name),
-                self.extra_body_for_api_mode(&self.config.api_mode).as_ref(),
-            )
+        self.request_summary(ctx)
             .await
-            .map_err(|e| AgentError::LlmApi(e.to_string()))?;
-        Ok(Some(response.message))
+            .map_err(|e| AgentError::LlmApi(e.to_string()))
     }
 
     fn execute_tool_call_terminal(
@@ -802,6 +802,7 @@ impl AgentLoop {
         let current_delegate_depth = self.delegate_depth;
         let orchestrator = self.sub_agent_orchestrator.clone();
 
+        const SKIPPED_BY_STOP: &str = "Not run: this turn was stopped first.";
         // Run orchestrated `delegate_task` calls sequentially in the caller's
         // task — this keeps the inner AgentLoop future out of the Send-bound
         // JoinSet and preserves the requested concurrency cap which is already
@@ -810,6 +811,10 @@ impl AgentLoop {
         if let Some(orch) = orchestrator.as_ref() {
             for tc in tool_calls {
                 if tc.function.name != "delegate_task" {
+                    continue;
+                }
+                if self.interrupt.is_interrupted() {
+                    results.push(ToolResult::err(&tc.id, SKIPPED_BY_STOP));
                     continue;
                 }
                 let orch_span = otel_genai::start_tool_span(
@@ -937,6 +942,10 @@ impl AgentLoop {
         for tc in tool_calls {
             // Skip `delegate_task` when an orchestrator already handled it.
             if orchestrator.is_some() && tc.function.name == "delegate_task" {
+                continue;
+            }
+            if self.interrupt.is_interrupted() {
+                results.push(ToolResult::err(&tc.id, SKIPPED_BY_STOP));
                 continue;
             }
             if contextlattice_connect_intent
@@ -1170,7 +1179,7 @@ impl AgentLoop {
         review_memory_at_end: bool,
     ) -> Option<tokio::task::JoinHandle<()>> {
         self.emit_background_review_metrics(turn, ctx);
-        if !self.config.background_review_enabled {
+        if !self.config.background_review_enabled || self.interrupt.is_interrupted() {
             return None;
         }
         let mut review_skills = false;
@@ -1227,7 +1236,15 @@ impl AgentLoop {
             ("skill_manage", skills),
         ] {
             if let Some(entry) = self.tool_registry.get(name).filter(|_| enabled) {
-                tools.register(name, entry.schema.clone(), entry.handler.clone());
+                let handler = entry.handler.clone();
+                tools.register(
+                    name,
+                    entry.schema.clone(),
+                    Arc::new(move |args| {
+                        refuse_review_loss(name, &args)?;
+                        handler(args)
+                    }),
+                );
             }
         }
         tools
@@ -1276,6 +1293,18 @@ impl AgentLoop {
         if todo_markers > 0 {
             tracing::debug!(todo_markers, "Hydrated todo markers from prior context");
         }
+    }
+}
+
+/// The review runs with nobody watching, so it may add a memory and create or update a
+/// skill, but not rewrite or remove a memory or delete a skill.
+fn refuse_review_loss(tool: &str, args: &Value) -> Result<(), ToolError> {
+    match (tool, args["action"].as_str()) {
+        ("memory", Some(action @ ("replace" | "remove")))
+        | ("skill_manage", Some(action @ "delete")) => Err(ToolError::ExecutionFailed(format!(
+            "A background review may not use {tool} action '{action}'. Nothing was changed."
+        ))),
+        _ => Ok(()),
     }
 }
 

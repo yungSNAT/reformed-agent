@@ -115,8 +115,21 @@ fn start_command_in_pty(mut command: tokio::process::Command) -> (Child, File, l
 }
 
 async fn read_until(terminal: &mut File, expected: &[u8]) -> Vec<u8> {
+    let (found, output) = read_for(terminal, expected, Duration::from_secs(12)).await;
+    let tail = &output[output.len().saturating_sub(1400)..];
+    assert!(
+        found,
+        "missing {:?} at end of PTY output: {:?}",
+        String::from_utf8_lossy(expected),
+        String::from_utf8_lossy(tail)
+    );
+    output
+}
+
+/// Read until `expected` appears, the terminal closes or `limit` passes.
+async fn read_for(terminal: &mut File, expected: &[u8], limit: Duration) -> (bool, Vec<u8>) {
     let mut output = Vec::new();
-    let result = timeout(Duration::from_secs(12), async {
+    let result = timeout(limit, async {
         let mut chunk = [0; 4096];
         loop {
             match terminal.read(&mut chunk) {
@@ -144,14 +157,22 @@ async fn read_until(terminal: &mut File, expected: &[u8]) -> Vec<u8> {
         }
     })
     .await;
-    let tail = &output[output.len().saturating_sub(1400)..];
-    assert!(
-        matches!(result, Ok(true)),
-        "missing {:?} at end of PTY output: {:?}",
-        String::from_utf8_lossy(expected),
-        String::from_utf8_lossy(tail)
-    );
-    output
+    (matches!(result, Ok(true)), output)
+}
+
+/// Press Ctrl+C until the interface closes. A press that lands whilst a reply is ending
+/// stops the reply, and for 1 second after that another press does nothing.
+async fn close_with_ctrl_c(terminal: &mut File) {
+    for _ in 0..5 {
+        terminal.write_all(b"\x03").unwrap();
+        if read_for(terminal, b"\x1b[?1049l", Duration::from_secs(2))
+            .await
+            .0
+        {
+            return;
+        }
+    }
+    panic!("Ctrl+C did not close the interface");
 }
 
 async fn interrupt_and_check_terminal(
@@ -224,6 +245,7 @@ async fn native_tui_handles_pasted_commands_and_restores_the_terminal_on_interru
     .await
     .expect("pasted objective command produces a contract");
     assert_eq!(objective["objective_text"], "Check the synthetic fixture");
+    read_until(&mut terminal, b"objective_injected=yes").await;
     terminal.write_all(b"\x03").unwrap();
     let restored = read_until(&mut terminal, b"\x1b[?1049l").await;
     assert!(restored.windows(8).any(|bytes| bytes == b"\x1b[?2004l"));
@@ -804,6 +826,99 @@ streaming:
 }
 
 #[tokio::test]
+async fn native_tui_ctrl_c_ends_a_running_command_and_keeps_the_chat_open() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let home = sandbox.path().join("hermes");
+    std::fs::create_dir(&home).unwrap();
+    let pid_file = sandbox.path().join("pid");
+    let command = format!("echo $$ > '{}'; sleep 60", pid_file.display());
+    let call = json!({
+        "id": "call-1", "type": "function",
+        "function": {"name": "terminal", "arguments": json!({"command": command}).to_string()}
+    });
+    let reply = |message, finish_reason| {
+        ResponseTemplate::new(200).set_body_json(json!({
+            "id": "fixture", "object": "chat.completion", "created": 0, "model": "deterministic",
+            "choices": [{"index": 0, "message": message, "finish_reason": finish_reason}]
+        }))
+    };
+    let provider = MockServer::start().await;
+    let chat = || Mock::given(method("POST")).and(path("/chat/completions"));
+    chat()
+        .respond_with(reply(
+            json!({"role": "assistant", "content": null, "tool_calls": [call]}),
+            "tool_calls",
+        ))
+        .up_to_n_times(1)
+        .mount(&provider)
+        .await;
+    chat()
+        .respond_with(reply(
+            json!({"role": "assistant", "content": "QuartzEcho"}),
+            "stop",
+        ))
+        .mount(&provider)
+        .await;
+    std::fs::write(
+        home.join("config.yaml"),
+        format!(
+            r#"model: local-test:deterministic
+llm_providers:
+  local-test:
+    base_url: {}
+    api_key: local-provider-fixture
+    discover_models: false
+    models:
+      deterministic: {{}}
+streaming:
+  enabled: false
+"#,
+            provider.uri()
+        ),
+    )
+    .unwrap();
+
+    let (mut child, mut terminal, initial_flags) =
+        start_in_pty(sandbox.path(), &["--ignore-rules"], true);
+    read_until(&mut terminal, b"\x1b[?1049h").await;
+    terminal
+        .write_all(b"\x1b[200~Run the slow command\x1b[201~\r")
+        .unwrap();
+    let pid: i32 = timeout(Duration::from_secs(12), async {
+        loop {
+            let pid = std::fs::read_to_string(&pid_file).unwrap_or_default();
+            if let Ok(pid) = pid.trim().parse() {
+                break pid;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the command starts");
+
+    terminal.write_all(b"\x03").unwrap();
+    read_until(&mut terminal, b"interrupted]").await;
+    timeout(Duration::from_secs(12), async {
+        // Signal 0 only checks that the process exists.
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the command has ended");
+    terminal.write_all(b"\x1b[200~Carry on\x1b[201~\r").unwrap();
+    read_until(&mut terminal, b"QuartzEcho").await;
+
+    close_with_ctrl_c(&mut terminal).await;
+    assert!(timeout(Duration::from_secs(10), child.wait())
+        .await
+        .expect("TUI shutdown timeout")
+        .expect("wait for isolated CLI")
+        .success());
+    assert_eq!(terminal_flags(&terminal), initial_flags);
+}
+
+#[tokio::test]
 async fn native_tui_restores_the_selected_sessions_unsent_draft() {
     let sandbox = tempfile::tempdir().unwrap();
     let home = sandbox.path().join("hermes");
@@ -1107,8 +1222,7 @@ streaming:
     read_until(&mut terminal, b"Resumed session").await;
     write!(terminal, "\x1b[200~{followup}\x1b[201~\r").unwrap();
     read_until(&mut terminal, reply.as_bytes()).await;
-    terminal.write_all(b"\x03").unwrap();
-    read_until(&mut terminal, b"\x1b[?1049l").await;
+    close_with_ctrl_c(&mut terminal).await;
     assert!(timeout(Duration::from_secs(10), child.wait())
         .await
         .expect("resumed TUI shutdown timeout")
@@ -1150,28 +1264,18 @@ streaming:
 
 #[tokio::test]
 async fn native_tui_interrupt_retains_the_inflight_prompt_and_the_next_draft() {
-    assert_native_tui_shutdown_keeps_prompt_and_draft(|_, terminal| {
-        terminal.write_all(b"\x03").unwrap();
-    })
-    .await;
+    assert_native_tui_shutdown_keeps_prompt_and_draft(None).await;
 }
 
 #[tokio::test]
 async fn native_tui_shutdown_signals_retain_the_inflight_prompt_and_the_next_draft() {
     for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
-        assert_native_tui_shutdown_keeps_prompt_and_draft(move |child, _| {
-            let pid = i32::try_from(child.id().expect("isolated TUI child has a PID")).unwrap();
-            assert!(pid > 0);
-            // Signal only the isolated child that this test owns and awaits.
-            assert_eq!(unsafe { libc::kill(pid, signal) }, 0);
-        })
-        .await;
+        assert_native_tui_shutdown_keeps_prompt_and_draft(Some(signal)).await;
     }
 }
 
-async fn assert_native_tui_shutdown_keeps_prompt_and_draft(
-    shut_down: impl FnOnce(&Child, &mut File),
-) {
+/// Close the interface during a turn, with `signal` or, without one, with Ctrl+C.
+async fn assert_native_tui_shutdown_keeps_prompt_and_draft(signal: Option<i32>) {
     use tokio::io::AsyncBufReadExt;
 
     let provider = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1233,8 +1337,19 @@ streaming:
     })
     .await
     .expect("pasting the next prompt stores a draft during the active turn");
-    shut_down(&child, &mut terminal);
-    read_until(&mut terminal, b"\x1b[?1049l").await;
+    if let Some(signal) = signal {
+        let pid = i32::try_from(child.id().expect("isolated TUI child has a PID")).unwrap();
+        assert!(pid > 0);
+        // Signal only the isolated child that this test owns and awaits.
+        assert_eq!(unsafe { libc::kill(pid, signal) }, 0);
+        read_until(&mut terminal, b"\x1b[?1049l").await;
+    } else {
+        // The first press stops the reply and leaves the interface open.
+        terminal.write_all(b"\x03").unwrap();
+        let output = read_until(&mut terminal, b"interrupted]").await;
+        assert!(!output.windows(8).any(|bytes| bytes == b"\x1b[?1049l"));
+        close_with_ctrl_c(&mut terminal).await;
+    }
     assert!(timeout(Duration::from_secs(10), child.wait())
         .await
         .unwrap()
