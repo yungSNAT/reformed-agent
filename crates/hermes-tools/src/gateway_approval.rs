@@ -200,19 +200,42 @@ pub(crate) async fn authorise_tool(
     command: &str,
     params: &Value,
 ) -> Result<(), String> {
-    authorise_at(binding, tool, command, params, Instant::now()).await
+    authorise_tool_exact(binding, tool, command, params, params).await
+}
+
+/// As [`authorise_tool`], but displays `display_params` whilst binding the
+/// pending request and one-shot grant to `exact_params`.
+pub(crate) async fn authorise_tool_exact(
+    binding: &GatewayApprovalBinding,
+    tool: &'static str,
+    command: &str,
+    display_params: &Value,
+    exact_params: &Value,
+) -> Result<(), String> {
+    authorise_at(
+        binding,
+        tool,
+        command,
+        display_params,
+        exact_params,
+        Instant::now(),
+    )
+    .await
 }
 
 async fn authorise_at(
     binding: &GatewayApprovalBinding,
     tool: &'static str,
     command: &str,
-    params: &Value,
+    display_params: &Value,
+    exact_params: &Value,
     now: Instant,
 ) -> Result<(), String> {
     let result = binding
         .generation
-        .while_current(|| consume_or_reserve(binding, tool, command, params, now))
+        .while_current(|| {
+            consume_or_reserve(binding, tool, command, display_params, exact_params, now)
+        })
         .ok_or_else(|| refusal("the conversation has ended", command))?;
     let Some((id, prompt)) = result? else {
         return Ok(());
@@ -247,7 +270,8 @@ fn consume_or_reserve(
     binding: &GatewayApprovalBinding,
     tool: &'static str,
     command: &str,
-    params: &Value,
+    display_params: &Value,
+    exact_params: &Value,
     now: Instant,
 ) -> Result<Option<(u64, String)>, String> {
     let mut guard = state();
@@ -258,7 +282,7 @@ fn consume_or_reserve(
         .get(key)
         .filter(|grant| now.duration_since(grant.at) < GRANT_TTL);
     if live_grant.is_some_and(|grant| {
-        grant.user_id == binding.user_id && grant.tool == tool && grant.params == *params
+        grant.user_id == binding.user_id && grant.tool == tool && grant.params == *exact_params
     }) {
         state.grants.remove(key);
         return Ok(None);
@@ -269,7 +293,7 @@ fn consume_or_reserve(
             command,
         ));
     }
-    let Some(prompt) = approval_prompt(params) else {
+    let Some(prompt) = approval_prompt(display_params) else {
         return Err(refusal(
             "it cannot be shown to the user exactly as it would run",
             command,
@@ -292,7 +316,7 @@ fn consume_or_reserve(
             id,
             user_id: binding.user_id.clone(),
             tool,
-            params: params.clone(),
+            params: exact_params.clone(),
             at: now,
         },
     );
@@ -707,18 +731,19 @@ mod tests {
         let params = rm("/tmp/h");
         let start = Instant::now();
 
-        let _ = authorise_at(&alice, "terminal", "rm -rf /tmp/h", &params, start).await;
+        let _ = authorise_at(&alice, "terminal", "rm -rf /tmp/h", &params, &params, start).await;
         assert_eq!(
             approve_at("t:expiry", "alice", start + PENDING_TTL),
             Resolution::NothingPending
         );
 
-        let _ = authorise_at(&alice, "terminal", "rm -rf /tmp/h", &params, start).await;
+        let _ = authorise_at(&alice, "terminal", "rm -rf /tmp/h", &params, &params, start).await;
         assert_eq!(approve_at("t:expiry", "alice", start), Resolution::Resolved);
         assert!(authorise_at(
             &alice,
             "terminal",
             "rm -rf /tmp/h",
+            &params,
             &params,
             start + GRANT_TTL
         )

@@ -478,3 +478,56 @@ fn check_lines_with_authority_separates_interactive_and_unattended() {
     );
 }
 
+#[test]
+fn check_lines_with_authority_covers_hardline_cron_and_clean_tail() {
+    use hermes_core::authority::{
+        ApprovalPolicy, ExecutionAttendance, ExecutionAuthority, ExecutionOrigin, NetworkPolicy,
+        PrincipalId, PrincipalKind, ProfileId,
+    };
+    let manager = ApprovalManager::new();
+    let interactive = ExecutionAuthority::new(
+        ExecutionOrigin::Cli,
+        PrincipalId::opaque(PrincipalKind::Cli, "lines-cli"),
+        ProfileId::default_profile(),
+        ExecutionAttendance::Interactive,
+        ApprovalPolicy::Strict,
+        NetworkPolicy::Full,
+    );
+    let cron = ExecutionAuthority::new(
+        ExecutionOrigin::Cron,
+        PrincipalId::opaque(PrincipalKind::Cron, "lines-cron"),
+        ProfileId::default_profile(),
+        ExecutionAttendance::Unattended,
+        ApprovalPolicy::Strict,
+        NetworkPolicy::Full,
+    );
+    assert_eq!(
+        manager.check_lines_with_authority("sudo -S id", false, false, &interactive),
+        ApprovalDecision::Denied
+    );
+    assert_eq!(
+        manager.check_lines_with_authority("sudo -S id", false, true, &interactive),
+        ApprovalDecision::Approved
+    );
+    // Clean line after RequiresConfirmation preserves RequiresConfirmation.
+    assert_eq!(
+        manager.check_lines_with_authority(
+            "Remove-Item -Recurse -Force C:\\\necho ok",
+            true,
+            false,
+            &interactive
+        ),
+        ApprovalDecision::RequiresConfirmation
+    );
+    // Unattended cron denies Windows floor.
+    assert_eq!(
+        manager.check_lines_with_authority(
+            "Remove-Item -Recurse -Force C:\\",
+            true,
+            false,
+            &cron
+        ),
+        ApprovalDecision::Denied
+    );
+}
+

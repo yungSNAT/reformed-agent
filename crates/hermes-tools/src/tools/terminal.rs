@@ -470,7 +470,7 @@ const PROCESS_WAIT_OUTPUT_BYTES: usize = 2_000;
 /// A background process report as the model sees it: escape sequences stripped and secrets
 /// redacted in every string, as in foreground output, then output cut to its last `window` bytes.
 /// Redaction comes first, as the rest of a cut secret would not be recognised.
-fn process_output_for_model(mut report: Value, window: usize) -> String {
+pub(super) fn process_output_for_model(mut report: Value, window: usize) -> String {
     fn redact(value: &mut Value, window: usize) {
         match value {
             Value::String(text) => *text = redact_terminal_output_text(text),
@@ -585,8 +585,8 @@ pub trait ProcessBackend: Send + Sync {
     /// Close stdin of a process.
     async fn close_process(&self, session_id: &str) -> Result<String, ToolError>;
     /// The command a session runs, when the backend can tell.
-    async fn session_command(&self, _session_id: &str) -> Option<String> {
-        None
+    async fn session_command(&self, _session_id: &str) -> Result<Option<String>, ToolError> {
+        Ok(None)
     }
 }
 
@@ -618,7 +618,7 @@ impl ProcessHandler {
         session_id: &str,
         input: &str,
     ) -> Result<(), ToolError> {
-        let command = self.backend.session_command(session_id).await;
+        let command = self.backend.session_command(session_id).await?;
         match GatedText::process_input(command.as_deref(), action, session_id, input)? {
             Some(text) => self.gate.authorise(&text).await,
             None => Ok(()),
@@ -712,9 +712,16 @@ impl ProcessBackend for TerminalProcessBackendAdapter {
             .map_err(|e| ToolError::ExecutionFailed(e.to_string()))
     }
 
-    async fn session_command(&self, session_id: &str) -> Option<String> {
-        let report = self.backend.poll_process(session_id).await.ok()?;
-        report["command"].as_str().map(ToString::to_string)
+    async fn session_command(&self, session_id: &str) -> Result<Option<String>, ToolError> {
+        let report = self
+            .backend
+            .poll_process(session_id)
+            .await
+            .map_err(|e| ToolError::ExecutionFailed(e.to_string()))?;
+        Ok(report["command"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .map(ToString::to_string))
     }
 }
 

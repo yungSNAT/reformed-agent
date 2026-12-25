@@ -340,6 +340,12 @@ mod tests {
         async fn file_exists(&self, _path: &str) -> Result<bool, hermes_core::AgentError> {
             unreachable!()
         }
+        async fn poll_process(
+            &self,
+            _session_id: &str,
+        ) -> Result<serde_json::Value, hermes_core::AgentError> {
+            Ok(serde_json::json!({}))
+        }
     }
 
     #[tokio::test]
