@@ -74,6 +74,10 @@ impl BackgroundTaskManager {
         }
     }
 
+    fn retain_active_after(tasks: &mut HashMap<String, BackgroundTask>, cutoff: jiff::Timestamp) {
+        tasks.retain(|_, t| t.finished_at.is_none_or(|at| at > cutoff));
+    }
+
     fn retain_active_and_fresh(
         tasks: &mut HashMap<String, BackgroundTask>,
         max_age: jiff::SignedDuration,
@@ -82,7 +86,7 @@ impl BackgroundTaskManager {
         let Ok(cutoff) = jiff::Timestamp::now().checked_sub(max_age) else {
             return;
         };
-        tasks.retain(|_, t| t.finished_at.is_none_or(|at| at > cutoff));
+        Self::retain_active_after(tasks, cutoff);
     }
 
     /// Submit a new background task.
@@ -386,7 +390,19 @@ mod tests {
         let mgr = BackgroundTaskManager::new(2);
         let id = mgr.submit("chat", "p".into()).unwrap();
         assert!(mgr.complete(&id, "answer".into()));
-        mgr.cleanup(jiff::SignedDuration::ZERO);
+        let dbg = format!("{:?}", mgr.tasks.lock_or_recover().get(&id).unwrap());
+        assert!(
+            dbg.contains("BackgroundTask") && dbg.contains("has_control"),
+            "{dbg}"
+        );
+        let exact = mgr
+            .tasks
+            .lock_or_recover()
+            .get(&id)
+            .unwrap()
+            .finished_at
+            .unwrap();
+        BackgroundTaskManager::retain_active_after(&mut mgr.tasks.lock_or_recover(), exact);
         assert_eq!(mgr.get_status("chat", &id), None);
 
         let retained = BackgroundTaskManager::with_retention(2, DEFAULT_TASK_RETENTION);
