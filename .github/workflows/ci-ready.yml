@@ -715,6 +715,19 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Configure rust-lld linker
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $lldDir = Join-Path (rustc --print sysroot).Trim() 'lib\rustlib\x86_64-pc-windows-msvc\bin'
+          $lld = Join-Path $lldDir 'rust-lld.exe'
+          if (Test-Path $lld) {
+            $lldDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            'CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=rust-lld' | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            Write-Output "Using fast linker: $lld"
+          } else {
+            Write-Output 'rust-lld not found; falling back to default MSVC linker.'
+          }
       - name: Desktop gateway tests
         run: cargo test --locked -p hermes-desktop-gateway
       - name: Desktop gateway clippy
