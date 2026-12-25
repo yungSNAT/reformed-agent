@@ -15,15 +15,15 @@ Hermes has several distinct pluggable interfaces — some use Python `register_*
 | If you want to add… | Read |
 |---|---|
 | Custom tools, hooks, slash commands, skills, or CLI subcommands | **This guide** (the general plugin surface) |
-| An **LLM / inference backend** (new provider) | [Model Provider Plugins](/developer-guide/model-provider-plugin) |
+| An **LLM / inference backend** (new provider) | [Custom Model Providers](/developer-guide/model-provider-plugin): set in `config.yaml`, with no plugin |
 | A **gateway channel** (Discord/Telegram/IRC/Teams/etc.) | [Adding Platform Adapters](/developer-guide/adding-platform-adapters) |
 | A **memory backend** (Honcho/Mem0/Supermemory/etc.) | [Memory Provider Plugins](/developer-guide/memory-provider-plugin) |
 | A **context-compression engine** | [Context Engine Plugins](/developer-guide/context-engine-plugin) |
 | An **image-generation backend** | [Image Generation Provider Plugins](/developer-guide/image-gen-provider-plugin) |
 | A **TTS backend** (any CLI — Piper, VoxCPM, Kokoro, voice cloning, …) | [TTS custom command providers](/user-guide/features/tts#custom-command-providers) — config-driven, no Python needed |
-| An **STT backend** (custom whisper / ASR CLI) | [Voice Message Transcription](/user-guide/features/tts#voice-message-transcription-stt) — set `HERMES_LOCAL_STT_COMMAND` to a shell template |
+| An **STT backend** (your own whisper / ASR server) | Run an OpenAI-compatible transcription server. Set `HERMES_STT_PROVIDER=openai` and set `STT_OPENAI_BASE_URL` to its address |
 | **External tools via MCP** (filesystem, GitHub, Linear, any MCP server) | [MCP](/user-guide/features/mcp) — declare `mcp_servers.<name>` in `config.yaml` |
-| **Gateway event hooks** (fire on startup, session events, commands) | [Event Hooks](/user-guide/features/hooks#gateway-event-hooks) — drop `HOOK.yaml` + `handler.py` into `~/.hermes/hooks/<name>/` |
+| **Gateway event hooks** (fire on startup, session events, commands) | [Event Hooks](/user-guide/features/hooks#gateway-event-hooks) — drop `HOOK.yaml` + `handler.py` into `~/.reformed-agent/hooks/<name>/` |
 | **Shell hooks** (run a shell command on events) | [Shell Hooks](/user-guide/features/hooks#shell-hooks) — declare under `hooks:` in `config.yaml` |
 | **Additional skill sources** (custom GitHub repos, private skill indexes) | [Skills](/user-guide/features/skills) — `hermes skills tap add <repo>` · [Publishing a tap](/user-guide/features/skills#publishing-a-custom-skill-tap) |
 | A first-class **core** inference provider (not a plugin) | [Adding Providers](/developer-guide/adding-providers) |
@@ -42,8 +42,8 @@ Plus a hook that logs every tool call, and a bundled skill file.
 ## Step 1: Create the plugin directory
 
 ```bash
-mkdir -p ~/.hermes/plugins/calculator
-cd ~/.hermes/plugins/calculator
+mkdir -p ~/.reformed-agent/plugins/calculator
+cd ~/.reformed-agent/plugins/calculator
 ```
 
 ## Step 2: Write the manifest
@@ -290,61 +290,39 @@ Start Hermes:
 hermes
 ```
 
-You should see `calculator: calculate, unit_convert` in the banner's tool list.
+Check that Hermes finds the plugin:
 
-Try these prompts:
-```
-What's 2 to the power of 16?
-Convert 100 fahrenheit to celsius
-What's the square root of 2 times pi?
-How many gigabytes is 1.5 terabytes?
-```
-
-Check plugin status:
 ```
 /plugins
 ```
 
-Output:
-```
-Plugins (1):
-  ✓ calculator v1.0.0 (2 tools, 1 hooks)
-```
-
-### Debugging plugin discovery
-
-If your plugin doesn't show up — or shows up but isn't loading — set `HERMES_PLUGINS_DEBUG=1` to get verbose discovery logs on stderr:
+Or, from your terminal:
 
 ```bash
-HERMES_PLUGINS_DEBUG=1 hermes plugins list
+hermes plugins list
 ```
 
-You'll see, for every plugin source (bundled, user, project, entry-points):
+The list starts with `Plugin surface` and has a row for each plugin, with its name, version, kind, source and folder:
 
-- which directories were scanned and how many manifests each yielded
-- per manifest: resolved key, name, kind, source, on-disk path
-- skip reasons: `disabled via config`, `not enabled in config`, `exclusive plugin`, `no plugin.yaml, depth cap reached`
-- on load: the plugin being imported, plus a one-line summary of what `register(ctx)` registered (tools, hooks, slash commands, CLI commands)
-- on parse failure: a full traceback for the exception (YAML scanner errors, etc.)
-- on `register()` failure: a full traceback pointing at the line in your `__init__.py` that raised
-
-The same logs are always written to `~/.hermes/logs/agent.log` at WARNING level (failures only) and DEBUG level (everything) when the env var is set. So if you can't run with the env var (e.g. from inside the gateway), tail the log file instead:
-
-```bash
-hermes logs --level WARNING | grep -i plugin
+```
+  • calculator v1.0.0 [enabled; source=user, kind=...; path=...]
 ```
 
-Common reasons a plugin doesn't appear:
+The list comes from `plugin.yaml` alone. Hermes does not run a plugin's Python code, so the tools and hooks in `__init__.py` do not reach the agent. To give the agent a tool of your own today, use an [MCP server](/user-guide/features/mcp).
 
-- **Not enabled in config** — plugins are opt-in. Run `hermes plugins enable <name>` (the name comes from the `plugins list` output, which can be `<category>/<plugin>` for nested layouts).
-- **Wrong directory layout** — must be `~/.hermes/plugins/<plugin-name>/plugin.yaml` (flat) or `~/.hermes/plugins/<category>/<plugin-name>/plugin.yaml` (one level of category nesting, max). Anything deeper is ignored.
-- **Missing `__init__.py`** — the plugin directory needs both `plugin.yaml` and `__init__.py` with a `register(ctx)` function.
-- **Wrong `kind`** — gateway adapters need `kind: platform` in their manifest. Memory providers are auto-detected as `kind: exclusive` and routed through the `memory.provider` config instead of `plugins.enabled`.
+### If the plugin is not in the list
+
+- **Wrong folder layout**: the file must be `~/.reformed-agent/plugins/<plugin-name>/plugin.yaml`. Hermes does not look in deeper folders.
+- **Invalid `plugin.yaml`**: the file must be valid YAML with a `name`, a `version` and a `description`.
+- **A link**: Hermes skips a plugin folder or a `plugin.yaml` that is a symbolic link.
+- **A project plugin**: Hermes reads `.hermes/plugins/` in the current folder only when `HERMES_ENABLE_PROJECT_PLUGINS=1` is set.
+
+A plugin is on unless you turn it off. If the row says `disabled`, run `hermes plugins enable <name>`.
 
 ## Your plugin's final structure
 
 ```
-~/.hermes/plugins/calculator/
+~/.reformed-agent/plugins/calculator/
 ├── plugin.yaml      # "I'm calculator, I provide tools and hooks"
 ├── __init__.py      # Wiring: schemas → handlers, register hooks
 ├── schemas.py       # What the LLM reads (descriptions + parameter specs)
@@ -379,7 +357,7 @@ with open(_DATA_FILE) as f:
 Plugins can ship skill files that the agent loads via `skill_view("plugin:skill")`. Register them in your `__init__.py`:
 
 ```
-~/.hermes/plugins/my-plugin/
+~/.reformed-agent/plugins/my-plugin/
 ├── __init__.py
 ├── plugin.yaml
 └── skills/
@@ -408,13 +386,13 @@ skill_view("my-workflow")              # → built-in version (unchanged)
 ```
 
 **Key properties:**
-- Plugin skills are **read-only** — they don't enter `~/.hermes/skills/` and can't be edited via `skill_manage`.
+- Plugin skills are **read-only** — they don't enter `~/.reformed-agent/skills/` and can't be edited via `skill_manage`.
 - Plugin skills are **not** listed in the system prompt's `<available_skills>` index — they're opt-in explicit loads.
 - Bare skill names are unaffected — the namespace prevents collisions with built-in skills.
 - When the agent loads a plugin skill, a bundle context banner is prepended listing sibling skills from the same plugin.
 
 :::tip Legacy pattern
-The old `shutil.copy2` pattern (copying a skill into `~/.hermes/skills/`) still works but creates name collision risk with built-in skills. Prefer `ctx.register_skill()` for new plugins.
+The old `shutil.copy2` pattern (copying a skill into `~/.reformed-agent/skills/`) still works but creates name collision risk with built-in skills. Prefer `ctx.register_skill()` for new plugins.
 :::
 
 ### Gate on environment variables
@@ -725,100 +703,7 @@ This guide covers **general plugins** (tools, hooks, slash commands, CLI command
 
 ## Specialized plugin types
 
-Hermes has five specialized plugin types beyond the general surface. Each ships as a directory under `plugins/<category>/<name>/` (bundled) or `~/.hermes/plugins/<category>/<name>/` (user). The contract differs by category — pick the one you need, then read its full guide.
-
-### Model provider plugins — add an LLM backend
-
-Drop a profile into `plugins/model-providers/<name>/`:
-
-```python
-# plugins/model-providers/acme/__init__.py
-from providers import register_provider
-from providers.base import ProviderProfile
-
-register_provider(ProviderProfile(
-    name="acme",
-    aliases=("acme-inference",),
-    display_name="Acme Inference",
-    env_vars=("ACME_API_KEY", "ACME_BASE_URL"),
-    base_url="https://api.acme.example.com/v1",
-    auth_type="api_key",
-    default_aux_model="acme-small-fast",
-    fallback_models=("acme-large-v3", "acme-medium-v3"),
-))
-```
-
-```yaml
-# plugins/model-providers/acme/plugin.yaml
-name: acme-provider
-kind: model-provider
-version: 1.0.0
-description: Acme Inference — OpenAI-compatible direct API
-```
-
-Lazy-discovered the first time anything calls `get_provider_profile()` or `list_providers()` — `auth.py`, `config.py`, `doctor.py`, `models.py`, `runtime_provider.py`, and the chat_completions transport auto-wire to it. User plugins override bundled ones by name.
-
-**Full guide:** [Model Provider Plugins](/developer-guide/model-provider-plugin) — field reference, overridable hooks (`prepare_messages`, `build_extra_body`, `build_api_kwargs_extras`, `fetch_models`), api_mode selection, auth types, testing.
-
-### Platform plugins — add a gateway channel
-
-Drop an adapter into `plugins/platforms/<name>/`:
-
-```python
-# plugins/platforms/myplatform/adapter.py
-from gateway.platforms.base import BasePlatformAdapter
-
-class MyPlatformAdapter(BasePlatformAdapter):
-    async def connect(self): ...
-    async def send(self, chat_id, text): ...
-    async def disconnect(self): ...
-
-def check_requirements():
-    import os
-    return bool(os.environ.get("MYPLATFORM_TOKEN"))
-
-def _env_enablement():
-    import os
-    tok = os.getenv("MYPLATFORM_TOKEN", "").strip()
-    if not tok:
-        return None
-    return {"token": tok}
-
-def register(ctx):
-    ctx.register_platform(
-        name="myplatform",
-        label="MyPlatform",
-        adapter_factory=lambda cfg: MyPlatformAdapter(cfg),
-        check_fn=check_requirements,
-        required_env=["MYPLATFORM_TOKEN"],
-        # Auto-populate PlatformConfig.extra from env so env-only setups
-        # show up in `hermes gateway status` without SDK instantiation.
-        env_enablement_fn=_env_enablement,
-        # Opt in to cron delivery: `deliver=myplatform` routes to this var.
-        cron_deliver_env_var="MYPLATFORM_HOME_CHANNEL",
-        emoji="💬",
-        platform_hint="You are chatting via MyPlatform. Keep responses concise.",
-    )
-```
-
-```yaml
-# plugins/platforms/myplatform/plugin.yaml
-name: myplatform-platform
-label: MyPlatform
-kind: platform
-version: 1.0.0
-description: MyPlatform gateway adapter
-requires_env:
-  - name: MYPLATFORM_TOKEN
-    description: "Bot token from the MyPlatform console"
-    password: true
-optional_env:
-  - name: MYPLATFORM_HOME_CHANNEL
-    description: "Default channel for cron delivery"
-    password: false
-```
-
-**Full guide:** [Adding Platform Adapters](/developer-guide/adding-platform-adapters) — complete `BasePlatformAdapter` contract, message routing, auth gating, setup wizard integration. Look at `plugins/platforms/irc/` for a stdlib-only working example.
+Hermes has three specialized plugin types beyond the general surface. Each ships as a directory under `plugins/<category>/<name>/` (bundled) or `~/.reformed-agent/plugins/<category>/<name>/` (user). The contract differs by category — pick the one you need, then read its full guide.
 
 ### Memory provider plugins — add a cross-session knowledge backend
 
@@ -914,29 +799,27 @@ Hermes also accepts extensions that aren't Python plugins at all. These are show
 
 ### MCP servers — register external tools
 
-Model Context Protocol (MCP) servers register their own tools into Hermes without any Python plugin. Declare them in `~/.hermes/config.yaml`:
+Model Context Protocol (MCP) servers register their own tools into Hermes without any Python plugin. Declare them in `~/.reformed-agent/config.yaml`:
 
 ```yaml
 mcp_servers:
-  filesystem:
-    command: "npx"
-    args: ["-y", "@modelcontextprotocol/server-filesystem", "/home/user/projects"]
-    timeout: 120
+  - name: "filesystem"
+    command: "npx -y @modelcontextprotocol/server-filesystem /home/user/projects"
 
-  linear:
+  - name: "linear"
     url: "https://mcp.linear.app/sse"
-    auth:
-      type: "oauth"
 ```
+
+Each entry in `mcp_servers` is a sequence item with a `name` plus either a single `command` string (stdio) or a `url` (HTTP). Optional fields include `headers`, `stdio_mode`, `modern_http`, `supports_parallel_tool_calls`, `keepalive_interval`, `allowed_tools` and `denied_tools`.
 
 Hermes connects to each server at startup, lists its tools, and registers them alongside built-ins. The LLM sees them exactly like any other tool. **Full guide:** [MCP](/user-guide/features/mcp).
 
 ### Gateway event hooks — fire on lifecycle events
 
-Drop a manifest + handler into `~/.hermes/hooks/<name>/`:
+Drop a manifest + handler into `~/.reformed-agent/hooks/<name>/`:
 
 ```yaml
-# ~/.hermes/hooks/long-task-alert/HOOK.yaml
+# ~/.reformed-agent/hooks/long-task-alert/HOOK.yaml
 name: long-task-alert
 description: Send a push notification when a long task finishes
 events:
@@ -944,7 +827,7 @@ events:
 ```
 
 ```python
-# ~/.hermes/hooks/long-task-alert/handler.py
+# ~/.reformed-agent/hooks/long-task-alert/handler.py
 async def handle(event_type: str, context: dict) -> None:
     if context.get("duration_seconds", 0) > 120:
         # send notification …
@@ -985,9 +868,9 @@ Publishing your own tap is just a GitHub repo with `skills/<skill-name>/SKILL.md
 
 **Full guides:** [Skills Hub](/user-guide/features/skills#skills-hub) · [Publishing a custom tap](/user-guide/features/skills#publishing-a-custom-skill-tap) (repo layout, minimal example, non-default paths, trust levels).
 
-### TTS / STT via command templates
+### TTS and STT backends
 
-Any CLI that reads/writes audio or text can be plugged in through `config.yaml` — no Python code:
+For TTS, any CLI that writes audio can be plugged in through `config.yaml`, with no Python code:
 
 ```yaml
 tts:
@@ -1000,7 +883,18 @@ tts:
       voice_compatible: true
 ```
 
-For STT, point `HERMES_LOCAL_STT_COMMAND` at a shell template. Supported placeholders: `{input_path}`, `{output_path}`, `{format}`, `{voice}`, `{model}`, `{speed}` (TTS); `{input_path}`, `{output_dir}`, `{language}`, `{model}` (STT). Any path-interacting CLI is automatically a plugin.
+Supported placeholders: `{input_path}`, `{text_path}`, `{output_path}`, `{format}`, `{voice}`, `{model}` and `{speed}`.
+
+For STT, run a server that accepts OpenAI's `/audio/transcriptions` requests, then name it in `~/.reformed-agent/.env`:
+
+```
+HERMES_STT_PROVIDER=openai
+STT_OPENAI_BASE_URL=http://localhost:9000/v1
+STT_OPENAI_MODEL=whisper-1
+VOICE_TOOLS_OPENAI_KEY=your-key
+```
+
+A key is required, even if your server does not check it. If managed tools are enabled and a Nous token is available, OpenAI transcription requests (`HERMES_STT_PROVIDER` unset or `openai`) route to the managed gateway instead of `STT_OPENAI_BASE_URL`; disable managed tools to use a local server.
 
 **Full guides:** [TTS custom command providers](/user-guide/features/tts#custom-command-providers) · [STT](/user-guide/features/tts#voice-message-transcription-stt).
 
