@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use serde::de::{Error as DeError, Visitor};
+use serde::de::{Error as DeError, Unexpected, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use hermes_core::BudgetConfig;
@@ -667,9 +667,10 @@ where
     match Option::<serde_json::Value>::deserialize(deserializer)? {
         None | Some(serde_json::Value::Null) => Ok(String::new()),
         Some(serde_json::Value::String(value)) => Ok(value),
-        Some(value) => Err(D::Error::custom(format!(
-            "expected string or null, got {value}"
-        ))),
+        Some(_) => Err(D::Error::invalid_type(
+            Unexpected::Other("another type"),
+            &"string or null",
+        )),
     }
 }
 
@@ -680,9 +681,10 @@ where
     match Option::<serde_json::Value>::deserialize(deserializer)? {
         None | Some(serde_json::Value::Null) => Ok(default_auxiliary_provider()),
         Some(serde_json::Value::String(value)) => Ok(value),
-        Some(value) => Err(D::Error::custom(format!(
-            "expected provider string or null, got {value}"
-        ))),
+        Some(_) => Err(D::Error::invalid_type(
+            Unexpected::Other("another type"),
+            &"provider string or null",
+        )),
     }
 }
 

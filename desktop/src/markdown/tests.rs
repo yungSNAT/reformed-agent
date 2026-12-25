@@ -145,6 +145,46 @@ fn neutralises_xss_raw_html_and_unsafe_markdown_links() {
 }
 
 #[test]
+fn asterisks_beside_a_space_stay_as_text() {
+    for literal in [
+        "2 * 3 * 4 = 24",
+        "2 * 3* 4",
+        "Delete *.log and *.tmp",
+        "x ** 2 + y ** 2",
+        "call(*args, **kwargs)",
+        "call(**first, **second)",
+        "a **** b",
+    ] {
+        assert_eq!(render_markdown(literal).html, format!("<p>{literal}</p>"));
+    }
+}
+
+#[test]
+fn emphasis_ends_at_its_own_marker() {
+    for (source, html) in [
+        (
+            "**bold** and *italic*",
+            "<strong>bold</strong> and <em>italic</em>",
+        ),
+        ("*a **b** c*", "<em>a <strong>b</strong> c</em>"),
+        ("*a **b***", "<em>a <strong>b</strong></em>"),
+        ("**a *b* c**", "<strong>a <em>b</em> c</strong>"),
+        ("*a * b*", "<em>a * b</em>"),
+        ("**a ** b**", "<strong>a ** b</strong>"),
+        (
+            "Keep *.log and *.tmp, but *not* **.bak",
+            "Keep *.log and *.tmp, but <em>not</em> **.bak",
+        ),
+        (
+            "Pass **a or **b, **not** both",
+            "Pass **a or **b, <strong>not</strong> both",
+        ),
+    ] {
+        assert_eq!(render_markdown(source).html, format!("<p>{html}</p>"));
+    }
+}
+
+#[test]
 fn handles_malformed_inline_delimiters_and_non_table_pipes_safely() {
     let edge = "`` **** empty **unclosed *em [not-a-link] [broken](nope | solo pipe\nnot sep\n#notheading\n--";
     let doc = render_markdown(edge);

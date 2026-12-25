@@ -37,6 +37,105 @@ fn io_to_config_error(e: std::io::Error) -> ConfigError {
     ConfigError::ParseError(e.to_string())
 }
 
+fn strip_error_path<'a>(path: &str, message: &'a str) -> &'a str {
+    if path == "." {
+        message
+    } else {
+        message
+            .strip_prefix(path)
+            .and_then(|rest| rest.strip_prefix(": "))
+            .unwrap_or(message)
+    }
+}
+
+fn format_named_error(path: &str, fault: String) -> ConfigError {
+    // The path of the whole file is a dot.
+    let named = if path == "." {
+        fault
+    } else {
+        format!("{path}: {fault}")
+    };
+    ConfigError::ParseError(named)
+}
+
+fn config_parse_error(path: &str, message: &str) -> ConfigError {
+    let fault = safe_parse_fault(strip_error_path(path, message))
+        .unwrap_or_else(|| "invalid value".to_string());
+    format_named_error(path, fault)
+}
+
+/// Reads configuration. An error names the key and, for known-safe serde/YAML shapes, the fault
+/// or expected type; serde's own message can quote the invalid value, which may be a secret.
+fn read_config<'de, T, D>(deserializer: D) -> Result<T, ConfigError>
+where
+    T: serde::Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+    D::Error: std::fmt::Display,
+{
+    serde_path_to_error::deserialize(deserializer)
+        .map_err(|err| config_parse_error(&err.path().to_string(), &err.inner().to_string()))
+}
+
+/// Reads a raw YAML document. Libyaml syntax errors use static parser text and keep their reason
+/// and location; value-level faults still go through [`safe_parse_fault`] so oversized scalars or
+/// duplicate keys cannot echo secrets.
+fn read_yaml_root(contents: &str) -> Result<serde_yaml::Value, ConfigError> {
+    serde_path_to_error::deserialize(serde_yaml::Deserializer::from_str(contents)).map_err(|err| {
+        let path = err.path().to_string();
+        let message = err.inner().to_string();
+        if let Some(fault) = safe_parse_fault(strip_error_path(&path, &message)) {
+            return format_named_error(&path, fault);
+        }
+        if let Err(syntax) = serde_yaml::from_str::<serde::de::IgnoredAny>(contents) {
+            return yaml_to_config_error(syntax);
+        }
+        format_named_error(&path, "invalid value".to_string())
+    })
+}
+
+/// Reads JSON configuration. Syntax and EOF errors from `serde_json` use static messages and keep
+/// their reason and location; data errors go through [`config_parse_error`] so values stay out.
+fn read_json_config<'de, T, R>(
+    deserializer: &mut serde_json::Deserializer<R>,
+) -> Result<T, ConfigError>
+where
+    T: serde::Deserialize<'de>,
+    R: serde_json::de::Read<'de>,
+{
+    serde_path_to_error::deserialize(deserializer).map_err(|err| {
+        if !err.inner().is_data() {
+            return json_to_config_error(err.into_inner());
+        }
+        config_parse_error(&err.path().to_string(), &err.inner().to_string())
+    })
+}
+
+fn safe_parse_fault(message: &str) -> Option<String> {
+    // Only standard serde shapes put a static expected type after the last `, expected `.
+    // `unknown variant`/`unknown field` with no choices end in `, there are no ...`,
+    // so matching `, expected ` there would echo text from the value itself.
+    let has_expected_clause = message.starts_with("invalid type: ")
+        || message.starts_with("invalid value: ")
+        || message.starts_with("invalid length ")
+        || ((message.starts_with("unknown variant ") || message.starts_with("unknown field "))
+            && !message.ends_with(", there are no variants")
+            && !message.ends_with(", there are no fields"));
+    if let Some((_, expected)) = message
+        .rsplit_once(", expected ")
+        .filter(|_| has_expected_clause)
+    {
+        return Some(format!("expected {expected}"));
+    }
+    if message.starts_with("missing field ")
+        || message.starts_with("duplicate field ")
+        || message.starts_with("unknown anchor")
+        || message.starts_with("trailing characters")
+    {
+        return Some(message.to_string());
+    }
+    None
+}
+
 static ATOMIC_WRITE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn target_parent(path: &Path) -> &Path {
@@ -2146,8 +2245,8 @@ fn apply_managed_config_overlay(
     let mut base =
         config_as_json(config).map_err(|err| format!("failed to serialize base config: {err}"))?;
     merge_managed_overlay(&mut base, overlay);
-    let mut merged = serde_json::from_value::<GatewayConfig>(base)
-        .map_err(|err| format!("failed to apply config overlay: {err}"))?;
+    let mut merged: GatewayConfig =
+        read_config(base).map_err(|err| format!("failed to apply config overlay: {err}"))?;
     for (name, provider) in &mut merged.llm_providers {
         let overlay_sets_key = overlay
             .get("llm_providers")
@@ -2384,8 +2483,7 @@ fn load_from_yaml_inner(
     expand_env_refs: bool,
 ) -> Result<(serde_yaml::Value, GatewayConfig), ConfigError> {
     let contents = std::fs::read_to_string(path).map_err(io_to_config_error)?;
-    let mut root: serde_yaml::Value =
-        serde_yaml::from_str(&contents).map_err(yaml_to_config_error)?;
+    let mut root: serde_yaml::Value = read_yaml_root(&contents)?;
     let api_key_env_sources = if expand_env_refs {
         let sources = collect_normalized_provider_api_key_env_sources(&root);
         expand_env_vars_in_yaml(&mut root);
@@ -2398,8 +2496,7 @@ fn load_from_yaml_inner(
     }
     mark_platform_enabled_explicit(&mut root, "slack");
     mark_platform_enabled_explicit(&mut root, "ntfy");
-    let mut config: GatewayConfig =
-        serde_yaml::from_value(root.clone()).map_err(yaml_to_config_error)?;
+    let mut config: GatewayConfig = read_config(root.clone())?;
     for (provider_name, env_var) in api_key_env_sources {
         if let Some(provider) = config.llm_providers.get_mut(&provider_name) {
             provider.api_key_env_source = Some(env_var);
@@ -2723,8 +2820,9 @@ pub fn load_from_json(path: &Path) -> Result<GatewayConfig, ConfigError> {
 /// [`load_from_yaml_inner`] for a JSON file.
 fn load_from_json_inner(path: &Path) -> Result<(serde_yaml::Value, GatewayConfig), ConfigError> {
     let contents = std::fs::read_to_string(path).map_err(io_to_config_error)?;
-    let mut config: GatewayConfig =
-        serde_json::from_str(&contents).map_err(json_to_config_error)?;
+    let mut json = serde_json::Deserializer::from_str(&contents);
+    let mut config: GatewayConfig = read_json_config(&mut json)?;
+    json.end().map_err(json_to_config_error)?;
     crate::python_yaml_compat::drop_written_default_platform_toolsets(
         &mut config.platform_toolsets,
     );
@@ -2796,7 +2894,7 @@ pub fn load_prefill_messages_file(path: &Path) -> Vec<hermes_core::Message> {
         tracing::warn!("Prefill messages file must contain a JSON array: {p}");
         return Vec::new();
     }
-    match serde_json::from_value::<Vec<hermes_core::Message>>(value) {
+    match read_config::<Vec<hermes_core::Message>, _>(value) {
         Ok(messages) => messages,
         Err(err) => {
             tracing::warn!("Failed to parse prefill messages from {p}: {err}");
