@@ -65,6 +65,102 @@ fn deepinfra_sends_top_level_effort_and_none_to_switch_off() {
     assert!(unset.get("reasoning").is_none());
 }
 
+/// What `reasoning.enabled = false` puts in the request, for each provider and model
+/// `/reasoning none` accepts, and that a model it refuses is sent no off switch.
+#[test]
+fn reasoning_off_reaches_only_the_models_that_take_it() {
+    use crate::provider_profiles::{can_turn_reasoning_off, record_reka_reasoning_levels};
+    const GO: &str = "https://opencode.ai/zen/go/v1";
+    const MINIMAX: &str = "https://api.minimax.io/v1";
+    const ANY: &str = "https://example.invalid/v1";
+    record_reka_reasoning_levels("fixture-reka-off-no-levels", &[]);
+    let body = |provider: &str, model: &str, base_url: &str| {
+        GenericProvider::new(base_url, "key", model)
+            .with_provider_profile(provider)
+            .chat_request_body(ChatRequestParams {
+                messages: &[Message::user("hello")],
+                tools: &[],
+                max_tokens: None,
+                temperature: None,
+                effective_model: model,
+                extra_body: Some(&serde_json::json!({"reasoning": {"enabled": false}})),
+                stream: false,
+            })
+    };
+    let controls = |body: &Value| {
+        let mut sent = body.clone();
+        sent.as_object_mut()
+            .unwrap()
+            .retain(|key, _| matches!(key.as_str(), "reasoning" | "reasoning_effort" | "thinking"));
+        sent
+    };
+    let thinking_off = serde_json::json!({"thinking": {"type": "disabled"}});
+    let effort_none = serde_json::json!({"reasoning_effort": "none"});
+    let reasoning_off = serde_json::json!({"reasoning": {"enabled": false}});
+    let nothing = serde_json::json!({});
+    for (provider, model, base_url, sent) in [
+        ("deepseek", "deepseek-v4-flash", ANY, &thinking_off),
+        ("deepseek", "deepseek-flash", ANY, &thinking_off),
+        ("deepseek", "deepseek-v3.2", ANY, &nothing),
+        ("kimi", "kimi-k2.6", ANY, &thinking_off),
+        ("minimax", "MiniMax-M3", MINIMAX, &thinking_off),
+        ("opencode-go", "kimi-k2.6", GO, &thinking_off),
+        ("opencode-go", "deepseek-v4-pro", GO, &thinking_off),
+        ("deepinfra", "zai-org/GLM-5.2", ANY, &effort_none),
+        ("reka", "qwen3.8-27b", ANY, &effort_none),
+        ("fireworks", "accounts/fireworks/models/glm-5p2", ANY, &effort_none),
+        ("upstage", "solar-pro-4", ANY, &nothing),
+        ("openrouter", "deepseek/deepseek-v4-pro", ANY, &reasoning_off),
+        ("openrouter", "google/gemini-3-flash-preview", ANY, &reasoning_off),
+        ("openrouter", "google/gemini-3.1-flash-lite", ANY, &reasoning_off),
+        ("openrouter", "anthropic/claude-opus-4.7", ANY, &reasoning_off),
+        ("openrouter", "anthropic/claude-sonnet-5", ANY, &reasoning_off),
+        ("openrouter", "anthropic/claude-opus-5:batch", ANY, &reasoning_off),
+    ] {
+        assert!(can_turn_reasoning_off(provider, model, Some(base_url)), "{provider}:{model}");
+        assert_eq!(controls(&body(provider, model, base_url)), *sent, "{provider}:{model}");
+    }
+
+    // A retired name goes out as `deepseek-flash`, which takes the switch.
+    assert!(can_turn_reasoning_off("deepseek", "deepseek-chat", None));
+
+    // Off stored for one model must not reach another of the same provider that refuses it.
+    for (provider, model, base_url) in [
+        ("kimi", "kimi-k3", ANY),
+        ("kimi", "kimi-k2.7-code", ANY),
+        ("kimi", "k3.1-pro", ANY),
+        ("minimax", "MiniMax-M4", MINIMAX),
+        ("minimax", "MiniMax-M2.7", MINIMAX),
+        ("minimax", "MiniMax-M3", ANY),
+        ("opencode-go", "kimi-k2.7-code", GO),
+        ("opencode-go", "glm-5.1", GO),
+        ("deepinfra", "openai/gpt-oss-120b", ANY),
+        ("fireworks", "accounts/fireworks/models/gpt-oss-120b", ANY),
+        ("fireworks", "accounts/fireworks/models/minimax-m2p5", ANY),
+        ("reka", "fixture-reka-off-no-levels", ANY),
+        ("deepseek", "deepseek-coder", ANY),
+        ("openrouter", "anthropic/claude-opus-5.5", ANY),
+        ("openrouter", "anthropic/claude-sonnet-5.6", ANY),
+        ("openrouter", "google/gemini-3.5-flash", ANY),
+        ("openrouter", "google/gemini-3.1-pro-preview", ANY),
+        ("nous", "nousresearch/hermes-4-70b", ANY),
+    ] {
+        assert!(!can_turn_reasoning_off(provider, model, Some(base_url)), "{provider}:{model}");
+        let sent = controls(&body(provider, model, base_url));
+        assert!(sent.get("reasoning").is_none(), "{provider}:{model}: {sent}");
+        assert_ne!(sent["reasoning_effort"], "none", "{provider}:{model}");
+        assert_ne!(sent["thinking"]["type"], "disabled", "{provider}:{model}");
+    }
+
+    // These would be sent the `reasoning` object as it is, or have no switch in this client.
+    for provider in [
+        "openai", "openai-codex", "anthropic", "bedrock", "gemini", "vertex", "qwen", "copilot",
+        "xai", "nvidia", "together", "coreweave", "bf16", "custom", "ollama-local", "moa",
+    ] {
+        assert!(!can_turn_reasoning_off(provider, "m", Some(ANY)), "{provider}");
+    }
+}
+
 #[test]
 fn fireworks_never_sends_a_nested_reasoning_object() {
     let body = direct_provider_body(

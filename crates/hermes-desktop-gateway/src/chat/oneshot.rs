@@ -75,7 +75,8 @@ fn oneshot(req: Request) -> Reply {
             &[],
             Some(max_tokens),
             Some(temperature),
-            Some(&model),
+            // The provider was built with the model's wire name; `model` may carry a prefix.
+            None,
             None,
         );
         let response = tokio::time::timeout(TIMEOUT, call)

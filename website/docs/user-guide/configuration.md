@@ -1134,24 +1134,37 @@ Run `hermes config` to see your current auxiliary model settings. Overrides only
 
 ## Reasoning Effort
 
-Control how much "thinking" the model does before responding:
+Control how much 'thinking' the model does before responding. Higher effort gives better results on complex tasks but uses more tokens and takes longer. The setting belongs to 1 provider. If you don't set it, most models use their provider's default.
 
-```yaml
-agent:
-  reasoning_effort: ""   # empty = medium (default). Options: none, minimal, low, medium, high, xhigh (max)
-```
-
-When unset (default), reasoning effort defaults to "medium" — a balanced level that works well for most tasks. Setting a value overrides it — higher reasoning effort gives better results on complex tasks at the cost of more tokens and latency.
-
-You can also change the reasoning effort at runtime with the `/reasoning` command:
+In the terminal, the `/reasoning` command changes the active provider's effort until you quit:
 
 ```
-/reasoning           # Show current effort level and display state
-/reasoning high      # Set reasoning effort to high
-/reasoning none      # Disable reasoning
+/reasoning           # Show or hide model thinking
+/reasoning status    # Show the current effort and display state
+/reasoning high      # Set the effort: minimal, low, medium, high or xhigh
+/reasoning none      # Turn reasoning off
+/reasoning auto      # Go back to the default
 /reasoning show      # Show model thinking above each response
 /reasoning hide      # Hide model thinking
 ```
+
+`/reasoning off` hides the thinking, as `/reasoning hide` does. It doesn't turn reasoning off.
+
+`/reasoning none` works with DeepSeek, DeepInfra, Fireworks, Reka, Upstage and OpenRouter, with Kimi K2 models before K2.7 on Kimi, with MiniMax M3 at MiniMax's default address or `https://api.minimax.io/v1`, and with DeepSeek and those Kimi models on OpenCode Go. Some models always reason, whichever provider serves them. Where reasoning can't be turned off, the command says so and changes nothing. OpenRouter refuses requests that turn reasoning off for a model that always reasons. If that happens, run `/reasoning auto`.
+
+To keep a setting for a provider that accepts it, put it in that provider's `extra_body`:
+
+```yaml
+providers:
+  deepseek:
+    extra_body:
+      reasoning:
+        effort: high       # or, to turn reasoning off, `enabled: false` instead
+```
+
+An effort chosen for a desktop session replaces the level or off setting kept there.
+
+`agent.reasoning_effort` doesn't change any request. The desktop reads it only to report a level.
 
 ## Tool-Use Enforcement
 
