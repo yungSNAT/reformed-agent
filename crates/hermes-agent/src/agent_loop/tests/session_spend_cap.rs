@@ -639,3 +639,60 @@ fn an_estimate_starts_from_the_reported_usage() {
     assert!((estimate(cached, 0) - price(&usage(1, 9_000))).abs() < 1e-9);
     assert!((estimate(None, 0) - price(&usage(0, 0))).abs() < 1e-3);
 }
+
+#[test]
+fn refuse_charges_only_uncertain_errors_and_estimate_counts_reasoning_and_tool_calls() {
+    for (err, billed) in [
+        (AgentError::AuthFailed("401".into()), false),
+        (
+            AgentError::RateLimited {
+                retry_after_secs: Some(1),
+            },
+            false,
+        ),
+        (AgentError::ContextTooLong, false),
+        (AgentError::LlmApi("API error 400: bad".into()), false),
+        (AgentError::LlmApi("Bedrock API error 422: bad".into()), false),
+        (AgentError::LlmApi("API error 408: timeout".into()), true),
+        (AgentError::LlmApi("API error 499: closed".into()), true),
+        (AgentError::LlmApi("API error 4010: custom".into()), true),
+        (AgentError::LlmApi("API error 503: down".into()), true),
+        (AgentError::Timeout("timed out".into()), true),
+        (AgentError::Interrupted { message: None }, true),
+    ] {
+        let (agent, _, home) = capped_haiku_agent(1.0);
+        let msgs = [Message::user("a".repeat(4_000))];
+        let mut reservation = agent
+            .begin_budget_request("anthropic:claude-haiku-5-5", &msgs, &[])
+            .unwrap();
+        let (_, settled) = reservation.refuse(err);
+        assert!(settled);
+        let spent = crate::SessionPersistence::new(home.path())
+            .session_spend_usd("fixture")
+            .unwrap();
+        assert_eq!(spent > 0.0, billed, "spent={spent}");
+    }
+
+    let (agent, _, _home) = capped_haiku_agent(1.0);
+    let plain = [Message::user("hi")];
+    let mut rich = Message::assistant("hi");
+    rich.reasoning_content = Some("r".repeat(40_000));
+    rich.tool_calls = Some(vec![hermes_core::ToolCall {
+        id: "call-1".into(),
+        function: hermes_core::FunctionCall {
+            name: "read_file".into(),
+            arguments: "x".repeat(40_000),
+        },
+        extra_content: None,
+    }]);
+    let rich_msgs = [rich];
+    let base_est = agent
+        .begin_budget_request("anthropic:claude-haiku-5-5", &plain, &[])
+        .unwrap()
+        .estimate_usd();
+    let rich_est = agent
+        .begin_budget_request("anthropic:claude-haiku-5-5", &rich_msgs, &[])
+        .unwrap()
+        .estimate_usd();
+    assert!(rich_est > base_est, "rich={rich_est} base={base_est}");
+}

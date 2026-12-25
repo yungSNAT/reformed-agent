@@ -119,9 +119,9 @@ async fn a_task_over_the_limit_is_refused_with_a_reply() {
     }
     assert_eq!(gateway.background_tasks.list_tasks(&owner).len(), 1);
 
-    gateway
+    assert!(gateway
         .background_tasks
-        .complete(&elsewhere[0], "done".into());
+        .complete(&elsewhere[0], "done".into()));
     say("/btw ninth").await;
     assert_eq!(gateway.background_tasks.list_tasks(&owner).len(), 2);
 }
@@ -269,7 +269,7 @@ async fn stop_all_drops_finished_tasks_and_keeps_running_ones() {
     let tasks = &gateway.background_tasks;
     let done = tasks.submit("chat", "finished work".into()).unwrap();
     let live = tasks.submit("chat", "running work".into()).unwrap();
-    tasks.complete(&done, "all good".into());
+    assert!(tasks.complete(&done, "all good".into()));
     assert_eq!(tasks.get_result("chat", &done).as_deref(), Some("all good"));
 
     // The shutdown clean-up drops what finished before it, by the clock.

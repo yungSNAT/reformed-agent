@@ -302,11 +302,7 @@ fn handle_stream_interrupt(
         .content
         .as_deref()
         .is_some_and(|text| !text.trim().is_empty());
-    let has_reasoning = message
-        .reasoning_content
-        .as_deref()
-        .is_some_and(|text| !text.trim().is_empty());
-    if has_content || has_reasoning {
+    if has_content {
         state.ctx.add_message(message);
     }
     LlmAttemptOutcome::EarlyReturn(Ok(state.graceful_interrupt(agent)))

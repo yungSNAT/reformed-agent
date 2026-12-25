@@ -1296,7 +1296,7 @@ async fn gateway_steer_and_stop_use_attached_busy_control() {
         .background_tasks
         .submit(&session, "read timetable".into())
         .unwrap();
-    gw.background_tasks.complete(&completed, "9:15".into());
+    assert!(gw.background_tasks.complete(&completed, "9:15".into()));
 
     let first = test_incoming("first");
     let commands = async {

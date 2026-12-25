@@ -16,23 +16,50 @@ struct BudgetReservation<'a> {
     open: bool,
 }
 
+/// Known-unbilled rejections: explicit auth/rate-limit/context errors and HTTP 4xx API
+/// responses other than 408 (timeout) and 499 (client closed).
+fn is_unbilled_rejection(error: &AgentError) -> bool {
+    match error {
+        AgentError::AuthFailed(_)
+        | AgentError::RateLimited { .. }
+        | AgentError::ContextTooLong => true,
+        AgentError::LlmApi(message) => message
+            .split_once("API error ")
+            .and_then(|(_, rest)| {
+                let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+                (digits.len() == 3)
+                    .then(|| digits.parse::<u16>().ok())
+                    .flatten()
+            })
+            .is_some_and(|code| (400..500).contains(&code) && !matches!(code, 408 | 499)),
+        _ => false,
+    }
+}
+
 impl BudgetReservation<'_> {
     fn settle(&mut self, usd: f64) -> Result<(), AgentError> {
         self.open = false;
         self.agent.charge_session_budget(usd).map(drop)
     }
 
-    /// Settles a request that failed without a reply, which costs nothing.
-    fn refuse(&mut self, error: AgentError) -> AgentError {
-        match self.settle(0.0) {
-            Ok(()) => error,
-            Err(unsettled) => AgentError::Io(format!("{unsettled} (after: {error})")),
+    /// Settles a known-unbilled rejection at zero, or charges the estimate for uncertain errors.
+    /// Returns `(error, settled)` so callers skip retries after a failed budget write.
+    fn refuse(&mut self, error: AgentError) -> (AgentError, bool) {
+        let outcome = if is_unbilled_rejection(&error) {
+            self.settle(0.0)
+        } else {
+            self.settle_estimate()
+        };
+        match outcome {
+            Ok(()) => (error, true),
+            Err(unsettled) => (AgentError::Io(format!("{unsettled} (after: {error})")), false),
         }
     }
 
     /// Charges the estimate, which counts towards the limit for the rest of this run too.
     fn settle_estimate(&mut self) -> Result<(), AgentError> {
         if self.agent.session_budget().is_none() {
+            self.open = false;
             return Ok(());
         }
         let usd = self.estimate_usd();
@@ -46,10 +73,24 @@ impl BudgetReservation<'_> {
         // About 4 characters to a token.
         let tokens = |chars: usize| chars.div_ceil(4) as u64;
         let mut usage = self.reported.clone().unwrap_or_else(|| {
-            let text = self.messages.iter().filter_map(|m| m.content.as_ref());
+            let chars: usize = self
+                .messages
+                .iter()
+                .map(|m| {
+                    let content = m.content.as_deref().map_or(0, str::len);
+                    let reasoning = m.reasoning_content.as_deref().map_or(0, str::len);
+                    let calls = m.tool_calls.as_deref().map_or(0, |calls| {
+                        calls
+                            .iter()
+                            .map(|c| c.function.name.len() + c.function.arguments.len())
+                            .sum()
+                    });
+                    content + reasoning + calls
+                })
+                .sum();
             let tools = serde_json::to_string(self.tool_schemas).unwrap_or_default();
             UsageStats {
-                prompt_tokens: tokens(text.map(String::len).sum::<usize>() + tools.len()),
+                prompt_tokens: tokens(chars + tools.len()),
                 completion_tokens: 0,
                 total_tokens: 0,
                 estimated_cost: None,
@@ -340,7 +381,7 @@ impl AgentLoop {
         };
         let mut response = match reply {
             Ok(response) => response,
-            Err(error) => return Err(reservation.refuse(error)),
+            Err(error) => return Err(reservation.refuse(error).0),
         };
         let price = |model: &str| {
             let usage = response.usage.as_ref()?;

@@ -768,7 +768,7 @@ impl Gateway {
             .inspect_err(|error| {
                 self.background_tasks.cancel(session_key, &task_id);
                 // No run will start, so this frees the cancelled task's place.
-                self.background_tasks.fail(&task_id, error.to_string());
+                let _ = self.background_tasks.fail(&task_id, error.to_string());
             })?;
         let manager = self.background_tasks.clone();
         let task_id_for_task = task_id.clone();
@@ -785,7 +785,7 @@ impl Gateway {
                 .turn_messages(session_key, generation)
                 .await
             else {
-                manager.fail(
+                let _ = manager.fail(
                     &task_id_for_task,
                     "The gateway conversation has ended.".to_string(),
                 );
@@ -824,13 +824,10 @@ impl Gateway {
                 }
             };
             // A run that panics has ended too, and must not keep its place.
-            let run = std::panic::AssertUnwindSafe(run);
-            let result = futures::FutureExt::catch_unwind(run)
-                .await
-                .unwrap_or_else(|_| {
-                    let error = "The task stopped unexpectedly.";
-                    Err(GatewayError::Platform(error.into()))
-                });
+            let result = tokio::spawn(run).await.unwrap_or_else(|_| {
+                let error = "The task stopped unexpectedly.";
+                Err(GatewayError::Platform(error.into()))
+            });
 
             match result {
                 Ok(result) => {
