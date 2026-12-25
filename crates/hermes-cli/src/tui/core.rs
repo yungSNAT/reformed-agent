@@ -305,7 +305,7 @@ impl Tui {
             stream_events: stream_receiver,
             event_sender,
             stream_sender,
-            theme: crate::skin_engine::resolve_theme(requested_theme),
+            theme: crate::skin_engine::resolve_theme(&requested_theme),
             restored: false,
             mouse_capture_enabled: false,
         })

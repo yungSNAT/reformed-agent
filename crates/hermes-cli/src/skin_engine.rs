@@ -1,6 +1,11 @@
+use std::path::{Path, PathBuf};
+
 use crate::theme::Theme;
 
 pub const DEFAULT_SKIN: &str = "reformation";
+
+/// Detail shown for a skin loaded from `<home>/skins/<name>.json`.
+pub const CUSTOM_SKIN_DETAIL: &str = "Custom skin";
 
 pub const BUILTIN_SKINS: &[(&str, &str)] = &[
     (DEFAULT_SKIN, "Reformation on pure black"),
@@ -35,6 +40,7 @@ pub const BUILTIN_SKINS: &[(&str, &str)] = &[
 
 pub fn canonical_skin_name(name: &str) -> Option<&'static str> {
     match name.trim().to_ascii_lowercase().as_str() {
+        "default" => Some(DEFAULT_SKIN),
         DEFAULT_SKIN => Some(DEFAULT_SKIN),
         "ultra-sunburst" | "sunburst" | "desert-neon" => Some("ultra-sunburst"),
         "ultra-cyberpunk" | "cyberpunk" | "cyber" | "night-city" => Some("ultra-cyberpunk"),
@@ -57,16 +63,125 @@ pub fn canonical_skin_name(name: &str) -> Option<&'static str> {
     }
 }
 
-pub fn active_skin_name() -> &'static str {
-    std::env::var("HERMES_THEME")
-        .ok()
-        .as_deref()
-        .and_then(canonical_skin_name)
-        .unwrap_or(DEFAULT_SKIN)
+/// Lower-case, file-safe name for a custom skin under `<home>/skins/`.
+fn custom_skin_key(name: &str) -> Option<String> {
+    let key = name.trim().to_ascii_lowercase();
+    hermes_config::paths::is_profile_name(&key).then_some(key)
 }
 
+fn custom_skin_path(home: &Path, requested: &str) -> Option<(String, PathBuf)> {
+    let key = custom_skin_key(requested)?;
+    let path = home.join("skins").join(format!("{key}.json"));
+    path.is_file().then_some((key, path))
+}
+
+/// Resolve a requested skin to its canonical built-in name or the name of an
+/// existing custom skin file. Returns `None` for unknown or unsafe names.
+pub fn resolve_skin_name(home: &Path, requested: &str) -> Option<String> {
+    if let Some(canonical) = canonical_skin_name(requested) {
+        return Some(canonical.to_string());
+    }
+    let (key, path) = custom_skin_path(home, requested)?;
+    Theme::load_theme(&path).ok().map(|_| key)
+}
+
+/// Names of custom skin files in `<home>/skins/`, sorted and excluding names
+/// claimed by a built-in skin.
+fn custom_skin_names(home: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(home.join("skins")) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .filter_map(|entry| {
+            if !entry.path().is_file() {
+                return None;
+            }
+            let filename = entry.file_name();
+            let stem = filename.to_str()?.strip_suffix(".json")?;
+            if canonical_skin_name(stem).is_some() || !hermes_config::paths::is_profile_name(stem) {
+                return None;
+            }
+            Theme::load_theme(&entry.path())
+                .ok()
+                .map(|_| stem.to_string())
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+/// Built-in skins followed by custom skins available from `<home>`.
+pub fn available_skins(home: &Path) -> Vec<(String, String)> {
+    let mut skins: Vec<(String, String)> = BUILTIN_SKINS
+        .iter()
+        .map(|&(name, detail)| (name.to_string(), detail.to_string()))
+        .collect();
+    for name in custom_skin_names(home) {
+        skins.push((name, CUSTOM_SKIN_DETAIL.to_string()));
+    }
+    skins
+}
+
+/// `display.skin` from `<home>/config.yaml`, trimmed; `None` when unset or
+/// not a non-empty string.
+fn configured_skin_name(home: &Path) -> Option<String> {
+    let config = hermes_config::load_effective_config_yaml_value(&home.join("config.yaml"))?;
+    let value = config["display"]["skin"].as_str()?.trim();
+    if value.is_empty() {
+        None
+    } else {
+        Some(value.to_string())
+    }
+}
+
+fn active_skin_name_from(home: &Path, env_skin: Option<&str>) -> String {
+    let requested = env_skin
+        .map(str::to_string)
+        .or_else(|| configured_skin_name(home));
+    requested
+        .as_deref()
+        .and_then(|name| resolve_skin_name(home, name))
+        .unwrap_or_else(|| DEFAULT_SKIN.to_string())
+}
+
+/// The active skin for `<home>`: `HERMES_THEME` first, then `display.skin`,
+/// then [`DEFAULT_SKIN`]. An unknown selection falls back to the default.
+pub fn active_skin_name_in(home: &Path) -> String {
+    let env_skin = std::env::var("HERMES_THEME").ok();
+    active_skin_name_from(home, env_skin.as_deref())
+}
+
+/// The active skin for the current Hermes home.
+pub fn active_skin_name() -> String {
+    active_skin_name_in(&hermes_config::hermes_home())
+}
+
+/// Resolve a skin name to a theme, using the current Hermes home for custom
+/// skins.
 pub fn resolve_theme(name: &str) -> Theme {
-    match canonical_skin_name(name).unwrap_or(DEFAULT_SKIN) {
+    resolve_theme_in(&hermes_config::hermes_home(), name)
+}
+
+/// Resolve a skin name to a theme, reading custom skins from `<home>/skins/`.
+pub fn resolve_theme_in(home: &Path, name: &str) -> Theme {
+    if let Some(canonical) = canonical_skin_name(name) {
+        return builtin_theme(canonical);
+    }
+    let Some((key, path)) = custom_skin_path(home, name) else {
+        return crate::theme::reformation_theme();
+    };
+    match Theme::load_theme(&path) {
+        Ok(theme) => theme,
+        Err(error) => {
+            tracing::warn!(skin = %key, %error, "could not load custom skin; using the default");
+            crate::theme::reformation_theme()
+        }
+    }
+}
+
+fn builtin_theme(name: &str) -> Theme {
+    match name {
         "ultra-sunburst" => crate::theme::ultra_sunburst_theme(),
         "ultra-cyberpunk" => crate::theme::ultra_cyberpunk_theme(),
         "ultra-32bit" => crate::theme::ultra_32bit_theme(),
@@ -89,6 +204,26 @@ pub fn resolve_theme(name: &str) -> Theme {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theme::{light_theme, reformation_theme};
+
+    fn write_skin(home: &Path, file: &str, theme: &Theme) {
+        let dir = home.join("skins");
+        std::fs::create_dir_all(&dir).expect("create skins dir");
+        let body = serde_json::to_string(theme).expect("serialize theme");
+        std::fs::write(dir.join(file), body).expect("write skin");
+    }
+
+    fn custom_theme(name: &str) -> Theme {
+        Theme {
+            name: name.to_string(),
+            ..light_theme()
+        }
+    }
+
+    fn write_config(home: &Path, yaml: &str) {
+        std::fs::create_dir_all(home).expect("create home");
+        std::fs::write(home.join("config.yaml"), yaml).expect("write config");
+    }
 
     #[test]
     fn canonical_skin_aliases_resolve() {
@@ -118,5 +253,145 @@ mod tests {
             "hyper-ultra-hyper-saturated"
         );
         assert_eq!(resolve_theme("bleeding-edges").name, "bleeding-edges");
+    }
+
+    #[test]
+    fn custom_skins_load_from_the_home_skins_directory() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = dir.path();
+        let theme = custom_theme("catppuccin");
+        write_skin(home, "catppuccin.json", &theme);
+
+        assert_eq!(
+            resolve_skin_name(home, "  CATPPUCCIN "),
+            Some("catppuccin".to_string())
+        );
+        assert_eq!(
+            resolve_skin_name(home, "default"),
+            Some("reformation".to_string())
+        );
+        assert_eq!(resolve_skin_name(home, "dark"), Some("dark".to_string()));
+        assert_eq!(resolve_skin_name(home, "missing"), None);
+        assert_eq!(resolve_skin_name(home, "../escape"), None);
+        assert_eq!(resolve_theme_in(home, "catppuccin"), theme);
+        assert_eq!(resolve_theme_in(home, "missing"), reformation_theme());
+    }
+
+    #[test]
+    fn custom_skin_files_with_unsafe_names_or_other_extensions_are_ignored() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = dir.path();
+        write_skin(home, "upper.json", &custom_theme("upper"));
+        std::fs::write(home.join("skins").join("album.yaml"), "{}").expect("write yaml");
+        std::fs::write(home.join("skins").join("UPPER.JSON"), "{}").expect("write upper");
+        std::fs::create_dir_all(home.join("skins").join("bad.json")).expect("create dir");
+        std::fs::write(home.join("skins").join("-bad.json"), "{}").expect("write bad");
+        std::fs::write(home.join("skins").join("dark.json"), "{}").expect("write shadow");
+        std::fs::write(home.join("skins").join("default.json"), "{}").expect("write alias");
+
+        assert_eq!(
+            custom_skin_names(home),
+            vec!["upper".to_string()],
+            "only lower-case .json files with free names are user skins"
+        );
+        assert_eq!(resolve_skin_name(home, "dark"), Some("dark".to_string()));
+        assert_eq!(
+            resolve_theme_in(home, "dark"),
+            crate::theme::default_theme()
+        );
+    }
+
+    #[test]
+    fn custom_skin_files_are_listed_sorted_after_the_builtins() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = dir.path();
+        for name in ["zeta", "omega", "beta", "kappa", "alpha", "gamma"] {
+            write_skin(home, &format!("{name}.json"), &custom_theme(name));
+        }
+        let skins = available_skins(home);
+        let names: Vec<&str> = skins.iter().map(|(name, _)| name.as_str()).collect();
+        let mut expected: Vec<&str> = BUILTIN_SKINS.iter().map(|(name, _)| *name).collect();
+        expected.extend(["alpha", "beta", "gamma", "kappa", "omega", "zeta"]);
+        assert_eq!(names, expected);
+        assert_eq!(skins.last().map(|(_, d)| d.as_str()), Some("Custom skin"));
+        assert_eq!(skins[0].1, "Reformation on pure black");
+        assert_eq!(
+            available_skins(&dir.path().join("empty")),
+            BUILTIN_SKINS
+                .iter()
+                .map(|&(name, detail)| (name.to_string(), detail.to_string()))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn invalid_custom_skin_json_falls_back_to_the_default() {
+        let _lock = crate::test_env_lock::lock();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = dir.path();
+        std::fs::create_dir_all(home.join("skins")).expect("create skins");
+        std::fs::write(home.join("skins").join("broken.json"), "{").expect("write broken");
+        assert_eq!(resolve_skin_name(home, "broken"), None);
+        assert!(custom_skin_names(home).is_empty());
+        assert_eq!(available_skins(home).len(), BUILTIN_SKINS.len());
+        assert_eq!(resolve_theme_in(home, "broken"), reformation_theme());
+        write_config(home, "display:\n  skin: broken\n");
+        assert_eq!(active_skin_name_from(home, None), DEFAULT_SKIN);
+    }
+
+    #[test]
+    fn display_skin_is_the_default_when_hermes_theme_is_unset() {
+        let _lock = crate::test_env_lock::lock();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = dir.path();
+        write_skin(home, "catppuccin.json", &custom_theme("catppuccin"));
+        write_config(
+            home,
+            "display:\n  skin: \"  Catppuccin  \"\nother:\n  value: 1\n",
+        );
+        assert_eq!(active_skin_name_from(home, None), "catppuccin");
+        assert_eq!(active_skin_name_from(home, Some("light")), "light");
+        assert_eq!(
+            active_skin_name_from(home, Some("not-a-skin")),
+            DEFAULT_SKIN
+        );
+        assert!(configured_skin_name(home).is_some());
+    }
+
+    #[test]
+    fn unset_missing_or_unusable_display_skin_falls_back_to_the_default() {
+        let _lock = crate::test_env_lock::lock();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = dir.path();
+        assert_eq!(configured_skin_name(home), None);
+        assert_eq!(active_skin_name_from(home, None), DEFAULT_SKIN);
+
+        for yaml in [
+            "display:\n  skin: \"\"\n",
+            "display:\n  skin: \"   \"\n",
+            "display:\n  skin: 7\n",
+            "display: false\n",
+            "model: only\n",
+        ] {
+            write_config(home, yaml);
+            assert_eq!(configured_skin_name(home), None, "{yaml}");
+            assert_eq!(active_skin_name_from(home, None), DEFAULT_SKIN, "{yaml}");
+        }
+    }
+
+    #[test]
+    fn active_skin_name_in_reads_the_environment_and_config() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = dir.path();
+        write_skin(home, "catppuccin.json", &custom_theme("catppuccin"));
+        write_config(home, "display:\n  skin: catppuccin\n");
+        let _lock = crate::test_env_lock::lock();
+        let _env = crate::test_env_lock::EnvGuard::capture(&["HERMES_THEME"]);
+
+        std::env::set_var("HERMES_THEME", "cyber");
+        assert_eq!(active_skin_name_in(home), "ultra-cyberpunk");
+
+        std::env::remove_var("HERMES_THEME");
+        assert_eq!(active_skin_name_in(home), "catppuccin");
     }
 }

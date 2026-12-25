@@ -521,13 +521,14 @@ fn handle_runtime_ui_mode_command(
 ) -> Result<CommandResult, AgentError> {
     let msg = match cmd {
         "/skin" => {
+            let home = hermes_config::hermes_home();
+            let active = crate::skin_engine::active_skin_name();
             let first = args.first().copied().unwrap_or("status");
             if first.eq_ignore_ascii_case("list") {
-                let active_canonical = crate::skin_engine::active_skin_name();
                 let mut out = String::new();
-                let _ = writeln!(out, "Built-in skins (active: {}):", active_canonical);
-                for (name, detail) in BUILTIN_SKINS {
-                    let marker = if *name == active_canonical { "✓" } else { " " };
+                let _ = writeln!(out, "Available skins (active: {}):", active);
+                for (name, detail) in crate::skin_engine::available_skins(&home) {
+                    let marker = if name == active { "✓" } else { " " };
                     let _ = writeln!(out, "  {} {:<30} {}", marker, name, detail);
                 }
                 let _ = writeln!(
@@ -536,10 +537,9 @@ fn handle_runtime_ui_mode_command(
                 );
                 out.trim_end().to_string()
             } else if first.eq_ignore_ascii_case("status") || first.eq_ignore_ascii_case("show") {
-                let active_canonical = crate::skin_engine::active_skin_name();
                 format!(
                     "Current skin: {}\nUse `/skin list` to browse options.\nUse `/skin <name>` to switch now.",
-                    active_canonical
+                    active
                 )
             } else {
                 let requested = if first.eq_ignore_ascii_case("set") {
@@ -549,16 +549,16 @@ fn handle_runtime_ui_mode_command(
                 };
                 if requested.trim().is_empty() {
                     "Usage: `/skin list` or `/skin <name>`".to_string()
-                } else if let Some(canonical) = canonical_skin_name(requested) {
-                    std::env::set_var("HERMES_THEME", canonical);
-                    app.request_theme_change(canonical);
+                } else if let Some(resolved) = crate::skin_engine::resolve_skin_name(&home, requested) {
+                    std::env::set_var("HERMES_THEME", &resolved);
+                    app.request_theme_change(&resolved);
                     format!(
                         "Skin switched to `{}`.\nApplied in this TUI session and exported as HERMES_THEME for child processes.",
-                        canonical
+                        resolved
                     )
                 } else {
                     format!(
-                        "Unknown skin `{}`. Use `/skin list` for built-ins.",
+                        "Unknown skin `{}`. Use `/skin list` for available skins.",
                         requested
                     )
                 }

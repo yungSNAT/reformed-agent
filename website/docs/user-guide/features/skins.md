@@ -1,7 +1,7 @@
 ---
 sidebar_position: 10
 title: "Skins & Themes"
-description: "Choose 1 of the 16 built-in terminal skins"
+description: "Choose one of the built-in terminal skins or add your own"
 ---
 
 # Skins & Themes
@@ -17,15 +17,22 @@ The default skin is `reformation`.
 /skin ultra-amber    # switch by name
 ```
 
-`/skins` is an alias for `/skin`. A switch applies at once and lasts for the session.
+`/skins` is an alias for `/skin`, and the list includes custom skins from your Hermes home. A switch applies at once and lasts for the session.
 
-To start every session with a skin, set `HERMES_THEME` in your shell profile:
+To start every session with a skin, set `display.skin` in `config.yaml`:
+
+```yaml
+display:
+  skin: light
+```
+
+Or set `HERMES_THEME` in your shell profile:
 
 ```bash
 export HERMES_THEME=light
 ```
 
-An unknown name in `HERMES_THEME` gives you the default skin.
+`HERMES_THEME` overrides `display.skin`; when neither is set the default skin is used. An unknown or invalid name in either place gives you the default skin.
 
 ## Built-in skins
 
@@ -52,8 +59,60 @@ Use `light` for a light canvas. The other skins have a black canvas.
 
 If `NO_COLOR` is set, the terminal shows no skin colours. A `▶` or `❯` still marks the selected row in menus and pickers.
 
+## Custom skins
+
+Add a file named `<name>.json` under `skins/` in your Hermes home (by default
+`~/.reformed-agent/skins/`). The name may use lower-case letters, digits, `_`
+and `-`, up to 64 characters. Names used by a built-in skin cannot be
+overridden. Select the skin with `/skin <name>`, `HERMES_THEME=<name>` or
+`display.skin: <name>` in `config.yaml`.
+
+Names that collide with a subcommand (`list`, `status`, `show`, `set`) are
+selected with `/skin set <name>`: use `/skin set set` for a skin named `set`.
+
+The file uses the same fields as the terminal theme model. It needs a top-level
+`name` string plus `colors` and `styles`. `colors` needs `primary`, `secondary`,
+`accent`, `background`, `foreground`, `error`, `warning` and `success`;
+`status_bar_bg`, `status_bar_text`, `status_bar_strong`, `status_bar_dim`,
+`status_bar_good`, `status_bar_warn`, `status_bar_bad` and `status_bar_critical`
+are optional and fall back to those roles. `styles` needs `user_input`,
+`assistant_response`, `system_message`, `tool_call`, `tool_result` and `error`;
+`assistant_label_bg` is optional. Each style takes `fg`, `bg`, `bold`, `italic`
+and `underline`. Colours may be hex (`#rrggbb`), a basic colour name or a quoted
+ANSI index (for example `"7"`).
+
+```json
+{
+  "name": "catppuccin",
+  "colors": {
+    "primary": "#313244",
+    "secondary": "#585b70",
+    "accent": "#89b4fa",
+    "background": "#1e1e2e",
+    "foreground": "#cdd6f4",
+    "error": "#f38ba8",
+    "warning": "#f9e2af",
+    "success": "#a6e3a1"
+  },
+  "styles": {
+    "user_input": { "fg": "#89b4fa", "bg": null, "bold": true, "italic": false, "underline": false },
+    "assistant_response": { "fg": "#cdd6f4", "bg": null, "bold": false, "italic": false, "underline": false },
+    "system_message": { "fg": "#bac2de", "bg": null, "bold": false, "italic": true, "underline": false },
+    "tool_call": { "fg": "#f9e2af", "bg": null, "bold": false, "italic": false, "underline": false },
+    "tool_result": { "fg": "#a6e3a1", "bg": null, "bold": false, "italic": false, "underline": false },
+    "error": { "fg": "#f38ba8", "bg": null, "bold": true, "italic": false, "underline": false }
+  }
+}
+```
+
+A file that does not parse as a skin is not listed, and a skin selected through
+`display.skin` or `HERMES_THEME` that cannot be read falls back to the default
+skin. A custom skin is responsible for its own colour contrast.
+
 ## What skins do not cover
 
-- The terminal does not read `display.skin` in `config.yaml` or skin files in `~/.hermes/skins/`. You cannot add your own skin.
+- Skins from upstream Hermes in `~/.hermes/skins/*.yaml` use a different schema
+  and are not read; custom skins are JSON files under `skins/` in the active
+  Hermes home.
 - The [TypeScript TUI](../tui.md#light-terminal-detection) has its own dark and light colours.
 - The web dashboard has its own [themes](web-dashboard.md#themes--plugins).

@@ -192,7 +192,7 @@ pub(crate) fn sanitize_display_text(text: &str) -> String {
 }
 
 fn skin_colors() -> RatatuiColors {
-    crate::skin_engine::resolve_theme(crate::skin_engine::active_skin_name())
+    crate::skin_engine::resolve_theme(&crate::skin_engine::active_skin_name())
         .colors
         .to_ratatui_colors()
 }
