@@ -522,14 +522,13 @@ jobs:
         if: matrix.platform == 'windows'
         shell: pwsh
         env:
-          AWS_LC_SYS_PREBUILT_NASM: "1"
           RUSTFLAGS: "-C target-feature=+crt-static"
         run: |
           $ErrorActionPreference = 'Stop'
           cargo build --locked --release --target x86_64-pc-windows-msvc --manifest-path desktop/Cargo.toml
           if ($LASTEXITCODE -ne 0) { throw "Windows desktop build failed ($LASTEXITCODE)" }
       - name: Wait for the matching engine artifact
-        timeout-minutes: 60
+        timeout-minutes: 50
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -540,37 +539,73 @@ jobs:
           $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = "application/vnd.github+json" }
           $run = "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
           function Test-Artifact {
-            (Invoke-RestMethod -Headers $headers -Uri "$run/artifacts?name=$env:ENGINE_ARTIFACT").total_count -gt 0
+            $resp = Invoke-RestMethod -Headers $headers -Uri "$run/artifacts?name=$env:ENGINE_ARTIFACT&per_page=100"
+            @($resp.artifacts | Where-Object { $_.name -eq $env:ENGINE_ARTIFACT -and -not $_.expired }).Count -gt 0
+          }
+          function Get-AllAttemptJobs {
+            $all = @()
+            $page = 1
+            while ($true) {
+              $resp = Invoke-RestMethod -Headers $headers -Uri "$run/attempts/$env:GITHUB_RUN_ATTEMPT/jobs?per_page=100&page=$page"
+              $batch = @($resp.jobs)
+              $all += $batch
+              if ($batch.Count -lt 100) { break }
+              $page++
+            }
+            $all
+          }
+          function Get-ThrottleSleep($Exception) {
+            $resp = $Exception.Response
+            if (-not $resp) { return 45 }
+            $code = [int]$resp.StatusCode
+            if ($code -ne 403 -and $code -ne 429) { return 45 }
+            $retryAfter = $resp.Headers['Retry-After']
+            if ($retryAfter -and [int]::TryParse("$retryAfter", [ref]$null)) {
+              return [math]::Max(45, [math]::Min(300, [int]$retryAfter))
+            }
+            $reset = $resp.Headers['X-RateLimit-Reset']
+            if ($reset -and [long]::TryParse("$reset", [ref]$null)) {
+              $secs = [int]([long]$reset - [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() + 5)
+              return [math]::Max(45, [math]::Min(300, $secs))
+            }
+            return 120
           }
           $missingSince = $null
+          $iteration = 0
           while ($true) {
+            $sleepSecs = 45
             try {
               if (Test-Artifact) {
                 Write-Host "$env:ENGINE_ARTIFACT is ready."
                 exit 0
               }
-              $jobs = Invoke-RestMethod -Headers $headers -Uri "$run/attempts/$env:GITHUB_RUN_ATTEMPT/jobs?per_page=100"
-              $producer = $jobs.jobs | Where-Object { $_.name -eq $env:ENGINE_JOB_PREFIX -or $_.name.StartsWith($env:ENGINE_JOB_PREFIX) } | Select-Object -First 1
-              if (-not $producer) {
-                if (-not $missingSince) {
-                  $missingSince = Get-Date
-                } elseif (((Get-Date) - $missingSince).TotalMinutes -ge 5) {
-                  Write-Host "::error::No job matching '$env:ENGINE_JOB_PREFIX' in this run, so $env:ENGINE_ARTIFACT will not arrive."
+              # Check producer job state every other poll to halve REST API usage.
+              if ($iteration % 2 -eq 0) {
+                $jobs = Get-AllAttemptJobs
+                $producer = $jobs | Where-Object { $_.name -eq $env:ENGINE_JOB_PREFIX -or $_.name.StartsWith($env:ENGINE_JOB_PREFIX) } | Select-Object -First 1
+                if (-not $producer) {
+                  if (-not $missingSince) {
+                    $missingSince = Get-Date
+                  } elseif (((Get-Date) - $missingSince).TotalMinutes -ge 5) {
+                    Write-Host "::error::No job matching '$env:ENGINE_JOB_PREFIX' in this run, so $env:ENGINE_ARTIFACT will not arrive."
+                    exit 1
+                  }
+                } elseif ($producer.conclusion) {
+                  if (Test-Artifact) {
+                    Write-Host "$env:ENGINE_ARTIFACT is ready."
+                    exit 0
+                  }
+                  Write-Host "::error::$($producer.name) ended ($($producer.conclusion)) without uploading $env:ENGINE_ARTIFACT."
                   exit 1
                 }
-              } elseif ($producer.conclusion) {
-                if (Test-Artifact) {
-                  Write-Host "$env:ENGINE_ARTIFACT is ready."
-                  exit 0
-                }
-                Write-Host "::error::$($producer.name) ended ($($producer.conclusion)) without uploading $env:ENGINE_ARTIFACT."
-                exit 1
               }
             } catch {
-              Write-Warning "Could not read this run's artifacts or jobs: $($_.Exception.Message)"
+              $sleepSecs = Get-ThrottleSleep $_.Exception
+              Write-Warning "Could not read this run's artifacts or jobs: $($_.Exception.Message); sleeping ${sleepSecs}s"
             }
-            Write-Host "Waiting for $env:ENGINE_ARTIFACT..."
-            Start-Sleep -Seconds 10
+            $iteration++
+            Write-Host "Waiting for $env:ENGINE_ARTIFACT (${sleepSecs}s)..."
+            Start-Sleep -Seconds $sleepSecs
           }
       - name: Download the matching engine artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -898,7 +933,7 @@ jobs:
 
   # Gathers every asset with its checksums. Nothing is signed or published here.
   stage:
-    needs: [qualify, security-release-gate, cross-build, native-build, desktop-package]
+    needs: [qualify, security-release-gate, cross-build, native-build, desktop-engine-windows, desktop-package]
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
