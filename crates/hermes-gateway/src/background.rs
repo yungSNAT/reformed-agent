@@ -79,7 +79,7 @@ impl BackgroundTaskManager {
         max_age: jiff::SignedDuration,
     ) {
         // An age beyond the earliest instant keeps every task.
-        let Some(cutoff) = jiff::Timestamp::now().checked_sub(max_age) else {
+        let Ok(cutoff) = jiff::Timestamp::now().checked_sub(max_age) else {
             return;
         };
         tasks.retain(|_, t| t.finished_at.is_none_or(|at| at > cutoff));
