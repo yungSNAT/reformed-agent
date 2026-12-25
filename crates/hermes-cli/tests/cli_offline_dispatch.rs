@@ -1577,20 +1577,29 @@ async fn offline_session_eval_applies_the_cli_limit_and_reports_write_errors() {
 #[tokio::test]
 async fn offline_agent_import_plans_then_applies_into_the_explicit_home() {
     let root = tempfile::tempdir().unwrap();
-    let source = root.path().join("fixture-agent");
-    std::fs::create_dir(&source).unwrap();
+    let profile = root.path().join("profile");
+    let source = profile.join(".codex");
+    std::fs::create_dir_all(&source).unwrap();
     let guidance = "# Agent guide\n- Verify fixtures before publishing.\n";
     std::fs::write(source.join("AGENTS.md"), guidance).unwrap();
     let selected = root.path().join("selected");
     let memory = selected.join("memories/MEMORY.md");
 
-    for (apply, expected) in [(false, "would import"), (true, "imported")] {
+    for (explicit, apply, expected) in [
+        (false, false, "would import"),
+        (true, false, "would import"),
+        (true, true, "imported"),
+    ] {
         let mut command = isolated_hermes(root.path());
         command
             .arg("--config-dir")
             .arg(&selected)
-            .args(["import-agent", "codex", "--source"])
-            .arg(&source);
+            .args(["import-agent", "codex"]);
+        if explicit {
+            command.arg("--source").arg(&source);
+        } else {
+            command.env("HOME", "").env("USERPROFILE", &profile);
+        }
         if apply {
             command.arg("--apply");
         }

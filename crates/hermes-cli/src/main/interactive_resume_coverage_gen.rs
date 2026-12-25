@@ -189,6 +189,34 @@ fn latest_nonempty_with_fallback_finds_primary() {
     assert_eq!(path, dir.path().join("good.json"));
 }
 
+#[test]
+fn legacy_history_is_found_under_userprofile_when_home_is_empty() {
+    if !crate::isolated_test_profile::enter(
+        "coverage_gen_main_interactive_resume::legacy_history_is_found_under_userprofile_when_home_is_empty",
+    ) {
+        return;
+    }
+    let home = PathBuf::from(std::env::var_os("USERPROFILE").unwrap());
+    std::env::set_var("HOME", "");
+    let legacy = home.join(".hermes/sessions");
+    std::fs::create_dir_all(&legacy).unwrap();
+    let saved = write_json(
+        &legacy,
+        "saved.json",
+        serde_json::json!({
+            "session_info": {"session_id": "saved"},
+            "messages": [{"role": "user", "content": "hi"}]
+        }),
+    );
+    let (id, path) = resolve_with_legacy_fallback(
+        &home.join("missing"),
+        &mut None,
+        resolve_latest_nonempty_session_file,
+    )
+    .unwrap();
+    assert_eq!((id.as_str(), path), ("saved", saved));
+}
+
 #[cfg(unix)]
 fn resume_fixture_cli(profile: &Path) -> Cli {
     use clap::Parser;
@@ -206,6 +234,7 @@ fn resume_without_home_keeps_profile_lookup_errors() {
         return;
     }
     std::env::remove_var("HOME");
+    std::env::remove_var("USERPROFILE");
     let profile = tempfile::tempdir().unwrap();
     let sessions = profile.path().join("sessions");
     let requested = Some("saved");

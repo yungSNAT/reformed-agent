@@ -519,52 +519,52 @@ fn handle_memory_command(app: &mut App, args: &[&str]) -> Result<CommandResult, 
     Ok(CommandResult::Handled)
 }
 
-fn handle_reload_command(app: &mut App, cmd: &str) -> Result<CommandResult, AgentError> {
-    if cmd == "/reload-mcp" {
-        let refresh = app.refresh_agent_tool_snapshot();
-        if let Some(err) = refresh.rebuild_error {
-            return Err(AgentError::Config(err));
-        }
-        emit_command_output(app, format_mcp_reload_summary(&refresh));
-    } else if cmd == "/reload-skills" {
-        let config = SkillCommandResolverConfig {
-            enabled: app.config.skills.enabled.clone(),
-            disabled: app.config.skills.disabled.clone(),
-            ..SkillCommandResolverConfig::default()
-        };
-        let snapshot = installed_skill_slash_command_snapshot(&config);
-        app.queue_next_turn_system_note(build_skill_reload_system_note(&snapshot));
-        emit_command_output(app, render_skill_slash_command_snapshot(&snapshot));
-    } else {
-        hermes_config::loader::load_dotenv();
-        match hermes_config::load_config(app.state_root.to_str()) {
-            Ok(cfg) => {
-                app.config = Arc::new(cfg);
-                crate::runtime_tool_wiring::rescope_cli_mcp_gateway(
-                    &app.config,
-                    &app.tool_registry,
-                );
-                let refresh = app.refresh_agent_tool_snapshot();
-                if let Some(err) = refresh.rebuild_error {
-                    return Err(AgentError::Config(err));
-                }
-                emit_command_output(
-                    app,
-                    "Reload complete: env + config rehydrated for this session.",
-                );
+fn handle_reload_command(app: &mut App, args: &[&str]) -> Result<CommandResult, AgentError> {
+    match args.first().copied() {
+        Some(sub) if sub.eq_ignore_ascii_case("mcp") => {
+            let refresh = app.refresh_agent_tool_snapshot();
+            if let Some(err) = refresh.rebuild_error {
+                return Err(AgentError::Config(err));
             }
-            Err(err) => {
-                emit_command_output(
-                    app,
-                    format!(
-                        "Reload partially applied (.env refreshed), but config parse failed: {}",
-                        err
-                    ),
-                );
-            }
+            emit_command_output(app, format_mcp_reload_summary(&refresh));
         }
+        Some(sub) if sub.eq_ignore_ascii_case("skills") => {
+            let config = SkillCommandResolverConfig {
+                enabled: app.config.skills.enabled.clone(),
+                disabled: app.config.skills.disabled.clone(),
+                ..SkillCommandResolverConfig::default()
+            };
+            let snapshot = installed_skill_slash_command_snapshot(&config);
+            app.queue_next_turn_system_note(build_skill_reload_system_note(&snapshot));
+            emit_command_output(app, render_skill_slash_command_snapshot(&snapshot));
+        }
+        Some(_) => emit_command_output(app, format!("Usage: /reload [mcp|skills]\n{RELOAD_HELP}")),
+        None => reload_env_and_config(app)?,
     }
     Ok(CommandResult::Handled)
+}
+
+fn reload_env_and_config(app: &mut App) -> Result<(), AgentError> {
+    hermes_config::loader::load_dotenv();
+    match hermes_config::load_config(app.state_root.to_str()) {
+        Ok(cfg) => {
+            app.config = Arc::new(cfg);
+            crate::runtime_tool_wiring::rescope_cli_mcp_gateway(&app.config, &app.tool_registry);
+            let refresh = app.refresh_agent_tool_snapshot();
+            if let Some(err) = refresh.rebuild_error {
+                return Err(AgentError::Config(err));
+            }
+            emit_command_output(
+                app,
+                "Reload complete: env + config rehydrated for this session.",
+            );
+        }
+        Err(err) => emit_command_output(
+            app,
+            format!("Reload partially applied (.env refreshed), but config parse failed: {err}"),
+        ),
+    }
+    Ok(())
 }
 
 fn handle_cron_command(app: &mut App) -> Result<CommandResult, AgentError> {
@@ -994,7 +994,7 @@ fn handle_agents_command(app: &mut App, args: &[&str]) -> Result<CommandResult, 
 
 fn format_mcp_reload_summary(refresh: &crate::app::AgentToolSnapshotRefresh) -> String {
     let mut out = format!(
-        "MCP reload complete: refreshed agent tool snapshot ({} -> {} tools).",
+        "Refreshed the list of registered tools ({} -> {}).",
         refresh.before_count, refresh.after_count
     );
     if refresh.changed() {
@@ -1007,7 +1007,7 @@ fn format_mcp_reload_summary(refresh: &crate::app::AgentToolSnapshotRefresh) -> 
     } else {
         out.push_str("\nNo tool changes detected.");
     }
-    out.push_str("\nConnector renegotiation still requires a process restart.");
+    out.push_str("\nRestart the CLI to reconnect MCP servers.");
     out
 }
 

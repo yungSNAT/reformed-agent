@@ -365,6 +365,7 @@ mod isolated_cli {
             );
         }
         for name in [
+            "SystemRoot",
             "LD_LIBRARY_PATH",
             "DYLD_LIBRARY_PATH",
             "DYLD_FALLBACK_LIBRARY_PATH",

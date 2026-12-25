@@ -18,7 +18,7 @@ const MUTATING_COMMANDS = [
   'personality',
   'queue',
   'reasoning',
-  'reload-mcp',
+  'reload',
   'retry',
   'rollback',
   'steer',

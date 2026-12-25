@@ -1508,7 +1508,7 @@ slash:
   insights:
     description: "Mostrar análisis y estadísticas de uso"
   reload_mcp:
-    description: "Recargar los servidores MCP"
+    description: "/reload mcp"
   resume:
     description: "Reanudar una sesión con nombre anterior"
   sethome:
@@ -1664,7 +1664,7 @@ slash:
   kanban:
     description: "Tablero de colaboración multiperfil (tareas, enlaces, comentarios)"
   reload:
-    description: "Recargar .env, servidores MCP (mcp) o skills (skills)"
+    description: "Actualizar .env, herramientas MCP (mcp) o skills (skills)"
   browser:
     description: "Conectar las herramientas de navegador a tu navegador Chromium en uso vía CDP"
   plugins:
@@ -3620,7 +3620,7 @@ tips:
   t022: "/browser connect conecta las herramientas del navegador a tu navegador basado en Chromium en ejecución mediante CDP."
   t023: "/plugins lista los plugins instalados y su estado."
   t024: "/cron gestiona las tareas programadas: configura prompts recurrentes con entrega a cualquier plataforma."
-  t025: "/reload mcp recarga en caliente la configuración de los servidores MCP sin reiniciar."
+  t025: "En la CLI, /reload mcp actualiza la lista de herramientas. Reinicia la CLI para volver a conectar los servidores."
   t026: "/usage muestra el uso de tokens, el desglose de costos y la duración de la sesión."
   t027: "/insights muestra el análisis de uso de los últimos 30 días."
   t028: "/paste busca una imagen en tu portapapeles y la adjunta a tu siguiente mensaje."
@@ -4019,4 +4019,4 @@ commands:
   retired: "`/{old}` ahora es `/{new}`."
   platforms_messaging_only: "`/platforms {action}` actúa sobre el adaptador de un gateway en ejecución: envíalo desde un chat de mensajería."
   backup_usage: "Uso: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — instantáneas del estado y la configuración de Hermes\n/backup export [profile] [-o output.tar.gz] — exportar un perfil a un archivo compartible\n/backup import <archive.tar.gz> [--name <name>] — importar un archivo de perfil compartido como perfil nuevo"
-  reload_usage: "Uso: /reload <mcp|skills>\n/reload mcp — Recargar los servidores MCP\n/reload skills — Volver a escanear ~/.hermes/skills/ en busca de skills instaladas o eliminadas"
+  reload_usage: "Uso: /reload <mcp|skills>\n/reload mcp: Registrar una solicitud sin volver a conectar los servidores\n/reload skills — Volver a escanear ~/.hermes/skills/ en busca de skills instaladas o eliminadas"
