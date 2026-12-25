@@ -26,7 +26,7 @@ Before executing any command, Hermes checks it against a curated list of dangero
 
 ### Approval Modes
 
-The approval system supports three modes, configured via `approvals.mode` in `~/.hermes/config.yaml`:
+The approval system supports three modes, configured via `approvals.mode` in `~/.reformed-agent/config.yaml`:
 
 ```yaml
 approvals:
@@ -77,16 +77,16 @@ Some commands are so catastrophic — irreversible filesystem wipes, fork bombs,
 - Cron jobs running in headless `approve` mode
 - User explicitly clicking "allow always"
 
-The blocklist is the floor below `--yolo`. It trips **before** the approval layer even sees the command, and there's no override flag. Patterns currently covered (not exhaustive; kept in sync with `tools/approval.py::UNRECOVERABLE_BLOCKLIST`):
+The blocklist is the floor below `--yolo`. It trips **before** the approval layer even sees the command, and there's no override flag. Patterns currently covered (not exhaustive):
 
 | Pattern | Why it's hardline |
 |---|---|
-| `rm -rf /` and obvious variants | Wipes the filesystem root |
-| `rm -rf --no-preserve-root /` | The explicit "yes I mean root" variant |
+| `rm -rf` on `/`, your home folder or a system folder such as `/etc` | Wipes the system or your files |
 | `:(){ :\|:& };:` (bash fork bomb) | Pegs the host until reboot |
-| `mkfs.*` on a mounted root device | Formats the live system |
-| `dd if=/dev/zero of=/dev/sd*` | Zeroes a physical disk |
-| Piping untrusted URLs to `sh` at the rootfs top level | Remote-code-execution attack vector too broad to approve |
+| `mkfs.*` on a disk, such as `/dev/sda1` | Formats the disk |
+| `dd` or `>` that writes to a disk, such as `/dev/sda` | Overwrites the disk |
+| Shutting down, rebooting or halting the host | Stops the machine Hermes runs on |
+| A kill of every process | Stops the whole system |
 
 If you hit the blocklist, the tool call returns an explanatory error to the agent and nothing runs. If a legitimate workflow needs one of these commands (you're the operator of a wipe-and-reinstall pipeline, for example), run it outside the agent.
 
@@ -118,7 +118,7 @@ The guard judges paths and commands, not file contents. A cron script given as a
 
 When a dangerous command prompt appears, the user has a configurable amount of time to respond. If no response is given within the timeout, the command is **denied** by default (fail-closed).
 
-Configure the timeout in `~/.hermes/config.yaml`:
+Configure the timeout in `~/.reformed-agent/config.yaml`:
 
 ```yaml
 approvals:
@@ -151,8 +151,8 @@ The following patterns trigger approval prompts (defined in `tools/approval.py`)
 | `python -e` / `perl -e` / `ruby -e` / `node -c` | Script execution via `-e`/`-c` flag |
 | `curl ... \| sh` / `wget ... \| sh` | Pipe remote content to shell |
 | `bash <(curl ...)` / `sh <(wget ...)` | Execute remote script via process substitution |
-| `tee` to `/etc/`, `~/.ssh/`, `~/.hermes/.env` | Overwrite sensitive file via tee |
-| `>` / `>>` to `/etc/`, `~/.ssh/`, `~/.hermes/.env` | Overwrite sensitive file via redirection |
+| `tee` to `/etc/`, `~/.ssh/`, `~/.reformed-agent/.env` | Overwrite sensitive file via tee |
+| `>` / `>>` to `/etc/`, `~/.ssh/`, `~/.reformed-agent/.env` | Overwrite sensitive file via redirection |
 | `xargs rm` | xargs with rm |
 | `find -exec rm` / `find -delete` | Find with destructive actions |
 | `cp`/`mv`/`install` to `/etc/` | Copy/move file into system config |
@@ -161,7 +161,7 @@ The following patterns trigger approval prompts (defined in `tools/approval.py`)
 | `gateway run` with `&`/`disown`/`nohup`/`setsid` | Prevents starting gateway outside service manager |
 
 :::info
-**Container bypass**: When running in `docker`, `singularity`, `modal`, `daytona`, or `vercel_sandbox` backends, dangerous command checks are **skipped** because the container itself is the security boundary. Destructive commands inside a container can't harm the host.
+**Container bypass**: When running in `docker`, `singularity`, `modal` or `daytona` backends, dangerous command checks are **skipped** because the container itself is the security boundary. Destructive commands inside a container can't harm the host.
 :::
 
 ### Approval Flow (CLI)
@@ -195,7 +195,7 @@ The `HERMES_EXEC_ASK=1` environment variable is automatically set when running t
 
 ### Permanent Allowlist
 
-Commands approved with "always" are saved to `~/.hermes/config.yaml`:
+Commands approved with "always" are saved to `~/.reformed-agent/config.yaml`:
 
 ```yaml
 # Permanently allowed dangerous command patterns
@@ -227,7 +227,7 @@ The `_is_user_authorized()` method checks in this order:
 
 ### Platform Allowlists
 
-Set allowed user IDs as comma-separated values in `~/.hermes/.env`:
+Set allowed user IDs as comma-separated values in `~/.reformed-agent/.env`:
 
 ```bash
 # Platform-specific allowlists
@@ -251,7 +251,7 @@ If **no allowlists are configured** and `GATEWAY_ALLOW_ALL_USERS` is not set, **
 
 ```
 No user allowlists configured. All unauthorized users will be denied.
-Set GATEWAY_ALLOW_ALL_USERS=true in ~/.hermes/.env to allow open access,
+Set GATEWAY_ALLOW_ALL_USERS=true in ~/.reformed-agent/.env to allow open access,
 or configure platform allowlists (e.g., TELEGRAM_ALLOWED_USERS=your_id).
 ```
 :::
@@ -267,7 +267,7 @@ For more flexible authorization, Hermes includes a code-based pairing system. In
 3. The bot owner runs `hermes pairing approve <platform> <code>` on the CLI
 4. The user is permanently approved for that platform
 
-Control how unauthorized direct messages are handled in `~/.hermes/config.yaml`:
+Control how unauthorized direct messages are handled in `~/.reformed-agent/config.yaml`:
 
 ```yaml
 unauthorized_dm_behavior: pair
@@ -309,7 +309,7 @@ hermes pairing revoke telegram 123456789
 hermes pairing clear-pending
 ```
 
-**Storage:** Pairing data is stored in `~/.hermes/pairing/` with per-platform JSON files:
+**Storage:** Pairing data is stored in `~/.reformed-agent/pairing/` with per-platform JSON files:
 - `{platform}-pending.json` — pending pairing requests
 - `{platform}-approved.json` — approved users
 - `_rate_limits.json` — rate limit and lockout tracking
@@ -320,7 +320,7 @@ With the `docker` terminal backend, commands run in a container that uses Docker
 
 ### Resource Limits
 
-Container resources are configurable in `~/.hermes/config.yaml`:
+Container resources are configurable in `~/.reformed-agent/config.yaml`:
 
 ```yaml
 terminal:
@@ -341,7 +341,7 @@ terminal:
 To keep files on the host, list a folder in `docker_volumes`.
 
 :::tip
-For production gateway deployments, use `docker`, `modal`, `daytona`, or `vercel_sandbox` backend to isolate agent commands from your host system. This eliminates the need for dangerous command approval entirely.
+For production gateway deployments, use a `docker`, `modal` or `daytona` backend to isolate agent commands from your host system. This eliminates the need for dangerous command approval entirely.
 :::
 
 :::warning
@@ -358,7 +358,6 @@ If you add names to `terminal.docker_forward_env`, those variables are intention
 | **singularity** | Container | ❌ Skipped | HPC environments |
 | **modal** | Cloud sandbox | ❌ Skipped | Scalable cloud isolation |
 | **daytona** | Cloud sandbox | ❌ Skipped | Persistent cloud workspaces |
-| **vercel_sandbox** | Cloud microVM | ❌ Skipped | Cloud execution with snapshot persistence |
 
 ## Environment Variable Passthrough {#environment-variable-passthrough}
 
@@ -420,7 +419,7 @@ terminal:
     - my_custom_oauth_token.json
 ```
 
-Paths are relative to `~/.hermes/`. Files are mounted to `/root/.hermes/` inside the container.
+Paths are relative to `~/.reformed-agent/`. Files are mounted to `/root/.hermes/` inside the container.
 
 ### What Each Sandbox Filters
 
@@ -442,7 +441,7 @@ Paths are relative to `~/.hermes/`. Files are mounted to `/root/.hermes/` inside
 
 ## OAuth Token Store at Rest {#token-store-key}
 
-OAuth tokens saved when you sign in to a provider, and API keys saved in the same store, are kept in `~/.hermes/auth/tokens.json`, sealed with AES-256-GCM. Where the sealing key lives depends on the platform:
+OAuth tokens saved when you sign in to a provider, and API keys saved in the same store, are kept in `~/.reformed-agent/auth/tokens.json`, sealed with AES-256-GCM. Where the sealing key lives depends on the platform:
 
 | Platform | Sealing key |
 |----------|-------------|
@@ -470,7 +469,7 @@ Each store has its own entry, under the service name `reformed-agent token store
 
 Once the key has moved into the credential store, the store opens only where that store can be read and only at the path it was created under. It does not open:
 
-- in a session that cannot read the credential store: an SSH session, a service or scheduled task without an interactive logon, a container that mounts `~/.hermes`, or a Keychain prompt that was denied. The error names the credential store's reason. Run Hermes again in a desktop session with the credential store unlocked;
+- in a session that cannot read the credential store: an SSH session, a service or scheduled task without an interactive logon, a container that mounts `~/.reformed-agent`, or a Keychain prompt that was denied. The error names the credential store's reason. Run Hermes again in a desktop session with the credential store unlocked;
 - after the folder is moved or renamed, because the entry is named from the store's path. Move it back to its old path. On another computer there is no old path: set the setting to `off` first, so the key moves into `tokens.key`, and bring that file as well, or the store cannot open there;
 - on a second computer that syncs the folder, because the move also removes `tokens.key` from the synced copy. On a computer that shares the folder this way, set `HERMES_TOKEN_STORE_CREDENTIAL_STORE=off` everywhere **before** the first start of this release;
 - with an older release, which does not read the credential store. It writes a new `tokens.key` and then cannot decrypt the store; nothing is lost. After upgrading again, the store opens with the credential store's key, removes that new `tokens.key` and logs one warning;
@@ -519,7 +518,7 @@ Error messages from MCP tools are sanitized before being returned to the LLM. Th
 You can restrict which websites the agent can access through its web and browser tools. This is useful for preventing the agent from accessing internal services, admin panels, or other sensitive URLs.
 
 ```yaml
-# In ~/.hermes/config.yaml
+# In ~/.reformed-agent/config.yaml
 security:
   website_blocklist:
     enabled: true
@@ -571,7 +570,7 @@ Hermes integrates [tirith](https://github.com/sheeki03/tirith) for content-level
 Tirith auto-installs from GitHub releases on first use with SHA-256 checksum verification (and cosign provenance verification if cosign is available).
 
 ```yaml
-# In ~/.hermes/config.yaml
+# In ~/.reformed-agent/config.yaml
 security:
   tirith_enabled: true       # Enable/disable tirith scanning (default: true)
   tirith_path: "tirith"      # Path to tirith binary (default: PATH lookup)
@@ -606,19 +605,19 @@ Blocked files show a warning:
 1. **Set explicit allowlists** — never use `GATEWAY_ALLOW_ALL_USERS=true` in production
 2. **Use container backend** — set `terminal.backend: docker` in config.yaml
 3. **Restrict resource limits** — set appropriate CPU, memory, and disk limits
-4. **Store secrets securely** — keep API keys in `~/.hermes/.env` with proper file permissions
+4. **Store secrets securely** — keep API keys in `~/.reformed-agent/.env` with proper file permissions
 5. **Enable DM pairing** — use pairing codes instead of hardcoding user IDs when possible
 6. **Review command allowlist** — periodically audit `command_allowlist` in config.yaml
 7. **Set `terminal.cwd`** — don't let the agent operate from sensitive directories
 8. **Run as non-root** — never run the gateway as root
-9. **Monitor logs** — check `~/.hermes/logs/` for unauthorized access attempts
+9. **Monitor logs** — check `~/.reformed-agent/logs/` for unauthorized access attempts
 10. **Keep updated** — run `hermes update` regularly for security patches
 
 ### Securing API Keys
 
 ```bash
 # Set proper permissions on the .env file
-chmod 600 ~/.hermes/.env
+chmod 600 ~/.reformed-agent/.env
 
 # Keep separate keys for different services
 # Never commit .env files to version control
@@ -626,19 +625,19 @@ chmod 600 ~/.hermes/.env
 
 ### Network Isolation
 
-For maximum security, run the gateway on a separate machine or VM. Set `terminal.backend: ssh` in `config.yaml`, then provide host details via environment variables in `~/.hermes/.env`:
+For maximum security, run the gateway on a separate machine or VM. Set `terminal.backend: ssh` in `config.yaml`, then provide host details via environment variables in `~/.reformed-agent/.env`:
 
 ```yaml
-# ~/.hermes/config.yaml
+# ~/.reformed-agent/config.yaml
 terminal:
   backend: ssh
 ```
 
 ```bash
-# ~/.hermes/.env
+# ~/.reformed-agent/.env
 TERMINAL_SSH_HOST=agent-worker.local
 TERMINAL_SSH_USER=hermes
-TERMINAL_SSH_KEY=~/.ssh/hermes_agent_key
+TERMINAL_SSH_KEY_PATH=/home/you/.ssh/hermes_agent_key
 ```
 
 The SSH connection details live in `.env` (not `config.yaml`) so they aren't checked in or shared along with profile exports. This keeps the gateway's messaging connections separate from the agent's command execution.
