@@ -661,28 +661,35 @@ impl AgentLoop {
         }
     }
 
+    /// Sends `ctx` without tools for a closing summary. An interrupt drops the request.
+    async fn request_summary(&self, ctx: &ContextManager) -> Result<Message, AgentError> {
+        let (_, model_name) = self.extract_provider_and_model(self.config.model.as_str());
+        let extra_body = self.extra_body_for_api_mode(&self.config.api_mode);
+        let request = self.llm_provider.chat_completion(
+            ctx.get_messages(),
+            &[],
+            self.config.max_tokens,
+            self.config.temperature,
+            Some(model_name),
+            extra_body.as_ref(),
+        );
+        tokio::select! {
+            biased;
+            reply = request => reply.map(|response| response.message),
+            () = self.interrupt.interrupted() => Err(AgentError::Interrupted { message: None }),
+        }
+    }
+
     /// Ask the LLM for a final summary when the turn budget is exhausted.
     async fn handle_max_iterations(
         &self,
         ctx: &mut ContextManager,
     ) -> Result<Option<Message>, AgentError> {
         ctx.add_message(Message::system(Self::MAX_TURNS_NOTICE));
-        let (_, model_name) = self.extract_provider_and_model(self.config.model.as_str());
         // The turns already ran; a failed summary request returns the run without a summary
         // rather than losing it.
-        match self
-            .llm_provider
-            .chat_completion(
-                ctx.get_messages(),
-                &[],
-                self.config.max_tokens,
-                self.config.temperature,
-                Some(model_name),
-                self.extra_body_for_api_mode(&self.config.api_mode).as_ref(),
-            )
-            .await
-        {
-            Ok(response) => Ok(Some(response.message)),
+        match self.request_summary(ctx).await {
+            Ok(summary) => Ok(Some(summary)),
             Err(err) => {
                 tracing::warn!("Summary request after the turn limit failed: {err}");
                 Ok(None)
@@ -696,25 +703,14 @@ impl AgentLoop {
         consecutive_error_turns: u32,
         failed_calls: u32,
         total_calls: usize,
-    ) -> Result<Option<Message>, AgentError> {
+    ) -> Result<Message, AgentError> {
         ctx.add_message(Message::system(format!(
             "[SYSTEM] Tool-loop guard triggered after {} consecutive error turn(s). Latest turn failed {}/{} tool call(s). Stop calling tools and provide a concise final response with what succeeded, what failed, and precise next manual step(s).",
             consecutive_error_turns, failed_calls, total_calls
         )));
-        let (_, model_name) = self.extract_provider_and_model(self.config.model.as_str());
-        let response = self
-            .llm_provider
-            .chat_completion(
-                ctx.get_messages(),
-                &[],
-                self.config.max_tokens,
-                self.config.temperature,
-                Some(model_name),
-                self.extra_body_for_api_mode(&self.config.api_mode).as_ref(),
-            )
+        self.request_summary(ctx)
             .await
-            .map_err(|e| AgentError::LlmApi(e.to_string()))?;
-        Ok(Some(response.message))
+            .map_err(|e| AgentError::LlmApi(e.to_string()))
     }
 
     fn execute_tool_call_terminal(

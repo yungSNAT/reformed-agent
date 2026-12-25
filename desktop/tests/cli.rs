@@ -43,7 +43,7 @@ fn binary_rejects_non_loopback_gateway_url_before_gui_start() {
         .expect("binary should run and reject remote url");
     assert_eq!(output.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("loopback"));
+    assert!(stderr.contains("The gateway must be on this computer."));
 }
 
 #[test]

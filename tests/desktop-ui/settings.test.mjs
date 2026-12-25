@@ -103,7 +103,7 @@ test("settings change during a reply and a streamed piece leaves the lists alone
     kind: "message_delta", session_id: "current", message_id: "reply", delta: "text", blocks: [],
   });
   piece();
-  assert.equal(get("chat-stream-badge").textContent, "Streaming");
+  assert.equal(get("chat-stream-badge").textContent, "Replying");
   assert.equal(model.disabled, false);
   const first = model.options[0];
   piece();
@@ -114,7 +114,7 @@ test("settings change during a reply and a streamed piece leaves the lists alone
     { sessionId: "current", setting: "model", value: "ollama:llama3:8b" },
   ]);
   assert.equal(model.value, "ollama:llama3:8b");
-  assert.equal(get("chat-stream-badge").textContent, "Streaming");
+  assert.equal(get("chat-stream-badge").textContent, "Replying");
 });
 
 test("a choice in a new chat makes the chat that the first message then uses", async (t) => {
@@ -292,6 +292,7 @@ for (const [name, slow] of [["list", "list_sessions"], ["history", "load_session
     });
     get("chat-model").value = "ollama:phi4";
     get("chat-model").dispatchEvent(new window.Event("change", { bubbles: true }));
+    assert.equal(get("chat-stream-badge").textContent, "Connected");
     waiting.resolve(answers[slow]);
     await settle();
     saving.resolve(applied(chat("made", "ollama:phi4")));
@@ -313,30 +314,44 @@ test("the lists wait until the gateway accepts a message, then work during the r
   assert.equal(effort.disabled, true);
   sending.resolve({ session_id: "current", submission_id: "sub", admission_id: "reply" });
   await settle();
-  assert.equal(get("chat-stream-badge").textContent, "Streaming");
+  assert.equal(get("chat-stream-badge").textContent, "Replying");
   assert.equal(model.disabled, false);
   assert.equal(effort.disabled, false);
 });
 
-test("the hint explains a list with no other model and a model with no levels", async (t) => {
-  const base = "Changes apply from your next message.";
-  const other = " To use another model in this chat, name it under Model provider in Gateway.";
+test("the hint shows only to explain a list with no other model or a model with no levels", async (t) => {
+  const other = "To use another model in this chat, name it under Model provider in Gateway.";
   let answer = loaded(chat("current"));
   const { get } = await open(t, { session_settings: () => answer });
+  const shown = () => {
+    const el = get("chat-settings-hint");
+    assert.equal(el.hidden, el.textContent === "");
+    return el.textContent;
+  };
   const hint = async (next) => {
     answer = next;
     get("new-chat-btn").click();
     await settle();
-    return get("chat-settings-hint").textContent;
+    return shown();
   };
-  assert.equal(get("chat-settings-hint").textContent, base);
-  assert.equal(await hint(settings()), base + other);
+  assert.equal(shown(), "");
+  assert.equal(await hint(settings()), other);
   assert.equal(
     await hint(loaded(chat("current", null, null, []))),
-    base + " This model reports no effort levels."
+    "This model reports no effort levels."
   );
   // With no model at all, there is no model to report levels.
-  assert.equal(await hint(settings({ session: chat("current", null, null, []) })), base + other);
+  assert.equal(await hint(settings({ session: chat("current", null, null, []) })), other);
+  // Every chat has the same rule, so only a screen reader reads it out with each list.
+  const note = get("chat-settings-note");
+  assert.equal(note.textContent, "Changes apply from your next message.");
+  assert.equal(note.className, "sr-only");
+  for (const id of ["chat-model", "chat-effort"]) {
+    assert.equal(
+      get(id).getAttribute("aria-describedby"),
+      "chat-settings-note chat-settings-hint chat-settings-error"
+    );
+  }
 });
 
 test("the lists name their defaults at once and drop the last chat's choices", async (t) => {
@@ -402,14 +417,14 @@ for (const fails of [false, true]) {
     assert.equal(model.value, "");
     assert.equal(model.disabled, false);
     assert.equal(get("chat-settings-error").hidden, true);
-    assert.equal(get("workspace-heading").textContent, "Conversation");
+    assert.equal(get("workspace-heading").textContent, "New chat");
   });
 }
 
 test("a disconnect turns the lists off and a new chat then asks for nothing", async (t) => {
   const { emit, effort, model, get, calls } = await open(t);
   assert.equal(model.disabled, false);
-  emit(stream, { kind: "gateway_disconnected", reason: "closed" });
+  emit(stream, { kind: "gateway_disconnected" });
   assert.equal(model.disabled, true);
   assert.equal(effort.disabled, true);
   get("new-chat-btn").click();

@@ -11,8 +11,8 @@ use super::launch;
 use super::launch::Probe;
 
 const MAX_VERDICT: u64 = 16 * 1024;
-const TIMEOUT: &str = "The background gateway did not respond in time.";
-const REFUSED: &str = "The background gateway did not confirm it was ready.";
+const TIMEOUT: &str = "The shared gateway did not answer in time.";
+const REFUSED: &str = "The shared gateway did not confirm that it was ready.";
 
 #[derive(Debug)]
 pub(super) enum Failure {
@@ -25,7 +25,7 @@ pub(super) fn ensure(config: &Config, inbox: &Receiver<Event>) -> Result<(), Fai
         Ok(Probe::Match) => run(config, inbox, Duration::from_secs(45)),
         Ok(Probe::Stop) => Err(Failure::Stop),
         _ => Err(Failure::Fallback(
-            "The engine version could not be verified.",
+            "The app could not check the version of the gateway.",
         )),
     }
 }
@@ -38,7 +38,7 @@ fn run(config: &Config, inbox: &Receiver<Event>, deadline: Duration) -> Result<(
         Ok(Reply::Output(bytes)) if ready(&bytes) => Ok(()),
         Ok(_) => Err(Failure::Fallback(REFUSED)),
         Err(_) => Err(Failure::Fallback(
-            "The background gateway command could not start.",
+            "The app could not start the shared gateway.",
         )),
     }
 }

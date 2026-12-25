@@ -221,6 +221,74 @@ async fn a_safe_command_runs_and_is_reported_by_tool_start_and_tool_complete() {
     assert!(model.tool_results(1).iter().any(|r| r.contains("g4b-ran")));
 }
 
+/// Returns the text that the call asks for, and offers `todo`'s name.
+struct Says;
+
+#[async_trait::async_trait]
+impl ToolHandler for Says {
+    async fn execute(&self, params: Value) -> Result<String, hermes_core::ToolError> {
+        Ok(params["text"].as_str().unwrap_or_default().to_string())
+    }
+
+    fn schema(&self) -> hermes_core::ToolSchema {
+        Slow.schema()
+    }
+}
+
+/// The agent knows whether a call failed, and the text a client gets need not show it.
+#[tokio::test(flavor = "multi_thread")]
+async fn tool_complete_says_whether_the_call_failed() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let long = json!({"content": "word ".repeat(100), "error": "the disk is full"}).to_string();
+    let results = [
+        (r#"{"success":false}"#, true),
+        (long.as_str(), true),
+        (r#"{"result":"3 lines"}"#, false),
+    ];
+    let calls = results.map(|(text, _)| ("todo".to_string(), json!({"text": text}).to_string()));
+    let model = model(vec![Reply::Batch(calls.to_vec()), Reply::Text("done")]);
+    let chat = gateway(home.path(), &model.api);
+    let (conn, mut events) = canonical(1);
+    let session = create(&chat, &conn).await;
+    let registry = &chat.gateway_tools().registry;
+    let toolset = registry.get_tool("todo").expect("todo").toolset;
+    registry.register(
+        "todo",
+        toolset,
+        Says.schema(),
+        Arc::new(Says),
+        Arc::new(|| true),
+        Vec::new(),
+        false,
+        "says what it is told",
+        "",
+        None,
+    );
+    submit(&chat, &conn, &session, "U1", "s-1")
+        .await
+        .expect("submitted");
+
+    let seen = turn_events(&mut events).await;
+    let finished: Vec<_> = seen
+        .iter()
+        .filter(|e| e["type"] == "tool.complete")
+        .map(|e| &e["payload"])
+        .collect();
+    assert_eq!(finished.len(), results.len(), "{seen:?}");
+    for (text, failed) in results {
+        let start: String = text.chars().take(17).collect();
+        let call = finished
+            .iter()
+            .find(|call| {
+                call["summary"]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with(&start))
+            })
+            .unwrap_or_else(|| panic!("no call returned {start}: {finished:?}"));
+        assert_eq!(call["is_error"], failed, "{call}");
+    }
+}
+
 /// The tools' own data (here the todo list) lands in the gateway's home.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_tools_keep_their_data_in_the_gateways_home() {

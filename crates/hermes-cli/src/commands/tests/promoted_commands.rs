@@ -12,7 +12,7 @@
         .expect("write skill");
         let mut app = build_test_app_with_stream(tmp.path()).await;
 
-        handle_slash_command(&mut app, "/reload-skills", &[])
+        handle_slash_command(&mut app, "/reload", &["skills"])
             .await
             .expect("reload skills");
 
@@ -21,6 +21,51 @@
         assert!(out.contains("/release-captain"));
         assert!(out.contains("no prompt cache was invalidated"));
         assert_eq!(app.pending_system_note_count(), 1);
+    }
+
+    #[tokio::test]
+    async fn retired_reload_names_print_one_line_hint_and_run_nothing() {
+        let _guard = test_env_lock::lock_async().await;
+        let tmp = tempdir().expect("tempdir");
+        let _home_guard = TempHomeGuard::new(tmp.path());
+        let mut app = build_test_app_with_stream(tmp.path()).await;
+
+        for (cmd, notice) in [
+            ("/reload-mcp", "`/reload-mcp` is now `/reload mcp`."),
+            ("/reload_mcp", "`/reload-mcp` is now `/reload mcp`."),
+            ("/mcp-reload", "`/mcp-reload` is now `/reload mcp`."),
+            ("/mcp_reload", "`/mcp-reload` is now `/reload mcp`."),
+            ("/reload-skills", "`/reload-skills` is now `/reload skills`."),
+            ("/reload_skills", "`/reload-skills` is now `/reload skills`."),
+        ] {
+            insert_quick_command(
+                &mut app,
+                "rs",
+                hermes_config::QuickCommandConfig {
+                    kind: "alias".to_string(),
+                    target: Some(cmd.to_string()),
+                    ..Default::default()
+                },
+            );
+            for typed in [cmd, "/rs"] {
+                let before = app.ui_messages.len();
+                let result = handle_slash_command(&mut app, typed, &[]).await.expect(cmd);
+                assert_eq!(result, CommandResult::Handled, "{typed} -> {cmd}");
+                assert_eq!(app.ui_messages.len(), before + 1, "{typed} -> {cmd}");
+                assert_eq!(latest_ui_assistant_text(&app), notice, "{typed} -> {cmd}");
+            }
+        }
+        assert_eq!(app.pending_system_note_count(), 0);
+
+        handle_slash_command(&mut app, "/reload", &["env"])
+            .await
+            .expect("unknown reload subcommand");
+        let usage = latest_ui_assistant_text(&app);
+        assert_eq!(usage.lines().next(), Some("Usage: /reload [mcp|skills]"));
+        assert!(usage.contains(".env and config"));
+        assert!(usage.contains("refresh registered tools"));
+        assert!(usage.contains("Restart the CLI to reconnect MCP servers."));
+        assert_eq!(app.pending_system_note_count(), 0);
     }
 
     #[tokio::test]
@@ -290,7 +335,7 @@
         assert!(app.agent.tool_registry.get("mcp_srv_ping").is_none());
         register_cli_noop_tool(&app.tool_registry, "mcp_srv_ping");
 
-        let result = handle_reload_command(&mut app, "/reload-mcp").expect("reload mcp");
+        let result = handle_reload_command(&mut app, &["MCP"]).expect("reload mcp");
 
         assert_eq!(result, CommandResult::Handled);
         assert!(app.agent.tool_registry.get("mcp_srv_ping").is_some());
@@ -299,8 +344,9 @@
             .iter()
             .any(|schema| schema.name == "mcp_srv_ping"));
         let out = latest_ui_assistant_text(&app);
-        assert!(out.contains("MCP reload complete"));
+        assert!(out.starts_with("Refreshed the list of registered tools ("));
         assert!(out.contains("Added: mcp_srv_ping"));
+        assert!(out.contains("Restart the CLI to reconnect MCP servers."));
     }
 
     #[cfg(unix)]
@@ -310,7 +356,10 @@
         let second = tempfile::tempdir().unwrap();
         let first_path = first.path().canonicalize().unwrap();
         let second_path = second.path().canonicalize().unwrap();
-        let config = GatewayConfig::default();
+        let mut config = GatewayConfig::default();
+        config
+            .platform_toolsets
+            .insert("desktop".into(), Vec::new());
         let backend = crate::terminal_backend::build_terminal_backend(&config);
         let tool_registry = Arc::new(hermes_tools::ToolRegistry::new());
         let skill_store = Arc::new(hermes_skills::FileSkillStore::new(first_path.join("skills")));
@@ -333,6 +382,9 @@
             second_path.to_str().unwrap().to_owned(),
         );
         let tools = executor.current_tool_schemas();
+        // Editors keep tools the command line leaves out by default, whatever
+        // the desktop app's own list says.
+        assert!(tools.iter().any(|tool| tool.name == "project_tree"));
         let first_tools = executor.tools_for_prompt(&first_session, &tools);
         let second_tools = executor.tools_for_prompt(&second_session, &tools);
         let first_call = &first_tools.get("terminal").unwrap().handler;

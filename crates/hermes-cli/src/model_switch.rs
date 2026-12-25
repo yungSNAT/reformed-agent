@@ -981,6 +981,9 @@ mod tests {
     #[test]
     fn deepseek_curated_models_include_v4_variants() {
         let models = provider_curated_models("deepseek");
+        assert_eq!(models.first(), Some(&"deepseek-flash"));
+        assert!(!models.contains(&"deepseek-chat"));
+        assert!(!models.contains(&"deepseek-v3.2"));
         assert!(models.contains(&"deepseek-v4-pro"));
         assert!(models.contains(&"deepseek-v4-flash"));
         assert!(

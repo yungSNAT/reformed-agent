@@ -61,6 +61,10 @@ pub(crate) struct MockFaults {
     pub(crate) empty_create_id: bool,
     pub(crate) ghost_listed_session: bool,
     pub(crate) drop_on_resume: bool,
+    /// `prompt.submit` gets no answer, and the connection stays up.
+    pub(crate) ignore_submit: bool,
+    /// What `session.resume` says about a message: `started`, or how its turn ended.
+    pub(crate) submitted: Option<&'static str>,
     /// A file that must exist whenever `prompt.submit` arrives.
     pub(crate) record_at: Option<&'static std::path::Path>,
 }

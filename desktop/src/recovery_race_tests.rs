@@ -75,7 +75,10 @@ fn late_recovery_preserves_the_new_live_turn() {
             Some("s-1".to_owned()),
             (Outcome::Unknown, None),
         );
-        assert!(!ledger.view().dismissible, "the new turn is still running");
+        assert!(
+            !ledger.view(true).dismissible,
+            "the new turn is still running"
+        );
     }
     fs::write(&target.path, live).expect("current record");
     ledger.settle_submit("new", &Ok(json!({ "status": "terminal" })));
@@ -104,7 +107,7 @@ fn late_recovery_blocks_a_shared_send_over_an_unverified_replacement() {
             (Outcome::Settled, None),
         );
         assert!(ledger.begin(&state, "s-1", "sub-2", None).is_err());
-        assert!(!ledger.view().lines.is_empty());
+        assert!(!ledger.view(true).lines.is_empty());
         assert!(ledger.dismiss().is_err());
         if let Some(bytes) = replacement {
             assert_eq!(fs::read(&target.path).expect("kept"), bytes);
@@ -128,7 +131,7 @@ fn a_completed_turn_does_not_reappear_after_late_recovery() {
         (Outcome::Unknown, None),
     );
     assert!(!is_held(&ledger));
-    assert!(ledger.view().lines.is_empty());
+    assert!(ledger.view(true).lines.is_empty());
 }
 
 #[test]

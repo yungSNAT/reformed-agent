@@ -411,7 +411,12 @@ impl Gateway {
         browser: Option<&BrowserLease>,
         generation: Option<SessionGeneration>,
     ) -> Result<SlashCommandOutcome, GatewayError> {
-        if let Some(reply) = self.resolve_quick_command(command_text).await? {
+        // A retired name only answers its notice, even over a quick command.
+        let reply = match crate::commands::retired_command_notice(command_text) {
+            Some(notice) => Some(notice),
+            None => self.resolve_quick_command(command_text).await?,
+        };
+        if let Some(reply) = reply {
             self.send_message(&incoming.platform, &incoming.chat_id, &reply, None)
                 .await?;
             return Ok(SlashCommandOutcome::Handled);
@@ -1136,7 +1141,11 @@ impl Gateway {
                 self.send_message(
                     &incoming.platform,
                     &incoming.chat_id,
-                    &format!("🔄 MCP registry reloaded (generation {}).", current),
+                    &format!(
+                        "MCP reload requested (generation {current}). \
+                         Nothing was reconnected: chats do not connect to MCP servers. \
+                         Use the CLI for MCP tools."
+                    ),
                     None,
                 )
                 .await?;

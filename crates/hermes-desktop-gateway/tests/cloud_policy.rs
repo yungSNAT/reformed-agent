@@ -39,6 +39,19 @@ async fn asked(client: &mut Client, seen: &Seen) -> (String, Vec<String>, String
     (reason, models, oneshot.to_string())
 }
 
+/// Start-up takes no model from a file that it cannot read. The person has to correct the file.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_was_broken_at_start_is_named_before_the_missing_model() {
+    for (config, expected) in [
+        ("safety: [unclosed\n", "policy_unreadable"),
+        ("display: {}\n", "no_model"),
+    ] {
+        let (_home, mut client, _) = start_home(config, "").await;
+        let state = client.call(4, "setup.status", json!({})).await;
+        assert_eq!(state["result"]["reason"], expected, "{config}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_profile_without_the_cloud_sends_nothing_to_a_cloud_provider() {
     let (home, mut client, seen) = start_home(CLOUD_MODEL, "").await;
