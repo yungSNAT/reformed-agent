@@ -61,6 +61,7 @@ pub(super) mod command_lines;
 mod lexer;
 #[cfg(test)]
 mod regression;
+pub(super) mod stdin_code;
 
 use std::sync::LazyLock;
 

@@ -1,0 +1,459 @@
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use hermes_core::authority::{AuthorityDecision, AuthorityDecisionSink};
+use hermes_core::{AgentError, CommandOutput, TerminalBackend, ToolHandler};
+
+use super::*;
+use crate::gateway_approval::{approve, clear, notify_with, Resolution};
+use crate::test_env::without_approval_env;
+use crate::tools::terminal::{ProcessHandler, TerminalHandler, TerminalProcessBackendAdapter};
+
+/// Needs confirmation, and does nothing if it runs.
+const CONFIRM: &str = "chmod 777 no-such-fixture";
+/// Denied outright, and does nothing if it runs.
+const DENIED: &str = "wipefs no-such-fixture";
+const DENIED_PROGRAM: &str = "import shutil; shutil.rmtree('no-such-fixture')";
+
+/// Records the text that reaches it and runs nothing.
+#[derive(Default)]
+struct Recorder {
+    /// The command its `process` sessions report.
+    session_command: Option<&'static str>,
+    ran: Mutex<Vec<String>>,
+}
+
+impl Recorder {
+    fn running(command: &'static str) -> Arc<Self> {
+        Arc::new(Self {
+            session_command: Some(command),
+            ..Self::default()
+        })
+    }
+
+    fn record(&self, text: String) {
+        self.ran.lock().unwrap().push(text);
+    }
+
+    fn ran(&self) -> Vec<String> {
+        self.ran.lock().unwrap().clone()
+    }
+
+    fn report(&self, field: &str, output: Value) -> Result<Value, AgentError> {
+        Ok(json!({"command": self.session_command, field: output}))
+    }
+}
+
+/// A plain line, an assignment and a bare token, the last 2 secret.
+fn secret_output() -> String {
+    format!("visible\nAPI_KEY=fixture-value\nghp_{}\n", "A".repeat(36))
+}
+
+#[async_trait]
+impl TerminalBackend for Recorder {
+    async fn execute_command(
+        &self,
+        command: &str,
+        timeout: Option<u64>,
+        workdir: Option<&str>,
+        background: bool,
+        pty: bool,
+    ) -> Result<CommandOutput, AgentError> {
+        self.execute_command_with_stdin(command, timeout, workdir, background, pty, None)
+            .await
+    }
+
+    async fn execute_command_with_stdin(
+        &self,
+        command: &str,
+        _timeout: Option<u64>,
+        _workdir: Option<&str>,
+        _background: bool,
+        _pty: bool,
+        stdin_data: Option<&str>,
+    ) -> Result<CommandOutput, AgentError> {
+        self.record(format!("{command}|{}", stdin_data.unwrap_or_default()));
+        Ok(CommandOutput {
+            exit_code: 0,
+            stdout: "ran".to_string(),
+            stderr: String::new(),
+        })
+    }
+
+    async fn read_file(
+        &self,
+        _path: &str,
+        _offset: Option<u64>,
+        _limit: Option<u64>,
+    ) -> Result<String, AgentError> {
+        unreachable!()
+    }
+
+    async fn write_file(&self, _path: &str, _content: &str) -> Result<(), AgentError> {
+        unreachable!()
+    }
+
+    async fn file_exists(&self, _path: &str) -> Result<bool, AgentError> {
+        unreachable!()
+    }
+
+    async fn list_processes(&self) -> Result<Value, AgentError> {
+        self.report("sessions", json!([{"output_preview": secret_output()}]))
+    }
+
+    async fn poll_process(&self, _session_id: &str) -> Result<Value, AgentError> {
+        self.report("output_preview", json!(secret_output()))
+    }
+
+    async fn read_process_log(
+        &self,
+        _session_id: &str,
+        _offset: Option<u64>,
+        _limit: Option<u64>,
+    ) -> Result<Value, AgentError> {
+        self.report("output", json!(secret_output()))
+    }
+
+    async fn wait_process(
+        &self,
+        _session_id: &str,
+        _timeout: Option<u64>,
+    ) -> Result<Value, AgentError> {
+        self.report("output", json!(secret_output()))
+    }
+
+    async fn write_process_stdin(
+        &self,
+        _session_id: &str,
+        data: &str,
+    ) -> Result<Value, AgentError> {
+        self.record(data.to_string());
+        Ok(json!({"status": "ok"}))
+    }
+}
+
+/// Keeps each audit entry as text.
+#[derive(Default)]
+struct AuditSink(Mutex<Vec<String>>);
+
+impl AuthorityDecisionSink for AuditSink {
+    fn record(&self, decision: &AuthorityDecision) -> Result<(), String> {
+        self.0.lock().unwrap().push(format!("{decision:?}"));
+        Ok(())
+    }
+}
+
+type Shown = Arc<Mutex<Vec<String>>>;
+
+/// A binding for `alice` in `session_key`, and the requests she is shown.
+fn asking(session_key: &str) -> (GatewayApprovalBinding, Shown) {
+    clear(session_key);
+    let shown = Shown::default();
+    let sink = shown.clone();
+    let binding = GatewayApprovalBinding {
+        session_key: session_key.to_string(),
+        user_id: "alice".to_string(),
+        generation: Default::default(),
+        notify: notify_with(move |text| {
+            sink.lock().unwrap().push(text);
+            async { true }
+        }),
+    };
+    (binding, shown)
+}
+
+fn run(tool: &impl ToolHandler, params: Value) -> Result<String, String> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(tool.execute(params))
+        .map_err(|error| error.to_string())
+}
+
+fn process_on(backend: &Arc<Recorder>) -> ProcessHandler {
+    ProcessHandler::new(Arc::new(TerminalProcessBackendAdapter::new(
+        backend.clone(),
+    )))
+}
+
+fn send(tool: &ProcessHandler, action: &str, input: &str) -> Result<String, String> {
+    run(
+        tool,
+        json!({"action": action, "session_id": "p1", "data": input}),
+    )
+}
+
+#[test]
+fn process_input_to_a_shell_or_interpreter_passes_the_terminals_decision() {
+    without_approval_env(|| {
+        for (command, input, expected) in [
+            ("bash", DENIED, "denied by security policy"),
+            ("bash", CONFIRM, "Silence is not consent"),
+            ("bash", DENIED_PROGRAM, "denied by security policy"),
+            ("python3", DENIED_PROGRAM, "denied by security policy"),
+            ("cmd /k", DENIED, "denied by security policy"),
+        ] {
+            let backend = Recorder::running(command);
+            let handler = process_on(&backend);
+            for error in [
+                send(&handler, "submit", input).unwrap_err(),
+                send(&handler, "write", &format!("{input}\n")).unwrap_err(),
+            ] {
+                assert!(error.contains(expected), "{command}: {error}");
+                assert!(error.contains(command), "{command}: {error}");
+                assert!(!error.contains(input), "{command}: {error}");
+            }
+            assert!(backend.ran().is_empty(), "{command}");
+        }
+
+        let backend = Recorder::running("bash");
+        let handler = process_on(&backend);
+        send(&handler, "submit", "ls").unwrap();
+        send(&handler, "write", "pwd\n").unwrap();
+        assert_eq!(backend.ran(), ["ls\n", "pwd\n"]);
+    });
+}
+
+#[test]
+fn process_input_that_is_not_whole_is_not_sent_to_a_shell_or_interpreter() {
+    without_approval_env(|| {
+        for (command, input) in [
+            ("bash", "chmod "),
+            ("bash", "chmod \\\n"),
+            ("bash", "echo 'open\n"),
+            ("python3", "shutil."),
+        ] {
+            let backend = Recorder::running(command);
+            let error = send(&process_on(&backend), "write", input).unwrap_err();
+            assert!(error.contains("whole commands only"), "{input:?}: {error}");
+            assert!(backend.ran().is_empty(), "{input:?}");
+        }
+        // An open quote is no matter to an interpreter that is not a shell.
+        let backend = Recorder::running("python3");
+        send(&process_on(&backend), "submit", "'''open").unwrap();
+        assert_eq!(backend.ran(), ["'''open\n"]);
+    });
+}
+
+#[test]
+fn process_input_is_sent_unchanged_to_other_programs() {
+    without_approval_env(|| {
+        for command in ["cat", "python3 app.py"] {
+            let backend = Recorder::running(command);
+            let handler = process_on(&backend);
+            send(&handler, "write", "chmod ").unwrap();
+            send(&handler, "submit", DENIED).unwrap();
+            let sent = ["chmod ".to_string(), format!("{DENIED}\n")];
+            assert_eq!(backend.ran(), sent, "{command}");
+        }
+    });
+}
+
+#[test]
+fn process_input_is_judged_when_the_session_command_is_unknown() {
+    without_approval_env(|| {
+        let backend = Arc::new(Recorder::default());
+        let handler = process_on(&backend);
+        assert!(send(&handler, "submit", DENIED).is_err());
+        send(&handler, "write", "yes").unwrap();
+        assert_eq!(backend.ran(), ["yes"]);
+    });
+}
+
+#[test]
+fn control_c_and_control_d_alone_reach_a_shell() {
+    without_approval_env(|| {
+        let backend = Recorder::running("bash");
+        let handler = process_on(&backend);
+        send(&handler, "write", "\u{3}").unwrap();
+        send(&handler, "write", "\u{4}").unwrap();
+        assert!(send(&handler, "write", "ls\u{3}\n").is_err());
+        assert_eq!(backend.ran(), ["\u{3}", "\u{4}"]);
+    });
+}
+
+#[test]
+fn approved_process_input_runs_once_in_its_own_session() {
+    without_approval_env(|| {
+        let key = "gate:process";
+        let (binding, shown) = asking(key);
+        let backend = Recorder::running("bash");
+        let handler = process_on(&backend).with_gateway_approval(binding);
+        let error = send(&handler, "submit", CONFIRM).unwrap_err();
+        assert!(error.contains("can reply /approve"), "{error}");
+        let prompt = shown.lock().unwrap().join("");
+        for part in [
+            format!("Command:\n```\nbash\n--- input ---\n{CONFIRM}\n```"),
+            "\"action\":\"submit\"".to_string(),
+            "\"session_id\":\"p1\"".to_string(),
+        ] {
+            assert!(prompt.contains(&part), "{prompt}");
+        }
+        assert_eq!(approve(key, "alice"), Resolution::Resolved);
+
+        let elsewhere = json!({"action": "submit", "session_id": "p2", "data": CONFIRM});
+        assert!(run(&handler, elsewhere).is_err());
+        assert!(backend.ran().is_empty());
+        send(&handler, "submit", CONFIRM).unwrap();
+        assert!(send(&handler, "submit", CONFIRM).is_err());
+        assert_eq!(backend.ran(), [format!("{CONFIRM}\n")]);
+        clear(key);
+    });
+}
+
+#[test]
+fn terminal_stdin_that_runs_as_code_passes_the_commands_decision() {
+    without_approval_env(|| {
+        for (command, stdin, expected) in [
+            ("bash", DENIED, "denied by security policy"),
+            ("sh -s", CONFIRM, "Silence is not consent"),
+            ("python3 -", DENIED_PROGRAM, "denied by security policy"),
+        ] {
+            let backend = Arc::new(Recorder::default());
+            let handler = TerminalHandler::new(backend.clone());
+            let params = json!({"command": command, "stdin_data": stdin});
+            let error = run(&handler, params).unwrap_err();
+            assert!(error.contains(expected), "{command}: {error}");
+            assert!(error.contains(command), "{command}: {error}");
+            assert!(!error.contains(stdin), "{command}: {error}");
+            assert!(backend.ran().is_empty(), "{command}");
+        }
+        for (command, stdin) in [
+            ("cat", DENIED),
+            ("python3 app.py", DENIED_PROGRAM),
+            ("bash", "echo hi\n"),
+            ("bash", ""),
+        ] {
+            let backend = Arc::new(Recorder::default());
+            let handler = TerminalHandler::new(backend.clone());
+            run(&handler, json!({"command": command, "stdin_data": stdin})).unwrap();
+            assert_eq!(backend.ran(), [format!("{command}|{stdin}")]);
+        }
+    });
+}
+
+#[test]
+fn an_approval_shows_the_stdin_a_shell_runs_and_covers_only_that() {
+    without_approval_env(|| {
+        let key = "gate:stdin";
+        let (binding, shown) = asking(key);
+        let backend = Arc::new(Recorder::default());
+        let audit = Arc::new(AuditSink::default());
+        let handler = TerminalHandler::new(backend.clone())
+            .with_gateway_approval(binding)
+            .with_decision_sink(audit.clone());
+        let call = |stdin: &str| json!({"command": "bash", "stdin_data": stdin});
+        let approved = format!("cd build\n{CONFIRM}\n");
+        assert!(run(&handler, call(&approved)).is_err());
+        let block = format!(
+            "Command:\n```\nbash\n--- input ---\ncd build\n{CONFIRM}\n```\nOther parameters: none"
+        );
+        let prompt = shown.lock().unwrap().join("");
+        assert!(prompt.contains(&block), "{prompt}");
+        assert_eq!(approve(key, "alice"), Resolution::Resolved);
+
+        assert!(run(&handler, call(CONFIRM)).is_err());
+        let literal = format!("bash\n--- input ---\n{}", approved.trim_end());
+        assert!(run(&handler, json!({"command": literal})).is_err());
+        assert!(backend.ran().is_empty());
+        run(&handler, call(&approved)).unwrap();
+        assert_eq!(backend.ran(), [format!("bash|{approved}")]);
+        let audit = audit.0.lock().unwrap();
+        assert_eq!(audit.len(), 1);
+        assert!(!audit[0].contains("no-such-fixture"), "{audit:?}");
+        clear(key);
+    });
+}
+
+#[test]
+fn an_approval_for_process_input_does_not_cover_a_terminal_call() {
+    without_approval_env(|| {
+        let key = "gate:tools";
+        let (binding, _) = asking(key);
+        let backend = Recorder::running("bash");
+        let process = process_on(&backend).with_gateway_approval(binding.clone());
+        let terminal = TerminalHandler::new(backend.clone()).with_gateway_approval(binding);
+        assert!(send(&process, "submit", CONFIRM).is_err());
+        assert_eq!(approve(key, "alice"), Resolution::Resolved);
+
+        // The parameters the approval holds, sent as the model's own.
+        let forged = json!({
+            "action": "submit",
+            "session_id": "p1",
+            "command": format!("bash\n--- input ---\n{CONFIRM}"),
+        });
+        assert!(run(&terminal, forged).is_err());
+        assert!(backend.ran().is_empty());
+        send(&process, "submit", CONFIRM).unwrap();
+        assert_eq!(backend.ran(), [format!("{CONFIRM}\n")]);
+        clear(key);
+    });
+}
+
+#[test]
+fn input_that_may_be_a_password_is_refused_and_shown_to_nobody() {
+    without_approval_env(|| {
+        let key = "gate:password";
+        let (binding, shown) = asking(key);
+        for command in [
+            format!("ssh host '{CONFIRM} '"),
+            format!("su bob; {CONFIRM}"),
+            format!("passwd bob; {CONFIRM}"),
+        ] {
+            let params = json!({"command": command, "stdin_data": "hunter2\n"});
+            let backend = Arc::new(Recorder::default());
+            let audit = Arc::new(AuditSink::default());
+            let handler =
+                || TerminalHandler::new(backend.clone()).with_decision_sink(audit.clone());
+            for handler in [handler(), handler().with_gateway_approval(binding.clone())] {
+                let error = run(&handler, params.clone()).unwrap_err();
+                assert!(error.contains("shown to nobody"), "{error}");
+                assert!(error.contains(&command), "{error}");
+                assert!(!error.contains("hunter2"), "{error}");
+            }
+            assert!(backend.ran().is_empty(), "{command}");
+            assert!(audit.0.lock().unwrap().is_empty(), "{command}");
+        }
+
+        let backend = Recorder::running("sudo -i");
+        let handler = process_on(&backend).with_gateway_approval(binding);
+        let error = send(&handler, "submit", CONFIRM).unwrap_err();
+        assert!(error.contains("`sudo -i` may read a password"), "{error}");
+        assert!(!error.contains(CONFIRM), "{error}");
+        // A password that needs no approval is sent.
+        send(&handler, "submit", "hunter2").unwrap();
+        assert_eq!(backend.ran(), ["hunter2\n"]);
+        assert!(shown.lock().unwrap().is_empty());
+        clear(key);
+    });
+}
+
+#[test]
+fn plain_input_is_not_refused() {
+    without_approval_env(|| {
+        for (command, stdin) in [
+            ("./import $TARGET", "{\"a\":1}"),
+            ("./import $TARGET", "[Unit]\nDescription=x\n"),
+            ("pwsh", "[Console]::WriteLine(1)\n"),
+            ("bash", "cat > x.sh <<'EOF'\n#!/bin/sh\nls\nEOF\n"),
+            ("bash", "cat > x.html <<'EOF'\n<!DOCTYPE html>\nEOF\n"),
+        ] {
+            let backend = Arc::new(Recorder::default());
+            let handler = TerminalHandler::new(backend.clone());
+            run(&handler, json!({"command": command, "stdin_data": stdin})).unwrap();
+            assert_eq!(backend.ran(), [format!("{command}|{stdin}")]);
+        }
+        for command in ["pwsh", "./import $TARGET"] {
+            let backend = Arc::new(Recorder::default());
+            let handler = TerminalHandler::new(backend.clone());
+            for stdin in [DENIED.to_string(), format!("[x]; {DENIED}")] {
+                run(&handler, json!({"command": command, "stdin_data": stdin})).unwrap_err();
+            }
+            assert!(backend.ran().is_empty(), "{command}");
+        }
+    });
+}
+
+#[path = "command_gate_extra_tests.rs"]
+mod extra;
