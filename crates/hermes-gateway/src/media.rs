@@ -1434,6 +1434,27 @@ mod tests {
     }
 
     #[test]
+    fn canonicalize_or_absolute_and_allowed_roots_resolve() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let hermes_home = home.join(".reformed-agent");
+        let allowed = tmp.path().join("allowed");
+        std::fs::create_dir_all(&allowed).unwrap();
+        std::fs::create_dir_all(&hermes_home).unwrap();
+        let report = allowed.join("report.pdf");
+        std::fs::write(&report, b"%PDF-1.4").unwrap();
+        let canon = std::fs::canonicalize(&report).unwrap();
+        assert_eq!(canonicalize_or_absolute(&report), Some(canon.clone()));
+
+        let mut policy = test_media_policy(&home, &hermes_home, vec![allowed.clone()]);
+        policy.allowed_roots = vec![allowed];
+        assert_eq!(
+            validate_media_delivery_path_with_policy(&report.to_string_lossy(), &policy),
+            Some(canon)
+        );
+    }
+
+    #[test]
     fn media_delivery_normalizes_wrapped_absolute_safe_path() {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("home");

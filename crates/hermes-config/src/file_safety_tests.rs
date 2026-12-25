@@ -542,3 +542,11 @@ fn a_crowded_home_folder_does_not_close_every_read() {
     let homes = crate::paths::protected_agent_homes(&fx.home).unwrap();
     assert!(homes.contains(&earlier), "{homes:?}");
 }
+
+#[test]
+fn matches_any_base_handles_unix_and_windows_roots() {
+    assert!(matches_any_base("/etc/passwd", &["/".into()], false));
+    assert!(matches_any_base(r"c:\users\a", &[r"c:\".into()], true));
+    assert!(!matches_any_base("abc", &["ab".into()], true));
+    assert!(!matches_any_base("abc", &["ab".into()], false));
+}
