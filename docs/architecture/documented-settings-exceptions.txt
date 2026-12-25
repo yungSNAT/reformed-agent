@@ -111,9 +111,6 @@ wrong|website/docs/user-guide/messaging/bluebubbles.md|BLUEBUBBLES_SERVER_URL
 wrong|website/docs/user-guide/messaging/bluebubbles.md|BLUEBUBBLES_WEBHOOK_HOST
 wrong|website/docs/user-guide/messaging/bluebubbles.md|BLUEBUBBLES_WEBHOOK_PATH
 wrong|website/docs/user-guide/messaging/bluebubbles.md|BLUEBUBBLES_WEBHOOK_PORT
-wrong|website/docs/user-guide/messaging/dingtalk.md|DINGTALK_FREE_RESPONSE_CHATS
-wrong|website/docs/user-guide/messaging/dingtalk.md|DINGTALK_MENTION_PATTERNS
-wrong|website/docs/user-guide/messaging/dingtalk.md|DINGTALK_REQUIRE_MENTION
 wrong|website/docs/user-guide/messaging/email.md|EMAIL_IMAP_PORT
 wrong|website/docs/user-guide/messaging/email.md|EMAIL_POLL_INTERVAL
 wrong|website/docs/user-guide/messaging/email.md|EMAIL_SMTP_PORT
