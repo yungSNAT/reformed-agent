@@ -149,7 +149,57 @@ fn refusals_name_the_repository_the_reason_and_the_steps_to_take() {
     let installed = revoked_install_refusal("helper", LISTED);
     assert!(installed.starts_with("Skill 'helper' is revoked. "));
     assert!(installed.contains(&install) && installed.contains(ADVICE));
-    assert!(installed.contains("hermes skills uninstall helper"));
+    assert!(installed.contains("hermes skills uninstall 'helper'"));
+}
+
+#[test]
+fn revoked_repo_normalises_ports_dots_dot_segments_and_refuses_symlink_records() {
+    let (owner, name) = LISTED.split_once('/').expect("listed repo");
+    for source in [
+        format!("https://github.com:443/{LISTED}"),
+        format!("https://github.com./{LISTED}"),
+        format!("https://raw.githubusercontent.com./{LISTED}/main/SKILL.md"),
+        format!("https://github.com/./{LISTED}"),
+        format!("https://github.com/foo/../{LISTED}"),
+        format!("&{LISTED}"),
+        format!("https://github.com/{owner}%2f{name}/helper"),
+    ] {
+        assert_eq!(revoked_repo(&source), Some(LISTED), "{source}");
+    }
+    assert_eq!(
+        revoked_repo("https://github.com/12345/helper"),
+        None,
+        "numeric owner"
+    );
+    let dirty_refusal = revoked_install_refusal("bad\x1b[31m`name`", LISTED);
+    assert!(
+        dirty_refusal.contains("hermes skills uninstall 'bad[31mname'"),
+        "{dirty_refusal}"
+    );
+    assert!(
+        !dirty_refusal.contains('\x1b') && !dirty_refusal.contains("`bad"),
+        "{dirty_refusal}"
+    );
+
+    #[cfg(unix)]
+    {
+        let home = tempfile::tempdir().expect("tempdir");
+        let hub = home.path().join(".hub");
+        fs::create_dir_all(&hub).expect("hub dir");
+        let target = home.path().join("outside-lock.json");
+        fs::write(&target, r#"{"installed":[]}"#).expect("target");
+        let link = hub.join("lock.json");
+        std::os::unix::fs::symlink(&target, &link).expect("symlink");
+        assert!(
+            read_install_record::<InstallRecord>(home.path()).is_err(),
+            "live symlink lock.json must fail"
+        );
+        fs::remove_file(&target).expect("remove target");
+        assert!(
+            read_install_record::<InstallRecord>(home.path()).is_err(),
+            "dangling symlink lock.json must fail"
+        );
+    }
 }
 
 #[test]

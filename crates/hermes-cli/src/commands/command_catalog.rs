@@ -1126,7 +1126,7 @@ fn read_skills_hub_lock(skills_dir: &Path) -> Result<SkillsHubLockFile, AgentErr
         let folder = path.to_string_lossy().replace('\\', "/");
         let folder = folder.trim_start_matches("./").trim_end_matches('/');
         // An older record may lack the path; the skill is then in the folder with its name.
-        entry.install_path = if folder.is_empty() {
+        entry.install_path = if entry.install_path.trim().is_empty() {
             entry.name.clone()
         } else {
             folder.to_string()
@@ -1259,6 +1259,12 @@ fn collect_skill_files_recursive(
 
 /// The [`hash_skill_bundle`] of an installed skill, without the files that tools generated.
 fn hash_installed_skill_dir(skill_dir: &Path, listed: &[String]) -> Result<String, AgentError> {
+    if skill_dir.is_symlink() {
+        return Err(AgentError::Config(format!(
+            "Installed skill path is a symlink: {}",
+            skill_dir.display()
+        )));
+    }
     if !skill_dir.exists() {
         return Err(AgentError::Config(format!(
             "Installed skill path does not exist: {}",

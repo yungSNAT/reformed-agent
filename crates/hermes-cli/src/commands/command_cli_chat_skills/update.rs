@@ -38,21 +38,20 @@
             for entry in
                 skill_update::tracked_skills(lock.installed, name.as_deref(), replace_edits)?
             {
-                let local_dir = skills_dir.join(&entry.install_path);
-                let local_hash = hash_installed_skill_dir(&local_dir, &entry.files)
-                    .unwrap_or_else(|_| entry.content_hash.clone());
-
                 if let Some(reason) = skill_sources::installed_refusal(&entry) {
                     println!(
                         "{:28} {:14} {:14} {:16} skipped: {}",
                         entry.name,
                         entry.source,
-                        local_hash.chars().take(14).collect::<String>(),
+                        entry.content_hash.chars().take(14).collect::<String>(),
                         "-",
                         reason
                     );
                     continue;
                 }
+                let local_dir = skills_dir.join(&entry.install_path);
+                let local_hash = hash_installed_skill_dir(&local_dir, &entry.files)
+                    .unwrap_or_else(|_| entry.content_hash.clone());
 
                 match fetch_bundle_for_lock_entry(&client, &entry, &merged_taps).await {
                     Ok(files) => {

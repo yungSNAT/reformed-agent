@@ -511,13 +511,35 @@ fn reject_blocked_key_combo(keys: &str, macos: bool) -> Result<(), ToolError> {
         &["cmd", "option", "delete"][..],
         &["cmd", "ctrl", "q"][..],
         &["cmd", "shift", "q"][..],
-        &["cmd", "option", "shift", "q"][..],
         &["ctrl", "option", "delete"][..],
         &["option", "f4"][..],
     ];
     let compact = keys.replace([' ', '_'], "");
-    // `-` may stand between keys (`ctrl-alt-delete`) or inside a name (`back-space`).
-    let spellings = [compact.replace('-', "+"), compact.replace('-', "")];
+    // `-` may stand between keys (`ctrl-alt-delete`), inside a name (`back-space`), or both.
+    let per_token = compact
+        .split('+')
+        .flat_map(|token| {
+            let collapsed = token.replace('-', "");
+            if matches!(
+                collapsed.as_str(),
+                "backspace" | "forwarddelete" | "deleteforward" | "fwddelete"
+            ) {
+                vec![collapsed]
+            } else {
+                token
+                    .split('-')
+                    .filter(|part| !part.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("+");
+    let spellings = [
+        compact.replace('-', "+"),
+        compact.replace('-', ""),
+        per_token,
+    ];
     if spellings.iter().any(|spelling| {
         let parts = canonical_key_parts(spelling);
         let contains = |wanted: &[&str]| wanted.iter().all(|part| parts.iter().any(|p| p == part));
@@ -780,6 +802,8 @@ mod tests {
             "windows+opt+del",
             "win+⌥+Forward_Delete",
             "cmd+menu+back-space",
+            "ctrl-alt+back-space",
+            "cmd-shift+forward-delete",
             "cmd+shift+fwddelete",
             "cmd+shift+delete forward",
             "meta+shift+q",

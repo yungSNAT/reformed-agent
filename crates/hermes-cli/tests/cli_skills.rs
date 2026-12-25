@@ -295,10 +295,9 @@ fn skills_cli_uninstall_updates_only_the_matching_lock_and_audit_records() {
     let original = fs::read_to_string(&lock).unwrap();
     // Both inputs stay open and silent. The second is a terminal, but the question would not be
     // printed on one.
-    let silent_inputs = [
-        std::process::Stdio::piped(),
-        fs::File::open("/dev/ptmx").unwrap().into(),
-    ];
+    let mut silent_inputs = vec![std::process::Stdio::piped()];
+    #[cfg(target_os = "linux")]
+    silent_inputs.push(fs::File::open("/dev/ptmx").unwrap().into());
     for input in silent_inputs {
         let mut waiting = std::process::Command::new(cargo_bin!("reformed"))
             .args(["skills", "uninstall", "heron-notes"])

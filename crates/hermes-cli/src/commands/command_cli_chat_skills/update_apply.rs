@@ -62,6 +62,9 @@ pub(super) fn tracked_skills(
 /// that tools generated. Those the installed bundle `listed` come first, then the other files of
 /// the new version.
 fn differing_files(dir: &Path, new: &[(String, Bytes)], listed: &[String]) -> Vec<String> {
+    if dir.is_symlink() {
+        return vec!["<symlink>".to_string()];
+    }
     let mut local = Vec::new();
     let mut others = Vec::new();
     // After a read error the unread files count as different, which is what the list is for.
@@ -138,13 +141,16 @@ pub(super) async fn finish_updates(
                 .collect::<Vec<_>>()
                 .join(", ");
             if !left_out.is_empty() {
-                names.push_str(&format!(" and {} more", left_out.len()));
+                use std::fmt::Write;
+                let _ = write!(names, " and {} more", left_out.len());
             }
+            let safe_name = sanitize_display_text(name).replace(['\n', '\t'], " ");
+            let safe_install_path =
+                sanitize_display_text(&entry.install_path).replace(['\n', '\t'], " ");
             show(&format!(
-                "  - {name} kept, because {} holds files that you wrote or edited. {} file(s) differ from the new version: {names}\n    To install the update over everything in that folder, run `hermes skills update {} --force`.",
-                dir.display(),
+                "  - {safe_name} kept, because {} holds files that you wrote or edited. {} file(s) differ from the new version: {names}\n    To install the update over everything in that folder, run `hermes skills update {safe_install_path} --force`.",
+                sanitize_display_text(&dir.display().to_string()).replace(['\n', '\t'], " "),
                 differing.len(),
-                entry.install_path
             ));
             continue;
         }

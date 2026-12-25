@@ -511,7 +511,7 @@ fn check_staged_install_record(stage_root: &Path, skills_dir: &Path) -> Result<(
         if let Some(repo) = revoked_install(&entry.source, &entry.identifier, &entry.metadata) {
             return Err(AgentError::Config(format!(
                 "Nothing was imported, because the archive holds the revoked skill '{}'. {}",
-                entry.name,
+                sanitize_display_text(&entry.name).replace(['\n', '\t'], " "),
                 revoked_repo_refusal(repo)
             )));
         }

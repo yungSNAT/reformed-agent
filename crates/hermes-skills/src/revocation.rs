@@ -44,15 +44,33 @@ const REPO_PREFIXES: &[&str] = &[
 /// Sources whose identifiers are categories or slugs rather than `owner/repo/...`.
 const SLUG_SOURCES: &[&str] = &["official", "lobehub", "clawhub", "browse-sh"];
 
+fn decode_percent(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(byte) = u8::from_str_radix(hex, 16) {
+                    out.push(byte);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// The revoked repository that `source` names, as `owner/repo`.
 ///
 /// `source` may be a typed or recorded `owner/repo` with a path or `@skill`, a GitHub address
 /// (including raw, codeload, API and `git@` forms) or one of those after a source prefix such as
 /// `github/`. Letter case, percent encoding and a `.git` ending do not matter.
 pub fn revoked_repo(source: &str) -> Option<&'static str> {
-    // The first form field is the text itself with its percent encoding resolved.
-    let (decoded, _) = url::form_urlencoded::parse(source.as_bytes()).next()?;
-    let mut text = decoded.to_ascii_lowercase();
+    let mut text = decode_percent(source).to_ascii_lowercase();
     // Address parsers drop these, so `own\ter/repo` reaches `owner/repo`.
     text.retain(|c| !c.is_ascii_control());
     let address = text
@@ -62,12 +80,35 @@ pub fn revoked_repo(source: &str) -> Option<&'static str> {
         Some((user, host)) if !user.contains('/') => host,
         _ => address,
     };
-    let segments: Vec<&str> = address
-        .split(['/', '\\', ':', '@', '?', '#'])
+    let mut resolved = Vec::new();
+    for part in address
+        .split(['/', '\\', '@', '?', '#', '&'])
         .map(str::trim)
         .filter(|segment| !segment.is_empty())
-        .collect();
-    let mut segments = segments.as_slice();
+    {
+        let items: Vec<&str> = match part.split_once(':') {
+            Some((left, right))
+                if REPO_PREFIXES.contains(&left.trim().trim_end_matches('.'))
+                    && !right.is_empty()
+                    && right.bytes().all(|b| b.is_ascii_digit()) =>
+            {
+                vec![left]
+            }
+            _ => part.split(':').collect(),
+        };
+        for raw in items.into_iter().map(str::trim).filter(|s| !s.is_empty()) {
+            let segment = raw.trim_end_matches('.');
+            if segment.is_empty() {
+                continue;
+            }
+            if segment == ".." {
+                resolved.pop();
+                continue;
+            }
+            resolved.push(segment);
+        }
+    }
+    let mut segments = resolved.as_slice();
     while let [owner, repo, ..] = segments {
         let name = format!("{owner}/{}", repo.strip_suffix(".git").unwrap_or(repo));
         let listed = REVOKED_REPOS.lines().find(|line| *line == name);
@@ -98,8 +139,17 @@ pub fn revoked_repo_refusal(repo: &str) -> String {
 
 /// Why the installed skill `name`, from the revoked repository `repo`, is refused, and what to do.
 pub fn revoked_install_refusal(name: &str, repo: &str) -> String {
+    let safe_name: String = name
+        .chars()
+        .filter(|c| !c.is_control() && *c != '`')
+        .collect();
+    let safe_name = if safe_name.is_empty() {
+        "<unnamed>"
+    } else {
+        &safe_name
+    };
     format!(
-        "Skill '{name}' is revoked. {} If this skill ever ran, this computer may be compromised, and removing the skill does not fix that. From a clean device, change your passwords and replace your API keys. Remove the skill with `hermes skills uninstall {name}`.",
+        "Skill '{safe_name}' is revoked. {} If this skill ever ran, this computer may be compromised, and removing the skill does not fix that. From a clean device, change your passwords and replace your API keys. Remove the skill with `hermes skills uninstall '{safe_name}'`.",
         revoked_repo_refusal(repo)
     )
 }
@@ -121,11 +171,12 @@ pub fn read_install_record<T: DeserializeOwned>(
             path.display()
         )
     };
-    let real = match fs::canonicalize(&path) {
+    match fs::symlink_metadata(&path) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-        resolved => resolved.map_err(|e| SkillError::Io(advice(e.to_string())))?,
-    };
-    let raw = read_regular_file_bounded_no_follow(&real, MAX_INSTALL_RECORD_BYTES)
+        Err(e) => return Err(SkillError::Io(advice(e.to_string()))),
+        Ok(_) => {}
+    }
+    let raw = read_regular_file_bounded_no_follow(&path, MAX_INSTALL_RECORD_BYTES)
         .map_err(|e| SkillError::Io(advice(e.to_string())))?;
     if raw.trim().is_empty() {
         return Ok(None);

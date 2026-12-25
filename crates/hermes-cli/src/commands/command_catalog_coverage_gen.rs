@@ -370,6 +370,25 @@ fn reads_hub_lock_defaults_for_missing_and_legacy_files_and_reports_malformed_on
     }
     fs::write(state.join("lock.json"), "{").unwrap();
     assert!(read_skills_hub_lock(&skills).is_err());
+
+    let root_and_dot = r#"{"installed":[{"name":"evil","source":"github","identifier":"x/y","install_path":"/"},{"name":"dot","source":"github","identifier":"x/z","install_path":"./"}]}"#;
+    fs::write(state.join("lock.json"), root_and_dot).expect("write lock");
+    let lock = read_skills_hub_lock(&skills).expect("read lock");
+    assert_eq!(lock.installed[0].install_path, "", "root must not map to name");
+    assert_eq!(lock.installed[1].install_path, "", "dot must not map to name");
+
+    #[cfg(unix)]
+    {
+        let target = temp.path().join("outside-skill");
+        fs::create_dir_all(&target).expect("outside dir");
+        fs::write(target.join("SKILL.md"), "secret").expect("secret file");
+        let link = skills.join("linked-skill");
+        std::os::unix::fs::symlink(&target, &link).expect("symlink");
+        assert!(
+            hash_installed_skill_dir(&link, &[]).is_err(),
+            "top-level symlink must be refused"
+        );
+    }
 }
 
 include!("command_catalog_part2_coverage_gen.rs");
