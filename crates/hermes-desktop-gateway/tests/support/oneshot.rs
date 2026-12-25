@@ -100,6 +100,16 @@ pub async fn start_with(
     with_model: bool,
     write_timeout: Option<Duration>,
 ) -> (SocketAddr, Requests, tempfile::TempDir) {
+    start_as("mock", "mock-model", with_model, write_timeout).await
+}
+
+/// As [`start_with`], with the scripted model configured as `name` on `provider`.
+pub async fn start_as(
+    provider: &str,
+    name: &str,
+    with_model: bool,
+    write_timeout: Option<Duration>,
+) -> (SocketAddr, Requests, tempfile::TempDir) {
     let requests = Requests::default();
     let model_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let model_addr = model_listener.local_addr().unwrap();
@@ -110,16 +120,16 @@ pub async fn start_with(
 
     let home = tempfile::tempdir().unwrap();
     let model = if with_model {
-        "model:\n  default: mock-model\n  provider: mock\n"
+        format!("model:\n  default: {name}\n  provider: {provider}\n")
     } else {
-        ""
+        String::new()
     };
     std::fs::write(
         home.path().join("config.yaml"),
         format!(
-            "{model}providers:\n  mock:\n    api: http://{model_addr}/v1\n    name: Mock\n    \
+            "{model}providers:\n  {provider}:\n    api: http://{model_addr}/v1\n    name: Mock\n    \
              api_mode: chat_completions\n    key_env: DESKTOP_ONESHOT_TEST_KEY\n    \
-             models:\n      mock-model: {{}}\n"
+             models:\n      {name}: {{}}\n"
         ),
     )
     .unwrap();

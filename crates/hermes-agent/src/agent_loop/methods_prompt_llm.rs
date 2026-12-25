@@ -26,6 +26,18 @@ impl AgentLoop {
         pool.filter(|_| same_provider)
     }
 
+    /// The extra body for a route to `provider`. Reasoning turned off for the
+    /// primary provider stays with it: another provider may refuse the field.
+    fn extra_body_for_route(&self, provider: &str, mode: &ApiMode) -> Option<Value> {
+        use crate::provider_profiles::{drop_reasoning_off, normalize_runtime_provider_name};
+        let mut body = self.extra_body_for_api_mode(mode);
+        let (primary, _) = self.extract_provider_and_model(self.config.model.as_str());
+        if normalize_runtime_provider_name(&primary) != normalize_runtime_provider_name(provider) {
+            drop_reasoning_off(&mut body);
+        }
+        body
+    }
+
     /// Where one request goes: the turn's route when its provider builds,
     /// else the primary runtime with the primary's own model.
     fn attempt_runtime(&self, route: Option<&TurnRuntimeRoute>, model: &str) -> AttemptRuntime {
@@ -57,9 +69,9 @@ impl AgentLoop {
                     &runtime_provider_name,
                     model_name,
                 ),
+                extra_body: self.extra_body_for_route(&runtime_provider_name, mode),
                 provider_name: runtime_provider_name,
                 provider,
-                extra_body: self.extra_body_for_api_mode(mode),
                 primary_fallback: false,
             },
             Err(e) => {
@@ -788,13 +800,15 @@ impl AgentLoop {
                                                 .api_mode
                                                 .as_ref()
                                                 .unwrap_or(&self.config.api_mode);
+                                            let route_provider = rt
+                                                .provider
+                                                .as_deref()
+                                                .unwrap_or(provider_name.as_str());
                                             let extra_body_for_call =
-                                                self.extra_body_for_api_mode(mode);
+                                                self.extra_body_for_route(route_provider, mode);
                                             let pool = self.credential_pool_for_route(rt);
                                             self.build_runtime_provider(
-                                                rt.provider
-                                                    .as_deref()
-                                                    .unwrap_or(provider_name.as_str()),
+                                                route_provider,
                                                 &fallback_model_name,
                                                 rt.base_url.as_deref(),
                                                 rt.api_key_env.as_deref(),

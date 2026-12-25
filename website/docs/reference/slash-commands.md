@@ -69,7 +69,7 @@ Type `/` to open the completion menu. Type command names in lower case. You can 
 | `/fast` | Only prints a note and the current model. |
 | `/voice` | Only prints a note about voice mode. |
 | `/verbose` | Only prints a note about log detail. |
-| `/reasoning [status\|toggle\|on\|off\|full\|clamp\|set <level>]` | Shows or hides reasoning, or sets the effort to `minimal`, `low`, `medium`, `high`, `xhigh` or `auto`. With no argument it toggles the display. |
+| `/reasoning [status\|toggle\|on\|off\|full\|clamp\|set <level>]` | Shows or hides reasoning, or sets the effort to `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `auto`. `none` turns reasoning off where the model allows it. With no argument it toggles the display. |
 | `/timestamps [on\|off\|toggle\|status]` (alias: `/ts`) | Turns transcript times on or off and saves the choice. |
 | `/skin [<name>\|set <name>]` (alias: `/skins`) | Opens a picker, or switches the theme for this session. |
 | `/statusbar` (aliases: `/sb`, `/footer`, `/indicator`) | Only prints that the status bar is always on. `/statusbar battery` is the same as `/battery`. |
