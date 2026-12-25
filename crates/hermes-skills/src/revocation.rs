@@ -97,12 +97,15 @@ pub fn revoked_repo(source: &str) -> Option<&'static str> {
             _ => part.split(':').collect(),
         };
         for raw in items.into_iter().map(str::trim).filter(|s| !s.is_empty()) {
-            let segment = raw.trim_end_matches('.');
-            if segment.is_empty() {
+            if raw == ".." {
+                resolved.pop();
                 continue;
             }
-            if segment == ".." {
-                resolved.pop();
+            if raw == "." {
+                continue;
+            }
+            let segment = raw.trim_end_matches('.');
+            if segment.is_empty() {
                 continue;
             }
             resolved.push(segment);
