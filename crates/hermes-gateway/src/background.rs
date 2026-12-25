@@ -307,7 +307,18 @@ mod tests {
         assert!(mgr.cancel("chat", "cancelled"));
         // Cancelling an already-completed task returns false without overwriting status.
         assert!(!mgr.cancel("chat", "done"));
-        assert_eq!(mgr.get_status("chat", "done"), Some(TaskStatus::Completed));
+        // With negative retention, get_status prunes expired finished tasks immediately.
+        assert_eq!(mgr.get_status("chat", "done"), None);
+        let fresh = BackgroundTaskManager::with_retention(3, jiff::SignedDuration::from_secs(60));
+        fresh
+            .submit_with_id("kept".into(), "chat", "p".into())
+            .unwrap();
+        assert!(fresh.complete("kept", "ok".into()));
+        assert!(!fresh.cancel("chat", "kept"));
+        assert_eq!(
+            fresh.get_status("chat", "kept"),
+            Some(TaskStatus::Completed)
+        );
 
         // Submitting reuses an evicted id and clears expired finished tasks. A cancelled task
         // stays until its run ends.
