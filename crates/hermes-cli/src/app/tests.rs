@@ -981,8 +981,8 @@ mod tests {
 
         let saved: serde_json::Value =
             serde_json::from_slice(&std::fs::read(auth_file).unwrap()).unwrap();
-        assert_eq!(saved["access_token"], REFRESHED);
-        assert_eq!(saved["refresh_token"], "fixture-next-renewal");
+        assert!(saved["access_token"] == REFRESHED);
+        assert!(saved["refresh_token"] == "fixture-next-renewal");
 
         let aliases = ["HERMES_QWEN_OAUTH_API_KEY", "DASHSCOPE_API_KEY"];
         for alias in aliases {
@@ -1270,8 +1270,8 @@ mod tests {
         assert_eq!(std::env::var("NOUS_API_KEY").unwrap(), refreshed);
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
         let saved = crate::auth::read_nous_auth_state().unwrap().unwrap();
-        assert_eq!(saved.access_token, refreshed);
-        assert_eq!(saved.refresh_token.as_deref(), Some("fixture-next-renewal"));
+        assert!(saved.access_token == refreshed);
+        assert!(saved.refresh_token.as_deref() == Some("fixture-next-renewal"));
         assert!(events.try_recv().is_err());
 
         drop(app);
@@ -1317,11 +1317,8 @@ mod tests {
         );
         assert_eq!(std::env::var("NOUS_API_KEY").unwrap(), refreshed);
         let still_saved = crate::auth::read_nous_auth_state().unwrap().unwrap();
-        assert_eq!(still_saved.access_token, refreshed);
-        assert_eq!(
-            still_saved.refresh_token.as_deref(),
-            Some("fixture-next-renewal"),
-        );
+        assert!(still_saved.access_token == refreshed);
+        assert!(still_saved.refresh_token.as_deref() == Some("fixture-next-renewal"));
         assert!(events.try_recv().is_err());
         assert_eq!(server.received_requests().await.unwrap().len(), 5);
         server.verify().await;

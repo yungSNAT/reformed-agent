@@ -61,7 +61,7 @@ fn nous_runtime_api_key_prefers_agent_key() {
         agent_key_reused: None,
         agent_key_obtained_at: None,
     };
-    assert_eq!(state.runtime_api_key().as_deref(), Some("agent-key"));
+    assert!(state.runtime_api_key().as_deref() == Some("agent-key"));
 }
 
 #[test]
@@ -127,7 +127,7 @@ fn nous_invoke_jwt_selection_mirrors_access_token_to_agent_key_fields() {
         .expect("invoke jwt usable");
     set_nous_agent_key_from_invoke_jwt(&mut state);
 
-    assert_eq!(state.agent_key.as_deref(), Some(token.as_str()));
+    assert!(state.agent_key.as_deref() == Some(token.as_str()));
     assert_eq!(state.agent_key_id, None);
     assert_eq!(state.agent_key_reused, Some(false));
     let mirrored_expiry = state
@@ -235,7 +235,7 @@ async fn test_fresh_invoke_jwt_is_usable_when_the_local_clock_runs_ahead() {
     )
     .await
     .expect("fresh skewed-clock token must resolve");
-    assert_eq!(resolved.api_key, token);
+    assert!(resolved.api_key == token);
     let stored = read_nous_auth_state()
         .expect("read stored state")
         .expect("stored state");
@@ -702,8 +702,8 @@ async fn nous_device_login_polls_until_approved_and_keeps_the_requested_inferenc
     assert_eq!(state.inference_base_url, local_inference);
     assert_eq!(state.scope.as_deref(), Some("fixture-scope"));
     assert_eq!(state.token_type, "Bearer");
-    assert_eq!(state.refresh_token.as_deref(), Some("fixture-refresh"));
-    assert_eq!(state.runtime_api_key().as_deref(), Some(jwt.as_str()));
+    assert!(state.refresh_token.as_deref() == Some("fixture-refresh"));
+    assert!(state.runtime_api_key().as_deref() == Some(jwt.as_str()));
     assert_eq!(state.expires_at, state.agent_key_expires_at);
     assert!(state.expires_at.is_some());
     assert!(state.obtained_at_trusted);
@@ -750,11 +750,8 @@ async fn anthropic_oauth_exchanges_the_pasted_code_using_the_isolated_endpoint()
     })
     .await
     .expect("local OAuth exchange");
-    assert_eq!(state.access_token, "fixture-anthropic-access");
-    assert_eq!(
-        state.refresh_token.as_deref(),
-        Some("fixture-anthropic-refresh")
-    );
+    assert!(state.access_token == "fixture-anthropic-access");
+    assert!(state.refresh_token.as_deref() == Some("fixture-anthropic-refresh"));
     let after = jiff::Timestamp::now().as_millisecond();
     assert!((before + 600_000..=after + 600_000).contains(&state.expires_at_ms.unwrap()));
 
@@ -795,17 +792,14 @@ async fn resolve_nous_runtime_credentials_selects_invoke_jwt_without_mint() {
     )
     .await
     .expect("resolve nous runtime credentials");
-    assert_eq!(resolved.api_key, token);
+    assert!(resolved.api_key == token);
     assert_eq!(resolved.source, NOUS_AUTH_PATH_INVOKE_JWT);
     assert!(resolved.expires_in.unwrap_or_default() > 600);
 
     let saved = read_provider_auth_state("nous")
         .expect("read saved state")
         .expect("saved state");
-    assert_eq!(
-        saved.get("agent_key").and_then(Value::as_str),
-        Some(resolved.api_key.as_str())
-    );
+    assert!(saved.get("agent_key").and_then(Value::as_str) == Some(resolved.api_key.as_str()));
     assert!(
         saved.get("agent_key_id").is_none(),
         "invoke JWT path should not preserve legacy agent key id"
@@ -932,7 +926,7 @@ async fn codex_device_login_retries_pending_approval_and_exchanges_the_code() {
     .await
     .expect("device sign-in fixture timed out")
     .unwrap();
-    assert_eq!(resolved.tokens.access_token, issued);
+    assert!(resolved.tokens.access_token == issued);
     assert!(resolved.tokens.refresh_token.is_none());
     assert_eq!(resolved.tokens.expires_in, Some(3600));
     assert_eq!(resolved.base_url, DEFAULT_CODEX_BASE_URL);
@@ -1180,11 +1174,8 @@ fn discover_existing_openai_oauth_reads_env_path() {
         .expect("discover")
         .expect("imported");
     assert_eq!(imported.source_path, auth_path);
-    assert_eq!(imported.state.tokens.access_token, "openai-access");
-    assert_eq!(
-        imported.state.tokens.refresh_token.as_deref(),
-        Some("openai-refresh")
-    );
+    assert!(imported.state.tokens.access_token == "openai-access");
+    assert!(imported.state.tokens.refresh_token.as_deref() == Some("openai-refresh"));
     assert_eq!(imported.state.base_url, DEFAULT_CODEX_BASE_URL.to_string());
     assert_eq!(imported.state.auth_mode.as_deref(), Some("chatgpt"));
     assert!(
@@ -1227,11 +1218,8 @@ fn discover_existing_openai_codex_oauth_reads_env_path() {
         .expect("discover")
         .expect("imported");
     assert_eq!(imported.source_path, auth_path);
-    assert_eq!(imported.state.tokens.access_token, "codex-access");
-    assert_eq!(
-        imported.state.tokens.refresh_token.as_deref(),
-        Some("codex-refresh")
-    );
+    assert!(imported.state.tokens.access_token == "codex-access");
+    assert!(imported.state.tokens.refresh_token.as_deref() == Some("codex-refresh"));
     assert_eq!(imported.state.base_url, DEFAULT_CODEX_BASE_URL.to_string());
     assert_eq!(imported.state.auth_mode.as_deref(), Some("chatgpt"));
     std::env::remove_var("HERMES_OPENAI_CODEX_OAUTH_FILE");
@@ -1265,8 +1253,8 @@ fn discover_existing_anthropic_oauth_reads_claude_credentials_file() {
         .expect("imported");
     assert_eq!(imported.source_path, cred_path);
     assert_eq!(imported.source, "claude_code_credentials_file");
-    assert_eq!(imported.state.access_token, "ant-access");
-    assert_eq!(imported.state.refresh_token.as_deref(), Some("ant-refresh"));
+    assert!(imported.state.access_token == "ant-access");
+    assert!(imported.state.refresh_token.as_deref() == Some("ant-refresh"));
     assert_eq!(imported.state.expires_at_ms, Some(expires_at));
     std::env::remove_var("CLAUDE_CODE_CREDENTIALS_FILE");
 }
@@ -1287,11 +1275,8 @@ fn anthropic_oauth_keychain_payload_parses_valid_claude_code_entry() {
 
     assert_eq!(imported.source_path, anthropic_keychain_source_path());
     assert_eq!(imported.source, "macos_keychain");
-    assert_eq!(imported.state.access_token, "keychain-access");
-    assert_eq!(
-        imported.state.refresh_token.as_deref(),
-        Some("keychain-refresh")
-    );
+    assert!(imported.state.access_token == "keychain-access");
+    assert!(imported.state.refresh_token.as_deref() == Some("keychain-refresh"));
     assert_eq!(imported.state.expires_at_ms, Some(9_999_999_999_999));
 }
 
@@ -1344,7 +1329,7 @@ fn discover_existing_anthropic_oauth_prefers_keychain_over_json_file() {
         .expect("discover")
         .expect("imported");
 
-    assert_eq!(imported.state.access_token, "keychain-access");
+    assert!(imported.state.access_token == "keychain-access");
     assert_eq!(imported.source, "macos_keychain");
     std::env::remove_var("CLAUDE_CODE_CREDENTIALS_FILE");
 }
@@ -1382,15 +1367,9 @@ fn discover_existing_nous_oauth_reads_auth_store_provider_state() {
         .expect("discover")
         .expect("imported");
     assert_eq!(imported.source_path, auth_store);
-    assert_eq!(imported.state.access_token, "nous-access");
-    assert_eq!(
-        imported.state.refresh_token.as_deref(),
-        Some("nous-refresh")
-    );
-    assert_eq!(
-        imported.state.runtime_api_key().as_deref(),
-        Some("nous-agent-key")
-    );
+    assert!(imported.state.access_token == "nous-access");
+    assert!(imported.state.refresh_token.as_deref() == Some("nous-refresh"));
+    assert!(imported.state.runtime_api_key().as_deref() == Some("nous-agent-key"));
     std::env::remove_var("HERMES_AUTH_FILE");
 }
 
@@ -1605,7 +1584,7 @@ fn read_valid_nous_auth_state_accepts_refreshable_access_state() {
     let found = read_valid_nous_auth_state()
         .expect("read valid nous auth state")
         .expect("refreshable state should count as valid");
-    assert_eq!(found.refresh_token.as_deref(), Some("refresh"));
+    assert!(found.refresh_token.as_deref() == Some("refresh"));
 
     match prev_auth_file {
         Some(v) => std::env::set_var("HERMES_AUTH_FILE", v),
@@ -1737,10 +1716,7 @@ fn auth_store_write_respects_auth_file_override() {
     let saved = read_provider_auth_state("nous")
         .expect("read auth state")
         .expect("provider state");
-    assert_eq!(
-        saved.get("agent_key").and_then(Value::as_str),
-        Some("override-agent-key")
-    );
+    assert!(saved.get("agent_key").and_then(Value::as_str) == Some("override-agent-key"));
 
     match prev_auth_file {
         Some(v) => std::env::set_var("HERMES_AUTH_FILE", v),
@@ -1887,13 +1863,10 @@ async fn resolve_qwen_runtime_credentials_reads_qwen_cli_auth_file() {
         .await
         .expect("resolve");
     assert_eq!(resolved.provider, "qwen-oauth");
-    assert_eq!(resolved.api_key, "qwen-access-token");
+    assert!(resolved.api_key == "qwen-access-token");
     assert_eq!(resolved.base_url, "https://portal.qwen.ai/v1".to_string());
     assert_eq!(resolved.expires_at_ms, Some(expiry_date));
-    assert_eq!(
-        resolved.refresh_token.as_deref(),
-        Some("qwen-refresh-token")
-    );
+    assert!(resolved.refresh_token.as_deref() == Some("qwen-refresh-token"));
 
     std::env::remove_var("HERMES_QWEN_CLI_AUTH_FILE");
     std::env::remove_var("HERMES_QWEN_BASE_URL");
@@ -2097,7 +2070,7 @@ async fn nous_refresh_refuses_portal_inference_url_outside_allowlist() {
     )
     .await
     .expect("refresh nous runtime credentials");
-    assert_eq!(resolved.refresh_token.as_deref(), Some("refreshed"));
+    assert!(resolved.refresh_token.as_deref() == Some("refreshed"));
     assert_eq!(resolved.base_url, DEFAULT_NOUS_INFERENCE_URL);
     let saved = read_provider_auth_state("nous")
         .expect("read saved state")
@@ -2488,10 +2461,10 @@ fn codex_claude_and_qwen_files_register_their_tokens_for_masking() {
     let qwen_read = read_qwen_cli_tokens();
     std::env::remove_var("HERMES_QWEN_CLI_AUTH_FILE");
 
-    assert_eq!(codex_import.unwrap().state.tokens.access_token, codex);
-    assert_eq!(claude_import.unwrap().state.access_token, claude);
-    assert_eq!(flat_import.unwrap().state.access_token, claude_flat);
-    assert_eq!(qwen_read.unwrap().access_token, qwen);
+    assert!(codex_import.unwrap().state.tokens.access_token == codex);
+    assert!(claude_import.unwrap().state.access_token == claude);
+    assert!(flat_import.unwrap().state.access_token == claude_flat);
+    assert!(qwen_read.unwrap().access_token == qwen);
     for token in [&codex, &claude, &claude_flat, &qwen] {
         assert!(
             hermes_core::secret_values::find(token).is_some(),

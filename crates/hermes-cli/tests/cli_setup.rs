@@ -400,8 +400,8 @@ async fn quick_setup_saves_the_gemini_provider_and_keeps_the_key_out_of_config()
         .await
         .unwrap();
     let credential = store.get("google-gemini-cli").await.unwrap();
-    assert_eq!(credential.access_token, access);
-    assert_eq!(credential.refresh_token.as_deref(), Some(refresh));
+    assert!(credential.access_token == access);
+    assert!(credential.refresh_token.as_deref() == Some(refresh));
     let config_path = home.join("config.yaml");
     let config = hermes_config::load_user_config_file(&config_path).unwrap();
     assert!(config.model.unwrap().starts_with("google-gemini-cli:"));
@@ -520,7 +520,7 @@ async fn quick_setup_refreshes_imported_nous_credentials_and_saves_managed_tools
         assert_eq!(form.len(), 3);
         assert_eq!(form["grant_type"], "refresh_token");
         assert_eq!(form["client_id"], "setup-fixture-client");
-        assert_eq!(form["refresh_token"], initial_refresh);
+        assert!(form["refresh_token"] == initial_refresh);
         assert_eq!(
             requests
                 .iter()
@@ -982,10 +982,7 @@ async fn setup_preserves_the_local_key_source_and_accepts_a_qualified_model() {
             hermes_config::load_user_config_file(&sandbox.path().join("hermes/config.yaml"))
                 .expect("generated configuration");
         assert_eq!(config.model.as_deref(), Some(model));
-        assert_eq!(
-            config.llm_providers["ollama-local"].api_key.as_deref(),
-            expected_key
-        );
+        assert!(config.llm_providers["ollama-local"].api_key.as_deref() == expected_key);
     }
 }
 

@@ -185,7 +185,7 @@ async fn browserless_login_exchanges_the_callback_code_and_saves_credentials() {
         assert_eq!(creds.provider, "google-gemini-cli");
         assert_eq!(creds.base_url, DEFAULT_GEMINI_CLOUDCODE_BASE_URL);
         assert_eq!(creds.source, "google-oauth");
-        assert_eq!(creds.api_key, expected_access);
+        assert!(creds.api_key == expected_access);
         assert_eq!(creds.auth_file, gemini_cli_auth_path());
         assert_eq!(creds.email, None);
         assert_eq!(creds.project_id.as_deref(), Some("fixture-project"));

@@ -117,7 +117,7 @@ async fn credential_file_errors_status_and_cached_runtime_credentials() {
     assert!(status.logged_in);
     assert_eq!(status.auth_file, path);
     assert_eq!(status.source.as_deref(), Some("google-oauth"));
-    assert_eq!(status.api_key.as_deref(), Some("cached-access"));
+    assert!(status.api_key.as_deref() == Some("cached-access"));
     assert_eq!(status.expires_at_ms, Some(expiry));
     assert_eq!(status.email.as_deref(), Some("cache@example.test"));
     assert_eq!(status.project_id.as_deref(), Some("explicit-project"));
@@ -129,12 +129,12 @@ async fn credential_file_errors_status_and_cached_runtime_credentials() {
     assert_eq!(credentials.provider, "google-gemini-cli");
     assert_eq!(credentials.base_url, DEFAULT_GEMINI_CLOUDCODE_BASE_URL);
     assert_eq!(credentials.source, "google-oauth");
-    assert_eq!(credentials.api_key, "cached-access");
+    assert!(credentials.api_key == "cached-access");
     assert_eq!(credentials.auth_file, path);
     assert_eq!(credentials.expires_at_ms, Some(expiry));
     assert_eq!(credentials.email.as_deref(), Some("cache@example.test"));
     assert_eq!(credentials.project_id.as_deref(), Some("explicit-project"));
-    assert_eq!(credentials.refresh_token.as_deref(), Some("original"));
+    assert!(credentials.refresh_token.as_deref() == Some("original"));
 
     assert_auth_failure(
         resolve_gemini_oauth_runtime_credentials(true).await,
@@ -258,8 +258,8 @@ async fn refresh_uses_mock_endpoint_and_persists_updated_credentials() {
     let after = jiff::Timestamp::now().as_millisecond();
     let expiry = credentials.expires_at_ms.expect("refreshed expiration");
     assert!((before + 60_000..=after + 60_000).contains(&expiry));
-    assert_eq!(credentials.api_key, "new-access");
-    assert_eq!(credentials.refresh_token.as_deref(), Some("new-refresh"));
+    assert!(credentials.api_key == "new-access");
+    assert!(credentials.refresh_token.as_deref() == Some("new-refresh"));
     assert_eq!(credentials.project_id.as_deref(), Some("fixture-project"));
     assert_eq!(credentials.email.as_deref(), Some("refresh@example.test"));
     assert_eq!(credentials.auth_file, path);

@@ -162,14 +162,14 @@ async fn nous_refresh_saves_the_rotated_token_whatever_its_lifetime_field_holds(
             .await
             .unwrap_or_else(|e| panic!("case {case}: {e}"));
 
-        assert_eq!(state.refresh_token.as_deref(), Some(rotated.as_str()));
-        assert_eq!(state.access_token, format!("fixture-new-access-{case}"));
+        assert!(state.refresh_token.as_deref() == Some(rotated.as_str()));
+        assert!(state.access_token == format!("fixture-new-access-{case}"));
         assert_eq!(
             (state.expires_in, state.expires_at.as_deref()),
             (None, None),
             "case {case}"
         );
-        assert_eq!(saved_refresh_token(), Some(rotated));
+        assert!(saved_refresh_token() == Some(rotated));
     }
 
     let server = portal_answering(json!({
@@ -203,10 +203,7 @@ async fn nous_refresh_saves_the_rotated_token_before_a_bad_response_fails() {
         matches!(&result, Err(AgentError::AuthFailed(m)) if m.contains("missing access_token")),
         "{result:?}"
     );
-    assert_eq!(
-        saved_refresh_token().as_deref(),
-        Some("fixture-rotated-refresh")
-    );
+    assert!(saved_refresh_token().as_deref() == Some("fixture-rotated-refresh"));
 }
 
 // The save writes beside a linked store's target, so the probe must look there too.
@@ -244,10 +241,7 @@ async fn nous_refresh_saves_the_rotated_token_before_a_mistyped_field_fails() {
         matches!(&result, Err(AgentError::AuthFailed(m)) if m.contains("invalid Nous refresh response")),
         "{result:?}"
     );
-    assert_eq!(
-        saved_refresh_token().as_deref(),
-        Some("fixture-rotated-refresh")
-    );
+    assert!(saved_refresh_token().as_deref() == Some("fixture-rotated-refresh"));
 }
 
 fn add_provider(path: &Path, name: &str) -> Result<bool, AgentError> {
@@ -346,8 +340,8 @@ async fn nous_refresh_without_a_rotated_token_keeps_the_old_one_and_saves_nothin
         .await
         .unwrap();
 
-    assert_eq!(state.access_token, "fixture-new-access");
-    assert_eq!(state.refresh_token.as_deref(), Some("fixture-old-refresh"));
+    assert!(state.access_token == "fixture-new-access");
+    assert!(state.refresh_token.as_deref() == Some("fixture-old-refresh"));
     assert!(!tmp.path().join("auth.json").exists());
 }
 
@@ -384,10 +378,7 @@ async fn concurrent_nous_resolves_spend_one_refresh_token_once() {
 
     first.unwrap();
     second.unwrap();
-    assert_eq!(
-        saved_refresh_token().as_deref(),
-        Some("fixture-rotated-refresh")
-    );
+    assert!(saved_refresh_token().as_deref() == Some("fixture-rotated-refresh"));
 }
 
 #[tokio::test]
@@ -618,10 +609,7 @@ async fn unrelated_provider_save_does_not_wait_for_a_nous_http_refresh() {
         providers["openai-codex"]["token"].as_str(),
         Some("codex-kept")
     );
-    assert_eq!(
-        providers["nous"]["refresh_token"].as_str(),
-        Some("fixture-rotated-refresh")
-    );
+    assert!(providers["nous"]["refresh_token"].as_str() == Some("fixture-rotated-refresh"));
     assert!(clear_provider_auth_state("openai-codex").unwrap());
 }
 
@@ -660,10 +648,7 @@ async fn save_nous_waits_for_an_in_flight_nous_http_refresh_and_wins() {
     save_nous_auth_state_async(&newer).await.unwrap();
     refresh.await.unwrap().unwrap();
 
-    assert_eq!(
-        saved_refresh_token().as_deref(),
-        Some("fixture-newer-login-refresh")
-    );
+    assert!(saved_refresh_token().as_deref() == Some("fixture-newer-login-refresh"));
 }
 
 #[tokio::test]
@@ -723,10 +708,7 @@ fn async_nous_save_does_not_starve_a_single_blocking_thread_during_refresh() {
                 .expect("single blocking thread starved");
         saved.unwrap();
         refresh.await.unwrap().unwrap();
-        assert_eq!(
-            saved_refresh_token().as_deref(),
-            Some("fixture-single-pool-refresh")
-        );
+        assert!(saved_refresh_token().as_deref() == Some("fixture-single-pool-refresh"));
     });
 }
 

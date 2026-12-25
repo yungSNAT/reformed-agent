@@ -244,7 +244,7 @@ fn parse_refreshed_qwen_tokens_bounds_and_defaults_expiry() {
     let six_hours_ms = 6 * 60 * 60 * 1_000;
     let expiry = default_tok.expiry_date.expect("expiry");
     assert!(expiry >= before + six_hours_ms && expiry <= after + six_hours_ms);
-    assert_eq!(default_tok.refresh_token.as_deref(), Some("ref"));
+    assert!(default_tok.refresh_token.as_deref() == Some("ref"));
     assert_eq!(default_tok.token_type, base.token_type);
     assert_eq!(default_tok.resource_url, base.resource_url);
 }
@@ -342,15 +342,15 @@ async fn refresh_qwen_accepts_valid_json_end_to_end() {
     assert!(raw_req.contains("grant_type=refresh_token"));
     assert!(raw_req.contains("refresh_token=old-ref"));
     assert!(raw_req.contains("client_id=custom-client"));
-    assert_eq!(refreshed.access_token, "fresh-access");
-    assert_eq!(refreshed.refresh_token.as_deref(), Some("fresh-refresh"));
+    assert!(refreshed.access_token == "fresh-access");
+    assert!(refreshed.refresh_token.as_deref() == Some("fresh-refresh"));
     let expiry_ms = refreshed.expiry_date.expect("expiry_date");
     assert!(
         expiry_ms >= before_ms + 3_600_000 && expiry_ms <= after_ms + 3_600_000,
         "expiry_ms={expiry_ms}, before={before_ms}, after={after_ms}"
     );
     let persisted = read_qwen_cli_tokens().expect("persisted tokens");
-    assert_eq!(persisted.access_token, "fresh-access");
+    assert!(persisted.access_token == "fresh-access");
 }
 
 #[tokio::test]
@@ -369,7 +369,7 @@ async fn refresh_qwen_accepts_exact_max_bytes_and_rejects_max_plus_one() {
         .await
         .expect("exact 64 KiB body must succeed");
     let _ = exact_task.await;
-    assert_eq!(refreshed.access_token, "exact-cap-token");
+    assert!(refreshed.access_token == "exact-cap-token");
 
     let over_body = padded_qwen_token_json(MAX_QWEN_TOKEN_RESPONSE_BYTES + 1, "over-cap-token");
     let (over_url, _, over_task) = spawn_one_shot_server(http_json_200(&over_body)).await;
@@ -399,7 +399,7 @@ async fn refresh_qwen_handles_chunked_exact_cap_and_rejects_chunked_overflow() {
         .await
         .expect("chunked exact 64 KiB body must succeed");
     let _ = exact_task.await;
-    assert_eq!(refreshed.access_token, "chunked-exact-token");
+    assert!(refreshed.access_token == "chunked-exact-token");
 
     let mut overflow_chunks = vec![vec![b'a'; 16 * 1024]; 4];
     overflow_chunks.push(vec![b'b']);

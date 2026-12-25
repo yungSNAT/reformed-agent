@@ -212,11 +212,8 @@ async fn auth_verify_refreshes_a_fixture_credential_and_keeps_it_on_rejection() 
     assert!(verified.credential_present);
     let reopened = FileTokenStore::new(&credential_store).await.unwrap();
     let saved = reopened.get(provider).await.unwrap();
-    assert_eq!(saved.access_token, "fixture-updated-access");
-    assert_eq!(
-        saved.refresh_token.as_deref(),
-        Some("fixture-updated-renewal")
-    );
+    assert!(saved.access_token == "fixture-updated-access");
+    assert!(saved.refresh_token.as_deref() == Some("fixture-updated-renewal"));
     assert!(saved.expires_at.is_some());
     assert!(!saved.is_expired(60));
     run_auth_verify(
@@ -251,8 +248,8 @@ async fn auth_verify_refreshes_a_fixture_credential_and_keeps_it_on_rejection() 
         .get(provider)
         .await
         .unwrap();
-    assert_eq!(retained.access_token, expired.access_token);
-    assert_eq!(retained.refresh_token, expired.refresh_token);
+    assert!(retained.access_token == expired.access_token);
+    assert!(retained.refresh_token == expired.refresh_token);
     assert_eq!(retained.expires_at, expired.expires_at);
     assert_eq!(server.received_requests().await.unwrap().len(), 2);
 

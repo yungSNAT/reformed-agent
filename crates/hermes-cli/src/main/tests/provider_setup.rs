@@ -1709,12 +1709,9 @@
         let repaired = read_provider_auth_state("nous")
             .expect("read repaired state")
             .expect("repaired state");
-        assert_eq!(
-            repaired
+        assert!(repaired
                 .get("agent_key")
-                .and_then(serde_json::Value::as_str),
-            Some(oauth_token.as_str())
-        );
+                .and_then(serde_json::Value::as_str) == Some(oauth_token.as_str()));
 
         match previous_auth_file {
             Some(value) => std::env::set_var("HERMES_AUTH_FILE", value),
@@ -2065,7 +2062,7 @@
             .await
             .expect("fresh nous login");
         assert_eq!(saved_path, auth_path);
-        assert_eq!(resolved.refresh_token.as_deref(), Some("rt-fresh"));
+        assert!(resolved.refresh_token.as_deref() == Some("rt-fresh"));
     }
 
     #[test]

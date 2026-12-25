@@ -153,7 +153,7 @@ fn auth_pool_store_roundtrip_and_errors() {
     assert_eq!(entries.len(), 2);
     assert_eq!(entries[0].id, "id-a");
     assert_eq!(entries[0].last_error_code, Some(429));
-    assert_eq!(entries[1].access_token, "tok-id-b");
+    assert!(entries[1].access_token == "tok-id-b");
 
     std::fs::write(&path, "not json").unwrap();
     let err = load_auth_pool_store(&path).unwrap_err();

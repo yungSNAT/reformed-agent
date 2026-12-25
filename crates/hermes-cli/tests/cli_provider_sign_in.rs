@@ -304,14 +304,14 @@ async fn fresh_authorisation_persists_the_exchange_and_only_pools_an_explicit_ad
         run(&mut command, " fixture-code#fixture-state \n", true).await;
         let state = read_json(&home.join("state.json"));
         let saved = &state["providers"]["anthropic"];
-        assert_eq!(saved["access_token"], FIXTURE);
+        assert!(saved["access_token"] == FIXTURE);
         assert_eq!(saved["source"], "hermes_pkce");
         let pool = home.join("hermes/auth/pool.json");
         if action == "add" {
             let pool = read_json(&pool);
             let entries = pool["providers"]["anthropic"].as_array().unwrap();
             assert_eq!(entries.len(), 1);
-            assert_eq!(entries[0]["access_token"], FIXTURE);
+            assert!(entries[0]["access_token"] == FIXTURE);
             assert_eq!(entries[0]["source"], "hermes_pkce");
         } else {
             assert!(!pool.exists());
@@ -415,7 +415,7 @@ async fn prompted_secret_can_supply_a_pool_entry_without_echoing_the_value() {
     let pool = read_json(&home.join("hermes/auth/pool.json"));
     let entry = &pool["providers"]["openrouter"][0];
     assert_eq!(entry["auth_type"], "api_key");
-    assert_eq!(entry["access_token"], FIXTURE);
+    assert!(entry["access_token"] == FIXTURE);
 }
 
 #[cfg(target_os = "linux")]
