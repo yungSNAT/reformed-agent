@@ -846,6 +846,7 @@ impl LlmProvider for AnthropicProvider {
         if !resp.status().is_success() {
             let status = resp.status();
             let body_text = read_bounded_error_body(resp, MAX_ERROR_BODY_BYTES).await;
+            let body_text = mask_with(&body_text, &api_key);
             return Err(AgentError::LlmApi(format!(
                 "API error {status}: {body_text}"
             )));
@@ -931,7 +932,7 @@ impl LlmProvider for AnthropicProvider {
             provider.update_rate_limit(resp.headers());
             mark_if_rate_limited(provider.credential_pool.as_deref(), &api_key, resp.status(), resp.headers());
 
-            let mut events = match SseEvents::open(resp).await {
+            let mut events = match SseEvents::open(resp, &api_key).await {
                 Ok(events) => events,
                 Err(e) => {
                     yield Err(e);
