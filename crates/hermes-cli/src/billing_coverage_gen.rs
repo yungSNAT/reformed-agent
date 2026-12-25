@@ -341,6 +341,11 @@ async fn step_up_charge_missing_id_and_portal_env_override() {
 
     let granted_msg = run_billing_step_up().await.expect("step-up granted");
     assert!(granted_msg.contains("Billing permission granted"));
+    let saved = read_nous_auth_state()
+        .expect("read state")
+        .expect("saved state");
+    assert_eq!(saved.access_token, granted_jwt);
+    assert_eq!(saved.refresh_token.as_deref(), Some("ref-1"));
 
     let ungranted_msg = run_billing_step_up().await.expect("step-up ungranted");
     assert!(ungranted_msg.contains("billing:manage was not granted"));
