@@ -492,8 +492,6 @@ fn config_yaml_problem(path: &Path) -> Option<String> {
     };
     let (kind, location) = match serde_yaml::from_str::<serde_yaml::Value>(&text) {
         Err(e) => ("not valid YAML", e.location()),
-        // Empty or comment-only files load as defaults in `config_mapping`.
-        Ok(serde_yaml::Value::Null) => return None,
         // The loader's own error has no place: take it from the same fault in the raw text.
         Ok(_) => (
             "a setting is not valid",
