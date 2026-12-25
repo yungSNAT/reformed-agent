@@ -335,7 +335,7 @@ fn path_under_denied_prefix_for(
         .env_home
         .as_deref()
         .and_then(|home| canonicalize_or_absolute_for(home, windows))
-        .map(|home| file_safety::deny_key(&home, windows, fold_case));
+        .map(|home| file_safety::deny_key(&home, windows, false));
 
     for denied in media_delivery_denied_paths(policy) {
         let Some(resolved_denied) = canonicalize_or_absolute_for(&denied, windows) else {
@@ -348,8 +348,10 @@ fn path_under_denied_prefix_for(
         // Root-run gateways have $HOME=/root; the home tree itself can contain
         // legitimate deliverables, while credential subpaths remain separate
         // more-specific denylist entries. A home known only from the OS profile
-        // stays denied, as for a root service without $HOME.
-        if env_home.as_ref() == Some(&denied_key) {
+        // stays denied, as for a root service without $HOME. Compare exact case
+        // so case-sensitive volumes cannot exempt a distinct entry that folds
+        // to the same key, whilst preserving Windows drive and loopback mapping.
+        if env_home.as_ref() == Some(&file_safety::deny_key(&resolved_denied, windows, false)) {
             continue;
         }
         return true;
@@ -1431,6 +1433,51 @@ mod tests {
             canonicalize_or_absolute_for(win_path, /*windows=*/ false),
             Some(win_path.to_path_buf())
         );
+    }
+
+    #[test]
+    fn env_home_exemption_preserves_case_and_windows_drive_equivalence() {
+        let mut mac_policy = test_media_policy(
+            Path::new("/Volumes/CaseDisk/Agent"),
+            Path::new("/Volumes/CaseDisk/Agent/.reformed-agent"),
+            vec![],
+        );
+        mac_policy.env_home = Some(PathBuf::from("/Volumes/CaseDisk/Agent"));
+        mac_policy.denied_prefixes = vec![PathBuf::from("/Volumes/CaseDisk/agent")];
+        assert!(path_under_denied_prefix_for(
+            Path::new("/Volumes/CaseDisk/agent"),
+            &mac_policy,
+            false,
+            true,
+        ));
+        mac_policy.denied_prefixes = vec![PathBuf::from("/Volumes/CaseDisk/Agent")];
+        assert!(!path_under_denied_prefix_for(
+            Path::new("/Volumes/CaseDisk/Agent/report.pdf"),
+            &mac_policy,
+            false,
+            true,
+        ));
+
+        let mut win_policy = test_media_policy(
+            Path::new(r"C:\Users\Agent"),
+            Path::new(r"C:\Users\Agent\.reformed-agent"),
+            vec![],
+        );
+        win_policy.env_home = Some(PathBuf::from(r"C:\Users\Agent"));
+        win_policy.denied_prefixes = vec![PathBuf::from(r"\\localhost\C$\Users\Agent")];
+        assert!(!path_under_denied_prefix_for(
+            Path::new(r"C:\Users\Agent\report.pdf"),
+            &win_policy,
+            true,
+            true,
+        ));
+        win_policy.denied_prefixes = vec![PathBuf::from(r"\\localhost\C$\Users\Agent\.ssh")];
+        assert!(path_under_denied_prefix_for(
+            Path::new(r"C:\Users\Agent\.ssh\id_ed25519"),
+            &win_policy,
+            true,
+            true,
+        ));
     }
 
     #[test]

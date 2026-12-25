@@ -252,8 +252,18 @@ impl ReadSafetyGuard {
         fs: &mut dyn profiles::InstallFs,
     ) -> Result<(Vec<String>, Vec<String>), String> {
         let mut resolve_key = |path: &Path| {
-            resolve_checked_chain(path, windows, budget, fs, "protected base")
-                .map(|resolved| deny_key(&resolved, windows, fold_case))
+            resolve_checked_chain(path, windows, budget, fs, "protected base").and_then(
+                |resolved| {
+                    let key = deny_key(&resolved, windows, fold_case);
+                    if is_filesystem_root(&key, windows) {
+                        return Err(format!(
+                            "protected base resolved to a filesystem root: {}",
+                            resolved.display()
+                        ));
+                    }
+                    Ok(key)
+                },
+            )
         };
         let hub_bases = vec![resolve_key(&home_path(active, "skills/.hub"))?];
         let mut credential_bases =
@@ -456,17 +466,21 @@ fn read_block_error_in(
     ReadSafetyGuard::for_home(hermes_home, windows, fold_case).read_block_error(path)
 }
 
+fn is_filesystem_root(key: &str, windows: bool) -> bool {
+    let sep = if windows { '\\' } else { '/' };
+    let trimmed = key.trim_end_matches(sep);
+    trimmed.is_empty() || (windows && trimmed.len() == 2 && trimmed.as_bytes()[1] == b':')
+}
+
 /// Whether `target` equals a normalized base path or lies beneath it on a segment boundary.
 #[must_use]
 pub fn matches_any_base(target: &str, bases: &[String], windows: bool) -> bool {
     let sep = if windows { '\\' } else { '/' };
     bases.iter().any(|base| {
-        let trimmed = base.trim_end_matches(sep);
-        let is_root =
-            trimmed.is_empty() || (windows && trimmed.len() == 2 && trimmed.as_bytes()[1] == b':');
-        if is_root {
+        if is_filesystem_root(base, windows) {
             target.starts_with(base.as_str())
         } else {
+            let trimmed = base.trim_end_matches(sep);
             target == trimmed
                 || target
                     .strip_prefix(trimmed)

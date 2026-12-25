@@ -552,3 +552,18 @@ fn matches_any_base_handles_unix_and_windows_roots() {
     assert!(!matches_any_base("abc", &["ab".into()], true));
     assert!(!matches_any_base("abc", &["ab".into()], false));
 }
+
+#[cfg(unix)]
+#[test]
+fn protected_base_symlink_to_root_fails_closed() {
+    let fx = fixture();
+    std::os::unix::fs::symlink(Path::new("/"), fx.home.join(".env")).unwrap();
+    let guard = ReadSafetyGuard::for_home(&fx.home, false, false);
+    let err = guard
+        .read_block_error(&fx.outside.join("notes.md"))
+        .expect("root symlink must fail closed");
+    assert!(
+        err.contains("protected base resolved to a filesystem root"),
+        "unexpected error: {err}"
+    );
+}
