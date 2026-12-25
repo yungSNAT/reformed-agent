@@ -75,6 +75,22 @@ fn openai_reasoning_effort_for_level(effort: &str) -> &'static str {
     }
 }
 
+fn effective_reasoning_config(body: &serde_json::Value) -> Option<&serde_json::Value> {
+    body.get("reasoning_config")
+        .or_else(|| body.get("reasoning"))
+}
+
+fn target_reasoning_key(body_map: &serde_json::Map<String, serde_json::Value>) -> &'static str {
+    if body_map
+        .get("reasoning_config")
+        .is_some_and(serde_json::Value::is_object)
+    {
+        "reasoning_config"
+    } else {
+        "reasoning"
+    }
+}
+
 fn set_provider_reasoning_effort(cfg: &mut GatewayConfig, provider: &str, effort: Option<&str>) {
     let provider_key = resolve_provider_key(cfg, provider);
     let provider_cfg = cfg.llm_providers.entry(provider_key.clone()).or_default();
@@ -85,15 +101,24 @@ fn set_provider_reasoning_effort(cfg: &mut GatewayConfig, provider: &str, effort
         .and_then(|v| v.as_object().cloned())
         .unwrap_or_default();
 
-    // Any level but `none`, and `auto`, turn reasoning back on.
-    if let Some(reasoning_obj) = body_map
-        .get_mut("reasoning")
-        .and_then(|value| value.as_object_mut())
-        .filter(|obj| obj.get("enabled") == Some(&serde_json::Value::Bool(false)))
-    {
-        reasoning_obj.remove("enabled");
+    // Providers read `reasoning_config` before `reasoning`, so clear the off switch
+    // and any stale effort from both objects before applying the new setting.
+    for key in ["reasoning", "reasoning_config"] {
+        if let Some(obj) = body_map
+            .get_mut(key)
+            .and_then(|value| value.as_object_mut())
+        {
+            if obj.get("enabled") == Some(&serde_json::Value::Bool(false)) {
+                obj.remove("enabled");
+            }
+            obj.remove("effort");
+            if obj.is_empty() {
+                body_map.remove(key);
+            }
+        }
     }
 
+    let target_key = target_reasoning_key(&body_map);
     match effort {
         Some(level) if level != "none" => {
             // Keep request payloads OpenAI-compatible for Nous/OpenRouter/OpenAI routes:
@@ -101,7 +126,7 @@ fn set_provider_reasoning_effort(cfg: &mut GatewayConfig, provider: &str, effort
             // `reasoning_effort` which can trigger schema validation errors.
             body_map.remove("reasoning_effort");
             let mut reasoning_obj = body_map
-                .get("reasoning")
+                .get(target_key)
                 .and_then(|v| v.as_object().cloned())
                 .unwrap_or_default();
             // These providers' request profiles map each level onto their own scale.
@@ -118,7 +143,7 @@ fn set_provider_reasoning_effort(cfg: &mut GatewayConfig, provider: &str, effort
                 serde_json::Value::String(mapped_reasoning.to_string()),
             );
             body_map.insert(
-                "reasoning".to_string(),
+                target_key.to_string(),
                 serde_json::Value::Object(reasoning_obj),
             );
 
@@ -149,15 +174,6 @@ fn set_provider_reasoning_effort(cfg: &mut GatewayConfig, provider: &str, effort
         }
         _ => {
             body_map.remove("reasoning_effort");
-            if let Some(reasoning_obj) = body_map
-                .get_mut("reasoning")
-                .and_then(|value| value.as_object_mut())
-            {
-                reasoning_obj.remove("effort");
-                if reasoning_obj.is_empty() {
-                    body_map.remove("reasoning");
-                }
-            }
             body_map.remove("thinking_config");
             if let Some(google_obj) = body_map
                 .get_mut("google")
@@ -170,12 +186,12 @@ fn set_provider_reasoning_effort(cfg: &mut GatewayConfig, provider: &str, effort
             }
             if effort.is_some() {
                 let mut reasoning_obj = body_map
-                    .get("reasoning")
+                    .get(target_key)
                     .and_then(|v| v.as_object().cloned())
                     .unwrap_or_default();
                 reasoning_obj.insert("enabled".to_string(), serde_json::Value::Bool(false));
                 body_map.insert(
-                    "reasoning".to_string(),
+                    target_key.to_string(),
                     serde_json::Value::Object(reasoning_obj),
                 );
             }
@@ -195,7 +211,7 @@ fn provider_reasoning_effort(cfg: &GatewayConfig, provider: &str) -> Option<Stri
         .get(&provider_key)
         .and_then(|entry| entry.extra_body.as_ref())
         .and_then(|body| {
-            body.get("reasoning")
+            effective_reasoning_config(body)
                 .and_then(|value| value.get("effort"))
                 .and_then(|value| value.as_str())
                 .map(ToString::to_string)
@@ -226,7 +242,7 @@ fn reasoning_effort_status(cfg: &GatewayConfig, provider: &str, model: &str) -> 
     let stored_off = cfg
         .llm_providers
         .get(&resolve_provider_key(cfg, provider))
-        .and_then(|entry| entry.extra_body.as_ref()?.pointer("/reasoning/enabled"))
+        .and_then(|entry| effective_reasoning_config(entry.extra_body.as_ref()?)?.get("enabled"))
         == Some(&serde_json::Value::Bool(false));
     if stored_off && can_turn_reasoning_off(cfg, provider, model) {
         return "off (reasoning is turned off)".to_string();
@@ -410,6 +426,73 @@ mod reasoning_controls_unit_tests {
         assert!(cfg.llm_providers["openrouter"].extra_body.is_some());
     }
 
+    #[test]
+    fn reasoning_config_precedence_and_updates_match_provider_profiles() {
+        let mut cfg = GatewayConfig::default();
+        cfg.llm_providers.insert(
+            "deepseek".into(),
+            hermes_config::LlmProviderConfig {
+                api_key: Some("reasoning-fixture".into()),
+                extra_body: Some(serde_json::json!({
+                    "reasoning_config": {"effort": "high", "keep": true},
+                    "reasoning": {"enabled": false}
+                })),
+                ..Default::default()
+            },
+        );
+        // `reasoning_config` shadows `reasoning` in provider request profiles.
+        assert_eq!(
+            reasoning_effort_status(&cfg, "deepseek", "deepseek-v4-flash"),
+            "high"
+        );
+        set_provider_reasoning_effort(&mut cfg, "deepseek", Some("none"));
+        assert_eq!(
+            cfg.llm_providers["deepseek"].extra_body,
+            Some(serde_json::json!({
+                "reasoning_config": {"enabled": false, "keep": true}
+            }))
+        );
+        assert_eq!(
+            reasoning_effort_status(&cfg, "deepseek", "deepseek-v4-flash"),
+            "off (reasoning is turned off)"
+        );
+        set_provider_reasoning_effort(&mut cfg, "deepseek", Some("low"));
+        assert_eq!(
+            cfg.llm_providers["deepseek"].extra_body,
+            Some(serde_json::json!({
+                "reasoning_config": {"effort": "low", "keep": true}
+            }))
+        );
+        assert_eq!(
+            reasoning_effort_status(&cfg, "deepseek", "deepseek-v4-flash"),
+            "low"
+        );
+        set_provider_reasoning_effort(&mut cfg, "deepseek", None);
+        assert_eq!(
+            cfg.llm_providers["deepseek"].extra_body,
+            Some(serde_json::json!({
+                "reasoning_config": {"keep": true}
+            }))
+        );
+        assert_eq!(
+            reasoning_effort_status(&cfg, "deepseek", "deepseek-v4-flash"),
+            "auto"
+        );
+
+        // An empty `reasoning_config` is dropped so it cannot shadow `reasoning`.
+        cfg.llm_providers.get_mut("deepseek").unwrap().extra_body =
+            Some(serde_json::json!({"reasoning_config": {"effort": "high"}}));
+        set_provider_reasoning_effort(&mut cfg, "deepseek", Some("none"));
+        assert_eq!(
+            cfg.llm_providers["deepseek"].extra_body,
+            Some(serde_json::json!({"reasoning": {"enabled": false}}))
+        );
+        assert_eq!(
+            reasoning_effort_status(&cfg, "deepseek", "deepseek-v4-flash"),
+            "off (reasoning is turned off)"
+        );
+    }
+
     /// `/reasoning none` turns reasoning off where the provider can, a level or `auto` turns
     /// it back on, and a provider with no off setting is left as it was.
     #[tokio::test]
@@ -466,10 +549,16 @@ mod reasoning_controls_unit_tests {
             ("auto", serde_json::Value::Null),
         ] {
             let reply = run(&mut app, &["none"]);
-            assert!(reply.starts_with("Reasoning is off for provider `deepseek`"), "{reply}");
+            assert!(
+                reply.starts_with("Reasoning is off for provider `deepseek`"),
+                "{reply}"
+            );
             assert_eq!(sent(&app), off);
             let status = run(&mut app, &["status"]);
-            assert!(status.contains("- effort: off (reasoning is turned off)"), "{status}");
+            assert!(
+                status.contains("- effort: off (reasoning is turned off)"),
+                "{status}"
+            );
             run(&mut app, &["set", back_on]);
             assert_eq!(sent(&app), stored);
         }
@@ -490,13 +579,18 @@ mod reasoning_controls_unit_tests {
         // MiniMax's default address takes the switch for M3.
         app.try_switch_model("minimax:MiniMax-M3").unwrap();
         let reply = run(&mut app, &["none"]);
-        assert!(reply.starts_with("Reasoning is off for provider `minimax`"), "{reply}");
+        assert!(
+            reply.starts_with("Reasoning is off for provider `minimax`"),
+            "{reply}"
+        );
         assert_eq!(sent(&app), off);
 
         // Off stored for one model is not claimed for another that always reasons.
-        app.try_switch_model("openrouter:deepseek/deepseek-v4-pro").unwrap();
+        app.try_switch_model("openrouter:deepseek/deepseek-v4-pro")
+            .unwrap();
         assert!(run(&mut app, &["none"]).contains("OpenRouter refuses this for models"));
-        app.try_switch_model("openrouter:google/gemini-3.5-flash").unwrap();
+        app.try_switch_model("openrouter:google/gemini-3.5-flash")
+            .unwrap();
         assert!(run(&mut app, &["status"]).contains("- effort: auto"));
     }
 
