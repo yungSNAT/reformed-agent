@@ -596,7 +596,7 @@ async fn resolve_nous_catalog_endpoint_and_token() -> Option<(String, String)> {
 async fn fetch_nous_live_models() -> Vec<String> {
     // Tests list every provider, so a developer's saved sign-in must stay unread.
     #[cfg(test)]
-    if crate::login_home().is_none_or(|home| !home.starts_with(std::env::temp_dir())) {
+    if crate::account_home().is_none_or(|home| !home.starts_with(std::env::temp_dir())) {
         return Vec::new();
     }
     let Some((base_url, token)) = resolve_nous_catalog_endpoint_and_token().await else {

@@ -795,7 +795,7 @@ mod tests {
             std::env::set_var(key, concat!("fixture", "-only"));
         }
         let _env = ScopedCatalogEnv::new(tmp.path());
-        assert_eq!(crate::login_home().as_deref(), Some(tmp.path()));
+        assert_eq!(crate::account_home().as_deref(), Some(tmp.path()));
         for provider in curated_provider_slugs() {
             assert_eq!(
                 super::openai_compatible_catalog_credentials(provider),
