@@ -15,6 +15,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::os::windows::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
+use crate::checklist::sanitize_display_text;
 use flate2::read::GzDecoder;
 use hermes_core::AgentError;
 use hermes_skills::{revoked_install, revoked_repo_refusal};
