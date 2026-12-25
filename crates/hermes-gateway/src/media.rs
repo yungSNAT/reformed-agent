@@ -1593,11 +1593,31 @@ mod tests {
         std::os::unix::fs::symlink(&ssh_dir, &safe_parent).unwrap();
         std::os::unix::fs::symlink(&allowed_report, &ssh_note).unwrap();
         let via_safe_parent = safe_parent.join("note.txt");
+        // Non-is_protected_file denied dir exercises the denied-prefix `||` check on both sides.
+        let docker_dir = home.join(".docker");
+        let other_dir = tmp.path().join("other");
+        std::fs::create_dir_all(&docker_dir).unwrap();
+        std::fs::create_dir_all(&other_dir).unwrap();
+        let docker_note = docker_dir.join("note.txt");
+        let outside_report = other_dir.join("report.pdf");
+        std::fs::write(&docker_note, b"fixture").unwrap();
+        std::fs::write(&outside_report, b"%PDF-1.4").unwrap();
+        let docker_to_outside = docker_dir.join("report.pdf");
+        let outside_to_docker = other_dir.join("to_docker.txt");
+        std::os::unix::fs::symlink(&outside_report, &docker_to_outside).unwrap();
+        std::os::unix::fs::symlink(&docker_note, &outside_to_docker).unwrap();
 
         let mut policy = test_media_policy(&home, &hermes_home, vec![home.clone()]);
         policy.allowed_roots = vec![allowed];
 
-        for blocked in [&outside_link, &allowed_link, &named_link, &via_safe_parent] {
+        for blocked in [
+            &outside_link,
+            &allowed_link,
+            &named_link,
+            &via_safe_parent,
+            &docker_to_outside,
+            &outside_to_docker,
+        ] {
             assert!(
                 validate_media_delivery_path_with_policy(&blocked.to_string_lossy(), &policy)
                     .is_none(),
@@ -1605,6 +1625,10 @@ mod tests {
                 blocked.display()
             );
         }
+        assert_eq!(
+            validate_media_delivery_path_with_policy(&outside_report.to_string_lossy(), &policy),
+            Some(std::fs::canonicalize(&outside_report).unwrap())
+        );
     }
 
     #[test]
