@@ -1399,6 +1399,10 @@ mod tests {
             .await
             .unwrap();
         assert!(result.contains("Successfully wrote"));
+        assert!(handler
+            .execute(json!({"path": "~nobody/test.txt", "content": "hello"}))
+            .await
+            .is_err());
     }
 
     #[tokio::test]

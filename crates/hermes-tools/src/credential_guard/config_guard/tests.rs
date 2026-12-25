@@ -196,6 +196,10 @@ fn detects_active_profile_parent_and_hard_links() {
         Path::new("/r/sub/config.yaml"),
         Path::new("/r")
     ));
+    assert!(!matches_profile_parent_config(
+        Path::new("/p/a/sub/config.yaml"),
+        Path::new("/p")
+    ));
     let rel_homes = collect_agent_homes(None, Some(Path::new("profiles/a"))).expect("homes");
     assert!(!rel_homes.roots.contains(&PathBuf::from("")));
     let inspect_err =
@@ -220,6 +224,10 @@ fn config_key_for_folds_windows_aliases_and_keeps_unix_keys() {
     }
     let dot_only = config_key_for(Path::new(r"C:\u\..."), true);
     assert!(dot_only.to_string_lossy().ends_with("..."));
+    assert_eq!(
+        config_key_for(Path::new("/a/b/config.yaml."), true),
+        PathBuf::from("/a/b/config.yaml")
+    );
     let unix = config_key_for(Path::new("/tmp/Config.yaml."), false);
     assert_eq!(unix, store_key(Path::new("/tmp/Config.yaml.")));
 }

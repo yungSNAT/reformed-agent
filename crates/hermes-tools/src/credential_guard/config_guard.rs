@@ -57,11 +57,10 @@ fn config_key_for(path: &Path, windows: bool) -> PathBuf {
             )
         })
         .unwrap_or(&text);
-    let normalized = if cfg!(windows) {
-        PathBuf::from(stripped)
-    } else {
-        PathBuf::from(stripped.replace('\\', "/"))
-    };
+    #[cfg(windows)]
+    let normalized = PathBuf::from(stripped);
+    #[cfg(not(windows))]
+    let normalized = PathBuf::from(stripped.replace('\\', "/"));
     store_key(&normalized)
         .components()
         .map(|component| match component {
