@@ -28,13 +28,14 @@ fn bf16_catalog_credentials_validate_env_overrides() {
         ))
     );
 
-    std::env::set_var("BF16_BASE_URL", " https://1.0.0.1/v1 ");
+    std::env::set_var("BF16_BASE_URL", "https://1.0.0.1/v1");
     assert_eq!(
         openai_compatible_catalog_credentials("bf16"),
         Some(("https://1.0.0.1/v1".to_string(), "bf16-token".to_string()))
     );
 
     for bad_url in [
+        " https://1.0.0.1/v1 ",
         "http://1.1.1.1/v1",
         "https://127.0.0.1/v1",
         "https://169.254.169.254/v1",
@@ -52,23 +53,12 @@ fn bf16_catalog_credentials_validate_env_overrides() {
 
 #[test]
 fn bf16_catalog_request_omits_query_and_preserves_colon_bearing_ids() {
-    let req = openai_compatible_catalog_request("bf16", "https://api.bf16.ai/v1/", Some(" tok "))
-        .build()
-        .expect("request");
-    assert_eq!(req.url().as_str(), "https://api.bf16.ai/v1/models");
     assert_eq!(
-        req.headers()
-            .get("authorization")
-            .and_then(|v| v.to_str().ok()),
-        Some("Bearer tok")
+        openai_compatible_models_url("bf16", "https://api.bf16.ai/v1/"),
+        "https://api.bf16.ai/v1/models"
     );
-    assert!(req.headers().get("user-agent").is_none());
-
-    let deepinfra = openai_compatible_catalog_request("deepinfra", "https://1.1.1.1/v1", None)
-        .build()
-        .expect("request");
     assert_eq!(
-        deepinfra.url().as_str(),
+        openai_compatible_models_url("deepinfra", "https://1.1.1.1/v1"),
         "https://1.1.1.1/v1/models?output_modalities=all"
     );
 
@@ -107,23 +97,23 @@ async fn catalog_http_client_refuses_redirects() {
     Mock::given(method("GET"))
         .and(path("/redirected"))
         .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(json!({"data": [{"id": "redirected-model"}]})),
+            ResponseTemplate::new(200).set_body_json(json!({"data": [{"id": "redirected-model"}]})),
         )
         .expect(0)
         .mount(&server)
         .await;
 
-    let request = openai_compatible_catalog_request("bf16", &server.uri(), Some("bf16-secret"));
-    let models = fetch_model_catalog_ids("bf16", request).await;
+    let models =
+        fetch_openai_compatible_live_models("bf16", &server.uri(), Some("bf16-secret")).await;
     assert!(models.is_empty(), "3xx redirects must not be followed");
     server.verify().await;
 }
 
 #[tokio::test]
 async fn catalog_http_client_times_out_on_stalled_endpoint() {
-    assert!(CATALOG_HTTP_TIMEOUT <= Duration::from_secs(15));
-    assert!(CATALOG_HTTP_CONNECT_TIMEOUT <= CATALOG_HTTP_TIMEOUT);
+    let mut policy = live_catalog_http_policy();
+    assert!(policy.total_timeout <= Duration::from_secs(15));
+    assert!(policy.connect_timeout <= policy.total_timeout);
 
     let server = MockServer::start().await;
     Mock::given(method("GET"))
@@ -136,16 +126,12 @@ async fn catalog_http_client_times_out_on_stalled_endpoint() {
         .mount(&server)
         .await;
 
-    let client = build_catalog_http_client(Duration::from_millis(120)).expect("bounded client");
-    let request = openai_compatible_catalog_request_with_client(
-        &client,
-        "bf16",
-        &server.uri(),
-        Some("bf16-secret"),
-    );
+    policy.total_timeout = Duration::from_millis(120);
+    policy.connect_timeout = policy.total_timeout;
+    let endpoint = openai_compatible_models_endpoint("bf16", &server.uri()).unwrap();
     let models = tokio::time::timeout(
         Duration::from_secs(2),
-        fetch_model_catalog_ids("bf16", request),
+        fetch_model_catalog_ids_with_policy("bf16", &endpoint, Some("bf16-secret"), &policy),
     )
     .await
     .expect("catalog fetch should respect bounded timeout");
@@ -178,6 +164,9 @@ fn configured_catalog_url_policy_enforces_https_and_exempts_local_or_loopback() 
         "http://127.0.0.1:11434/v1",
         "https://127.0.0.1:11434/v1",
         "http://localhost:11434/v1",
+        "http://localhost.:11434/v1",
+        "http://ollama:11434/v1",
+        "http://host.docker.internal:11434/v1",
         "http://[::1]:11434/v1",
         "http://[::ffff:127.0.0.1]:11434/v1",
         "http://192.168.1.50:11434/v1",
@@ -190,22 +179,38 @@ fn configured_catalog_url_policy_enforces_https_and_exempts_local_or_loopback() 
             is_safe_configured_catalog_base_url("ollama-local", allowed_local),
             "ollama-local should accept {allowed_local}"
         );
+        let endpoint = openai_compatible_models_endpoint("ollama-local", allowed_local).unwrap();
+        assert!(endpoint
+            .as_str()
+            .ends_with("/v1/models?output_modalities=all"));
     }
     for blocked_local in [
         "http://169.254.169.254/v1",
         "http://[fd00:ec2::254]/v1",
         "https://metadata.google.internal/v1",
         "http://ollama.example:11434/v1",
+        "http://host.docker.internal.example:11434/v1",
+        "http://localhost..:11434/v1",
         "http://local:11434/v1",
         "ftp://127.0.0.1:11434/v1",
         "ftp://192.168.1.50:11434/v1",
+        "http://192.168.1.50:11434/v1 ",
+        "http://192.168.1.50:11434/v1?key=bad",
+        "http://192.168.1.50:11434/v1#frag",
+        "http://name@192.168.1.50/v1",
+        "http://0xc0a80132/v1",
         "not-a-url",
     ] {
         assert!(
             !is_safe_configured_catalog_base_url("ollama-local", blocked_local),
             "ollama-local must reject {blocked_local}"
         );
+        assert!(openai_compatible_models_endpoint("ollama-local", blocked_local).is_err());
     }
+    let lan = "http://192.168.1.50:11434/v1";
+    assert!(crate::auth_http::validate_http_url(lan, false).is_err());
+    assert!(openai_compatible_models_endpoint("bf16", lan).is_err());
+    assert!(openai_compatible_models_endpoint("custom-gw", lan).is_err());
 
     assert!(is_safe_configured_catalog_base_url(
         "custom-gw",
@@ -215,6 +220,22 @@ fn configured_catalog_url_policy_enforces_https_and_exempts_local_or_loopback() 
         "custom-gw",
         "https://1.1.1.1/v1"
     ));
+    for loopback in [
+        "http://127.0.0.2:8080/v1",
+        "http://127.1:8080/v1",
+        "http://localhost.:8080/v1",
+        "http://[::ffff:127.0.0.1]:8080/v1",
+    ] {
+        assert!(is_safe_configured_catalog_base_url("custom-gw", loopback));
+        assert!(openai_compatible_models_endpoint("custom-gw", loopback).is_ok());
+        for hosted in ["bf16", "huggingface"] {
+            assert!(!is_safe_configured_catalog_base_url(hosted, loopback));
+            assert!(openai_compatible_models_endpoint(hosted, loopback).is_err());
+        }
+    }
+    let padded = " http://127.0.0.1:8080/v1";
+    assert!(!is_safe_configured_catalog_base_url("custom-gw", padded));
+    assert!(openai_compatible_models_endpoint("custom-gw", padded).is_err());
     assert!(!is_safe_configured_catalog_base_url(
         "custom-gw",
         "http://1.1.1.1/v1"
@@ -233,16 +254,13 @@ fn configured_catalog_url_policy_enforces_https_and_exempts_local_or_loopback() 
 async fn provider_model_ids_for_config_rejects_unsafe_bf16_override_without_probing() {
     let _lock = test_env_lock::lock_async().await;
     let tmp = tempfile::tempdir().expect("tempdir");
-    let _env = test_env_lock::EnvGuard::capture(&[
-        "HERMES_HOME",
-        "BF16_API_KEY",
-        "BF16_BASE_URL",
-    ]);
+    let _env = test_env_lock::EnvGuard::capture(&["HERMES_HOME", "BF16_API_KEY", "BF16_BASE_URL"]);
     std::env::set_var("HERMES_HOME", tmp.path());
     std::env::remove_var("BF16_API_KEY");
     std::env::remove_var("BF16_BASE_URL");
 
     for bad_url in [
+        " https://1.0.0.1/v1 ",
         "http://1.1.1.1/v1",
         "https://127.0.0.1/v1",
         "https://169.254.169.254/v1",
@@ -259,15 +277,12 @@ async fn provider_model_ids_for_config_rejects_unsafe_bf16_override_without_prob
         );
         let probed = Arc::new(AtomicBool::new(false));
         let probed_flag = Arc::clone(&probed);
-        let models = provider_model_ids_for_config_with_probe(
-            "bf16",
-            &cfg,
-            move |_provider, _url, _key| {
+        let models =
+            provider_model_ids_for_config_with_probe("bf16", &cfg, move |_provider, _url, _key| {
                 probed_flag.store(true, Ordering::SeqCst);
                 async { vec!["should-not-probe".to_string()] }
-            },
-        )
-        .await;
+            })
+            .await;
         assert!(
             !probed.load(Ordering::SeqCst),
             "unsafe override {bad_url} must not be probed"
@@ -337,11 +352,12 @@ async fn provider_model_ids_for_config_respects_reka_replace_local_and_custom_lo
         },
     );
 
-    let reka = provider_model_ids_for_config_with_probe("reka", &cfg, |provider, _, _| async move {
-        assert_eq!(provider, "reka");
-        vec!["reka-live".to_string()]
-    })
-    .await;
+    let reka =
+        provider_model_ids_for_config_with_probe("reka", &cfg, |provider, _, _| async move {
+            assert_eq!(provider, "reka");
+            vec!["reka-live".to_string()]
+        })
+        .await;
     assert_eq!(reka, vec!["reka-live".to_string()]);
 
     let ollama = provider_model_ids_for_config_with_probe(
@@ -356,15 +372,12 @@ async fn provider_model_ids_for_config_respects_reka_replace_local_and_custom_lo
     assert_eq!(ollama.first().map(String::as_str), Some("custom-local:7b"));
     assert!(ollama.contains(&"qwen3:14b".to_string()));
 
-    let custom = provider_model_ids_for_config_with_probe(
-        "custom-gw",
-        &cfg,
-        |provider, _, _| async move {
+    let custom =
+        provider_model_ids_for_config_with_probe("custom-gw", &cfg, |provider, _, _| async move {
             assert_eq!(provider, "custom-gw");
             vec!["gw-model".to_string()]
-        },
-    )
-    .await;
+        })
+        .await;
     assert_eq!(custom, vec!["gw-model".to_string()]);
 }
 
@@ -394,4 +407,63 @@ async fn provider_model_ids_for_config_maps_nous_api_to_nous_catalog() {
     .await;
 
     assert_eq!(models.first().map(String::as_str), Some("nous-live-model"));
+}
+
+#[tokio::test]
+async fn local_override_models_endpoint_pins_resolved_addrs_and_blocks_metadata() {
+    use crate::auth_http::AuthHttpError;
+    use std::net::SocketAddr;
+
+    let localhost = local_override_models_endpoint("http://localhost:11434/v1")
+        .await
+        .unwrap();
+    assert!(localhost.pinned_addrs().is_empty());
+    assert_eq!(localhost.pinned_localhost_port(), Some(11434));
+    let literal = local_override_models_endpoint_with(
+        "http://127.0.0.1:11434/v1",
+        |_, _| async { panic!("IP literal must not trigger DNS lookup") },
+    )
+    .await
+    .unwrap();
+    assert!(literal.pinned_addrs().is_empty());
+
+    assert!(matches!(
+        local_override_models_endpoint("http://nonexistent.invalid:11434/v1").await,
+        Err(AuthHttpError::InvalidUrl(_))
+    ));
+
+    let lan: SocketAddr = "10.0.0.5:11434".parse().unwrap();
+    let pinned = local_override_models_endpoint_with(
+        "http://lan.example:11434/v1",
+        |_host, port| async move {
+            assert_eq!(port, 11434);
+            Ok(vec![lan])
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(pinned.pinned_addrs(), &[lan]);
+
+    assert!(matches!(
+        local_override_models_endpoint_with("http://lan.example:11434/v1", |_, _| async {
+            Ok(Vec::new())
+        })
+        .await,
+        Err(AuthHttpError::InvalidUrl(_))
+    ));
+    let meta: SocketAddr = "169.254.169.254:80".parse().unwrap();
+    assert!(matches!(
+        local_override_models_endpoint_with("http://lan.example:11434/v1", move |_, _| async move {
+            Ok(vec![meta])
+        })
+        .await,
+        Err(AuthHttpError::InvalidUrl(_))
+    ));
+    assert!(matches!(
+        local_override_models_endpoint_with("http://lan.example:11434/v1", |_, _| async {
+            Err(std::io::Error::other("dns fail"))
+        })
+        .await,
+        Err(AuthHttpError::InvalidUrl(_))
+    ));
 }

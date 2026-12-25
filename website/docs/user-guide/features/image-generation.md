@@ -127,16 +127,6 @@ If upscaling fails (network issue, rate limit), the original image is returned a
 4. **Upscaling** — runs only if the model's metadata has `upscale: True`.
 5. **Delivery** — final image URL returned to the agent, which emits a `MEDIA:<url>` tag that platform adapters convert to native media.
 
-## Debugging
-
-Enable debug logging:
-
-```bash
-export IMAGE_TOOLS_DEBUG=true
-```
-
-Debug logs go to `./logs/image_tools_debug_<session_id>.json` with per-call details (model, parameters, timing, errors).
-
 ## Platform Delivery
 
 | Platform | Delivery |

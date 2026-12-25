@@ -37,6 +37,7 @@ use crate::agent_loop::{AgentConfig, AgentLoop, ToolRegistry};
 use crate::code_index::CodeIndex;
 use crate::credential_pool::CredentialPool;
 use crate::interrupt::InterruptController;
+use crate::provider_profiles::{drop_reasoning_off, normalize_runtime_provider_name};
 
 pub mod continuation;
 mod recovery;
@@ -456,6 +457,14 @@ impl SubAgentOrchestrator {
 
         if let Some(provider) = runtime_provider {
             let model = requested_model.unwrap_or_else(|| model_part(parent.model.as_str()));
+            let (parent_provider, _) =
+                AgentLoop::provider_and_model(parent.provider.as_deref(), parent.model.as_str());
+            if normalize_runtime_provider_name(&parent_provider)
+                != normalize_runtime_provider_name(&provider)
+            {
+                // Reasoning turned off for the parent's provider stays with it.
+                drop_reasoning_off(&mut child.extra_body);
+            }
             child.provider = Some(provider.clone());
             child.model = format!("{provider}:{}", strip_provider_prefix(model.as_str()));
         } else if let Some(model) = requested_model {
@@ -1330,6 +1339,37 @@ mod tests {
         assert_eq!(child.memory_nudge_interval, 0);
         assert_eq!(child.skill_creation_nudge_interval, 0);
         assert!(child.quiet_mode);
+    }
+
+    #[test]
+    fn a_child_on_another_provider_drops_the_parents_reasoning_off() {
+        let off = serde_json::json!({"reasoning": {"enabled": false}, "top_p": 0.5});
+        for (delegation, expected) in [
+            ("deepseek", off.clone()),
+            ("anthropic", serde_json::json!({"top_p": 0.5})),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let orch = SubAgentOrchestrator::new(SubAgentOrchestratorConfig {
+                parent_config: AgentConfig {
+                    model: "deepseek:deepseek-v4-flash".into(),
+                    provider: Some("deepseek".into()),
+                    delegation_provider: Some(delegation.into()),
+                    extra_body: Some(off.clone()),
+                    ..AgentConfig::default()
+                },
+                tool_registry: Arc::new(ToolRegistry::new()),
+                llm_provider: noop_provider(),
+                parent_credential_pool: None,
+                parent_interrupt: InterruptController::new(),
+                hermes_home: tmp.path().to_path_buf(),
+                parent_session_id: Some("root".into()),
+                timeout: Duration::from_secs(1),
+                background_delegation_callback: None,
+                code_index: None,
+            });
+            let child = orch.build_child_config(&SubAgentRequest::default(), "subagent-off");
+            assert_eq!(child.extra_body, Some(expected), "{delegation}");
+        }
     }
 
     #[test]
