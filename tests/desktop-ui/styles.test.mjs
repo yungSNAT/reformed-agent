@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { openDesktop } from "./shell.mjs";
+import { history, message, openDesktop, outcome } from "./shell.mjs";
 
 const css = readFileSync(new URL("../../desktop/ui/styles.css", import.meta.url), "utf8");
 
@@ -105,4 +105,18 @@ test("the stylesheet marks fields that are off, cut names and separate tool call
   document.body.append(calls);
   const [first, second] = calls.querySelectorAll("li");
   assert.notEqual(style(first).marginTop, style(second).marginTop);
+});
+
+test("a person's own message keeps the line breaks and spaces that they typed", async (t) => {
+  const { document, emit, window } = await openDesktop(t);
+  const sheet = document.createElement("style");
+  sheet.textContent = css;
+  document.head.append(sheet);
+  const typed = "if x:\n    y = 1";
+  const messages = [{ ...message("u", typed), role: "user" }, message("a", typed)];
+  emit("desktop://gateway-connected", outcome({ active_session: history("current", messages) }));
+  const [mine, reply] = document.querySelectorAll(".chat-message .prose p");
+  assert.equal(mine.textContent, typed);
+  assert.equal(window.getComputedStyle(mine).whiteSpace, "pre-wrap");
+  assert.notEqual(window.getComputedStyle(reply).whiteSpace, "pre-wrap");
 });

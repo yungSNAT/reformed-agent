@@ -95,6 +95,26 @@ fn parses_session_history_roles_and_sanitizes_markdown_blocks() {
 }
 
 #[test]
+fn a_persons_own_message_is_not_read_as_markdown() {
+    let typed = "x = 1\n# note\ny = a * b * c";
+    let history = parse_session_history(
+        "s1",
+        json!({
+            "messages": [
+                { "role": "user", "content": typed },
+                { "role": "assistant", "content": typed }
+            ]
+        }),
+    )
+    .expect("valid history must parse");
+    let [mine, reply] = history.messages.as_slice() else {
+        panic!("both messages must be listed");
+    };
+    assert_eq!((mine.content.as_str(), mine.blocks.len()), (typed, 0));
+    assert_eq!((reply.content.as_str(), reply.blocks.len()), (typed, 3));
+}
+
+#[test]
 fn parses_submit_ack_and_setup_status_variants() {
     let ack = parse_submit_ack(
         "s1".to_owned(),

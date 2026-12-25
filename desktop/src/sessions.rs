@@ -72,7 +72,8 @@ pub enum MessageStatus {
     Failed,
 }
 
-/// Transcript message pre-rendered in Rust into XSS-safe Markdown AST blocks.
+/// Transcript message pre-rendered in Rust into XSS-safe Markdown AST blocks. A message from the
+/// person has no blocks, because it is not read as Markdown.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatMessageView {
     pub id: String,
@@ -184,8 +185,8 @@ pub fn parse_session_list(value: Value) -> Result<SessionListPage, String> {
         .map_err(|err| format!("The gateway sent a list of chats that this app cannot read: {err}"))
 }
 
-/// Parses a `session.resume` or `session.create` JSON-RPC result and renders every message
-/// through the Rust XSS-safe Markdown AST parser.
+/// Parses a `session.resume` or `session.create` JSON-RPC result and renders every message but
+/// the person's own through the Rust XSS-safe Markdown AST parser.
 pub fn parse_session_history(fallback_id: &str, value: Value) -> Result<SessionHistory, String> {
     let session_id = value["session_id"]
         .as_str()
@@ -221,7 +222,12 @@ fn parse_message_row(idx: usize, row: &Value) -> ChatMessageView {
         .or_else(|| row["text"].as_str())
         .unwrap_or_default();
     let bounded = bound_utf8(raw_text, MAX_INPUT_BYTES);
-    let blocks = markdown::render_markdown(bounded).blocks;
+    // A person's own message shows as it was typed, so the page gets only its text.
+    let blocks = if role == MessageRole::User {
+        Vec::new()
+    } else {
+        markdown::render_markdown(bounded).blocks
+    };
     let id = row["id"]
         .as_str()
         .filter(|s| !s.is_empty())

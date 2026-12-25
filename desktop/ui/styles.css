@@ -874,6 +874,11 @@ select:disabled {
   max-width: 65ch;
 }
 
+/* A message shows the line breaks and spaces that the person typed. */
+.chat-message.role-user .prose p {
+  white-space: pre-wrap;
+}
+
 .prose pre {
   max-width: 100%;
   padding: var(--space-3);
