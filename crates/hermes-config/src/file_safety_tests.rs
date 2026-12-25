@@ -181,6 +181,26 @@ fn a_different_active_profile_keeps_the_documented_sibling_store_private() {
 }
 
 #[test]
+fn config_only_earlier_installation_is_discovered_without_blocking_reads() {
+    let fx = fixture();
+    let earlier = fx.home.join(".hermes-agent-ultra");
+    touch(&earlier.join("config.yaml"));
+    let homes = crate::paths::protected_agent_homes(&fx.home).unwrap();
+    assert!(homes.contains(&earlier), "{homes:?}");
+    let guard = ReadSafetyGuard::for_installations(
+        &fx.outside,
+        Ok(homes),
+        cfg!(windows),
+        FOLD_CASE,
+        &mut DefaultInstallFs,
+    );
+    assert!(guard
+        .read_block_error(&earlier.join("config.yaml"))
+        .is_none());
+    assert!(guard.read_block_error(&earlier.join("notes.txt")).is_none());
+}
+
+#[test]
 fn an_earlier_installation_is_found_by_a_store_nested_in_a_folder() {
     let fx = fixture();
     let nested = fx.home.join(".hermes-previous");

@@ -345,3 +345,50 @@ fn read_existing_config_bounded_enforces_exact_size_limit_and_utf8() {
         .to_string();
     assert!(utf8_err.contains("is not valid UTF-8"));
 }
+
+#[test]
+fn discovers_config_only_earlier_home_and_caps_new_config_size() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let home = tmp.path().join("home");
+    let active = home.join(".reformed-agent");
+    let earlier = home.join(".hermes-agent-ultra");
+    std::fs::create_dir_all(&active).expect("mkdir active");
+    std::fs::create_dir_all(&earlier).expect("mkdir earlier");
+    let earlier_cfg = earlier.join("config.yaml");
+    std::fs::write(&earlier_cfg, PLAIN).expect("write earlier cfg");
+    assert!(check(
+        &earlier_cfg,
+        Some(&home),
+        Some(&active),
+        None,
+        Some(PLAIN),
+        Some(GUARD_A)
+    )
+    .is_err());
+
+    let exact_new = format!(
+        "{PLAIN}{}",
+        "#".repeat(MAX_CONFIG_GUARD_BYTES - PLAIN.len())
+    );
+    assert!(check(
+        &earlier_cfg,
+        Some(&home),
+        Some(&active),
+        None,
+        Some(PLAIN),
+        Some(&exact_new)
+    )
+    .is_ok());
+    let over_new = format!("{exact_new}#");
+    let err = check(
+        &earlier_cfg,
+        Some(&home),
+        Some(&active),
+        None,
+        Some(PLAIN),
+        Some(&over_new),
+    )
+    .expect_err("oversized new config")
+    .to_string();
+    assert!(err.contains("exceeds the config size limit"), "{err}");
+}

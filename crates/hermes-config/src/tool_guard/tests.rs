@@ -628,6 +628,43 @@ fn apply_merges_bounded_handles_chained_sequence_and_excessive_merges() {
     assert!(apply_merges_within(&mut val, 2).is_err());
     let resolved = raw_tool_guard(&deep_yaml).expect("ok").expect("some");
     assert_eq!(resolved["command"].as_str(), Some("deep.exe"));
+
+    let two_deep = "a0: &a0\n  tool_guard:\n    command: d2.exe\nsecurity:\n  <<: *a0\n";
+    let mut v_ok: serde_yaml::Value = serde_yaml::from_str(
+        "a0: &a0\n  tool_guard:\n    command: d2.exe\na1: &a1\n  <<: *a0\nsecurity:\n  <<: *a1\n",
+    )
+    .expect("yaml");
+    assert!(apply_merges_within(&mut v_ok, 2).is_ok());
+    let mut v_err: serde_yaml::Value = serde_yaml::from_str(
+        "a0: &a0\n  tool_guard:\n    command: d2.exe\na1: &a1\n  <<: *a0\nsecurity:\n  <<: *a1\n",
+    )
+    .expect("yaml");
+    assert!(apply_merges_within(&mut v_err, 1).is_err());
+    assert_eq!(
+        raw_tool_guard(two_deep).expect("ok").expect("some")["command"].as_str(),
+        Some("d2.exe")
+    );
+}
+
+#[tokio::test]
+async fn nested_merge_operands_preserve_sequence_precedence_and_explicit_keys() {
+    let seq_yaml = "a: &a {tool_guard: {command: first}}\nb: &b {<<: *a}\nsecurity: {<<: [*b, {tool_guard: {command: second}}]}\n";
+    assert_eq!(
+        raw_tool_guard(seq_yaml).expect("seq").expect("some")["command"].as_str(),
+        Some("first")
+    );
+    let home = tempdir();
+    write_cfg(home.path(), seq_yaml).await;
+    assert_eq!(read_once(None, home.path()).await, named("first", 15));
+
+    let explicit_yaml = "a: &a {tool_guard: {command: first}}\nb: &b {<<: *a}\nsecurity:\n  <<: [*b, {tool_guard: {command: second}}]\n  tool_guard:\n    command: explicit\n";
+    assert_eq!(
+        raw_tool_guard(explicit_yaml)
+            .expect("explicit")
+            .expect("some")["command"]
+            .as_str(),
+        Some("explicit")
+    );
 }
 
 #[tokio::test]

@@ -250,6 +250,12 @@ fn validate_tool_guard_unchanged(
     before: Option<&str>,
     after: Option<&str>,
 ) -> Result<(), ToolError> {
+    if after.is_some_and(|text| text.len() > MAX_CONFIG_GUARD_BYTES) {
+        return Err(ToolError::ExecutionFailed(format!(
+            "Write denied: '{}' exceeds the config size limit",
+            path.display()
+        )));
+    }
     let parse_err = |stage: &str, e: String| {
         ToolError::ExecutionFailed(format!("Write denied: '{}' {stage} {e}", path.display()))
     };

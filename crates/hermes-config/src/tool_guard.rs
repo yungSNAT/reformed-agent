@@ -168,38 +168,44 @@ async fn guard_in(path: &Path) -> Result<Option<ToolGuardConfig>, String> {
     guard_named_in(&config)
 }
 
-const MAX_MERGE_PASSES: usize = 16;
+const MAX_MERGE_DEPTH: usize = 16;
 
-fn has_merge_key(value: &serde_yaml::Value) -> bool {
+/// Expands YAML merge keys (`<<:`) bottom-up to a bounded depth so nested
+/// merge operands resolve before outer sequence entries combine.
+pub(crate) fn apply_merges_bounded(value: &mut serde_yaml::Value) -> Result<(), String> {
+    apply_merges_within(value, MAX_MERGE_DEPTH)
+}
+
+fn apply_merges_within(value: &mut serde_yaml::Value, remaining: usize) -> Result<(), String> {
     match value {
         serde_yaml::Value::Mapping(map) => {
-            map.contains_key("<<") || map.values().any(has_merge_key)
+            let has_merge = map.contains_key("<<");
+            let child_budget = if has_merge {
+                remaining
+                    .checked_sub(1)
+                    .ok_or_else(|| "config merge depth exceeded limit".to_string())?
+            } else {
+                remaining
+            };
+            for child in map.values_mut() {
+                apply_merges_within(child, child_budget)?;
+            }
+            if has_merge {
+                value
+                    .apply_merge()
+                    .map_err(|e| format!("config merge failed ({e})"))?;
+            }
+            Ok(())
         }
-        serde_yaml::Value::Sequence(seq) => seq.iter().any(has_merge_key),
-        serde_yaml::Value::Tagged(tagged) => has_merge_key(&tagged.value),
-        _ => false,
-    }
-}
-
-/// Expands YAML merge keys (`<<:`) to a bounded fixed point so chained
-/// anchor-before-alias merges resolve consistently across parsers.
-pub(crate) fn apply_merges_bounded(value: &mut serde_yaml::Value) -> Result<(), String> {
-    apply_merges_within(value, MAX_MERGE_PASSES)
-}
-
-fn apply_merges_within(value: &mut serde_yaml::Value, max_passes: usize) -> Result<(), String> {
-    for _ in 0..max_passes {
-        if !has_merge_key(value) {
-            return Ok(());
+        serde_yaml::Value::Sequence(seq) => {
+            for item in seq.iter_mut() {
+                apply_merges_within(item, remaining)?;
+            }
+            Ok(())
         }
-        value
-            .apply_merge()
-            .map_err(|e| format!("config merge failed ({e})"))?;
+        serde_yaml::Value::Tagged(tagged) => apply_merges_within(&mut tagged.value, remaining),
+        _ => Ok(()),
     }
-    if has_merge_key(value) {
-        return Err("config merge depth exceeded limit".into());
-    }
-    Ok(())
 }
 
 fn extract_raw_tool_guard(

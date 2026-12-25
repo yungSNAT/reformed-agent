@@ -354,7 +354,7 @@ fn read_regular_file_bounded_no_follow(
     path: &Path,
     display_path: &str,
     max_bytes: usize,
-) -> Result<String, hermes_core::ToolError> {
+) -> Result<hermes_config::NoFollowRead, hermes_core::ToolError> {
     let meta = std::fs::symlink_metadata(path).map_err(|e| io_exec_err("stat", display_path, e))?;
     if meta.file_type().is_symlink() {
         return Err(hermes_core::ToolError::InvalidParams(format!(
@@ -394,7 +394,7 @@ fn read_opened_regular_file_bounded(
     file: std::fs::File,
     display_path: &str,
     max_bytes: usize,
-) -> Result<String, hermes_core::ToolError> {
+) -> Result<hermes_config::NoFollowRead, hermes_core::ToolError> {
     let opened_meta = file
         .metadata()
         .map_err(|e| io_exec_err("stat", display_path, e))?;
@@ -415,17 +415,20 @@ fn read_opened_regular_file_bounded(
     }
     let cap = max_bytes.saturating_add(1);
     let mut buf = Vec::new();
-    file.take(cap as u64)
+    (&file)
+        .take(cap as u64)
         .read_to_end(&mut buf)
         .map_err(|e| io_exec_err("read", display_path, e))?;
     if buf.len() > max_bytes {
         return Err(hermes_core::ToolError::ExecutionFailed(format!("Hashline size limit ({max_bytes} bytes) exceeded for '{display_path}'; hashline mode requires a bounded file")));
     }
-    String::from_utf8(buf).map_err(|_| {
+    let content = String::from_utf8(buf).map_err(|_| {
         hermes_core::ToolError::ExecutionFailed(format!(
             "hashline requires valid UTF-8 content: '{display_path}'"
         ))
-    })
+    })?;
+    let read = hermes_config::NoFollowRead::from_opened(file, content);
+    read.map_err(|e| io_exec_err("stat", display_path, e))
 }
 
 /// Execute an opt-in hashline `read_file` with local-backend, no-follow and size-limit enforcement.
@@ -439,7 +442,8 @@ pub(crate) async fn execute_hashline_read(
     require_hashline_enabled_and_local(is_local, enabled)?;
     let max_bytes = max_chars.saturating_mul(4);
     let raw =
-        read_regular_file_bounded_no_follow(Path::new(effective_path), display_path, max_bytes)?;
+        read_regular_file_bounded_no_follow(Path::new(effective_path), display_path, max_bytes)?
+            .content;
     if raw.chars().count() > max_chars {
         return Err(hermes_core::ToolError::ExecutionFailed(format!(
             "Hashline read safety limit ({max_chars} chars) exceeded for '{display_path}'; hashline mode requires a bounded file (omit addressing='hashline' to use offset/limit pagination)"
@@ -531,12 +535,16 @@ pub(crate) async fn execute_hashline_patch(
     guard.check_patch_write_access(&absolute, "")?;
     let lock = hermes_core::file_edit::file_edit_lock(&absolute).await;
     let _guard = lock.lock().await;
-    let current = read_regular_file_bounded_no_follow(&absolute, path, MAX_HASHLINE_PATCH_BYTES)?;
-    let updated = apply_hashline_edit(&current, &edit)
+    let read = read_regular_file_bounded_no_follow(&absolute, path, MAX_HASHLINE_PATCH_BYTES)?;
+    let updated = apply_hashline_edit(&read.content, &edit)
         .map_err(|err| hermes_core::ToolError::InvalidParams(err.to_string()))?;
     guard.check_patch_write_access(&absolute, &updated)?;
-    crate::credential_guard::check_agent_config_write(&absolute, Some(&current), Some(&updated))?;
-    hermes_config::atomic_write_bytes_no_follow(&absolute, updated.as_bytes(), None)
+    crate::credential_guard::check_agent_config_write(
+        &absolute,
+        Some(&read.content),
+        Some(&updated),
+    )?;
+    hermes_config::atomic_write_bytes_no_follow(&absolute, updated.as_bytes(), Some(read))
         .map_err(|e| io_exec_err("write", path, e))?;
     Ok(serde_json::json!({
         "addressing": "hashline",

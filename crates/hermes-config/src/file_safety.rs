@@ -116,10 +116,16 @@ pub(crate) fn contains_profile_data(
         budget.visit_profile_entry()?;
         let name = entry?.file_name();
         let name = name.to_string_lossy();
-        for marker in ["profiles", "cli-config.yaml", "gateway.json", "state.db"]
-            .iter()
-            .chain(CREDENTIAL_FILES)
-            .chain(CREDENTIAL_DIRS)
+        for marker in [
+            "config.yaml",
+            "profiles",
+            "cli-config.yaml",
+            "gateway.json",
+            "state.db",
+        ]
+        .iter()
+        .chain(CREDENTIAL_FILES)
+        .chain(CREDENTIAL_DIRS)
         {
             if name.eq_ignore_ascii_case(marker) {
                 return Ok(true);
