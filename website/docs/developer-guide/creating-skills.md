@@ -277,7 +277,7 @@ For XML/JSON parsing or complex logic, include helper scripts in `scripts/` — 
 The agent receives the SKILL.md body as you wrote it, with no variables filled in and no line that gives the skill's folder. Installed skills live directly under the active profile's `skills/<skill-name>` directory (for the default profile, `~/.reformed-agent/skills/my-skill`; named profiles use their own root):
 
 ```markdown
-To analyse the input, run (replacing `<profile-root>` if you use a named profile):
+To analyse the input, run (replacing `~/.reformed-agent` with the profile root if you use a named profile):
 
     node ~/.reformed-agent/skills/my-skill/scripts/analyse.js <input>
 ```
