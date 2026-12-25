@@ -451,17 +451,13 @@ jobs:
           retention-days: 1
           path: target/x86_64-pc-windows-msvc/release/reformed.exe
 
-  # Packages Reformed Agent Desktop alongside the matching reformed engine binary
-  # as native installers (.msi, .dmg, .AppImage). Each job builds only
-  # reformed-desktop whilst cross-build, native-build or desktop-engine-windows
-  # builds reformed in parallel within this same run (no cross-workflow cache).
-  # These artifacts receive Cosign keyless signatures and SLSA build/SBOM
-  # attestations in the sign job; they are NOT natively Windows Authenticode or
-  # macOS Developer ID signed/notarised.
-  desktop-package:
+  # Compiles only reformed-desktop on each OS alongside cross-build, native-build
+  # and desktop-engine-windows, then frees the runner immediately so no VM sits
+  # idle waiting for a queued engine build. Artifact names omit the "release-"
+  # prefix so stage's pattern stays strictly the 12 CLI archives.
+  desktop-build:
     needs: [qualify]
     permissions:
-      actions: read
       contents: read
     strategy:
       fail-fast: false
@@ -469,38 +465,23 @@ jobs:
         include:
           - runner: windows-latest
             platform: windows
-            artifact: reformed-desktop-windows-x86_64.msi
-            upload-name: release-desktop-windows-x86_64
-            engine-job-prefix: desktop-engine-windows
-            engine-artifact: desktop-engine-windows-x86_64
-            engine-archive: ""
+            bin-artifact: desktop-bin-windows-x86_64
+            bin-path: desktop/target/x86_64-pc-windows-msvc/release/reformed-desktop.exe
           - runner: macos-latest
             platform: macos
-            lipo-arch: arm64
-            artifact: reformed-desktop-macos-aarch64.dmg
-            upload-name: release-desktop-macos-aarch64
-            engine-job-prefix: "native-build (macos-latest, aarch64-apple-darwin,"
-            engine-artifact: release-aarch64-apple-darwin
-            engine-archive: reformed-agent-macos-aarch64.tar.gz
+            bin-artifact: desktop-bin-macos-aarch64
+            bin-path: desktop/target/release/reformed-desktop
           - runner: macos-15-intel
             platform: macos
-            lipo-arch: x86_64
-            artifact: reformed-desktop-macos-x86_64.dmg
-            upload-name: release-desktop-macos-x86_64
-            engine-job-prefix: "native-build (macos-latest, x86_64-apple-darwin,"
-            engine-artifact: release-x86_64-apple-darwin
-            engine-archive: reformed-agent-macos-x86_64.tar.gz
-          # Build and smoke-test on 24.04. A newer runner can silently raise
-          # the AppImage's glibc requirement for the desktop binary.
+            bin-artifact: desktop-bin-macos-x86_64
+            bin-path: desktop/target/release/reformed-desktop
+          # Build on 24.04 so glibc stays at or below 2.39.
           - runner: ubuntu-24.04
             platform: linux
-            artifact: reformed-desktop-linux-x86_64.AppImage
-            upload-name: release-desktop-linux-x86_64
-            engine-job-prefix: "cross-build (x86_64-unknown-linux-gnu,"
-            engine-artifact: release-x86_64-unknown-linux-gnu
-            engine-archive: reformed-agent-linux-x86_64.tar.gz
+            bin-artifact: desktop-bin-linux-x86_64
+            bin-path: desktop/target/release/reformed-desktop
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 75
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -508,15 +489,13 @@ jobs:
           persist-credentials: false
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install
-      - name: Install Linux desktop build and smoke dependencies
+      - name: Install Linux desktop build dependencies
         if: matrix.platform == 'linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev pkg-config xvfb
+          sudo apt-get install -y -qq --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev pkg-config
       - name: Build release desktop binary
         if: matrix.platform != 'windows'
-        env:
-          AWS_LC_SYS_PREBUILT_NASM: "1"
         run: cargo build --locked --release --manifest-path desktop/Cargo.toml
       - name: Build static-CRT Windows desktop binary
         if: matrix.platform == 'windows'
@@ -527,114 +506,100 @@ jobs:
           $ErrorActionPreference = 'Stop'
           cargo build --locked --release --target x86_64-pc-windows-msvc --manifest-path desktop/Cargo.toml
           if ($LASTEXITCODE -ne 0) { throw "Windows desktop build failed ($LASTEXITCODE)" }
-      - name: Wait for the matching engine artifact
-        timeout-minutes: 50
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ENGINE_ARTIFACT: ${{ matrix.engine-artifact }}
-          ENGINE_JOB_PREFIX: ${{ matrix.engine-job-prefix }}
+      - name: Upload desktop binary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.bin-artifact }}
+          if-no-files-found: error
+          retention-days: 1
+          path: ${{ matrix.bin-path }}
+
+  # Packages Reformed Agent Desktop alongside the matching same-run reformed
+  # engine binary as native installers (.msi, .dmg, .AppImage) once both build
+  # jobs complete (zero polling, zero idle runners and zero cross-workflow cache).
+  # These artifacts receive Cosign keyless signatures and SLSA build/SBOM
+  # attestations in the sign job; they are NOT natively Windows Authenticode or
+  # macOS Developer ID signed/notarised.
+  desktop-package:
+    needs: [qualify, desktop-build, cross-build, native-build, desktop-engine-windows]
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            platform: windows
+            artifact: reformed-desktop-windows-x86_64.msi
+            upload-name: release-desktop-windows-x86_64
+            bin-artifact: desktop-bin-windows-x86_64
+            engine-artifact: desktop-engine-windows-x86_64
+            engine-archive: ""
+          - runner: macos-latest
+            platform: macos
+            lipo-arch: arm64
+            artifact: reformed-desktop-macos-aarch64.dmg
+            upload-name: release-desktop-macos-aarch64
+            bin-artifact: desktop-bin-macos-aarch64
+            engine-artifact: release-aarch64-apple-darwin
+            engine-archive: reformed-agent-macos-aarch64.tar.gz
+          - runner: macos-15-intel
+            platform: macos
+            lipo-arch: x86_64
+            artifact: reformed-desktop-macos-x86_64.dmg
+            upload-name: release-desktop-macos-x86_64
+            bin-artifact: desktop-bin-macos-x86_64
+            engine-artifact: release-x86_64-apple-darwin
+            engine-archive: reformed-agent-macos-x86_64.tar.gz
+          # Smoke-test on 24.04 so the AppImage glibc ceiling stays at 2.39.
+          - runner: ubuntu-24.04
+            platform: linux
+            artifact: reformed-desktop-linux-x86_64.AppImage
+            upload-name: release-desktop-linux-x86_64
+            bin-artifact: desktop-bin-linux-x86_64
+            engine-artifact: release-x86_64-unknown-linux-gnu
+            engine-archive: reformed-agent-linux-x86_64.tar.gz
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Linux desktop smoke dependencies
+        if: matrix.platform == 'linux'
         run: |
-          $ErrorActionPreference = 'Stop'
-          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = "application/vnd.github+json" }
-          $run = "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
-          function Test-Artifact {
-            $resp = Invoke-RestMethod -Headers $headers -Uri "$run/artifacts?name=$env:ENGINE_ARTIFACT&per_page=100"
-            @($resp.artifacts | Where-Object { $_.name -eq $env:ENGINE_ARTIFACT -and -not $_.expired }).Count -gt 0
-          }
-          function Get-AllAttemptJobs {
-            $all = @()
-            $page = 1
-            while ($true) {
-              $resp = Invoke-RestMethod -Headers $headers -Uri "$run/attempts/$env:GITHUB_RUN_ATTEMPT/jobs?per_page=100&page=$page"
-              $batch = @($resp.jobs)
-              $all += $batch
-              if ($batch.Count -lt 100) { break }
-              $page++
-            }
-            $all
-          }
-          function Get-HeaderValue($Headers, [string]$Name) {
-            $vals = $null
-            if ($Headers -and $Headers.TryGetValues($Name, [ref]$vals)) {
-              return ($vals | Select-Object -First 1)
-            }
-            return $null
-          }
-          function Get-ThrottleSleep($Exception) {
-            $resp = $Exception.Response
-            if (-not $resp) { return 45 }
-            $code = [int]$resp.StatusCode
-            if ($code -ne 403 -and $code -ne 429) { return 45 }
-            $retryAfter = Get-HeaderValue $resp.Headers 'Retry-After'
-            if ($retryAfter -and [int]::TryParse("$retryAfter", [ref]$null)) {
-              return [math]::Max(45, [math]::Min(300, [int]$retryAfter))
-            }
-            $reset = Get-HeaderValue $resp.Headers 'X-RateLimit-Reset'
-            if ($reset -and [long]::TryParse("$reset", [ref]$null)) {
-              $secs = [int]([long]$reset - [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() + 5)
-              return [math]::Max(45, [math]::Min(300, $secs))
-            }
-            return 120
-          }
-          $missingSince = $null
-          $iteration = 0
-          while ($true) {
-            $sleepSecs = 45
-            try {
-              if (Test-Artifact) {
-                Write-Host "$env:ENGINE_ARTIFACT is ready."
-                exit 0
-              }
-              # Check producer job state every other poll to halve REST API usage.
-              if ($iteration % 2 -eq 0) {
-                $jobs = Get-AllAttemptJobs
-                $producer = $jobs | Where-Object { $_.name -eq $env:ENGINE_JOB_PREFIX -or $_.name.StartsWith($env:ENGINE_JOB_PREFIX) } | Select-Object -First 1
-                if (-not $producer) {
-                  if (-not $missingSince) {
-                    $missingSince = Get-Date
-                  } elseif (((Get-Date) - $missingSince).TotalMinutes -ge 5) {
-                    Write-Host "::error::No job matching '$env:ENGINE_JOB_PREFIX' in this run, so $env:ENGINE_ARTIFACT will not arrive."
-                    exit 1
-                  }
-                } elseif ($producer.conclusion) {
-                  if (Test-Artifact) {
-                    Write-Host "$env:ENGINE_ARTIFACT is ready."
-                    exit 0
-                  }
-                  Write-Host "::error::$($producer.name) ended ($($producer.conclusion)) without uploading $env:ENGINE_ARTIFACT."
-                  exit 1
-                }
-              }
-            } catch {
-              $sleepSecs = Get-ThrottleSleep $_.Exception
-              Write-Warning "Could not read this run's artifacts or jobs: $($_.Exception.Message); sleeping ${sleepSecs}s"
-            }
-            $iteration++
-            Write-Host "Waiting for $env:ENGINE_ARTIFACT (${sleepSecs}s)..."
-            Start-Sleep -Seconds $sleepSecs
-          }
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libwebkit2gtk-4.1-0 xvfb
+      - name: Download the desktop binary
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ matrix.bin-artifact }}
+          path: ${{ runner.temp }}/desktop-bin
       - name: Download the matching engine artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ matrix.engine-artifact }}
           path: ${{ runner.temp }}/engine-artifact
-          github-token: ${{ github.token }}
-      - name: Stage the downloaded engine binary
+      - name: Stage the downloaded Unix binaries
         if: matrix.platform != 'windows'
         env:
           ENGINE_ARCHIVE: ${{ matrix.engine-archive }}
         run: |
-          mkdir -p target/release
+          mkdir -p desktop/target/release target/release
+          cp "${RUNNER_TEMP}/desktop-bin/reformed-desktop" desktop/target/release/reformed-desktop
+          chmod 0755 desktop/target/release/reformed-desktop
+          test -x desktop/target/release/reformed-desktop
           tar -xzf "${RUNNER_TEMP}/engine-artifact/${ENGINE_ARCHIVE}" -C target/release reformed
           chmod 0755 target/release/reformed
           test -x target/release/reformed
-      - name: Stage the downloaded Windows engine binary
+      - name: Stage the downloaded Windows binaries
         if: matrix.platform == 'windows'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          New-Item -ItemType Directory -Force -Path 'target\x86_64-pc-windows-msvc\release' | Out-Null
+          New-Item -ItemType Directory -Force -Path 'desktop\target\x86_64-pc-windows-msvc\release', 'target\x86_64-pc-windows-msvc\release' | Out-Null
+          Copy-Item -LiteralPath (Join-Path $env:RUNNER_TEMP 'desktop-bin\reformed-desktop.exe') -Destination 'desktop\target\x86_64-pc-windows-msvc\release\reformed-desktop.exe' -Force
           Copy-Item -LiteralPath (Join-Path $env:RUNNER_TEMP 'engine-artifact\reformed.exe') -Destination 'target\x86_64-pc-windows-msvc\release\reformed.exe' -Force
       - name: Package and smoke Windows MSI (WiX 6.0.2)
         if: matrix.platform == 'windows'
