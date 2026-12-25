@@ -58,7 +58,8 @@ pub mod webhook_delivery;
 #[cfg(test)]
 mod isolated_test_profile;
 
-// Windows known folders ignore HOME. Keep test discovery and restores inside the fixture.
+// Windows known folders ignore HOME. Keep test discovery and restores inside the fixture, and
+// return no home when HOME is the real profile (for example under Git Bash).
 #[cfg(test)]
 #[cfg(windows)]
 mod fixture_home {
@@ -68,6 +69,10 @@ mod fixture_home {
         std::env::var_os("HOME")
             .filter(|home| !home.is_empty())
             .map(PathBuf::from)
+            .filter(|home| {
+                let real = dirs::home_dir().and_then(|real| real.canonicalize().ok());
+                real.is_none_or(|real| home.canonicalize().ok().as_ref() != Some(&real))
+            })
     }
 
     pub(crate) fn account_homes() -> Vec<PathBuf> {
@@ -193,6 +198,20 @@ pub(crate) fn with_no_browser_env<R>(value: Option<&str>, f: impl FnOnce() -> R)
 #[cfg(test)]
 mod browser_guard_tests {
     use super::{browser_open_disabled, with_no_browser_env, with_no_browser_env_unlocked};
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_test_home_never_uses_the_real_profile() {
+        let _lock = crate::test_env_lock::lock();
+        let _restore = crate::test_env_lock::EnvGuard::capture(&["HOME"]);
+        let fixture = tempfile::tempdir().expect("tempdir");
+        std::env::set_var("HOME", fixture.path());
+        assert_eq!(super::account_home().as_deref(), Some(fixture.path()));
+        assert_eq!(super::account_homes(), vec![fixture.path().to_path_buf()]);
+        std::env::set_var("HOME", dirs::home_dir().expect("profile folder"));
+        assert!(super::account_home().is_none());
+        assert!(super::account_homes().is_empty());
+    }
 
     #[cfg(windows)]
     #[test]

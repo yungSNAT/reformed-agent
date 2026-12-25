@@ -1336,7 +1336,11 @@ fn discover_existing_anthropic_oauth_prefers_keychain_over_json_file() {
 
 #[test]
 fn discover_existing_nous_oauth_reads_auth_store_provider_state() {
-    let _guard = test_env_lock::lock();
+    if !crate::isolated_test_profile::enter(
+        "auth::tests::discover_existing_nous_oauth_reads_auth_store_provider_state",
+    ) {
+        return;
+    }
     let tmp = tempfile::tempdir().expect("tempdir");
     let auth_store = tmp.path().join("auth.json");
     let raw = serde_json::json!({
@@ -1361,7 +1365,6 @@ fn discover_existing_nous_oauth_reads_auth_store_provider_state() {
     )
     .expect("write auth store");
     std::env::set_var("HERMES_AUTH_FILE", auth_store.to_string_lossy().to_string());
-    std::env::remove_var("HERMES_NOUS_OAUTH_FILE");
 
     let imported = discover_existing_nous_oauth()
         .expect("discover")
@@ -1370,7 +1373,6 @@ fn discover_existing_nous_oauth_reads_auth_store_provider_state() {
     assert!(imported.state.access_token == "nous-access");
     assert!(imported.state.refresh_token.as_deref() == Some("nous-refresh"));
     assert!(imported.state.runtime_api_key().as_deref() == Some("nous-agent-key"));
-    std::env::remove_var("HERMES_AUTH_FILE");
 }
 
 #[test]

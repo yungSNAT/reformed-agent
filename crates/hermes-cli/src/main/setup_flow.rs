@@ -24,10 +24,18 @@ fn discover_setup_env_sources() -> Vec<PathBuf> {
         .collect()
 }
 
-// Windows known folders ignore HOME. Keep test discovery inside the fixture.
+// Windows known folders ignore HOME. Keep test discovery inside the fixture and ignore HOME when
+// it names the real profile (for example under Git Bash).
 #[cfg(all(test, windows))]
 fn setup_homes() -> Vec<PathBuf> {
-    hermes_config::paths::env_home_dir().into_iter().collect()
+    let real = dirs::home_dir().and_then(|real| real.canonicalize().ok());
+    hermes_config::paths::env_home_dir()
+        .filter(|home| {
+            real.as_ref()
+                .is_none_or(|real| home.canonicalize().ok().as_ref() != Some(real))
+        })
+        .into_iter()
+        .collect()
 }
 
 #[cfg(not(all(test, windows)))]
