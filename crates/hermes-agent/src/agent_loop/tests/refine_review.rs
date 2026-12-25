@@ -148,6 +148,45 @@ mod refine_review {
     }
 
     #[test]
+    fn a_review_can_add_but_not_lose_memories_or_skills() {
+        let home = tempfile::tempdir().unwrap();
+        let mut registry = ToolRegistry::new();
+        for name in ["memory", "skill_manage"] {
+            registry.register(name, make_schema(name), Arc::new(|_| Ok("ran".into())));
+        }
+        let agent = AgentLoop::new(
+            base_cfg(home.path()),
+            Arc::new(registry),
+            Arc::new(LastMessageProvider::default()),
+        );
+        let review = agent.review_tools(true, true);
+        for (tool, action, allowed) in [
+            ("memory", "add", true),
+            ("memory", "trace", true),
+            ("memory", "replace", false),
+            ("memory", "remove", false),
+            ("skill_manage", "create", true),
+            ("skill_manage", "update", true),
+            ("skill_manage", "delete", false),
+        ] {
+            let args = json!({"action": action});
+            let run = |tools: &ToolRegistry| {
+                let handler = tools.get(tool).unwrap().handler.clone();
+                handler(args.clone()).map_err(|error| error.to_string())
+            };
+            // The user's own turn keeps every action.
+            assert_eq!(run(&agent.tool_registry), Ok("ran".to_string()));
+            match run(&review) {
+                Ok(output) => assert!(allowed && output == "ran", "{tool} {action}"),
+                Err(error) => assert!(
+                    !allowed && error.contains(&format!("may not use {tool} action '{action}'")),
+                    "{tool} {action}: {error}"
+                ),
+            }
+        }
+    }
+
+    #[test]
     fn review_dispatch_rejects_unrelated_and_out_of_scope_handlers() {
         let home = tempfile::tempdir().unwrap();
         let mut registry = ToolRegistry::new();

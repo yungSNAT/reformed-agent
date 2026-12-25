@@ -122,6 +122,7 @@ impl App {
         self.input_history.clear();
         self.history_index = 0;
         self.ensure_session_stub_snapshot();
+        self.push_revoked_skill_warnings();
         self.invoke_session_lifecycle_hook(HookType::OnSessionReset, &self.session_id);
         self.rebuild_agent_for_active_session();
     }
@@ -153,6 +154,7 @@ impl App {
         if let Some(notice) = continuation_notice {
             self.push_ui_message(hermes_core::Message::system(notice));
         }
+        self.push_revoked_skill_warnings();
         self.invoke_session_lifecycle_hook(HookType::OnSessionReset, &session_id);
     }
 

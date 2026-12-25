@@ -641,13 +641,35 @@ fn github_repo_from_remote(root: &Path) -> Result<(String, String), ToolError> {
 }
 
 fn read_skill_resource(name: &str) -> Result<String, ToolError> {
-    for root in skill_roots() {
+    read_skill_from(skill_roots(), name)
+}
+
+fn read_skill_from(roots: Vec<PathBuf>, name: &str) -> Result<String, ToolError> {
+    let root_refs: Vec<&Path> = roots.iter().map(PathBuf::as_path).collect();
+    let revoked = hermes_skills::RevokedInstalls::read(&root_refs);
+    for root in &roots {
         let direct = root.join(name).join("SKILL.md");
-        if direct.is_file() {
-            return fs::read_to_string(direct).map_err(io_err("read skill"));
-        }
-        if let Some(found) = find_named_skill(&root, name) {
-            return fs::read_to_string(found).map_err(io_err("read skill"));
+        let found = if direct.is_file() {
+            Some(direct)
+        } else {
+            find_named_skill(root, name)
+        };
+        if let Some(skill_md) = found {
+            let resolved_parent = fs::canonicalize(&skill_md)
+                .ok()
+                .and_then(|path| path.parent().map(Path::to_path_buf));
+            let refusal = skill_md
+                .parent()
+                .and_then(|dir| revoked.refusal(dir))
+                .or_else(|| {
+                    resolved_parent
+                        .as_deref()
+                        .and_then(|dir| revoked.refusal(dir))
+                });
+            if let Some(refusal) = refusal {
+                return Err(ToolError::ExecutionFailed(refusal.to_string()));
+            }
+            return fs::read_to_string(skill_md).map_err(io_err("read skill"));
         }
     }
     Err(ToolError::NotFound(format!("skill not found: {name}")))

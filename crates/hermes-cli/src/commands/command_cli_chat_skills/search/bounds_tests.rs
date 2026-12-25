@@ -61,20 +61,11 @@ async fn run_search_with_hub(
         .respond_with(ResponseTemplate::new(503))
         .mount(&dead_server)
         .await;
-    Mock::given(method("GET"))
-        .and(path("/fallback"))
-        .respond_with(ResponseTemplate::new(503))
-        .mount(&dead_server)
-        .await;
     let mut output = String::new();
     search(
         query,
         home.path(),
-        [
-            &format!("{}/index", dead_server.uri()),
-            hub_url,
-            &format!("{}/fallback", dead_server.uri()),
-        ],
+        [&format!("{}/index", dead_server.uri()), hub_url],
         create_client,
         |_| EmptyTap,
         |line| writeln!(&mut output, "{line}").expect("write output"),
@@ -336,7 +327,7 @@ async fn search_reports_one_miss_when_every_source_is_empty() {
     let output = super::tests::search_fixture(
         ResponseTemplate::new(200).set_body_json(serde_json::json!({"skills": []})),
         Some(ResponseTemplate::new(200).set_body_json(serde_json::json!({"results": []}))),
-        Some(ResponseTemplate::new(200).set_body_json(serde_json::json!({"skills": []}))),
+        true,
         false,
     )
     .await;
@@ -344,7 +335,7 @@ async fn search_reports_one_miss_when_every_source_is_empty() {
         output,
         concat!(
             "Searching registries for: \"report\"...\n",
-            "No matches found for \"report\" in the multi-registry index, Skills Hub, Skills.sh or skill taps.\n",
+            "No matches found for \"report\" in the multi-registry index, Skills Hub or skill taps.\n",
         )
     );
 }
@@ -362,16 +353,11 @@ async fn search_reports_hub_diagnostics_when_no_registry_has_matches() {
         ),
         (None, "Could not reach Skills Hub:"),
     ] {
-        let output = super::tests::search_fixture(
-            ResponseTemplate::new(503),
-            hub,
-            Some(ResponseTemplate::new(200).set_body_json(serde_json::json!({"skills": []}))),
-            false,
-        )
-        .await;
+        let output =
+            super::tests::search_fixture(ResponseTemplate::new(503), hub, true, false).await;
         assert!(output.contains(diagnostic), "{output}");
         assert!(
-            output.ends_with("No matches found for \"report\" in Skills.sh or skill taps.\n"),
+            output.ends_with("No matches found for \"report\" in skill taps.\n"),
             "{output}"
         );
     }
@@ -379,13 +365,7 @@ async fn search_reports_hub_diagnostics_when_no_registry_has_matches() {
 
 #[tokio::test]
 async fn search_names_only_the_sources_that_answered_in_its_miss_line() {
-    let output = super::tests::search_fixture(
-        ResponseTemplate::new(503),
-        None,
-        Some(ResponseTemplate::new(503)),
-        false,
-    )
-    .await;
+    let output = super::tests::search_fixture(ResponseTemplate::new(503), None, true, false).await;
     assert!(
         output.ends_with("No matches found for \"report\" in skill taps.\n"),
         "{output}"
@@ -397,7 +377,7 @@ async fn search_uses_the_configured_tap_when_remote_results_are_unusable() {
     let output = super::tests::search_fixture(
         ResponseTemplate::new(503),
         Some(ResponseTemplate::new(200).set_body_string("invalid JSON")),
-        Some(ResponseTemplate::new(503)),
+        true,
         true,
     )
     .await;

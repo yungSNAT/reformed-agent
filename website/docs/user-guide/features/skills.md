@@ -241,6 +241,8 @@ The agent can create, update, and delete its own skills via the `skill_manage` t
 - When the user corrected its approach
 - When it discovered a non-trivial workflow
 
+Every few turns or after a longer task, a background review may also add a memory, or create or update a skill, without asking. It cannot delete a skill, or change or remove a memory. Set `agent.background_review_enabled: false` in `config.yaml` to turn it off.
+
 ### Actions
 
 | Action | Use for | Key params |
@@ -258,7 +260,7 @@ The `patch` action is preferred for updates — it's more token-efficient than `
 
 ## Skills Hub
 
-Browse, search, install, and manage skills from online registries, `skills.sh`, direct well-known skill endpoints, and official optional skills.
+Browse, search, install, and manage skills from online registries, direct well-known skill endpoints, and official optional skills.
 
 ### Common commands
 
@@ -266,22 +268,20 @@ Browse, search, install, and manage skills from online registries, `skills.sh`, 
 hermes skills browse                              # Browse all hub skills (official first)
 hermes skills browse --source official            # Browse only official optional skills
 hermes skills search kubernetes                   # Search all sources
-hermes skills search react --source skills-sh     # Search the skills.sh directory
 hermes skills search https://mintlify.com/docs --source well-known
 hermes skills inspect openai/skills/k8s           # Preview before installing
 hermes skills install openai/skills/k8s           # Install with security scan
 hermes skills install official/security/1password
-hermes skills install skills-sh/vercel-labs/json-render/json-render-react --force
 hermes skills install well-known:https://mintlify.com/docs/.well-known/skills/mintlify
 hermes skills install https://sharethis.chat/SKILL.md              # Direct URL (single-file SKILL.md)
 hermes skills install https://example.com/SKILL.md --name my-skill # Override name when frontmatter has none
 hermes skills list --source hub                   # List hub-installed skills
 hermes skills check                               # Check installed hub skills for upstream updates
-hermes skills update                              # Reinstall hub skills with upstream changes when needed
+hermes skills update                              # List hub skills with upstream changes
+hermes skills update --apply                      # Install those changes, keeping skills you have edited
 hermes skills audit                               # Re-scan all hub skills for security
-hermes skills uninstall k8s                       # Remove a hub skill
-hermes skills reset google-workspace              # Un-stick a bundled skill from "user-modified" (see below)
-hermes skills reset google-workspace --restore    # Also restore the bundled version, deleting your local edits
+hermes skills uninstall k8s                       # Remove a hub skill (asks first; --yes skips the question)
+hermes skills reset productivity/google-workspace # Replace a skill with an empty placeholder (asks first; see below)
 hermes skills publish skills/my-skill --to github --repo owner/repo
 hermes skills snapshot export setup.json          # Export skill config
 hermes skills tap add myorg/skills-repo           # Add a custom GitHub source
@@ -292,11 +292,12 @@ hermes skills tap add myorg/skills-repo           # Add a custom GitHub source
 | Source | Example | Notes |
 |--------|---------|-------|
 | `official` | `official/security/1password` | Optional skills shipped with Hermes. |
-| `skills-sh` | `skills-sh/vercel-labs/agent-skills/vercel-react-best-practices` | Searchable via `hermes skills search <query> --source skills-sh`. Hermes resolves alias-style skills when the skills.sh slug differs from the repo folder. |
 | `well-known` | `well-known:https://mintlify.com/docs/.well-known/skills/mintlify` | Skills served directly from `/.well-known/skills/index.json` on a website. Search using the site or docs URL. |
 | `url` | `https://sharethis.chat/SKILL.md` | Direct HTTP(S) URL to a single-file `SKILL.md`. Name resolution: frontmatter → URL slug → interactive prompt → `--name` flag. |
 | `github` | `openai/skills/k8s` | Direct GitHub repo/path installs and custom taps. |
-| `clawhub`, `lobehub`, `claude-marketplace` | Source-specific identifiers | Community or marketplace integrations. |
+| `lobehub`, `claude-marketplace` | Source-specific identifiers | Community or marketplace integrations. |
+
+`skills.sh` and ClawHub are not skill sources, because nobody reviews the skills they list. Commands that name them stop with an error. Install the skill from its GitHub repository instead: `hermes skills install <owner>/<repo>/<path>`. Skills already installed from them still load and can be imported from a snapshot, but `hermes skills update` skips them.
 
 ### Integrated hubs and registries
 
@@ -315,22 +316,7 @@ hermes skills browse --source official
 hermes skills install official/security/1password
 ```
 
-#### 2. skills.sh (`skills-sh`)
-
-This is Vercel's public skills directory. Hermes can search it directly, inspect skill detail pages, resolve alias-style slugs, and install from the underlying source repo.
-
-- Directory: [skills.sh](https://skills.sh/)
-- CLI/tooling repo: [vercel-labs/skills](https://github.com/vercel-labs/skills)
-- Official Vercel skills repo: [vercel-labs/agent-skills](https://github.com/vercel-labs/agent-skills)
-- Example:
-
-```bash
-hermes skills search react --source skills-sh
-hermes skills inspect skills-sh/vercel-labs/json-render/json-render-react
-hermes skills install skills-sh/vercel-labs/json-render/json-render-react --force
-```
-
-#### 3. Well-known skill endpoints (`well-known`)
+#### 2. Well-known skill endpoints (`well-known`)
 
 This is URL-based discovery from sites that publish `/.well-known/skills/index.json`. It is not a single centralized hub — it is a web discovery convention.
 
@@ -344,7 +330,7 @@ hermes skills inspect well-known:https://mintlify.com/docs/.well-known/skills/mi
 hermes skills install well-known:https://mintlify.com/docs/.well-known/skills/mintlify
 ```
 
-#### 4. Direct GitHub skills (`github`)
+#### 3. Direct GitHub skills (`github`)
 
 Hermes can install directly from GitHub repositories and GitHub-based taps. This is useful when you already know the repo/path or want to add your own custom source repo.
 
@@ -361,14 +347,7 @@ hermes skills install openai/skills/k8s
 hermes skills tap add myorg/skills-repo
 ```
 
-#### 5. ClawHub (`clawhub`)
-
-A third-party skills marketplace integrated as a community source.
-
-- Site: [clawhub.ai](https://clawhub.ai/)
-- Hermes source id: `clawhub`
-
-#### 6. Claude marketplace-style repos (`claude-marketplace`)
+#### 4. Claude marketplace-style repos (`claude-marketplace`)
 
 Hermes supports marketplace repos that publish Claude-compatible plugin/marketplace manifests.
 
@@ -378,7 +357,7 @@ Known integrated sources include:
 
 Hermes source id: `claude-marketplace`
 
-#### 7. LobeHub (`lobehub`)
+#### 5. LobeHub (`lobehub`)
 
 Hermes can search and convert agent entries from LobeHub's public catalog into installable Hermes skills.
 
@@ -387,7 +366,7 @@ Hermes can search and convert agent entries from LobeHub's public catalog into i
 - Backing repo: [lobehub/lobe-chat-agents](https://github.com/lobehub/lobe-chat-agents)
 - Hermes source id: `lobehub`
 
-#### 8. Direct URL (`url`)
+#### 6. Direct URL (`url`)
 
 Install a single-file `SKILL.md` directly from any HTTP(S) URL — useful when an author hosts a skill on their own site (no hub listing, no GitHub path to type). Hermes fetches the URL, parses the YAML frontmatter, security-scans it, and installs.
 
@@ -416,28 +395,31 @@ hermes skills install https://example.com/SKILL.md --name sharethis-chat
 
 Trust level is always `community` — the same security scan runs as for every other source. The URL is stored as the install identifier, so `hermes skills update` re-fetches from the same URL automatically when you want to refresh.
 
-### Security scanning and `--force`
+### Security scanning
 
 All hub-installed skills go through a **security scanner** that checks for data exfiltration, prompt injection, destructive commands, supply-chain signals, and other threats.
 
 `hermes skills inspect ...` now also surfaces upstream metadata when available:
 - repo URL
-- skills.sh detail page URL
 - install command
 - weekly installs
 - upstream security audit statuses
 - well-known index/endpoint URLs
 
-Use `--force` when you have reviewed a third-party skill and want to override a non-dangerous policy block:
-
-```bash
-hermes skills install skills-sh/anthropics/skills/pdf --force
-```
-
 Important behavior:
-- `--force` can override policy blocks for caution/warn-style findings.
-- `--force` does **not** override a `dangerous` scan verdict.
+- No flag skips the scan. `--yes` answers only the question asked before a removal, and `--force` works only with `skills update`.
+- `install` does not replace a skill that you wrote or edited. Move or delete its folder first.
 - Official optional skills (`official/...`) are treated as built-in trust and do not show the third-party warning panel.
+
+### Revoked skill repositories
+
+Each release ships with a list of 350 GitHub repositories that public researchers named in the December 2026 malicious skills campaign. The list comes from Hermes Agent and changes only when you update Reformed Agent.
+
+- Install and update refuse skills from these repositories, and `--force` does not override this. Snapshot import refuses an archive whose install record names one, and imports nothing from it.
+- A skill already installed from one of them is no longer offered to the model or loaded. A warning names it when a new session starts in the terminal app, and in `hermes skills list`. Its files stay until you run `hermes skills uninstall <name>`.
+- Matching uses the record made at install, so a skill copied in by hand is not matched.
+
+If a revoked skill ever ran, the computer may be compromised, and removing the skill does not fix that. From a clean device, change your passwords and replace your API keys.
 
 ### Trust levels
 
@@ -446,17 +428,22 @@ Important behavior:
 | `builtin` | Ships with Hermes | Always trusted |
 | `official` | `optional-skills/` in the repo | Built-in trust, no third-party warning |
 | `trusted` | Trusted registries/repos such as `openai/skills`, `anthropics/skills` | More permissive policy than community sources |
-| `community` | Everything else (`skills.sh`, well-known endpoints, custom GitHub repos, most marketplaces) | Non-dangerous findings can be overridden with `--force`; `dangerous` verdicts stay blocked |
+| `community` | Everything else (well-known endpoints, custom GitHub repos, most marketplaces) | Skills that the scan blocks stay blocked |
 
 ### Update lifecycle
 
 The hub now tracks enough provenance to re-check upstream copies of installed skills:
 
 ```bash
-hermes skills check          # Report which installed hub skills changed upstream
-hermes skills update         # Reinstall only the skills with updates available
-hermes skills update react   # Update one specific installed hub skill
+hermes skills update                 # Report which installed hub skills changed upstream
+hermes skills update --apply         # Install the updates
+hermes skills update react --apply   # Update one specific installed hub skill
+hermes skills update react --force   # Update it even if you have edited it, losing your edits
 ```
+
+An update keeps any skill you have edited since it was installed, and names the files that differ from the new version. Links and the files that a skill's own setup adds to its folder also count as edits. `.DS_Store`, `Thumbs.db`, `*.pyc` and anything in `__pycache__` do not, unless they came with the skill.
+
+If a skill's setup commands need confirmation and there is no terminal to ask on, they do not run. Set `HERMES_SKILL_BOOTSTRAP_ASSUME_YES=1` to allow them.
 
 This uses the stored source identifier plus the current upstream bundle content hash to detect drift.
 
@@ -577,7 +564,7 @@ Inside a running session:
 
 Taps are stored in `~/.hermes/.hub/taps.json` (created on demand).
 
-## Bundled skill updates (`hermes skills reset`)
+## Bundled skill updates
 
 Hermes ships with a set of bundled skills in `skills/` inside the repo. On install and on every `hermes update`, a sync pass copies those into `~/.hermes/skills/` and records a manifest at `~/.hermes/skills/.bundled_manifest` mapping each skill name to the content hash at the time it was synced (the **origin hash**).
 
@@ -588,30 +575,28 @@ On each sync, Hermes recomputes the hash of your local copy and compares it to t
 
 The protection is good, but it has one sharp edge. If you edit a bundled skill and then later want to abandon your changes and go back to the bundled version by just copy-pasting from `~/.hermes/hermes-agent/skills/`, the manifest still holds the *old* origin hash from whenever the last successful sync ran. Your fresh copy-paste contents (current bundled hash) won't match that stale origin hash, so sync keeps flagging it as user-modified.
 
-`hermes skills reset` is the escape hatch:
+### Restore the bundled version
+
+This deletes your copy of the skill, including your edits:
+
+1. Delete the line that starts with the skill's name from `~/.hermes/skills/.bundled_manifest`.
+2. Remove the skill's folder, then copy the bundled version in again:
 
 ```bash
-# Safe: clears the manifest entry for this skill. Your current copy is preserved,
-# but the next sync re-baselines against it so future updates work normally.
-hermes skills reset google-workspace
-
-# Full restore: also deletes your local copy and re-copies the current bundled
-# version. Use this when you want the pristine upstream skill back.
-hermes skills reset google-workspace --restore
-
-# Non-interactive (e.g. in scripts or TUI mode) — skip the --restore confirmation.
-hermes skills reset google-workspace --restore --yes
+hermes skills uninstall productivity/google-workspace
+hermes skills sync
 ```
 
-The same command works in chat as a slash command:
+`hermes skills reset <category>/<name>` does not restore anything. It deletes the skill's folder, including your edits, and leaves a placeholder `SKILL.md`.
+
+`uninstall` and `reset` ask before they delete a folder. In chat and in scripts there is no terminal to ask on, so they delete nothing unless you add `--yes`:
 
 ```text
-/skills reset google-workspace
-/skills reset google-workspace --restore
+/skills uninstall productivity/google-workspace --yes
 ```
 
 :::note Profiles
-Each profile has its own `.bundled_manifest` under its own `HERMES_HOME`, so `hermes -p coder skills reset <name>` only affects that profile.
+Each profile has its own `.bundled_manifest` under its own `HERMES_HOME`, so `hermes -p coder skills sync` only affects that profile.
 :::
 
 ### Slash commands (inside chat)
@@ -620,13 +605,12 @@ All the same commands work with `/skills`:
 
 ```text
 /skills browse
-/skills search react --source skills-sh
 /skills search https://mintlify.com/docs --source well-known
-/skills inspect skills-sh/vercel-labs/json-render/json-render-react
-/skills install openai/skills/skill-creator --force
+/skills inspect openai/skills/k8s
+/skills install openai/skills/skill-creator
 /skills check
 /skills update
-/skills reset google-workspace
+/skills uninstall k8s --yes
 /skills list
 ```
 

@@ -365,6 +365,13 @@ struct LocalSkillSummary {
 fn collect_local_skill_summaries(skills_dir: &Path) -> Vec<LocalSkillSummary> {
     let mut summaries = Vec::new();
     collect_local_skill_summaries_rec(skills_dir, skills_dir, &mut summaries);
+    let revoked = hermes_skills::RevokedInstalls::read(&[skills_dir]);
+    for summary in &mut summaries {
+        let folder = skills_dir.join(&summary.relative_dir);
+        if let Some(refusal) = revoked.refusal(&folder) {
+            summary.title = refusal.to_string();
+        }
+    }
     summaries.sort_by(|a, b| {
         a.name
             .cmp(&b.name)
