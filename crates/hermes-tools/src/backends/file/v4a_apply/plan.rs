@@ -1,12 +1,12 @@
 //! Plan validation and topological commit ordering for local V4A patches.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use hermes_core::ToolError;
 
 use super::Planned;
-use crate::credential_guard::detect_added_secret;
+use crate::credential_guard::{check_agent_config_write, detect_added_secret};
 use crate::v4a_patch::{OperationType, PatchOperation};
 
 fn check_ancestor_collisions(files: &BTreeMap<PathBuf, Planned>, errors: &mut Vec<String>) {
@@ -43,6 +43,14 @@ pub(super) fn validate_plan(
         errors.push(format!(
             "Write denied: content contains detected secret ({found})"
         ));
+    }
+    for file in files.values() {
+        let before = file.read.as_ref().map(|read| read.content.as_str());
+        if let Err(err) =
+            check_agent_config_write(Path::new(&file.path), before, file.content.as_deref())
+        {
+            errors.push(err.to_string());
+        }
     }
     let changes = operations.iter().any(|op| {
         op.operation != OperationType::Update

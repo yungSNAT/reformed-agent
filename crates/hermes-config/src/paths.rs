@@ -13,6 +13,18 @@ const UPSTREAM_HOME_DIR: &str = ".hermes";
 
 /// Protect the canonical profile even when a different one is active, plus earlier installations.
 pub fn protected_agent_homes(user_home: &Path) -> std::io::Result<Vec<PathBuf>> {
+    protected_agent_homes_matching(user_home, false)
+}
+
+/// As [`protected_agent_homes`], also including earlier installations that hold only `config.yaml`.
+pub fn protected_agent_config_homes(user_home: &Path) -> std::io::Result<Vec<PathBuf>> {
+    protected_agent_homes_matching(user_home, true)
+}
+
+fn protected_agent_homes_matching(
+    user_home: &Path,
+    include_config_yaml: bool,
+) -> std::io::Result<Vec<PathBuf>> {
     let mut homes = vec![user_home.join(DEFAULT_HOME_DIR)];
     let mut budget = crate::file_safety::ReadChainBudget::default();
     let entries = match std::fs::read_dir(budget.local_profile_path(user_home)?) {
@@ -28,7 +40,7 @@ pub fn protected_agent_homes(user_home: &Path) -> std::io::Result<Vec<PathBuf>> 
         // Charged only for candidates, so a crowded home folder is still listed.
         budget.visit_profile_entry()?;
         let path = entry.path();
-        if crate::file_safety::contains_profile_data(&path, &mut budget)? {
+        if crate::file_safety::contains_profile_data(&path, include_config_yaml, &mut budget)? {
             homes.push(user_home.join(entry.file_name()));
         }
     }

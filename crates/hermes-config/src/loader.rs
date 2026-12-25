@@ -776,6 +776,23 @@ pub struct NoFollowRead {
     open: std::fs::File,
 }
 
+impl NoFollowRead {
+    /// Captures the live [`FileIdentity`] of an already-opened regular file
+    /// handle alongside its read UTF-8 content.
+    pub fn from_opened(open: std::fs::File, content: String) -> std::io::Result<Self> {
+        #[cfg(unix)]
+        let identity = crate::file_identity::file_identity_from_metadata(&open.metadata()?);
+        #[cfg(windows)]
+        let identity = crate::file_identity_from_file(&open)
+            .ok_or_else(|| std::io::Error::other("could not read file identity"))?;
+        Ok(Self {
+            content,
+            identity,
+            open,
+        })
+    }
+}
+
 /// Read a regular UTF-8 file without following a leaf symlink. Pass the result
 /// to [`atomic_write_bytes_no_follow`] to refuse a write over a swapped file.
 pub fn read_regular_file_no_follow(path: &Path) -> Result<NoFollowRead, ConfigError> {

@@ -3,6 +3,10 @@
 //!
 //! Requirement 22.3
 
+mod config_guard;
+
+pub(crate) use config_guard::check_agent_config_write;
+
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -142,9 +146,11 @@ fn store_key(path: &Path) -> PathBuf {
 /// (`auth.json`); the token store, credential pool, provenance key and Gemini
 /// OAuth file (`auth/`); MCP server tokens (`mcp_auth.json`) and the skills
 /// hub token (`hub_token`). A store, or a file in `auth/`, that links
-/// elsewhere is denied where it points, too. `config.yaml` stays writable, as upstream keeps its
-/// control files (upstream #45947). The plugin provenance record and its lock
-/// are denied too: the file tools must not re-pin a plugin.
+/// elsewhere is denied where it points, too. `config.yaml` stays writable, as
+/// upstream keeps its control files (upstream #45947), whilst
+/// `security.tool_guard` inside agent configs is guarded by `config_guard`.
+/// The plugin provenance record and its lock are denied too: the file tools
+/// must not re-pin a plugin.
 const WRITE_DENY_HERMES_HOME_PREFIX: &[&str] = &[
     ".env",
     "auth.json",
@@ -271,11 +277,15 @@ impl CredentialGuard {
         Ok(())
     }
 
-    /// Check whether writing to a file is allowed.
-    ///
-    /// Returns `Err(ToolError)` if the target is a protected file or if the
-    /// content contains detectable secrets (when content scanning is enabled).
-    pub fn check_write_access(&self, path: &Path, content: &str) -> Result<(), ToolError> {
+    /// Checks path rules and (when enabled) scans `fragment` for secrets,
+    /// without reading an existing agent configuration file. Patch callers
+    /// invoke this as a pre-check and then enforce whole-file `tool_guard`
+    /// protection via [`check_agent_config_write`] before committing.
+    pub(crate) fn check_patch_write_access(
+        &self,
+        path: &Path,
+        fragment: &str,
+    ) -> Result<(), ToolError> {
         if is_pseudo_fs_write(path) {
             return Err(ToolError::ExecutionFailed(format!(
                 "Write denied: '{}' is a device or kernel pseudo-filesystem path. \
@@ -300,15 +310,24 @@ impl CredentialGuard {
 
         // Optionally scan content for secrets
         if self.scan_content {
-            if let Some(detection) = detect_secrets(content) {
+            if let Some(detection) = detect_secrets(fragment) {
                 return Err(ToolError::ExecutionFailed(format!(
-                    "Write denied: content contains detected secret ({})",
-                    detection
+                    "Write denied: content contains detected secret ({detection})"
                 )));
             }
         }
 
         Ok(())
+    }
+
+    /// Check whether writing to a file is allowed.
+    ///
+    /// Returns `Err(ToolError)` if the target is a protected file, if the
+    /// content contains detectable secrets (when content scanning is enabled),
+    /// or if the write modifies `security.tool_guard` in an agent config file.
+    pub fn check_write_access(&self, path: &Path, content: &str) -> Result<(), ToolError> {
+        self.check_patch_write_access(path, content)?;
+        config_guard::check_agent_config_write_on_disk(path, Some(content))
     }
 }
 
@@ -1385,6 +1404,7 @@ mod content_tests {
 
     #[test]
     fn test_check_write_access_blocked_content() {
+        let _lock = hermes_config::managed_gateway::test_lock::lock();
         let guard = CredentialGuard::new();
         // Contains an API key pattern
         assert!(guard
@@ -1404,6 +1424,7 @@ mod content_tests {
 
     #[test]
     fn test_check_write_access_allowed() {
+        let _lock = hermes_config::managed_gateway::test_lock::lock();
         let guard = CredentialGuard::new();
         assert!(guard
             .check_write_access(Path::new("output.txt"), "Hello world")
@@ -1415,6 +1436,7 @@ mod content_tests {
 
     #[test]
     fn test_path_only_guard() {
+        let _lock = hermes_config::managed_gateway::test_lock::lock();
         let guard = CredentialGuard::path_only();
         // Path check still works
         assert!(guard.check_read_access(Path::new(".env")).is_err());

@@ -52,6 +52,7 @@ pub use config::{
 };
 pub use context_policy::{CompactionPolicy, ContextPolicyConfig, StateMode};
 pub use file_identity::{file_identity, file_identity_from_file, FileIdentity};
+pub use file_safety::canonical_local_io_path_for;
 pub use loader::{
     apply_user_config_patch, atomic_json_write, atomic_json_write_pretty, atomic_write_bytes,
     atomic_write_bytes_no_follow, atomic_write_owner_only, atomic_write_owner_only_in_existing_dir,
