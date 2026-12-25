@@ -78,6 +78,10 @@ jobs:
                 ui_tui=true
                 rust_changed=true
                 ;;
+              # test_gitnexus_proxy.py extracts and tests the proxy block in this guide.
+              optional-skills/research/gitnexus-explorer/SKILL.md)
+                ci_script_changed=true
+                ;;
               *.md|docs/*|website/*|.github/mutation-score/*|.github/dependabot.yml|.github/ISSUE_TEMPLATE/*|.github/assets/*|LICENSE|NOTICE|CHANGELOG*)
                 ;;
               *.rs|Cargo.toml|*/Cargo.toml|Cargo.lock|*/Cargo.lock|rust-toolchain*|.cargo/*|third_party/*|.github/crate-layers|.github/workflows/ci.yml|.github/workflows/ci-ready.yml)
@@ -118,6 +122,8 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
       HERMES_NO_BROWSER: "1"
       RUN_FULL: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.rust_changed != 'false' || needs.changes.outputs.ci_script_changed != 'false' }}
+      # Strictly narrower than RUN_FULL so ${RUNNER_TEMP}/ci-pytest is always created first.
+      RUN_PYTHON_SKILLS: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.ci_script_changed != 'false' }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -262,35 +268,32 @@ jobs:
       - name: Python parity governance tests
         if: env.RUN_FULL == 'true'
         run: |
-          python3 -m venv "${RUNNER_TEMP:?}/parity-governance"
-          "${RUNNER_TEMP}/parity-governance/bin/python" -m pip install --quiet --disable-pip-version-check pytest==9.2.0
-          PARITY_PYTHON="${RUNNER_TEMP}/parity-governance/bin/python" bash scripts/run-python-parity-governance-tests.sh
+          python3 -m venv "${RUNNER_TEMP:?}/ci-pytest"
+          "${RUNNER_TEMP}/ci-pytest/bin/python" -m pip install --quiet --disable-pip-version-check pytest==9.2.0
+          PARITY_PYTHON="${RUNNER_TEMP}/ci-pytest/bin/python" bash scripts/run-python-parity-governance-tests.sh
       - name: Skill scripts never start programs from the working folder
-        if: env.RUN_FULL == 'true'
+        if: env.RUN_PYTHON_SKILLS == 'true'
         run: python3 -m unittest tests/skills/test_skill_program_lookup.py
       - name: GitNexus proxy listens on loopback and serves only its dist folder
-        if: env.RUN_FULL == 'true'
+        if: env.RUN_PYTHON_SKILLS == 'true'
         run: python3 -m unittest tests/skills/test_gitnexus_proxy.py
       - name: Skill and plugin script hardening
-        if: env.RUN_FULL == 'true'
+        if: env.RUN_PYTHON_SKILLS == 'true'
         run: python3 -m unittest tests/test_shipped_script_hardening.py
       - name: Google Workspace credentials are written owner-only and the Google helpers find the home
-        if: env.RUN_FULL == 'true'
+        if: env.RUN_PYTHON_SKILLS == 'true'
         run: |
-          python3 -m venv "${RUNNER_TEMP:?}/gws"
-          "${RUNNER_TEMP}/gws/bin/pip" install --quiet --disable-pip-version-check pytest==9.2.0
-          "${RUNNER_TEMP}/gws/bin/python" -m pytest --noconftest -p no:cacheprovider -q tests/skills/test_google_workspace_setup_permissions.py tests/test_hermes_home_helpers.py
+          "${RUNNER_TEMP:?}/ci-pytest/bin/python" -m pytest --noconftest -p no:cacheprovider -q tests/skills/test_google_workspace_setup_permissions.py tests/test_hermes_home_helpers.py
       - name: Skill setup scripts install pinned, hash-checked packages
-        if: env.RUN_FULL == 'true'
+        if: env.RUN_PYTHON_SKILLS == 'true'
         run: python3 -m unittest tests/skills/test_pinned_skill_installs.py
       # The cloud tests skip without COMFY_CLOUD_API_KEY.
       - name: ComfyUI skill tests
-        if: env.RUN_FULL == 'true'
+        if: env.RUN_PYTHON_SKILLS == 'true'
         run: |
-          python3 -m venv "${RUNNER_TEMP:?}/comfyui"
-          "${RUNNER_TEMP}/comfyui/bin/pip" install --quiet --disable-pip-version-check pytest==9.2.0 requests==2.34.2
+          "${RUNNER_TEMP:?}/ci-pytest/bin/python" -m pip install --quiet --disable-pip-version-check requests==2.34.2
           cd skills/creative/comfyui
-          "${RUNNER_TEMP}/comfyui/bin/python" -m pytest tests -c tests/pytest.ini -q
+          "${RUNNER_TEMP}/ci-pytest/bin/python" -m pytest tests -c tests/pytest.ini -q
 
   # Runs in parallel with test-core, reusing the warm cache key saved by main.
   clippy:

@@ -85,6 +85,11 @@ jobs:
               README.md)
                 rust_changed=true
                 ;;
+              # Desktop (Tauri v2) triggers on these trees; keep ci-ready on the
+              # regular path so codecov-docs cannot race with desktop coverage.
+              desktop/*.md|packaging/desktop/*.md|tests/desktop-ui/*.md)
+                rust_changed=true
+                ;;
               # Rust tests read these files or embed them at compile time, as a
               # vendored crate can with its own README.
               crates/*.md|third_party/*|docs/parity/*.json|docs/parity/upstream-reference.txt|docs/architecture/rust-module-size-allowlist.txt)
@@ -144,10 +149,11 @@ jobs:
 
   # The workspace tests once more under instrumentation, for Codecov, unless
   # Sonar PR coverage has already measured this exact tree (see the reuse step).
-  # On docs/metadata-only ready PRs (rust_changed == 'false'), this job is
-  # skipped while macos-test -> codecov-macos still uploads flags: macos so
-  # Codecov receives a commit upload, carries forward flags: core (per
-  # codecov.yml), and reports the required codecov/patch check as passing.
+  # On same-repo docs/metadata-only ready PRs (rust_changed == 'false'), this job
+  # is skipped while macos-test fast-passes on ubuntu-latest and codecov-docs
+  # sends a forced empty-upload via OIDC so Codecov reports passing checks without
+  # spending a macOS runner. Fork docs-only PRs still run macos-test -> codecov-macos
+  # for tokenless public-repo uploads.
   coverage:
     needs: [changes]
     if: >-
@@ -656,8 +662,9 @@ jobs:
   # Uploads core Linux + Windows coverage to Codecov, keeping the OIDC token
   # isolated from test execution. Same-repo PRs and pushes authenticate via
   # OIDC; external fork PRs use Codecov's tokenless public-repo upload with no
-  # privileged credentials exposed. Docs-only PRs satisfy codecov/patch via
-  # codecov-macos + codecov.yml carryforward.
+  # privileged credentials exposed. Same-repo docs-only PRs satisfy
+  # codecov/patch via codecov-docs (forced empty-upload via OIDC),
+  # while fork docs-only PRs use codecov-macos.
   codecov:
     name: upload coverage to Codecov
     needs: [coverage, windows-test]
@@ -886,8 +893,22 @@ jobs:
         run: cargo check --locked --target ${{ matrix.target }} -p hermes-cli
 
   macos-test:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    runs-on: macos-latest
+    needs: [changes]
+    if: >-
+      !cancelled() &&
+      (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    outputs:
+      uploaded: ${{ steps.upload_macos_coverage.outcome == 'success' }}
+      fast_passed: ${{ steps.fast_pass.outcome == 'success' }}
+    # Hosted Macs are scarce. Same-repo pull requests with no Rust changes fast-pass
+    # this required check on ubuntu-latest while codecov-docs sends an empty-upload
+    # via OIDC so codecov/patch still evaluates. Fork PRs keep macos-latest for
+    # tokenless public-repo uploads.
+    runs-on: >-
+      ${{ (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name != github.repository ||
+      needs.changes.result != 'success' ||
+      needs.changes.outputs.rust_changed != 'false') && 'macos-latest' || 'ubuntu-latest' }}
     timeout-minutes: 30
     env:
       CARGO_INCREMENTAL: 0
@@ -895,22 +916,31 @@ jobs:
       HERMES_NO_BROWSER: "1"
       LLVM_PROFILE_FILE_NAME: reformed-agent-%p-%m.profraw
     steps:
+      - name: Pass the required check without a Mac
+        id: fast_pass
+        if: runner.os != 'macOS'
+        run: echo "No Rust changes; fast-passed required macos-test check."
       - name: Checkout
+        if: runner.os == 'macOS'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install the pinned Rust toolchain
+        if: runner.os == 'macOS'
         run: rustup toolchain install --component llvm-tools
       - name: Install cargo-llvm-cov and cargo-nextest
+        if: runner.os == 'macOS'
         uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-llvm-cov@0.9.1,cargo-nextest@0.9.150
           fallback: none
       - name: Cache cargo
+        if: runner.os == 'macOS'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Webhook launchd lifecycle
+        if: runner.os == 'macOS'
         timeout-minutes: 3
         env:
           HERMES_TEST_LAUNCHD_LIFECYCLE: '1'
@@ -922,7 +952,7 @@ jobs:
           grep -q '^test_rust_listener_restarts_and_queues_signed_deliveries ' "$log"
           grep -Fxq OK "$log"
       - name: Write guard, update, home selection, backup and linked-home tests
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
         shell: bash
         run: |
           # Build the libraries and all 3 linked-home integration tests together.
@@ -960,29 +990,31 @@ jobs:
             -p hermes-http -p hermes-eval --test linked_home \
             --config "target.$host.runner=['bash','$runner']"
       - name: Reply recovery and media cache tests with line coverage
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
         run: >-
           cargo llvm-cov --locked --remap-path-prefix --lcov --output-path coverage-rust-macos-reply.lcov
           -p hermes-gateway --lib -- reply_recovery a_separate_tool_group_ends_on_
           media::tests::cache_expired_ttl_falls_through_and_cleanup_skips_dangling_symlink
       - name: Native tests with line coverage
         id: macos_coverage
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
         env:
           REFORMED_TEST_REQUIRE_LIVE_REFUSING_MEMBER: '1'
         run: >-
           cargo llvm-cov nextest --locked --no-fail-fast --remap-path-prefix --lcov --output-path coverage-rust-macos.lcov
           -p hermes-config -p hermes-environments -p hermes-mcp -p hermes-upstream-sync
       - name: Native documentation tests
-        if: ${{ !cancelled() && (steps.macos_coverage.outcome == 'success' || steps.macos_coverage.outcome == 'failure') }}
+        if: ${{ !cancelled() && runner.os == 'macOS' && (steps.macos_coverage.outcome == 'success' || steps.macos_coverage.outcome == 'failure') }}
         env:
           REFORMED_TEST_REQUIRE_LIVE_REFUSING_MEMBER: '1'
         run: cargo test --locked --no-fail-fast --doc -p hermes-environments -p hermes-mcp
       - name: Token store key in Keychain
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
         timeout-minutes: 5
         run: cargo test --locked -p hermes-auth --test real_credential_store -- --ignored
       - name: Keep the macOS coverage reports
+        id: upload_macos_coverage
+        if: runner.os == 'macOS'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-rust-macos
@@ -992,16 +1024,18 @@ jobs:
           if-no-files-found: error
           retention-days: 1
       - name: Plugin provenance tests
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
         run: cargo test --locked -p hermes-agent --lib plugin_provenance
 
-  # Uploads macOS coverage on every ready PR (including docs-only and fork PRs)
-  # so Codecov always receives a commit upload and evaluates codecov/patch.
+  # Uploads macOS coverage on Rust ready PRs, main pushes and fork docs-only PRs.
+  # Same-repo docs-only ready PRs skip macOS execution and satisfy codecov/patch
+  # through codecov-docs below.
   codecov-macos:
     name: upload macOS coverage to Codecov
     needs: [macos-test]
     if: >-
-      !cancelled() && needs.macos-test.result == 'success'
+      !cancelled() && needs.macos-test.result == 'success' &&
+      needs.macos-test.outputs.uploaded == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     continue-on-error: true
@@ -1022,6 +1056,39 @@ jobs:
           flags: macos
           files: coverage-rust-macos.lcov,coverage-rust-macos-reply.lcov
           disable_search: true
+          fail_ci_if_error: true
+
+  # Same-repo ready PRs with no Rust changes fast-pass macos-test on ubuntu-latest
+  # and send a forced empty-upload via OIDC so Codecov reports passing checks
+  # without spending a macOS runner. Keep the changes filter aligned with
+  # desktop-tauri.yml and any Codecov-covered paths.
+  codecov-docs:
+    name: upload docs-only Codecov status
+    needs: [macos-test]
+    if: >-
+      !cancelled() &&
+      github.event_name == 'pull_request' &&
+      !github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      needs.macos-test.result == 'success' &&
+      needs.macos-test.outputs.fast_passed == 'true' &&
+      needs.macos-test.outputs.uploaded != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          use_oidc: true
+          run_command: empty-upload
+          force: true
           fail_ci_if_error: true
 
   desktop-gateway:
