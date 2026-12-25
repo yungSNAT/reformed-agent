@@ -546,7 +546,9 @@ fn a_crowded_home_folder_does_not_close_every_read() {
 #[test]
 fn matches_any_base_handles_unix_and_windows_roots() {
     assert!(matches_any_base("/etc/passwd", &["/".into()], false));
+    assert!(!matches_any_base("", &["/".into()], false));
     assert!(matches_any_base(r"c:\users\a", &[r"c:\".into()], true));
+    assert!(!matches_any_base("c:", &[r"c:\".into()], true));
     assert!(!matches_any_base("abc", &["ab".into()], true));
     assert!(!matches_any_base("abc", &["ab".into()], false));
 }
