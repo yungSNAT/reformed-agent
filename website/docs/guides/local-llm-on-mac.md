@@ -210,31 +210,40 @@ Both backends tested on the same machine (Apple M5 Max, 128 GB unified memory) r
 
 ## Connect to Hermes
 
-Once your local server is running:
+Once your local server is running, set the backend in `~/.reformed-agent/config.yaml`. For llama.cpp:
 
-```bash
-hermes model
+```yaml
+model:
+  provider: custom
+  base_url: http://localhost:8080/v1
+  default: your-model-name
 ```
 
-Select **Custom endpoint** and follow the prompts. It will ask for the base URL and model name — use the values from whichever backend you set up above.
+For omlx:
+
+```yaml
+model:
+  provider: custom
+  base_url: http://localhost:8000/v1
+  default: your-model-name
+```
+
+Use the model name that the server's `/v1/models` endpoint returns. Neither backend needs an API key.
+
+`hermes setup` also has entries for llama.cpp and MLX. With those, `hermes chat -q` replaces a model name that is not in Hermes's own list. `custom` keeps the name that you set.
 
 ---
 
 ## Timeouts
 
-Hermes automatically detects local endpoints (localhost, LAN IPs) and relaxes its streaming timeouts. No configuration needed for most setups.
+A request fails if the server sends nothing for 15 minutes (900 seconds). This limit is the same for local and remote servers, and no setting changes it. There is no limit on the whole request unless you set one.
 
-If you still hit timeout errors (e.g. very large contexts on slow hardware), you can override the streaming read timeout:
+During prefill on large contexts, a local model may send nothing for minutes whilst it processes the prompt. If you reach the limit, use a smaller context, a smaller model or a faster quantisation.
 
-```bash
-# In your .env — raise from the 120s default to 30 minutes
-HERMES_STREAM_READ_TIMEOUT=1800
+To limit the whole request, set `request_timeout_seconds` for the provider in `~/.reformed-agent/config.yaml`:
+
+```yaml
+providers:
+  custom:
+    request_timeout_seconds: 1800
 ```
-
-| Timeout | Default | Local auto-adjustment | Env var override |
-|---------|---------|----------------------|------------------|
-| Stream read (socket-level) | 120s | Raised to 1800s | `HERMES_STREAM_READ_TIMEOUT` |
-| Stale stream detection | 180s | Disabled entirely | `HERMES_STREAM_STALE_TIMEOUT` |
-| API call (non-streaming) | 1800s | No change needed | `HERMES_API_TIMEOUT` |
-
-The stream read timeout is the one most likely to cause issues — it's the socket-level deadline for receiving the next chunk of data. During prefill on large contexts, local models may produce no output for minutes while processing the prompt. The auto-detection handles this transparently.

@@ -174,7 +174,7 @@ async fn stalled_error_status_is_reported_at_the_default_deadline() {
     )
     .await;
     let started = tokio::time::Instant::now();
-    let error = tokio::time::timeout(Duration::from_secs(60), SseEvents::open(response))
+    let error = tokio::time::timeout(Duration::from_secs(60), SseEvents::open(response, ""))
         .await
         .expect("the default deadline must end a stalled error body")
         .err()

@@ -85,17 +85,23 @@ impl App {
             &tool_registry,
         );
         crate::kanban::offer_kanban_worker_tools(&mut tool_schemas, kanban_binding.as_ref());
-        let agent_tool_registry = Arc::new(bridge_offered_tools(&tool_registry, &tool_schemas));
+        let interrupt_controller = InterruptController::new();
+        let agent_tool_registry = Arc::new(bridge_stoppable_tools(
+            &tool_registry,
+            &tool_schemas,
+            &interrupt_controller,
+        ));
 
         let session_id = Uuid::new_v4().to_string();
         let mut agent_config = build_agent_config(&config, &current_model);
         agent_config.session_id = Some(session_id.clone());
         let provider = build_provider(&config, &current_model);
 
-        let agent_inner = hermes_agent::attach_discovered_memory(AgentLoop::new(
+        let agent_inner = hermes_agent::attach_discovered_memory(AgentLoop::with_interrupt(
             agent_config,
             agent_tool_registry,
             provider,
+            interrupt_controller.clone(),
         ))
         .with_session_budget_root(state_root.clone())
         .with_callbacks(Self::stream_callbacks(stream_handle_shared.clone()));
@@ -131,7 +137,9 @@ impl App {
             current_personality,
             input_history: Vec::new(),
             history_index: 0,
-            interrupt_controller: InterruptController::new(),
+            interrupt_controller,
+            last_run_interrupted: false,
+            preserve_interrupt_on_next_run: false,
             stream_handle: None,
             stream_handle_shared,
             mouse_enabled: default_mouse_enabled(),

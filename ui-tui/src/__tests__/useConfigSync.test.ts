@@ -459,7 +459,7 @@ describe('watchDisplayConfig', () => {
       .mockResolvedValueOnce({ config: { display: { bell_on_complete: true } } })
       .mockResolvedValue({ config: {} })
 
-    const gw = { request: vi.fn((method, params) => {
+    const gw = { supports: () => true, request: vi.fn((method, params) => {
       if (method === 'reload.mcp') {
         return reload()
       }
@@ -535,7 +535,7 @@ describe('watchDisplayConfig', () => {
 
     const reload = vi.fn().mockResolvedValue({ status: 'reloaded' })
 
-    const gw = { request: vi.fn((method, params) => {
+    const gw = { supports: () => true, request: vi.fn((method, params) => {
       if (method === 'reload.mcp') {
         return reload()
       }
@@ -582,7 +582,7 @@ describe('watchDisplayConfig', () => {
 
     const reload = vi.fn(() => reloading)
 
-    const gw = { request: vi.fn((method, params) => {
+    const gw = { supports: () => true, request: vi.fn((method, params) => {
       if (method === 'reload.mcp') {
         return reload()
       }
@@ -627,7 +627,7 @@ describe('watchDisplayConfig', () => {
     const reload = vi.fn().mockResolvedValue({ status: 'reloaded' })
     const bell = vi.fn()
 
-    const gw = { request: vi.fn((method, params) => {
+    const gw = { supports: () => true, request: vi.fn((method, params) => {
       if (method === 'reload.mcp') {
         return reload()
       }
@@ -674,7 +674,7 @@ describe('watchDisplayConfig', () => {
       .mockReturnValueOnce(pending)
       .mockResolvedValue({ status: 'reloaded' })
 
-    const gw = { request: vi.fn((method, params) => {
+    const gw = { supports: () => true, request: vi.fn((method, params) => {
       if (method === 'reload.mcp') {
         return reload()
       }
@@ -742,7 +742,7 @@ describe('watchDisplayConfig', () => {
     const pending = new Promise(done => { finish = done })
     const reload = vi.fn(() => pending)
 
-    const gw = { request: vi.fn((method, params) => {
+    const gw = { supports: () => true, request: vi.fn((method, params) => {
       if (method === 'reload.mcp') {
         return reload()
       }

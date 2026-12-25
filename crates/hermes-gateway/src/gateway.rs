@@ -352,6 +352,9 @@ pub type StreamingMessageHandlerWithContext = Arc<
 pub struct BusyControlRegistration {
     session_key: String,
     coordinator: Arc<RwLock<BusySessionCoordinator>>,
+    /// Set for a background task's run, whose control stops that task and not the
+    /// conversation's own turn.
+    background_task: Option<(Arc<BackgroundTaskManager>, String)>,
 }
 
 impl std::fmt::Debug for BusyControlRegistration {
@@ -370,10 +373,14 @@ impl BusyControlRegistration {
         Self {
             session_key: session_key.into(),
             coordinator,
+            background_task: None,
         }
     }
 
     pub async fn attach(&self, control: Arc<dyn ActiveSessionControl>) -> bool {
+        if let Some((tasks, id)) = &self.background_task {
+            return tasks.attach_control(id, control);
+        }
         self.coordinator
             .write()
             .await

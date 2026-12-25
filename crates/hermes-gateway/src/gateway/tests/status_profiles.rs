@@ -756,10 +756,30 @@ async fn gateway_discord_slash_requires_allowlist() {
         is_dm: false,
     };
     assert!(gw.route_message(&paired).await.is_ok());
+    for (id, sender, command) in [
+        ("m4", &denied, "/reload mcp"),
+        ("m5", &denied, "/reload skills"),
+        ("m6", &allowed, "/reload mcp"),
+        ("m7", &allowed, "/reload skills"),
+    ] {
+        gw.route_message(&IncomingMessage {
+            message_id: Some(id.into()),
+            text: command.into(),
+            ..sender.clone()
+        })
+        .await
+        .expect("Discord reload");
+    }
     let sent_msgs = sent.lock().unwrap();
-    assert_eq!(sent_msgs.len(), 2);
+    assert_eq!(sent_msgs.len(), 4);
     assert_eq!(sent_msgs[1].0, "guild:1");
     assert!(!sent_msgs[1].1.trim().is_empty());
+    assert_eq!(
+        sent_msgs[2].1,
+        "MCP reload requested (generation 1). Nothing was reconnected: \
+         chats do not connect to MCP servers. Use the CLI for MCP tools."
+    );
+    assert!(sent_msgs[3].1.contains("Reloaded installed skill commands"));
 }
 
 #[tokio::test]
@@ -1519,12 +1539,30 @@ async fn gateway_reload_mcp_and_status_reflect_runtime_state() {
         platform: "test".into(),
         chat_id: "chat1".into(),
         user_id: "user1".into(),
-        text: "/reload_mcp".into(),
+        text: "/reload mcp".into(),
         message_id: None,
         thread_id: None,
         is_dm: true,
     };
+    for (text, reply) in [
+        ("/reload", crate::commands::RELOAD_USAGE),
+        ("/reload-mcp", "`/reload-mcp` is now `/reload mcp`."),
+        ("/reload_skills", "`/reload-skills` is now `/reload skills`."),
+    ] {
+        gw.route_message(&IncomingMessage {
+            text: text.into(),
+            ..reload.clone()
+        })
+        .await
+        .expect("reload guidance");
+        assert_eq!(sent.lock().unwrap().last().unwrap().1, reply);
+    }
     assert!(gw.route_message(&reload).await.is_ok());
+    assert_eq!(
+        sent.lock().unwrap().last().unwrap().1,
+        "MCP reload requested (generation 1). Nothing was reconnected: \
+         chats do not connect to MCP servers. Use the CLI for MCP tools."
+    );
 
     let status = IncomingMessage {
         platform: "test".into(),

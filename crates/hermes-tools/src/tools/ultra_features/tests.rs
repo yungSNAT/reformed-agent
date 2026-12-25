@@ -1,6 +1,5 @@
 use super::*;
 
-#[cfg(unix)]
 use crate::test_env::with_env;
 
 /// Drives one edit family at `path` (a relative path) to change `Thing`.
@@ -46,6 +45,21 @@ async fn edit_with(
                 transaction_preview(json!({"action": "accept", "id": id}), state).await
             }
         }
+}
+
+#[test]
+fn codex_memories_resolve_under_userprofile_when_home_is_unset() {
+    let home = tempfile::tempdir().unwrap();
+    let memories = home.path().join(".codex/memories");
+    fs::create_dir_all(&memories).unwrap();
+    fs::write(memories.join("MEMORY.md"), "the croft gate\n").unwrap();
+
+    let found = with_env(
+        &[("HOME", None), ("USERPROFILE", Some(home.path()))],
+        || read_memory_resource("croft"),
+    );
+
+    assert_eq!(found.unwrap(), "1:the croft gate\n");
 }
 
 #[cfg(unix)]

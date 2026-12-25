@@ -170,8 +170,6 @@ fn test_debug_alias_maps_to_debug_dump() {
 #[test]
 fn test_upstream_compat_aliases_are_mapped() {
     assert_eq!(canonical_command("/topic"), "/title");
-    assert_eq!(canonical_command("/reload-skills"), "/reload-skills");
-    assert_eq!(canonical_command("/reload_skills"), "/reload-skills");
     assert_eq!(canonical_command("/swarms"), "/swarm");
     assert_eq!(canonical_command("/summary"), "/recap");
     assert_eq!(canonical_command("/whoami"), "/profile");
@@ -190,6 +188,20 @@ fn test_upstream_compat_aliases_are_mapped() {
     assert_eq!(canonical_command("/learning"), "/journey");
     assert_eq!(canonical_command("/memory-graph"), "/journey");
     assert_eq!(canonical_command("/rb"), "/runbook");
+}
+
+#[test]
+fn terminal_menus_offer_reload_with_its_subcommands_and_no_retired_name() {
+    let offered: Vec<_> = SLASH_COMMANDS
+        .iter()
+        .filter(|(name, _)| name.contains("reload"))
+        .map(|(name, _)| *name)
+        .collect();
+    assert_eq!(offered, ["/reload"]);
+    assert_eq!(
+        autocomplete_contextual("/reload "),
+        ["/reload mcp ", "/reload skills "]
+    );
 }
 
 #[test]

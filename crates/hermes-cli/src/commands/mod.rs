@@ -77,7 +77,7 @@ use crate::kanban::{
 use crate::mcp_config::{load_mcp_config, load_mcp_config_if_exists, McpTransportKind};
 use crate::model_switch::{
     cached_provider_catalog_status, clear_provider_catalog_cache, curated_provider_slugs,
-    format_stale_auxiliary_warning, normalize_provider_model_for_providers,
+    format_stale_auxiliary_warning, local_base_url_refusal, normalize_provider_model_for_providers,
     provider_catalog_entries_for_config, provider_model_ids, provider_model_ids_for_config,
     provider_slug_from_provider_model, provider_slugs_for_config,
 };
@@ -124,6 +124,18 @@ mod settings_commands;
 mod skill_scan;
 #[path = "command_cli_chat_skills/publish_impl.rs"]
 mod skills_publish;
+
+#[path = "command_ops_eval/autopilot_guard.rs"]
+mod autopilot_guard;
+use autopilot_guard::*;
+#[path = "command_catalog/skill_resolution/bootstrap_exec.rs"]
+mod skill_bootstrap_exec;
+use skill_bootstrap_exec::*;
+#[path = "command_catalog/skill_resolution/http_bounds.rs"]
+mod skill_http_bounds;
+use skill_http_bounds::*;
+#[cfg(test)]
+mod http_test_fixtures;
 
 // The command surface is intentionally split by subsystem. These files are
 // included in the original item order so this refactor changes layout only;

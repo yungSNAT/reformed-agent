@@ -297,7 +297,9 @@ async fn events_come_in_order_and_the_rest_is_kept() {
         b"HTTP/1.1 200 OK\r\ncontent-length: 25\r\n\r\ndata: 1\n\ndata: 2\n\ndata: 3".to_vec(),
     )
     .await;
-    let mut events = SseEvents::open(response).await.expect("open SSE stream");
+    let mut events = SseEvents::open(response, "")
+        .await
+        .expect("open SSE stream");
     assert_eq!(
         events.next().await.expect("event 1").expect("ok 1"),
         "data: 1"
@@ -317,7 +319,9 @@ async fn crlf_stream_events_arrive_and_oversized_event_fails_cleanly() {
     let mut payload = raw.into_bytes();
     payload.extend_from_slice(body);
     let response = serve(payload).await;
-    let mut events = SseEvents::open(response).await.expect("open crlf stream");
+    let mut events = SseEvents::open(response, "")
+        .await
+        .expect("open crlf stream");
     assert_eq!(
         events.next().await.expect("event 1").expect("ok 1"),
         "data:1"
@@ -333,7 +337,7 @@ async fn crlf_stream_events_arrive_and_oversized_event_fails_cleanly() {
         b"HTTP/1.1 200 OK\r\ncontent-length: 32\r\n\r\n0123456789abcdef0123456789abcdef".to_vec(),
     )
     .await;
-    let mut capped = SseEvents::open_with_limits(huge, 16, 64)
+    let mut capped = SseEvents::open_with_limits(huge, "", 16, 64)
         .await
         .expect("open capped stream");
     let err = capped
@@ -352,7 +356,7 @@ async fn crlf_stream_events_arrive_and_oversized_event_fails_cleanly() {
 async fn an_error_status_is_reported_with_its_body() {
     let response =
         serve(b"HTTP/1.1 503 Service Unavailable\r\ncontent-length: 4\r\n\r\nbusy".to_vec()).await;
-    let error = SseEvents::open(response)
+    let error = SseEvents::open(response, "")
         .await
         .err()
         .expect("a 503 response opened as an event stream");
@@ -366,7 +370,7 @@ async fn an_error_status_is_reported_with_its_body() {
 async fn error_body_bounds_exact_single_chunk_and_multi_chunk_caps() {
     let exact =
         serve(b"HTTP/1.1 502 Bad Gateway\r\ncontent-length: 8\r\n\r\n12345678".to_vec()).await;
-    let exact_err = SseEvents::open_with_limits(exact, 64, 8)
+    let exact_err = SseEvents::open_with_limits(exact, "", 64, 8)
         .await
         .err()
         .expect("502 error");
@@ -377,7 +381,7 @@ async fn error_body_bounds_exact_single_chunk_and_multi_chunk_caps() {
 
     let single =
         serve(b"HTTP/1.1 502 Bad Gateway\r\ncontent-length: 9\r\n\r\n123456789".to_vec()).await;
-    let single_err = SseEvents::open_with_limits(single, 64, 8)
+    let single_err = SseEvents::open_with_limits(single, "", 64, 8)
         .await
         .err()
         .expect("502 oversized error");
@@ -387,13 +391,30 @@ async fn error_body_bounds_exact_single_chunk_and_multi_chunk_caps() {
     );
 
     let multi = serve_chunked("502 Bad Gateway", vec![b"12345678".to_vec(), b"9".to_vec()]).await;
-    let multi_err = SseEvents::open_with_limits(multi, 64, 8)
+    let multi_err = SseEvents::open_with_limits(multi, "", 64, 8)
         .await
         .err()
         .expect("502 multi-chunk error");
     assert_eq!(
         multi_err.to_string(),
         AgentError::LlmApi("API error 502 Bad Gateway: 12345678...[truncated]".into()).to_string()
+    );
+}
+
+#[tokio::test]
+async fn a_key_the_error_body_cap_cuts_is_masked() {
+    let response = serve(
+        b"HTTP/1.1 401 Unauthorized\r\ncontent-length: 27\r\n\r\nbad key made-up-plover-5150"
+            .to_vec(),
+    )
+    .await;
+    let error = SseEvents::open_with_limits(response, "made-up-plover-5150", 64, 24)
+        .await
+        .err()
+        .expect("401 error");
+    assert_eq!(
+        error.to_string(),
+        "LLM API error: API error 401 Unauthorized: bad key ***...[truncated]"
     );
 }
 
@@ -405,7 +426,7 @@ async fn error_body_default_cap_truncates_at_64_kib() {
             .into_bytes();
     default_raw.resize(default_raw.len() + oversized_len, b'x');
     let default_resp = serve(default_raw).await;
-    let default_err = SseEvents::open(default_resp)
+    let default_err = SseEvents::open(default_resp, "")
         .await
         .err()
         .expect("500 default cap error")
@@ -421,7 +442,7 @@ async fn error_body_default_cap_truncates_at_64_kib() {
 async fn truncated_error_bodies_report_no_body_or_partial_truncation() {
     let empty_cut =
         serve(b"HTTP/1.1 500 Internal Server Error\r\ncontent-length: 100\r\n\r\n".to_vec()).await;
-    let empty_err = SseEvents::open(empty_cut)
+    let empty_err = SseEvents::open(empty_cut, "")
         .await
         .err()
         .expect("500 empty cut error");
@@ -433,7 +454,7 @@ async fn truncated_error_bodies_report_no_body_or_partial_truncation() {
     let partial_cut =
         serve(b"HTTP/1.1 500 Internal Server Error\r\ncontent-length: 100\r\n\r\npartial".to_vec())
             .await;
-    let partial_err = SseEvents::open(partial_cut)
+    let partial_err = SseEvents::open(partial_cut, "")
         .await
         .err()
         .expect("500 partial cut error");
@@ -471,7 +492,7 @@ async fn oversized_stalled_error_body_stops_reading_promptly() {
         .expect("fetch stalled error response");
     let err = tokio::time::timeout(
         std::time::Duration::from_secs(2),
-        SseEvents::open_with_limits(response, 64, 8),
+        SseEvents::open_with_limits(response, "", 64, 8),
     )
     .await
     .expect("open_with_limits must return promptly once error body cap is reached")
@@ -491,7 +512,7 @@ async fn a_body_cut_off_mid_chunk_is_a_stream_read_error() {
             .to_vec(),
     )
     .await;
-    let mut events = SseEvents::open(response)
+    let mut events = SseEvents::open(response, "")
         .await
         .expect("open chunked stream");
     assert_eq!(

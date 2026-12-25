@@ -27,8 +27,9 @@ use hermes_intelligence::supports_vision;
 use crate::sse_buffer::{read_bounded_error_body, SseEvents, MAX_ERROR_BODY_BYTES};
 
 use hermes_core::{
-    AgentError, FunctionCall, FunctionCallDelta, LlmProvider, LlmResponse, Message, MessageRole,
-    StreamChunk, StreamDelta, ToolCall, ToolCallDelta, ToolSchema, UsageStats,
+    secret_values::mask_with, AgentError, FunctionCall, FunctionCallDelta, LlmProvider,
+    LlmResponse, Message, MessageRole, StreamChunk, StreamDelta, ToolCall, ToolCallDelta,
+    ToolSchema, UsageStats,
 };
 
 use crate::agent_loop::cut_reply::asks_for_rest;
@@ -457,6 +458,9 @@ mod codex_redirect_tests;
 
 #[cfg(test)]
 mod forwarding_tests;
+
+#[cfg(test)]
+mod error_masking_tests;
 
 #[cfg(test)]
 mod native_url_tests;

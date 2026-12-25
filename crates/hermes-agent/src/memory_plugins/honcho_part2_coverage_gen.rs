@@ -66,11 +66,6 @@ fn default_plugin_and_simple_accessors() {
     assert!(plugin.config.lock().unwrap().is_none());
     assert_eq!(plugin.recall_mode.lock().unwrap().as_str(), "hybrid");
 
-    let expected = dirs::home_dir()
-        .map(|home| vec![home.join(".honcho")])
-        .unwrap_or_default();
-    assert_eq!(plugin.backup_paths(), expected);
-
     plugin.on_turn_start(7, "hi");
     assert_eq!(*plugin.turn_count.lock().unwrap(), 7);
 

@@ -289,15 +289,22 @@ fn handle_stream_interrupt(
     if let Some(ref u) = partial.usage {
         llm_span.observe_usage(partial.model.as_str(), u);
         state.accumulated_usage = Some(merge_usage(state.accumulated_usage.clone(), u));
-        if let Some(cost) = estimate_usage_cost_usd(u, partial.model.as_str(), &agent.config) {
-            match agent.charge_session_budget(cost) {
-                Ok(charged) => state.session_cost_usd += charged,
-                Err(e) => return LlmAttemptOutcome::EarlyReturn(Err(e)),
-            }
+        // With a session budget, the estimate charged for the request already covers this.
+        if agent.session_budget().is_none() {
+            state.session_cost_usd +=
+                estimate_usage_cost_usd(u, partial.model.as_str(), &agent.config).unwrap_or(0.0);
         }
     }
     state.join_cut_reply(&mut partial.message);
-    state.ctx.add_message(partial.message);
+    // Its calls never run, and providers refuse an empty reply or a call without a result.
+    let message = AgentLoop::without_tool_calls(partial.message);
+    let has_content = message
+        .content
+        .as_deref()
+        .is_some_and(|text| !text.trim().is_empty());
+    if has_content {
+        state.ctx.add_message(message);
+    }
     LlmAttemptOutcome::EarlyReturn(Ok(state.graceful_interrupt(agent)))
 }
 
@@ -312,17 +319,24 @@ async fn call_blocking_attempt(
         AgentLoop::add_completion_reminder(ctx.get_messages_mut());
         ctx
     });
-    match agent
-        .call_llm_with_retry(
-            reminded.as_ref().unwrap_or(&state.ctx),
-            &state.tool_schemas,
-            params.turn_runtime_route,
-            params.max_tokens,
-        )
-        .await
-    {
+    let call = agent.call_llm_with_retry(
+        reminded.as_ref().unwrap_or(&state.ctx),
+        &state.tool_schemas,
+        params.turn_runtime_route,
+        params.max_tokens,
+    );
+    // A stop must not wait for a slow model or for the pause before a retry.
+    let response = tokio::select! {
+        biased;
+        () = agent.interrupt.interrupted() => {
+            Err(AgentError::Interrupted { message: None })
+        }
+        response = call => response,
+    };
+    match response {
         Ok(r) => LlmAttemptOutcome::Response(r),
-        Err(AgentError::Interrupted { .. }) => {
+        // A fallback request words an interrupt as its own failure.
+        Err(_) if agent.interrupt.take_interrupt_graceful().is_some() => {
             LlmAttemptOutcome::EarlyReturn(Ok(state.graceful_interrupt(agent)))
         }
         Err(e) => {

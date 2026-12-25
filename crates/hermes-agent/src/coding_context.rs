@@ -14,6 +14,8 @@ use hermes_core::git::{
 };
 use serde::{Deserialize, Serialize};
 
+mod homes;
+
 pub const CODING_TOOLSET: &str = "coding";
 
 const INTERACTIVE_CODING_PLATFORMS: &[&str] = &["", "cli", "tui", "acp", "desktop", "local"];
@@ -350,18 +352,10 @@ fn resolve_cwd(cwd: Option<&Path>) -> PathBuf {
 
 fn workspace_root(cwd: &Path) -> Option<PathBuf> {
     let cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
-    let home = home_dir();
-    if let Some(marker) = marker_root(&cwd).filter(|m| home.as_deref() != Some(m.as_path())) {
-        return Some(marker);
-    }
-    if let Some(git) = git_root(&cwd).filter(|g| home.as_deref() != Some(g.as_path())) {
-        return Some(git);
-    }
-    None
-}
-
-fn home_dir() -> Option<PathBuf> {
-    dirs::home_dir().and_then(|path| path.canonicalize().ok())
+    let homes = homes::home_dirs();
+    marker_root(&cwd)
+        .filter(|marker| !homes.contains(marker))
+        .or_else(|| git_root(&cwd).filter(|git| !homes.contains(git)))
 }
 
 fn ancestors_nearest_first(start: &Path) -> Vec<PathBuf> {
