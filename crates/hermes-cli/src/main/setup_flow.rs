@@ -24,10 +24,16 @@ fn discover_setup_env_sources() -> Vec<PathBuf> {
         .collect()
 }
 
-// Windows known folders ignore HOME. Keep test discovery inside the fixture.
+// Windows known folders ignore HOME. Keep test discovery inside the fixture and ignore HOME when
+// it names the real profile (for example under Git Bash).
 #[cfg(all(test, windows))]
 fn setup_homes() -> Vec<PathBuf> {
-    hermes_config::paths::env_home_dir().into_iter().collect()
+    crate::test_home_guard::non_profile_homes(
+        hermes_config::paths::env_home_dir()
+            .as_deref()
+            .map(std::path::Path::as_os_str),
+        dirs::home_dir().as_deref(),
+    )
 }
 
 #[cfg(not(all(test, windows)))]

@@ -197,9 +197,9 @@ async fn assert_nous_setup_and_pool(nous: &Nous<'_>, legacy: &Path) {
 /// The saved state and both pool entries hold the renewed token and the rotated refresh token.
 fn assert_nous_renewed_state(nous: &Nous<'_>, renewed: &str) {
     let auth = nous.read_auth();
-    assert_eq!(auth["providers"]["nous"]["access_token"], renewed);
+    assert!(auth["providers"]["nous"]["access_token"] == renewed);
     let rotated = &auth["providers"]["nous"]["refresh_token"];
-    assert_eq!(rotated, NOUS_ROTATED_REFRESH);
+    assert!(rotated == NOUS_ROTATED_REFRESH);
     let pool = nous.sandbox.join("hermes").join("auth/pool.json");
     let pool: Value = serde_json::from_slice(&std::fs::read(pool).unwrap()).unwrap();
     let entries = pool["providers"]["nous"].as_array().unwrap();
@@ -207,7 +207,7 @@ fn assert_nous_renewed_state(nous: &Nous<'_>, renewed: &str) {
     assert_ne!(entries[0]["id"], entries[1]["id"]);
     for entry in entries {
         assert_eq!(entry["auth_type"], "oauth");
-        assert_eq!(entry["access_token"], renewed);
+        assert!(entry["access_token"] == renewed);
     }
 }
 
@@ -232,9 +232,9 @@ async fn assert_nous_vault_recovery(nous: &Nous<'_>, renewed: &str) {
     ];
     nous.check(&VERIFY, true, &refreshed).await;
     let recovered = nous.read_auth();
-    assert_eq!(recovered["providers"]["nous"]["access_token"], renewed);
+    assert!(recovered["providers"]["nous"]["access_token"] == renewed);
     let rotated = &recovered["providers"]["nous"]["refresh_token"];
-    assert_eq!(rotated, NOUS_ROTATED_REFRESH);
+    assert!(rotated == NOUS_ROTATED_REFRESH);
 }
 
 #[tokio::test]
