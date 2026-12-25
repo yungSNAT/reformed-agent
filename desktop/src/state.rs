@@ -5,7 +5,6 @@ use std::hash::BuildHasher;
 use std::hash::Hasher;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
-use std::sync::atomic::AtomicU8;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::time::SystemTime;
@@ -31,34 +30,6 @@ pub const MOTTO: &str = "Semper reformanda: always reforming.";
 /// Active runtime identifier printed for smoke diagnostics.
 pub const RUNTIME_NAME: &str = "tauri-v2-wry";
 
-/// User-selected UI colour theme preference.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ThemePreference {
-    #[default]
-    System,
-    Light,
-    Dark,
-}
-
-impl ThemePreference {
-    fn to_u8(self) -> u8 {
-        match self {
-            Self::System => 0,
-            Self::Light => 1,
-            Self::Dark => 2,
-        }
-    }
-
-    fn from_u8(raw: u8) -> Self {
-        match raw {
-            1 => Self::Light,
-            2 => Self::Dark,
-            _ => Self::System,
-        }
-    }
-}
-
 /// Application metadata returned by the `app_info` IPC command.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppInfo {
@@ -68,7 +39,6 @@ pub struct AppInfo {
     pub license: String,
     pub repository: String,
     pub motto: String,
-    pub theme: ThemePreference,
     pub attach_gateway: bool,
     pub background: Option<crate::background::Choice>,
     pub exit_after_first_frame: bool,
@@ -84,7 +54,6 @@ pub struct FirstFrameAck {
 
 /// Shared Tauri managed state using atomics, `watch`, and async `Mutex` (zero lock poisoning).
 pub struct AppState {
-    theme: AtomicU8,
     first_frame_signaled: AtomicBool,
     pub(crate) background: Option<crate::background::Choice>,
     exit_after_first_frame: bool,
@@ -102,7 +71,6 @@ pub struct AppState {
 impl std::fmt::Debug for AppState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AppState")
-            .field("theme", &self.theme())
             .field("background", &self.background)
             .field("exit_after_first_frame", &self.exit_after_first_frame)
             .finish()
@@ -146,13 +114,13 @@ impl AppState {
             endpoint: gateway_endpoint,
             detail: None,
             background_error: None,
+            can_reattach: false,
         };
         let initial_onboarding = onboarding::detect_local_onboarding(home_dir.as_deref());
         let (gateway_status, _) = watch::channel(initial_gateway);
         let (onboarding_tx, _) = watch::channel(initial_onboarding);
         let (active_handle, _) = watch::channel(None);
         Self {
-            theme: AtomicU8::new(ThemePreference::System.to_u8()),
             first_frame_signaled: AtomicBool::new(false),
             background: None,
             exit_after_first_frame,
@@ -188,31 +156,27 @@ impl AppState {
         self.gateway_status.send_modify(|status| {
             status.mode = GatewayMode::Owned;
             status.background_error = Some(reason.to_owned());
+            status.can_reattach = false;
         });
+    }
+
+    pub(crate) fn set_can_reattach(&self, can_reattach: bool) {
+        self.gateway_status
+            .send_modify(|status| status.can_reattach = can_reattach);
     }
 
     /// Records that this window joined the profile's shared gateway, which was already running.
     pub(crate) fn join_shared(&self) {
-        self.gateway_status
-            .send_modify(|status| status.mode = GatewayMode::Attached);
+        self.gateway_status.send_modify(|status| {
+            status.mode = GatewayMode::Attached;
+            status.can_reattach = true;
+        });
     }
 
     /// Returns the configured Hermes home directory, if known.
     #[must_use]
     pub fn home_dir(&self) -> Option<PathBuf> {
         self.home_dir.clone()
-    }
-
-    /// Returns the currently active theme preference.
-    #[must_use]
-    pub fn theme(&self) -> ThemePreference {
-        ThemePreference::from_u8(self.theme.load(Ordering::Relaxed))
-    }
-
-    /// Updates and returns the theme preference.
-    pub fn set_theme(&self, theme: ThemePreference) -> ThemePreference {
-        self.theme.store(theme.to_u8(), Ordering::Relaxed);
-        theme
     }
 
     /// Builds the `app_info` snapshot.
@@ -225,7 +189,6 @@ impl AppState {
             license: env!("CARGO_PKG_LICENSE").to_owned(),
             repository: env!("CARGO_PKG_REPOSITORY").to_owned(),
             motto: MOTTO.to_owned(),
-            theme: self.theme(),
             attach_gateway: !self.is_owned_mode(),
             background: self.background,
             exit_after_first_frame: self.exit_after_first_frame,
@@ -236,6 +199,10 @@ impl AppState {
     #[must_use]
     pub fn gateway_status(&self) -> GatewayStatus {
         self.gateway_status.borrow().clone()
+    }
+
+    pub(crate) fn is_connected(&self) -> bool {
+        self.gateway_status.borrow().state == "connected"
     }
 
     /// Updates the gateway status snapshot from the owned engine supervisor.
@@ -383,8 +350,8 @@ impl AppState {
         true
     }
 
-    /// Clears the live client, updates status to disconnected, and invokes `emit` while holding
-    /// the connection lock, only when `generation` is still current.
+    /// Clears the live client and invokes `emit`, which publishes the loss, while holding the
+    /// connection lock, only when `generation` is still current.
     pub async fn disconnect_and_emit(&self, generation: u64, emit: impl FnOnce()) -> bool {
         let mut guard = self.live_client.lock().await;
         if guard
@@ -395,10 +362,6 @@ impl AppState {
         }
         guard.take();
         self.active_handle.send_replace(None);
-        self.gateway_status.send_modify(|status| {
-            status.state = "disconnected".to_owned();
-            status.detail = None;
-        });
         emit();
         true
     }
@@ -411,7 +374,7 @@ impl AppState {
             .as_ref()
             .map(|(_, client)| client.clone())
             .ok_or_else(|| {
-                "Gateway is not connected. Connect to a loopback gateway first.".to_owned()
+                "The app is not connected to a gateway. Try again when it is connected.".to_owned()
             })
     }
 

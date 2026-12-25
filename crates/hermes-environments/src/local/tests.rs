@@ -1608,6 +1608,49 @@ fn scrubbing_survives_a_variable_that_is_not_utf8() {
     ));
 }
 
+#[tokio::test]
+async fn piped_child_returns_each_pipe_once_and_reports_the_exit_code() {
+    let (shell, script) = if cfg!(windows) {
+        ("cmd", ["/C", "echo out&echo err>&2&exit 7"])
+    } else {
+        ("/bin/sh", ["-c", "echo out; echo err >&2; exit 7"])
+    };
+    let mut command = TokioCommand::new(shell);
+    command.args(script);
+    let mut child = piped::PipedChild::spawn(&mut command).unwrap();
+    let (stdout, stderr) = child.take_pipes();
+    assert!(matches!(child.take_pipes(), (None, None)));
+    let mut out = String::new();
+    let mut err = String::new();
+    stdout.unwrap().read_to_string(&mut out).await.unwrap();
+    stderr.unwrap().read_to_string(&mut err).await.unwrap();
+    assert_eq!((out.trim(), err.trim()), ("out", "err"));
+    assert_eq!(child.wait().await.unwrap().code(), Some(7));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn dropping_a_piped_child_closes_the_descendants_output() {
+    let mut command = TokioCommand::new("/bin/sh");
+    command.args(["-c", "sleep 10 & printf r; wait"]);
+    let mut child = piped::PipedChild::spawn(&mut command).unwrap();
+    let mut stdout = child.take_pipes().0.unwrap();
+    let limit = std::time::Duration::from_secs(3);
+    assert_eq!(
+        tokio::time::timeout(limit, stdout.read_u8())
+            .await
+            .unwrap()
+            .unwrap(),
+        b'r'
+    );
+    drop(child);
+    let bytes = tokio::time::timeout(limit, stdout.read(&mut [0]))
+        .await
+        .expect("a descendant kept stdout open")
+        .unwrap();
+    assert_eq!(bytes, 0);
+}
+
 /// A command whose inner shell, a grandchild of the backend's shell,
 /// ignores SIGTERM, writes `<marker>.ready` once running and `marker` after
 /// 4 seconds. The trailing `echo` stops the outer shell from replacing

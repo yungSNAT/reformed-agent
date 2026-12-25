@@ -22,6 +22,19 @@ pub fn bridge_offered_tools(tools: &ToolRegistry, offered: &[ToolSchema]) -> Age
     bridge_offered_tools_with(tools, offered, hermes_tools::ToolOverrides::new())
 }
 
+/// [`bridge_offered_tools`] for a session its user can stop: an interrupt of `stop` ends the
+/// running calls and what they started, such as a terminal command.
+fn bridge_stoppable_tools(
+    tools: &ToolRegistry,
+    offered: &[ToolSchema],
+    stop: &InterruptController,
+) -> AgentToolRegistry {
+    let (registry, stop) = (tools.clone(), stop.clone());
+    bridge_offered_schemas(tools, offered, move |name, params| {
+        Ok(registry.dispatch_until(name, params, stop.interrupted()))
+    })
+}
+
 /// `config` with `model`, the one the session runs, so the tool list is planned
 /// for it: a flag, a fallback or `/model` can differ from the configured one.
 pub(crate) fn with_active_model(config: &GatewayConfig, model: &str) -> GatewayConfig {

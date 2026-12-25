@@ -40,7 +40,6 @@ export const settings = (overrides = {}) => ({
   providers: [], provider: "", model: "", session: null, ...overrides,
 });
 export const info = {
-  theme: "system",
   version: "1.2.3",
   license: "MIT",
   repository: "example/desktop",
@@ -90,7 +89,7 @@ function nativeHost(commands, calls, errors) {
   };
 }
 
-export async function openDesktop(t, commands = {}, { events = true } = {}) {
+export async function openDesktop(t, commands = {}, { events = true, before = () => {} } = {}) {
   const errors = [];
   const log = [];
   const virtualConsole = new VirtualConsole();
@@ -109,12 +108,34 @@ export async function openDesktop(t, commands = {}, { events = true } = {}) {
   if (!events) delete host.ipc.transformCallback;
   if (commands !== null) window.__TAURI_INTERNALS__ = host.ipc;
   window.requestAnimationFrame = (callback) => queueMicrotask(callback);
-  // jsdom has no layout, so record what the page asks to bring into view.
+  // jsdom has no layout, so a test says when the browser would report a new size.
+  const resized = [];
+  window.ResizeObserver = class {
+    constructor(callback) {
+      this.observe = (el) => resized.push([el, callback]);
+    }
+  };
+  // Record what the page asks to bring into view.
   const scrolled = [];
   window.Element.prototype.scrollIntoView = function (options) {
     scrolled.push([this.id, this.textContent, options.block]);
   };
   const { document } = window;
+  before(window);
+  // jsdom has no modal windows, so copy how a browser shows one and returns focus after it.
+  const opener = Symbol("opener");
+  Object.assign(window.HTMLDialogElement.prototype, {
+    showModal() {
+      this[opener] = document.activeElement;
+      this.open = true;
+    },
+    close() {
+      this.open = false;
+      document.activeElement.blur();
+      if (this[opener].isConnected) this[opener].focus();
+      this.dispatchEvent(new window.Event("close"));
+    },
+  });
   const entry = Array.from(document.scripts).find((tag) => tag.src === "https://desktop.test/app.js");
   assert.equal(entry?.type, "module", "index.html must load app.js as a module");
   script.runInContext(dom.getInternalVMContext());
@@ -129,6 +150,7 @@ export async function openDesktop(t, commands = {}, { events = true } = {}) {
     document,
     get,
     emit: host.emit,
+    resize: (el) => resized.filter(([seen]) => seen === el).forEach(([, callback]) => callback()),
     log,
     scrolled,
     calls: (name) => log.filter(([cmd]) => cmd === name).map(([, args]) => args),

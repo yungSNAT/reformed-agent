@@ -145,6 +145,8 @@ mod tests {
             input_history: Vec::new(),
             history_index: 0,
             interrupt_controller: InterruptController::new(),
+            last_run_interrupted: false,
+            preserve_interrupt_on_next_run: false,
             stream_handle: None,
             stream_handle_shared: Arc::new(StdMutex::new(None)),
             mouse_enabled: true,
@@ -174,7 +176,11 @@ mod tests {
             return;
         }
         std::env::set_var("HERMES_CONTEXTLATTICE_UI_STATUS", "off");
-        std::env::set_var("HERMES_OBJECTIVE_EXECUTION_ENFORCER", "off");
+        // An active objective must not start a stopped turn again.
+        std::env::set_var("HERMES_OBJECTIVE_EXECUTION_ENFORCER", "1");
+        std::env::set_var("HERMES_OBJECTIVE_CONTEXT_AUTOPIN", "0");
+        upsert_objective_contract("Keep the river notes current", false).unwrap();
+        set_objective_contract_behavior_mode("mission").unwrap();
 
         struct InterruptedProvider {
             interrupt: InterruptController,

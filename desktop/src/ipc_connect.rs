@@ -141,7 +141,7 @@ fn resolve_connect_url(
     explicit
         .filter(|raw| !raw.trim().is_empty())
         .or(configured)
-        .ok_or_else(|| "No loopback gateway URL configured".to_owned())
+        .ok_or_else(|| "No gateway address is set. Enter one, then choose Connect.".to_owned())
 }
 
 async fn resolve_gateway_credential(state: &AppState) -> Result<Option<rpc::GatewayToken>, String> {

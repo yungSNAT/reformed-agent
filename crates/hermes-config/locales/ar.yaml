@@ -1508,7 +1508,7 @@ slash:
   insights:
     description: "عرض رؤى الاستخدام والتحليلات"
   reload_mcp:
-    description: "إعادة تحميل خوادم MCP من الإعدادات"
+    description: "/reload mcp"
   resume:
     description: "استئناف جلسة سُمّيت سابقًا"
   sethome:
@@ -1664,7 +1664,7 @@ slash:
   kanban:
     description: "لوحة تعاون متعددة الملفات التعريفية (مهام، روابط، تعليقات)"
   reload:
-    description: "إعادة تحميل .env أو خوادم MCP (mcp) أو المهارات (skills)"
+    description: "إعادة تحميل .env أو أدوات MCP (mcp) أو المهارات (skills)"
   browser:
     description: "ربط أدوات المتصفح بمتصفحك الحي من عائلة Chromium عبر CDP"
   plugins:
@@ -3620,7 +3620,7 @@ tips:
   t022: "/browser connect يربط أدوات المتصفح بمتصفح Chromium العامل لديك عبر CDP."
   t023: "/plugins يعرض الإضافات المثبّتة وحالتها."
   t024: "/cron يدير المهام المجدولة — أنشئ مطالبات متكررة مع إرسال النتائج إلى أي منصة."
-  t025: "/reload mcp يعيد تحميل إعدادات خوادم MCP فورًا دون إعادة التشغيل."
+  t025: "يحدّث /reload mcp قائمة الأدوات في سطر الأوامر. أعد تشغيل البرنامج لإعادة الاتصال بالخوادم."
   t026: "/usage يعرض استخدام الرموز وتفصيل التكلفة ومدة الجلسة."
   t027: "/insights يعرض تحليلات الاستخدام لآخر 30 يومًا."
   t028: "/paste يتحقق من وجود صورة في الحافظة ويرفقها برسالتك التالية."
@@ -4019,4 +4019,4 @@ commands:
   retired: "أصبح `/{old}` الآن `/{new}`."
   platforms_messaging_only: "يعمل `/platforms {action}` على محوّل بوابة قيد التشغيل: أرسله من محادثة مراسلة."
   backup_usage: "الاستخدام: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — لقطات لحالة إعدادات Hermes\n/backup export [profile] [-o output.tar.gz] — تصدير ملف شخصي إلى أرشيف قابل للمشاركة\n/backup import <archive.tar.gz> [--name <name>] — استيراد أرشيف ملف شخصي مشترك كملف شخصي جديد"
-  reload_usage: "الاستخدام: /reload <mcp|skills>\n/reload mcp — إعادة تحميل خوادم MCP من الإعدادات\n/reload skills — إعادة فحص ~/.hermes/skills/ بحثًا عن المهارات المثبّتة أو المحذوفة حديثًا"
+  reload_usage: "الاستخدام: /reload <mcp|skills>\n/reload mcp: تسجيل طلب دون إعادة الاتصال بالخوادم\n/reload skills — إعادة فحص ~/.hermes/skills/ بحثًا عن المهارات المثبّتة أو المحذوفة حديثًا"

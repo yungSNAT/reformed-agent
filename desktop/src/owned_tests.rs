@@ -207,6 +207,17 @@ fn assert_seen_states(statuses: &StatusLog, expected: &[&str]) {
     }
 }
 
+fn assert_reconnects_by_itself(statuses: &StatusLog) {
+    let seen = statuses.lock().expect("lock");
+    let closed = Some("The connection to the gateway closed.");
+    assert!(!seen.iter().any(|s| s.state == "disconnected"), "{seen:?}");
+    assert!(
+        seen.iter()
+            .any(|s| s.state == "restarting" && s.detail.as_deref() == closed),
+        "{seen:?}"
+    );
+}
+
 #[test]
 fn unverified_shared_startup_uses_the_normal_private_supervisor() {
     let temp = TempDir::new().expect("profile");
@@ -216,7 +227,9 @@ fn unverified_shared_startup_uses_the_normal_private_supervisor() {
     let app = build_app(state);
     let (_, connected) = collect_owned_events(&app);
     start_owned_with_discovery(app.handle(), &mut |_| Err("missing engine".to_owned()));
-    assert_eq!(app.state::<AppState>().gateway_status().state, "stopped");
+    let missing = app.state::<AppState>().gateway_status();
+    assert_eq!(missing.state, "stopped");
+    assert!(!missing.can_reattach, "Connect has nothing to start again");
     start_owned_with_discovery(app.handle(), &mut |home| {
         Ok(fake_engine_config(
             home,
@@ -235,8 +248,9 @@ fn unverified_shared_startup_uses_the_normal_private_supervisor() {
             .gateway_status()
             .background_error
             .expect("reason")
-            .contains("verify")
+            .contains("could not check")
     );
+    assert!(!state.gateway_status().can_reattach);
     assert!(super::attach_loop_takes_connect(app.handle()).is_none());
     assert!(with_owned_slot(&app, |slot| slot.attach.is_none()));
     shutdown(app.handle());
@@ -283,6 +297,7 @@ fn owned_lifecycle_auto_connects_restarts_on_disconnect_and_shuts_down_cleanly()
     wait_for_connect_count(&connected, 2);
     app.state::<AppState>().close_active_client_now();
     wait_for_connect_count(&connected, 3);
+    assert_reconnects_by_itself(&statuses);
     shutdown(app.handle());
     handle_engine_state(app.handle(), &EngineState::Starting);
     assert_ne!(app.state::<AppState>().gateway_status().state, "starting");
@@ -332,13 +347,31 @@ fn notify_connection_lost_guards_stopped_zero_and_mismatched_generations() {
         s.connected_gen = 0;
         s.stopped = false;
     });
-    notify_connection_lost(app.handle(), 0);
+    notify_connection_lost(app.handle(), 0, "closed".to_owned());
     with_owned_slot(&app, |s| s.connected_gen = 5);
-    notify_connection_lost(app.handle(), 4);
+    notify_connection_lost(app.handle(), 4, "closed".to_owned());
     with_owned_slot(&app, |s| s.stopped = true);
-    notify_connection_lost(app.handle(), 5);
+    notify_connection_lost(app.handle(), 5, "closed".to_owned());
     assert!(rx.recv_timeout(Duration::from_millis(120)).is_err());
     shutdown(app.handle());
+}
+
+#[test]
+fn a_lost_connection_says_why_unless_the_gateway_has_already_stopped() {
+    let app = build_app(AppState::new(false, false, None));
+    let state = app.state::<AppState>();
+    let address = Some("ws://127.0.0.1:9120/api/ws".to_owned());
+    for (before, after, detail) in [
+        ("connected", "disconnected", "closed"),
+        ("stopped", "stopped", "gave up"),
+    ] {
+        state.update_owned_status(before, address.clone(), Some("gave up".to_owned()));
+        notify_connection_lost(app.handle(), 1, "closed".to_owned());
+        let status = state.gateway_status();
+        assert_eq!(status.state, after);
+        assert_eq!(status.detail.as_deref(), Some(detail));
+        assert_eq!(status.endpoint, address, "Connect tries this address again");
+    }
 }
 
 #[test]

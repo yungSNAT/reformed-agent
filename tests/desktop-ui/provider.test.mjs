@@ -347,7 +347,7 @@ test("the Gateway view, its form and the endpoint help have names of their own",
   assert.equal(get("provider-select").hasAttribute("aria-describedby"), false);
   const help = document.querySelector(".own-endpoint");
   assert.equal(help.open, false);
-  assert.equal(help.querySelector("summary").textContent, "Use your own endpoint");
+  assert.equal(help.querySelector("summary").textContent, "Use your own provider");
   assert.deepEqual(Array.from(help.querySelectorAll("pre"), (line) => line.textContent), [
     "reformed config set llm_providers.custom.base_url ADDRESS",
     "reformed config set llm_providers.custom.api_key_env CUSTOM_API_KEY",
