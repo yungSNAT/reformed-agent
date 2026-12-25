@@ -319,6 +319,62 @@ fn deny_key_strips_windows_long_drive_prefix_and_folds_case_when_requested() {
 }
 
 #[test]
+fn matches_any_base_handles_root_trailing_separator_exact_child_and_sibling() {
+    let win_root = vec![r"c:\".to_string()];
+    assert!(matches_any_base(r"c:\", &win_root, true), "windows root");
+    assert!(
+        matches_any_base(r"c:\users\me\.ssh", &win_root, true),
+        "under windows root"
+    );
+    assert!(
+        !matches_any_base(r"d:\users\me\.ssh", &win_root, true),
+        "other drive"
+    );
+
+    let win_dir = vec![r"c:\users\me\.ssh".to_string()];
+    assert!(
+        matches_any_base(r"c:\users\me\.ssh", &win_dir, true),
+        "exact win dir"
+    );
+    assert!(
+        matches_any_base(r"c:\users\me\.ssh\id_rsa", &win_dir, true),
+        "child win dir"
+    );
+    assert!(
+        !matches_any_base(r"c:\users\me\.ssh_other\id_rsa", &win_dir, true),
+        "sibling win dir"
+    );
+    let win_dir_slash = vec![r"c:\users\me\.ssh\".to_string()];
+    assert!(
+        matches_any_base(r"c:\users\me\.ssh", &win_dir_slash, true),
+        "trailing slash matches exact"
+    );
+    assert!(
+        matches_any_base(r"c:\users\me\.ssh\id_rsa", &win_dir_slash, true),
+        "trailing slash matches child"
+    );
+
+    let unix_root = vec!["/".to_string()];
+    assert!(matches_any_base("/", &unix_root, false), "unix root");
+    assert!(
+        matches_any_base("/etc/passwd", &unix_root, false),
+        "under unix root"
+    );
+    assert!(
+        !matches_any_base("etc/passwd", &unix_root, false),
+        "relative not under unix root"
+    );
+    let unix_dir = vec!["/home/me/.ssh".to_string()];
+    assert!(matches_any_base("/home/me/.ssh", &unix_dir, false));
+    assert!(matches_any_base("/home/me/.ssh/id_rsa", &unix_dir, false));
+    assert!(!matches_any_base(
+        "/home/me/.ssh_other/id_rsa",
+        &unix_dir,
+        false
+    ));
+}
+
+#[test]
 fn project_env_names_fold_as_python_casefold() {
     let fx = fixture();
     for name in [".env.teﬆ", ".ENV.ﬆaging"] {

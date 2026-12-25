@@ -456,13 +456,22 @@ fn read_block_error_in(
     ReadSafetyGuard::for_home(hermes_home, windows, fold_case).read_block_error(path)
 }
 
-fn matches_any_base(target: &str, bases: &[String], windows: bool) -> bool {
+/// Whether `target` equals a normalized base path or lies beneath it on a segment boundary.
+#[must_use]
+pub fn matches_any_base(target: &str, bases: &[String], windows: bool) -> bool {
     let sep = if windows { '\\' } else { '/' };
     bases.iter().any(|base| {
-        target == base
-            || target
-                .strip_prefix(base.as_str())
-                .is_some_and(|rest| rest.starts_with(sep))
+        let trimmed = base.trim_end_matches(sep);
+        let is_root =
+            trimmed.is_empty() || (windows && trimmed.len() == 2 && trimmed.as_bytes()[1] == b':');
+        if is_root {
+            target.starts_with(base.as_str())
+        } else {
+            target == trimmed
+                || target
+                    .strip_prefix(trimmed)
+                    .is_some_and(|rest| rest.starts_with(sep))
+        }
     })
 }
 
@@ -487,7 +496,8 @@ fn home_path(home: &Path, relative: &str) -> PathBuf {
 /// canonical form adds, mapped from loopback admin shares to their drive spelling
 /// on Windows, using backslashes on Windows, and folded for case where the file
 /// system ignores it.
-fn deny_key(path: &Path, windows: bool, fold_case: bool) -> String {
+#[must_use]
+pub fn deny_key(path: &Path, windows: bool, fold_case: bool) -> String {
     let raw = path.to_string_lossy();
     let normalized = if windows {
         std::borrow::Cow::Owned(raw.replace('/', "\\"))

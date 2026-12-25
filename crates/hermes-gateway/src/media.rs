@@ -12,6 +12,7 @@ use tokio::fs;
 use tokio::io::AsyncWriteExt;
 use tracing::debug;
 
+use hermes_config::file_safety;
 use hermes_config::paths::{
     auth_json_override, standard_agent_homes, HOME_TOKEN_FOLDERS, HOME_TOKEN_SOURCES,
     SENSITIVE_HERMES_PATHS, SENSITIVE_HOME_FILES,
@@ -266,11 +267,26 @@ fn strip_model_path_wrapping(raw: &str) -> Option<String> {
 }
 
 fn canonicalize_or_absolute(path: &Path) -> Option<PathBuf> {
+    canonicalize_or_absolute_for(path, cfg!(windows))
+}
+
+fn canonicalize_or_absolute_for(path: &Path, windows: bool) -> Option<PathBuf> {
     if let Ok(canonical) = std::fs::canonicalize(path) {
         return Some(canonical);
     }
     if path.is_absolute() {
         return Some(path.to_path_buf());
+    }
+    if windows {
+        let raw = path.to_string_lossy();
+        let windows_rooted = raw.starts_with(r"\\")
+            || matches!(
+                raw.as_bytes(),
+                [letter, b':', b'\\' | b'/', ..] if letter.is_ascii_alphabetic()
+            );
+        if windows_rooted {
+            return Some(path.to_path_buf());
+        }
     }
     std::env::current_dir().ok().map(|cwd| cwd.join(path))
 }
@@ -300,23 +316,40 @@ fn media_delivery_denied_paths(policy: &MediaDeliveryPolicy) -> Vec<PathBuf> {
 }
 
 fn path_under_denied_prefix(resolved: &Path, policy: &MediaDeliveryPolicy) -> bool {
+    path_under_denied_prefix_for(
+        resolved,
+        policy,
+        cfg!(windows),
+        cfg!(any(windows, target_os = "macos")),
+    )
+}
+
+fn path_under_denied_prefix_for(
+    resolved: &Path,
+    policy: &MediaDeliveryPolicy,
+    windows: bool,
+    fold_case: bool,
+) -> bool {
+    let target = file_safety::deny_key(resolved, windows, fold_case);
     let env_home = policy
         .env_home
         .as_deref()
-        .and_then(canonicalize_or_absolute);
+        .and_then(|home| canonicalize_or_absolute_for(home, windows))
+        .map(|home| file_safety::deny_key(&home, windows, fold_case));
 
     for denied in media_delivery_denied_paths(policy) {
-        let Some(resolved_denied) = canonicalize_or_absolute(&denied) else {
+        let Some(resolved_denied) = canonicalize_or_absolute_for(&denied, windows) else {
             continue;
         };
-        if !(resolved == resolved_denied || resolved.starts_with(&resolved_denied)) {
+        let denied_key = file_safety::deny_key(&resolved_denied, windows, fold_case);
+        if !file_safety::matches_any_base(&target, std::slice::from_ref(&denied_key), windows) {
             continue;
         }
         // Root-run gateways have $HOME=/root; the home tree itself can contain
         // legitimate deliverables, while credential subpaths remain separate
         // more-specific denylist entries. A home known only from the OS profile
         // stays denied, as for a root service without $HOME.
-        if env_home.as_ref() == Some(&resolved_denied) {
+        if env_home.as_ref() == Some(&denied_key) {
             continue;
         }
         return true;
@@ -1304,6 +1337,99 @@ mod tests {
         assert_eq!(
             validate_media_delivery_path_with_policy(&file.to_string_lossy(), &policy),
             None
+        );
+    }
+
+    #[test]
+    fn media_delivery_blocks_windows_loopback_admin_share_and_folds_case() {
+        let home = PathBuf::from(r"C:\Users\Me");
+        let hermes_home = PathBuf::from(r"C:\Users\Me\.reformed-agent");
+        let policy = test_media_policy(&home, &hermes_home, vec![PathBuf::from("C:/Users/Me")]);
+
+        for blocked in [
+            r"\\localhost\C$\Users\Me\.ssh\id_rsa",
+            r"\\?\UNC\localhost\C$\Users\Me\.ssh\id_rsa",
+            r"\\127.0.0.1\C$\Users\Me\.ssh\id_rsa",
+            r"\\?\C:\Users\Me\.SSH\id_rsa",
+            r"\\localhost\C$\Users\Me\.reformed-agent\auth\tokens.json",
+        ] {
+            assert!(
+                path_under_denied_prefix_for(Path::new(blocked), &policy, true, true),
+                "{blocked}"
+            );
+        }
+
+        // Sibling names and regular deliverables under env_home stay allowed.
+        for allowed in [
+            r"\\localhost\C$\Users\Me\.ssh_other\id_rsa",
+            r"\\localhost\C$\Users\Me\work\report.pdf",
+        ] {
+            assert!(
+                !path_under_denied_prefix_for(Path::new(allowed), &policy, true, true),
+                "{allowed}"
+            );
+        }
+
+        // env_home exemption also matches across loopback share vs drive spelling,
+        // while credential subpaths under that home remain denied.
+        let mut share_env_policy = policy.clone();
+        share_env_policy.env_home = Some(PathBuf::from(r"\\localhost\C$\Users\Me"));
+        assert!(
+            !path_under_denied_prefix_for(
+                Path::new(r"C:\Users\Me\work\report.pdf"),
+                &share_env_policy,
+                /*windows=*/ true,
+                /*fold_case=*/ true
+            ),
+            "deliverable under share env_home"
+        );
+        assert!(
+            path_under_denied_prefix_for(
+                Path::new(r"C:\Users\Me\.ssh\id_rsa"),
+                &share_env_policy,
+                /*windows=*/ true,
+                /*fold_case=*/ true
+            ),
+            "credential under share env_home"
+        );
+
+        // Without env_home, a denied home stays refused even through a loopback share.
+        let mut no_env_policy = policy;
+        no_env_policy.env_home = None;
+        assert!(
+            path_under_denied_prefix_for(
+                Path::new(r"\\localhost\C$\Users\Me\work\report.pdf"),
+                &no_env_policy,
+                /*windows=*/ true,
+                /*fold_case=*/ true
+            ),
+            "denied home without env_home"
+        );
+
+        // Windows drive-root trailing separator denies everything on that drive.
+        let root_policy = test_media_policy(&home, &hermes_home, vec![PathBuf::from(r"C:\")]);
+        assert!(
+            path_under_denied_prefix_for(
+                Path::new(r"\\localhost\C$\tmp\secret.txt"),
+                &root_policy,
+                /*windows=*/ true,
+                /*fold_case=*/ true
+            ),
+            "under windows drive root"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn canonicalize_or_absolute_for_respects_windows_flag_on_unix() {
+        let win_path = Path::new(r"C:\Users\Me");
+        assert_eq!(
+            canonicalize_or_absolute_for(win_path, /*windows=*/ true),
+            Some(win_path.to_path_buf())
+        );
+        assert_ne!(
+            canonicalize_or_absolute_for(win_path, /*windows=*/ false),
+            Some(win_path.to_path_buf())
         );
     }
 
