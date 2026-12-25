@@ -368,16 +368,18 @@ fn run_config(
                 .config_dir
                 .as_deref()
                 .map_or_else(hermes_home, PathBuf::from);
-            let cfg_path = base.join("config.yaml");
-            let present = !matches!(
-                cfg_path.symlink_metadata(),
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound
-            );
-            if present {
-                if let Some(problem) = config_yaml_problem(&cfg_path) {
-                    return Err(AgentError::Config(format!(
-                        "config.yaml was not used: {problem}"
-                    )));
+            if !hermes_config::loader::user_config_ignored() {
+                let cfg_path = base.join("config.yaml");
+                let present = !matches!(
+                    cfg_path.symlink_metadata(),
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound
+                );
+                if present {
+                    if let Some(problem) = config_yaml_problem(&cfg_path) {
+                        return Err(AgentError::Config(format!(
+                            "config.yaml was not used: {problem}"
+                        )));
+                    }
                 }
             }
             println!("Configuration is valid. ✓");
