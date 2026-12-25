@@ -108,7 +108,7 @@ jobs:
             echo "ui_tui=$ui_tui"
           } >> "$GITHUB_OUTPUT"
 
-  test:
+  test-core:
     needs: [changes]
     if: "!cancelled()"
     runs-on: ubuntu-latest
@@ -162,6 +162,7 @@ jobs:
         if: env.RUN_FULL == 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          shared-key: test
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install cargo-nextest
         if: env.RUN_FULL == 'true'
@@ -215,9 +216,6 @@ jobs:
       - name: Format check
         if: env.RUN_FULL == 'true'
         run: cargo fmt --all --check
-      - name: Clippy Warning Gate
-        if: env.RUN_FULL == 'true'
-        run: bash scripts/clippy-warning-gate.sh --check
       - name: Rust module size policy
         if: env.RUN_FULL == 'true'
         run: cargo test -p hermes-source-parity-tests --test rust_module_size_policy -- --nocapture
@@ -236,7 +234,6 @@ jobs:
         if: env.RUN_FULL == 'true'
         run: |
           cargo nextest run --binaries-metadata "$RUNNER_TEMP/fork-carry/binaries.json" --cargo-metadata "$RUNNER_TEMP/fork-carry/cargo.json" --no-fail-fast
-          cargo test --locked -p hermes-cli --features legacy-cli --test legacy_wrapper --test gateway_lifecycle
           cargo test --workspace --locked --doc
       - name: Verify fork carry contracts
         if: ${{ !cancelled() && env.RUN_FULL == 'true' && steps.workspace_tests.outcome == 'success' }}
@@ -294,6 +291,93 @@ jobs:
           "${RUNNER_TEMP}/comfyui/bin/pip" install --quiet --disable-pip-version-check pytest==9.2.0 requests==2.34.2
           cd skills/creative/comfyui
           "${RUNNER_TEMP}/comfyui/bin/python" -m pytest tests -c tests/pytest.ini -q
+
+  # Runs in parallel with test-core, reusing the warm cache key saved by main.
+  clippy:
+    needs: [changes]
+    if: >-
+      !cancelled() &&
+      (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.rust_changed != 'false' || needs.changes.outputs.ci_script_changed != 'false')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install mold linker
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends mold clang
+          echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang" >> "$GITHUB_ENV"
+          echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: test
+          save-if: "false"
+      - name: Clippy Warning Gate
+        run: bash scripts/clippy-warning-gate.sh --check
+
+  # Runs the legacy-cli feature rebuild in parallel with test-core.
+  legacy-cli:
+    needs: [changes]
+    if: >-
+      !cancelled() &&
+      (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.rust_changed != 'false' || needs.changes.outputs.ci_script_changed != 'false')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      HERMES_NO_BROWSER: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install mold linker
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends mold clang
+          echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang" >> "$GITHUB_ENV"
+          echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: test
+          save-if: "false"
+      - name: Legacy CLI integration tests
+        run: cargo test --locked -p hermes-cli --features legacy-cli --test legacy_wrapper --test gateway_lifecycle
+
+  # Keeps the required `test` status check name stable whilst running test-core,
+  # clippy and legacy-cli in parallel.
+  test:
+    needs: [changes, test-core, clippy, legacy-cli]
+    if: always() && needs.changes.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check required test jobs
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+          TEST_CORE: ${{ needs.test-core.result }}
+        run: |
+          echo "Job results: ${RESULTS}"
+          case " ${RESULTS} " in
+            *" failure "*|*" cancelled "*) exit 1 ;;
+          esac
+          if [ "${TEST_CORE}" != "success" ]; then
+            echo "::error::test-core did not succeed (${TEST_CORE})."
+            exit 1
+          fi
 
   ui-tui:
     needs: [changes]
