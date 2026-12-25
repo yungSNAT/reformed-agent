@@ -554,16 +554,23 @@ jobs:
             }
             $all
           }
+          function Get-HeaderValue($Headers, [string]$Name) {
+            $vals = $null
+            if ($Headers -and $Headers.TryGetValues($Name, [ref]$vals)) {
+              return ($vals | Select-Object -First 1)
+            }
+            return $null
+          }
           function Get-ThrottleSleep($Exception) {
             $resp = $Exception.Response
             if (-not $resp) { return 45 }
             $code = [int]$resp.StatusCode
             if ($code -ne 403 -and $code -ne 429) { return 45 }
-            $retryAfter = $resp.Headers['Retry-After']
+            $retryAfter = Get-HeaderValue $resp.Headers 'Retry-After'
             if ($retryAfter -and [int]::TryParse("$retryAfter", [ref]$null)) {
               return [math]::Max(45, [math]::Min(300, [int]$retryAfter))
             }
-            $reset = $resp.Headers['X-RateLimit-Reset']
+            $reset = Get-HeaderValue $resp.Headers 'X-RateLimit-Reset'
             if ($reset -and [long]::TryParse("$reset", [ref]$null)) {
               $secs = [int]([long]$reset - [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() + 5)
               return [math]::Max(45, [math]::Min(300, $secs))
