@@ -528,13 +528,14 @@ pub(crate) async fn execute_hashline_patch(
     let absolute = crate::credential_guard::local_write_path(Path::new(path))
         .unwrap_or_else(|| std::path::PathBuf::from(path));
     let guard = crate::credential_guard::CredentialGuard::new();
-    guard.check_write_access(&absolute, "")?;
+    guard.check_patch_write_access(&absolute, "")?;
     let lock = hermes_core::file_edit::file_edit_lock(&absolute).await;
     let _guard = lock.lock().await;
     let current = read_regular_file_bounded_no_follow(&absolute, path, MAX_HASHLINE_PATCH_BYTES)?;
     let updated = apply_hashline_edit(&current, &edit)
         .map_err(|err| hermes_core::ToolError::InvalidParams(err.to_string()))?;
-    guard.check_write_access(&absolute, &updated)?;
+    guard.check_patch_write_access(&absolute, &updated)?;
+    crate::credential_guard::check_agent_config_write(&absolute, Some(&current), Some(&updated))?;
     hermes_config::atomic_write_bytes_no_follow(&absolute, updated.as_bytes(), None)
         .map_err(|e| io_exec_err("write", path, e))?;
     Ok(serde_json::json!({

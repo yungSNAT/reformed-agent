@@ -23,6 +23,8 @@ pub fn managed_config_yaml(dir: &Path) -> Result<Option<serde_yaml::Value>, Stri
         Ok(serde_yaml::Value::Null) => return Ok(None),
         Ok(root) => root,
     };
+    crate::tool_guard::apply_merges_bounded(&mut root)
+        .map_err(|e| format!("Invalid YAML in {}: {e}", path.display()))?;
     crate::loader::expand_env_vars_in_yaml(&mut root);
     let serde_yaml::Value::Mapping(map) = &mut root else {
         return Err(format!("{} must be a mapping", path.display()));
@@ -98,6 +100,22 @@ mod tests {
             root["security"]["tool_guard"]["command"].as_str(),
             Some("expanded.exe")
         );
+    }
+
+    #[test]
+    fn a_managed_config_resolves_chained_merge_keys() {
+        let dir = managed(
+            "a: &a\n  tool_guard:\n    command: merged.exe\n\
+             b: &b\n  <<: *a\n\
+             security:\n  <<: *b\n",
+        );
+        let root = managed_config_yaml(dir.path()).unwrap().unwrap();
+        assert_eq!(
+            root["security"]["tool_guard"]["command"].as_str(),
+            Some("merged.exe")
+        );
+        let bad = managed("security:\n  <<: 123\n");
+        assert!(managed_config_yaml(bad.path()).is_err());
     }
 
     #[test]

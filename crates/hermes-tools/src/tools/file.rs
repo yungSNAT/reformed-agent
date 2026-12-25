@@ -912,6 +912,10 @@ impl ToolHandler for WriteFileHandler {
             ));
         }
 
+        let lock_path = crate::credential_guard::local_write_path(Path::new(path))
+            .unwrap_or_else(|| PathBuf::from(path));
+        let edit_lock = file_edit_lock(&lock_path).await;
+        let _turn = edit_lock.lock().await;
         CredentialGuard::new().check_write_access(Path::new(path), content)?;
 
         let failed = |e: hermes_core::AgentError| ToolError::ExecutionFailed(e.to_string());
@@ -919,8 +923,6 @@ impl ToolHandler for WriteFileHandler {
             // The check and the write share the file's edit lock, so no other
             // tool's edit lands between them.
             Some(file) => {
-                let edit_lock = file_edit_lock(&file).await;
-                let _turn = edit_lock.lock().await;
                 if let Some(refusal) = crate::file_state::write_refusal(&params, path, &file).await
                 {
                     return Err(ToolError::ExecutionFailed(refusal));
@@ -933,7 +935,7 @@ impl ToolHandler for WriteFileHandler {
             }
             None => self
                 .backend
-                .write_file_for_tool(path, content)
+                .write_file(path, content)
                 .await
                 .map_err(failed)?,
         }
@@ -975,6 +977,10 @@ impl ToolHandler for WriteFileHandler {
 // ---------------------------------------------------------------------------
 
 /// Backend trait for file patching operations.
+///
+/// Implementations that write directly to the host filesystem must validate
+/// whole-file edits with `credential_guard::check_agent_config_write` before
+/// committing so `security.tool_guard` in agent configs stays immutable.
 #[async_trait]
 pub trait PatchBackend: Send + Sync {
     /// Whether this backend operates directly on the local host filesystem.
@@ -1054,7 +1060,7 @@ impl ToolHandler for PatchHandler {
         // backend runs; `LocalPatchBackend` re-checks inside its edit lock.
         let absolute = crate::credential_guard::local_write_path(Path::new(path))
             .unwrap_or_else(|| PathBuf::from(path));
-        CredentialGuard::new().check_write_access(&absolute, new_string)?;
+        CredentialGuard::new().check_patch_write_access(&absolute, new_string)?;
         let Some(absolute) = absolute.to_str() else {
             return Err(ToolError::InvalidParams(format!(
                 "Invalid path '{}': it is not valid UTF-8",

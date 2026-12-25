@@ -314,7 +314,7 @@ impl PatchBackend for LocalPatchBackend {
             .await
             .map_err(ToolError::ExecutionFailed)?;
         crate::credential_guard::CredentialGuard::new()
-            .check_write_access(&target_path, new_string)?;
+            .check_patch_write_access(&target_path, new_string)?;
 
         let target_read = target_path.clone();
         let read = tokio::task::spawn_blocking(move || {
@@ -389,6 +389,11 @@ impl PatchBackend for LocalPatchBackend {
                 "Write denied: content contains detected secret ({detection})"
             )));
         }
+        crate::credential_guard::check_agent_config_write(
+            &target_path,
+            Some(content),
+            Some(&new_content),
+        )?;
 
         let target_write = target_path;
         tokio::task::spawn_blocking(move || {

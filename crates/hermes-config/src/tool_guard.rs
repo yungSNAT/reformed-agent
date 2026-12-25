@@ -14,9 +14,11 @@
 //! A guard the administrator names in the managed scope's `config.yaml` comes
 //! before the profile's.
 //!
-//! The config is read on each call until it names a guard, and that guard then
-//! stays in force until the process exits. The model can write the config, so
-//! a rewrite mid-run can add a guard but cannot remove or replace one.
+//! The first clean read from the profile config is kept until the process
+//! exits, including when no guard is configured, so a rewrite mid-run cannot
+//! add, remove or replace a guard. An unreadable or invalid profile config
+//! refuses the call without pinning, and a guard added to the managed scope
+//! still governs.
 
 use std::fmt::Display;
 use std::io::ErrorKind;
@@ -56,15 +58,16 @@ async fn profile_guard() -> Result<Option<&'static ToolGuardConfig>, String> {
         .await
 }
 
-/// The first guard read from each scope, kept until the process exits. "No
-/// guard" is never kept, so a torn read cannot pin it, and a read that finds
-/// none still defers to a guard another call pinned meanwhile. The managed
-/// config is read on each call until it names a guard, so an administrator's
-/// guard governs even after the profile's was pinned.
+/// The first clean read from each scope, kept until the process exits. A
+/// profile read that finds no guard is pinned too, so a mid-run rewrite of
+/// `config.yaml` cannot inject one; an unreadable or invalid profile config
+/// refuses without pinning. The managed config is read on each call until it
+/// names a guard, so an administrator's guard governs even after the profile's
+/// was pinned.
 #[derive(Default)]
 struct Pins {
     managed: OnceLock<ToolGuardConfig>,
-    profile: OnceLock<ToolGuardConfig>,
+    profile: OnceLock<Option<ToolGuardConfig>>,
 }
 
 fn managed_guard(dir: &Path) -> Result<Option<ToolGuardConfig>, String> {
@@ -89,18 +92,19 @@ impl Pins {
         if let Some(read) = managed.map(managed_guard).transpose()?.flatten() {
             return Ok(Some(self.managed.get_or_init(|| read)));
         }
-        if let Some(guard) = self.pinned() {
-            return Ok(Some(guard));
+        if self.profile.get().is_some() {
+            return Ok(self.pinned());
         }
-        if let Some(read) = guard_in(&home.join("config.yaml")).await? {
-            self.profile.get_or_init(|| read);
-        }
+        let read = guard_in(&home.join("config.yaml")).await?;
+        let _ = self.profile.set(read);
         // A managed guard another call pinned during this read governs.
         Ok(self.pinned())
     }
 
     fn pinned(&self) -> Option<&ToolGuardConfig> {
-        self.managed.get().or(self.profile.get())
+        self.managed
+            .get()
+            .or_else(|| self.profile.get().and_then(Option::as_ref))
     }
 }
 
@@ -159,8 +163,69 @@ async fn guard_in(path: &Path) -> Result<Option<ToolGuardConfig>, String> {
     };
     let mut config: serde_yaml::Value = serde_yaml::from_str(&text)
         .map_err(|e| undecided(format!("{name} could not be parsed ({e})")))?;
+    apply_merges_bounded(&mut config).map_err(undecided)?;
     crate::loader::expand_env_vars_in_yaml(&mut config);
     guard_named_in(&config)
+}
+
+const MAX_MERGE_PASSES: usize = 16;
+
+fn has_merge_key(value: &serde_yaml::Value) -> bool {
+    match value {
+        serde_yaml::Value::Mapping(map) => {
+            map.contains_key("<<") || map.values().any(has_merge_key)
+        }
+        serde_yaml::Value::Sequence(seq) => seq.iter().any(has_merge_key),
+        serde_yaml::Value::Tagged(tagged) => has_merge_key(&tagged.value),
+        _ => false,
+    }
+}
+
+/// Expands YAML merge keys (`<<:`) to a bounded fixed point so chained
+/// anchor-before-alias merges resolve consistently across parsers.
+pub(crate) fn apply_merges_bounded(value: &mut serde_yaml::Value) -> Result<(), String> {
+    apply_merges_within(value, MAX_MERGE_PASSES)
+}
+
+fn apply_merges_within(value: &mut serde_yaml::Value, max_passes: usize) -> Result<(), String> {
+    for _ in 0..max_passes {
+        if !has_merge_key(value) {
+            return Ok(());
+        }
+        value
+            .apply_merge()
+            .map_err(|e| format!("config merge failed ({e})"))?;
+    }
+    if has_merge_key(value) {
+        return Err("config merge depth exceeded limit".into());
+    }
+    Ok(())
+}
+
+fn extract_raw_tool_guard(
+    config: &serde_yaml::Value,
+) -> Result<Option<&serde_yaml::Value>, String> {
+    match config {
+        serde_yaml::Value::Null => Ok(None),
+        serde_yaml::Value::Mapping(map) => match map.get("security") {
+            None | Some(serde_yaml::Value::Null) => Ok(None),
+            Some(serde_yaml::Value::Mapping(security)) => match security.get("tool_guard") {
+                None | Some(serde_yaml::Value::Null) => Ok(None),
+                Some(value) => Ok(Some(value)),
+            },
+            Some(_) => Err("security must be a YAML mapping".into()),
+        },
+        _ => Err("config must be a YAML mapping".into()),
+    }
+}
+
+/// The raw `security.tool_guard` YAML value from `text`, without expanding
+/// `${VAR}` references, so file-write guards can detect any change to it.
+pub fn raw_tool_guard(text: &str) -> Result<Option<serde_yaml::Value>, String> {
+    let mut config: serde_yaml::Value =
+        serde_yaml::from_str(text).map_err(|e| format!("config could not be parsed ({e})"))?;
+    apply_merges_bounded(&mut config)?;
+    Ok(extract_raw_tool_guard(&config)?.cloned())
 }
 
 /// The guard a config names, read without the rest of the config so an
@@ -168,11 +233,8 @@ async fn guard_in(path: &Path) -> Result<Option<ToolGuardConfig>, String> {
 /// first, as `load_config` does. The administrator's guard (the managed
 /// scope's) is used whole; the profile's applies only when it names none.
 fn guard_named_in(config: &serde_yaml::Value) -> Result<Option<ToolGuardConfig>, String> {
-    match config
-        .get("security")
-        .and_then(|security| security.get("tool_guard"))
-    {
-        None | Some(serde_yaml::Value::Null) => Ok(None),
+    match extract_raw_tool_guard(config).map_err(undecided)? {
+        None => Ok(None),
         Some(guard) => serde_yaml::from_value(guard.clone())
             .map(Some)
             .map_err(|e| undecided(format!("security.tool_guard is invalid ({e})"))),

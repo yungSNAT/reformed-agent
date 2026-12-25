@@ -1,7 +1,6 @@
 //! The profile's tool guard stops local commands and file writes before they
-//! happen, refuses them when it fails, applies when added mid-run and stays in
-//! force when the config loses it. One test, as it sets `HERMES_HOME` for this
-//! process.
+//! happen, refuses them when it fails, and stays in force when the config
+//! loses it. One test, as it sets `HERMES_HOME` for this process.
 
 use std::path::Path;
 
@@ -45,15 +44,6 @@ async fn guard_decides_before_local_commands_and_writes() {
     let config = home.path().join("config.yaml");
     let backend = LocalBackend::new(30, 1 << 20);
     let workdir = work.path().to_str().unwrap();
-
-    // Without a guard nothing asks, and that is not kept: a guard added later applies.
-    std::fs::write(&config, "security: {}\n").unwrap();
-    let output = backend
-        .execute_command("touch unguarded", None, Some(workdir), false, false)
-        .await
-        .unwrap();
-    assert_eq!(output.exit_code, 0);
-    assert!(work.path().join("unguarded").exists());
 
     // The guard sources `answer.sh`, so each step changes the answer, not the config.
     let answer = home.path().join("answer.sh");
