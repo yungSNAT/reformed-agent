@@ -44,6 +44,9 @@ impl TerminalBackend for RecordingTerminal {
     async fn file_exists(&self, _path: &str) -> Result<bool, AgentError> {
         unreachable!()
     }
+    async fn poll_process(&self, _session_id: &str) -> Result<Value, AgentError> {
+        Ok(json!({}))
+    }
 }
 
 const CONFIRM: &str = "git reset --hard HEAD~1";

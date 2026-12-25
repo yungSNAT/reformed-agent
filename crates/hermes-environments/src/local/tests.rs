@@ -1481,9 +1481,16 @@ async fn process_readers_keep_output_and_report_a_read_error() {
 #[tokio::test]
 async fn background_output_keeps_the_tail_on_a_utf8_boundary() {
     let output = Arc::new(Mutex::new(String::new()));
-    LocalBackend::read_stream_to_buffer("dropé留".as_bytes(), output.clone(), 4).await;
+    // "dropé 留" is 10 bytes (drop=4, é=2, ' '=1, 留=3); keep=5 cuts inside é at byte 5,
+    // rounds forward to byte 6 (' '), and keeps the whole word "留".
+    LocalBackend::read_stream_to_buffer("dropé 留".as_bytes(), output.clone(), 5).await;
 
     assert_eq!(*output.lock().unwrap(), "留");
+
+    // Without a safe boundary after a mid-UTF-8 cut, the cut word is dropped without panicking.
+    let cut = Arc::new(Mutex::new(String::new()));
+    LocalBackend::read_stream_to_buffer("dropé留".as_bytes(), cut.clone(), 4).await;
+    assert_eq!(*cut.lock().unwrap(), "");
 }
 
 /// A value no UTF-8 string can hold: a lone 0xFF byte on Unix, a lone
@@ -3152,9 +3159,13 @@ fn a_process_output_tail_starts_at_a_whole_line() {
     assert_eq!(tail("KEY=secret\nnext\n", 5), "next\n");
     // Nothing follows the cut line, so only the cut word goes.
     assert_eq!(tail("KEY=secret next word", 13), "next word");
-    // Nothing follows the cut word either.
-    assert_eq!(tail("KEY=secret", 6), "secret");
-    assert_eq!(tail("KEY=secret\n", 7), "secret\n");
+    // Nothing follows the cut word either, so drop it instead of leaking a cut secret tail.
+    assert_eq!(tail("KEY=secret", 6), "");
+    assert_eq!(tail("KEY=secret\n", 7), "");
+    // Tab counts as a word boundary.
+    assert_eq!(tail("KEY=secret\tvisible", 12), "visible");
+    // Multi-byte UTF-8 boundary is rounded forward safely.
+    assert_eq!(tail("éé ok", 6), "ok");
 }
 
 /// The tool redacts output before it cuts it, so a report must hold every byte kept.

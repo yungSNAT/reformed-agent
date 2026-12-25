@@ -19,8 +19,10 @@ pub(crate) struct GatedText {
     command: String,
     /// What the command guard reads; the strictest decision holds.
     judged: Vec<Judged>,
-    /// What an approval is bound to, with `tool`. Its `command` is what the user is shown.
+    /// What the user is shown, with `command` holding merged display text when stdin runs as code.
     params: Value,
+    /// Exact unmerged parameters bound to the pending approval request and one-shot grant.
+    grant_params: Value,
     /// The stdin may be a password, so no approval request may show it.
     may_hold_password: bool,
 }
@@ -33,6 +35,7 @@ impl GatedText {
             command: command.to_string(),
             judged: vec![Judged::Shell(command.to_string())],
             params: params.clone(),
+            grant_params: params.clone(),
             may_hold_password: false,
         };
         let stdin = params.get("stdin_data").and_then(Value::as_str);
@@ -40,17 +43,25 @@ impl GatedText {
             let pty = params.get("pty").and_then(Value::as_bool) == Some(true);
             text.may_hold_password = reads_password(command, pty);
             let stdin_use = stdin_use(command);
-            // Any other shell takes `!` as it is.
-            if pty || may_be_interactive(command) {
+            // Any other shell takes `!` and terminal control bytes literally.
+            if stdin_use != StdinUse::Data && (pty || may_be_interactive(command)) {
+                if stdin.chars().any(|c| c.is_control() && c != '\n') {
+                    return Err(ToolError::ExecutionFailed(
+                        "Input was not sent: interactive or PTY terminal stdin must not contain \
+                         tab or other control characters besides newline."
+                            .into(),
+                    ));
+                }
                 refuse_history(stdin_use, stdin)?;
             }
             text.judged.extend(stdin_as_judged(stdin_use, stdin));
-            if let (true, Some(fields)) = (stdin_use != StdinUse::Data, text.params.as_object_mut())
-            {
-                fields.remove("stdin_data");
-                fields.insert("command".into(), with_stdin(command, stdin).into());
-                // The same text as a plain command is another call.
-                text.tool = "terminal with stdin";
+            if stdin_use != StdinUse::Data {
+                if let Some(fields) = text.params.as_object_mut() {
+                    fields.remove("stdin_data");
+                    fields.insert("command".into(), with_stdin(command, stdin).into());
+                    // The same text as a plain command is another call.
+                    text.tool = "terminal with stdin";
+                }
             }
         }
         Ok(text)
@@ -87,6 +98,12 @@ impl GatedText {
                 "action": action,
                 "session_id": session_id,
                 "command": with_stdin(command, input),
+            }),
+            grant_params: json!({
+                "action": action,
+                "session_id": session_id,
+                "command": command,
+                "input": input,
             }),
             may_hold_password: reads_password(command, true),
         }))
@@ -171,6 +188,10 @@ impl CommandGate {
                 "Command denied by security policy: {command}"
             ))),
             ApprovalDecision::RequiresConfirmation if text.may_hold_password => {
+                tracing::warn!(
+                    command,
+                    "input requires confirmation but may contain a password; refusing without prompting"
+                );
                 Err(ToolError::ExecutionFailed(format!(
                     "Input needs explicit user approval and was not sent: `{command}` may read a password from it, so it was shown to nobody and cannot be approved. Do NOT retry, rephrase, or achieve the same outcome via a different command."
                 )))
@@ -185,9 +206,15 @@ impl CommandGate {
                         "Command requires explicit user approval and was not executed: {command}. Do NOT retry, rephrase, or achieve the same outcome via a different command. Silence is not consent."
                     )));
                 };
-                crate::gateway_approval::authorise_tool(binding, text.tool, command, &text.params)
-                    .await
-                    .map_err(ToolError::ExecutionFailed)?;
+                crate::gateway_approval::authorise_tool_exact(
+                    binding,
+                    text.tool,
+                    command,
+                    &text.params,
+                    &text.grant_params,
+                )
+                .await
+                .map_err(ToolError::ExecutionFailed)?;
                 self.approval
                     .record_confirmed_execution(&authority)
                     .map_err(ToolError::ExecutionFailed)

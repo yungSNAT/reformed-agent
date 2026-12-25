@@ -236,8 +236,8 @@ impl LocalBackend {
     }
 
     /// The end of `input`, at most `keep` bytes. A line the cut falls in is left out whole when
-    /// another follows it, and otherwise the word it falls in: the rest of a cut secret would not
-    /// be recognised and redacted.
+    /// another follows it, and otherwise the word it falls in (dropped if no safe boundary
+    /// remains): the rest of a cut secret would not be recognised and redacted.
     fn slice_to_tail_chars(input: &str, keep: usize) -> String {
         if input.len() <= keep {
             return input.to_string();
@@ -250,12 +250,12 @@ impl LocalBackend {
         if before.ends_with('\n') {
             return tail.to_string();
         }
-        ['\n', ' ']
+        ['\n', ' ', '\t']
             .iter()
             .filter_map(|&end| tail.split_once(end))
             .map(|(_, rest)| rest)
             .find(|rest| !rest.is_empty())
-            .unwrap_or(tail)
+            .unwrap_or("")
             .to_string()
     }
 
