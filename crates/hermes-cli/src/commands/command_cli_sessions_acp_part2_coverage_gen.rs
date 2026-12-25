@@ -344,6 +344,15 @@ async fn whatsapp_status_and_art(home: &Path) {
     let neither: serde_yaml::Value =
         serde_yaml::from_str("token: '  '\naccess_token: ''\n").unwrap();
     assert_eq!(whatsapp_status_token(&neither), None);
+    let non_string_fallback: serde_yaml::Value =
+        serde_yaml::from_str("token: 42\naccess_token: ' legacy-tok '\n").unwrap();
+    assert_eq!(
+        whatsapp_status_token(&non_string_fallback),
+        Some("legacy-tok")
+    );
+    let non_string_only: serde_yaml::Value =
+        serde_yaml::from_str("token: 42\naccess_token: true\n").unwrap();
+    assert_eq!(whatsapp_status_token(&non_string_only), None);
     handle_cli_whatsapp(Some("bogus".into())).await.unwrap();
     render_qr_to_terminal("");
     render_qr_to_terminal("aabbababxx");
