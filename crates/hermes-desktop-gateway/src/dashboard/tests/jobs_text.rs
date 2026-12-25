@@ -24,6 +24,9 @@ fn stored_text_is_cleaned_masked_cut_and_escaped() {
         format!("{}… (cut)", "é".repeat(100))
     );
     assert_eq!(heading(known), "***");
+    let spaced = "quokka-4471  lantern-9920";
+    hermes_core::secret_values::register("dashboard test", spaced);
+    assert_eq!(heading(spaced), "***");
     // Masked first, or the cut would leave the start of the secret.
     let across = heading(&format!("{} {known}", "a".repeat(89)));
     assert_eq!(across, format!("{} ***", "a".repeat(89)));

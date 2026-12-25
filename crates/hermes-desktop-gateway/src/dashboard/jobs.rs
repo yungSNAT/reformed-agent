@@ -93,7 +93,7 @@ fn one_line(text: &str) -> String {
         return "Too long to show here".into();
     }
     let seen = strip_ansi(text).replace(invisible, "");
-    let mut line = masked(&visible_words(&seen));
+    let mut line = masked(&visible_words(&mask(&seen)));
     if let Some((end, _)) = line.char_indices().nth(MAX_TEXT_CHARS) {
         line.truncate(end);
         line.push_str("… (cut)");
