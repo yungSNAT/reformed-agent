@@ -477,7 +477,7 @@ fn format_bootstrap_text(text: &str) -> String {
                     | '\u{2066}'..='\u{2069}'
                     | '\u{feff}'
             );
-            if c.is_control() || hidden {
+            if c.is_control() || hidden || c == '\\' {
                 c.escape_default().to_string()
             } else {
                 c.to_string()

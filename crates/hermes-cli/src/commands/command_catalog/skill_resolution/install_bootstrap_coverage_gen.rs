@@ -696,13 +696,15 @@ fn execute_bootstrap_command_missing_relative_executable() {
 
     let tmp = tempfile::tempdir().expect("tempdir");
     let cmd = ParsedBootstrapCommand {
-        display: "bin/does-not-exist".to_string(),
+        display: "bin/does-not-exist\x1b[31m".to_string(),
         executable: "bin/does-not-exist".to_string(),
         args: Vec::new(),
     };
     let err = block_on(execute_bootstrap_command(tmp.path(), &cmd)).unwrap_err();
     assert!(matches!(err, AgentError::Io(_)));
-    assert!(err.to_string().contains("Failed to execute"));
+    let msg = err.to_string();
+    assert!(msg.contains("Failed to execute"));
+    assert!(msg.contains("\\u{1b}[31m") && !msg.contains('\x1b'), "{msg}");
 }
 
 #[test]
@@ -920,6 +922,14 @@ fn bootstrap_display_escaping_and_quoted_deny_checks() {
     let escaped = format_bootstrap_text("a\x1b[31mb\x1b]0;t\x07\u{9b}c\u{202e}d\u{200b}\u{feff}\n\r\t");
     assert_eq!(escaped, "a\\u{1b}[31mb\\u{1b}]0;t\\u{7}\\u{9b}c\\u{202e}d\\u{200b}\\u{feff}\\n\\r\\t");
     assert_eq!(format_bootstrap_text("pip install foo"), "pip install foo");
+    assert_eq!(
+        format_bootstrap_text(r"demo\u{202e}x"),
+        r"demo\\u{202e}x"
+    );
+    assert_ne!(
+        format_bootstrap_text(r"demo\u{202e}x"),
+        format_bootstrap_text("demo\u{202e}x")
+    );
 
     let quoted_deny = parse_bootstrap_command("\"python3\" \"-c\" \"os.remove('x')\"").unwrap();
     assert!(!matches!(
