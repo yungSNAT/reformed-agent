@@ -23,8 +23,8 @@ messaging bot), because the user's browser resolves `127.0.0.1` to the user's ow
 laptop, not the remote container — so the authorization code never reaches Hermes.
 
 This skill does the OAuth dance by hand and writes the resulting tokens into the
-exact files Hermes' token storage expects, so a subsequent `/reload-mcp` finds
-cached tokens and skips the browser flow entirely.
+files Hermes expects. Chats do not connect to MCP servers, so neither this nor a
+gateway restart adds the server's tools to a chat. See step 11.
 
 ## When to Use
 
@@ -35,7 +35,7 @@ Use this skill when **all** of the following are true:
 3. The server supports OAuth 2.1 with PKCE and RFC 7591 Dynamic Client Registration (most modern MCP servers do — Better Stack, Linear, Cloudflare, Datadog, etc.). If it doesn't support DCR (GitHub is the notable exception), this skill does not apply — use a pre-registered OAuth App or a Personal Access Token instead.
 
 Do NOT use this for:
-- **Local CLI Hermes** — just set `auth: oauth` in `mcp_servers.<name>` and `/reload-mcp`. The built-in flow opens a browser and captures the callback on localhost. Works perfectly.
+- **Local CLI Hermes** supports an interactive browser callback. Restart the CLI after changing the server configuration.
 - **Servers that accept a static Bearer token (API key)** — always prefer `headers.Authorization: "Bearer <token>"` when the user is willing. Simpler, no refresh dance.
 - **GitHub Copilot MCP** (`api.githubcopilot.com/mcp/`) — GitHub does not expose DCR. Use a PAT or a pre-registered OAuth App (see pitfall 12).
 
@@ -52,11 +52,11 @@ When Hermes runs remotely, the `127.0.0.1` in the `redirect_uri` is the remote
 container's loopback, not the user's. After authorizing, the user's browser 302s
 to `http://127.0.0.1:P/callback?code=...`, which resolves to the user's own
 laptop and fails to connect. The callback never reaches the Hermes process, the
-flow times out, and `/reload-mcp` returns "No MCP tools available" with no detail.
+flow times out and the server stays disconnected.
 
 Symptoms to recognize: `[xdg-open] <defunct>` processes under the hermes user, an
-empty or missing tokens directory (`$HERMES_HOME/mcp-tokens/`), and a reload that
-responds without any "Added/Reconnected: X" line in `change_detail`.
+empty or missing tokens directory (`$HERMES_HOME/mcp-tokens/`) and no tools
+from the configured server after startup.
 
 ## Cheap First Fallbacks: the Built-in Flow's Own Escape Hatches
 
@@ -73,7 +73,7 @@ options alongside the authorize URL (`tools/mcp_oauth.py`):
 
 Both require an interactive terminal to the Hermes host. The rest of this skill
 is for when there is NO interactive TTY — Hermes running purely as a messaging
-gateway/bot where `/reload-mcp` triggers the flow with nobody at a prompt.
+gateway or bot without anyone at a terminal.
 
 ## Preferred Front Door: the Hermes Dashboard (try this BEFORE manual token surgery)
 
@@ -117,8 +117,8 @@ are out of the dashboard's scope regardless.
 ## The Workaround
 
 Do the OAuth dance manually, then write the resulting tokens into the exact files
-Hermes' `HermesTokenStorage` would have written, so on `/reload-mcp` Hermes finds
-cached tokens and skips the browser flow entirely.
+Hermes' `HermesTokenStorage` would have written. Step 11 says where the server's
+tools can be used.
 
 Run the shell commands below through the `terminal` tool on the gateway host and
 do the Python steps (PKCE generation, token exchange, file writes) via
@@ -284,11 +284,10 @@ mcp_servers:
     connect_timeout: 60
 ```
 
-### 10. Smoke-test the token BEFORE asking the user to reload
+### 10. Smoke-test the token
 
 Manually POST an MCP `initialize` request to confirm the token works end-to-end —
-this catches scope misconfigurations, wrong `resource` values, and CF blocks
-before the user is confused by another "No MCP tools available" reload:
+this catches scope misconfigurations, wrong `resource` values, and CF blocks.
 
 ```python
 body = json.dumps({
@@ -312,11 +311,13 @@ containing `serverInfo` and `capabilities`. **Do not use `urllib` with its defau
 UA** — Cloudflare will 403 you even though Hermes (which uses httpx) will succeed.
 `scripts/diagnose-oauth-mcp.py` automates this smoke test.
 
-### 11. Tell the user to run `/reload-mcp`
+### 11. Use the server from the CLI
 
-On reload, Hermes sees `auth: oauth`, calls `HermesTokenStorage.get_tokens()`,
-finds your cached tokens, skips the browser flow, and registers `mcp_<name>_*`
-tools. Refresh happens automatically before `expires_in` elapses.
+Chats do not connect to MCP servers. In a chat, `/reload mcp` only records a
+request, and restarting the gateway does not add the tools. The CLI connects when
+it starts, but it sends only the `headers` set for the server in `config.yaml`,
+not the cached tokens. If the provider offers a static token, set it there, start
+the CLI on the gateway host and check that the `mcp_<name>_*` tools appear.
 
 ## Pitfalls & Lessons Learned
 
@@ -330,11 +331,11 @@ tools. Refresh happens automatically before `expires_in` elapses.
 
 5. **Trailing slash matters.** Some servers advertise the resource as `https://mcp.example.com/` with a trailing slash and reject tokens issued against the no-slash variant. Copy the `resource` value verbatim from the `.well-known/oauth-protected-resource` response.
 
-6. **`/reload-mcp` is silent on failure.** If the reload shows "No MCP tools available" with no `change_detail` line, a server is in config but failed to connect and no error bubbled up. Tail the error log, smoke-test the token directly with a manual `initialize` POST, and — if everything looks good — ask for a full process restart.
+6. **A request is not a connection test.** Check the CLI's startup logs for connection errors if a configured server has no tools.
 
-7. **Circuit breaker can survive `/reload-mcp`.** `tools/mcp_tool.py` keeps a module-level error-count dict with a small threshold. Once tripped (e.g. after token expiry produces several consecutive failures), the tool handler can short-circuit before calling the server, so no successful call resets the counter. Symptom: reload says "Reconnected: X" but subsequent calls still fail with "server unreachable" in the same conversation. Recovery order: try `/reload-mcp` FIRST (cheap, no chat-process blip) — on current builds it can clear the counter; only escalate to a full gateway process restart if a live call STILL short-circuits after reload. Do not lead with "you must restart."
+7. **A circuit breaker can keep rejecting calls.** After correcting the cause, restart the CLI and check a read-only tool on the affected server.
 
-8. **Refresh on an expired access_token + a tripped breaker is a deadlock.** The auto-refresh logic runs inside the MCP call path, which the breaker short-circuits once tripped. Manually refreshing the token on disk does not help by itself — pair a manual token refresh with a full restart, not a `/reload-mcp`.
+8. **A stopped connection cannot refresh an expired token.** Renew the credentials, then restart the CLI.
 
 9. **`invalid_grant` on a manual refresh means the refresh token is DEAD — re-auth is the only fix, do not loop.** When the access_token has been expired long enough, the refresh_token can also be revoked/expired server-side. A `grant_type=refresh_token` POST then returns HTTP 400 `{"error":"invalid_grant",...}` (wording varies: "Grant not found", "Token expired", "refresh token is invalid"). There is NO recovery from the gateway side. Hand back to the user with two options: (a) re-run the full manual OAuth dance (steps 3–10), or (b) if the provider offers a static personal API key, switch to that — no refresh/expiry cycle, more durable for an unattended remote gateway. Detect early: before any create/update operation against an OAuth MCP, check `expires_at` vs `time.time()`; if already expired, attempt the refresh first and surface `invalid_grant` immediately rather than failing mid-task.
 

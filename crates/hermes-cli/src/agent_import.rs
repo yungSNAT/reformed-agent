@@ -53,9 +53,9 @@ impl SourceAgent {
     }
 }
 
-/// The agent's own folder under the user's home directory.
+/// The agent's own folder, in the first of the user's homes that has it.
 pub fn default_source_dir(agent: SourceAgent) -> Option<PathBuf> {
-    dirs::home_dir().map(|home| home.join(agent.default_folder()))
+    hermes_config::paths::account_file(&crate::account_homes(), agent.default_folder())
 }
 
 pub struct AgentImportRequest<'a> {

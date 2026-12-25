@@ -954,13 +954,36 @@ fn test_resolve_path_expands_tilde_username_with_suffix() {
     let Some(user) = current_username() else {
         return;
     };
-    let Some(home) = home_dir() else {
+    let Some(home) = env_home_dir() else {
         return;
     };
 
     let resolved = resolve_path(&format!("~{user}/workspace/file.txt")).unwrap();
     assert!(resolved.starts_with(&home));
     assert!(resolved.ends_with("workspace/file.txt"));
+}
+
+#[test]
+fn tilde_paths_and_the_real_home_skip_an_empty_home() {
+    let _lock = lock_env();
+    let td = tempdir().unwrap();
+    let _home = EnvGuard::set("HOME", "");
+    let _profile = EnvGuard::set("USERPROFILE", td.path().to_str().unwrap());
+    let _real_home = EnvGuard::remove("HERMES_REAL_HOME");
+    // No account has this name, so `/etc/passwd` names no home for it.
+    let _user = EnvGuard::set("USER", "wattle-fixture");
+
+    let notes = td.path().join("notes.txt");
+    assert_eq!(resolve_path("~").unwrap(), td.path());
+    assert_eq!(resolve_path("~/notes.txt").unwrap(), notes);
+    assert_eq!(resolve_path("~wattle-fixture/notes.txt").unwrap(), notes);
+    assert_eq!(real_home_dir().as_deref(), Some(td.path()));
+    #[cfg(unix)]
+    assert_eq!(shell_home_dir(None).as_deref(), Some(td.path()));
+
+    std::env::remove_var("USERPROFILE");
+    assert!(resolve_path("~").is_err());
+    assert!(resolve_path("~/notes.txt").is_err());
 }
 
 #[test]

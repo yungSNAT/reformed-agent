@@ -15,7 +15,7 @@ use tokio::process::Command as TokioCommand;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::JoinHandle;
 
-use hermes_config::{TerminalConfig, TerminalHomeMode};
+use hermes_config::{paths::env_home_dir, TerminalConfig, TerminalHomeMode};
 use hermes_core::{subprocess::CommandNoWindowExt, AgentError, CommandOutput, TerminalBackend};
 
 #[cfg(target_os = "macos")]

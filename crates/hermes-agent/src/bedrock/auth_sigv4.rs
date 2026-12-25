@@ -124,18 +124,24 @@ fn aws_profile_name() -> String {
         .unwrap_or_else(|| "default".to_string())
 }
 
+fn account_aws_file(file: &str) -> Option<PathBuf> {
+    let files = [".aws/credentials", ".aws/config"];
+    crate::account_files::home_of(&crate::account_files::homes(), &files)
+        .map(|home| home.join(file))
+}
+
 fn aws_shared_credentials_path() -> Option<PathBuf> {
     std::env::var("AWS_SHARED_CREDENTIALS_FILE")
         .ok()
         .map(PathBuf::from)
-        .or_else(|| dirs::home_dir().map(|home| home.join(".aws").join("credentials")))
+        .or_else(|| account_aws_file(".aws/credentials"))
 }
 
 fn aws_config_path() -> Option<PathBuf> {
     std::env::var("AWS_CONFIG_FILE")
         .ok()
         .map(PathBuf::from)
-        .or_else(|| dirs::home_dir().map(|home| home.join(".aws").join("config")))
+        .or_else(|| account_aws_file(".aws/config"))
 }
 
 fn parse_ini_section(raw: &str, profile: &str) -> HashMap<String, String> {

@@ -72,6 +72,11 @@ async fn write_session(sandbox: &Path, folder: &str, file: &str, session: &str) 
 /// from the selected profile on every platform, never from the Windows profile folder.
 #[tokio::test]
 async fn login_imports_the_session_from_the_selected_home() {
+    check_login_home(false).await;
+    check_login_home(true).await;
+}
+
+async fn check_login_home(empty_home: bool) {
     let codex = (
         "openai-codex",
         [".codex", "auth.json"],
@@ -91,9 +96,12 @@ async fn login_imports_the_session_from_the_selected_home() {
     for (provider, [folder, file], session, label) in cases {
         let sandbox = tempfile::tempdir().expect("temporary CLI home");
         let path = write_session(sandbox.path(), folder, file, &session).await;
+        let mut cli = isolated_hermes(sandbox.path());
+        if empty_home {
+            cli.env("HOME", "");
+        }
         let output = output_within(
-            isolated_hermes(sandbox.path())
-                .env("HTTPS_PROXY", "http://127.0.0.1:1")
+            cli.env("HTTPS_PROXY", "http://127.0.0.1:1")
                 .args(["auth", "login", provider]),
             30,
             "login",

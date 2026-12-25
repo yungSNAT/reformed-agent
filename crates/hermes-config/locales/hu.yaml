@@ -1525,7 +1525,7 @@ slash:
   insights:
     description: "Használati statisztikák és elemzések megjelenítése"
   reload_mcp:
-    description: "MCP-szerverek újratöltése a konfigurációból"
+    description: "/reload mcp"
   resume:
     description: "Korábban elnevezett munkamenet folytatása"
   sethome:
@@ -1681,7 +1681,7 @@ slash:
   kanban:
     description: "Többprofilos együttműködési tábla (feladatok, hivatkozások, hozzászólások)"
   reload:
-    description: ".env, MCP-szerverek (mcp) vagy skillek (skills) újratöltése"
+    description: ".env, MCP-eszközök (mcp) vagy skillek (skills) frissítése"
   browser:
     description: "Böngészőeszközök csatlakoztatása a futó Chromium-alapú böngésződhez CDP-n"
   plugins:
@@ -3637,7 +3637,7 @@ tips:
   t022: "A /browser connect CDP-n keresztül csatolja a böngészőeszközöket a futó Chromium-alapú böngésződhöz."
   t023: "A /plugins kilistázza a telepített pluginokat és állapotukat."
   t024: "A /cron az ütemezett feladatokat kezeli — állíts be ismétlődő promptokat, kézbesítéssel bármelyik platformra."
-  t025: "A /reload mcp újraindítás nélkül, menet közben tölti újra az MCP-szerverek konfigurációját."
+  t025: "A /reload mcp frissíti az eszközlistát a CLI-ben. A kiszolgálókhoz való újracsatlakozáshoz indítsd újra a CLI-t."
   t026: "A /usage megmutatja a tokenhasználatot, a költségek bontását és a munkamenet időtartamát."
   t027: "A /insights az utolsó 30 nap használati statisztikáit mutatja."
   t028: "A /paste képet keres a vágólapodon, és csatolja a következő üzenetedhez."
@@ -4035,4 +4035,4 @@ commands:
   retired: "A `/{old}` mostantól `/{new}`."
   platforms_messaging_only: "A `/platforms {action}` egy futó gateway adapterén hat: küldd el egy üzenetküldő csevegésből."
   backup_usage: "Használat: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — állapot-pillanatképek a Hermes beállításairól\n/backup export [profile] [-o output.tar.gz] — profil exportálása megosztható archívumba\n/backup import <archive.tar.gz> [--name <name>] — megosztott profilarchívum importálása új profilként"
-  reload_usage: "Használat: /reload <mcp|skills>\n/reload mcp — MCP szerverek újratöltése a konfigurációból\n/reload skills — A ~/.hermes/skills/ újraolvasása az újonnan telepített vagy eltávolított skillekért"
+  reload_usage: "Használat: /reload <mcp|skills>\n/reload mcp: Kérés rögzítése újracsatlakozás nélkül\n/reload skills — A ~/.hermes/skills/ újraolvasása az újonnan telepített vagy eltávolított skillekért"

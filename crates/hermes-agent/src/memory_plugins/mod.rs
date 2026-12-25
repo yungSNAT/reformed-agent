@@ -4,9 +4,13 @@
 //! memory backend. The built-in provider is always registered first.
 //! External providers are additive and can run side-by-side.
 
+#[cfg(test)]
+mod account_home_tests;
 pub mod byterover;
-mod config_io;
+pub(crate) mod config_io;
 pub(crate) use config_io::default_hermes_home;
+#[cfg(test)]
+pub(crate) use config_io::TEST_ENV_LOCK;
 pub mod contextlattice;
 pub mod hindsight;
 pub mod holographic;

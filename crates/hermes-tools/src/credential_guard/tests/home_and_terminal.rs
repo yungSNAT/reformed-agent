@@ -36,14 +36,14 @@ fn write_deny_expands_tilde_as_the_local_backend_does() {
         || is_write_denied(Path::new("~//.ssh/authorized_keys")),
     );
     assert!(denied);
-    // With `HOME` empty the backend writes `~/x` to `x` under the process
-    // directory, not under the account's home.
-    let cwd = std::env::current_dir().expect("cwd");
+    // The backend skips an empty `HOME`, so `~/x` is `x` under `USERPROFILE`,
+    // not under the process directory.
     let denied = with_env(
         &[
             ("HOME", Some(Path::new(""))),
+            ("USERPROFILE", Some(&home)),
             ("TERMINAL_CWD", None),
-            ("HERMES_WRITE_SAFE_ROOT", Some(&cwd)),
+            ("HERMES_WRITE_SAFE_ROOT", Some(&home)),
         ],
         || is_write_denied(Path::new("~/notes.txt")),
     );
@@ -52,11 +52,12 @@ fn write_deny_expands_tilde_as_the_local_backend_does() {
 
 #[test]
 fn write_deny_does_not_take_an_expanded_tilde_path_for_a_user_name() {
-    // With `HOME` empty the backend writes `~/~draft/notes.txt` to
-    // `~draft/notes.txt` under the process directory: not a `~user` path.
+    // The backend writes `~/~draft/notes.txt` to `~draft/notes.txt` under the
+    // home: not a `~user` path.
+    let home = tempfile::tempdir().expect("tempdir");
     let denied = with_env(
         &[
-            ("HOME", Some(Path::new(""))),
+            ("HOME", Some(home.path())),
             ("TERMINAL_CWD", None),
             ("HERMES_WRITE_SAFE_ROOT", None),
         ],
@@ -67,18 +68,16 @@ fn write_deny_does_not_take_an_expanded_tilde_path_for_a_user_name() {
 
 #[test]
 fn write_deny_expands_tilde_only_once() {
-    // With `HOME` empty the backend writes `~/~/notes.txt` to
-    // `~/notes.txt` under the process directory, so a safe root that
-    // holds only the account's `~/notes.txt` must not admit it.
-    let account_home = with_env(&[("HOME", Some(Path::new("")))], dirs::home_dir)
-        .expect("the account's home directory");
+    // The backend writes `~/~/notes.txt` to `~/notes.txt` under the home, so a
+    // safe root that holds only the home's own `notes.txt` must not admit it.
+    let home = tempfile::tempdir().expect("tempdir");
     let denied = with_env(
         &[
-            ("HOME", Some(Path::new(""))),
+            ("HOME", Some(home.path())),
             ("TERMINAL_CWD", None),
             (
                 "HERMES_WRITE_SAFE_ROOT",
-                Some(&account_home.join("notes.txt")),
+                Some(&home.path().join("notes.txt")),
             ),
         ],
         || is_write_denied(Path::new("~/~/notes.txt")),
@@ -100,6 +99,76 @@ fn write_deny_keeps_home_rules_when_home_is_unset() {
     }
     let home = home.expect("the account's home directory");
     assert_eq!(denied, Some(true), "{}", home.display());
+}
+
+#[test]
+fn write_deny_protects_the_selected_home_and_the_profile_folder() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let selected = tmp.path().join("selected");
+    let hermes_home = tmp.path().join("hermes");
+    let (key, notes) = (
+        selected.join(".aws/credentials"),
+        selected.join("notes.txt"),
+    );
+    std::fs::create_dir_all(key.parent().unwrap()).expect("home");
+    std::fs::write(&key, "fixture").expect("key");
+    std::fs::write(&notes, "fixture").expect("notes");
+    // `USERPROFILE` selects the home when `HOME` is unset. The Windows
+    // profile folder ignores both variables, so it stays protected as well.
+    for (home, profile) in [
+        (Some(selected.as_path()), None),
+        (None, Some(selected.as_path())),
+    ] {
+        let (key_kept, notes_kept, account_kept) = with_env(
+            &[
+                ("HOME", home),
+                ("USERPROFILE", profile),
+                ("HERMES_HOME", Some(&hermes_home)),
+                ("TERMINAL_CWD", None),
+                ("HERMES_WRITE_SAFE_ROOT", None),
+            ],
+            || {
+                let protected = ProtectedPaths::current();
+                let account = dirs::home_dir().map(|home| home.join(".ssh/authorized_keys"));
+                (
+                    is_write_denied(&key) && protected.contains(&key),
+                    protected.contains(&notes),
+                    account.map(|path| is_write_denied(&path) && protected.contains(&path)),
+                )
+            },
+        );
+        assert!(key_kept, "{home:?} {profile:?}");
+        assert!(!notes_kept, "{home:?} {profile:?}");
+        // Windows always has a profile folder; elsewhere HOME may be its only source.
+        match account_kept {
+            Some(kept) => assert!(kept, "{home:?} {profile:?}"),
+            None if cfg!(windows) => panic!("no profile folder"),
+            None => {}
+        }
+    }
+}
+
+#[test]
+fn a_selected_home_that_cannot_be_inventoried_protects_everything() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let file = tmp.path().join("home-is-a-file");
+    std::fs::write(&file, "fixture").expect("file");
+    let notes = tmp.path().join("notes.txt");
+    // With HOME unset, USERPROFILE is a second home beside the profile folder
+    // on every platform, so its failed inventory reaches the merged paths.
+    let (contains, removed) = with_env(
+        &[
+            ("HOME", None),
+            ("USERPROFILE", Some(&file)),
+            ("HERMES_HOME", Some(tmp.path())),
+        ],
+        || {
+            let protected = ProtectedPaths::current();
+            (protected.contains(&notes), protected.removed_by(&notes))
+        },
+    );
+    assert!(contains);
+    assert!(removed.is_some());
 }
 
 /// Runs `check` with the given variables set (`None` removes one), under

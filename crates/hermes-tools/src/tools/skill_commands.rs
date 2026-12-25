@@ -152,11 +152,7 @@ impl Default for SkillCommandRegistry {
 /// Default installed skill roots shared by CLI and gateway surfaces.
 pub fn default_skill_roots() -> Vec<PathBuf> {
     let mut roots = vec![hermes_config::skills_dir()];
-    if let Some(home) = std::env::var("HOME")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .map(PathBuf::from)
-    {
+    if let Some(home) = hermes_config::paths::account_home_dir() {
         roots.push(home.join(".hermes").join("skills"));
     }
     roots.sort();
@@ -281,7 +277,7 @@ fn skill_command_entry(
 ///
 /// This is intentionally a snapshot, not a cache invalidation hook. Dynamic
 /// installed-skill slash commands are resolved from disk each time they are
-/// invoked; `/reload-skills` uses this to provide user-visible confirmation and
+/// invoked; `/reload skills` uses this to provide user-visible confirmation and
 /// to queue an agent-visible note for the next turn.
 pub fn installed_skill_slash_command_snapshot(
     config: &SkillCommandResolverConfig,
@@ -327,7 +323,7 @@ pub fn installed_skill_slash_command_snapshot(
     }
 }
 
-/// Render a concise `/reload-skills` reply for CLI/gateway users.
+/// Render a concise `/reload skills` reply for CLI/gateway users.
 pub fn render_skill_slash_command_snapshot(snapshot: &SkillSlashCommandSnapshot) -> String {
     let mut out = format!(
         "Reloaded installed skill commands: available={} blocked={} skipped={}.\nDynamic SKILL.md slash commands are scanned live; no prompt cache was invalidated.",
@@ -358,7 +354,7 @@ pub fn render_skill_slash_command_snapshot(snapshot: &SkillSlashCommandSnapshot)
     out
 }
 
-/// Build the one-shot system note queued after `/reload-skills`.
+/// Build the one-shot system note queued after `/reload skills`.
 pub fn build_skill_reload_system_note(snapshot: &SkillSlashCommandSnapshot) -> String {
     let available = if snapshot.available.is_empty() {
         "none".to_string()
@@ -382,7 +378,7 @@ pub fn build_skill_reload_system_note(snapshot: &SkillSlashCommandSnapshot) -> S
     };
 
     format!(
-        "[SYSTEM: The user refreshed installed skill slash commands with /reload-skills. Dynamic SKILL.md commands are scanned from disk on invocation; no prompt cache was invalidated. Current available commands: {available}. Blocked commands: {blocked}.]"
+        "[SYSTEM: The user refreshed installed skill slash commands with /reload skills. Dynamic SKILL.md commands are scanned from disk on invocation; no prompt cache was invalidated. Current available commands: {available}. Blocked commands: {blocked}.]"
     )
 }
 
@@ -620,6 +616,19 @@ mod tests {
             format!("---\n{frontmatter}\n---\n{body}"),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn default_roots_follow_userprofile_when_home_is_empty() {
+        let sandbox = tempdir().unwrap();
+        let roots = crate::test_env::with_env(
+            &[
+                ("HOME", Some(std::path::Path::new(""))),
+                ("USERPROFILE", Some(sandbox.path())),
+            ],
+            default_skill_roots,
+        );
+        assert!(roots.contains(&sandbox.path().join(".hermes").join("skills")));
     }
 
     #[test]
@@ -871,7 +880,7 @@ mod tests {
         assert!(rendered.contains("no prompt cache was invalidated"));
 
         let note = build_skill_reload_system_note(&snapshot);
-        assert!(note.contains("/reload-skills"));
+        assert!(note.contains("/reload skills"));
         assert!(note.contains("/release-captain"));
         assert!(note.contains("/danger"));
     }

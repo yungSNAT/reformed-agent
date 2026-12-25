@@ -289,9 +289,10 @@ The registry of record is `hermes_cli/commands.py` — every consumer
 /toolsets            List toolsets (CLI)
 /skills              Search/install skills (CLI)
 /skill <name>        Load a skill into session
-/reload-skills       Re-scan ~/.reformed-agent/skills/ for added/removed skills
-/reload              Reload .env variables into the running session (CLI)
-/reload-mcp          Reload MCP servers
+/reload skills       Re-scan ~/.reformed-agent/skills/ for added/removed skills
+/reload              Reload the environment (CLI) or list subcommands (messaging)
+/reload mcp          Refresh registered tools (CLI) or record a request (messaging)
+                     Restart the CLI to reconnect MCP servers. Chats do not connect to them.
 /cron                Manage cron jobs (CLI)
 /curator [sub]       Background skill maintenance (status, run, pin, archive, …)
 /kanban [sub]        Multi-profile collaboration board (tasks, links, comments)

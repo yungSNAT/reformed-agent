@@ -157,7 +157,7 @@ Each profile runs its own gateway, either on its own or, with `gateway.multiplex
 | `/voice [on\|off\|tts\|join\|leave\|status]` | Control messaging voice replies and Discord voice-channel behavior |
 | `/rollback [steps]` | Remove the last `steps` messages from session history (default 2) |
 | `/background <prompt>` | Run a prompt in a separate background session |
-| `/reload-mcp` | Reload MCP servers from config |
+| `/reload mcp`, `/reload skills` | Record an MCP reload request without reconnecting servers or rescan installed skills. Bare `/reload` now lists both commands in chat. Only the CLI and terminal UI reload the environment with bare `/reload`. |
 | `/update` | Update Hermes Agent to the latest version |
 | `/help` | Show available commands |
 | `/<skill-name>` | Invoke any installed skill |

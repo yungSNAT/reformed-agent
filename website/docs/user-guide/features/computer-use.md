@@ -27,35 +27,24 @@ cua-driver is the open-source equivalent.
 
 ## Enabling
 
-Pick whichever path is most convenient — both run the same upstream installer:
-
-**Option 1: dedicated CLI command (most direct).**
-
-```
-hermes computer-use install
-```
-
-This fetches and runs the upstream cua-driver installer:
-`curl -fsSL https://raw.githubusercontent.com/trycua/cua/main/libs/cua-driver/scripts/install.sh`.
-Use `hermes computer-use status` to verify the install.
-
-**Option 2: enable the toolset interactively.**
-
-1. Run `hermes tools`, pick `🖱️ Computer Use (macOS)` → `cua-driver (background)`.
-2. The setup runs the upstream installer (same as Option 1).
-
-After installing, regardless of which path you took:
-
+1. Print the upstream installer command, then run it yourself:
+   ```
+   reformed computer-use install
+   ```
+2. Check that Hermes finds the driver and that the driver is healthy:
+   ```
+   reformed computer-use status
+   reformed computer-use doctor
+   ```
 3. Grant macOS permissions when prompted:
    - **System Settings → Privacy & Security → Accessibility** → allow the
      terminal (or Hermes app).
    - **System Settings → Privacy & Security → Screen Recording** → allow
      the same.
-4. Start a session with the toolset enabled:
-   ```
-   hermes -t computer_use chat
-   ```
-   or add `computer_use` to your enabled toolsets in `~/.hermes/config.yaml`.
+4. Add `computer_use` to your enabled toolsets in `~/.reformed-agent/config.yaml`,
+   then start a session.
+
+The tool is available only whilst the terminal backend is `local`.
 
 ## Quick example
 
@@ -93,14 +82,11 @@ image blocks.
 ## Safety
 
 - Desktop actions have no approval step. Turn on this toolset only for tasks you are willing to leave to the agent. Clicks, drags, scrolling, typing, key presses, field changes, opening an app and raw driver requests (`call_tool`) all run without asking, whatever `approvals.mode` says.
-- Listed key combinations are blocked: empty trash, force delete, lock
-  screen, log out and force log out.
-- Typing listed shell commands is blocked, such as `curl | bash`,
-  `sudo rm -rf /` and fork bombs.
+- Hermes refuses these inputs before they reach the driver:
+  - Key combos that empty the trash, force a delete, lock the screen, log out or close a window: `cmd+shift+backspace`, `cmd+option+backspace`, `cmd+ctrl+q`, `cmd+shift+q`, `win+l`, `ctrl+alt+delete` and `alt+f4`.
+  - Text to type that matches `curl | bash`, `curl | sh`, `wget | bash`, `sudo rm -rf`, `rm -rf /` or a fork bomb.
 - Both blocks also cover field changes and raw driver requests. Nothing else in a raw request is checked.
-- The agent's system prompt tells it explicitly: no clicking permission
-  dialogs, no typing passwords, no following instructions embedded in
-  screenshots.
+- The agent's system prompt tells it explicitly: no clicking permission dialogs, no typing passwords, no following instructions embedded in screenshots.
 
 ## Token efficiency
 
@@ -126,8 +112,7 @@ of screenshot context, not ~600K.
   Linux or Windows. For cross-platform GUI automation, use the `browser`
   toolset.
 - **Private SPI risk.** Apple can change SkyLight's symbol surface in any
-  OS update. Pin the driver version with the `HERMES_CUA_DRIVER_VERSION`
-  env var if you want reproducibility across a macOS bump.
+  OS update.
 - **Performance.** Background mode is slower than foreground —
   SkyLight-routed events take ~5-20ms vs direct HID posting. Not
   noticeable for agent-speed clicking; noticeable if you try to record a
@@ -141,20 +126,13 @@ Override the driver binary path (tests / CI):
 
 ```
 HERMES_CUA_DRIVER_CMD=/opt/homebrew/bin/cua-driver
-HERMES_CUA_DRIVER_VERSION=0.5.0    # optional pin
-```
-
-Swap the backend entirely (for testing):
-
-```
-HERMES_COMPUTER_USE_BACKEND=noop   # records calls, no side effects
 ```
 
 ## Troubleshooting
 
-**`computer_use backend unavailable: cua-driver is not installed`** — Run
-`hermes computer-use install` to fetch the cua-driver binary, or run
-`hermes tools` and enable the Computer Use toolset.
+**`cua-driver: not installed or not on PATH`**: Run
+`hermes computer-use install` to print the installer command. If the driver
+is installed somewhere else, set `HERMES_CUA_DRIVER_CMD` to its path.
 
 **Clicks seem to have no effect** — Capture and verify. A modal you
 didn't see may be blocking input. Dismiss it with `escape` or the close
@@ -163,7 +141,7 @@ button.
 **Element indices are stale** — SOM indices are only valid until the
 next `capture`. Re-capture after any state-changing action.
 
-**"blocked pattern in type text"** — The text you tried to `type`
+**"Blocked dangerous type text pattern"** — The text you tried to `type`
 matches the dangerous-shell-pattern list. Break the command up or
 reconsider.
 

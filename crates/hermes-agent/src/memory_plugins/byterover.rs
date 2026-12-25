@@ -107,7 +107,7 @@ fn status_schema() -> Value {
 struct BrvCacheKey {
     path_env: Option<std::ffi::OsString>,
     pathext_env: Option<std::ffi::OsString>,
-    home_dir: Option<std::path::PathBuf>,
+    homes: Vec<std::path::PathBuf>,
 }
 
 /// Holds only a path that was found, so that a later install of `brv` is picked up.
@@ -115,12 +115,12 @@ type BrvCacheSlot = Mutex<Option<(BrvCacheKey, String)>>;
 
 static BRV_PATH_CACHE: BrvCacheSlot = Mutex::new(None);
 
-fn probe_brv_in_home(home: Option<std::path::PathBuf>) -> Option<String> {
-    let home = home?;
+fn probe_brv_in_homes(homes: &[std::path::PathBuf]) -> Option<String> {
+    use hermes_config::paths::account_file;
     let candidates = [
-        home.join(".brv-cli").join("bin").join("brv"),
+        account_file(homes, ".brv-cli/bin/brv")?,
         std::path::PathBuf::from("/usr/local/bin/brv"),
-        home.join(".npm-global").join("bin").join("brv"),
+        account_file(homes, ".npm-global/bin/brv")?,
     ];
     for c in &candidates {
         if c.exists() {
@@ -130,11 +130,11 @@ fn probe_brv_in_home(home: Option<std::path::PathBuf>) -> Option<String> {
     None
 }
 
-fn probe_brv_path(home: Option<std::path::PathBuf>) -> Option<String> {
+fn probe_brv_path(homes: &[std::path::PathBuf]) -> Option<String> {
     if let Ok(path) = which::which("brv") {
         return Some(path.to_string_lossy().to_string());
     }
-    probe_brv_in_home(home)
+    probe_brv_in_homes(homes)
 }
 
 fn resolve_brv_path_with(
@@ -154,13 +154,13 @@ fn resolve_brv_path_with(
 }
 
 fn resolve_brv_path() -> Option<String> {
-    let home_dir = dirs::home_dir();
+    let homes = crate::account_files::homes();
     let key = BrvCacheKey {
         path_env: std::env::var_os("PATH"),
         pathext_env: std::env::var_os("PATHEXT"),
-        home_dir: home_dir.clone(),
+        homes: homes.clone(),
     };
-    resolve_brv_path_with(&BRV_PATH_CACHE, key, || probe_brv_path(home_dir))
+    resolve_brv_path_with(&BRV_PATH_CACHE, key, || probe_brv_path(&homes))
 }
 
 /// Run a `brv` CLI command. Returns `(success, output_or_error)`.
@@ -581,7 +581,7 @@ mod tests {
         BrvCacheKey {
             path_env: Some(std::ffi::OsString::from(path)),
             pathext_env: Some(std::ffi::OsString::from(pathext)),
-            home_dir: Some(std::path::PathBuf::from(home)),
+            homes: vec![std::path::PathBuf::from(home)],
         }
     }
 
@@ -630,7 +630,7 @@ mod tests {
         std::fs::remove_file(&fake_bin).unwrap();
         assert_eq!(resolve(None), None);
         assert_eq!(probes.get(), 2);
-        assert_eq!(probe_brv_in_home(None), None);
+        assert_eq!(probe_brv_in_homes(&[]), None);
     }
 }
 

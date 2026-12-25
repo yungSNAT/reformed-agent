@@ -554,10 +554,10 @@ fn resolve_with_legacy_fallback(
         Ok(found) => return Ok(found),
         Err(err) => err,
     };
-    let Ok(home) = std::env::var("HOME") else {
+    let Some(home) = hermes_config::paths::env_home_dir() else {
         return Err(primary_err);
     };
-    let root = PathBuf::from(home).join(".hermes");
+    let root = home.join(".hermes");
     let legacy_dir = root.join("sessions");
     if legacy_dir == sessions_dir || !legacy_dir.try_exists()? {
         return Err(primary_err);

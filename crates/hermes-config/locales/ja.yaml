@@ -1508,7 +1508,7 @@ slash:
   insights:
     description: "使用状況のインサイトと分析を表示"
   reload_mcp:
-    description: "設定から MCP サーバーを再読み込み"
+    description: "/reload mcp"
   resume:
     description: "以前に名前を付けたセッションを再開"
   sethome:
@@ -1664,7 +1664,7 @@ slash:
   kanban:
     description: "マルチプロファイルの協業ボード（タスク、リンク、コメント）"
   reload:
-    description: ".env、MCP サーバー (mcp)、またはスキル (skills) を再読み込み"
+    description: ".env、MCP ツール (mcp)、またはスキル (skills) を更新"
   browser:
     description: "ブラウザツールを CDP 経由で使用中の Chromium 系ブラウザに接続"
   plugins:
@@ -3620,7 +3620,7 @@ tips:
   t022: "/browser connect は CDP 経由で、起動中の Chromium 系ブラウザにブラウザツールを接続します。"
   t023: "/plugins はインストール済みのプラグインとその状態を一覧表示します。"
   t024: "/cron はスケジュールされたタスクを管理します。任意のプラットフォームへ配信する定期プロンプトを設定できます。"
-  t025: "/reload mcp は再起動せずに MCP サーバー設定をホットリロードします。"
+  t025: "CLI で /reload mcp を実行するとツール一覧が更新されます。サーバーに再接続するには CLI を再起動してください。"
   t026: "/usage はトークン使用量、コストの内訳、セッションの経過時間を表示します。"
   t027: "/insights は過去 30 日間の使用状況の分析を表示します。"
   t028: "/paste はクリップボードに画像があるか確認し、次のメッセージに添付します。"
@@ -4018,4 +4018,4 @@ commands:
   retired: "`/{old}` は `/{new}` になりました。"
   platforms_messaging_only: "`/platforms {action}` は実行中のゲートウェイのアダプターに作用します。メッセージングのチャットから送信してください。"
   backup_usage: "使い方: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — Hermes の設定と状態のスナップショット\n/backup export [profile] [-o output.tar.gz] — プロファイルを共有可能なアーカイブにエクスポート\n/backup import <archive.tar.gz> [--name <name>] — 共有されたプロファイルアーカイブを新しいプロファイルとしてインポート"
-  reload_usage: "使い方: /reload <mcp|skills>\n/reload mcp — 設定から MCP サーバーを再読み込み\n/reload skills — ~/.hermes/skills/ を再スキャンし、新規インストールまたは削除されたスキルを検出"
+  reload_usage: "使い方: /reload <mcp|skills>\n/reload mcp: サーバーに再接続せずにリクエストを記録\n/reload skills — ~/.hermes/skills/ を再スキャンし、新規インストールまたは削除されたスキルを検出"

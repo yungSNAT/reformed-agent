@@ -1754,6 +1754,7 @@ name = "hermes-config"
 version = "0.25.3"
 dependencies = [
  "directories",
+ "dirs",
  "flate2",
  "hermes-core",
  "jiff",
