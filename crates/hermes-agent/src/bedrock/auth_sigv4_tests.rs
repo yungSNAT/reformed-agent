@@ -13,10 +13,13 @@ fn bedrock_auth_prefers_bearer_then_environment_then_selected_profile() {
             .env_clear()
             .env(CHILD, "1")
             .env("HOME", home.path())
+            .env("TEMP", home.path())
             .current_dir(home.path())
             .args(["--exact", TEST, "--color", "never"]);
-        if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
-            child.env("LLVM_PROFILE_FILE", profile);
+        for key in ["LLVM_PROFILE_FILE", "SystemRoot"] {
+            if let Some(value) = std::env::var_os(key) {
+                child.env(key, value);
+            }
         }
         let output = child.output().unwrap();
         assert!(
@@ -46,6 +49,27 @@ fn bedrock_auth_prefers_bearer_then_environment_then_selected_profile() {
     assert_eq!(resolve_bedrock_auth(), None);
     assert_eq!(resolve_bedrock_region(), BEDROCK_DEFAULT_REGION);
 
+    // Files left in the profile folder work until the selected home has its own.
+    let profile = tempfile::tempdir().unwrap();
+    let kept = profile.path().join(".aws");
+    std::fs::create_dir(&kept).unwrap();
+    std::fs::write(
+        kept.join("credentials"),
+        "[default]\naws_access_key_id = kept-access\naws_secret_access_key = kept-secret\n",
+    )
+    .unwrap();
+    std::fs::write(kept.join("config"), "[default]\nregion = ca-central-1\n").unwrap();
+    std::env::set_var(crate::account_files::TEST_PROFILE_HOME, profile.path());
+    assert_eq!(
+        resolve_bedrock_auth(),
+        Some(BedrockAuth::SigV4(AwsCredentials {
+            access_key_id: "kept-access".into(),
+            secret_access_key: "kept-secret".into(),
+            session_token: None,
+        }))
+    );
+    assert_eq!(resolve_bedrock_region(), "ca-central-1");
+
     let aws = home.path().join(".aws");
     std::fs::create_dir(&aws).unwrap();
     std::fs::write(
@@ -55,6 +79,8 @@ fn bedrock_auth_prefers_bearer_then_environment_then_selected_profile() {
          aws_secret_access_key = profile-secret\naws_session_token = profile-session\n",
     )
     .unwrap();
+    // A region from the other home would send this account's key to the wrong place.
+    assert_eq!(resolve_bedrock_region(), BEDROCK_DEFAULT_REGION);
     let config = home.path().join("regional-config");
     std::fs::write(
         &config,

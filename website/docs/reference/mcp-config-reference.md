@@ -191,11 +191,7 @@ mcp_servers:
 
 ## Reloading config
 
-After changing MCP config, reload servers with:
-
-```text
-/reload-mcp
-```
+Restart the CLI after changing the MCP configuration. Use `/reload mcp` to refresh the session's list of registered tools without reconnecting servers.
 
 ## Tool naming
 

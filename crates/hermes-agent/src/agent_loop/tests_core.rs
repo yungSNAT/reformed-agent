@@ -36,9 +36,9 @@ impl LlmProvider for DummyProvider {
     }
 }
 
+/// The lock that the memory plugin tests hold too, as both change the same variables.
 pub(crate) fn env_test_lock() -> MutexGuard<'static, ()> {
-    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| Mutex::new(()))
+    crate::memory_plugins::config_io::TEST_ENV_LOCK
         .lock()
         .expect("env test lock poisoned")
 }

@@ -3,8 +3,8 @@
 use std::path::Path;
 use std::process::Command;
 
-/// Constructs a child engine `Command`, suppressing console window flash on Windows.
-pub(super) fn new_child_command(program: &Path) -> Command {
+/// Constructs a child `Command`, suppressing console window flash on Windows.
+pub(crate) fn new_child_command(program: &Path) -> Command {
     #[cfg(windows)]
     {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;

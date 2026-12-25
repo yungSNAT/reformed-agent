@@ -72,7 +72,7 @@ test("a failed call is counted and shows its reason as text", async (t) => {
 
 for (const [name, ending] of [
   ["the reply ends", completed],
-  ["the gateway disconnects", { kind: "gateway_disconnected", reason: "shutdown" }],
+  ["the gateway disconnects", { kind: "gateway_disconnected" }],
 ]) {
   test(`a call without a finish has no result once ${name}`, async (t) => {
     const { rows, send } = await open(t);
@@ -140,6 +140,29 @@ test("an open list stays open, focused and in place whilst the reply streams", a
   assert.equal(document.activeElement, summary);
 });
 
+test("a piece of a reply changes only its own message, and a call only its own list", async (t) => {
+  const { send, transcript, window } = await open(t, {}, [message("old", "old")]);
+  send(start("a", { message_id: "first" }), finish("a", { message_id: "first" }));
+  send({ ...completed, message_id: "first" }, start("b"), delta("one"));
+  await settle();
+  const touched = new Set();
+  const observer = new window.MutationObserver((records) => {
+    for (const { target } of records) touched.add(target.closest("article, div"));
+  });
+  observer.observe(transcript, {
+    attributes: true, characterData: true, childList: true, subtree: true,
+  });
+  const reply = transcript.lastElementChild;
+  send(delta("two"));
+  await settle();
+  assert.deepEqual(Array.from(touched), [reply]);
+  touched.clear();
+  send(finish("b"));
+  await settle();
+  assert.ok(touched.size > 0);
+  assert.ok(Array.from(touched).every((el) => reply.contains(el)));
+});
+
 test("a call keeps its place in the page, and any selection in it, until it changes", async (t) => {
   const { send, transcript } = await open(t);
   send(start("a"), start("b"));
@@ -172,6 +195,70 @@ test("the transcript follows new text only from its end", async (t) => {
   await settle();
   assert.equal(transcript.scrollTop, 1000, "opening a chat goes to the end");
   assert.equal(transcript.children.length, 1, "the earlier messages are gone");
+});
+
+test("only the person's own scrolling stops the transcript from following a reply", async (t) => {
+  const { document, resize, send, transcript, window } = await open(t, {}, [message("old", "old")]);
+  // A browser never scrolls past the end.
+  let top = 0;
+  Object.defineProperty(transcript, "scrollTop", {
+    get: () => top,
+    set: (value) => {
+      top = Math.min(value, transcript.scrollHeight - transcript.clientHeight);
+    },
+  });
+  layOut(transcript, 400, 1000);
+  transcript.scrollTop = 600;
+  send(delta("one"));
+  // A notice appears, so the messages get less room before the next piece.
+  layOut(transcript, 340, 1000);
+  send(delta("two"));
+  assert.equal(top, 660, "the next piece goes to the end");
+  layOut(transcript, 300, 1000);
+  resize(transcript);
+  assert.equal(top, 700, "a smaller transcript goes to the end by itself");
+
+  transcript.scrollTop = 500;
+  layOut(transcript, 250, 1000);
+  resize(transcript);
+  send(delta("three"));
+  assert.equal(top, 500, "someone who scrolled up stays there");
+  const show = (view) => document.querySelector(`.nav-btn[data-view="${view}"]`).click();
+  show("gateway");
+  layOut(transcript, 0, 0);
+  transcript.scrollTop = 0;
+  resize(transcript);
+  send(completed);
+  layOut(transcript, 250, 1100);
+  show("workspace");
+  resize(transcript);
+  assert.equal(top, 500, "also over another view and a finished reply");
+
+  transcript.scrollTop = 1100;
+  send(delta("four"), start("a"));
+  layOut(transcript, 250, 1200);
+  send(delta("five"));
+  assert.equal(top, 950, "someone back at the end follows again");
+  // Opening the list of tool calls makes the messages longer.
+  layOut(transcript, 250, 1500);
+  transcript.querySelector(".tool-calls").dispatchEvent(new window.Event("toggle"));
+  send(delta("six"));
+  assert.equal(top, 950, "someone who opened the list of tool calls can read it");
+});
+
+test("the browser holds the words in view only for someone who scrolled up", async (t) => {
+  const { send, transcript, window } = await open(t, {}, [message("old", "old")]);
+  const scroll = (top) => {
+    transcript.scrollTop = top;
+    transcript.dispatchEvent(new window.Event("scroll"));
+  };
+  layOut(transcript, 400, 1000);
+  send(delta("one"));
+  assert.equal(transcript.style.overflowAnchor, "none", "a followed reply stays at its end");
+  scroll(100);
+  assert.equal(transcript.style.overflowAnchor, "auto", "before the next piece or resize");
+  scroll(600);
+  assert.equal(transcript.style.overflowAnchor, "none", "back at the end");
 });
 
 test("another view keeps the place in the transcript", async (t) => {

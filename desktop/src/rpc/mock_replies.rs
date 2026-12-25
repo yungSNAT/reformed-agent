@@ -229,7 +229,7 @@ async fn reply_session_resume(
     }
     let target_id = params["session_id"].as_str().unwrap_or_default();
     let guard = state.sessions.lock().await;
-    let reply = match guard.iter().find(|sess| sess.id == target_id) {
+    let mut reply = match guard.iter().find(|sess| sess.id == target_id) {
         Some(sess) => {
             let messages: Vec<Value> = sess
                 .messages
@@ -253,6 +253,22 @@ async fn reply_session_resume(
             "error": { "code": 4001, "message": "session_not_found" }
         }),
     };
+    if let Some(submitted) = state.faults.submitted {
+        let input = &params["submission_id"];
+        let started = submitted == "started";
+        let admission = json!({
+            "admission_id": "adm-1", "input_id": input, "status": "started", "text": "hello"
+        });
+        reply["result"]["replay_epoch"] = json!("epoch-mock-1");
+        reply["result"]["pending"] = json!(Vec::from_iter(started.then_some(admission)));
+        reply["result"]["submission"] = json!({
+            "input_id": input,
+            "admission_id": "adm-1",
+            "ref": { "session_id": target_id },
+            "status": if started { "started" } else { "terminal" },
+            "outcome": submitted,
+        });
+    }
     let _ = ws.send(Message::text(reply.to_string())).await;
     false
 }
@@ -265,6 +281,9 @@ async fn reply_prompt_submit(
 ) {
     if let Some(record) = state.faults.record_at {
         assert!(record.exists(), "prompt.submit came before its record");
+    }
+    if state.faults.ignore_submit {
+        return;
     }
     let sid = params["session_id"].as_str().unwrap_or_default().to_owned();
     let text = params["text"].as_str().unwrap_or_default().to_owned();

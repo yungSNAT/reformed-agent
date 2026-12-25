@@ -34,6 +34,8 @@ pub mod safety;
 pub mod session;
 pub mod streaming;
 pub mod tool_guard;
+#[cfg(windows)]
+pub mod windows_app;
 
 // Re-export key types for convenience
 pub use config::{

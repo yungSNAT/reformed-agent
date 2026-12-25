@@ -4,6 +4,7 @@
 //! context management into a fully autonomous loop that runs until the
 //! model finishes naturally or the turn budget is exhausted.
 
+mod account_files;
 pub mod agent_loop;
 pub mod api_bridge;
 pub mod auxiliary_builder;

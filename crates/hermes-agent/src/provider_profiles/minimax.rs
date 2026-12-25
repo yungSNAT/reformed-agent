@@ -5,7 +5,11 @@
 use hermes_core::providers::canonical_provider_id;
 use serde_json::{json, Value};
 
-use super::{clamp_effort, is_minimax_m3, minimax_model_name, remove_key, requested_reasoning};
+use super::{
+    clamp_effort, is_minimax_global_openai_base_url, is_minimax_m3, minimax_model_name, remove_key,
+    requested_reasoning, MINIMAX_BASE_URL,
+};
+use crate::smart_model_routing::{detect_api_mode_for_url, ApiMode};
 
 /// The depths MiniMax's `output_config.effort` takes.
 const MESSAGES_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
@@ -37,6 +41,31 @@ pub fn minimax_entry<'a>(
         .min_by_key(|name| (*name != provider, **name != service, *name))
 }
 
+/// Whether MiniMax takes its Anthropic format at `base_url`. The client adds
+/// `/v1`, but people also save the address with it.
+pub(crate) fn is_minimax_messages_base_url(base_url: &str) -> bool {
+    let root = base_url.trim().trim_end_matches('/');
+    let root = root.strip_suffix("/v1").unwrap_or(root);
+    detect_api_mode_for_url(root) == Some(ApiMode::AnthropicMessages)
+}
+
+/// The models that MiniMax's Anthropic format lets stop thinking. The others
+/// reject `disabled`.
+fn messages_can_stop_thinking(model: &str) -> bool {
+    is_minimax_m3(model) || minimax_model_name(model) == "deepseek-flash"
+}
+
+/// Whether this client can tell `model` at `base_url`, or at MiniMax's default
+/// address when there is none, to stop thinking.
+pub(super) fn minimax_can_stop_thinking(model: &str, base_url: Option<&str>) -> bool {
+    let base_url = base_url.unwrap_or(MINIMAX_BASE_URL);
+    if is_minimax_messages_base_url(base_url) {
+        messages_can_stop_thinking(model)
+    } else {
+        is_minimax_global_openai_base_url(base_url) && is_minimax_m3(model)
+    }
+}
+
 /// Moves the person's reasoning setting into the fields MiniMax documents for
 /// its Anthropic format. With no setting, M3 is asked to think, as it does by
 /// default on chat completions; the other models think by default.
@@ -46,18 +75,20 @@ pub(crate) fn apply_minimax_messages_reasoning(
     extra_body: Option<&Value>,
 ) {
     let m3 = is_minimax_m3(model);
-    let deepseek_flash = minimax_model_name(model) == "deepseek-flash";
-    let takes_effort = deepseek_flash
-        || matches!(
-            minimax_model_name(model).as_str(),
-            "minimax-m4" | "minimax-m4-highspeed" | "minimax-m3.1-flash"
-        );
+    let takes_effort = matches!(
+        minimax_model_name(model).as_str(),
+        "minimax-m4" | "minimax-m4-highspeed" | "minimax-m3.1-flash" | "deepseek-flash"
+    );
+    let (enabled, effort) = requested_reasoning(extra_body);
     if !m3 && !takes_effort {
+        if enabled == Some(false) {
+            // Off for M3 must not reach another model as an unknown field.
+            remove_key(body, "reasoning");
+        }
         return;
     }
     remove_key(body, "reasoning");
     remove_key(body, "reasoning_effort");
-    let (enabled, effort) = requested_reasoning(extra_body);
     if enabled.is_none() && effort.is_none() {
         if m3 && body.get("thinking").is_none() {
             body["thinking"] = json!({"type": "adaptive"});
@@ -65,9 +96,8 @@ pub(crate) fn apply_minimax_messages_reasoning(
         return;
     }
     let off = enabled == Some(false) || effort.as_deref() == Some("none");
-    // Only M3 and DeepSeek-Flash can stop thinking. The others reject
-    // `disabled`, so for them `off` becomes the lowest effort.
-    let disabled = off && (m3 || deepseek_flash);
+    // For a model that can't stop thinking, `off` becomes the lowest effort.
+    let disabled = off && messages_can_stop_thinking(model);
     body["thinking"] = json!({"type": if disabled { "disabled" } else { "adaptive" }});
     if disabled || !takes_effort {
         return;
@@ -163,6 +193,44 @@ mod tests {
     fn reasoning_setting_for_an_undocumented_model_is_left_alone() {
         let setting = json!({"reasoning_effort": "high"});
         assert_eq!(shaped("MiniMax-M2.7", setting.clone()), setting);
+    }
+
+    #[test]
+    fn reasoning_off_is_accepted_only_where_the_request_carries_it() {
+        use crate::provider_profiles::{can_turn_reasoning_off, MINIMAX_CN_BASE_URL};
+        for (model, accepted) in [
+            ("MiniMax-M3", true),
+            ("DeepSeek-Flash", true),
+            ("MiniMax-M4", false),
+            ("MiniMax-M3.1-Flash", false),
+            ("MiniMax-M2.7", false),
+        ] {
+            let sent = shaped(model, json!({"reasoning": {"enabled": false}}));
+            assert!(sent.get("reasoning").is_none(), "{model}: {sent}");
+            assert_eq!(sent["thinking"]["type"] == "disabled", accepted, "{model}");
+            for provider in ["minimax", "minimax-oauth"] {
+                for base_url in [
+                    None,
+                    Some(MINIMAX_BASE_URL),
+                    Some(MINIMAX_CN_BASE_URL),
+                    Some("https://api.minimax.io/anthropic/v1/"),
+                ] {
+                    assert_eq!(
+                        can_turn_reasoning_off(provider, model, base_url),
+                        accepted,
+                        "{provider}:{model} at {base_url:?}"
+                    );
+                }
+            }
+        }
+        // The other format has no switch for DeepSeek-Flash in this client.
+        let openai = Some("https://api.minimax.io/v1");
+        assert!(can_turn_reasoning_off(
+            "minimax-oauth",
+            "MiniMax-M3",
+            openai
+        ));
+        assert!(!can_turn_reasoning_off("minimax", "DeepSeek-Flash", openai));
     }
 
     #[test]

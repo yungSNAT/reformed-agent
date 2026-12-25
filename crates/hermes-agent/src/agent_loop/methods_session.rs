@@ -240,6 +240,7 @@ impl AgentLoop {
     }
 
     /// The reservation belongs to one dispatched attempt, including fallback requests.
+    /// An interrupt drops the request, whose spend stays unconfirmed.
     ///
     /// A reply can name a version with no listed price. If the `requested` model costs more than
     /// the guess for that name, the reply takes the requested name, as a streamed reply always
@@ -249,8 +250,16 @@ impl AgentLoop {
         requested: &str,
         request: impl std::future::Future<Output = Result<LlmResponse, AgentError>>,
     ) -> Result<LlmResponse, AgentError> {
+        if self.interrupt.is_interrupted() {
+            return Err(AgentError::Interrupted { message: None });
+        }
         self.begin_budget_request()?;
-        let mut response = match request.await {
+        let reply = tokio::select! {
+            biased;
+            reply = request => reply,
+            () = self.interrupt.interrupted() => Err(AgentError::Interrupted { message: None }),
+        };
+        let mut response = match reply {
             Ok(response) => response,
             Err(error) => {
                 self.settle_rejected_budget(&error)?;

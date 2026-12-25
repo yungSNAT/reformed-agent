@@ -180,9 +180,10 @@ pub(crate) fn start_attached_with_clock<R: Runtime>(
 ) {
     let clock = clock.unwrap_or_else(|| Arc::new(SystemClock(std::time::Instant::now())));
     let attach = Some((Arc::clone(&resolve), Arc::clone(&clock)));
+    let home = app.state::<AppState>().home_dir();
     start_supervised(app, attach, |on_change| {
         let Some(config) = config else {
-            return Supervisor::attach(resolve, clock, on_change);
+            return Supervisor::attach(home, resolve, clock, on_change);
         };
         let handle = app.clone();
         Supervisor::background(
@@ -247,6 +248,7 @@ fn start_supervised<R: Runtime>(
             .lock()
             .expect("owned gateway lock should not be poisoned");
         slot.stopped = false;
+        app.state::<AppState>().set_can_reattach(attach.is_some());
         slot.attach = attach;
         slot.begin_start(app)
     };
@@ -273,16 +275,22 @@ pub fn shutdown<R: Runtime>(app: &AppHandle<R>) {
     app.state::<OwnedGateway>().shutdown_supervisor();
 }
 
-/// Notifies the owned supervisor when the currently active owned WebSocket disconnects.
-pub(crate) fn notify_connection_lost<R: Runtime>(app: &AppHandle<R>, generation: u64) {
+/// Publishes why the active WebSocket closed and, when it was the supervisor's, has it reconnect.
+pub(crate) fn notify_connection_lost<R: Runtime>(
+    app: &AppHandle<R>,
+    generation: u64,
+    reason: String,
+) {
     let owned = app.state::<OwnedGateway>();
     let mut slot = owned
         .inner
         .lock()
         .expect("owned gateway lock should not be poisoned");
     if slot.stopped || generation == 0 || slot.connected_gen != generation {
+        publish_failure(app, "connected", "disconnected", reason);
         return;
     }
+    publish_failure(app, "connected", "restarting", reason);
     let run = slot.active_run;
     slot.connected_gen = 0;
     if let Some(sup) = slot.supervisor.as_ref() {
@@ -387,8 +395,9 @@ pub(crate) fn attach_loop_takes_connect<R: Runtime>(app: &AppHandle<R>) -> Optio
         }
         (resolve, clock, slot.begin_start(app))
     };
+    let home = app.state::<AppState>().home_dir();
     Some(replace_supervisor(app, previous, |on_change| {
-        Supervisor::attach(resolve, clock, on_change)
+        Supervisor::attach(home, resolve, clock, on_change)
     }))
 }
 
@@ -453,7 +462,7 @@ fn handle_connect_failure<R: Runtime>(app: &AppHandle<R>, run: u64, err: String)
         if slot.stopped || slot.active_run != run {
             return;
         }
-        publish_locked_status(app, "disconnected", None, Some(err));
+        publish_failure(app, "connecting", "restarting", err);
         slot.supervisor.as_ref().map(Supervisor::lost_notifier)
     };
     if let Some(lost) = notify {
@@ -476,6 +485,15 @@ fn publish_if_active<R: Runtime>(
         return;
     }
     publish_locked_status(app, state_label, endpoint, detail);
+}
+
+/// Publishes a failure whilst `from` is still the state, so that a late one never replaces what
+/// the supervisor has said since.
+fn publish_failure<R: Runtime>(app: &AppHandle<R>, from: &str, to: &str, reason: String) {
+    let status = app.state::<AppState>().gateway_status();
+    if status.state == from {
+        publish_locked_status(app, to, status.endpoint, Some(reason));
+    }
 }
 
 fn publish_locked_status<R: Runtime>(

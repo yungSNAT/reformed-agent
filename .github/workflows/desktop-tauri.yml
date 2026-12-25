@@ -7,7 +7,7 @@ on:
   push:
     branches: ["main", "master"]
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened]
   workflow_dispatch:
 
 permissions:
@@ -95,6 +95,14 @@ jobs:
             desktop -> target
             . -> target
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install mold linker
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends mold clang
+          echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang" >> "$GITHUB_ENV"
+          echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
       - name: Install coverage and supply-chain tools
         uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
@@ -173,6 +181,51 @@ jobs:
               }
             ' desktop-coverage.lcov
           fi
+
+  linux-release:
+    name: desktop-tauri-release (ubuntu-24.04)
+    needs: [changes]
+    if: >-
+      !cancelled() &&
+      (needs.changes.result != 'success' || needs.changes.outputs.desktop != 'false')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install WebKitGTK and Xvfb dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            pkg-config \
+            xvfb
+      - name: Install pinned Rust toolchain
+        shell: bash
+        working-directory: desktop
+        run: rustup toolchain install
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop -> target
+          shared-key: desktop-tauri-release
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install mold linker
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends mold clang
+          echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang" >> "$GITHUB_ENV"
+          echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
       - name: Release build, glibc ceiling, smoke and telemetry
         shell: bash
         run: |
@@ -206,14 +259,12 @@ jobs:
           } >> "${GITHUB_STEP_SUMMARY}"
 
   # Uploads the Linux library and webview coverage under one flag, so the required
-  # codecov/patch check counts desktop/ lines. Isolated from the test job as in
-  # ci-ready.yml; drafts skip, as the other coverage uploads do.
+  # codecov/patch check counts desktop/ lines (including on drafts so promotion
+  # needs no rebuild). Isolated from the test job as in ci-ready.yml.
   codecov:
     name: upload desktop coverage to Codecov
     needs: [linux]
-    if: >-
-      !cancelled() && needs.linux.result == 'success' &&
-      (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    if: ${{ !cancelled() && needs.linux.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -269,6 +320,18 @@ jobs:
             desktop -> target
             . -> target
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Configure rust-lld linker
+        shell: pwsh
+        run: |
+          $lldDir = Join-Path (rustc --print sysroot).Trim() 'lib\rustlib\x86_64-pc-windows-msvc\bin'
+          $lld = Join-Path $lldDir 'rust-lld.exe'
+          if (Test-Path $lld) {
+            $lldDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            'CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=rust-lld' | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            Write-Output "Using fast linker: $lld"
+          } else {
+            Write-Output 'rust-lld not found; falling back to default MSVC linker.'
+          }
       - name: Clippy
         shell: pwsh
         run: cargo clippy --manifest-path desktop/Cargo.toml --locked --all-targets -- -D warnings
@@ -285,6 +348,48 @@ jobs:
         env:
           REFORMED_TEST_REQUIRE_ENGINE: "1"
         run: cargo test --manifest-path desktop/Cargo.toml --locked
+
+  windows-release:
+    name: desktop-tauri-release (windows-latest)
+    needs: [changes]
+    if: >-
+      !cancelled() &&
+      (needs.changes.result != 'success' || needs.changes.outputs.desktop != 'false')
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust toolchain
+        shell: pwsh
+        working-directory: desktop
+        run: |
+          $ErrorActionPreference = 'Stop'
+          rustup toolchain install
+          if ($LASTEXITCODE -ne 0) { throw "rustup toolchain install failed ($LASTEXITCODE)" }
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop -> target
+          shared-key: desktop-tauri-release
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Configure rust-lld linker
+        shell: pwsh
+        run: |
+          $lldDir = Join-Path (rustc --print sysroot).Trim() 'lib\rustlib\x86_64-pc-windows-msvc\bin'
+          $lld = Join-Path $lldDir 'rust-lld.exe'
+          if (Test-Path $lld) {
+            $lldDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            'CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=rust-lld' | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            Write-Output "Using fast linker: $lld"
+          } else {
+            Write-Output 'rust-lld not found; falling back to default MSVC linker.'
+          }
       - name: Static-CRT release build, dumpbin gate and size gate
         shell: pwsh
         env:
@@ -312,6 +417,13 @@ jobs:
             throw "reformed-desktop.exe requires VC++ runtime DLLs: $($runtime -join ', ')"
           }
 
+          # A console program would open a console window beside the app.
+          $headers = & $dumpbin /NOLOGO /HEADERS $exe
+          if ($LASTEXITCODE -ne 0) { throw "dumpbin failed ($LASTEXITCODE)" }
+          if (-not ($headers -match 'subsystem \(Windows GUI\)')) {
+            throw 'reformed-desktop.exe is not linked as a Windows GUI program'
+          }
+
           $verOut = (& $exe --version | Out-String).Trim()
           if ($LASTEXITCODE -ne 0 -or -not $verOut.StartsWith('reformed-desktop ')) {
             throw "Unexpected --version output: $verOut"
@@ -337,8 +449,11 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Force -Path $env:HERMES_HOME | Out-Null
-          & desktop\target\x86_64-pc-windows-msvc\release\reformed-desktop.exe --exit-after-first-frame
+          # PowerShell waits for a GUI program, and sets its exit code, only when it reads the output.
+          $output = & desktop\target\x86_64-pc-windows-msvc\release\reformed-desktop.exe --exit-after-first-frame 2>&1 | Out-String
+          Write-Host $output
           if ($LASTEXITCODE -ne 0) { throw "First-frame smoke failed ($LASTEXITCODE)" }
+          if ($output -notmatch 'first frame ready') { throw 'The app exited without a first frame' }
 
   macos:
     name: desktop-tauri (macos-latest)
@@ -382,6 +497,33 @@ jobs:
         env:
           REFORMED_TEST_REQUIRE_ENGINE: "1"
         run: cargo test --manifest-path desktop/Cargo.toml --locked
+
+  macos-release:
+    name: desktop-tauri-release (macos-latest)
+    needs: [changes]
+    if: >-
+      !cancelled() &&
+      (needs.changes.result != 'success' || needs.changes.outputs.desktop != 'false')
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust toolchain
+        shell: bash
+        working-directory: desktop
+        run: rustup toolchain install
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop -> target
+          shared-key: desktop-tauri-release
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Release build, smoke and size telemetry
         shell: bash
         run: |
