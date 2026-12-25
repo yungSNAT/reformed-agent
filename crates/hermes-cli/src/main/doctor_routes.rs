@@ -513,8 +513,40 @@ fn config_yaml_problem(path: &Path) -> Option<String> {
     })
 }
 
+fn strip_trailing_location(raw: &str) -> &str {
+    let Some((head, tail)) = raw.rsplit_once(" at line ") else {
+        return raw;
+    };
+    let Some((line, col)) = tail.split_once(" column ") else {
+        return raw;
+    };
+    if [line, col].into_iter().all(|n| n.parse::<usize>().is_ok()) {
+        head
+    } else {
+        raw
+    }
+}
+
+fn is_root_expected_fault(text: &str) -> bool {
+    [
+        "invalid type: ",
+        "invalid value: ",
+        "invalid length ",
+        "unknown variant ",
+        "unknown field ",
+    ]
+    .into_iter()
+    .any(|prefix| text.starts_with(prefix))
+}
+
 fn raw_error_matches_key_and_expected(raw: &str, message: &str) -> bool {
-    let before_location = raw.split_once(" at line ").map_or(raw, |(head, _)| head);
+    let before_location = strip_trailing_location(raw);
+    if let Some(expected) = message.strip_prefix("expected ") {
+        return is_root_expected_fault(before_location)
+            && before_location
+                .rsplit_once(", expected ")
+                .is_some_and(|(_, raw_expected)| raw_expected == expected);
+    }
     if let Some((key, expected)) = message.split_once(": expected ") {
         return before_location
             .strip_prefix(key)
@@ -538,6 +570,38 @@ mod doctor_route_error_match_tests {
         assert!(raw_error_matches_key_and_expected(
             "model: invalid type: integer `1`, expected u32",
             "model: expected u32",
+        ));
+        assert!(raw_error_matches_key_and_expected(
+            "model: invalid type: string \"bad at line value\", expected u32 at line 2 column 12",
+            "model: expected u32",
+        ));
+        assert!(raw_error_matches_key_and_expected(
+            "model: invalid type: string \"bad at line value\", expected u32",
+            "model: expected u32",
+        ));
+        assert!(raw_error_matches_key_and_expected(
+            "model: invalid type: string \"bad at line 1 column 2\", expected u32",
+            "model: expected u32",
+        ));
+        assert!(raw_error_matches_key_and_expected(
+            "model: invalid type: string \"bad at line 1 column 2\", expected u32 at line 2 column 12",
+            "model: expected u32",
+        ));
+        assert!(raw_error_matches_key_and_expected(
+            "invalid type: string \"hello\", expected struct GatewayConfig at line 1 column 1",
+            "expected struct GatewayConfig",
+        ));
+        assert!(raw_error_matches_key_and_expected(
+            "invalid type: sequence, expected struct GatewayConfig at line 1 column 1",
+            "expected struct GatewayConfig",
+        ));
+        assert!(!raw_error_matches_key_and_expected(
+            "model: invalid type: string \"x\", expected struct GatewayConfig at line 1 column 8",
+            "expected struct GatewayConfig",
+        ));
+        assert!(!raw_error_matches_key_and_expected(
+            "invalid type: string \"hello\", expected u32 at line 1 column 1",
+            "expected struct GatewayConfig",
         ));
         assert!(!raw_error_matches_key_and_expected(
             "fallback_model: invalid type: string `model: expected u32`, expected string",

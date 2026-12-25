@@ -41,33 +41,46 @@ fn a_value_of_the_wrong_type_is_named_by_key_and_expected_type() {
         assert_eq!(error, format!("Parse error: {expected}"));
     }
     assert_eq!(
-        safe_parse_fault(&format!("unknown variant `{VALUE}`, there are no variants")),
-        "invalid value"
+        safe_parse_fault(&format!("unknown variant `{VALUE}`, there are no variants")).as_deref(),
+        None
     );
     assert_eq!(
-        safe_parse_fault(&format!("unknown field `{VALUE}`, there are no fields")),
-        "invalid value"
+        safe_parse_fault(&format!("unknown field `{VALUE}`, there are no fields")).as_deref(),
+        None
     );
     assert_eq!(
-        safe_parse_fault(&format!("unknown field `{VALUE}`, expected `max_turns`")),
-        "expected `max_turns`"
+        safe_parse_fault(&format!("unknown field `{VALUE}`, expected `max_turns`")).as_deref(),
+        Some("expected `max_turns`")
     );
     assert_eq!(
-        safe_parse_fault("invalid length 1, expected a sequence"),
-        "expected a sequence"
+        safe_parse_fault("invalid length 1, expected a sequence").as_deref(),
+        Some("expected a sequence")
     );
     assert_eq!(
-        safe_parse_fault(&format!("custom error quoting {VALUE}")),
-        "invalid value"
+        safe_parse_fault(&format!("custom error quoting {VALUE}")).as_deref(),
+        None
     );
     assert_eq!(
-        safe_parse_fault("duplicate field `max_turns`"),
-        "duplicate field `max_turns`"
+        safe_parse_fault("duplicate field `max_turns`").as_deref(),
+        Some("duplicate field `max_turns`")
     );
     assert_eq!(
-        safe_parse_fault("trailing characters at line 1 column 18"),
-        "trailing characters at line 1 column 18"
+        safe_parse_fault("trailing characters at line 1 column 18").as_deref(),
+        Some("trailing characters at line 1 column 18")
     );
+
+    std::fs::write(&yaml, format!("api_key: [{VALUE}\n")).unwrap();
+    let error = load_from_yaml(&yaml).unwrap_err().to_string();
+    assert!(
+        error.contains("did not find expected ',' or ']'"),
+        "{error}"
+    );
+    assert!(error.contains("at line 2 column 1"), "{error}");
+    assert!(!error.contains("value-77"), "{error}");
+
+    std::fs::write(&yaml, format!("{VALUE}: 1\n{VALUE}: 2\n")).unwrap();
+    let error = load_from_yaml(&yaml).unwrap_err().to_string();
+    assert_eq!(error, "Parse error: invalid value");
 
     let json = dir.path().join("gateway.json");
     for (text, expected) in [
@@ -83,6 +96,22 @@ fn a_value_of_the_wrong_type_is_named_by_key_and_expected_type() {
         std::fs::write(&json, text).unwrap();
         let error = load_from_json(&json).unwrap_err().to_string();
         assert_eq!(error, format!("Parse error: {expected}"));
+    }
+
+    for (text, expected) in [
+        (
+            format!(r#"{{"api_key": "{VALUE}", "a": [1,}}"#),
+            "expected value at line 1 column ",
+        ),
+        (
+            format!(r#"{{"api_key": "{VALUE}", "a": [1"#),
+            "EOF while parsing a list at line 1 column ",
+        ),
+    ] {
+        std::fs::write(&json, text).unwrap();
+        let error = load_from_json(&json).unwrap_err().to_string();
+        assert!(error.contains(expected), "{error}");
+        assert!(!error.contains("value-77"), "{error}");
     }
 }
 

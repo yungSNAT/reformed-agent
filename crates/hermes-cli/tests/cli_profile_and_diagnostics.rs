@@ -302,6 +302,18 @@ async fn doctor_says_why_config_yaml_is_not_used_without_quoting_it() {
             "mcp_servers: [{}]\n".to_string(),
             "a setting is not valid: line 1, column 15",
         ),
+        (
+            format!("max_turns: '{CANARY} at line value'\n"),
+            "a setting is not valid: line 1, column 12",
+        ),
+        (
+            format!("{CANARY}\n"),
+            "a setting is not valid: line 1, column 1",
+        ),
+        (
+            format!("- {CANARY}\n"),
+            "a setting is not valid: line 1, column 1",
+        ),
         // The fault is in the variable's value; the place is where the file uses it.
         (
             "model: example\nmax_turns: ${HERMES_HOME}\n".to_string(),
