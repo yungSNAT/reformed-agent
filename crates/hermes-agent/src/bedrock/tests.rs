@@ -721,6 +721,39 @@ async fn bedrock_errors_mask_the_bearer_token() {
 }
 
 #[tokio::test]
+async fn bedrock_error_classification_uses_raw_body_before_masking() {
+    struct RestoreEnv(Option<std::ffi::OsString>);
+    impl Drop for RestoreEnv {
+        fn drop(&mut self) {
+            if let Some(prev) = &self.0 {
+                std::env::set_var("SERVICE_PASSWORD", prev);
+            } else {
+                std::env::remove_var("SERVICE_PASSWORD");
+            }
+        }
+    }
+    let _lock = bedrock_env_lock().lock().await;
+    let _restore = RestoreEnv(std::env::var_os("SERVICE_PASSWORD"));
+
+    std::env::set_var("SERVICE_PASSWORD", "ThrottlingException");
+    assert!(matches!(
+        map_bedrock_error(
+            400,
+            r#"{"__type":"ThrottlingException","message":"Slow down"}"#
+        ),
+        AgentError::RateLimited {
+            retry_after_secs: None
+        }
+    ));
+
+    std::env::set_var("SERVICE_PASSWORD", "InvalidSignature");
+    assert_eq!(
+        map_bedrock_error(400, "InvalidSignature details").to_string(),
+        "Authentication failed: Bedrock authorization failed: *** details"
+    );
+}
+
+#[tokio::test]
 async fn bedrock_chat_completion_stream_uses_converse_stream_transport() {
     let _lock = bedrock_env_lock().lock().await;
     let _token = ScopedEnv::set("AWS_BEARER_TOKEN_BEDROCK", "test-token");

@@ -753,6 +753,13 @@ impl LlmProvider for CodexProvider {
                         });
                         return;
                     }
+                    "response.failed" => {
+                        yield Err(AgentError::LlmApi(format!(
+                            "response failed: {}",
+                            mask_with(&json.to_string(), &api_key)
+                        )));
+                        return;
+                    }
                     _ => {}
                 }
             }

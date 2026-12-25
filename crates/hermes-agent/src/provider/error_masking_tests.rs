@@ -61,3 +61,32 @@ async fn an_error_in_a_successful_reply_masks_the_key_the_request_sent() {
         );
     }
 }
+
+#[tokio::test]
+async fn codex_stream_response_failed_masks_the_key_the_request_sent() {
+    let key = "made-up-plover-5150";
+    let server = MockServer::start().await;
+    let body = format!(
+        "event: response.failed\n\
+         data: {{\"type\":\"response.failed\",\"response\":{{\"error\":{{\"message\":\"Bad key {key} here\"}}}}}}\n\n"
+    );
+    Mock::given(any())
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(body),
+        )
+        .mount(&server)
+        .await;
+    let provider = CodexProvider::new(key).with_base_url(server.uri());
+    let err = provider
+        .chat_completion_stream(&[Message::user("hi")], &[], None, None, None, None)
+        .next()
+        .await
+        .unwrap()
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("response failed:"), "{err}");
+    assert!(err.contains("***"), "{err}");
+    assert!(!err.contains(key), "{err}");
+}

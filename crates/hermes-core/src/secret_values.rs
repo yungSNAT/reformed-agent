@@ -328,41 +328,95 @@ pub fn mask(text: &str) -> Cow<'_, str> {
     masked
 }
 
-/// As [`mask`], and with `key` masked too, also where JSON escapes its slashes or an address
-/// percent-encodes it: whole, or its start where `text` was cut off inside it. A start shorter than
-/// [`MIN_KEY_START_LEN`] bytes is left, as is a `key` too short or plain to be a secret.
-#[must_use]
-pub fn mask_with(text: &str, key: &str) -> String {
-    let mut masked = mask(text).into_owned();
-    let key = key.trim();
-    if !is_secret_value(key, true) {
-        return masked;
+fn form_prefix_match_len(text: &[u8], form: &str, pct_ci: bool) -> usize {
+    let fb = form.as_bytes();
+    let mut pct_left: u8 = 0;
+    let mut matched = 0;
+    for (&tb, &want) in text.iter().zip(fb.iter()) {
+        let ok = if pct_ci && want == b'%' {
+            pct_left = 2;
+            tb == b'%'
+        } else if pct_left > 0 {
+            pct_left -= 1;
+            tb.eq_ignore_ascii_case(&want)
+        } else {
+            tb == want
+        };
+        if !ok {
+            break;
+        }
+        matched += 1;
     }
-    let forms = [
-        key.to_string(),
-        key.replace('/', "\\/"),
-        url::form_urlencoded::byte_serialize(key.as_bytes()).collect(),
-    ];
-    let mut starts: Vec<&str> = forms
-        .iter()
-        .filter(|form| {
-            let min_end = (MIN_KEY_START_LEN.min(form.len())..=form.len())
-                .find(|end| form.is_char_boundary(*end));
-            min_end.is_some_and(|end| masked.contains(&form[..end]))
-        })
-        .flat_map(|form| {
-            (MIN_KEY_START_LEN.min(form.len())..=form.len()).filter_map(|end| form.get(..end))
-        })
-        .collect();
-    // Longest first, so that the rest of a longer match is not left behind.
-    starts.sort_by(|left, right| right.len().cmp(&left.len()).then(left.cmp(right)));
-    starts.dedup();
-    for start in starts {
-        if masked.contains(start) {
-            masked = masked.replace(start, MASK);
+    form.floor_char_boundary(matched)
+}
+
+fn collect_form_spans(text: &str, form: &str, pct_ci: bool, spans: &mut Vec<(usize, usize)>) {
+    let min_end = form.ceil_char_boundary(MIN_KEY_START_LEN.min(form.len()));
+    let first = form.as_bytes()[0];
+    let bytes = text.as_bytes();
+    for (pos, _) in text.char_indices() {
+        if bytes.len() - pos < min_end {
+            break;
+        }
+        if bytes[pos] != first {
+            continue;
+        }
+        let matched = form_prefix_match_len(&bytes[pos..], form, pct_ci);
+        if matched >= min_end {
+            spans.push((pos, pos + matched));
         }
     }
-    masked
+}
+
+fn mask_spans(text: &str, mut spans: Vec<(usize, usize)>) -> String {
+    spans.sort_unstable();
+    let mut iter = spans.into_iter();
+    let Some((mut cur_start, mut cur_end)) = iter.next() else {
+        return text.to_string();
+    };
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0;
+    for (start, end) in iter {
+        if start < cur_end {
+            cur_end = cur_end.max(end);
+        } else {
+            out.push_str(&text[cursor..cur_start]);
+            out.push_str(MASK);
+            cursor = cur_end;
+            (cur_start, cur_end) = (start, end);
+        }
+    }
+    out.push_str(&text[cursor..cur_start]);
+    out.push_str(MASK);
+    out.push_str(&text[cur_end..]);
+    out
+}
+
+/// As [`mask`], and with `key` masked too, also where JSON escapes its slashes or an address
+/// percent-encodes it (hex digits matched without case): whole, or its start where `text` was cut
+/// off inside it. A start shorter than [`MIN_KEY_START_LEN`] bytes is left, as is a `key` too
+/// short or plain to be a secret.
+#[must_use]
+pub fn mask_with(text: &str, key: &str) -> String {
+    let mut spans = Vec::new();
+    for (_, value) in known() {
+        for (start, _) in text.match_indices(value.as_str()) {
+            spans.push((start, start + value.len()));
+        }
+    }
+    let key = key.trim();
+    if is_secret_value(key, true) {
+        collect_form_spans(text, key, false, &mut spans);
+        let escaped = key.replace('/', "\\/");
+        if escaped != key {
+            collect_form_spans(text, &escaped, false, &mut spans);
+        }
+        let encoded: String = url::form_urlencoded::byte_serialize(key.as_bytes()).collect();
+        if encoded != key {
+            collect_form_spans(text, &encoded, true, &mut spans);
+        }
+    }
+    mask_spans(text, spans)
 }
 
 #[cfg(test)]
@@ -417,6 +471,56 @@ mod tests {
         ] {
             assert_eq!(mask_with(text, key), masked);
         }
+    }
+
+    #[test]
+    fn mask_with_merges_overlapping_spans_and_matches_percent_escape_hex_case() {
+        let key = "sk-a/b-long-secret-123456=";
+        for text in [
+            "bad sk-a%2Fb-long-secret-123456%3D",
+            "bad sk-a%2fb-long-secret-123456%3d",
+            "bad sk-a%2fb-long-secret-123456%3D",
+        ] {
+            assert_eq!(mask_with(text, key), "bad ***", "{text}");
+        }
+        assert_eq!(
+            mask_with("bad sk-a%2fB-long-secret-123456=", key),
+            "bad sk-a%2fB-long-secret-123456="
+        );
+        assert_eq!(
+            mask_with("bad made-up-pct%2F-key-51", "made-up-pct%2f-key-51"),
+            "bad made-up-pct%2F-key-51"
+        );
+        assert_eq!(
+            mask_with("made-up-grebe-è-51", "made-up-grebe-é-51"),
+            "made-up-grebe-è-51"
+        );
+        assert_eq!(mask_with("made-up-9", "made-up-9"), "***");
+
+        register("prefix.api_key", "made-up-prefix-99");
+        assert_eq!(
+            mask_with(
+                "key made-up-prefix-99-tail-42 refused",
+                "made-up-prefix-99-tail-42"
+            ),
+            "key *** refused"
+        );
+        register("outer.api_key", "outer-made-up-inner-88-end");
+        assert_eq!(
+            mask_with("key outer-made-up-inner-88-end refused", "made-up-inner-88"),
+            "key *** refused"
+        );
+        assert_eq!(
+            mask_with("made-up-prefix-99made-up-other-77", "made-up-other-77"),
+            "******"
+        );
+        assert_eq!(
+            mask_with(
+                "a made-up-prefix-99 b made-up-other-77 c",
+                "made-up-other-77"
+            ),
+            "a *** b *** c"
+        );
     }
 
     #[test]
