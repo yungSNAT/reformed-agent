@@ -57,6 +57,8 @@ pub mod webhook_delivery;
 
 #[cfg(test)]
 mod isolated_test_profile;
+#[cfg(test)]
+mod test_home_guard;
 
 // Windows known folders ignore HOME. Keep test discovery and restores inside the fixture, and
 // return no home when HOME is the real profile (for example under Git Bash).
@@ -66,23 +68,10 @@ mod fixture_home {
     use std::path::PathBuf;
 
     pub(crate) fn account_home() -> Option<PathBuf> {
-        std::env::var_os("HOME")
-            .filter(|home| !home.is_empty())
-            .map(PathBuf::from)
-            .filter(|home| is_non_profile_home(home))
-    }
-
-    fn is_non_profile_home(home: &std::path::Path) -> bool {
-        let Some(real_raw) = dirs::home_dir() else {
-            return true;
-        };
-        let Ok(real) = real_raw.canonicalize() else {
-            return false;
-        };
-        match home.canonicalize() {
-            Ok(canonical) => canonical != real,
-            Err(_) => home.symlink_metadata().is_err(),
-        }
+        crate::test_home_guard::non_profile_home(
+            std::env::var_os("HOME").as_deref(),
+            dirs::home_dir().as_deref(),
+        )
     }
 
     pub(crate) fn account_homes() -> Vec<PathBuf> {
@@ -208,24 +197,6 @@ pub(crate) fn with_no_browser_env<R>(value: Option<&str>, f: impl FnOnce() -> R)
 #[cfg(test)]
 mod browser_guard_tests {
     use super::{browser_open_disabled, with_no_browser_env, with_no_browser_env_unlocked};
-
-    #[cfg(windows)]
-    #[test]
-    fn windows_test_home_never_uses_the_real_profile() {
-        let _lock = crate::test_env_lock::lock();
-        let _restore = crate::test_env_lock::EnvGuard::capture(&["HOME"]);
-        let fixture = tempfile::tempdir().expect("tempdir");
-        std::env::set_var("HOME", fixture.path());
-        assert_eq!(super::account_home().as_deref(), Some(fixture.path()));
-        assert_eq!(super::account_homes(), vec![fixture.path().to_path_buf()]);
-        std::env::set_var("HOME", dirs::home_dir().expect("profile folder"));
-        assert!(super::account_home().is_none());
-        assert!(super::account_homes().is_empty());
-        std::env::set_var("HOME", "");
-        assert!(super::account_home().is_none());
-        std::env::remove_var("HOME");
-        assert!(super::account_home().is_none());
-    }
 
     #[cfg(windows)]
     #[test]

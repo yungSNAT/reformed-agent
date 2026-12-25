@@ -28,21 +28,12 @@ fn discover_setup_env_sources() -> Vec<PathBuf> {
 // it names the real profile (for example under Git Bash).
 #[cfg(all(test, windows))]
 fn setup_homes() -> Vec<PathBuf> {
-    hermes_config::paths::env_home_dir()
-        .filter(|home| {
-            let Some(real_raw) = dirs::home_dir() else {
-                return true;
-            };
-            let Ok(real) = real_raw.canonicalize() else {
-                return false;
-            };
-            match home.canonicalize() {
-                Ok(canonical) => canonical != real,
-                Err(_) => home.symlink_metadata().is_err(),
-            }
-        })
-        .into_iter()
-        .collect()
+    crate::test_home_guard::non_profile_homes(
+        hermes_config::paths::env_home_dir()
+            .as_deref()
+            .map(std::path::Path::as_os_str),
+        dirs::home_dir().as_deref(),
+    )
 }
 
 #[cfg(not(all(test, windows)))]
@@ -1658,42 +1649,6 @@ mod coverage_gen_main_setup_flow;
 #[cfg(test)]
 mod setup_flow_cov_tests {
     use super::*;
-
-    #[cfg(windows)]
-    #[test]
-    fn setup_homes_never_uses_the_real_profile() {
-        struct Restore(Vec<(&'static str, Option<std::ffi::OsString>)>);
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                for (key, value) in &self.0 {
-                    match value {
-                        Some(v) => std::env::set_var(key, v),
-                        None => std::env::remove_var(key),
-                    }
-                }
-            }
-        }
-        let _guard = crate::tests::env_lock();
-        let _restore = Restore(
-            ["HOME", "USERPROFILE"]
-                .into_iter()
-                .map(|key| (key, std::env::var_os(key)))
-                .collect(),
-        );
-        let real = dirs::home_dir().expect("profile folder");
-        let fixture = tempfile::tempdir().expect("tempdir");
-
-        std::env::set_var("HOME", fixture.path());
-        std::env::set_var("USERPROFILE", &real);
-        assert_eq!(setup_homes(), vec![fixture.path().to_path_buf()]);
-
-        std::env::set_var("HOME", &real);
-        assert!(setup_homes().is_empty());
-
-        std::env::remove_var("HOME");
-        std::env::set_var("USERPROFILE", &real);
-        assert!(setup_homes().is_empty());
-    }
 
     #[test]
     fn setup_offers_a_login_flow_for_every_oauth_provider() {
