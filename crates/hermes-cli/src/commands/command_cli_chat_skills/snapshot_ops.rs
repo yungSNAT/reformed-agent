@@ -15,10 +15,14 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::os::windows::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
+use crate::checklist::sanitize_display_text;
 use flate2::read::GzDecoder;
 use hermes_core::AgentError;
+use hermes_skills::{revoked_install, revoked_repo_refusal};
 #[cfg(windows)]
 use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+
+use super::{normalize_install_path, read_skills_hub_lock, write_skills_hub_lock};
 
 const MAX_SNAPSHOT_ENTRIES: usize = 2_000;
 const MAX_ENTRY_BYTES: u64 = 10 * 1024 * 1024;
@@ -497,6 +501,38 @@ fn commit_staged_snapshot(
     publish.map_err(|error| rollback_snapshot(error, backups, published, created))
 }
 
+/// Refuses an archive whose install record names a revoked repository, and keeps the local records the
+/// archive does not replace, so that skills already installed stay tied to their repositories.
+fn check_staged_install_record(stage_root: &Path, skills_dir: &Path) -> Result<(), AgentError> {
+    if !stage_root.join(".hub").join("lock.json").is_file() {
+        return Ok(());
+    }
+    let mut staged = read_skills_hub_lock(stage_root)?;
+    for entry in &mut staged.installed {
+        entry.install_path = normalize_install_path(skills_dir, &entry.install_path, &entry.name);
+        if let Some(repo) = revoked_install(&entry.source, &entry.identifier, &entry.metadata) {
+            return Err(AgentError::Config(format!(
+                "Nothing was imported, because the archive holds the revoked skill '{}'. {}",
+                sanitize_display_text(&entry.name).replace(['\n', '\t'], " "),
+                revoked_repo_refusal(repo)
+            )));
+        }
+    }
+    let mut kept = read_skills_hub_lock(skills_dir)?.installed;
+    kept.retain(|local| {
+        // The import adds to a folder without emptying it, so a revoked skill's files can remain.
+        let revoked = revoked_install(&local.source, &local.identifier, &local.metadata).is_some()
+            && !matches!(skills_dir.join(&local.install_path).try_exists(), Ok(false));
+        let mut imported = staged.installed.iter();
+        revoked || !imported.any(|entry| entry.install_path == local.install_path)
+    });
+    if kept.is_empty() {
+        return Ok(());
+    }
+    staged.installed.extend(kept);
+    write_skills_hub_lock(stage_root, &staged)
+}
+
 pub(super) fn import_snapshot(skills_dir: &Path, input: &Path) -> Result<(), AgentError> {
     let tar_gz =
         File::open(input).map_err(|e| AgentError::Io(format!("Failed to open archive: {e}")))?;
@@ -505,6 +541,7 @@ pub(super) fn import_snapshot(skills_dir: &Path, input: &Path) -> Result<(), Age
         .map_err(extract_err)
         .and_then(|stage| {
             let staged = extract_into_stage(tar_gz, stage.path())?;
+            check_staged_install_record(stage.path(), skills_dir)?;
             commit_staged_snapshot(stage.path(), skills_dir, &staged, |from, to| {
                 fs::hard_link(from, to)
             })

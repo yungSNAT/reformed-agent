@@ -102,6 +102,7 @@ mod hermes_migrate;
 mod init_command;
 mod query_output;
 mod skill_config_cmd;
+mod skill_sources;
 mod skills_cli_runner;
 pub use hermes_migrate::{default_hermes_home, migrate_hermes, MigrateReport, MigrateRequest};
 

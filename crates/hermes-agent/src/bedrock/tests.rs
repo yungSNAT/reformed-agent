@@ -661,12 +661,14 @@ fn aws_event_stream_decoder_maps_payload_exceptions() {
 #[tokio::test]
 async fn bedrock_converse_reports_malformed_response_json() {
     let _lock = bedrock_env_lock().lock().await;
-    let _token = ScopedEnv::set("AWS_BEARER_TOKEN_BEDROCK", "test-token");
+    let _token = ScopedEnv::set("AWS_BEARER_TOKEN_BEDROCK", "made-up-heron-5150");
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/model/fixture-model/converse"))
-        .and(header("authorization", "Bearer test-token"))
-        .respond_with(ResponseTemplate::new(200).set_body_raw("{", "application/json"))
+        .and(header("authorization", "Bearer made-up-heron-5150"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw("{ bad made-up-heron-5150", "application/json"),
+        )
         .expect(1)
         .mount(&server)
         .await;
@@ -681,9 +683,74 @@ async fn bedrock_converse_reports_malformed_response_json() {
         result,
         Err(AgentError::LlmApi(message))
             if message.starts_with("Bedrock response JSON parse failed: ")
-                && message.ends_with("; body={")
+                && message.ends_with("; body={ bad ***")
     ));
     server.verify().await;
+}
+
+#[tokio::test]
+async fn bedrock_errors_mask_the_bearer_token() {
+    let _lock = bedrock_env_lock().lock().await;
+    let _token = ScopedEnv::set("AWS_BEARER_TOKEN_BEDROCK", "made-up-heron-5150");
+    for (status, body, expected) in [
+        (
+            403,
+            "bad made-up-heron-5150",
+            "Authentication failed: Bedrock authorization failed: bad ***",
+        ),
+        (
+            503,
+            "overloaded made-up-heron-5150",
+            "LLM API error: Bedrock model overloaded: overloaded ***",
+        ),
+        (
+            500,
+            "bad made-up-heron-5150",
+            "LLM API error: Bedrock API error 500: bad ***",
+        ),
+    ] {
+        assert_eq!(map_bedrock_error(status, body).to_string(), expected);
+    }
+    let reply = json!({"message": "bad made-up-heron-5150"});
+    assert_eq!(
+        parse_bedrock_response(&reply, "model")
+            .unwrap_err()
+            .to_string(),
+        r#"LLM API error: Invalid Bedrock response shape: {"message":"bad ***"}"#
+    );
+}
+
+#[tokio::test]
+async fn bedrock_error_classification_uses_raw_body_before_masking() {
+    struct RestoreEnv(Option<std::ffi::OsString>);
+    impl Drop for RestoreEnv {
+        fn drop(&mut self) {
+            if let Some(prev) = &self.0 {
+                std::env::set_var("SERVICE_PASSWORD", prev);
+            } else {
+                std::env::remove_var("SERVICE_PASSWORD");
+            }
+        }
+    }
+    let _lock = bedrock_env_lock().lock().await;
+    let _restore = RestoreEnv(std::env::var_os("SERVICE_PASSWORD"));
+
+    std::env::set_var("SERVICE_PASSWORD", "ThrottlingException");
+    assert!(matches!(
+        map_bedrock_error(
+            400,
+            r#"{"__type":"ThrottlingException","message":"Slow down"}"#
+        ),
+        AgentError::RateLimited {
+            retry_after_secs: None
+        }
+    ));
+
+    std::env::set_var("SERVICE_PASSWORD", "InvalidSignature");
+    assert_eq!(
+        map_bedrock_error(400, "InvalidSignature details").to_string(),
+        "Authentication failed: Bedrock authorization failed: *** details"
+    );
 }
 
 #[tokio::test]

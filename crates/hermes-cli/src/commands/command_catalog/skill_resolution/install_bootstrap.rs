@@ -24,18 +24,8 @@ async fn resolve_lock_entry_source_with_bases(
         "official" => resolve_official_skill_source(client, &entry.identifier)
             .await
             .map(RegistryInstallSource::GitRepo),
-        "skills.sh" | "skills-sh" => {
-            let id = canonicalize_skills_sh_identifier(&entry.identifier);
-            resolve_skills_sh_source(client, &id)
-                .await
-                .map(RegistryInstallSource::GitRepo)
-        }
         "lobehub" => Ok(RegistryInstallSource::LobeRegistry {
             slug: entry.identifier.clone(),
-        }),
-        "clawhub" => Ok(RegistryInstallSource::ClawRegistry {
-            slug: entry.identifier.clone(),
-            version: None,
         }),
         "claude-marketplace" => resolve_claude_marketplace_skill(client, &entry.identifier)
             .await
@@ -113,9 +103,6 @@ async fn fetch_registry_install_source(
         RegistryInstallSource::LobeRegistry { slug } => {
             fetch_lobehub_skill_files(client, LOBEHUB_AGENTS_BASE, &slug).await
         }
-        RegistryInstallSource::ClawRegistry { slug, version } => {
-            fetch_clawhub_skill_files(client, CLAWHUB_API_BASE, &slug, version.as_deref()).await
-        }
     }
 }
 
@@ -128,7 +115,67 @@ async fn fetch_bundle_for_lock_entry(
     fetch_registry_install_source(client, source).await
 }
 
+/// Whether the skill folder `dir` holds anything but the copy recorded as `recorded_hash`, with the
+/// files `listed`, when it was installed. Files that tools generated later do not count.
+///
+/// A link always counts, because an install writes only plain files and folders. A folder that
+/// cannot be read counts as well, so its files are kept.
+fn skill_has_local_edits(dir: &Path, recorded_hash: &str, listed: &[String]) -> bool {
+    if dir.is_symlink() {
+        return true;
+    }
+    if !dir.exists() {
+        return false;
+    }
+    let mut files = Vec::new();
+    let mut others = Vec::new();
+    let read = collect_skill_files_recursive(dir, dir, &mut files, &mut others);
+    if read.is_err() || !others.is_empty() {
+        return true;
+    }
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    let unedited = |files: &[(String, Vec<u8>)]| match recorded_hash.strip_prefix("md5:") {
+        // The bundled skill sync records this hash, and no file names, for the official skills.
+        // It never covers a `.DS_Store` file.
+        Some(md5) => {
+            let hashed = files
+                .iter()
+                .filter(|(name, _)| !name.split('/').any(|part| part.starts_with(".DS_Store")));
+            hermes_skills::files_hash(hashed.map(|file| (&file.0, &file.1))) == md5
+        }
+        None => hash_skill_bundle(files) == recorded_hash,
+    };
+    if unedited(&files) {
+        return false;
+    }
+    files.retain(|(name, _)| !is_generated_skill_file(name, listed));
+    !unedited(&files)
+}
+
+/// Installs a skill, but never over one the user wrote or edited.
 fn install_skill_files(
+    skills_dir: &std::path::Path,
+    install_name: &str,
+    files: &[(String, Bytes)],
+) -> Result<std::path::PathBuf, AgentError> {
+    let target = skills_dir.join(install_name);
+    let (recorded_hash, listed) = read_skills_hub_lock(skills_dir)?
+        .installed
+        .into_iter()
+        .find(|entry| entry.install_path == install_name)
+        .map(|entry| (entry.content_hash, entry.files))
+        .unwrap_or_default();
+    if skill_has_local_edits(&target, &recorded_hash, &listed) {
+        return Err(AgentError::Config(format!(
+            "{} holds a skill that you wrote or edited, so it was not replaced. To replace it, move or delete that folder first.",
+            target.display()
+        )));
+    }
+    replace_skill_files(skills_dir, install_name, files)
+}
+
+/// Installs a skill over whatever its folder holds.
+fn replace_skill_files(
     skills_dir: &std::path::Path,
     install_name: &str,
     files: &[(String, Bytes)],
@@ -183,7 +230,8 @@ fn swap_skill_dir(
     backup: &std::path::Path,
     rename: impl Fn(&std::path::Path, &std::path::Path) -> std::io::Result<()>,
 ) -> Result<Option<String>, AgentError> {
-    let moved_aside = target.exists();
+    // A link whose target is gone does not exist, but it still has the name.
+    let moved_aside = target.exists() || target.is_symlink();
     if moved_aside {
         rename(target, backup)
             .map_err(|e| AgentError::Io(format!("Failed to remove existing skill dir: {}", e)))?;
@@ -198,7 +246,7 @@ fn swap_skill_dir(
         }));
     }
     Ok(moved_aside
-        .then(|| std::fs::remove_dir_all(backup))
+        .then(|| remove_skill_folder(backup))
         .and_then(Result::err)
         .map(|e| {
             format!(
@@ -206,6 +254,15 @@ fn swap_skill_dir(
                 backup.display()
             )
         }))
+}
+
+/// Deletes the skill folder `path`. If it is a link, only the link goes, never its target.
+fn remove_skill_folder(path: &Path) -> std::io::Result<()> {
+    if path.is_symlink() {
+        // Windows removes a link to a folder as a folder. Elsewhere every link is a file.
+        return std::fs::remove_dir(path).or_else(|_| std::fs::remove_file(path));
+    }
+    std::fs::remove_dir_all(path)
 }
 
 fn skill_auto_bootstrap_enabled() -> bool {
@@ -239,7 +296,12 @@ fn skill_bootstrap_force_confirmed() -> bool {
 }
 
 fn prompt_bootstrap_yes_no(prompt: &str, default_yes: bool) -> bool {
-    prompt_bootstrap_yes_no_from(&mut std::io::stdin().lock(), prompt, default_yes)
+    let stdin = std::io::stdin();
+    if !can_ask(&stdin, &std::io::stdout()) {
+        println!("There is no terminal to confirm these commands on. Set HERMES_SKILL_BOOTSTRAP_ASSUME_YES=1 to allow them.");
+        return false;
+    }
+    prompt_bootstrap_yes_no_from(&mut stdin.lock(), prompt, default_yes)
 }
 
 fn prompt_bootstrap_yes_no_from(
@@ -251,8 +313,10 @@ fn prompt_bootstrap_yes_no_from(
     print!("{}", prompt);
     let _ = std::io::stdout().flush();
     let mut buf = String::new();
-    if reader.read_line(&mut buf).is_err() {
-        return default_yes;
+    match reader.read_line(&mut buf) {
+        // The input has ended or failed, so nobody answered: do not take that as consent.
+        Ok(0) | Err(_) => return false,
+        Ok(_) => {}
     }
     let answer = buf.trim().to_ascii_lowercase();
     if answer.is_empty() {
