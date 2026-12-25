@@ -106,7 +106,7 @@ async fn unavailable_qq_portal_falls_back_to_manual_credentials() {
     let qq = &config.platforms["qqbot"];
     assert!(qq.enabled);
     assert_eq!(qq.extra["app_id"], "manual-app");
-    assert_eq!(qq.extra["client_secret"], FIXTURE);
+    assert!(qq.extra["client_secret"] == FIXTURE);
     assert!(!qq.extra.contains_key("user_openid"));
 }
 
@@ -159,7 +159,7 @@ async fn weixin_retries_transient_polls_and_discards_an_incomplete_confirmation(
     let accounts = home.join("hermes/weixin/accounts");
     assert_eq!(fs::read_dir(&accounts).unwrap().count(), 1);
     let account = read_json(&accounts.join("manual-account.json"));
-    assert_eq!(account["token"], FIXTURE);
+    assert!(account["token"] == FIXTURE);
     assert_eq!(account["base_url"], server.uri());
 }
 
@@ -393,7 +393,7 @@ async fn telegram_login_saves_a_trimmed_environment_token_without_prompting() {
     let config = hermes_config::load_user_config_file(&home.join("hermes/config.yaml")).unwrap();
     let telegram = &config.platforms["telegram"];
     assert!(telegram.enabled);
-    assert_eq!(telegram.token.as_deref(), Some(FIXTURE));
+    assert!(telegram.token.as_deref() == Some(FIXTURE));
 }
 
 #[tokio::test]
@@ -473,7 +473,7 @@ async fn expired_weixin_codes_stop_retrying_and_allow_manual_recovery() {
     .await;
     assert!(report.contains("weixin qr expired too many times"));
     let account = read_json(&home.join("hermes/weixin/accounts/fallback.json"));
-    assert_eq!(account["token"], FIXTURE);
+    assert!(account["token"] == FIXTURE);
 }
 
 #[tokio::test]

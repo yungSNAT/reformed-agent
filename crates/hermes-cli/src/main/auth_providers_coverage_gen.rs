@@ -297,7 +297,7 @@ fn qqbot_decrypt_roundtrip_with_generated_key() {
     let key_b64 = qqbot_generate_bind_key_base64();
     let sealed = qqbot_seal_fixture(&key_b64, b"qq-client-secret");
     let plain = qqbot_decrypt_secret(&format!(" {sealed} "), &key_b64).unwrap();
-    assert_eq!(plain, "qq-client-secret");
+    assert!(plain == "qq-client-secret");
 }
 
 #[test]
@@ -597,7 +597,7 @@ async fn qqbot_app_id_and_secret_from_existing() {
     let secret = qqbot_client_secret_from_env_or_prompt(Some(" sec-456 "))
         .await
         .unwrap();
-    assert_eq!(secret, env_or("QQ_CLIENT_SECRET", "sec-456"));
+    assert!(secret == env_or("QQ_CLIENT_SECRET", "sec-456"));
 }
 
 #[test]

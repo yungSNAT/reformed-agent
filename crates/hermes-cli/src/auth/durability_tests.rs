@@ -605,10 +605,7 @@ async fn unrelated_provider_save_does_not_wait_for_a_nous_http_refresh() {
 
     refresh.await.unwrap().unwrap();
     let providers = load_auth_store(&path).unwrap().providers;
-    assert_eq!(
-        providers["openai-codex"]["token"].as_str(),
-        Some("codex-kept")
-    );
+    assert!(providers["openai-codex"]["token"].as_str() == Some("codex-kept"));
     assert!(providers["nous"]["refresh_token"].as_str() == Some("fixture-rotated-refresh"));
     assert!(clear_provider_auth_state("openai-codex").unwrap());
 }

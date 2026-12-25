@@ -249,7 +249,7 @@ async fn browserless_login_exchanges_the_callback_code_and_saves_credentials() {
     assert_eq!(form["grant_type"], "authorization_code");
     assert_eq!(form["code"], "fixture-code");
     assert_eq!(form["client_id"], "fixture-client");
-    assert_eq!(form["client_secret"], login_client_secret());
+    assert!(form["client_secret"] == login_client_secret());
     assert_eq!(form["redirect_uri"], authorize["redirect_uri"]);
     assert_eq!(
         BASE64_URL_SAFE_NO_PAD.encode(Sha256::digest(form["code_verifier"].as_bytes())),
@@ -272,8 +272,8 @@ async fn browserless_login_exchanges_the_callback_code_and_saves_credentials() {
     )
     .expect("saved JSON");
     // The refresh token is packed with the project and an empty managed project.
-    assert_eq!(saved["refresh"], format!("{refresh}|fixture-project|"));
-    assert_eq!(saved["access"], access.as_str());
+    assert!(saved["refresh"] == format!("{refresh}|fixture-project|"));
+    assert!(saved["access"] == access.as_str());
     assert_eq!(saved["project_id"], "fixture-project");
     assert!(saved["email"].is_null());
     assert!(saved["managed_project_id"].is_null());

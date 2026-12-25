@@ -1123,11 +1123,8 @@ mod tests {
         }
         let still_saved: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&auth_file).unwrap()).unwrap();
-        assert_eq!(still_saved["access"], ORIGINAL);
-        assert_eq!(
-            still_saved["refresh"],
-            "fixture-renewal|fixture-project|fixture-managed-project"
-        );
+        assert!(still_saved["access"] == ORIGINAL);
+        assert!(still_saved["refresh"] == "fixture-renewal|fixture-project|fixture-managed-project");
 
         assert!(app.force_auth_refresh_after_error().await);
         assert_eq!(
@@ -1138,11 +1135,8 @@ mod tests {
 
         let saved: serde_json::Value =
             serde_json::from_slice(&std::fs::read(auth_file).unwrap()).unwrap();
-        assert_eq!(saved["access"], REFRESHED);
-        assert_eq!(
-            saved["refresh"],
-            "fixture-next-renewal|fixture-project|fixture-managed-project"
-        );
+        assert!(saved["access"] == REFRESHED);
+        assert!(saved["refresh"] == "fixture-next-renewal|fixture-project|fixture-managed-project");
 
         for name in credential_names {
             assert_eq!(std::env::var(name).unwrap(), REFRESHED);

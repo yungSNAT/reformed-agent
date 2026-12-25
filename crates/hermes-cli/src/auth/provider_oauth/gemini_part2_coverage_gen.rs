@@ -107,10 +107,7 @@ async fn credential_file_errors_status_and_cached_runtime_credentials() {
     });
     std::fs::write(&path, payload.to_string()).expect("write cached credentials");
     let state = read_gemini_cli_state().expect("read legacy credential fields");
-    assert_eq!(
-        state.refresh.as_deref(),
-        Some("original|explicit-project|packed-managed")
-    );
+    assert!(state.refresh.as_deref() == Some("original|explicit-project|packed-managed"));
     assert_eq!(state.managed_project_id.as_deref(), Some("packed-managed"));
 
     let status = get_gemini_oauth_auth_status().await;
@@ -266,11 +263,8 @@ async fn refresh_uses_mock_endpoint_and_persists_updated_credentials() {
 
     let saved: Value = serde_json::from_slice(&std::fs::read(&path).expect("read refreshed file"))
         .expect("parse refreshed file");
-    assert_eq!(
-        saved["refresh"],
-        "new-refresh|fixture-project|fixture-managed"
-    );
-    assert_eq!(saved["access"], "new-access");
+    assert!(saved["refresh"] == "new-refresh|fixture-project|fixture-managed");
+    assert!(saved["access"] == "new-access");
     assert_eq!(saved["expires"].as_i64(), Some(expiry));
     assert_eq!(saved["email"], "refresh@example.test");
     assert_eq!(saved["project_id"], "fixture-project");
@@ -281,11 +275,8 @@ async fn refresh_uses_mock_endpoint_and_persists_updated_credentials() {
         .await
         .expect("refresh without a replacement refresh token");
     let after = jiff::Timestamp::now().as_millisecond();
-    assert_eq!(retained.access.as_deref(), Some("retained-access"));
-    assert_eq!(
-        retained.refresh.as_deref(),
-        Some("retain|fixture-project|fixture-managed")
-    );
+    assert!(retained.access.as_deref() == Some("retained-access"));
+    assert!(retained.refresh.as_deref() == Some("retain|fixture-project|fixture-managed"));
     assert!((before + 3_600_000..=after + 3_600_000)
         .contains(&retained.expires.expect("default expiration")));
 

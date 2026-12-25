@@ -393,7 +393,7 @@ async fn quick_setup_saves_the_gemini_provider_and_keeps_the_key_out_of_config()
     assert!(!stdout.contains(access));
     let state: serde_json::Value =
         serde_json::from_slice(&std::fs::read(auth_file).unwrap()).unwrap();
-    assert_eq!(state["access"], access);
+    assert!(state["access"] == access);
     assert_eq!(state["project_id"], "fixture-project");
     let home = sandbox.path().join("hermes");
     let store = hermes_auth::FileTokenStore::new(home.join("auth/tokens.json"))
@@ -761,7 +761,7 @@ async fn an_accepted_key_keeps_its_address_when_config_is_overwritten() {
     );
     let config = hermes_config::load_user_config_file(&config_path).unwrap();
     let deepseek = &config.llm_providers["deepseek"];
-    assert_eq!(deepseek.api_key.as_deref(), Some("fixture-key"));
+    assert!(deepseek.api_key.as_deref() == Some("fixture-key"));
     assert_eq!(deepseek.base_url.as_deref(), Some(saved.as_str()));
 }
 
@@ -807,10 +807,7 @@ async fn a_bot_token_typed_at_a_terminal_can_be_tested_before_it_is_saved() {
         let config =
             hermes_config::load_user_config_file(&sandbox.path().join("hermes/config.yaml"))
                 .unwrap();
-        assert_eq!(
-            config.platforms[platform].token.as_deref(),
-            Some("fixture-second-token")
-        );
+        assert!(config.platforms[platform].token.as_deref() == Some("fixture-second-token"));
     }
 }
 
@@ -829,10 +826,7 @@ async fn a_token_for_another_discord_address_is_saved_without_a_test() {
 
     assert!(!stdout.contains("Test this token"), "{stdout}");
     let config = hermes_config::load_user_config_file(&config_path).unwrap();
-    assert_eq!(
-        config.platforms["discord"].token.as_deref(),
-        Some("fixture-token")
-    );
+    assert!(config.platforms["discord"].token.as_deref() == Some("fixture-token"));
 }
 
 #[cfg(unix)]
@@ -862,10 +856,7 @@ async fn setup_at_a_terminal_offers_to_test_the_key_before_saving_it() {
     assert!(!stdout.contains("fixture-first-key"), "{stdout}");
     let config =
         hermes_config::load_user_config_file(&sandbox.path().join("hermes/config.yaml")).unwrap();
-    assert_eq!(
-        config.llm_providers["openai"].api_key.as_deref(),
-        Some("fixture-second-key")
-    );
+    assert!(config.llm_providers["openai"].api_key.as_deref() == Some("fixture-second-key"));
 }
 
 #[tokio::test]

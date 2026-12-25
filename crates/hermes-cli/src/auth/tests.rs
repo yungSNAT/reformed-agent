@@ -1427,12 +1427,12 @@ fn read_provider_auth_state_falls_back_to_global_store_when_primary_missing_prov
     let found = read_provider_auth_state("nous")
         .expect("read provider auth state")
         .expect("fallback provider should resolve");
-    assert_eq!(
+    assert!(
         found
             .get("access_token")
             .and_then(|v| v.as_str())
-            .unwrap_or_default(),
-        "fallback-nous-access"
+            .unwrap_or_default()
+            == "fallback-nous-access"
     );
 
     match prev_auth_file {
@@ -1828,12 +1828,12 @@ fn gemini_state_read_write_roundtrip() {
     };
     save_gemini_cli_state(&state).expect("save");
     let loaded = read_gemini_cli_state().expect("read");
-    assert_eq!(loaded.access.as_deref(), Some("access-token"));
-    assert_eq!(
+    assert!(loaded.access.as_deref() == Some("access-token"));
+    assert!(
         parse_packed_gemini_refresh(loaded.refresh.as_deref())
             .0
-            .as_deref(),
-        Some("refresh-token")
+            .as_deref()
+            == Some("refresh-token")
     );
     assert_eq!(loaded.project_id.as_deref(), Some("proj-1"));
     assert_eq!(loaded.managed_project_id.as_deref(), Some("managed-1"));

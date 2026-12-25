@@ -69,10 +69,20 @@ mod fixture_home {
         std::env::var_os("HOME")
             .filter(|home| !home.is_empty())
             .map(PathBuf::from)
-            .filter(|home| {
-                let real = dirs::home_dir().and_then(|real| real.canonicalize().ok());
-                real.is_none_or(|real| home.canonicalize().ok().as_ref() != Some(&real))
-            })
+            .filter(|home| is_non_profile_home(home))
+    }
+
+    fn is_non_profile_home(home: &std::path::Path) -> bool {
+        let Some(real_raw) = dirs::home_dir() else {
+            return true;
+        };
+        let Ok(real) = real_raw.canonicalize() else {
+            return false;
+        };
+        match home.canonicalize() {
+            Ok(canonical) => canonical != real,
+            Err(_) => home.symlink_metadata().is_err(),
+        }
     }
 
     pub(crate) fn account_homes() -> Vec<PathBuf> {
@@ -211,6 +221,10 @@ mod browser_guard_tests {
         std::env::set_var("HOME", dirs::home_dir().expect("profile folder"));
         assert!(super::account_home().is_none());
         assert!(super::account_homes().is_empty());
+        std::env::set_var("HOME", "");
+        assert!(super::account_home().is_none());
+        std::env::remove_var("HOME");
+        assert!(super::account_home().is_none());
     }
 
     #[cfg(windows)]

@@ -367,7 +367,7 @@ fn check_fake_keychain(root: &Path) {
     let imported = discover_existing_anthropic_oauth().unwrap().unwrap();
     assert_eq!(imported.source_path, anthropic_keychain_source_path());
     assert_eq!(imported.source, "macos_keychain");
-    assert!(imported.state.access_token == "fixture-keychain");
+    assert_eq!(imported.state.access_token, "fixture-keychain");
     fs::remove_file(security).unwrap();
 }
 
