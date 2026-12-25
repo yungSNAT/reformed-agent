@@ -355,9 +355,6 @@ fn collect_form_spans(text: &str, form: &str, pct_ci: bool, spans: &mut Vec<(usi
     let first = form.as_bytes()[0];
     let bytes = text.as_bytes();
     for (pos, _) in text.char_indices() {
-        if bytes.len() - pos < min_end {
-            break;
-        }
         if bytes[pos] != first {
             continue;
         }
