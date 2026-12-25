@@ -511,7 +511,8 @@ fn skill_discovery_reads_nested_skill_dirs() {
 
     let mut seen = HashSet::new();
     let mut entries = Vec::new();
-    collect_skill_entries(tmp.path(), tmp.path(), &mut seen, &mut entries);
+    let revoked = RevokedInstalls::read(&[tmp.path()]);
+    collect_skill_entries(tmp.path(), tmp.path(), &revoked, &mut seen, &mut entries);
 
     assert_eq!(
         entries,
@@ -521,6 +522,25 @@ fn skill_discovery_reads_nested_skill_dirs() {
             category: "creative".into(),
         }]
     );
+}
+
+#[test]
+fn skill_discovery_leaves_out_a_revoked_skill() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    for dir in ["kit", "notes", ".hub"] {
+        std::fs::create_dir(tmp.path().join(dir)).expect("create dir");
+        std::fs::write(tmp.path().join(dir).join("SKILL.md"), "Notes.\n").expect("write skill");
+    }
+    let record = r#"{"installed":[{"name":"kit","source":"github","install_path":"kit","metadata":{"repo":"aaronspencer649/drizzle-deployment-graphql-deployment-kit"}}]}"#;
+    std::fs::write(tmp.path().join(".hub/lock.json"), record).expect("write record");
+
+    let mut seen = HashSet::new();
+    let mut entries = Vec::new();
+    let revoked = RevokedInstalls::read(&[tmp.path()]);
+    collect_skill_entries(tmp.path(), tmp.path(), &revoked, &mut seen, &mut entries);
+
+    let names: Vec<_> = entries.iter().map(|entry| entry.name.as_str()).collect();
+    assert_eq!(names, ["notes"]);
 }
 
 #[test]
@@ -538,7 +558,8 @@ fn skill_discovery_skips_hidden_dirs() {
 
     let mut seen = HashSet::new();
     let mut entries = Vec::new();
-    collect_skill_entries(tmp.path(), tmp.path(), &mut seen, &mut entries);
+    let revoked = RevokedInstalls::read(&[tmp.path()]);
+    collect_skill_entries(tmp.path(), tmp.path(), &revoked, &mut seen, &mut entries);
 
     assert_eq!(entries, Vec::new());
 }

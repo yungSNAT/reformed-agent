@@ -742,14 +742,20 @@ async fn run_prepared_cli(
             value,
             show,
         }) => run_secrets(cli, action, provider, value, show).await,
-        CliCommand::Skills(SkillsArgs {
-            action,
-            name,
-            extra,
-            remove,
-            yes,
-            sync,
-        }) => hermes_cli::commands::handle_cli_skills(action, name, extra, remove, yes, sync).await,
+        CliCommand::Skills(args) => match args.extra_with_update_flags() {
+            Ok(extra) => {
+                hermes_cli::commands::handle_cli_skills(
+                    args.action,
+                    args.name,
+                    extra,
+                    args.remove,
+                    args.yes,
+                    args.sync,
+                )
+                .await
+            }
+            Err(error) => Err(error),
+        },
         CliCommand::Plugins(PluginsArgs {
             action,
             name,

@@ -119,9 +119,165 @@ async fn a_task_over_the_limit_is_refused_with_a_reply() {
     }
     assert_eq!(gateway.background_tasks.list_tasks(&owner).len(), 1);
 
-    gateway
+    assert!(gateway
         .background_tasks
-        .complete(&elsewhere[0], "done".into());
+        .complete(&elsewhere[0], "done".into()));
     say("/btw ninth").await;
     assert_eq!(gateway.background_tasks.list_tasks(&owner).len(), 2);
+}
+
+/// `/background cancel` and `/stop` interrupt the run itself. Whatever it still returns is
+/// dropped, and its place is free only once it has ended.
+#[tokio::test]
+async fn a_cancelled_run_is_interrupted_posts_nothing_and_then_frees_its_place() {
+    for (stop, fails) in [(false, false), (false, true), (true, false), (true, true)] {
+        let (gateway, sessions, sent) = setup_fencing_gateway("queue").await;
+        let control = Arc::new(BusyControlProbe::default());
+        let finish = Arc::new(tokio::sync::Notify::new());
+        let (attached_tx, mut attached) = tokio::sync::mpsc::unbounded_channel();
+        let (probe, gate) = (control.clone(), finish.clone());
+        gateway
+            .set_message_handler_with_context(Arc::new(move |_, context| {
+                let (probe, gate, attached) = (probe.clone(), gate.clone(), attached_tx.clone());
+                Box::pin(async move {
+                    let registration = context.busy_control.unwrap();
+                    attached.send(registration.attach(probe).await).unwrap();
+                    gate.notified().await;
+                    if fails {
+                        Err(GatewayError::Platform("late failure".into()))
+                    } else {
+                        Ok("late answer".into())
+                    }
+                })
+            }))
+            .await;
+        let say = async |chat: &str, text: &str| {
+            let message = IncomingMessage {
+                chat_id: chat.into(),
+                ..test_incoming(text)
+            };
+            gateway.route_message(&message).await.unwrap();
+            std::mem::take(&mut *sent.lock().unwrap())
+        };
+        let owner = sessions.compose_session_key("test", "chat1", "user1");
+        // The conversation's own turn keeps its own control.
+        let turn = Arc::new(BusyControlProbe::default());
+        gateway
+            .busy_sessions
+            .write()
+            .await
+            .mark_active(&owner, Some(turn.clone()));
+
+        say("chat1", "/background fixture plan").await;
+        let started = tokio::time::timeout(Duration::from_secs(5), attached.recv()).await;
+        assert_eq!(started, Ok(Some(true)));
+        let id = gateway.background_tasks.list_tasks(&owner)[0].0.clone();
+        for n in 1..8 {
+            let prompt = format!("fixture {n}");
+            gateway.background_tasks.submit("other", prompt).unwrap();
+        }
+
+        say("chat2", &format!("/background cancel {id}")).await;
+        say("chat2", "/stop").await;
+        assert!(control.interrupts.lock().unwrap().is_empty());
+
+        let (command, reply) = if stop {
+            ("/stop".to_owned(), "\u{23f9} Agent stopped.".to_owned())
+        } else {
+            (
+                format!("/background cancel {id}"),
+                format!("Cancelled background task {id}"),
+            )
+        };
+        assert_eq!(say("chat1", &command).await, [("chat1".to_owned(), reply)]);
+        assert_eq!(
+            *control.interrupts.lock().unwrap(),
+            ["User cancelled this background task."]
+        );
+        assert_eq!(turn.interrupts.lock().unwrap().len(), usize::from(stop));
+
+        let next = || gateway.background_tasks.submit("other", "next".into());
+        assert!(next().is_err(), "the run has not ended");
+        finish.notify_one();
+        let freed = async {
+            while next().is_err() {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), freed)
+            .await
+            .expect("the ended run frees its place");
+        assert!(sent.lock().unwrap().is_empty());
+        assert_eq!(
+            gateway.background_tasks.get_status(&owner, &id),
+            Some(TaskStatus::Cancelled)
+        );
+        assert_eq!(gateway.background_tasks.get_result(&owner, &id), None);
+    }
+}
+
+#[test]
+fn a_control_attached_after_the_cancel_interrupts_at_once() {
+    let tasks = BackgroundTaskManager::new(1);
+    let id = tasks.submit("chat", "fixture".into()).unwrap();
+    let control = Arc::new(BusyControlProbe::default());
+    assert!(tasks.cancel("chat", &id));
+    assert!(tasks.attach_control(&id, control.clone()));
+    assert_eq!(
+        *control.interrupts.lock().unwrap(),
+        ["User cancelled this background task."]
+    );
+    assert!(!tasks.attach_control("missing", control));
+    assert!(!tasks.complete("missing", "answer".into()));
+}
+
+#[tokio::test]
+async fn a_run_that_panics_reports_a_failure_and_frees_its_place() {
+    let (gateway, sessions, sent) = setup_fencing_gateway("queue").await;
+    gateway
+        .set_message_handler(Arc::new(|_| panic!("fixture run panics")))
+        .await;
+    gateway
+        .route_message(&test_incoming("/background fixture plan"))
+        .await
+        .unwrap();
+    let owner = sessions.compose_session_key("test", "chat1", "user1");
+    let id = gateway.background_tasks.list_tasks(&owner)[0].0.clone();
+    let reported = async {
+        while sent.lock().unwrap().len() < 2 {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), reported)
+        .await
+        .expect("the failure is reported");
+    assert_eq!(
+        sent.lock().unwrap()[1].1,
+        format!(
+            "\u{274c} Background task {id} failed: Platform error: The task stopped unexpectedly."
+        )
+    );
+    for _ in 0..8 {
+        let place = gateway.background_tasks.submit("other", "next".into());
+        place.expect("the ended run holds no place");
+    }
+}
+
+#[tokio::test]
+async fn stop_all_drops_finished_tasks_and_keeps_running_ones() {
+    let (gateway, _, _) = setup_fencing_gateway("queue").await;
+    let tasks = &gateway.background_tasks;
+    let done = tasks.submit("chat", "finished work".into()).unwrap();
+    let live = tasks.submit("chat", "running work".into()).unwrap();
+    assert!(tasks.complete(&done, "all good".into()));
+    assert_eq!(tasks.get_result("chat", &done).as_deref(), Some("all good"));
+
+    // The shutdown clean-up drops what finished before it, by the clock.
+    let finished = jiff::Timestamp::now();
+    while jiff::Timestamp::now() <= finished {
+        std::hint::spin_loop();
+    }
+    gateway.stop_all().await.unwrap();
+    assert_eq!(tasks.get_status("chat", &done), None);
+    assert_eq!(tasks.get_status("chat", &live), Some(TaskStatus::Running));
 }

@@ -1,8 +1,6 @@
 //! Backend selection helpers ported from `tools/tool_backend_helpers.py`
 //! and `utils.py::env_var_enabled` / `is_truthy_value`.
 
-use std::path::PathBuf;
-
 /// Truthy strings recognised by Python's `is_truthy_value`. Kept as a
 /// lowercase compile-time array so we can also drive doctests.
 const TRUTHY: &[&str] = &["1", "true", "yes", "on"];
@@ -171,16 +169,7 @@ pub fn has_direct_modal_credentials() -> bool {
     if id.is_some() && secret.is_some() {
         return true;
     }
-    let home = std::env::var("HOME")
-        .ok()
-        .or_else(|| std::env::var("USERPROFILE").ok())
-        .map(PathBuf::from);
-    if let Some(home) = home {
-        if home.join(".modal.toml").exists() {
-            return true;
-        }
-    }
-    false
+    crate::paths::account_home_dir().is_some_and(|home| home.join(".modal.toml").exists())
 }
 
 // ---------------------------------------------------------------------------
@@ -333,6 +322,11 @@ mod tests {
 
         std::fs::write(tmp.path().join(".modal.toml"), "[default]\n").unwrap();
         assert!(has_direct_modal_credentials());
+
+        std::env::set_var("HOME", "");
+        std::env::set_var("USERPROFILE", tmp.path());
+        assert!(has_direct_modal_credentials());
+        std::env::set_var("HOME", tmp.path());
 
         drop(EnvGuard::with_guard(&["HOME"], None));
         assert_eq!(std::env::var_os("HOME"), Some(tmp.path().into()));

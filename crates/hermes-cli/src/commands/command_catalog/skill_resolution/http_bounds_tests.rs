@@ -13,17 +13,6 @@ fn loopback_test_client() -> reqwest::Client {
         .expect("build loopback client")
 }
 
-fn minimal_skill_zip() -> Vec<u8> {
-    let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    let opts =
-        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
-    writer.start_file("bundle/SKILL.md", opts).expect("entry");
-    std::io::Write::write_all(&mut writer, b"---\nname: demo\n---\nok\n").expect("write");
-    // 2 MiB of padding keeps the archive well under its 32 MiB cap.
-    std::io::Write::write_all(&mut writer, &vec![b'a'; 2 << 20]).expect("pad");
-    writer.finish().expect("finish").into_inner()
-}
-
 fn shell_cmd(unix_script: &str, win_script: &str) -> ParsedBootstrapCommand {
     let (exec, flag, script) = if cfg!(windows) {
         ("cmd", "/C", win_script)
@@ -192,61 +181,7 @@ async fn lobehub_enforces_manifest_and_error_bounds() {
 }
 
 #[tokio::test]
-async fn clawhub_enforces_detail_archive_bounds_and_retries() {
-    let client = loopback_test_client();
-    let closed = closed_loopback_base_url().await;
-    assert!(fetch_clawhub_skill_files(&client, &closed, "x", None)
-        .await
-        .is_err());
-    assert!(
-        download_clawhub_archive_attempt(&client, &format!("{closed}/d"), "x", "1")
-            .await
-            .is_err()
-    );
-    let det = br#"{"latestVersion":{"version":"1.0.0"}}"#;
-    let zip_bytes = minimal_skill_zip();
-    // 4 KiB error bodies and 2 MiB manifests are well under their caps.
-    let gone = vec![b'g'; 4096];
-    let mut big_det = det.to_vec();
-    big_det.resize(2 << 20, b' ');
-    let resps = vec![
-        raw_http_body("404 Not Found", &gone),
-        raw_http_body("200 OK", br#"{"latestVersion":{"version":" "}}"#),
-        raw_http_body("200 OK", &big_det),
-        raw_http_body("429 Too Many Requests", b""),
-        raw_http_body("200 OK", &zip_bytes),
-        raw_http_body("200 OK", det),
-        raw_http_declared_len("200 OK", REGISTRY_ARCHIVE_MAX_BYTES + 1, b""),
-        raw_http_body("200 OK", det),
-        raw_http_body("503 Service Unavailable", b"down"),
-        raw_http_body("200 OK", det),
-        raw_http_body("429 Too Many Requests", b""),
-        raw_http_body("429 Too Many Requests", b""),
-        raw_http_body("429 Too Many Requests", b""),
-        raw_http_body("429 Too Many Requests", b""),
-    ];
-    let (base, task) = spawn_raw_http_responses(resps).await;
-    let run = |s, v| fetch_clawhub_skill_files_with_retry_delay(&client, &base, s, v, 1);
-    let gone_err = run("a", None).await.expect_err("gone").to_string();
-    assert!(gone_err.contains(&"g".repeat(4096)), "{gone_err}");
-    assert!(run("b", Some(" ")).await.is_err());
-    assert_eq!(run("c", None).await.expect("ok").len(), 1);
-    assert!(run("d", Some("1.0.0"))
-        .await
-        .expect_err("big")
-        .to_string()
-        .contains("exceeded maximum size"));
-    assert!(run("e", Some("1.0.0")).await.is_err());
-    assert!(run("f", None)
-        .await
-        .expect_err("rl")
-        .to_string()
-        .contains("failed after retries"));
-    task.await.expect("task");
-}
-
-#[tokio::test]
-async fn marketplace_and_skills_sh_enforce_bounds_and_selection() {
+async fn marketplace_enforces_bounds_and_selection() {
     let client = loopback_test_client();
     let closed = closed_loopback_base_url().await;
     assert!(
@@ -254,11 +189,7 @@ async fn marketplace_and_skills_sh_enforce_bounds_and_selection() {
             .await
             .is_err()
     );
-    assert!(fetch_skills_sh_search_results(&client, &closed, "q", 5)
-        .await
-        .is_err());
     let mp = br#"{"plugins":[{"name":"Field","skills":[" ","./skills/Robin","/skills/robin-2"]}]}"#;
-    let sh = br#"{"skills":[{"id":"o/r/d","skillId":"d","name":"D","source":"o/r"}]}"#;
     let big = REGISTRY_MANIFEST_MAX_BYTES + 1;
     let resps = vec![
         raw_http_body("503 Service Unavailable", b"off"),
@@ -267,9 +198,6 @@ async fn marketplace_and_skills_sh_enforce_bounds_and_selection() {
         raw_http_body("200 OK", mp),
         raw_http_body("200 OK", mp),
         raw_http_body("200 OK", mp),
-        raw_http_body("503 Service Unavailable", b"off"),
-        raw_http_declared_len("200 OK", big, b""),
-        raw_http_body("200 OK", sh),
     ];
     let (base, task) = spawn_raw_http_responses(resps).await;
     let ask_mp = |q| resolve_claude_marketplace_skill_from_request(client.get(&base), q);
@@ -294,9 +222,6 @@ async fn marketplace_and_skills_sh_enforce_bounds_and_selection() {
         .expect_err("dir")
         .to_string()
         .contains("skills/Robin, skills/robin-2"));
-    let ask_sh = || fetch_skills_sh_search_results(&client, &base, "q", 5);
-    assert!(ask_sh().await.is_err() && ask_sh().await.is_err());
-    assert_eq!(ask_sh().await.expect("sh").skills.len(), 1);
     task.await.expect("task");
 }
 

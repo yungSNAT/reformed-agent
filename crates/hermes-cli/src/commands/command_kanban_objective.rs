@@ -602,13 +602,38 @@ pub fn run_kanban_command(args: &[&str]) -> Result<String, AgentError> {
         "dispatch" => {
             let Some(task_ref) = args.get(1).copied() else {
                 return Ok(
-                    "Usage: kanban dispatch <task-id|title> [background-task-override]".to_string(),
+                    "Usage: kanban dispatch <task-id|title> [--force] [background-task-override]"
+                        .to_string(),
                 );
             };
-            let override_msg = args.get(2..).unwrap_or_default().join(" ");
+            // Only straight after the task: any later `--force` belongs to the
+            // worker's instruction.
+            let (force, override_words) = match args.get(2..).unwrap_or_default() {
+                ["--force", rest @ ..] => (true, rest),
+                rest => (false, rest),
+            };
+            let override_msg = override_words.join(" ");
             let dispatch_result = {
                 let board = ensure_board(&mut store, None);
                 let board_id = board.id.clone();
+                if let Some(task) = find_task_mut(board, task_ref).map(|task| task.clone()) {
+                    crate::kanban::check_cli_lifecycle(board, &task, "dispatch", false, force)
+                        .map_err(AgentError::Config)?;
+                    if !force && task.lane == KanbanLane::Done {
+                        return Err(AgentError::Config(format!(
+                            "Refusing `kanban dispatch` on {0}: it is already done. Run `kanban dispatch {0} --force` to run it again.",
+                            task.id
+                        )));
+                    }
+                    let open = crate::kanban::unsatisfied_parents(board, &task);
+                    if !force && !open.is_empty() {
+                        return Err(AgentError::Config(format!(
+                            "Refusing `kanban dispatch` on {}: unfinished parent(s) {}. Finish them first, or put --force straight after the task.",
+                            task.id,
+                            crate::kanban::unsatisfied_parents_text(&open)
+                        )));
+                    }
+                }
                 if let Some(task) = find_task_mut(board, task_ref) {
                     if task.lane == KanbanLane::Triage {
                         return Ok(
@@ -689,7 +714,7 @@ async fn handle_kanban_command(app: &mut App, args: &[&str]) -> Result<CommandRe
 }
 
 fn kanban_help_text() -> &'static str {
-    "Kanban commands:\n  reformed kanban status [board]\n  reformed kanban boards\n  reformed kanban init <name> [project-path]\n  reformed kanban use <name-or-id>\n  reformed kanban add <title> [--lane <triage|todo|doing|blocked|done>] [--priority <1..5>] [--assignee <name>] [--tenant <name>] [--depends K-0001,K-0002] [--desc <text>] [--goal] [--goal-max-turns N]\n  reformed kanban specify <task-id> | --all [--tenant <name>]\n    Sends triage titles and descriptions to the configured auxiliary provider.\n  reformed kanban attach <task-id|title> <file-path>\n  reformed kanban attachments <task-id|title>\n  reformed kanban detach <task-id|title> <attachment-id|filename>\n  reformed kanban move <task-id|title> <triage|todo|doing|blocked|done> [summary] [--force]\n  reformed kanban claim <task-id|title> [assignee]\n  reformed kanban block <task-id|title> <reason> [--force]\n  reformed kanban done <task-id|title> [summary] [--force]\n    move, block and done refuse a doing task whose dispatched worker is still running; --force acts anyway. done, and move to done, refuse a task with an unfinished dependency.\n    In a dispatched worker's process, or a process it started, they act only on that worker's own task, never while its run is live, and refuse --force; every other kanban write is refused there.\n    That guards against accidents between workers; it is not an access boundary: any process of the same OS user can act as an operator with --force.\n  reformed kanban archive-done\n  reformed kanban dispatch <task-id|title> [background-task-override]\n  reformed kanban sync\n\nInteractive alias: /kanban <command>"
+    "Kanban commands:\n  reformed kanban status [board]\n  reformed kanban boards\n  reformed kanban init <name> [project-path]\n  reformed kanban use <name-or-id>\n  reformed kanban add <title> [--lane <triage|todo|doing|blocked|done>] [--priority <1..5>] [--assignee <name>] [--tenant <name>] [--depends K-0001,K-0002] [--desc <text>] [--goal] [--goal-max-turns N]\n  reformed kanban specify <task-id> | --all [--tenant <name>]\n    Sends triage titles and descriptions to the configured auxiliary provider.\n  reformed kanban attach <task-id|title> <file-path>\n  reformed kanban attachments <task-id|title>\n  reformed kanban detach <task-id|title> <attachment-id|filename>\n  reformed kanban move <task-id|title> <triage|todo|doing|blocked|done> [summary] [--force]\n  reformed kanban claim <task-id|title> [assignee]\n  reformed kanban block <task-id|title> <reason> [--force]\n  reformed kanban done <task-id|title> [summary] [--force]\n    move, block, done and dispatch refuse a doing task whose dispatched worker is still running; --force acts anyway. done, and move to done, refuse a task with an unfinished dependency. dispatch refuses that and a finished task, unless --force comes straight after the task; a later --force is part of the worker's instruction.\n    In a dispatched worker's process, or a process it started, they act only on that worker's own task, never while its run is live, and refuse --force; every other kanban write is refused there.\n    That guards against accidents between workers; it is not an access boundary: any process of the same OS user can act as an operator with --force.\n  reformed kanban archive-done\n  reformed kanban dispatch <task-id|title> [--force] [background-task-override]\n  reformed kanban sync\n\nInteractive alias: /kanban <command>"
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -336,6 +336,7 @@ async fn the_cli_refuses_a_live_task_and_holds_a_bound_child_to_its_own() {
         &["block", "K-0002", "stop"],
         &["move", "K-0002", "todo"],
         &["move", "K-0002", "done"],
+        &["dispatch", "K-0002"],
     ] {
         refused(
             &kanban_as(home, &[], args).await,

@@ -69,7 +69,7 @@ Type `/` to open the completion menu. Type command names in lower case. You can 
 | `/fast` | Only prints a note and the current model. |
 | `/voice` | Only prints a note about voice mode. |
 | `/verbose` | Only prints a note about log detail. |
-| `/reasoning [status\|toggle\|on\|off\|full\|clamp\|set <level>]` | Shows or hides reasoning, or sets the effort to `minimal`, `low`, `medium`, `high`, `xhigh` or `auto`. With no argument it toggles the display. |
+| `/reasoning [status\|toggle\|on\|off\|full\|clamp\|set <level>]` | Shows or hides reasoning, or sets the effort to `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `auto`. `none` turns reasoning off where the model allows it. With no argument it toggles the display. |
 | `/timestamps [on\|off\|toggle\|status]` (alias: `/ts`) | Turns transcript times on or off and saves the choice. |
 | `/skin [<name>\|set <name>]` (alias: `/skins`) | Opens a picker, or switches the theme for this session. |
 | `/statusbar` (aliases: `/sb`, `/footer`, `/indicator`) | Only prints that the status bar is always on. `/statusbar battery` is the same as `/battery`. |
@@ -92,16 +92,14 @@ Type `/` to open the completion menu. Type command names in lower case. You can 
 | `/toolsets` | Prints the toolsets configured for each platform. |
 | `/toolcards export` | Writes the tool cards from this session to `logs/toolcards-export.txt`. |
 | `/simulate [status\|<tool> [json]]` | Prints what the tool policy would decide for a call. It does not run the tool. |
-| `/skills [subcommand]` (aliases: `/skill`, `/curator`) | Lists installed skills. Subcommands include `browse`, `search`, `inspect`, `install`, `uninstall`, `check` and `update`. `update` only lists updates unless you add `--apply`. |
+| `/skills [subcommand]` (aliases: `/skill`, `/curator`) | Lists installed skills. Subcommands include `browse`, `search`, `inspect`, `install`, `uninstall`, `check` and `update`. `update` only lists updates unless you add `--apply` or `--force`, and keeps skills you have edited unless you add `--force`. `uninstall` and `reset` delete nothing unless you add `--yes`. |
 | `/bundles` | Lists skill bundles, which load several skills at once. |
 | `/learn <text>` | Records a lesson in the learning ledger and adds it to the next turn. |
 | `/refine [focus]` | Reviews this conversation in the background and saves lessons to memory and skills. |
 | `/memory [status\|pending]` | Only prints the memory status. |
 | `/plugins` | Lists plugins and their status. |
 | `/mcp` | Lists the configured MCP servers. |
-| `/reload` | Reads the environment file and configuration again. |
-| `/reload-skills` (alias: `/reload_skills`) | Scans for installed skills again and tells the agent on the next turn. |
-| `/reload-mcp` (alias: `/reload_mcp`) | Refreshes the tools that the agent can use, including those from MCP servers. |
+| `/reload [mcp\|skills]` | Reads the environment file and configuration again. `mcp` refreshes the list of registered tools, and only a restart of the CLI reconnects MCP servers. `skills` scans for installed skills again and tells the agent on the next turn. |
 | `/browser [status\|connect [url]\|launch [port]\|disconnect]` | Manages the connection to a local Chromium-based browser and saves its address. |
 | `/disk-cleanup [status\|dry-run\|quick\|deep]` | Manages temporary files. `dry-run` shows which files would go. `quick` and `deep` delete at once without asking, and `deep` then lists items to review by hand. `track <path> <category>` marks a path for clean-up, and the next `quick` or `deep` deletes a path tracked as `test` whatever its age. `forget <path>` removes the mark. |
 | `/init [notes]` | Asks the agent to write or update `AGENTS.md` from a scan of the project. |
@@ -267,8 +265,8 @@ The messaging gateway supports the following built-in commands in chats on the p
 | `/undo` | Removes the last turn from the conversation. |
 | `/rollback [steps]` | Removes the last messages from the conversation (default 2). It does not change your files. |
 | `/compress` | Shortens a conversation of more than 24 messages. It keeps recent messages and short extracts from up to 6 older ones, and drops the rest. |
-| `/stop` (alias: `/cancel`) | Interrupts the running turn and marks this chat's running background tasks as cancelled. |
-| `/background <prompt>` (alias: `/bg`) | Runs a prompt in the background and replies here when it finishes. `list` and `status <task-id>` show this chat's tasks, and `cancel <task-id>` marks one as cancelled. People in one group share its tasks, except in Slack channels, where each person has their own. At most 8 tasks run at once across all chats, including those that `/btw` starts. At the limit, a new task does not start and a reply says what to do next. |
+| `/stop` (alias: `/cancel`) | Interrupts the running turn and this chat's running background tasks. For a custom message handler registered without an interruption control, cancellation suppresses its eventual reply whilst the handler finishes and frees its task slot. |
+| `/background <prompt>` (alias: `/bg`) | Runs a prompt in the background and replies here when it finishes. `list` and `status <task-id>` show this chat's tasks until 1 hour after they finish, and `cancel <task-id>` stops one, which then posts no answer (a custom message handler without an interruption control still finishes before freeing its task slot). People in one group share its tasks, except in Slack channels, where each person has their own. At most 8 tasks run at once across all chats, including those that `/btw` starts and cancelled tasks that have not stopped yet. At the limit, a new task does not start and a reply says what to do next. |
 | `/btw <prompt>` | Asks a side question in the background, using this conversation as context. |
 | `/queue <prompt>` (alias: `/q`) | Holds a prompt until the running turn ends. If nothing is running, it asks you to send the prompt normally. |
 | `/steer <prompt>` | Passes an instruction to the running turn, or queues it if the turn cannot take it. |
@@ -279,8 +277,7 @@ The messaging gateway supports the following built-in commands in chats on the p
 | `/resume` | Only prints a note about resuming. Use `/sessions <id>` to load a session. |
 | `/branch [name]` | Shows or sets the branch label that `/status` shows. |
 | `/tools [list [filter]\|enable <name>\|disable <name>]` | Only prints a reply. It does not list the tools or change them. |
-| `/reload_mcp` (alias: `/mcp_reload`) | Raises the MCP generation number that `/status` shows. |
-| `/reload_skills` | Scans for installed skills again and tells the agent on the next turn. |
+| `/reload <mcp\|skills>` | `mcp` raises the MCP generation number that `/status` shows, but chats do not connect to MCP servers. `skills` scans for installed skills again and tells the agent on the next turn. |
 | `/mute [duration]` | Ignores ordinary messages in this chat for a time such as `30m`, `2h` or `1d`. With no argument it mutes the chat, or lifts the mute that is on. |
 | `/voice` | Only prints a note about voice routes. |
 | `/status` | Shows the settings and message count for this chat, and the number of its running background tasks. |
@@ -294,7 +291,7 @@ The messaging gateway supports the following built-in commands in chats on the p
 
 ## Notes
 
-- In chats, commands ignore case and treat `-` and `_` as the same, so `/reload-skills` works too. They also accept a bot name at the end, as in `/status@MyBot`.
+- In chats, commands ignore case. They also accept a bot name at the end, as in `/status@MyBot`.
 - The command line accepts no input whilst a turn is running. Press Ctrl+C to stop the turn and close the screen. If a slash command such as `/retry` or `/moa` started the turn, Ctrl+C takes effect when the turn ends.
 - In chats, most commands run straight away, even whilst the agent is working. `/compress` declines whilst a turn is running, so send it again after the turn ends.
 - Commands still work in a muted chat.

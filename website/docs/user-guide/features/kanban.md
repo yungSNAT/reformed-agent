@@ -344,11 +344,7 @@ etc.):
 hermes -p <your-worker-profile> skills list | grep kanban-worker
 ```
 
-If the bundled copy is missing, restore it for that profile:
-
-```bash
-hermes -p <your-worker-profile> skills reset kanban-worker --restore
-```
+If the bundled copy is missing, [restore it](/user-guide/features/skills#restore-the-bundled-version) for that profile.
 
 The dispatcher also auto-passes `--skills kanban-worker` when spawning every worker, so the worker always has the pattern library available even if a profile's default skills config doesn't include it.
 
@@ -420,11 +416,7 @@ present in your orchestrator profile:
 hermes -p orchestrator skills list | grep kanban-orchestrator
 ```
 
-If the bundled copy is missing, restore it for that profile:
-
-```bash
-hermes -p orchestrator skills reset kanban-orchestrator --restore
-```
+If the bundled copy is missing, [restore it](/user-guide/features/skills#restore-the-bundled-version) for that profile.
 
 For best results, pair it with a profile whose toolsets are restricted to board operations (`kanban`, `gateway`, `memory`) so the orchestrator literally cannot execute implementation tasks even if it tries.
 

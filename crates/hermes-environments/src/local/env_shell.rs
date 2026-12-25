@@ -53,12 +53,6 @@ impl Drop for ForegroundChildGuard {
     }
 }
 
-fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-}
-
 fn hermes_home_dir() -> Option<PathBuf> {
     hermes_config::paths::explicit_home()
 }
@@ -112,7 +106,7 @@ fn passwd_home_for_username(username: &str) -> Option<PathBuf> {
 #[cfg(unix)]
 fn lookup_home_for_username(username: &str) -> Option<PathBuf> {
     if current_username().as_deref() == Some(username) {
-        return home_dir();
+        return env_home_dir();
     }
     passwd_home_for_username(username)
 }
@@ -120,7 +114,7 @@ fn lookup_home_for_username(username: &str) -> Option<PathBuf> {
 #[cfg(not(unix))]
 fn lookup_home_for_username(username: &str) -> Option<PathBuf> {
     if current_username().as_deref() == Some(username) {
-        return home_dir();
+        return env_home_dir();
     }
     None
 }
@@ -135,7 +129,7 @@ fn real_home_dir() -> Option<PathBuf> {
             .as_deref()
             .and_then(passwd_home_for_username)
     });
-    home.or_else(home_dir)
+    home.or_else(env_home_dir)
 }
 
 fn ensure_profile_home_dir() -> Option<PathBuf> {
@@ -213,11 +207,12 @@ fn resolve_path(input: &str) -> Result<PathBuf, AgentError> {
 
     let rest = &input[1..];
     if rest.is_empty() {
-        return home_dir().ok_or_else(|| AgentError::Io("Failed to resolve home dir".into()));
+        return env_home_dir().ok_or_else(|| AgentError::Io("Failed to resolve home dir".into()));
     }
 
     if rest.starts_with('/') {
-        let home = home_dir().ok_or_else(|| AgentError::Io("Failed to resolve home dir".into()))?;
+        let home =
+            env_home_dir().ok_or_else(|| AgentError::Io("Failed to resolve home dir".into()))?;
         let suffix = rest.trim_start_matches('/');
         return Ok(if suffix.is_empty() {
             home
@@ -451,7 +446,7 @@ fn expand_env_refs(input: &str) -> String {
 
 #[cfg(unix)]
 fn shell_home_dir(home_override: Option<&std::path::Path>) -> Option<PathBuf> {
-    home_override.map(PathBuf::from).or_else(home_dir)
+    home_override.map(PathBuf::from).or_else(env_home_dir)
 }
 
 #[cfg(unix)]

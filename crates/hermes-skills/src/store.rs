@@ -15,6 +15,7 @@ use crate::admission::{
     SkillProvenanceAttestation, VerifiedSkillProvenance,
 };
 use crate::guard::SkillGuard;
+use crate::revocation::RevokedInstalls;
 use crate::skill::SkillError;
 
 mod frontmatter;
@@ -99,10 +100,16 @@ impl FileSkillStore {
         let policy = self.resolve_admission_policy()?;
         let candidates = self.candidate_dirs(name).await?;
         let root = self.canonical_root().await?;
+        let revoked = RevokedInstalls::read(&[&self.skills_dir]);
+        let mut refused = None;
 
         for dir in candidates {
             let path = dir.join("SKILL.md");
             if !fs::try_exists(&path).await.unwrap_or(false) {
+                continue;
+            }
+            if let Some(refusal) = revoked.refusal(&dir) {
+                refused.get_or_insert_with(|| refusal.to_string());
                 continue;
             }
             if let Some(ref active_policy) = policy {
@@ -125,7 +132,7 @@ impl FileSkillStore {
             SkillGuard::for_loaded_skills().scan_security_only(&skill)?;
             return Ok(Some(skill));
         }
-        Ok(None)
+        refused.map_or(Ok(None), |refusal| Err(SkillError::GuardViolation(refusal)))
     }
 
     async fn load_admitted_skill(
@@ -443,6 +450,7 @@ impl FileSkillStore {
         }
 
         let root = self.canonical_root().await?;
+        let revoked = RevokedInstalls::read(&[&self.skills_dir]);
         let mut stack = vec![dir.to_path_buf()];
         let mut visited = HashSet::new();
 
@@ -489,6 +497,9 @@ impl FileSkillStore {
 
                 let skill_file = path.join("SKILL.md");
                 if fs::try_exists(&skill_file).await.unwrap_or(false) {
+                    if revoked.refusal(&path).is_some() {
+                        continue;
+                    }
                     let Some(real) = contained_skill_file(&path, &root).await? else {
                         continue;
                     };
