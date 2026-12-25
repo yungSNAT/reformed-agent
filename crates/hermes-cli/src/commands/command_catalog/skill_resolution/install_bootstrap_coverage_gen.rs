@@ -853,10 +853,7 @@ async fn maybe_run_skill_bootstrap_respects_installer_confirmation() {
         assert!(tokio::fs::try_exists(&done).await.expect("look for marker"));
         let mut out = Vec::new();
         let mut buf = [0u8; 4096];
-        while let Ok(n) = std::io::Read::read(&mut master, &mut buf) {
-            if n == 0 {
-                break;
-            }
+        while let Ok(n @ 1..) = std::io::Read::read(&mut master, &mut buf) {
             out.extend_from_slice(&buf[..n]);
         }
         let shown = String::from_utf8_lossy(&out);
@@ -919,8 +916,8 @@ async fn maybe_run_skill_bootstrap_respects_installer_confirmation() {
 
 #[test]
 fn bootstrap_display_escaping_and_quoted_deny_checks() {
-    let escaped = format_bootstrap_text("a\x1b[31mb\x1b]0;t\x07\u{9b}c\u{202e}d\u{200b}\u{feff}\n\r\t");
-    assert_eq!(escaped, "a\\u{1b}[31mb\\u{1b}]0;t\\u{7}\\u{9b}c\\u{202e}d\\u{200b}\\u{feff}\\n\\r\\t");
+    let escaped = format_bootstrap_text("a\x1b[31mb\x1b]0;t\x07\u{9b}c\u{202e}\u{2066}d\u{200b}\u{feff}\n\r\t");
+    assert_eq!(escaped, "a\\u{1b}[31mb\\u{1b}]0;t\\u{7}\\u{9b}c\\u{202e}\\u{2066}d\\u{200b}\\u{feff}\\n\\r\\t");
     assert_eq!(format_bootstrap_text("pip install foo"), "pip install foo");
     assert_eq!(
         format_bootstrap_text(r"demo\u{202e}x"),
