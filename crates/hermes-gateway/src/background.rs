@@ -369,7 +369,10 @@ mod tests {
         set_times(two_hours_ago, Some(jiff::Timestamp::MIN));
         mgr.cleanup(jiff::SignedDuration::MAX);
         assert_eq!(
-            mgr.tasks.lock_or_recover().get(&id).map(|t| t.status),
+            mgr.tasks
+                .lock_or_recover()
+                .get(&id)
+                .map(|t| t.status.clone()),
             Some(TaskStatus::Completed)
         );
 
