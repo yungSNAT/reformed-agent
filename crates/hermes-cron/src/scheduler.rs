@@ -112,7 +112,9 @@ fn latest_assistant_output(result: &AgentResult) -> Option<String> {
     })
 }
 
-fn is_valid_context_job_ref(job_id: &str) -> bool {
+/// Whether `job_id` is made of ASCII letters, digits, `-` and `_` only, so it is safe in a file
+/// name and a command.
+pub fn is_valid_context_job_ref(job_id: &str) -> bool {
     !job_id.is_empty()
         && job_id
             .chars()

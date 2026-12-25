@@ -12,6 +12,7 @@ fn every_template_is_named_html_so_it_is_escaped() {
     for name in names {
         assert!(name.ends_with(".html"), "{name}");
     }
+    assert_eq!(dashboard.home, std::env::current_dir().unwrap());
     let missing = dashboard.page(StatusCode::OK, "absent.html", context! {});
     assert_eq!(missing.status(), StatusCode::INTERNAL_SERVER_ERROR);
 }
@@ -71,7 +72,7 @@ async fn assert_status_page_escapes_config() {
                   platforms:\n  \"<b>chat</b>\":\n    enabled: true\n  webhook:\n    enabled: false\n";
     let page = status_page(config, running).await;
     assert_eq!(page.status, 200, "{}", page.body);
-    page.assert_strict_with("same-origin");
+    page.assert_strict();
     // A meta referrer policy would override the header for the sign-out POST.
     assert!(!page.body.contains("name=\"referrer\""));
     assert_eq!(page.header("content-type").as_deref(), Some(HTML));
@@ -258,8 +259,9 @@ async fn status_skips_a_directory_and_head_has_no_body() {
 }
 
 /// Every path the secrets test fetches with a valid session.
-const SECRET_PATHS: [&str; 10] = [
+const SECRET_PATHS: [&str; 11] = [
     "/",
+    "/jobs",
     "/launch",
     "/static/dashboard.css",
     "/static/../config.yaml",
@@ -276,7 +278,7 @@ async fn fetch_secret_paths(served: &Served, cookie: &str) -> Vec<String> {
     let mut bodies = Vec::new();
     for path in SECRET_PATHS {
         let reply = served.call("GET", path, &[("Cookie", cookie)]).await;
-        if !["/", "/launch", "/static/dashboard.css"].contains(&path) {
+        if !["/", "/jobs", "/launch", "/static/dashboard.css"].contains(&path) {
             assert_eq!(reply.status, 404, "{path}");
             reply.assert_strict();
         }
@@ -299,6 +301,9 @@ async fn no_page_shows_a_secret_from_config_or_env() {
     )
     .await
     .unwrap();
+    let folder = served.home.path().join("cron");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("planted.json"), super::jobs::planted_job()).unwrap();
     let ticket = served.ticket(false);
     let cookie = served.sign_in().await;
     let id = cookie
@@ -315,10 +320,11 @@ async fn no_page_shows_a_secret_from_config_or_env() {
     assert!(signed_in.body.contains("<dd>API Server</dd>"));
     let mut bodies = vec![signed_in.body];
     bodies.extend(fetch_secret_paths(&served, &cookie).await);
+    assert!(bodies.iter().any(|body| body.contains("Planted job")));
     for body in &bodies {
         assert!(
             !body.contains(CANARY),
-            "a page showed the config and env canary"
+            "a page showed the canary from config, env or a job"
         );
         assert!(
             !body.contains(ticket.as_str()),

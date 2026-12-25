@@ -1,0 +1,109 @@
+{% extends "base.html" %}
+{% block content %}
+{% macro time(at) %}<time datetime="{{ at.utc }}">{{ at.words }}</time>{% endmacro %}
+{% macro names(files) %}{% set more = files.count - files.shown|length %}{% for name in files.shown %}<span{% if files.count > 1 %} class="line"{% endif %}><code>{{ name }}</code>{% if not loop.last %}, {% elif not more %}.{% endif %}</span>{% endfor %}{% if more %} and {{ more }} more.{% endif %}{% endmacro %}
+{% set incomplete = unreadable.count or too_large.count or stopped_early or folder_unreadable or same_id %}
+<h1>Scheduled jobs</h1>
+{% if folder_unreadable %}
+<p class="warning"><strong>Warning:</strong> the scheduled jobs could not be read. Check that this user can open the home folder.</p>
+{% endif %}
+{% if unreadable.count %}
+{% set one = unreadable.count == 1 %}
+<p class="warning"><strong>Warning:</strong> no scheduled job runs, because {{ unreadable.count }} job {% if one %}file{% else %}files{% endif %} cannot be read. Until you fix {% if one %}it or move it{% else %}them or move them{% endif %} out of <code>{{ folder }}</code>, no <code>reformed cron</code> command works except <code>reformed cron inbox</code>, and the gateway, terminal chats and editor sessions (<code>reformed acp</code>) cannot start. The error from <code>reformed cron list</code> gives the reason. Cannot be read: {{ names(unreadable) }}</p>
+{% endif %}
+{% if too_large.count %}
+<p class="warning"><strong>Warning:</strong> {{ too_large.count }} job {% if too_large.count == 1 %}file is{% else %}files are{% endif %} too large to show here, so stopped jobs may be missing.{% if not unreadable.count %} <code>reformed cron list</code> shows them.{% endif %} Too large: {{ names(too_large) }}</p>
+{% endif %}
+{% if stopped_early %}
+<p class="warning"><strong>Warning:</strong> not every job file was read. Stopped jobs may be missing.</p>
+{% endif %}
+{% if same_id %}
+<p class="warning"><strong>Warning:</strong> 2 or more job files have the same job ID. Only 1 of them is used, and this page cannot tell which. Keep 1 file for each job in <code>{{ folder }}</code>.</p>
+{% endif %}
+{% for group in groups if group.name in ["Stopped", "Overdue", "Needs a check"] %}
+{% if loop.first %}<p>Look at these jobs: {% endif %}{{ group.name }} ({{ group.count }}){% if loop.last %}.</p>{% else %}, {% endif %}
+{% else %}
+{% if total and not incomplete %}<p>No job has stopped, is overdue or needs a check.</p>{% endif %}
+{% endfor %}
+{% if not gateway_checked %}
+<p>The gateway could not be checked. Run <code>reformed doctor <span class="whole">--deep</span></code>.</p>
+{% elif gateway_pid %}
+<p>The gateway is running (PID {{ gateway_pid }}).</p>
+{% else %}
+<p{% if waiting %} class="warning"><strong>Warning:</strong> the{% else %}>The{% endif %} gateway is not running. Jobs run only whilst the gateway, a terminal chat or an editor session (<code>reformed acp</code>) is open.{% if not unreadable.count %} Start the gateway with <code>reformed gateway run</code>.{% endif %}</p>
+{% endif %}
+{% if total > most %}
+<p>The first {{ most }} of {{ total }} jobs are shown, stopped jobs first.{% if not unreadable.count %} <code>reformed cron list <span class="whole">--all</span></code> prints every job.{% endif %}</p>
+{% endif %}
+{% for group in groups %}
+<h2>{{ group.name }} ({{ group.count }})</h2>
+{% if group.name == "Stopped" %}
+<p>A stopped job does not run again by itself. The reason is not stored here.{% if has_commands %} Fix the cause, then use the job's commands. <strong>Back on schedule</strong> skips the missed run. <strong>Run now</strong> repeats everything the job does.{% endif %}</p>
+{% if has_commands %}
+<p>These jobs are in <code>{{ home }}</code>. If your terminal uses another home folder, add <code>-C</code> and this folder to each command.{% if unreadable.count %} The commands do not work until you deal with the job file warning above.{% endif %}</p>
+{% endif %}
+{% endif %}
+{% for job in group.jobs %}
+<h3>{{ job.name or "Unnamed job" }}</h3>
+<dl>
+<dt>State</dt>
+<dd>
+{% if group.name == "Stopped" %}
+{% if job.unfinished %}
+<p>It may have been interrupted part way. Check what it did before you run it again.</p>
+{% endif %}
+<p>Stopped after a failed run{% if job.inbox %} or Inbox delivery{% endif %}.</p>
+{% if not job.id %}
+<p>This page cannot show its ID. Find the job with <code>reformed cron list</code>.</p>
+{% endif %}
+{% elif group.name == "Overdue" %}
+It was due and has not started.{% if gateway_pid %} Check the gateway's output.{% endif %}
+{% elif job.unfinished and group.name == "Needs a check" %}
+Started or waiting to start, and not finished. It may have been interrupted, unless a terminal chat or an editor session is running it.
+{% elif group.name == "Needs a check" %}
+No next run. Check its schedule.
+{% elif job.unfinished and group.name == "Active" %}
+Started or waiting to start, and not finished.
+{% else %}
+{{ group.name }}
+{% endif %}
+</dd>
+{% if group.name == "Stopped" and job.id %}
+<dt>Back on schedule</dt>
+<dd>
+<p><code>reformed cron pause {{ job.id }}</code></p>
+<p>then <code>reformed cron resume {{ job.id }}</code></p>
+</dd>
+<dt>Run now</dt>
+<dd>
+<p><code>reformed cron run {{ job.id }}</code></p>
+{% if job.platform %}
+<p>This does not send the result to {{ job.platform }}.</p>
+{% endif %}
+</dd>
+{% endif %}
+{% if job.next_run and group.name not in ["Paused", "Finished"] %}
+<dt>{% if group.name == "Active" and not job.unfinished %}Next run{% else %}Was due{% endif %}</dt>
+<dd>{{ time(job.next_run) }}</dd>
+{% endif %}
+<dt>Last recorded run</dt>
+<dd>{% if job.last_run %}{{ time(job.last_run) }}{% else %}None{% endif %}</dd>
+<dt>Schedule</dt>
+<dd><code>{{ job.schedule }}</code> (UTC)</dd>
+<dt>Scheduled runs</dt>
+<dd>{{ job.run_count }}{% if job.repeat is not none %} of {{ job.repeat }}{% endif %}</dd>
+<dt>Sends to</dt>
+<dd>{% if job.platform %}{{ job.platform }}{% elif job.inbox %}Inbox{% else %}Not sent anywhere{% endif %}</dd>
+</dl>
+{% else %}
+<p>Not shown.</p>
+{% endfor %}
+{% endfor %}
+{% if not (total or incomplete) %}
+<p>No scheduled jobs yet. Create one with <code>reformed cron create --schedule "0 9 * * *" --prompt "Say hello"</code>. The schedule is in UTC.</p>
+{% endif %}
+{% if has_platform %}
+<p class="note">A run can succeed when its message did not arrive. This page cannot tell, because delivery is not recorded. If a message is missing, check the platform and the gateway's output. Only the gateway sends these messages. A run started by a terminal chat, an editor session or <code>reformed cron run</code> does not.</p>
+{% endif %}
+<p class="note">This page is read-only. Reload it to update.</p>
+{% endblock %}

@@ -55,7 +55,7 @@ mod defaults;
 mod hello_catalog;
 #[cfg(test)]
 mod hello_catalog_tests;
-mod history;
+pub(crate) mod history;
 mod host;
 mod images;
 mod interrupt;

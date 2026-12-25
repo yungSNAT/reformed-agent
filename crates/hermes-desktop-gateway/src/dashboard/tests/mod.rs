@@ -3,6 +3,9 @@
 //! exactly what a browser or an attacker could send.
 
 mod host_and_origin;
+mod jobs;
+mod jobs_over_http;
+mod jobs_text;
 mod limits;
 mod pages_and_secrets;
 mod sessions_and_tickets;
@@ -134,9 +137,9 @@ impl Reply {
         );
     }
 
-    /// [`Reply::assert_hardened`] with the strict policy (every page but the launch page).
+    /// [`Reply::assert_hardened`] with the strict policy (every response but those for `/launch`).
     fn assert_strict(&self) {
-        self.assert_strict_with("no-referrer");
+        self.assert_strict_with("same-origin");
     }
 
     fn assert_strict_with(&self, referrer: &str) {
