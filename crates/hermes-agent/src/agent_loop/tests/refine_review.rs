@@ -133,6 +133,20 @@ mod refine_review {
         assert!((store.session_spend_usd("refine-fixture").unwrap() - 0.006).abs() < 1e-9);
     }
 
+    /// A stopped turn can still end with an answer: its review must not call the model.
+    #[tokio::test]
+    async fn a_stopped_turn_starts_no_background_review() {
+        let home = tempfile::tempdir().unwrap();
+        let mut cfg = base_cfg(home.path());
+        cfg.background_review_enabled = true;
+        cfg.code_index_enabled = false;
+        let provider = Arc::new(LastMessageProvider::default());
+        let agent = AgentLoop::new(cfg, Arc::new(ToolRegistry::new()), provider);
+        agent.interrupt.interrupt(None);
+        let ctx = ContextManager::new(1000);
+        assert!(agent.spawn_background_review(1, &ctx, true).is_none());
+    }
+
     #[test]
     fn a_review_can_add_but_not_lose_memories_or_skills() {
         let home = tempfile::tempdir().unwrap();

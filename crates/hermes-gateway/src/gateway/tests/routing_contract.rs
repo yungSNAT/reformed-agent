@@ -626,6 +626,10 @@ async fn background_start_does_not_leave_a_running_task_on_error() {
     assert_eq!(tasks.len(), 1);
     assert_eq!(tasks[0].1, TaskStatus::Cancelled);
     assert_eq!(tasks[0].2, "prepare timetable");
+    for _ in 0..8 {
+        let place = gateway.background_tasks.submit("other", "fixture".into());
+        place.expect("the task that never ran holds no place");
+    }
     let messages = messages.lock().unwrap();
     assert!(!messages.is_empty());
     assert!(

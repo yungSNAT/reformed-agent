@@ -8,6 +8,7 @@ pub mod auth_snapshot;
 pub mod browser;
 pub mod clarify;
 pub mod code_execution;
+pub(crate) mod command_gate;
 pub mod computer_use;
 pub mod credential_files;
 pub mod cronjob;

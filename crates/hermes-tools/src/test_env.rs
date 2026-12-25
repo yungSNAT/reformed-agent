@@ -35,6 +35,29 @@ pub(crate) fn with_env<T>(
     result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
+/// Runs `check` in an empty Hermes home with none of the variables that lift approval or say who
+/// is asking.
+pub(crate) fn without_approval_env<T>(check: impl FnOnce() -> T) -> T {
+    let home = tempfile::tempdir().unwrap();
+    let mut vars = vec![("HERMES_HOME", Some(home.path()))];
+    vars.extend(
+        [
+            "HERMES_YOLO_MODE",
+            "HERMES_INTERACTIVE",
+            "HERMES_SESSION_KEY",
+            "HERMES_GATEWAY_SESSION",
+            "HERMES_EXEC_ASK",
+            "HERMES_WEBHOOK_SESSION",
+            "HERMES_CRON_SESSION",
+            "HERMES_CRON_APPROVAL_MODE",
+            "HERMES_APPROVALS_CRON_MODE",
+            "SUDO_PASSWORD",
+        ]
+        .map(|key| (key, None)),
+    );
+    with_env(&vars, check)
+}
+
 pub(crate) const ISOLATED_TEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 const READER_CLEANUP_GRACE: std::time::Duration = std::time::Duration::from_millis(500);
 

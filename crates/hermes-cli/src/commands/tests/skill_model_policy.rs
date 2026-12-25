@@ -1217,7 +1217,8 @@ llm_providers:
         let _home_guard = TempHomeGuard::new(tmp.path());
         let _env = test_env_lock::EnvGuard::capture(&["BF16_API_KEY", "BF16_BASE_URL"]);
         std::env::set_var("BF16_API_KEY", "bf16-test-token");
-        std::env::remove_var("BF16_BASE_URL");
+        // A refused URL keeps the test on the curated list and off the network.
+        std::env::set_var("BF16_BASE_URL", "disabled");
 
         let mut app = build_test_app_with_stream(tmp.path()).await;
         app.current_model = "bf16:bf16/auto".to_string();

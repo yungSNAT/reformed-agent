@@ -572,6 +572,7 @@ impl Gateway {
                 "Finalized active gateway sessions before shutdown"
             );
         }
+        self.background_tasks.cleanup(jiff::SignedDuration::ZERO);
         let adapters = self.adapters.read().await;
         let stops = adapters
             .iter()
