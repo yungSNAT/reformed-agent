@@ -713,6 +713,8 @@ impl AgentLoop {
                 let result = self
                     .metered_completion(
                         &target.wire_model,
+                        &api_messages,
+                        tool_schemas,
                         target.provider.chat_completion(
                             &api_messages,
                             tool_schemas,
@@ -831,6 +833,8 @@ impl AgentLoop {
                                             Ok((provider, extra_body_for_call)) => {
                                                 self.metered_completion(
                                                     &fallback_model_name,
+                                                    &api_messages,
+                                                    tool_schemas,
                                                     provider.chat_completion(
                                                         &api_messages,
                                                         tool_schemas,
@@ -871,6 +875,8 @@ impl AgentLoop {
                                 let no_tools_result = self
                                     .metered_completion(
                                         &target.wire_model,
+                                        &api_messages,
+                                        &[],
                                         target.provider.chat_completion(
                                             &api_messages,
                                             &[],
@@ -956,6 +962,8 @@ impl AgentLoop {
                                         let fallback_result = self
                                             .metered_completion(
                                                 &fallback_wire_model_name,
+                                                &api_messages,
+                                                tool_schemas,
                                                 self.llm_provider.chat_completion(
                                                     &api_messages,
                                                     tool_schemas,
@@ -1100,7 +1108,8 @@ impl AgentLoop {
             };
             let sent_at = tokio::time::Instant::now();
             let sent = target.provider.active_credential();
-            self.begin_budget_request()?;
+            let mut reservation =
+                self.begin_budget_request(streamed_model, &api_messages, tool_schemas)?;
             let mut stream = target.provider.chat_completion_stream(
                 &api_messages,
                 tool_schemas,
@@ -1122,6 +1131,9 @@ impl AgentLoop {
             let mut stream_scrubber = StreamingContextScrubber::new();
 
             loop {
+                let call_chars = tool_calls.iter().map(|tc| tc.function.arguments.len());
+                reservation.reply_chars =
+                    content.len() + reasoning_content.len() + call_chars.sum::<usize>();
                 // A cancel ends the wait for the next chunk: a stalled stream
                 // would otherwise hold the turn until it sends again.
                 let next = async {
@@ -1144,6 +1156,7 @@ impl AgentLoop {
                     None => None,
                 };
                 if self.interrupt.take_interrupt_graceful().is_some() {
+                    reservation.settle_estimate()?;
                     let message = Self::assemble_stream_assistant_message(
                         &content,
                         &reasoning_content,
@@ -1167,10 +1180,13 @@ impl AgentLoop {
                         chunk
                     }
                     Err(err) => {
-                        if !chunk_received {
-                            self.settle_rejected_budget(&err)?;
-                        }
+                        let (err, settled) = if chunk_received {
+                            (err, true)
+                        } else {
+                            reservation.refuse(err)
+                        };
                         if !chunk_received
+                            && settled
                             && unauthorized_retry.can_attempt()
                             && is_unauthorized_error(&err.to_string())
                         {
@@ -1300,6 +1316,7 @@ impl AgentLoop {
 
                 if let Some(ref usage) = chunk.usage {
                     last_usage = Some(usage.clone());
+                    reservation.reported.clone_from(&last_usage);
                 }
                 if let Some(ref fr) = chunk.finish_reason {
                     finish_reason = Some(fr.clone());
@@ -1377,7 +1394,7 @@ impl AgentLoop {
                 .as_ref()
                 .and_then(|usage| estimate_usage_cost_usd(usage, streamed_model, &self.config))
                 .unwrap_or(0.0);
-            self.charge_session_budget(cost)?;
+            reservation.settle(cost)?;
             return Ok(StreamCollectOutcome::Complete(LlmResponse {
                 message,
                 usage: last_usage,
