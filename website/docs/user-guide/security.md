@@ -164,6 +164,27 @@ The following patterns trigger approval prompts (defined in `tools/approval.py`)
 **Container bypass**: When running in `docker`, `singularity`, `modal` or `daytona` backends, dangerous command checks are **skipped** because the container itself is the security boundary. Destructive commands inside a container can't harm the host.
 :::
 
+### Input to Shells and Interpreters
+
+Text that a shell or an interpreter would run passes the same check as a `terminal` command, whichever tool sends it:
+
+| Text | Check |
+|------|-------|
+| `terminal` with `stdin_data` | Checked with the command when a shell or an interpreter may read it, as in `bash` or `python3 -` |
+| `process` with `write` or `submit` | Checked when the session may run a shell or an interpreter, such as `bash`, `ssh host` or `python3 -i` |
+
+Input to other programs, including a script such as `python3 app.py`, is sent unchecked. The command's text decides, and doubt counts as a shell: a command that names a shell or an interpreter in any other way is checked, as in `timeout 60 python3 app.py` or `cd app && python3 app.py`, and so is one that holds a variable or a wildcard, as in `./serve $PORT`. Input to an inline program, such as `python3 -c "..."` or `awk '...'`, is checked as well, because the program may run it. A program that starts a shell without naming one is not recognised.
+
+A shell or an interpreter that runs in the background accepts whole commands only. Input is refused if it does not end with a newline (`submit` adds one), ends with a continuation character, or holds a tab or another control character. In shells other than `cmd` and PowerShell it is also refused if it leaves a quote, here-document, pipe or block such as `if` open. Ctrl-C or Ctrl-D alone is accepted.
+
+Those shells also refuse input that could repeat an earlier command: a `!` that bash would expand, a line that starts with `^`, and the commands `fc` and `r`. Put a literal `!` in single quotes.
+
+An approval request shows the command and the whole input, and covers one run of exactly that text by the tool that asked. Text that a chat cannot show as written, such as input with blank lines, backslashes, backticks or 3 spaces in a row, is refused. Where nobody can approve, as in scheduled jobs, the API server and one-shot runs, text that needs approval is refused. Errors and logs name the command but not its input.
+
+If a call with input needs approval and its command holds `su`, `ssh` or `passwd`, it is refused without a request, because the input may be a password. The same goes for `sudo` and `doas` in a terminal or with `-S`.
+
+Secrets in `process` output are redacted as they are in `terminal` output.
+
 ### Approval Flow (CLI)
 
 In the interactive CLI, dangerous commands show an inline approval prompt:

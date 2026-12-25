@@ -11,6 +11,7 @@ use async_trait::async_trait;
 use hermes_core::{SkillProvider, TerminalBackend, ToolError, ToolHandler, ToolSchema};
 use serde_json::Value;
 
+use crate::gateway_approval::GatewayApprovalBinding;
 use crate::terminal_requirements::non_local_terminal_backend;
 use crate::tools::browser::SharedBrowser;
 use crate::ToolRegistry;
@@ -102,6 +103,29 @@ impl ToolHandler for Withheld {
     fn schema(&self) -> ToolSchema {
         self.0.schema()
     }
+}
+
+/// The handlers that give the model's text to a shell or an interpreter, by tool name: `terminal`
+/// and `process` on `terminal_backend`. Text that needs confirmation is put to the user
+/// `approval` names, or refused without one.
+pub fn command_tool_handlers(
+    terminal_backend: Arc<dyn TerminalBackend>,
+    approval: Option<GatewayApprovalBinding>,
+) -> [(&'static str, Arc<dyn ToolHandler>); 2] {
+    use crate::tools::terminal::{ProcessHandler, TerminalHandler, TerminalProcessBackendAdapter};
+
+    let mut terminal = TerminalHandler::new(terminal_backend.clone());
+    let mut process = ProcessHandler::new(Arc::new(TerminalProcessBackendAdapter::new(
+        terminal_backend,
+    )));
+    if let Some(binding) = approval {
+        terminal = terminal.with_gateway_approval(binding.clone());
+        process = process.with_gateway_approval(binding);
+    }
+    [
+        ("terminal", Arc::new(terminal)),
+        ("process", Arc::new(process)),
+    ]
 }
 
 /// Register all built-in tool handlers into the given registry.
@@ -267,12 +291,11 @@ pub fn register_builtin_tools_with_data_dir(
     }
 
     // -- Terminal ------------------------------------------------------------
+    let [(_, terminal), (_, process)] = command_tool_handlers(terminal_backend.clone(), None);
     reg_with_check(
         registry,
         "terminal",
-        Arc::new(crate::tools::terminal::TerminalHandler::new(
-            terminal_backend.clone(),
-        )),
+        terminal,
         "💻",
         vec![],
         terminal_requirements_check.clone(),
@@ -280,9 +303,7 @@ pub fn register_builtin_tools_with_data_dir(
     reg_with_check(
         registry,
         "terminal",
-        Arc::new(crate::tools::terminal::ProcessHandler::new(Arc::new(
-            crate::tools::terminal::TerminalProcessBackendAdapter::new(terminal_backend.clone()),
-        ))),
+        process,
         "🧵",
         vec![],
         terminal_requirements_check.clone(),
@@ -1106,6 +1127,36 @@ pub(crate) mod tests {
             weak.upgrade().is_none(),
             "a builtin tool keeps the registry that holds it alive"
         );
+    }
+
+    /// The handlers cron, the API server, one-shot, ACP and command-line runs share.
+    #[test]
+    fn registered_command_tools_refuse_text_that_needs_approval() {
+        crate::test_env::without_approval_env(|| {
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            let registry = ToolRegistry::new();
+            register_builtin_tools(
+                &registry,
+                Arc::new(MockTerminalBackend),
+                Arc::new(MockSkillProvider),
+            );
+            let confirm = "chmod 777 no-such-fixture";
+            let calls = [
+                ("terminal", serde_json::json!({"command": confirm})),
+                (
+                    "process",
+                    serde_json::json!({"action": "submit", "session_id": "p1", "data": confirm}),
+                ),
+            ];
+            for (tool, params) in calls {
+                registry.reset_circuit_breaker();
+                let output = runtime.block_on(registry.dispatch_async(tool, params.clone()));
+                assert!(
+                    output.contains("Silence is not consent"),
+                    "{tool} {params}: {output}"
+                );
+            }
+        });
     }
 
     fn registered_names() -> Vec<String> {
