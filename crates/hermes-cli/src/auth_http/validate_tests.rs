@@ -41,13 +41,29 @@ fn local_override_accepts_any_host_but_an_ipv6_link_local_address() {
         assert_eq!(endpoint.host_str(), host, "{raw}");
         assert_eq!(endpoint.is_loopback(), loopback, "{raw}");
     }
-    for raw in ["http://[fe80::1]:8000/v1", "http://[febf::1]:8000/v1"] {
+    for raw in [
+        "http://[fe80::1]:8000/v1",
+        "http://[febf::1]:8000/v1",
+        "http://169.254.169.254/v1",
+        "http://[::ffff:169.254.169.254]/v1",
+        "http://[fd00:ec2::254]/v1",
+    ] {
         assert_eq!(
             validate_local_override_url(raw).unwrap_err(),
             AuthHttpError::InvalidUrl("host not allowed for a local provider"),
             "{raw}"
         );
     }
+    assert!(validate_local_catalog_url("http://box.local:11434/v1").is_ok());
+    for raw in ["http://.local:11434/v1", "http://.local.:11434/v1"] {
+        assert!(validate_local_catalog_url(raw).is_err(), "{raw}");
+    }
+    let pinned: std::net::SocketAddr = "203.0.113.10:8000".parse().unwrap();
+    let base = validate_local_override_url("http://gpu-box:8000/v1")
+        .unwrap()
+        .with_pinned_addrs(vec![pinned]);
+    let joined = join_endpoint_path(&base, "/models", &[("output_modalities", "all")]).unwrap();
+    assert_eq!(joined.pinned_addrs(), &[pinned]);
 }
 
 #[test]

@@ -187,13 +187,19 @@ fn build_client(
         .user_agent(policy.user_agent);
     if endpoint.is_loopback() || !endpoint.is_https() {
         builder = builder.no_proxy();
-        if let Some(port) = endpoint.pinned_localhost_port() {
-            let addrs = [
-                SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
-                SocketAddr::from((Ipv6Addr::LOCALHOST, port)),
-            ];
-            builder = builder.resolve_to_addrs(endpoint.host_str(), &addrs);
-        }
+    }
+    #[cfg(test)]
+    let has_custom_dns = policy.test_hooks.dns_resolver.is_some();
+    #[cfg(not(test))]
+    let has_custom_dns = false;
+    if !has_custom_dns && !endpoint.pinned_addrs().is_empty() {
+        builder = builder.resolve_to_addrs(endpoint.host_str(), endpoint.pinned_addrs());
+    } else if let Some(port) = endpoint.pinned_localhost_port() {
+        let addrs = [
+            SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+            SocketAddr::from((Ipv6Addr::LOCALHOST, port)),
+        ];
+        builder = builder.resolve_to_addrs(endpoint.host_str(), &addrs);
     }
     #[cfg(test)]
     if policy.test_hooks.disable_proxy {

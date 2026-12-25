@@ -1,5 +1,5 @@
 use std::fmt;
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use reqwest::Url;
 
@@ -11,6 +11,7 @@ pub struct ValidatedHttpEndpoint {
     url: Url,
     loopback: bool,
     pin_localhost: Option<u16>,
+    pinned_addrs: Vec<SocketAddr>,
 }
 
 impl fmt::Debug for ValidatedHttpEndpoint {
@@ -38,8 +39,17 @@ impl ValidatedHttpEndpoint {
         self.loopback
     }
 
-    pub(super) fn pinned_localhost_port(&self) -> Option<u16> {
+    pub(crate) fn pinned_localhost_port(&self) -> Option<u16> {
         self.pin_localhost
+    }
+
+    pub(crate) fn with_pinned_addrs(mut self, addrs: Vec<SocketAddr>) -> Self {
+        self.pinned_addrs = addrs;
+        self
+    }
+
+    pub(crate) fn pinned_addrs(&self) -> &[SocketAddr] {
+        &self.pinned_addrs
     }
 
     pub fn host_str(&self) -> &str {
@@ -175,11 +185,17 @@ pub(crate) fn validate_local_override_url(
 }
 
 fn local_override_host(_raw: &str, host: &str) -> Option<bool> {
-    let link_local = host
-        .trim_matches(['[', ']'])
-        .parse::<Ipv6Addr>()
-        .is_ok_and(|ip| ip.is_unicast_link_local());
-    (!link_local).then(|| local_catalog_host(host, host) == Some(true))
+    let bare = host.trim_matches(['[', ']']);
+    let blocked = match bare.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) => ip.is_link_local(),
+        Ok(std::net::IpAddr::V6(ip)) => {
+            ip.is_unicast_link_local()
+                || METADATA_IPV6.contains(&ip)
+                || ip.to_ipv4().is_some_and(|v4| v4.is_link_local())
+        }
+        Err(_) => false,
+    };
+    (!blocked).then(|| local_catalog_host(host, host) == Some(true))
 }
 
 fn local_catalog_host(raw: &str, host: &str) -> Option<bool> {
@@ -207,7 +223,13 @@ fn local_catalog_host(raw: &str, host: &str) -> Option<bool> {
         }
         Err(_) if host == "localhost." => Some(true),
         Err(_) if matches!(host, "ollama" | "host.docker.internal") => Some(false),
-        Err(_) if host.trim_end_matches('.').ends_with(".local") && !host.contains("..") => {
+        Err(_)
+            if host
+                .trim_end_matches('.')
+                .strip_suffix(".local")
+                .is_some_and(|prefix| !prefix.is_empty())
+                && !host.contains("..") =>
+        {
             Some(false)
         }
         _ => None,
@@ -264,6 +286,7 @@ fn validate_endpoint(
             url,
             loopback,
             pin_localhost,
+            pinned_addrs: Vec::new(),
         });
     }
     let (loopback, pin_localhost) = classify_canonical_host(raw_host, parsed_host, port)?;
@@ -274,6 +297,7 @@ fn validate_endpoint(
         url,
         loopback,
         pin_localhost,
+        pinned_addrs: Vec::new(),
     })
 }
 
@@ -335,6 +359,7 @@ pub fn join_endpoint_path(
         url,
         loopback: base.loopback,
         pin_localhost: base.pin_localhost,
+        pinned_addrs: base.pinned_addrs.clone(),
     })
 }
 

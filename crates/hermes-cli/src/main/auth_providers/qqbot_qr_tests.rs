@@ -317,11 +317,9 @@ fn qqbot_config_readers_preserve_malformed_whitespace_for_validation() {
     assert!(qqbot_join_https_url("q.qq.com", &poll).is_err());
 
     std::env::set_var("QQ_PORTAL_HOST", " q.qq.com ");
-    let _inner_restore = QqEnvRestore::clear(&["QQ_PORTAL_HOST"]);
-    assert_eq!(
-        qqbot_portal_host_from_disk(&hermes_config::GatewayConfig::default()),
-        "q.qq.com"
-    );
+    let env_host = qqbot_portal_host_from_disk(&hermes_config::GatewayConfig::default());
+    assert_eq!(env_host, " q.qq.com ");
+    assert!(qqbot_join_https_url(&env_host, "/create").is_err());
 }
 
 #[tokio::test]

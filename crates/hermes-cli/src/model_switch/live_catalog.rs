@@ -310,19 +310,43 @@ fn openai_compatible_models_endpoint(
 async fn local_override_models_endpoint(
     base_url: &str,
 ) -> Result<crate::auth_http::ValidatedHttpEndpoint, crate::auth_http::AuthHttpError> {
+    const BLOCKED_MSG: &str = "cloud metadata or link-local host, or its lookup timed out";
     let base = crate::auth_http::validate_local_override_url(base_url)?;
-    let url = base_url.to_owned();
-    // A name can resolve to a blocked address, and the lookup blocks its thread.
-    let lookup = tokio::task::spawn_blocking(move || {
-        hermes_tools::tools::url_safety::is_always_blocked_url(&url)
-    });
-    let blocked = tokio::time::timeout(live_catalog_http_policy().connect_timeout, lookup).await;
-    if !matches!(blocked, Ok(Ok(false))) {
-        return Err(crate::auth_http::AuthHttpError::InvalidUrl(
-            "cloud metadata or link-local host, or its lookup timed out",
-        ));
+    let host = base.host_str().trim_matches(['[', ']']);
+    let lower = host.trim_end_matches('.').to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "metadata.google.internal" | "metadata.goog" | "metadata.internal"
+    ) {
+        return Err(crate::auth_http::AuthHttpError::InvalidUrl(BLOCKED_MSG));
     }
-    crate::auth_http::join_endpoint_path(&base, "/models", &[("output_modalities", "all")])
+    let pinned = if host.parse::<std::net::IpAddr>().is_ok()
+        || base.pinned_localhost_port().is_some()
+    {
+        if hermes_tools::tools::url_safety::is_always_blocked_url(base_url) {
+            return Err(crate::auth_http::AuthHttpError::InvalidUrl(BLOCKED_MSG));
+        }
+        Vec::new()
+    } else {
+        let port = base.port_or_known_default();
+        let lookup = tokio::net::lookup_host((host, port));
+        let addrs: Vec<std::net::SocketAddr> =
+            match tokio::time::timeout(live_catalog_http_policy().connect_timeout, lookup).await {
+                Ok(Ok(iter)) => iter.collect(),
+                _ => return Err(crate::auth_http::AuthHttpError::InvalidUrl(BLOCKED_MSG)),
+            };
+        if addrs.is_empty()
+            || addrs.iter().any(|addr| {
+                hermes_tools::tools::url_safety::is_always_blocked_url(&format!("http://{addr}"))
+            })
+        {
+            return Err(crate::auth_http::AuthHttpError::InvalidUrl(BLOCKED_MSG));
+        }
+        addrs
+    };
+    let endpoint =
+        crate::auth_http::join_endpoint_path(&base, "/models", &[("output_modalities", "all")])?;
+    Ok(endpoint.with_pinned_addrs(pinned))
 }
 
 /// Why live discovery refused a local provider's base URL. Names the setting
