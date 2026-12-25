@@ -31,6 +31,9 @@ use serde_json::Value;
 /// common string would break ordinary text more often than it caught a leak.
 const MIN_SECRET_CHARS: usize = 8;
 
+/// A shorter start of a key may be its public prefix, such as `sk-proj-`, or an ordinary word.
+const MIN_KEY_START_LEN: usize = 16;
+
 /// A value of only letters must be at least this long: a word such as
 /// `required` or `disabled` under a credential-named key is a setting.
 const MIN_LETTERS_ONLY_CHARS: usize = 16;
@@ -325,10 +328,197 @@ pub fn mask(text: &str) -> Cow<'_, str> {
     masked
 }
 
+fn form_prefix_match_len(text: &[u8], form: &str, pct_ci: bool) -> usize {
+    let fb = form.as_bytes();
+    let mut pct_left: u8 = 0;
+    let mut matched = 0;
+    for (&tb, &want) in text.iter().zip(fb.iter()) {
+        let ok = if pct_ci && want == b'%' {
+            pct_left = 2;
+            tb == b'%'
+        } else if pct_left > 0 {
+            pct_left -= 1;
+            tb.eq_ignore_ascii_case(&want)
+        } else {
+            tb == want
+        };
+        if !ok {
+            break;
+        }
+        matched += 1;
+    }
+    form.floor_char_boundary(matched)
+}
+
+fn collect_form_spans(text: &str, form: &str, pct_ci: bool, spans: &mut Vec<(usize, usize)>) {
+    let min_end = form.ceil_char_boundary(MIN_KEY_START_LEN.min(form.len()));
+    let first = form.as_bytes()[0];
+    let bytes = text.as_bytes();
+    for (pos, _) in text.char_indices() {
+        if bytes[pos] != first {
+            continue;
+        }
+        let matched = form_prefix_match_len(&bytes[pos..], form, pct_ci);
+        if matched >= min_end {
+            spans.push((pos, pos + matched));
+        }
+    }
+}
+
+fn mask_spans(text: &str, mut spans: Vec<(usize, usize)>) -> String {
+    spans.sort_unstable();
+    let mut iter = spans.into_iter();
+    let Some((mut cur_start, mut cur_end)) = iter.next() else {
+        return text.to_string();
+    };
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0;
+    for (start, end) in iter {
+        if start < cur_end {
+            cur_end = cur_end.max(end);
+        } else {
+            out.push_str(&text[cursor..cur_start]);
+            out.push_str(MASK);
+            cursor = cur_end;
+            (cur_start, cur_end) = (start, end);
+        }
+    }
+    out.push_str(&text[cursor..cur_start]);
+    out.push_str(MASK);
+    out.push_str(&text[cur_end..]);
+    out
+}
+
+/// As [`mask`], and with `key` masked too, also where JSON escapes its slashes or an address
+/// percent-encodes it (hex digits matched without case): whole, or its start where `text` was cut
+/// off inside it. A start shorter than [`MIN_KEY_START_LEN`] bytes is left, as is a `key` too
+/// short or plain to be a secret.
+#[must_use]
+pub fn mask_with(text: &str, key: &str) -> String {
+    let mut spans = Vec::new();
+    for (_, value) in known() {
+        for (start, _) in text.match_indices(value.as_str()) {
+            spans.push((start, start + value.len()));
+        }
+    }
+    let key = key.trim();
+    if is_secret_value(key, true) {
+        collect_form_spans(text, key, false, &mut spans);
+        let escaped = key.replace('/', "\\/");
+        if escaped != key {
+            collect_form_spans(text, &escaped, false, &mut spans);
+        }
+        let encoded: String = url::form_urlencoded::byte_serialize(key.as_bytes()).collect();
+        if encoded != key {
+            collect_form_spans(text, &encoded, true, &mut spans);
+        }
+    }
+    mask_spans(text, spans)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_sent_key_is_masked_whole_or_cut_and_a_plain_one_is_not() {
+        let key = " made-up-grebe-é-51 ";
+        for (text, masked) in [
+            ("key made-up-grebe-é-51 refused", "key *** refused"),
+            ("key made-up-grebe-é", "key ***"),
+            ("key made-up-grebe-é... refused", "key ***... refused"),
+            ("key made-up-grebe-", "key made-up-grebe-"),
+        ] {
+            assert_eq!(mask_with(text, key), masked);
+        }
+        assert_eq!(
+            mask_with("a made-up-16-chars b", "made-up-16-chars-51"),
+            "a *** b"
+        );
+        assert_eq!(mask_with("a made-up-9 b", "made-up-9"), "a *** b");
+        assert_eq!(
+            mask_with("keys start with sk-proj-", "sk-proj-madeup5150"),
+            "keys start with sk-proj-"
+        );
+        assert_eq!(mask_with("a dummy-key b", "dummy-key"), "a dummy-key b");
+        assert_eq!(mask_with("a k b", "k"), "a k b");
+
+        register("tern.api_key", "made-up-registered-tern-12");
+        assert_eq!(mask_with("a made-up-registered-tern-12 b", ""), "a *** b");
+    }
+
+    #[test]
+    fn a_sent_key_is_masked_where_a_reply_escapes_it() {
+        let key = "made-up-plovers-long/51+50/tail-4242=";
+        for (text, masked) in [
+            (
+                r"key made-up-plovers-long\/51+50\/tail-4242= here",
+                "key *** here",
+            ),
+            (
+                "key=made-up-plovers-long%2F51%2B50%2Ftail-4242%3D&a=b",
+                "key=***&a=b",
+            ),
+            (
+                "key made-up-plovers-long/51+50/tail-4242= here",
+                "key *** here",
+            ),
+            (r"key made-up-plovers-long\/51", "key ***"),
+        ] {
+            assert_eq!(mask_with(text, key), masked);
+        }
+    }
+
+    #[test]
+    fn mask_with_merges_overlapping_spans_and_matches_percent_escape_hex_case() {
+        let key = "sk-a/b-long-secret-123456=";
+        for text in [
+            "bad sk-a%2Fb-long-secret-123456%3D",
+            "bad sk-a%2fb-long-secret-123456%3d",
+            "bad sk-a%2fb-long-secret-123456%3D",
+        ] {
+            assert_eq!(mask_with(text, key), "bad ***", "{text}");
+        }
+        assert_eq!(
+            mask_with("bad sk-a%2fB-long-secret-123456=", key),
+            "bad sk-a%2fB-long-secret-123456="
+        );
+        assert_eq!(
+            mask_with("bad made-up-pct%2F-key-51", "made-up-pct%2f-key-51"),
+            "bad made-up-pct%2F-key-51"
+        );
+        assert_eq!(
+            mask_with("made-up-grebe-è-51", "made-up-grebe-é-51"),
+            "made-up-grebe-è-51"
+        );
+        assert_eq!(mask_with("made-up-9", "made-up-9"), "***");
+
+        register("prefix.api_key", "made-up-prefix-99");
+        assert_eq!(
+            mask_with(
+                "key made-up-prefix-99-tail-42 refused",
+                "made-up-prefix-99-tail-42"
+            ),
+            "key *** refused"
+        );
+        register("outer.api_key", "outer-made-up-inner-88-end");
+        assert_eq!(
+            mask_with("key outer-made-up-inner-88-end refused", "made-up-inner-88"),
+            "key *** refused"
+        );
+        assert_eq!(
+            mask_with("made-up-prefix-99made-up-other-77", "made-up-other-77"),
+            "******"
+        );
+        assert_eq!(
+            mask_with(
+                "a made-up-prefix-99 b made-up-other-77 c",
+                "made-up-other-77"
+            ),
+            "a *** b *** c"
+        );
+    }
 
     #[test]
     fn credential_names_are_recognised_and_locations_are_not() {

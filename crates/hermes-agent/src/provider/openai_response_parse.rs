@@ -274,6 +274,14 @@ fn parse_openai_response(json: &Value, joins: bool) -> Result<LlmResponse, Agent
     })
 }
 
+/// `error` with the key the request sent masked, since a reply can quote it.
+fn mask_key_in_error(mut error: AgentError, api_key: &str) -> AgentError {
+    if let AgentError::LlmApi(text) = &mut error {
+        *text = mask_with(text, api_key);
+    }
+    error
+}
+
 fn summarize_openai_response_shape(json: &Value) -> String {
     fn truncate_chars(value: &str, max_chars: usize) -> String {
         if value.chars().count() <= max_chars {
