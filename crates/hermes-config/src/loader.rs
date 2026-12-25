@@ -1258,16 +1258,14 @@ fn apply_non_null_dacl<T>(
 }
 
 fn is_cross_device_rename_error(err: &std::io::Error) -> bool {
-    let code = err.raw_os_error();
-    #[cfg(unix)]
-    if code == Some(18) {
-        return true;
-    }
-    #[cfg(windows)]
-    if code == Some(17) {
-        return true;
-    }
-    false
+    const CROSS_DEVICE: Option<i32> = if cfg!(unix) {
+        Some(18)
+    } else if cfg!(windows) {
+        Some(17)
+    } else {
+        None
+    };
+    CROSS_DEVICE.is_some_and(|code| err.raw_os_error() == Some(code))
 }
 
 #[cfg(unix)]
