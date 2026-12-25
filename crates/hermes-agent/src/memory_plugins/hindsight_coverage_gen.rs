@@ -126,7 +126,6 @@ fn profile_configuration_and_local_availability() {
         let plugin = HindsightPlugin::default();
         assert!(plugin.is_available());
 
-        #[cfg(unix)]
         assert_eq!(plugin.backup_paths(), vec![home.join(".hindsight")]);
 
         let profile = home.join("profile");

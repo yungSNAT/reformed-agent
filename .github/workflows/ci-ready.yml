@@ -391,6 +391,8 @@ jobs:
                 'credential_guard::tests::write_deny_matches_upstream_sensitive_paths',
                 'credential_guard::tests::write_deny_judges_the_path_after_folding_dots_and_separators',
                 'credential_guard::tests::write_deny_expands_tilde_as_the_local_backend_does',
+                'credential_guard::tests::write_deny_protects_the_selected_home_and_the_profile_folder',
+                'credential_guard::tests::a_selected_home_that_cannot_be_inventoried_protects_everything',
                 'credential_guard::tests::write_deny_judges_relative_paths_from_the_terminal_directory',
                 'tools::file::read_guard_tests::unc_tests::check_read_path_access_rejects_nt_and_remote_unc_before_mapping_and_maps_loopback',
                 'git_hook_approval::',
@@ -405,7 +407,14 @@ jobs:
                 'backends::file::tests::concurrent_patches_on_one_file_all_apply',
                 'backends::file::v4a_apply::tests::',
                 'backends::browser::coverage_gen::browser_environment_cases',
-                'tools::ultra_features::tests::concurrent_hash_edits_on_one_file_all_apply'
+                'tools::ultra_features::tests::concurrent_hash_edits_on_one_file_all_apply',
+                'tools::ultra_features::coverage_gen::home_resources_follow_userprofile_when_home_is_unset',
+                'tools::auth_snapshot::tests::discovery_follows_userprofile_when_home_is_empty',
+                'backends::spotify::tests::auth_stores_follow_userprofile_when_home_is_empty',
+                'backends::video_gen::coverage_gen::the_home_follows_userprofile_when_home_is_empty',
+                'tools::ultra_features::tests::codex_memories_resolve_under_userprofile_when_home_is_unset',
+                'tools::skill_commands::tests::default_roots_follow_userprofile_when_home_is_empty',
+                'the_real_home_follows_userprofile_when_home_is_empty'
               )
             },
             @{
@@ -415,6 +424,7 @@ jobs:
                 'test_script_path_is_the_checked_path_without_the_verbatim_prefix',
                 'catalog_seed_lists_pending_and_is_idempotent',
                 'two_schedulers_observe_pauses_removals_edits_and_one_shot_completion',
+                'tilde_workdir_skips_an_empty_home_and_follows_userprofile',
                 'lifecycle_guard::'
               )
             },
@@ -433,7 +443,10 @@ jobs:
                 'hooks::exec_guard_tests::run_bounded_command_captures_stdin_stdout_and_stderr',
                 'hooks::exec_guard_tests::run_bounded_command_kills_child_on_timeout_and_on_spawn_error',
                 'hooks::exec_guard_tests::run_bounded_command_returns_when_leader_exits_with_detached_background_descendant',
-                'hooks::exec_guard_tests::run_bounded_command_kills_child_when_future_is_dropped'
+                'hooks::exec_guard_tests::run_bounded_command_kills_child_when_future_is_dropped',
+                'media::tests::media_delivery_blocks_credentials_in_both_homes',
+                'media::tests::media_delivery_keeps_a_denied_home_the_environment_does_not_name',
+                'media::coverage_gen::environment_overrides_are_parsed_in_an_isolated_process'
               )
             },
             @{
@@ -446,6 +459,8 @@ jobs:
                 'absent_streams_are_skipped_and_an_unusable_one_is_reported',
                 'windows_local_mode_off_',
                 'isolated_test_profile',
+                'discover_setup_env_sources_orders_the_isolated_legacy_profiles',
+                'legacy_history_is_found_under_userprofile_when_home_is_empty',
                 'debug_redaction'
               )
             },
@@ -460,6 +475,7 @@ jobs:
                 'read_valid_nous_auth_state_ignores_malformed_fallback_store',
                 'cli_backup_import_round_trips_openviking_external_state',
                 'backup_external_restore::',
+                'attachments_root_honors_env_override_with_tilde',
                 'windows_profiles_reject_invalid_names_and_existing_destinations',
                 'windows_migration_resolves_local_app_data_and_fallback',
                 'windows_prompt_uses_notepad_without_editor_overrides',
@@ -518,6 +534,7 @@ jobs:
               pkg = 'hermes-agent'
               filters = @(
                 'context_files',
+                'coding_context::homes::tests::',
                 'plugin_provenance',
                 'context_references::tests::',
                 'explicit_state::io::unit_tests::',
@@ -525,6 +542,8 @@ jobs:
                 'memory_plugins::honcho::coverage_gen::persist_oauth_replaces_non_object_hosts',
                 'memory_plugins::honcho::coverage_gen::config_refresh_lock_acquires_and_fails_gracefully',
                 'memory_plugins::honcho::config_refresh_lock_handles_parentless_invalid_path',
+                'memory_plugins::account_home_tests::',
+                'memory_plugins::openviking::tests::expanduser_resolves_the_home_directory_prefix',
                 'memory_plugins::tests::',
                 'sub_agent_orchestrator::recovery::attempts::tests::'
               )
