@@ -660,7 +660,9 @@ fn refuse_charges_only_uncertain_errors_and_estimate_counts_reasoning_and_tool_c
         (AgentError::Timeout("timed out".into()), true),
         (AgentError::Interrupted { message: None }, true),
     ] {
-        let (agent, _, home) = capped_haiku_agent(1.0);
+        let (mut agent, _, home) = capped_haiku_agent(1.0);
+        agent.config.session_id = Some("fixture".into());
+        let agent = agent.with_session_budget_root(home.path().into());
         let msgs = [Message::user("a".repeat(4_000))];
         let mut reservation = agent
             .begin_budget_request("anthropic:claude-haiku-5-5", &msgs, &[])
