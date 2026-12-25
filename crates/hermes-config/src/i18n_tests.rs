@@ -43,7 +43,7 @@ impl std::io::Write for Logs {
 }
 
 /// `run`'s result and the warnings it logged on this thread.
-fn with_logs<R>(run: impl FnOnce() -> R) -> (R, String) {
+pub(crate) fn with_logs<R>(run: impl FnOnce() -> R) -> (R, String) {
     let logs = Logs::default();
     let writer = logs.clone();
     let subscriber = tracing_subscriber::fmt()
