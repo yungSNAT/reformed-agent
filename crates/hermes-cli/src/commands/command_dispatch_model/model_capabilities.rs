@@ -525,8 +525,9 @@ async fn guard_provider_model_selection_for_config(
         return Ok((provider_model.to_string(), None));
     }
     let Some(candidate) = resolve_catalog_model_candidate(&requested, &catalog) else {
+        let refusal = refused_base_url_note(&provider, config).await;
         return Err(AgentError::Config(format!(
-            "Model '{}' is not available for provider '{}'. Close matches: (none). Use `/model {}` to pick a valid catalog entry.",
+            "Model '{}' is not available for provider '{}'. Close matches: (none). Use `/model {}` to pick a valid catalog entry.{refusal}",
             model_id.trim(),
             provider,
             provider,
@@ -536,13 +537,23 @@ async fn guard_provider_model_selection_for_config(
     if guarded.eq_ignore_ascii_case(provider_model) {
         return Ok((provider_model.to_string(), None));
     }
+    let refusal = refused_base_url_note(&provider, config).await;
     Ok((
         guarded.clone(),
         Some(format!(
-            "Model catalog guard remapped `{}` -> `{}` based on provider catalog.",
+            "Model catalog guard remapped `{}` -> `{}` based on provider catalog.{refusal}",
             provider_model, guarded
         )),
     ))
+}
+
+/// A refused local URL leaves only the bundled models in the catalogue, so the
+/// user needs the reason when their own model is missing from it.
+async fn refused_base_url_note(provider: &str, config: &GatewayConfig) -> String {
+    local_base_url_refusal(provider, config)
+        .await
+        .map(|reason| format!(" {reason}"))
+        .unwrap_or_default()
 }
 
 fn normalize_model_target_for_providers<S: AsRef<str>>(
@@ -891,6 +902,36 @@ mod model_capabilities_extra_cov_tests {
                 Some(v) => std::env::set_var(self.key, v),
                 None => std::env::remove_var(self.key),
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn guard_names_a_refused_local_base_url_without_its_password() {
+        let _lock = crate::test_env_lock::lock_async().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let _home = EnvGuard::set("HERMES_HOME", tmp.path());
+        let _guard = EnvGuard::remove("HERMES_MODEL_CATALOG_GUARD");
+        let password = concat!("fixture", "-only");
+        let refused = format!("http://user:{password}@gpu-box:8000/v1");
+        let config = GatewayConfig::default();
+        let reason = " Live model discovery refused VLLM_BASE_URL: \
+                      invalid endpoint URL: forbidden character in authority.";
+        for (base_url, reason) in [(refused.as_str(), reason), ("http://127.0.0.1:9/v1", "")] {
+            let _url = EnvGuard::set("VLLM_BASE_URL", base_url);
+            let rejected = guard_provider_model_selection_for_config("vllm:zzzzz", &config)
+                .await
+                .unwrap_err()
+                .to_string();
+            let ending = format!("catalog entry.{reason}");
+            assert!(rejected.ends_with(&ending), "{rejected}");
+            let (_, note) =
+                guard_provider_model_selection_for_config("vllm:my-served-model", &config)
+                    .await
+                    .unwrap();
+            let remapped = note.unwrap();
+            let ending = format!("provider catalog.{reason}");
+            assert!(remapped.ends_with(&ending), "{remapped}");
+            assert!(!format!("{rejected}{remapped}").contains(password));
         }
     }
 
