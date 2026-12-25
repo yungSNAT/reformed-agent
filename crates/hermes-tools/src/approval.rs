@@ -16,6 +16,9 @@ mod pipe_shell;
 mod saved_mode;
 
 pub use authority_guards::{detect_ship_code_command, detect_windows_dangerous_command};
+pub(crate) use pipe_shell::stdin_code::{
+    is_whole_input, may_be_interactive, reads_password, replays_history, stdin_use, StdinUse,
+};
 pub(crate) use saved_mode::local_yolo_requested;
 pub use saved_mode::{approval_state_from_env, persistent_approval_mode, ApprovalState};
 
@@ -933,6 +936,14 @@ fn hardline_reason(command: &str, sudo_password_configured: bool) -> Option<&'st
     })
 }
 
+/// Whether the commands in `text` can be read; if not, the checks refuse it or ask.
+pub(crate) fn is_readable_shell(text: &str) -> bool {
+    use hermes_core::authority::TargetDescriptor::WinFloorUnparsedCommand;
+    pipe_shell::command_lines::command_lines(text).is_ok()
+        && detect_windows_dangerous_command(text)
+            .is_none_or(|(target, _)| target != WinFloorUnparsedCommand)
+}
+
 fn hardline_text_reason(
     command: &str,
     sudo_password_configured: bool,
@@ -972,49 +983,43 @@ fn hardline_text_reason(
     None
 }
 
-fn detect_dangerous_command_detail(command: &str) -> Option<DangerousCommandFinding> {
+/// Every danger in `command`, once each, as approving one says nothing about the others.
+fn dangerous_command_findings(command: &str) -> Vec<DangerousCommandFinding> {
     // Text the lines cannot read is refused by the hardline check before this one;
     // text they may not fully show asks (`ask`), after the patterns have looked.
     let read = pipe_shell::command_lines::command_lines(command).unwrap_or_default();
-    std::iter::once(command.to_string())
-        .chain(read.lines)
-        .find_map(|text| dangerous_text_finding(&text))
-        .or_else(|| {
-            read.ask.map(|reason| DangerousCommandFinding {
-                pattern_key: reason.to_string(),
-                description: reason.to_string(),
-            })
-        })
-}
-
-fn dangerous_text_finding(command: &str) -> Option<DangerousCommandFinding> {
-    let normalized = collapse_command(command);
-    if delete_without_where(&normalized) {
-        return Some(DangerousCommandFinding {
-            pattern_key: "SQL DELETE without WHERE".to_string(),
-            description: "SQL DELETE without WHERE".to_string(),
-        });
-    }
-    for rule in DANGEROUS_COMMAND_RULES.iter() {
-        if rule.is_match(command, &normalized) {
-            return Some(DangerousCommandFinding {
-                pattern_key: rule.key.to_string(),
-                description: rule.description.to_string(),
+    let mut findings: Vec<DangerousCommandFinding> = Vec::new();
+    let mut add = |key: &str, description: &str| {
+        if !findings.iter().any(|finding| finding.pattern_key == key) {
+            findings.push(DangerousCommandFinding {
+                pattern_key: key.to_string(),
+                description: description.to_string(),
             });
         }
+    };
+    for text in std::iter::once(command.to_string()).chain(read.lines) {
+        let normalized = collapse_command(&text);
+        if delete_without_where(&normalized) {
+            add("SQL DELETE without WHERE", "SQL DELETE without WHERE");
+        }
+        for rule in DANGEROUS_COMMAND_RULES.iter() {
+            if rule.is_match(&text, &normalized) {
+                add(rule.key, rule.description);
+            }
+        }
+        if let Some((target, desc)) = authority_guards::detect_windows_dangerous_command(&text) {
+            add(target.as_str(), desc);
+        }
     }
-    if let Some((target, desc)) = authority_guards::detect_windows_dangerous_command(command) {
-        return Some(DangerousCommandFinding {
-            pattern_key: target.as_str().to_string(),
-            description: desc.to_string(),
-        });
+    if let Some(reason) = read.ask {
+        add(reason, reason);
     }
-    None
+    findings
 }
 
 /// Detect recoverable dangerous commands that require approval.
 pub fn detect_dangerous_command(command: &str) -> Option<DangerousCommandFinding> {
-    detect_dangerous_command_detail(command)
+    dangerous_command_findings(command).into_iter().next()
 }
 
 fn tirith_pattern_key(result: &TirithResult) -> String {
@@ -1192,7 +1197,7 @@ pub fn check_all_command_guards_with_authority(
 
     if let Some(ref auth) = context.authority {
         if auth.is_unattended() {
-            if let Some(finding) = detect_dangerous_command_detail(command) {
+            if let Some(finding) = detect_dangerous_command(command) {
                 let allowed_cron_recoverable = auth.allows_cron_recoverable_approve()
                     && context.cron_session
                     && !context.cron_approval_deny;
@@ -1213,7 +1218,7 @@ pub fn check_all_command_guards_with_authority(
 
     if context.cron_session {
         if context.cron_approval_deny {
-            if let Some(finding) = detect_dangerous_command_detail(command) {
+            if let Some(finding) = detect_dangerous_command(command) {
                 return Ok(CommandGuardResult::blocked(
                     format!(
                         "BLOCKED: Command flagged as dangerous ({}) but cron jobs run without a user present to approve it.",
@@ -1238,7 +1243,7 @@ pub fn check_all_command_guards_with_authority(
             ));
         }
         if context.authority.is_some() {
-            if let Some(finding) = detect_dangerous_command_detail(command) {
+            if let Some(finding) = detect_dangerous_command(command) {
                 return Ok(CommandGuardResult::blocked(
                     format!(
                         "BLOCKED: Interactive execution authority requires an interactive confirmation surface for dangerous command ({}).",
@@ -1281,7 +1286,7 @@ pub fn check_all_command_guards_with_authority(
         }
     }
 
-    if let Some(finding) = detect_dangerous_command_detail(command) {
+    for finding in dangerous_command_findings(command) {
         if !is_approved(&session_key, &finding.pattern_key) {
             warnings.push(GuardWarning {
                 pattern_key: finding.pattern_key,
@@ -1669,6 +1674,60 @@ impl ApprovalManager {
         }
 
         self.evaluate_confirmation_patterns(command)
+    }
+
+    /// As [`Self::check_approval_with_authority`], for text that need not read as shell: each line
+    /// counts as a command, and one that cannot be read asks only if `ask_unread`.
+    pub(crate) fn check_lines_with_authority(
+        &self,
+        text: &str,
+        ask_unread: bool,
+        sudo_password_configured: bool,
+        authority: &hermes_core::authority::ExecutionAuthority,
+    ) -> ApprovalDecision {
+        use hermes_core::authority::{ExecutionOrigin, TargetDescriptor};
+        let cron = authority.origin() == ExecutionOrigin::Cron;
+        let unattended = authority.is_unattended() || cron;
+        let sink = self.decision_sink.as_deref();
+        let mut strictest = ApprovalDecision::Approved;
+        for line in text.lines() {
+            if hardline_text_reason(line, sudo_password_configured, &HARDLINE_STOP_SYSTEM).is_some()
+            {
+                return ApprovalDecision::Denied;
+            }
+            let ship_code = authority_guards::detect_ship_code_command(line)
+                .filter(|(target, _)| {
+                    ask_unread || *target != TargetDescriptor::ShipCodeUnparsedWrapper
+                })
+                .filter(|_| unattended);
+            let windows = detect_windows_dangerous_command(line).filter(|(target, _)| {
+                ask_unread || *target != TargetDescriptor::WinFloorUnparsedCommand
+            });
+            if ship_code.is_none() && windows.is_none() {
+                continue;
+            }
+            if unattended {
+                // Both record the refusal.
+                if ship_code.is_some() {
+                    authority_guards::evaluate_unattended_ship_code(
+                        line,
+                        Some(authority),
+                        cron,
+                        sink,
+                    );
+                } else {
+                    authority_guards::evaluate_unattended_windows_floor(
+                        line,
+                        Some(authority),
+                        cron,
+                        sink,
+                    );
+                }
+                return ApprovalDecision::Denied;
+            }
+            strictest = ApprovalDecision::RequiresConfirmation;
+        }
+        strictest
     }
 
     /// Async version of check_approval (same logic, for trait compatibility).

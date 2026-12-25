@@ -178,6 +178,8 @@ process(action="kill", session_id="proc_abc123")   # Terminate
 process(action="write", session_id="proc_abc123", data="y")  # Send input
 ```
 
+Input to a shell or an interpreter is checked like a `terminal` command and must be whole commands, so use `submit`, which adds the newline. See [Input to shells and interpreters](/user-guide/security#input-to-shells-and-interpreters).
+
 PTY mode (`pty=true`) enables interactive CLI tools like Codex and Claude Code.
 
 ## Sudo Support
