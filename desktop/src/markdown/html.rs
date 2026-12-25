@@ -54,8 +54,12 @@ fn render_block(out: &mut String, block: &MarkdownBlock) {
         MarkdownBlock::CodeBlock { language, code } => {
             render_code_block(out, language.as_deref(), code);
         }
-        MarkdownBlock::List { ordered, items } => {
-            render_list(out, *ordered, items);
+        MarkdownBlock::List {
+            ordered,
+            start,
+            items,
+        } => {
+            render_list(out, *ordered, *start, items);
         }
         MarkdownBlock::Table { headers, rows } => {
             render_table(out, headers, rows);
@@ -76,9 +80,13 @@ fn render_code_block(out: &mut String, language: Option<&str>, code: &str) {
     out.push_str("</code></pre>");
 }
 
-fn render_list(out: &mut String, ordered: bool, items: &[Vec<InlineNode>]) {
+fn render_list(out: &mut String, ordered: bool, start: i32, items: &[Vec<InlineNode>]) {
     let tag = if ordered { "ol" } else { "ul" };
-    let _ = write!(out, "<{tag}>");
+    let _ = write!(out, "<{tag}");
+    if start != 1 {
+        let _ = write!(out, " start=\"{start}\"");
+    }
+    out.push('>');
     for item in items {
         out.push_str("<li>");
         render_inlines(out, item);

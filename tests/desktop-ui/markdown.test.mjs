@@ -16,8 +16,8 @@ test("Markdown builds semantic nodes and displays literal markup as text", async
     ] },
     { kind: "blockquote", children: text("Quote") },
     { kind: "code_block", language: "html", code: "<img>" },
-    { kind: "list", ordered: true, items: [text("First"), text("Next")] },
-    { kind: "list", ordered: false, items: [text("Bullet")] },
+    { kind: "list", ordered: true, start: 3, items: [text("First"), text("Next")] },
+    { kind: "list", ordered: false, start: 1, items: [text("Bullet")] },
     { kind: "table", headers: [text("Column")], rows: [[text("Cell")]] },
     { kind: "thematic_break" },
     { kind: "unsupported", children: text("ignore") },
@@ -34,6 +34,7 @@ test("Markdown builds semantic nodes and displays literal markup as text", async
   assert.equal(content("blockquote p"), "Quote");
   assert.equal(content('pre code[data-language="html"]'), "<img>");
   assert.equal(content("ol li:nth-child(2)"), "Next");
+  assert.equal(pane.querySelector("ol").start, 3);
   assert.equal(content("ul li"), "Bullet");
   assert.equal(content('thead th[scope="col"]'), "Column");
   assert.equal(content("tbody td"), "Cell");

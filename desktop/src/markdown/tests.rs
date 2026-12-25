@@ -120,6 +120,48 @@ fn renders_fenced_code_blocks_lists_and_gfm_tables() {
 }
 
 #[test]
+fn an_ordered_list_keeps_its_first_number() {
+    let steps = "1. Install\n\n2. Configure\n   - Set the port\n3. Start\n   1. Wait\n   2. Check\n4. Use\n5. Stop";
+    let doc = render_markdown(steps);
+    assert_eq!(
+        doc.html,
+        concat!(
+            "<ol><li>Install</li></ol>\n",
+            "<ol start=\"2\"><li>Configure</li></ol>\n",
+            "<ul><li>Set the port</li></ul>\n",
+            "<ol start=\"3\"><li>Start</li></ol>\n",
+            "<ol><li>Wait</li><li>Check</li></ol>\n",
+            "<ol start=\"4\"><li>Use</li><li>Stop</li></ol>"
+        )
+    );
+    assert!(matches!(
+        doc.blocks[1],
+        MarkdownBlock::List {
+            ordered: true,
+            start: 2,
+            ..
+        }
+    ));
+
+    for (source, html) in [
+        ("0. Zero", "<ol start=\"0\"><li>Zero</li></ol>"),
+        (
+            "2147483647. Last",
+            "<ol start=\"2147483647\"><li>Last</li></ol>",
+        ),
+        ("2147483648. Too large", "<p>2147483648. Too large</p>"),
+        (". No number", "<p>. No number</p>"),
+        (
+            "9. Nine\n10. Ten",
+            "<ol start=\"9\"><li>Nine</li><li>Ten</li></ol>",
+        ),
+        ("- a\n  - b", "<ul><li>a</li><li>b</li></ul>"),
+    ] {
+        assert_eq!(render_markdown(source).html, html);
+    }
+}
+
+#[test]
 fn neutralises_xss_raw_html_and_unsafe_markdown_links() {
     let payload = concat!(
         "<script>alert(1)</script> ",

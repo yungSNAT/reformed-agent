@@ -446,6 +446,7 @@ function renderBlock(block) {
     }
     case "list": {
       const list = document.createElement(block.ordered ? "ol" : "ul");
+      if (block.ordered) list.start = block.start;
       for (const item of block.items) {
         const li = document.createElement("li");
         appendInlineNodes(li, item);
