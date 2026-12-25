@@ -88,7 +88,7 @@ fn masked(text: &str) -> String {
 
 /// Stored text as 1 short line: no terminal codes or invisible characters, and no secret that is
 /// known or looks like one. It is masked before it is cut, as half a secret matches nothing.
-fn one_line(text: &str) -> String {
+pub(super) fn one_line(text: &str) -> String {
     if text.len() > MAX_STORED_BYTES {
         return "Too long to show here".into();
     }

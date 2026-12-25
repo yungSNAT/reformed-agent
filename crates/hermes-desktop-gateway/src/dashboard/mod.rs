@@ -25,6 +25,7 @@
 
 mod auth;
 mod jobs;
+mod settings;
 #[cfg(test)]
 mod tests;
 
@@ -418,25 +419,8 @@ async fn not_found(State(dashboard): State<Arc<Dashboard>>) -> Response {
     )
 }
 
-/// Maximum `config.yaml` size the dashboard `/status` page will read (1 MiB).
-const MAX_CONFIG_BYTES: u64 = 1 << 20;
-
-/// What `config.yaml` sets, or why it is not shown: `missing`, `too_large` or `unreadable`.
-fn read_config(home: &Path) -> Result<hermes_config::GatewayConfig, &'static str> {
-    let path = home.join("config.yaml");
-    let meta = match path.metadata() {
-        Ok(meta) if meta.is_file() => meta,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err("missing"),
-        _ => return Err("unreadable"),
-    };
-    if meta.len() > MAX_CONFIG_BYTES {
-        return Err("too_large");
-    }
-    hermes_config::loader::load_existing_user_config_file(&path).map_err(|_| "unreadable")
-}
-
-/// Status: the version, the gateway and what `config.yaml` sets. Nothing secret is read into
-/// the page: no key, token or `.env` value, and no config error text (it can quote the file).
+/// Status: the version, the gateway and what `config.yaml` and `.env` set. No key, token or
+/// unlisted `.env` value is read into the page, and no config error text is shown.
 async fn status_page(State(dashboard): State<Arc<Dashboard>>, headers: HeaderMap) -> Response {
     signed_in_page(dashboard, headers, render_status).await
 }
@@ -459,22 +443,45 @@ async fn signed_in_page(
         .unwrap_or_else(|_| plain(StatusCode::INTERNAL_SERVER_ERROR))
 }
 
+fn enabled_platforms(cfg: &hermes_config::GatewayConfig) -> Vec<&str> {
+    let mut enabled: Vec<&str> = cfg
+        .platforms
+        .iter()
+        .filter(|(_, platform)| platform.enabled)
+        .map(|(name, _)| platform_name(name))
+        .collect();
+    enabled.sort_unstable_by_key(|name| name.to_lowercase());
+    enabled
+}
+
 // The configuration loader and gateway process probe both use synchronous I/O.
 fn render_status(dashboard: &Dashboard) -> Response {
     let gateway = (dashboard.gateway)(&dashboard.home);
-    let config = read_config(&dashboard.home);
-    let (model, platforms) = match &config {
-        Ok(config) => {
-            let mut enabled: Vec<&str> = config
-                .platforms
-                .iter()
-                .filter(|(_, platform)| platform.enabled)
-                .map(|(name, _)| platform_name(name))
-                .collect();
-            enabled.sort_unstable_by_key(|name| name.to_lowercase());
-            (config.model.as_deref(), enabled)
-        }
-        Err(_) => (None, Vec::new()),
+    let config = settings::read_config(&dashboard.home);
+    let managed_active = hermes_config::loader::managed_scope_dir().is_some_and(|dir| {
+        settings::path_may_exist(&dir.join("config.yaml"))
+            || settings::path_may_exist(&dir.join(".env"))
+    });
+    let (platforms, settings_ctx) = match &config {
+        Ok((raw, cfg, config_mtime)) => (
+            enabled_platforms(cfg),
+            settings::status_context(
+                &dashboard.home,
+                raw,
+                cfg,
+                *config_mtime,
+                &gateway,
+                managed_active,
+            ),
+        ),
+        Err(_) => (
+            Vec::new(),
+            context! {
+                settings_hidden => Option::<&str>::None,
+                settings_rows => Vec::<Value>::new(),
+                restart_state => "",
+            },
+        ),
     };
     dashboard.page(
         StatusCode::OK,
@@ -487,8 +494,8 @@ fn render_status(dashboard: &Dashboard) -> Response {
             gateway_checked => gateway.is_ok(),
             gateway_pid => gateway.ok().flatten(),
             config_problem => config.as_ref().err(),
-            model => model,
             platforms => platforms,
+            ..settings_ctx
         },
     )
 }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::dashboard::settings as dash_settings;
 
 #[test]
 fn every_template_is_named_html_so_it_is_escaped() {
@@ -125,8 +126,12 @@ async fn assert_status_page_sorts_platforms() {
         named.body
     );
     assert!(!page.body.contains("could not be read"));
-    assert!(page.body.contains("come from <code>config.yaml</code>"));
-    assert!(page.body.contains("Environment variables can change"));
+    assert!(page
+        .body
+        .contains("The platforms come from <code>config.yaml</code>."));
+    assert!(page.body.contains(
+        "The settings come from <code>config.yaml</code> and the <code>.env</code> file"
+    ));
 }
 
 #[tokio::test]
@@ -136,16 +141,18 @@ async fn the_status_page_shows_the_gateway_and_escapes_what_config_sets() {
 
     let page = status_page("model: [unclosed\n", stopped).await;
     assert_eq!(page.status, 200);
-    assert!(page.body.contains("could not be read"), "{}", page.body);
+    assert!(
+        page.body.contains("could not be read here"),
+        "{}",
+        page.body
+    );
     assert!(!page.body.contains("<dt>Model</dt>"));
     assert!(!page.body.contains("<dt>Platforms enabled</dt>"));
     assert!(page
         .body
         .contains(r#"<p class="note">This page is read-only. Reload it to update.</p>"#));
     let page = status_page("platforms: {}\n", stopped).await;
-    assert!(page
-        .body
-        .contains("<dd>Not set in <code>config.yaml</code></dd>"));
+    assert!(page.body.contains("None named. The gateway uses gpt-5.5."));
     assert!(page
         .body
         .contains("<dd>None in <code>config.yaml</code></dd>"));
@@ -170,7 +177,7 @@ async fn a_missing_config_is_not_shown_as_a_fault() {
     assert!(!page.body.contains("<dt>Model</dt>"));
     // Any other failure to find the file is a fault.
     assert_eq!(
-        read_config(Path::new("bad\0home")).err(),
+        dash_settings::read_config(Path::new("bad\0home")).err(),
         Some("unreadable")
     );
 }
@@ -182,10 +189,13 @@ fn a_config_that_is_not_a_regular_file_is_not_read() {
     let home = tempfile::tempdir().unwrap();
     let config = home.path().join("config.yaml");
     std::fs::write(&config, "").unwrap();
-    assert!(read_config(home.path()).is_ok());
+    assert!(dash_settings::read_config(home.path()).is_ok());
     std::fs::remove_file(&config).unwrap();
     std::os::unix::fs::symlink("/dev/null", config).unwrap();
-    assert_eq!(read_config(home.path()).err(), Some("unreadable"));
+    assert_eq!(
+        dash_settings::read_config(home.path()).err(),
+        Some("unreadable")
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -207,7 +217,7 @@ async fn status_reads_the_exact_config_limit_and_skips_one_extra_byte() {
     let mut config = String::from("model: size-boundary\n# ");
     config.extend(std::iter::repeat_n(
         'x',
-        MAX_CONFIG_BYTES as usize - config.len(),
+        dash_settings::MAX_CONFIG_BYTES as usize - config.len(),
     ));
     let page = status_page(&config, stopped).await;
     assert_eq!(page.status, 200);
@@ -216,7 +226,7 @@ async fn status_reads_the_exact_config_limit_and_skips_one_extra_byte() {
     let page = status_page(&config, stopped).await;
     assert_eq!(page.status, 200);
     assert!(page.body.contains("is larger than 1 MiB"));
-    assert!(!page.body.contains("could not be read"));
+    assert!(!page.body.contains("could not be read here"));
     assert!(!page.body.contains("size-boundary"));
 }
 
@@ -297,7 +307,17 @@ async fn no_page_shows_a_secret_from_config_or_env() {
     let served = Served::start(&config, stopped).await;
     tokio::fs::write(
         served.home.path().join(".env"),
-        format!("OPENAI_API_KEY={CANARY}\nAPI_SERVER_KEY={CANARY}\n"),
+        format!(
+            "OPENAI_API_KEY={CANARY}\n\
+             API_SERVER_KEY={CANARY}\n\
+             {CANARY}=value\n\
+             UNKNOWN_KEY={CANARY}\n\
+             TERMINAL_ENV={CANARY}\n\
+             TERMINAL_BACKEND={CANARY}\n\
+             TERMINAL_TIMEOUT={CANARY}\n\
+             HERMES_MAX_TURNS={CANARY}\n\
+             HERMES_MAX_TURNS_UNLIMITED={CANARY}\n"
+        ),
     )
     .await
     .unwrap();

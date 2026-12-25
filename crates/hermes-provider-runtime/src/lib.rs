@@ -27,6 +27,9 @@ use hermes_core::{AgentError, LlmProvider};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// Model used when neither `config.yaml` nor `HERMES_MODEL` names one.
+pub const DEFAULT_GATEWAY_MODEL: &str = "gpt-5.5";
+
 pub mod handoff_switch;
 pub mod key_verify;
 pub mod routing_policy;
@@ -654,7 +657,7 @@ pub fn select_startup_model_with_policy(
     };
     let requested = requested_model.trim();
     let requested = if requested.is_empty() {
-        "gpt-5.5"
+        DEFAULT_GATEWAY_MODEL
     } else {
         requested
     };
