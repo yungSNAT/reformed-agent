@@ -648,8 +648,8 @@ pub async fn handle_cli_backup(output: Option<String>) -> Result<(), hermes_core
         let mut tar = tar::Builder::new(enc);
         append_home(&mut tar, &hermes_dir)
             .map_err(|e| hermes_core::AgentError::Io(format!("Tar error: {}", e)))?;
-        let home_dir = crate::account_home().unwrap_or_else(|| PathBuf::from("."));
-        let external_files = collect_memory_provider_external_backup_files(&hermes_dir, &home_dir);
+        let homes = crate::account_homes();
+        let external_files = collect_memory_provider_external_backup_files(&hermes_dir, &homes);
         for (file, archive_path) in &external_files {
             tar.append_path_with_name(file, archive_path)
                 .map_err(|e| hermes_core::AgentError::Io(format!("Tar external error: {}", e)))?;
@@ -698,8 +698,8 @@ pub async fn handle_cli_import(path: String) -> Result<(), hermes_core::AgentErr
         })?;
         let dec = flate2::read::GzDecoder::new(file);
         let archive = tar::Archive::new(dec);
-        let home_dir = crate::account_home().unwrap_or_else(|| PathBuf::from("."));
-        restore_backup_archive(archive, &restore_dir, &home_dir)
+        let homes = crate::account_homes();
+        restore_backup_archive(archive, &restore_dir, &homes)
     })
     .await
     .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()))?;
