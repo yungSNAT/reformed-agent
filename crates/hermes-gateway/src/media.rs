@@ -1433,6 +1433,11 @@ mod tests {
             canonicalize_or_absolute_for(win_path, /*windows=*/ false),
             Some(win_path.to_path_buf())
         );
+        let rel = Path::new("relative/file.txt");
+        assert_eq!(
+            canonicalize_or_absolute_for(rel, /*windows=*/ true),
+            Some(std::env::current_dir().unwrap().join(rel))
+        );
     }
 
     #[test]
