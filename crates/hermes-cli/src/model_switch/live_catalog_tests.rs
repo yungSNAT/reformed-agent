@@ -408,3 +408,62 @@ async fn provider_model_ids_for_config_maps_nous_api_to_nous_catalog() {
 
     assert_eq!(models.first().map(String::as_str), Some("nous-live-model"));
 }
+
+#[tokio::test]
+async fn local_override_models_endpoint_pins_resolved_addrs_and_blocks_metadata() {
+    use crate::auth_http::AuthHttpError;
+    use std::net::SocketAddr;
+
+    let localhost = local_override_models_endpoint("http://localhost:11434/v1")
+        .await
+        .unwrap();
+    assert!(localhost.pinned_addrs().is_empty());
+    assert_eq!(localhost.pinned_localhost_port(), Some(11434));
+    let literal = local_override_models_endpoint_with(
+        "http://127.0.0.1:11434/v1",
+        |_, _| async { panic!("IP literal must not trigger DNS lookup") },
+    )
+    .await
+    .unwrap();
+    assert!(literal.pinned_addrs().is_empty());
+
+    assert!(matches!(
+        local_override_models_endpoint("http://nonexistent.invalid:11434/v1").await,
+        Err(AuthHttpError::InvalidUrl(_))
+    ));
+
+    let lan: SocketAddr = "10.0.0.5:11434".parse().unwrap();
+    let pinned = local_override_models_endpoint_with(
+        "http://lan.example:11434/v1",
+        |_host, port| async move {
+            assert_eq!(port, 11434);
+            Ok(vec![lan])
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(pinned.pinned_addrs(), &[lan]);
+
+    assert!(matches!(
+        local_override_models_endpoint_with("http://lan.example:11434/v1", |_, _| async {
+            Ok(Vec::new())
+        })
+        .await,
+        Err(AuthHttpError::InvalidUrl(_))
+    ));
+    let meta: SocketAddr = "169.254.169.254:80".parse().unwrap();
+    assert!(matches!(
+        local_override_models_endpoint_with("http://lan.example:11434/v1", move |_, _| async move {
+            Ok(vec![meta])
+        })
+        .await,
+        Err(AuthHttpError::InvalidUrl(_))
+    ));
+    assert!(matches!(
+        local_override_models_endpoint_with("http://lan.example:11434/v1", |_, _| async {
+            Err(std::io::Error::other("dns fail"))
+        })
+        .await,
+        Err(AuthHttpError::InvalidUrl(_))
+    ));
+}

@@ -310,6 +310,22 @@ fn openai_compatible_models_endpoint(
 async fn local_override_models_endpoint(
     base_url: &str,
 ) -> Result<crate::auth_http::ValidatedHttpEndpoint, crate::auth_http::AuthHttpError> {
+    local_override_models_endpoint_with(base_url, |host, port| async move {
+        tokio::net::lookup_host((host, port))
+            .await
+            .map(Iterator::collect)
+    })
+    .await
+}
+
+async fn local_override_models_endpoint_with<F, Fut>(
+    base_url: &str,
+    lookup_host: F,
+) -> Result<crate::auth_http::ValidatedHttpEndpoint, crate::auth_http::AuthHttpError>
+where
+    F: FnOnce(String, u16) -> Fut,
+    Fut: std::future::Future<Output = std::io::Result<Vec<std::net::SocketAddr>>>,
+{
     const BLOCKED_MSG: &str = "cloud metadata or link-local host, or its lookup timed out";
     let base = crate::auth_http::validate_local_override_url(base_url)?;
     let host = base.host_str().trim_matches(['[', ']']);
@@ -320,30 +336,32 @@ async fn local_override_models_endpoint(
     ) {
         return Err(crate::auth_http::AuthHttpError::InvalidUrl(BLOCKED_MSG));
     }
-    let pinned = if host.parse::<std::net::IpAddr>().is_ok()
-        || base.pinned_localhost_port().is_some()
-    {
-        if hermes_tools::tools::url_safety::is_always_blocked_url(base_url) {
-            return Err(crate::auth_http::AuthHttpError::InvalidUrl(BLOCKED_MSG));
-        }
-        Vec::new()
-    } else {
-        let port = base.port_or_known_default();
-        let lookup = tokio::net::lookup_host((host, port));
-        let addrs: Vec<std::net::SocketAddr> =
-            match tokio::time::timeout(live_catalog_http_policy().connect_timeout, lookup).await {
-                Ok(Ok(iter)) => iter.collect(),
-                _ => return Err(crate::auth_http::AuthHttpError::InvalidUrl(BLOCKED_MSG)),
-            };
-        if addrs.is_empty()
-            || addrs.iter().any(|addr| {
-                hermes_tools::tools::url_safety::is_always_blocked_url(&format!("http://{addr}"))
-            })
-        {
-            return Err(crate::auth_http::AuthHttpError::InvalidUrl(BLOCKED_MSG));
-        }
-        addrs
-    };
+    let pinned =
+        if host.parse::<std::net::IpAddr>().is_ok() || base.pinned_localhost_port().is_some() {
+            if hermes_tools::tools::url_safety::is_always_blocked_url(base_url) {
+                return Err(crate::auth_http::AuthHttpError::InvalidUrl(BLOCKED_MSG));
+            }
+            Vec::new()
+        } else {
+            let port = base.port_or_known_default();
+            let lookup = lookup_host(host.to_string(), port);
+            let addrs =
+                match tokio::time::timeout(live_catalog_http_policy().connect_timeout, lookup).await
+                {
+                    Ok(Ok(addrs)) => addrs,
+                    _ => return Err(crate::auth_http::AuthHttpError::InvalidUrl(BLOCKED_MSG)),
+                };
+            if addrs.is_empty()
+                || addrs.iter().any(|addr| {
+                    hermes_tools::tools::url_safety::is_always_blocked_url(&format!(
+                        "http://{addr}"
+                    ))
+                })
+            {
+                return Err(crate::auth_http::AuthHttpError::InvalidUrl(BLOCKED_MSG));
+            }
+            addrs
+        };
     let endpoint =
         crate::auth_http::join_endpoint_path(&base, "/models", &[("output_modalities", "all")])?;
     Ok(endpoint.with_pinned_addrs(pinned))
