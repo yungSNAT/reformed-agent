@@ -20,7 +20,8 @@ mod tests;
 
 /// One lower-case `owner/repo` a line, after a comment header.
 const REVOKED_REPOS: &str = include_str!("revoked_repos.txt");
-const MAX_INSTALL_RECORD_BYTES: usize = 16 * 1024 * 1024;
+/// 16 MiB cap on the install record read from disk.
+const MAX_INSTALL_RECORD_BYTES: usize = 16_777_216;
 
 /// What can come before `owner/repo` in an address or a recorded source.
 const REPO_PREFIXES: &[&str] = &[
@@ -45,21 +46,23 @@ const REPO_PREFIXES: &[&str] = &[
 const SLUG_SOURCES: &[&str] = &["official", "lobehub", "clawhub", "browse-sh"];
 
 fn decode_percent(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
-                if let Ok(byte) = u8::from_str_radix(hex, 16) {
+    let mut rest = input.as_bytes();
+    let mut out = Vec::with_capacity(rest.len());
+    while let Some((&first, tail)) = rest.split_first() {
+        if first == b'%' {
+            if let Some(hex_bytes) = tail.get(..2) {
+                if let Some(byte) = std::str::from_utf8(hex_bytes)
+                    .ok()
+                    .and_then(|hex| u8::from_str_radix(hex, 16).ok())
+                {
                     out.push(byte);
-                    i += 3;
+                    rest = &tail[2..];
                     continue;
                 }
             }
         }
-        out.push(bytes[i]);
-        i += 1;
+        out.push(first);
+        rest = tail;
     }
     String::from_utf8_lossy(&out).into_owned()
 }

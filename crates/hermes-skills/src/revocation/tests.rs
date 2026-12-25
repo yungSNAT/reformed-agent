@@ -33,6 +33,14 @@ fn entry(name: &str, install_path: &str, repo: &str) -> Value {
 }
 
 #[test]
+fn decode_percent_handles_truncated_and_exact_sequences() {
+    assert_eq!(decode_percent("%4"), "%4");
+    assert_eq!(decode_percent("%41"), "A");
+    assert_eq!(decode_percent("abcd%2f"), "abcd/");
+    assert_eq!(decode_percent("%zz"), "%zz");
+}
+
+#[test]
 fn the_shipped_list_is_sorted_lower_case_and_unique() {
     let repos: Vec<&str> = REVOKED_REPOS
         .lines()
