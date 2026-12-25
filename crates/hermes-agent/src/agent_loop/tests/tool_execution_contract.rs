@@ -388,6 +388,208 @@ fn tool_dispatch_accounts_for_errors_and_keeps_valid_results() {
     assert_eq!(errors[0].error, results[0].content);
 }
 
+/// A stop ends the batch: a call that has not started never runs.
+#[tokio::test]
+async fn a_stop_skips_the_calls_that_have_not_started() {
+    let interrupt = crate::interrupt::InterruptController::new();
+    let stop = interrupt.clone();
+    let mut registry = ToolRegistry::new();
+    registry.register(
+        "fixture_stop",
+        ToolSchema::new("fixture_stop", "Test tool", JsonSchema::new("object")),
+        Arc::new(move |_args| {
+            stop.interrupt(None);
+            Ok("ran".into())
+        }),
+    );
+    let mut config = AgentConfig {
+        isolated: true,
+        skip_memory: true,
+        skip_context_files: true,
+        ..Default::default()
+    };
+    let home = isolate_route_learning_home(&mut config);
+    let agent = AgentLoop::with_interrupt(
+        config,
+        Arc::new(registry),
+        Arc::new(DummyProvider),
+        interrupt,
+    );
+    let calls = ["first", "second"].map(|id| ToolCall {
+        id: id.into(),
+        function: hermes_core::FunctionCall {
+            name: "fixture_stop".into(),
+            arguments: "{}".into(),
+        },
+        extra_content: None,
+    });
+    let mut errors = Vec::new();
+    let results = agent
+        .execute_tool_calls(
+            &calls,
+            1,
+            1,
+            &[],
+            false,
+            None,
+            None,
+            usize::MAX,
+            &mut errors,
+        )
+        .await;
+    let results: Vec<_> = results
+        .iter()
+        .map(|r| (r.tool_call_id.as_str(), r.is_error, r.content.as_str()))
+        .collect();
+    assert_eq!(
+        results,
+        [
+            ("first", false, "ran"),
+            ("second", true, "Not run: this turn was stopped first."),
+        ]
+    );
+    assert!(errors.is_empty());
+
+    // The turn is still stopped, so no subagent starts either.
+    let orchestrator = crate::sub_agent_orchestrator::SubAgentOrchestrator::from_parent(
+        &agent,
+        home.path().to_path_buf(),
+    );
+    let agent = agent.with_sub_agent_orchestrator(Arc::new(orchestrator));
+    let delegate = ToolCall {
+        id: "delegate".into(),
+        function: hermes_core::FunctionCall {
+            name: "delegate_task".into(),
+            arguments: r#"{"task":"Summarise the timetable","background":true}"#.into(),
+        },
+        extra_content: None,
+    };
+    let results = agent
+        .execute_tool_calls(
+            &[delegate],
+            1,
+            1,
+            &[],
+            false,
+            None,
+            None,
+            usize::MAX,
+            &mut errors,
+        )
+        .await;
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].content, "Not run: this turn was stopped first.");
+    assert!(errors.is_empty());
+}
+
+/// Asks for `calls`, or stops the run and never answers when there are none.
+struct StopProvider {
+    stop: crate::interrupt::InterruptController,
+    calls: Vec<ToolCall>,
+}
+
+#[async_trait::async_trait]
+impl LlmProvider for StopProvider {
+    async fn chat_completion(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolSchema],
+        _max_tokens: Option<u32>,
+        _temperature: Option<f64>,
+        _model: Option<&str>,
+        _extra_body: Option<&serde_json::Value>,
+    ) -> Result<hermes_core::LlmResponse, AgentError> {
+        if self.calls.is_empty() {
+            self.stop.interrupt(None);
+            return std::future::pending().await;
+        }
+        Ok(hermes_core::LlmResponse {
+            message: Message::assistant_with_tool_calls(None, self.calls.clone()),
+            usage: None,
+            model: "dummy".into(),
+            finish_reason: Some("tool_calls".into()),
+        })
+    }
+
+    fn chat_completion_stream(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolSchema],
+        _max_tokens: Option<u32>,
+        _temperature: Option<f64>,
+        _model: Option<&str>,
+        _extra_body: Option<&serde_json::Value>,
+    ) -> futures::stream::BoxStream<'static, Result<StreamChunk, AgentError>> {
+        futures::stream::empty().boxed()
+    }
+}
+
+/// Runs a turn whose tool stops it.
+async fn stopped_run(calls: Vec<ToolCall>) -> AgentResult {
+    let interrupt = crate::interrupt::InterruptController::new();
+    let stop = interrupt.clone();
+    let mut registry = ToolRegistry::new();
+    registry.register(
+        "fixture_stop",
+        ToolSchema::new("fixture_stop", "Test tool", JsonSchema::new("object")),
+        Arc::new(move |_args| {
+            stop.interrupt(None);
+            Ok("ran".into())
+        }),
+    );
+    let mut config = AgentConfig {
+        isolated: true,
+        skip_memory: true,
+        skip_context_files: true,
+        ..Default::default()
+    };
+    let _home = isolate_route_learning_home(&mut config);
+    let provider = Arc::new(StopProvider {
+        stop: interrupt.clone(),
+        calls,
+    });
+    let agent = AgentLoop::with_interrupt(config, Arc::new(registry), provider, interrupt.clone());
+    let run = agent.run(vec![Message::user("Check the timetable")], None);
+    let result = tokio::time::timeout(std::time::Duration::from_secs(30), run)
+        .await
+        .expect("the stop ends the run")
+        .expect("run");
+    assert!(result.interrupted);
+    assert!(!interrupt.is_interrupted(), "the next turn can run");
+    result
+}
+
+#[tokio::test]
+async fn a_stop_does_not_wait_for_the_model() {
+    let result = stopped_run(Vec::new()).await;
+    assert!(result.messages.iter().all(|m| m.role != MessageRole::Tool));
+}
+
+/// More calls than can run at once, so that the stop skips enough to pass the rollback threshold.
+#[tokio::test]
+async fn a_stop_keeps_the_results_of_the_calls_that_ran() {
+    let calls: Vec<_> = (0..100)
+        .map(|n| ToolCall {
+            id: format!("call-{n}"),
+            function: hermes_core::FunctionCall {
+                name: "fixture_stop".into(),
+                arguments: format!(r#"{{"n":{n}}}"#),
+            },
+            extra_content: None,
+        })
+        .collect();
+    let result = stopped_run(calls).await;
+    let results: Vec<_> = result
+        .messages
+        .iter()
+        .filter(|m| m.role == MessageRole::Tool)
+        .filter_map(|m| m.content.as_deref())
+        .collect();
+    assert_eq!(results.len(), 100, "every call has a result");
+    let skipped = results.iter().filter(|c| c.contains("Not run")).count();
+    assert!((3..100).contains(&skipped), "{skipped} skipped");
+}
+
 /// The kanban tools refuse every call below the top level, so a delegated
 /// child is not offered them, inherited from its parent or not.
 #[test]

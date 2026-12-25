@@ -52,7 +52,10 @@ impl AgentLoop {
         let (results, turn_tool_error_count) = self
             .run_and_record_tool_batch(state, &tool_calls, response, turn_governor_runtime)
             .await;
-        if self.maybe_rollback_after_tool_errors(state, turn_tool_error_count) {
+        // Calls that a stop skipped are not failures to roll back.
+        if !self.interrupt.is_interrupted()
+            && self.maybe_rollback_after_tool_errors(state, turn_tool_error_count)
+        {
             return ToolStepOutcome::Continue;
         }
         self.commit_tool_results_and_guards(
@@ -259,7 +262,7 @@ impl AgentLoop {
         let remaining_budget = self
             .config
             .max_cost_usd
-            .map(|limit| (limit - state.spent_before_run_usd - state.session_cost_usd).max(0.0));
+            .map(|limit| (limit - self.session_spent_usd() - state.session_cost_usd).max(0.0));
         let results = self
             .execute_tool_calls(
                 tool_calls,
@@ -510,7 +513,7 @@ impl AgentLoop {
             usage: state.accumulated_usage.take(),
             interrupted: false,
             reply_cut_off: false,
-            session_cost_usd: Some(state.session_cost_usd),
+            session_cost_usd: Some(state.run_cost_usd(self)),
             session_started_hooks_fired: state.session_started_hooks_fired,
             compressed_transcripts: state.ctx.take_compressed_transcripts(),
         }
