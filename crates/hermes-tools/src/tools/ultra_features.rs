@@ -645,16 +645,28 @@ fn read_skill_resource(name: &str) -> Result<String, ToolError> {
 }
 
 fn read_skill_from(roots: Vec<PathBuf>, name: &str) -> Result<String, ToolError> {
-    for root in roots {
+    let root_refs: Vec<&Path> = roots.iter().map(PathBuf::as_path).collect();
+    let revoked = hermes_skills::RevokedInstalls::read(&root_refs);
+    for root in &roots {
         let direct = root.join(name).join("SKILL.md");
         let found = if direct.is_file() {
             Some(direct)
         } else {
-            find_named_skill(&root, name)
+            find_named_skill(root, name)
         };
         if let Some(skill_md) = found {
-            let revoked = hermes_skills::RevokedInstalls::read(&[&root]);
-            if let Some(refusal) = skill_md.parent().and_then(|dir| revoked.refusal(dir)) {
+            let resolved_parent = fs::canonicalize(&skill_md)
+                .ok()
+                .and_then(|path| path.parent().map(Path::to_path_buf));
+            let refusal = skill_md
+                .parent()
+                .and_then(|dir| revoked.refusal(dir))
+                .or_else(|| {
+                    resolved_parent
+                        .as_deref()
+                        .and_then(|dir| revoked.refusal(dir))
+                });
+            if let Some(refusal) = refusal {
                 return Err(ToolError::ExecutionFailed(refusal.to_string()));
             }
             return fs::read_to_string(skill_md).map_err(io_err("read skill"));

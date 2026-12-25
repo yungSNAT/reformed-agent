@@ -1749,6 +1749,33 @@ mod tests {
         assert_eq!(app.agent.config.session_id.as_deref(), Some("test-session"));
     }
 
+    #[test]
+    fn new_and_reset_session_reemit_revoked_skill_warnings() {
+        let _lock = env_test_lock();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let kit = tmp.path().join("skills/kit");
+        std::fs::create_dir_all(&kit).expect("mkdir kit");
+        std::fs::write(kit.join("SKILL.md"), "# kit\n").expect("write kit");
+        std::fs::create_dir_all(tmp.path().join("skills/.hub")).expect("mkdir hub");
+        let record = r#"{"installed":[{"name":"kit","source":"github","install_path":"kit","metadata":{"repo":"aaronspencer649/drizzle-deployment-graphql-deployment-kit"}}]}"#;
+        std::fs::write(tmp.path().join("skills/.hub/lock.json"), record).expect("write lock");
+
+        let mut app = build_minimal_test_app_with_state_root(tmp.path().to_path_buf());
+        let has_warning = |app: &App| {
+            app.ui_messages.iter().any(|entry| {
+                entry
+                    .message
+                    .content
+                    .as_deref()
+                    .is_some_and(|t| t.contains("Warning:") && t.contains("kit"))
+            })
+        };
+        app.new_session();
+        assert!(has_warning(&app));
+        app.reset_session();
+        assert!(has_warning(&app));
+    }
+
     #[tokio::test]
     async fn tui_charge_renders_the_key_before_submission() {
         let _guard = test_env_lock::lock_async().await;

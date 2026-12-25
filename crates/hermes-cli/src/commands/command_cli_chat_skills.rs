@@ -638,9 +638,7 @@ fn skill_dir_to_remove(
         )));
     }
     // Removing a link leaves the folder it links to.
-    if !target.is_symlink()
-        && !target.join("SKILL.md").is_file()
-        && !hermes_skills::discover_bundled_skills(&target).is_empty()
+    if !target.is_symlink() && !target.join("SKILL.md").is_file() && contains_nested_skill(&target)
     {
         return Err(hermes_core::AgentError::Config(format!(
             "{} is a category that holds other skills, so it was left alone",
@@ -648,6 +646,29 @@ fn skill_dir_to_remove(
         )));
     }
     Ok(target)
+}
+
+fn contains_nested_skill(root: &Path) -> bool {
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if !kind.is_dir() {
+                continue;
+            }
+            let child = entry.path();
+            if child.join("SKILL.md").is_file() {
+                return true;
+            }
+            stack.push(child);
+        }
+    }
+    false
 }
 
 /// The folder that the record `entry` names.

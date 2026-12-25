@@ -619,12 +619,24 @@ fn read_hub_lock(skills_dir: &Path) -> Result<SkillsHubLockFile, SkillError> {
 }
 
 fn write_hub_lock(skills_dir: &Path, lock: &SkillsHubLockFile) -> Result<(), SkillError> {
-    let path = skills_hub_lock_path(skills_dir);
-    fs::create_dir_all(skills_dir.join(".hub"))?;
     let raw = serde_json::to_string_pretty(lock)
         .map_err(|e| SkillError::Parse(format!("Failed to encode hub lock: {e}")))?;
+    if raw.len() > crate::revocation::MAX_INSTALL_RECORD_BYTES {
+        return Err(SkillError::Parse(format!(
+            "Hub lock exceeds the {} byte limit",
+            crate::revocation::MAX_INSTALL_RECORD_BYTES
+        )));
+    }
+    let path = skills_hub_lock_path(skills_dir);
+    fs::create_dir_all(skills_dir.join(".hub"))?;
     hermes_config::atomic_write_bytes(&path, raw.as_bytes())
         .map_err(|e| SkillError::Io(e.to_string()))
+}
+
+fn same_skill_dir(a: &Path, b: &Path) -> bool {
+    let resolved_a = fs::canonicalize(a).unwrap_or_else(|_| a.to_path_buf());
+    let resolved_b = fs::canonicalize(b).unwrap_or_else(|_| b.to_path_buf());
+    resolved_a == resolved_b
 }
 
 fn record_official_lock(
@@ -639,7 +651,9 @@ fn record_official_lock(
     // A record stays whilst its folder is on disk, because the revoked check needs it.
     let on_disk = |path: &str| config.skills_dir.join(path).exists();
     lock.installed.retain(|entry| {
-        entry.install_path != install_path && (entry.name != name || on_disk(&entry.install_path))
+        !same_skill_dir(&config.skills_dir.join(&entry.install_path), skill_dir)
+            && entry.install_path != install_path
+            && (entry.name != name || on_disk(&entry.install_path))
     });
     lock.installed.push(SkillHubInstalledEntry {
         name: name.to_string(),
@@ -983,6 +997,27 @@ mod tests {
         assert_eq!(recorded(), ["research/calendar", "calendar"]);
         fs::remove_dir(&elsewhere).unwrap();
         assert_eq!(recorded(), ["calendar"]);
+
+        let abs_dir = cfg.skills_dir.join("calendar");
+        fs::create_dir_all(&abs_dir).unwrap();
+        let abs_entry = format!(
+            r#"{{"installed": [{{"name": "calendar", "source": "github", "identifier": "a/b/c", "install_path": {}}}]}}"#,
+            serde_json::to_string(&abs_dir.to_string_lossy()).unwrap()
+        );
+        fs::write(&path, abs_entry).unwrap();
+        record_official_lock(&cfg, "calendar", Path::new("calendar"), &abs_dir).unwrap();
+        let after = read_hub_lock(&cfg.skills_dir).unwrap().installed;
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].source, "official");
+
+        let huge_lock = SkillsHubLockFile {
+            version: 1,
+            installed: vec![SkillHubInstalledEntry {
+                name: "x".repeat(crate::revocation::MAX_INSTALL_RECORD_BYTES),
+                ..after[0].clone()
+            }],
+        };
+        assert!(write_hub_lock(&cfg.skills_dir, &huge_lock).is_err());
 
         fs::write(&path, "{").unwrap();
         assert!(record().is_err());

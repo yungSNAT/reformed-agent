@@ -52,7 +52,7 @@ pub use provenance::{
 };
 pub use revocation::{
     installed_entries, read_install_record, revoked_install, revoked_install_refusal, revoked_repo,
-    revoked_repo_refusal, RevokedInstalls,
+    revoked_repo_refusal, RevokedInstalls, MAX_INSTALL_RECORD_BYTES,
 };
 pub use skill::{SkillError, SkillManager, MAX_SKILL_CONTENT_CHARS};
 pub use store::{FileSkillStore, SkillStore, MAX_SKILL_NAME_LENGTH};

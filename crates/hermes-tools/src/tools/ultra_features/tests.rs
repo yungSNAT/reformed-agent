@@ -422,6 +422,26 @@ fn a_skill_resource_from_a_revoked_repository_is_refused() {
     let refusal = read("kit").unwrap_err().to_string();
     assert!(refusal.contains("Skill 'kit' is revoked"), "{refusal}");
     assert_eq!(read("notes").unwrap(), "group/notes");
+
+    let first_root = tempfile::tempdir().unwrap();
+    let abs_kit = tmp.path().join("kit");
+    let abs_err = read_skill_from(
+        vec![first_root.path().to_path_buf(), tmp.path().to_path_buf()],
+        abs_kit.to_str().unwrap(),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(abs_err.contains("Skill 'kit' is revoked"), "{abs_err}");
+
+    #[cfg(unix)]
+    {
+        let alias = tmp.path().join("alias");
+        fs::create_dir(&alias).unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("kit/SKILL.md"), alias.join("SKILL.md"))
+            .unwrap();
+        let sym_err = read("alias").unwrap_err().to_string();
+        assert!(sym_err.contains("Skill 'kit' is revoked"), "{sym_err}");
+    }
 }
 
 include!("tests/repository_and_edge_cases.rs");

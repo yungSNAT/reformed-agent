@@ -169,6 +169,16 @@ fn a_record_cannot_remove_or_replace_another_skill_or_a_category() {
     }
     uninstall_skill(home.path(), "research/deep/maps", true).unwrap();
     assert!(!home.path().join("research/deep/maps").exists());
+
+    #[cfg(unix)]
+    {
+        let looped = skills_home(&[], "");
+        let cat = looped.path().join("research");
+        fs::create_dir(&cat).unwrap();
+        std::os::unix::fs::symlink(".", cat.join("a")).unwrap();
+        std::os::unix::fs::symlink(".", cat.join("b")).unwrap();
+        assert!(!contains_nested_skill(&cat));
+    }
 }
 
 #[test]

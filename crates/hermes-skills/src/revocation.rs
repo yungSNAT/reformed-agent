@@ -20,8 +20,8 @@ mod tests;
 
 /// One lower-case `owner/repo` a line, after a comment header.
 const REVOKED_REPOS: &str = include_str!("revoked_repos.txt");
-/// 16 MiB cap on the install record read from disk.
-const MAX_INSTALL_RECORD_BYTES: usize = 16_777_216;
+/// 16 MiB cap on the install record read from or written to disk.
+pub const MAX_INSTALL_RECORD_BYTES: usize = 16_777_216;
 
 /// What can come before `owner/repo` in an address or a recorded source.
 const REPO_PREFIXES: &[&str] = &[

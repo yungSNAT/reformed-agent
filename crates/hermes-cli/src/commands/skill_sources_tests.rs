@@ -185,17 +185,26 @@ async fn no_github_request_is_sent_for_text_that_is_not_an_owner_and_repository(
         format!(".\\{LISTED}"),
         format!("x\\..\\{LISTED}"),
         LISTED.replace('/', "/.\\"),
-        "openai/..".to_string(),
-        "./skills".to_string(),
-        "openai".to_string(),
-        "openai/".to_string(),
-        "/skills".to_string(),
-        "openai/skills/kit".to_string(),
-        "openai/skills?x".to_string(),
-        "open ai/skills".to_string(),
     ] {
         let branch = github_default_branch_with_base(&client, &base, &repo).await;
         let tree = github_repo_tree_with_base(&client, &base, &repo, "main").await;
+        for error in [branch.err().unwrap(), tree.err().unwrap()] {
+            let error = error.to_string();
+            assert!(error.contains("are blocked"), "{error}");
+        }
+    }
+    for repo in [
+        "openai/..",
+        "./skills",
+        "openai",
+        "openai/",
+        "/skills",
+        "openai/skills/kit",
+        "openai/skills?x",
+        "open ai/skills",
+    ] {
+        let branch = github_default_branch_with_base(&client, &base, repo).await;
+        let tree = github_repo_tree_with_base(&client, &base, repo, "main").await;
         for error in [branch.err().unwrap(), tree.err().unwrap()] {
             let error = error.to_string();
             assert!(error.contains("is not a GitHub repository"), "{error}");

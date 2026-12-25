@@ -156,11 +156,15 @@ impl App {
             fail_model_rebuild_for: None,
         };
         app.ensure_session_stub_snapshot();
-        let skills_dir = app.state_root.join("skills");
-        for refusal in hermes_skills::RevokedInstalls::read(&[skills_dir]).refusals() {
-            app.push_ui_assistant(format!("Warning: {refusal}"));
-        }
+        app.push_revoked_skill_warnings();
         Ok(app)
+    }
+
+    pub(crate) fn push_revoked_skill_warnings(&mut self) {
+        let skills_dir = self.state_root.join("skills");
+        for refusal in hermes_skills::RevokedInstalls::read(&[skills_dir]).refusals() {
+            self.push_ui_assistant(format!("Warning: {refusal}"));
+        }
     }
 }
 

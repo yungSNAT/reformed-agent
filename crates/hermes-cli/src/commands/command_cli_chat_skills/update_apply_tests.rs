@@ -418,3 +418,35 @@ async fn an_update_covers_only_the_named_skill() {
     let shown = update(skills, &[], Some("--force")).await;
     assert_eq!(shown, "All tracked hub skills are up to date.\n");
 }
+
+#[tokio::test]
+async fn finish_updates_collects_bootstrap_failure_and_continues() {
+    let root = tempfile::tempdir().unwrap();
+    let skills = root.path();
+    let entries = [install(skills, "heron"), install(skills, "wren")];
+    let bad_files = vec![("SKILL.md".into(), Bytes::from_static(&[0xff, 0xfe]))];
+    let good_files = bundle("# Version 2\n");
+    let pending = vec![
+        PendingUpdate {
+            entry: entries[0].clone(),
+            upstream_hash: hash_skill_bundle(&bad_files),
+            files: bad_files,
+        },
+        PendingUpdate {
+            entry: entries[1].clone(),
+            upstream_hash: hash_skill_bundle(&good_files),
+            files: good_files,
+        },
+    ];
+    let mut shown = String::new();
+    let err = finish_updates(skills, pending, Some("--force"), |line| {
+        shown.push_str(line);
+        shown.push('\n');
+    })
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("heron") && !err.contains("wren"), "{err}");
+    assert!(shown.contains("heron bootstrap failed"), "{shown}");
+    assert_eq!(read(skills.join("wren/SKILL.md")).await, "# Version 2\n");
+}

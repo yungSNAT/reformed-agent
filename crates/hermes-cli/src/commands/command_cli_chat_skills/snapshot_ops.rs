@@ -22,7 +22,7 @@ use hermes_skills::{revoked_install, revoked_repo_refusal};
 #[cfg(windows)]
 use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
-use super::{read_skills_hub_lock, write_skills_hub_lock};
+use super::{normalize_install_path, read_skills_hub_lock, write_skills_hub_lock};
 
 const MAX_SNAPSHOT_ENTRIES: usize = 2_000;
 const MAX_ENTRY_BYTES: u64 = 10 * 1024 * 1024;
@@ -508,7 +508,8 @@ fn check_staged_install_record(stage_root: &Path, skills_dir: &Path) -> Result<(
         return Ok(());
     }
     let mut staged = read_skills_hub_lock(stage_root)?;
-    for entry in &staged.installed {
+    for entry in &mut staged.installed {
+        entry.install_path = normalize_install_path(skills_dir, &entry.install_path, &entry.name);
         if let Some(repo) = revoked_install(&entry.source, &entry.identifier, &entry.metadata) {
             return Err(AgentError::Config(format!(
                 "Nothing was imported, because the archive holds the revoked skill '{}'. {}",

@@ -166,7 +166,10 @@ pub(super) async fn finish_updates(
             "  ✓ {name} updated (new hash: {})",
             upstream_hash.chars().take(16).collect::<String>()
         ));
-        maybe_run_skill_bootstrap(name, &target, &files).await?;
+        if let Err(e) = maybe_run_skill_bootstrap(name, &target, &files).await {
+            show(&format!("  ✗ {name} bootstrap failed: {e}"));
+            failed.push(name.clone());
+        }
     }
     if failed.is_empty() {
         return Ok(());

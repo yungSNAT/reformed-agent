@@ -1114,6 +1114,19 @@ fn skills_hub_audit_path(skills_dir: &Path) -> PathBuf {
     skills_hub_state_dir(skills_dir).join(SKILLS_HUB_AUDIT_FILE)
 }
 
+fn normalize_install_path(skills_dir: &Path, install_path: &str, name: &str) -> String {
+    let path = Path::new(install_path);
+    let path = path.strip_prefix(skills_dir).unwrap_or(path);
+    let folder = path.to_string_lossy().replace('\\', "/");
+    let folder = folder.trim_start_matches("./").trim_end_matches('/');
+    // An older record may lack the path; the skill is then in the folder with its name.
+    if install_path.trim().is_empty() {
+        name.to_string()
+    } else {
+        folder.to_string()
+    }
+}
+
 /// An error rather than an empty record when the file cannot be read, so that a caller that
 /// rewrites it keeps where the installed skills came from. Each `install_path` is returned relative
 /// to the skills folder, with `/` between its parts.
@@ -1121,21 +1134,20 @@ fn read_skills_hub_lock(skills_dir: &Path) -> Result<SkillsHubLockFile, AgentErr
     let mut lock: SkillsHubLockFile =
         hermes_skills::read_install_record(skills_dir)?.unwrap_or_default();
     for entry in &mut lock.installed {
-        let path = Path::new(&entry.install_path);
-        let path = path.strip_prefix(skills_dir).unwrap_or(path);
-        let folder = path.to_string_lossy().replace('\\', "/");
-        let folder = folder.trim_start_matches("./").trim_end_matches('/');
-        // An older record may lack the path; the skill is then in the folder with its name.
-        entry.install_path = if entry.install_path.trim().is_empty() {
-            entry.name.clone()
-        } else {
-            folder.to_string()
-        };
+        entry.install_path = normalize_install_path(skills_dir, &entry.install_path, &entry.name);
     }
     Ok(lock)
 }
 
 fn write_skills_hub_lock(skills_dir: &Path, lock: &SkillsHubLockFile) -> Result<(), AgentError> {
+    let body = serde_json::to_string_pretty(lock)
+        .map_err(|e| AgentError::Config(format!("Failed to serialize skills hub lock: {}", e)))?;
+    if body.len() > hermes_skills::MAX_INSTALL_RECORD_BYTES {
+        return Err(AgentError::Config(format!(
+            "Skills hub lock exceeds the {} byte limit",
+            hermes_skills::MAX_INSTALL_RECORD_BYTES
+        )));
+    }
     let state_dir = skills_hub_state_dir(skills_dir);
     std::fs::create_dir_all(&state_dir).map_err(|e| {
         AgentError::Io(format!(
@@ -1145,8 +1157,6 @@ fn write_skills_hub_lock(skills_dir: &Path, lock: &SkillsHubLockFile) -> Result<
         ))
     })?;
     let path = skills_hub_lock_path(skills_dir);
-    let body = serde_json::to_string_pretty(lock)
-        .map_err(|e| AgentError::Config(format!("Failed to serialize skills hub lock: {}", e)))?;
     hermes_config::atomic_write_bytes(&path, body.as_bytes()).map_err(|e| {
         AgentError::Io(format!(
             "Failed to write skills hub lock '{}': {}",

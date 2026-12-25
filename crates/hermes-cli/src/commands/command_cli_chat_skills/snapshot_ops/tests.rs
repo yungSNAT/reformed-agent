@@ -493,3 +493,29 @@ fn snapshot_keeps_recoverable_files_if_rollback_is_blocked() {
     assert!(occupied.is_dir());
     assert!(!added.exists());
 }
+
+#[test]
+fn staged_install_record_deduplicates_absolute_paths_and_enforces_size_limit() {
+    let dir = tempfile::tempdir().expect("dir");
+    let (skills, stage) = (dir.path().join("skills"), dir.path().join("stage"));
+    fs::create_dir_all(skills.join(".hub")).expect("mkdir skills");
+    fs::create_dir_all(stage.join(".hub")).expect("mkdir stage");
+    let abs = skills.join("notes").to_string_lossy().to_string();
+    let local = serde_json::json!({"version": 1, "installed": [
+        {"name": "notes", "source": "tap", "identifier": "a/b/notes", "install_path": "notes"},
+        {"name": "other", "source": "tap", "identifier": "a/b/other", "install_path": "other"}
+    ]});
+    let incoming = serde_json::json!({"version": 1, "installed": [{
+        "name": "notes", "source": "tap", "identifier": "a/b/notes", "install_path": abs
+    }]});
+    fs::write(skills.join(".hub/lock.json"), local.to_string()).expect("local");
+    fs::write(stage.join(".hub/lock.json"), incoming.to_string()).expect("stage");
+    check_staged_install_record(&stage, &skills).expect("dedup");
+    let merged = read_skills_hub_lock(&stage).expect("read");
+    let paths: Vec<_> = merged.installed.iter().map(|e| e.install_path.as_str()).collect();
+    assert_eq!(paths, ["notes", "other"]);
+
+    let mut huge = merged;
+    huge.installed[0].name = "x".repeat(hermes_skills::MAX_INSTALL_RECORD_BYTES);
+    assert!(write_skills_hub_lock(&stage, &huge).is_err());
+}
