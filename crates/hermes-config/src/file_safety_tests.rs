@@ -184,12 +184,23 @@ fn a_different_active_profile_keeps_the_documented_sibling_store_private() {
 fn config_only_earlier_installation_is_discovered_without_blocking_reads() {
     let fx = fixture();
     let earlier = fx.home.join(".hermes-agent-ultra");
+    let notes_only = fx.home.join(".hermes-notes");
     touch(&earlier.join("config.yaml"));
-    let homes = crate::paths::protected_agent_homes(&fx.home).unwrap();
-    assert!(homes.contains(&earlier), "{homes:?}");
+    touch(&notes_only.join("notes.txt"));
+    let cred_homes = crate::paths::protected_agent_homes(&fx.home).unwrap();
+    assert!(!cred_homes.contains(&earlier), "{cred_homes:?}");
+    assert!(!cred_homes.contains(&notes_only), "{cred_homes:?}");
+    let cfg_homes = crate::paths::protected_agent_config_homes(&fx.home).unwrap();
+    assert!(cfg_homes.contains(&earlier), "{cfg_homes:?}");
+    assert!(!cfg_homes.contains(&notes_only), "{cfg_homes:?}");
+    let missing_home = fx.home.join("no-such-home");
+    assert_eq!(
+        crate::paths::protected_agent_config_homes(&missing_home).unwrap(),
+        [missing_home.join(".reformed-agent")]
+    );
     let guard = ReadSafetyGuard::for_installations(
         &fx.outside,
-        Ok(homes),
+        Ok(cred_homes),
         cfg!(windows),
         FOLD_CASE,
         &mut DefaultInstallFs,

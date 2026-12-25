@@ -155,7 +155,7 @@ fn collect_agent_homes(
         }
     }
     if let Some(home) = home {
-        for previous in hermes_config::paths::protected_agent_homes(home)? {
+        for previous in hermes_config::paths::protected_agent_config_homes(home)? {
             push_unique(&mut out.roots, previous.clone());
             let (homes, missing) = profile_homes(&previous);
             out.unlisted |= missing.is_some();
