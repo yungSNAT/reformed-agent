@@ -1551,11 +1551,9 @@ mod tests {
             &allowed_env,
             &allowed_upper_env,
         ] {
-            assert!(
-                validate_media_delivery_path_with_policy(&blocked.to_string_lossy(), &policy)
-                    .is_none(),
-                "{}",
-                blocked.display()
+            assert_eq!(
+                validate_media_delivery_path_with_policy(&blocked.to_string_lossy(), &policy),
+                None
             );
         }
         for ok in [&home_report, &allowed_report] {
@@ -1618,11 +1616,9 @@ mod tests {
             &docker_to_outside,
             &outside_to_docker,
         ] {
-            assert!(
-                validate_media_delivery_path_with_policy(&blocked.to_string_lossy(), &policy)
-                    .is_none(),
-                "{}",
-                blocked.display()
+            assert_eq!(
+                validate_media_delivery_path_with_policy(&blocked.to_string_lossy(), &policy),
+                None
             );
         }
         assert_eq!(
