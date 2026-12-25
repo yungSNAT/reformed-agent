@@ -20,9 +20,9 @@ struct BudgetReservation<'a> {
 /// responses other than 408 (timeout) and 499 (client closed).
 fn is_unbilled_rejection(error: &AgentError) -> bool {
     match error {
-        AgentError::AuthFailed(_)
-        | AgentError::RateLimited { .. }
-        | AgentError::ContextTooLong => true,
+        AgentError::AuthFailed(_) | AgentError::RateLimited { .. } | AgentError::ContextTooLong => {
+            true
+        }
         AgentError::LlmApi(message) => message
             .split_once("API error ")
             .and_then(|(_, rest)| {
@@ -52,7 +52,10 @@ impl BudgetReservation<'_> {
         };
         match outcome {
             Ok(()) => (error, true),
-            Err(unsettled) => (AgentError::Io(format!("{unsettled} (after: {error})")), false),
+            Err(unsettled) => (
+                AgentError::Io(format!("{unsettled} (after: {error})")),
+                false,
+            ),
         }
     }
 
@@ -334,7 +337,14 @@ impl AgentLoop {
         messages: &'a [Message],
         tool_schemas: &'a [ToolSchema],
     ) -> Result<BudgetReservation<'a>, AgentError> {
-        if let Some((store, id)) = self.session_budget() {
+        if let (Some(limit), Some((store, id))) = (self.config.max_cost_usd, self.session_budget())
+        {
+            let spent = store.session_spend_usd(id)?;
+            if spent >= limit {
+                return Err(AgentError::Config(format!(
+                    "Cost guard tripped: session spend ${spent:.4} reached max_cost_usd ${limit:.4}."
+                )));
+            }
             store.begin_budget_request(id)?;
         }
         Ok(BudgetReservation {

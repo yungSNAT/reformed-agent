@@ -479,6 +479,7 @@ async fn a_stop_skips_the_calls_that_have_not_started() {
         .await;
     assert_eq!(results.len(), 1);
     assert_eq!(results[0].content, "Not run: this turn was stopped first.");
+    assert!(errors.is_empty());
 }
 
 /// Asks for `calls`, or stops the run and never answers when there are none.

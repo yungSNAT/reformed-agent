@@ -513,7 +513,7 @@ impl AgentLoop {
             usage: state.accumulated_usage.take(),
             interrupted: false,
             reply_cut_off: false,
-            session_cost_usd: Some(state.session_cost_usd),
+            session_cost_usd: Some(state.run_cost_usd(self)),
             session_started_hooks_fired: state.session_started_hooks_fired,
             compressed_transcripts: state.ctx.take_compressed_transcripts(),
         }

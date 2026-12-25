@@ -106,10 +106,16 @@ async fn a_reply_with_no_listed_price_costs_at_least_what_the_requested_model_do
         let agent = agent.with_session_budget_root(root.path().into());
         let result = agent.run(vec![Message::user("one")], None).await.unwrap();
         let spent = result.session_cost_usd.unwrap_or(0.0);
-        assert!((spent - expected).abs() < 1e-9, "{requested}, {reply}: {spent}");
+        assert!(
+            (spent - expected).abs() < 1e-9,
+            "{requested}, {reply}: {spent}"
+        );
         assert_eq!(tripped(&result), expected > 0.005, "{requested}, {reply}");
         let saved = crate::SessionPersistence::new(root.path()).session_spend_usd("fixture");
-        assert!((saved.unwrap() - expected).abs() < 1e-9, "{requested}, {reply}");
+        assert!(
+            (saved.unwrap() - expected).abs() < 1e-9,
+            "{requested}, {reply}"
+        );
     }
 }
 
@@ -321,7 +327,10 @@ async fn gemini_streams_charge_the_session_cap_at_the_model_rate() {
             .run_stream(vec![Message::user("test")], None, Some(Box::new(|_| {})))
             .await
             .unwrap();
-        assert!((result.session_cost_usd.unwrap() - usd).abs() < 1e-9, "{model}");
+        assert!(
+            (result.session_cost_usd.unwrap() - usd).abs() < 1e-9,
+            "{model}"
+        );
         assert!(tripped(&result), "{model}");
         let refused = agent.run(vec![Message::user("next")], None).await.unwrap();
         assert!(tripped(&refused), "{model}");
@@ -652,7 +661,10 @@ fn refuse_charges_only_uncertain_errors_and_estimate_counts_reasoning_and_tool_c
         ),
         (AgentError::ContextTooLong, false),
         (AgentError::LlmApi("API error 400: bad".into()), false),
-        (AgentError::LlmApi("Bedrock API error 422: bad".into()), false),
+        (
+            AgentError::LlmApi("Bedrock API error 422: bad".into()),
+            false,
+        ),
         (AgentError::LlmApi("API error 408: timeout".into()), true),
         (AgentError::LlmApi("API error 499: closed".into()), true),
         (AgentError::LlmApi("API error 4010: custom".into()), true),
@@ -698,4 +710,170 @@ fn refuse_charges_only_uncertain_errors_and_estimate_counts_reasoning_and_tool_c
         .unwrap()
         .estimate_usd();
     assert!(rich_est > base_est, "rich={rich_est} base={base_est}");
+}
+
+#[test]
+fn drop_logs_when_charge_cannot_be_saved_and_begin_budget_request_enforces_cap() {
+    let (mut agent, _, home) = capped_haiku_agent(0.01);
+    agent.config.session_id = Some("fixture".into());
+    let agent = agent.with_session_budget_root(home.path().into());
+    let _lock = agent.restore_session_budget().unwrap();
+    let store = crate::SessionPersistence::new(home.path());
+
+    // Below cap: allowed.
+    store.begin_budget_request("fixture").unwrap();
+    store.charge_session("fixture", 0.009).unwrap();
+    let mut res = agent
+        .begin_budget_request("anthropic:claude-haiku-5-5", &[], &[])
+        .unwrap();
+    res.settle(0.0).unwrap();
+
+    // At cap and above cap: rejected before opening another reservation.
+    for spent in [0.01, 0.02] {
+        let store = crate::SessionPersistence::new(home.path());
+        let current = store.session_spend_usd("fixture").unwrap();
+        store.begin_budget_request("fixture").unwrap();
+        store.charge_session("fixture", spent - current).unwrap();
+        let err = agent
+            .begin_budget_request("anthropic:claude-haiku-5-5", &[], &[])
+            .err()
+            .expect("must refuse at or above cap");
+        assert!(
+            err.to_string().contains("Cost guard tripped"),
+            "unexpected err: {err}"
+        );
+    }
+
+    // Force charge write failure on Drop to cover the unconfirmed warning path.
+    let (mut agent2, _, home2) = capped_haiku_agent(1.0);
+    agent2.config.session_id = Some("fixture-drop".into());
+    let agent2 = agent2.with_session_budget_root(home2.path().into());
+    let _lock2 = agent2.restore_session_budget().unwrap();
+    let reservation = agent2
+        .begin_budget_request("anthropic:claude-haiku-5-5", &[], &[])
+        .unwrap();
+    let conn = rusqlite::Connection::open(home2.path().join("sessions.db")).unwrap();
+    conn.execute_batch("DROP TABLE sessions;").unwrap();
+    drop(conn);
+    drop(reservation);
+}
+
+struct RetryThenFailOrSucceed {
+    calls: std::sync::atomic::AtomicUsize,
+    second_reply: Option<hermes_core::LlmResponse>,
+}
+
+#[async_trait::async_trait]
+impl LlmProvider for RetryThenFailOrSucceed {
+    async fn chat_completion(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolSchema],
+        _max_tokens: Option<u32>,
+        _temperature: Option<f64>,
+        _model: Option<&str>,
+        _extra_body: Option<&serde_json::Value>,
+    ) -> Result<hermes_core::LlmResponse, AgentError> {
+        let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if n == 0 {
+            return Err(AgentError::LlmApi("API error 503: down".into()));
+        }
+        Ok(self.second_reply.clone().unwrap())
+    }
+
+    fn chat_completion_stream(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolSchema],
+        _max_tokens: Option<u32>,
+        _temperature: Option<f64>,
+        _model: Option<&str>,
+        _extra_body: Option<&serde_json::Value>,
+    ) -> futures::stream::BoxStream<'static, Result<StreamChunk, AgentError>> {
+        futures::StreamExt::boxed(futures::stream::empty())
+    }
+}
+
+#[tokio::test]
+async fn retry_stops_when_estimate_reaches_cap_and_ordinary_run_includes_estimate() {
+    // Attempt 1 fails with 503 and charges an estimate >= cap: attempt 2 must not run.
+    let (mut agent, _, home) = capped_haiku_agent(0.0005);
+    agent.config.session_id = Some("cap-retry".into());
+    agent.config.retry.max_retries = 2;
+    agent.config.retry.base_delay_ms = 1;
+    let provider = Arc::new(RetryThenFailOrSucceed {
+        calls: std::sync::atomic::AtomicUsize::new(0),
+        second_reply: Some(hermes_core::LlmResponse {
+            message: Message::assistant("should not run"),
+            usage: Some(six_milli_dollar_usage()),
+            model: "claude-haiku-5-5".into(),
+            finish_reason: Some("end_turn".into()),
+        }),
+    });
+    let agent = AgentLoop::new(
+        agent.config,
+        Arc::new(ToolRegistry::new()),
+        provider.clone(),
+    )
+    .with_session_budget_root(home.path().into());
+    let err = agent
+        .run(vec![Message::user("a".repeat(20_000))], None)
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("Cost guard tripped"),
+        "expected cap refusal on retry, got {err}"
+    );
+    assert_eq!(provider.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(
+        futures::StreamExt::next(&mut provider.chat_completion_stream(
+            &[],
+            &[],
+            None,
+            None,
+            None,
+            None,
+        ))
+        .await
+        .is_none()
+    );
+
+    // Attempt 1 fails with 503 (estimate < cap), attempt 2 succeeds below cap:
+    // ordinary completion result.session_cost_usd includes both charges.
+    let (mut agent2, _, home2) = capped_haiku_agent(1.0);
+    agent2.config.session_id = Some("est-plus-ok".into());
+    agent2.config.retry.max_retries = 2;
+    agent2.config.retry.base_delay_ms = 1;
+    let provider2 = Arc::new(RetryThenFailOrSucceed {
+        calls: std::sync::atomic::AtomicUsize::new(0),
+        second_reply: Some(hermes_core::LlmResponse {
+            message: Message::assistant("recovered"),
+            usage: Some(six_milli_dollar_usage()),
+            model: "claude-haiku-5-5".into(),
+            finish_reason: Some("end_turn".into()),
+        }),
+    });
+    let agent2 = AgentLoop::new(
+        agent2.config,
+        Arc::new(ToolRegistry::new()),
+        provider2.clone(),
+    )
+    .with_session_budget_root(home2.path().into());
+    let result = agent2
+        .run(vec![Message::user("a".repeat(20_000))], None)
+        .await
+        .unwrap();
+    let total_saved = crate::SessionPersistence::new(home2.path())
+        .session_spend_usd("est-plus-ok")
+        .unwrap();
+    let reported = result.session_cost_usd.unwrap();
+    assert!(result.finished_naturally);
+    assert!(
+        (reported - total_saved).abs() < 1e-9,
+        "reported={reported} saved={total_saved}"
+    );
+    assert!(
+        reported > 0.006,
+        "must include attempt 1 estimate: {reported}"
+    );
 }

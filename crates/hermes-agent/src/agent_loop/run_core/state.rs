@@ -165,19 +165,23 @@ impl RunLoopState {
         }
     }
 
+    fn run_cost_usd(&self, agent: &AgentLoop) -> f64 {
+        // What requests without a reported cost were charged.
+        self.session_cost_usd + (agent.session_spent_usd() - self.spent_before_run_usd)
+    }
+
     fn graceful_interrupt(&mut self, agent: &AgentLoop) -> AgentResult {
         let mut reply = Message::assistant("");
         if self.join_cut_reply(&mut reply) {
             self.ctx.add_message(reply);
         }
-        // What requests without a reported cost were charged.
-        let estimated_usd = agent.session_spent_usd() - self.spent_before_run_usd;
+        let cost = self.run_cost_usd(agent);
         agent.graceful_interrupt_result(
             &mut self.ctx,
             self.total_turns,
             &self.tool_errors,
             self.accumulated_usage.clone(),
-            self.session_cost_usd + estimated_usd,
+            cost,
             self.session_started_hooks_fired,
             self.persist_user_idx,
             self.prefill_range.clone(),

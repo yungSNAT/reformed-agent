@@ -1,6 +1,3 @@
-/// The result of a call that a stop came before.
-const SKIPPED_BY_STOP: &str = "Not run: this turn was stopped first.";
-
 impl AgentLoop {
     // -----------------------------------------------------------------------
     // Internal helpers
@@ -113,7 +110,11 @@ impl AgentLoop {
         }
         let canonical = hermes_core::tool_schema::canonical_tool_name(&tc.function.name);
         if self.tool_registry.get(canonical).is_some() {
-            tracing::info!("Resolved v1.0 tool name '{}' → '{}'", tc.function.name, canonical);
+            tracing::info!(
+                "Resolved v1.0 tool name '{}' → '{}'",
+                tc.function.name,
+                canonical
+            );
             tc.function.name = canonical.to_string();
             return true;
         }
@@ -801,6 +802,7 @@ impl AgentLoop {
         let current_delegate_depth = self.delegate_depth;
         let orchestrator = self.sub_agent_orchestrator.clone();
 
+        const SKIPPED_BY_STOP: &str = "Not run: this turn was stopped first.";
         // Run orchestrated `delegate_task` calls sequentially in the caller's
         // task — this keeps the inner AgentLoop future out of the Send-bound
         // JoinSet and preserves the requested concurrency cap which is already
@@ -812,7 +814,7 @@ impl AgentLoop {
                     continue;
                 }
                 if self.interrupt.is_interrupted() {
-                    orchestrated.push(ToolResult::err(&tc.id, SKIPPED_BY_STOP));
+                    results.push(ToolResult::err(&tc.id, SKIPPED_BY_STOP));
                     continue;
                 }
                 let orch_span = otel_genai::start_tool_span(
