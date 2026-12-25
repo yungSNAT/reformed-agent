@@ -30,7 +30,7 @@ fn output_is_kept_up_to_the_limit_and_refused_past_it() {
         "output of exactly the limit"
     );
     assert!(
-        matches!(reply("12345"), Reply::Refused),
+        matches!(reply("12345"), Reply::Refused(kept) if kept.is_empty()),
         "output one byte over the limit"
     );
 }

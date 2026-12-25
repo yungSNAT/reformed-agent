@@ -75,24 +75,25 @@ impl Supervisor {
             if matches!(inbox.try_recv(), Ok(Event::Stop)) {
                 return;
             }
-            match initial {
-                Ok(first) => {
-                    let home = Some(config.home.as_path());
-                    attach_loop(home, &resolve, &*clock, inbox, shared, Some(first));
-                }
-                Err(ensure::Failure::Stop) => {}
+            let first = match initial {
+                Ok(first) => Some(first),
+                Err(ensure::Failure::Stop) => return,
+                // A private gateway must not take the lock before the one that is starting does.
+                Err(ensure::Failure::Starting) => None,
                 // A private gateway cannot start beside one that holds the lock, so keep trying.
                 Err(ensure::Failure::Fallback(_))
                     if check_admissions_lock(&resolve_config_home(&config.home)).is_err() =>
                 {
-                    let home = Some(config.home.as_path());
-                    attach_loop(home, &resolve, &*clock, inbox, shared, None);
+                    None
                 }
                 Err(ensure::Failure::Fallback(reason)) => {
                     fallback(reason);
                     super::supervise(&config, &*clock, inbox, events, shared);
+                    return;
                 }
-            }
+            };
+            let home = Some(config.home.as_path());
+            attach_loop(home, &resolve, &*clock, inbox, shared, first);
         })
     }
 }

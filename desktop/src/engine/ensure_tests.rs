@@ -139,11 +139,19 @@ fn only_complete_ready_verdict_and_zero_exit_succeed() {
             "{mode} {result:?}"
         );
     }
-    assert!(!ready(br#"{"state":"starting"}"#));
-    assert!(!ready(br#"{"state":"ready"} garbage"#));
+    assert!(matches!(
+        ensure(&fixture(home.path(), "starting"), &inbox),
+        Err(Failure::Starting)
+    ));
+    assert!(!reports(br#"{"state":"starting"}"#, "ready"));
+    assert!(!reports(br#"{"state":"ready"} garbage"#, "ready"));
     for (length, accepted) in [(16384, true), (16385, false)] {
         let padded = format!("{:<length$}", r#"{"state":"ready"}"#);
-        assert_eq!(ready(padded.as_bytes()), accepted, "{length} bytes");
+        assert_eq!(
+            reports(padded.as_bytes(), "ready"),
+            accepted,
+            "{length} bytes"
+        );
     }
 }
 

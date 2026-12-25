@@ -247,6 +247,42 @@ fn a_running_gateway_of_another_version_is_named_instead_of_the_held_lock() {
     }
 }
 
+/// A shared gateway takes the lock at the end of its start. A private one that took it first would
+/// leave the shared one without safe storage for its messages.
+#[test]
+fn a_gateway_that_is_still_starting_is_joined_even_though_it_holds_no_lock() {
+    let home = tempfile::tempdir().expect("profile");
+    let config = crate::engine::launch_tests::fake_engine_config(
+        home.path(),
+        "starting",
+        1234,
+        env!("CARGO_PKG_VERSION"),
+        &[],
+        Arc::new(Mutex::new(Vec::new())),
+    );
+    let (resolve, calls) = counted(|n| match n {
+        1 | 2 => Err("no answer yet".to_owned()),
+        _ => Ok((loopback(), ticket(n))),
+    });
+    let (tx, rx) = channel();
+    let (moved, observed) = channel();
+    let _supervisor = Supervisor::background(
+        config,
+        resolve,
+        Arc::new(FastClock::default()),
+        Arc::new(move |state: &EngineState| {
+            let _ = tx.send(state.clone());
+        }),
+        Box::new(move |_: &str| moved.send(()).expect("fallback")),
+    );
+    let found = std::iter::repeat_with(|| next(&rx))
+        .find_map(|state| state.dial_target())
+        .expect("a gateway to dial");
+    assert_eq!(found, (loopback(), ticket(3), 3));
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    assert!(observed.try_recv().is_err(), "fell back to a private one");
+}
+
 #[test]
 fn any_other_refusal_of_a_running_gateway_keeps_the_advice_to_stop_it() {
     let (reason, looked, joined) = refused_start("permanent: another profile", false);

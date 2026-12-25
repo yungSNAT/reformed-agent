@@ -20,9 +20,13 @@ mod windows;
 #[cfg(windows)]
 use windows::pipe;
 
+/// How long to read on after the command ends, as a process it left may hold its output open.
+const DRAIN: Duration = Duration::from_millis(500);
+
 pub(super) enum Reply {
     Output(Vec<u8>),
-    Refused,
+    /// The command failed, with what it wrote, or wrote too much, with nothing.
+    Refused(Vec<u8>),
     Timeout,
     Stop,
 }
@@ -86,18 +90,20 @@ async fn collect(
         }
         if let Some(status) = child.try_wait()? {
             if !status.success() {
-                return Ok(Reply::Refused);
+                let rest = reader.read_to_end(&mut output);
+                let _ = tokio::time::timeout(DRAIN, rest).await;
+                return Ok(Reply::Refused(output));
             }
             if eof {
                 return Ok(Reply::Output(output));
             }
-            deadline = deadline.min(start.elapsed() + Duration::from_millis(500));
+            deadline = deadline.min(start.elapsed() + DRAIN);
         }
         tokio::select! {
             result = reader.read_buf(&mut output), if !eof => {
                 eof = result? == 0;
                 if output.len() as u64 > limit {
-                    return Ok(Reply::Refused);
+                    return Ok(Reply::Refused(Vec::new()));
                 }
             }
             () = tokio::time::sleep(remaining.min(Duration::from_millis(20))) => {}

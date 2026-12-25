@@ -144,7 +144,7 @@ pub(super) fn probe_version(config: &Config, inbox: &Receiver<Event>) -> io::Res
     let command = command(config, &["--version"]);
     let bytes = match capture::run(command, inbox, MAX_LINE, config.probe_deadline)? {
         Reply::Stop => return Ok(Probe::Stop),
-        Reply::Refused => {
+        Reply::Refused(_) => {
             return Ok(Probe::Refused(
                 "The app could not check the version of the gateway.".into(),
             ));

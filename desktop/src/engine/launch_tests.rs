@@ -76,6 +76,7 @@ if \"%~1\"==\"gateway\" (\r\n\
   echo %*>>ensure.calls\r\n\
   if \"!FAKE_MODE!\"==\"silent\" goto hang\r\n\
   if \"!FAKE_MODE!\"==\"empty\" exit /b 0\r\n\
+  if \"!FAKE_MODE!\"==\"starting\" (echo {\"state\":\"starting\"} & exit 5)\r\n\
   echo {\"state\":\"ready\"}\r\n\
   if \"!FAKE_MODE!\"==\"refused\" exit 1\r\n\
   exit /b 0\r\n\
@@ -124,6 +125,7 @@ if [ \"$1\" = \"gateway\" ]; then
   echo \"$*\" >>ensure.calls
   if [ \"$FAKE_MODE\" = \"silent\" ]; then exec sleep 30; fi
   if [ \"$FAKE_MODE\" = \"empty\" ]; then exit 0; fi
+  if [ \"$FAKE_MODE\" = \"starting\" ]; then echo '{\"state\":\"starting\"}'; exit 5; fi
   echo '{\"state\":\"ready\"}'
   if [ \"$FAKE_MODE\" = \"refused\" ]; then exit 1; fi
   exit 0
