@@ -1071,6 +1071,10 @@ pub(crate) mod tests {
         async fn list_processes(&self) -> Result<Value, AgentError> {
             Ok(serde_json::json!([]))
         }
+
+        async fn poll_process(&self, _session_id: &str) -> Result<Value, AgentError> {
+            Ok(serde_json::json!({"command": "bash"}))
+        }
     }
 
     pub(crate) struct MockSkillProvider;

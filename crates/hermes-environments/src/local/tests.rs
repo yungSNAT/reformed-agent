@@ -1504,9 +1504,15 @@ async fn process_readers_keep_output_and_report_a_read_error() {
 #[tokio::test]
 async fn background_output_keeps_the_tail_on_a_utf8_boundary() {
     let output = Arc::new(Mutex::new(String::new()));
-    LocalBackend::read_stream_to_buffer("dropé留".as_bytes(), output.clone(), 4).await;
-
+    // "dropé 留" is 10 bytes (drop=4, é=2, ' '=1, 留=3); keep=5 cuts inside é at byte 5,
+    // rounds forward to byte 6 (' '), and keeps the whole word "留".
+    LocalBackend::read_stream_to_buffer("dropé 留".as_bytes(), output.clone(), 5).await;
     assert_eq!(*output.lock().unwrap(), "留");
+
+    // Without a safe boundary after a mid-UTF-8 cut, the cut word is dropped without panicking.
+    let cut = Arc::new(Mutex::new(String::new()));
+    LocalBackend::read_stream_to_buffer("dropé留".as_bytes(), cut.clone(), 4).await;
+    assert_eq!(*cut.lock().unwrap(), "");
 }
 
 /// A value no UTF-8 string can hold: a lone 0xFF byte on Unix, a lone

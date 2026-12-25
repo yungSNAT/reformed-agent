@@ -446,6 +446,61 @@ struct WrittenTargets {
     names: Vec<String>,
 }
 
+fn sort_attached_output(arg: &str) -> Option<&str> {
+    if let Some((opt, out)) = arg.split_once('=') {
+        let lower = opt.to_ascii_lowercase();
+        (lower.starts_with("--o") && "--output".starts_with(&lower) && !out.is_empty())
+            .then_some(out)
+    } else {
+        arg.strip_prefix('-')
+            .filter(|f| !f.starts_with('-'))
+            .and_then(|flags| flags.split_once('o'))
+            .map(|(_, out)| out)
+            .filter(|out| !out.is_empty())
+    }
+}
+
+fn record_writer_targets(words: &[&Word], ambiguous: &mut bool, names: &mut Vec<String>) {
+    let start = words
+        .iter()
+        .take_while(|w| {
+            let v = w.value.as_str();
+            is_assignment(v)
+                || (STARTERS.contains(&v) && !super::LAUNCHERS.iter().any(|(l, _, _)| *l == v))
+        })
+        .count();
+    let Some(first) = words.get(start) else {
+        return;
+    };
+    let first_name = program_name(first);
+    let writer_positions: Vec<usize> = if FILE_WRITERS.contains(&first_name.as_str()) {
+        vec![start]
+    } else if super::LAUNCHERS.iter().any(|(l, _, _)| *l == first_name) {
+        words[start + 1..]
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| FILE_WRITERS.contains(&program_name(w).as_str()))
+            .map(|(off, _)| start + 1 + off)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    for pos in writer_positions {
+        let prog = program_name(words[pos]);
+        for arg in &words[pos + 1..] {
+            if arg.computed || arg.pattern {
+                *ambiguous = true;
+            } else if prog == "sort" && arg.value.starts_with('-') {
+                if let Some(out) = sort_attached_output(&arg.value) {
+                    names.push(normalised_file_name(out));
+                }
+            } else if !arg.value.starts_with('-') {
+                names.push(normalised_file_name(&arg.value));
+            }
+        }
+    }
+}
+
 fn written_targets(tokens: &[Token], commands: &[Vec<&Word>]) -> WrittenTargets {
     let mut ambiguous = false;
     let mut names = Vec::new();
@@ -463,9 +518,7 @@ fn written_targets(tokens: &[Token], commands: &[Vec<&Word>]) -> WrittenTargets 
                 outer_redirect.push(expect_redirect);
                 expect_redirect = false;
             }
-            Token::Close => {
-                expect_redirect = outer_redirect.pop().unwrap_or(false);
-            }
+            Token::Close => expect_redirect = outer_redirect.pop().unwrap_or(false),
             Token::Word(word) if expect_redirect => {
                 expect_redirect = false;
                 if word.computed || word.pattern {
@@ -478,59 +531,7 @@ fn written_targets(tokens: &[Token], commands: &[Vec<&Word>]) -> WrittenTargets 
         }
     }
     for words in commands {
-        let mut i = 0;
-        while i < words.len() {
-            let v = words[i].value.as_str();
-            if is_assignment(v)
-                || (STARTERS.contains(&v) && !super::LAUNCHERS.iter().any(|(l, _, _)| *l == v))
-            {
-                i += 1;
-            } else {
-                break;
-            }
-        }
-        let Some(first) = words.get(i) else {
-            continue;
-        };
-        let first_name = program_name(first);
-        let writer_positions: Vec<usize> = if FILE_WRITERS.contains(&first_name.as_str()) {
-            vec![i]
-        } else if super::LAUNCHERS.iter().any(|(l, _, _)| *l == first_name) {
-            words[i + 1..]
-                .iter()
-                .enumerate()
-                .filter(|(_, w)| FILE_WRITERS.contains(&program_name(w).as_str()))
-                .map(|(off, _)| i + 1 + off)
-                .collect()
-        } else {
-            Vec::new()
-        };
-        for pos in writer_positions {
-            let prog = program_name(words[pos]);
-            for arg in &words[pos + 1..] {
-                if arg.computed || arg.pattern {
-                    ambiguous = true;
-                } else if prog == "sort" && arg.value.starts_with('-') {
-                    if let Some((opt, out)) = arg.value.split_once('=') {
-                        let opt = opt.to_ascii_lowercase();
-                        if opt.starts_with("--o") && "--output".starts_with(&opt) && !out.is_empty()
-                        {
-                            names.push(normalised_file_name(out));
-                        }
-                    } else if let Some(flags) =
-                        arg.value.strip_prefix('-').filter(|f| !f.starts_with('-'))
-                    {
-                        if let Some((_, out)) = flags.split_once('o') {
-                            if !out.is_empty() {
-                                names.push(normalised_file_name(out));
-                            }
-                        }
-                    }
-                } else if !arg.value.starts_with('-') {
-                    names.push(normalised_file_name(&arg.value));
-                }
-            }
-        }
+        record_writer_targets(words, &mut ambiguous, &mut names);
     }
     WrittenTargets { ambiguous, names }
 }
@@ -565,6 +566,61 @@ fn is_code_loading_assignment(word: &Word) -> bool {
     may_be_stdin(&word.value) || is_code_loading_env_key(raw_key)
 }
 
+fn env_flag_takes_value(v: &str) -> bool {
+    if v.contains('=') {
+        return false;
+    }
+    v.starts_with("--u")
+        || v.starts_with("--a")
+        || v.strip_prefix('-')
+            .and_then(|s| s.strip_suffix('u'))
+            .is_some_and(|prefix| prefix.bytes().all(|b| matches!(b, b'i' | b'0' | b'v')))
+}
+
+fn env_has_hook_flag(tail: &[&Word]) -> bool {
+    // Inspect `env`'s own flags before any wrapped command (stops before
+    // known command names so `env FOO=1 grep -C 3` / `sort -S 1k` stay clean).
+    let mut skip_next = false;
+    for arg in tail {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        let aname = program_name(arg);
+        if DATA_READERS.contains(&aname.as_str())
+            || matches!(aname.as_str(), "git" | "npm")
+            || super::LAUNCHERS.iter().any(|(l, _, _)| *l == aname)
+        {
+            break;
+        }
+        let v = arg.value.as_str();
+        if v == "--" {
+            break;
+        }
+        let short_sc = v.starts_with('-') && !v.starts_with("--") && v.contains(['S', 'C']);
+        if v.starts_with("--s") || v.starts_with("--c") || short_sc {
+            return true;
+        }
+        skip_next = env_flag_takes_value(v);
+    }
+    false
+}
+
+fn launcher_executes_hook(words: &[&Word]) -> bool {
+    words.iter().enumerate().any(|(offset, word)| {
+        if is_code_loading_assignment(word) {
+            return true;
+        }
+        let wname = program_name(word);
+        let tail = &words[offset + 1..];
+        if wname == "env" {
+            env_has_hook_flag(tail)
+        } else {
+            executes_hook_program(&wname, tail)
+        }
+    })
+}
+
 fn executes_hook_words(words: &[&Word]) -> bool {
     let mut i = 0;
     while i < words.len() {
@@ -596,88 +652,43 @@ fn executes_hook_words(words: &[&Word]) -> bool {
         });
     }
     if super::LAUNCHERS.iter().any(|(l, _, _)| *l == name) {
-        for (offset, word) in words[i..].iter().enumerate() {
-            if is_code_loading_assignment(word) {
-                return true;
-            }
-            let wname = program_name(word);
-            let tail = &words[i + offset + 1..];
-            if wname == "env" {
-                // Inspect `env`'s own flags before any wrapped command (stops before
-                // known command names so `env FOO=1 grep -C 3` / `sort -S 1k` stay clean).
-                let mut skip_next = false;
-                for arg in tail {
-                    if skip_next {
-                        skip_next = false;
-                        continue;
-                    }
-                    let aname = program_name(arg);
-                    if DATA_READERS.contains(&aname.as_str())
-                        || matches!(aname.as_str(), "git" | "npm")
-                        || super::LAUNCHERS.iter().any(|(l, _, _)| *l == aname)
-                    {
-                        break;
-                    }
-                    let v = arg.value.as_str();
-                    if v == "--" {
-                        break;
-                    }
-                    if v.starts_with("--s")
-                        || v.starts_with("--c")
-                        || (v.starts_with('-') && !v.starts_with("--") && v.contains(['S', 'C']))
-                    {
-                        return true;
-                    }
-                    if !v.contains('=')
-                        && (v.starts_with("--u")
-                            || v.starts_with("--a")
-                            || v.strip_prefix('-')
-                                .and_then(|s| s.strip_suffix('u'))
-                                .is_some_and(|prefix| {
-                                    prefix.bytes().all(|b| matches!(b, b'i' | b'0' | b'v'))
-                                }))
-                    {
-                        skip_next = true;
-                    }
-                }
-            } else if executes_hook_program(&wname, tail) {
-                return true;
-            }
-        }
-        return false;
+        return launcher_executes_hook(&words[i..]);
     }
     executes_hook_program(&name, rest)
 }
 
+fn git_executes_hook(args: &[&Word]) -> bool {
+    let safe_first = args.first().is_some_and(|a| {
+        DATA_SUBCOMMANDS
+            .iter()
+            .any(|(p, subs)| *p == "git" && subs.contains(&a.value.as_str()))
+    });
+    if !safe_first
+        && args
+            .iter()
+            .any(|a| matches!(a.value.as_str(), "am" | "apply"))
+    {
+        return true;
+    }
+    args.iter().any(|arg| {
+        let v = arg.value.as_str();
+        let opt = v.split_once('=').map_or(v, |(k, _)| k).to_ascii_lowercase();
+        let cfg_flag = matches!(
+            opt.as_str(),
+            "--config-env" | "--exec-path" | "--git-dir" | "--work-tree"
+        );
+        v == "-c"
+            || (v.starts_with("-c") && v.contains('='))
+            || v.starts_with("-C")
+            || cfg_flag
+            || opt.starts_with("--ext-d")
+            || opt.starts_with("--textc")
+    })
+}
+
 fn executes_hook_program(name: &str, args: &[&Word]) -> bool {
-    if name == "git" {
-        let safe_first = args.first().is_some_and(|a| {
-            DATA_SUBCOMMANDS
-                .iter()
-                .any(|(p, subs)| *p == "git" && subs.contains(&a.value.as_str()))
-        });
-        if !safe_first
-            && args
-                .iter()
-                .any(|a| matches!(a.value.as_str(), "am" | "apply"))
-        {
-            return true;
-        }
-        if args.iter().any(|arg| {
-            let v = arg.value.as_str();
-            let opt = v.split_once('=').map_or(v, |(k, _)| k).to_ascii_lowercase();
-            v == "-c"
-                || (v.starts_with("-c") && v.contains('='))
-                || v.starts_with("-C")
-                || matches!(
-                    opt.as_str(),
-                    "--config-env" | "--exec-path" | "--git-dir" | "--work-tree"
-                )
-                || opt.starts_with("--ext-d")
-                || opt.starts_with("--textc")
-        }) {
-            return true;
-        }
+    if name == "git" && git_executes_hook(args) {
+        return true;
     }
     if !DATA_READERS.contains(&name) && !matches!(name, "npm" | "git") {
         return false;
@@ -691,14 +702,36 @@ fn executes_hook_program(name: &str, args: &[&Word]) -> bool {
             .split_once('=')
             .map_or(value, |(k, _)| k)
             .to_ascii_lowercase();
+        let npm_exec = name == "npm"
+            && (value.starts_with("-C")
+                || opt.starts_with("--scr")
+                || opt == "--git"
+                || opt.starts_with("--pref"));
         (name == "sort" && opt.starts_with("--co"))
-            || (name == "npm"
-                && (value.starts_with("-C")
-                    || opt.starts_with("--scr")
-                    || opt == "--git"
-                    || opt.starts_with("--pref")))
+            || npm_exec
             || (opt.len() >= 5 && READER_EXEC_FLAGS.iter().any(|f| f.starts_with(&opt)))
     })
+}
+
+fn reader_rejects_args(name: &str, args: &[&Word], is_runner: impl Fn(&Word) -> bool) -> bool {
+    args.iter().any(|arg| {
+        let computed_flag = matches!(name, "sort" | "npm" | "git")
+            && arg.computed
+            && (arg.value.is_empty() || arg.value.starts_with('-'));
+        computed_flag || (arg.value.starts_with('-') && is_runner(arg))
+    })
+}
+
+fn python_module_is_data(tool: &str, moved: bool, writes: &WrittenTargets) -> bool {
+    if moved || writes.ambiguous || !PYTHON_DATA_MODULES.contains(&tool) {
+        return false;
+    }
+    let root = tool.split('.').next().unwrap_or(tool);
+    let module_file = format!("{root}.py");
+    !writes
+        .names
+        .iter()
+        .any(|w| w == &module_file || w == "__init__.py" || w == "__main__.py")
 }
 
 fn check_stdin_data(
@@ -731,13 +764,7 @@ fn check_stdin_data(
                     .is_some_and(|arg| subcommands.contains(&arg.value.as_str()))
         });
     if is_reader {
-        let has_runner_or_computed_flag = args.iter().any(|arg| {
-            (matches!(name.as_str(), "sort" | "npm" | "git")
-                && arg.computed
-                && (arg.value.is_empty() || arg.value.starts_with('-')))
-                || (arg.value.starts_with('-') && is_runner(arg))
-        });
-        return if has_runner_or_computed_flag {
+        return if reader_rejects_args(&name, args, is_runner) {
             DataCheck::Unknown
         } else {
             DataCheck::Data
@@ -753,22 +780,12 @@ fn check_stdin_data(
     if before.iter().any(|word| word.computed) {
         return DataCheck::Unknown;
     }
-    let is_script = |word: &Word| !moved && is_script_file(command, word, writes);
     if let (true, [module, tool, ..]) = (programs == PYTHONS, args) {
-        if module.value == "-m" && PYTHON_DATA_MODULES.contains(&tool.value.as_str()) {
-            let root = tool.value.split('.').next().unwrap_or(&tool.value);
-            let module_file = format!("{root}.py");
-            let shadowed = moved
-                || writes.ambiguous
-                || writes
-                    .names
-                    .iter()
-                    .any(|w| w == &module_file || w == "__init__.py" || w == "__main__.py");
-            if !shadowed {
-                return DataCheck::Data;
-            }
+        if module.value == "-m" && python_module_is_data(&tool.value, moved, writes) {
+            return DataCheck::Data;
         }
     }
+    let is_script = |word: &Word| !moved && is_script_file(command, word, writes);
     if is_given_a_script(args, flags, valued, is_script) {
         DataCheck::Data
     } else {
