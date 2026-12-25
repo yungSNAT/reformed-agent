@@ -368,7 +368,10 @@ mod tests {
         // An age that reaches past the earliest instant keeps every task.
         set_times(two_hours_ago, Some(jiff::Timestamp::MIN));
         mgr.cleanup(jiff::SignedDuration::MAX);
-        assert_eq!(mgr.get_status("chat", &id), Some(TaskStatus::Completed));
+        assert_eq!(
+            mgr.tasks.lock_or_recover().get(&id).map(|t| t.status),
+            Some(TaskStatus::Completed)
+        );
 
         set_times(two_hours_ago, Some(two_hours_ago));
         mgr.cleanup(DEFAULT_TASK_RETENTION);
