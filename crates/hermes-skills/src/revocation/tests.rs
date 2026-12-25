@@ -102,6 +102,7 @@ fn near_misses_of_a_revoked_repository_are_accepted() {
     for source in [
         String::new(),
         "/".to_string(),
+        "...".to_string(),
         "helper".to_string(),
         owner.to_string(),
         format!("{owner}/another-kit/skills/helper"),
@@ -117,6 +118,8 @@ fn near_misses_of_a_revoked_repository_are_accepted() {
     ] {
         assert_eq!(revoked_repo(&source), None, "{source}");
     }
+    let unnamed = revoked_install_refusal("", LISTED);
+    assert!(unnamed.contains("'<unnamed>'"), "{unnamed}");
 }
 
 #[test]

@@ -1010,14 +1010,19 @@ mod tests {
         assert_eq!(after.len(), 1);
         assert_eq!(after[0].source, "official");
 
-        let huge_lock = SkillsHubLockFile {
+        let mut exact_lock = SkillsHubLockFile {
             version: 1,
             installed: vec![SkillHubInstalledEntry {
-                name: "x".repeat(crate::revocation::MAX_INSTALL_RECORD_BYTES),
+                name: String::new(),
                 ..after[0].clone()
             }],
         };
-        assert!(write_hub_lock(&cfg.skills_dir, &huge_lock).is_err());
+        let base_len = serde_json::to_string_pretty(&exact_lock).unwrap().len();
+        exact_lock.installed[0].name =
+            "x".repeat(crate::revocation::MAX_INSTALL_RECORD_BYTES - base_len);
+        assert!(write_hub_lock(&cfg.skills_dir, &exact_lock).is_ok());
+        exact_lock.installed[0].name.push('x');
+        assert!(write_hub_lock(&cfg.skills_dir, &exact_lock).is_err());
 
         fs::write(&path, "{").unwrap();
         assert!(record().is_err());

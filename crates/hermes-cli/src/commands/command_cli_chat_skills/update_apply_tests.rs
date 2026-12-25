@@ -449,4 +449,22 @@ async fn finish_updates_collects_bootstrap_failure_and_continues() {
     assert!(err.contains("heron") && !err.contains("wren"), "{err}");
     assert!(shown.contains("heron bootstrap failed"), "{shown}");
     assert_eq!(read(skills.join("wren/SKILL.md")).await, "# Version 2\n");
+
+    let missing_md = vec![PendingUpdate {
+        entry: entries[1].clone(),
+        upstream_hash: "sha256:0".into(),
+        files: vec![("README.md".into(), Bytes::from_static(b"no md\n"))],
+    }];
+    let install_err = finish_updates(skills, missing_md, Some("--force"), |_| {})
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(install_err.contains("wren"), "{install_err}");
+
+    #[cfg(unix)]
+    {
+        let link = skills.join("sym-skill");
+        std::os::unix::fs::symlink(skills.join("wren"), &link).unwrap();
+        assert_eq!(differing_files(&link, &[], &[]), ["<symlink>"]);
+    }
 }

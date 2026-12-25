@@ -515,7 +515,11 @@ fn staged_install_record_deduplicates_absolute_paths_and_enforces_size_limit() {
     let paths: Vec<_> = merged.installed.iter().map(|e| e.install_path.as_str()).collect();
     assert_eq!(paths, ["notes", "other"]);
 
-    let mut huge = merged;
-    huge.installed[0].name = "x".repeat(hermes_skills::MAX_INSTALL_RECORD_BYTES);
-    assert!(write_skills_hub_lock(&stage, &huge).is_err());
+    let mut exact = merged;
+    exact.installed[0].name.clear();
+    let base_len = serde_json::to_string_pretty(&exact).expect("json").len();
+    exact.installed[0].name = "x".repeat(hermes_skills::MAX_INSTALL_RECORD_BYTES - base_len);
+    assert!(write_skills_hub_lock(&stage, &exact).is_ok());
+    exact.installed[0].name.push('x');
+    assert!(write_skills_hub_lock(&stage, &exact).is_err());
 }
