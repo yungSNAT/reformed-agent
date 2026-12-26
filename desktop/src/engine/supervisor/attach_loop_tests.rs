@@ -259,7 +259,6 @@ fn any_other_refusal_of_a_running_gateway_keeps_the_advice_to_stop_it() {
 
 #[test]
 fn a_loop_that_ends_whilst_the_profile_is_held_says_how_to_stop_the_gateway() {
-    let home = tempfile::tempdir().expect("profile");
     for (error, start) in [
         ("permanent: another profile", "another profile. "),
         (
@@ -268,7 +267,12 @@ fn a_loop_that_ends_whilst_the_profile_is_held_says_how_to_stop_the_gateway() {
         ),
     ] {
         for held in [true, false] {
-            let lock = held.then(|| hold_lock(home.path()));
+            let home = tempfile::tempdir().expect("profile");
+            let lock = hold_lock(home.path());
+            if !held {
+                // Keep the file present. A concurrent fork can outlive a dropped lock handle.
+                lock.unlock().expect("release the profile lock");
+            }
             let (tx, rx) = channel();
             let _sup = Supervisor::attach(
                 Some(home.path().to_path_buf()),
@@ -284,7 +288,6 @@ fn a_loop_that_ends_whilst_the_profile_is_held_says_how_to_stop_the_gateway() {
                 "Close and reopen the app to try again."
             };
             assert_eq!(stopped_reason(&rx), format!("{start}{advice}"));
-            drop(lock);
         }
     }
 }

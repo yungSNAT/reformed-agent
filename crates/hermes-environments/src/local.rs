@@ -16,7 +16,10 @@ use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::JoinHandle;
 
 use hermes_config::{paths::env_home_dir, TerminalConfig, TerminalHomeMode};
-use hermes_core::{subprocess::CommandNoWindowExt, AgentError, CommandOutput, TerminalBackend};
+use hermes_core::{
+    subprocess::CommandNoWindowExt, windows_shell::posix_shell, AgentError, CommandOutput,
+    TerminalBackend,
+};
 
 #[cfg(target_os = "macos")]
 mod macos_pty;

@@ -8,10 +8,12 @@ use tokio::process::Command as TokioCommand;
 
 use crate::ansi_strip::strip_ansi;
 use crate::tools::code_execution::{
-    apply_msix_git_path_in_env, resolve_effective_timeout, resolve_windows_shell_or_default,
-    CodeExecutionBackend, DEFAULT_EXECUTION_TIMEOUT_SECS,
+    apply_msix_git_path_in_env, resolve_effective_timeout, CodeExecutionBackend,
+    DEFAULT_EXECUTION_TIMEOUT_SECS,
 };
-use hermes_core::{subprocess::CommandNoWindowExt, ToolError};
+use hermes_core::{
+    subprocess::CommandNoWindowExt, windows_shell::resolve_windows_shell_or_default, ToolError,
+};
 
 /// Code execution backend using local non-Python interpreters.
 pub struct LocalCodeExecutionBackend {

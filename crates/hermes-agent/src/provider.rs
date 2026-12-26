@@ -24,7 +24,9 @@ use hermes_intelligence::anthropic_adapter::{
 };
 use hermes_intelligence::supports_vision;
 
-use crate::sse_buffer::{read_bounded_error_body, SseEvents, MAX_ERROR_BODY_BYTES};
+use crate::sse_buffer::{
+    read_bounded_error_body, read_json_reply, SseEvents, MAX_ERROR_BODY_BYTES,
+};
 
 use hermes_core::{
     secret_values::mask_with, AgentError, FunctionCall, FunctionCallDelta, LlmProvider,
@@ -41,7 +43,9 @@ use crate::tool_call_args::arguments_value_to_string;
 mod redirect_guard;
 mod strict_tool_call;
 mod think_scrubber;
-pub(crate) use redirect_guard::{format_reqwest_error, CROSS_ORIGIN_REDIRECT_ERR_LOWER};
+pub(crate) use redirect_guard::{
+    format_reqwest_error, CROSS_ORIGIN_REDIRECT_ERR_LOWER, NO_CONNECTION, NO_REPLY_IN_TIME,
+};
 
 struct ChatRequestParams<'a> {
     messages: &'a [Message],
@@ -89,6 +93,28 @@ fn request_timeout_duration(seconds: Option<f64>) -> Option<Duration> {
 // per-provider `stale_timeout_seconds`, context scaling and model floors would
 // detect a stall sooner and honour a longer explicit deadline.
 const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(900);
+const RECONNECT_RETRY_COOLDOWN: Duration = Duration::from_secs(30);
+
+fn should_attempt_reconnect_retry_at(slot: &Mutex<Option<Instant>>, now: Instant) -> bool {
+    let mut guard = slot
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if guard.is_some_and(|at| now.saturating_duration_since(at) < RECONNECT_RETRY_COOLDOWN) {
+        return false;
+    }
+    *guard = Some(now);
+    true
+}
+
+fn should_attempt_reconnect_retry(slot: &Mutex<Option<Instant>>) -> bool {
+    should_attempt_reconnect_retry_at(slot, Instant::now())
+}
+
+fn clear_reconnect_retry_cooldown(slot: &Mutex<Option<Instant>>) {
+    *slot
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+}
 
 /// Transport-level isolation policy applied when constructing provider HTTP clients.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -372,7 +398,14 @@ fn flatten_multimodal_parts_text(parts: &[Value]) -> String {
                     .trim()
                     .to_string();
                 if !url.is_empty() {
-                    lines.push(format!("[Attached image]\nURL: {url}"));
+                    if url
+                        .get(..5)
+                        .is_some_and(|head| head.eq_ignore_ascii_case("data:"))
+                    {
+                        lines.push("[Attached image]".to_string());
+                    } else {
+                        lines.push(format!("[Attached image]\nURL: {url}"));
+                    }
                 }
             }
             _ => {
@@ -484,10 +517,43 @@ mod coverage_extra {
             serde_json::json!({"type": "custom", "text": ""}),
         ];
         assert_eq!(flatten_multimodal_parts_text(&parts), "fallback");
+        let images = vec![
+            serde_json::json!({"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}),
+            serde_json::json!({"type": "image_url", "image_url": {"url": "DATA:image/png;base64,BBBB"}}),
+            serde_json::json!({"type": "image_url", "image_url": {"url": "https://example.invalid/a.png"}}),
+        ];
+        assert_eq!(
+            flatten_multimodal_parts_text(&images),
+            "[Attached image]\n[Attached image]\n[Attached image]\nURL: https://example.invalid/a.png"
+        );
         let blocks = anthropic_blocks_from_multimodal_parts(&parts);
         assert_eq!(
             blocks,
             vec![serde_json::json!({"type": "text", "text": "fallback"})]
         );
+    }
+
+    #[test]
+    fn reconnect_retry_cooldown_honours_exact_boundary_and_clear() {
+        let slot = Mutex::new(None);
+        let start = Instant::now();
+        assert!(should_attempt_reconnect_retry_at(&slot, start));
+        assert!(!should_attempt_reconnect_retry_at(
+            &slot,
+            start + RECONNECT_RETRY_COOLDOWN - Duration::from_nanos(1),
+        ));
+        assert!(should_attempt_reconnect_retry_at(
+            &slot,
+            start + RECONNECT_RETRY_COOLDOWN,
+        ));
+        assert!(!should_attempt_reconnect_retry_at(
+            &slot,
+            start + RECONNECT_RETRY_COOLDOWN + Duration::from_secs(1),
+        ));
+        clear_reconnect_retry_cooldown(&slot);
+        assert!(should_attempt_reconnect_retry_at(
+            &slot,
+            start + RECONNECT_RETRY_COOLDOWN + Duration::from_secs(1),
+        ));
     }
 }

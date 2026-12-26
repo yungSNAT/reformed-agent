@@ -193,6 +193,8 @@ pub struct AnthropicProvider {
     request_timeout: Option<Duration>,
     /// Last time we rebuilt the client transport.
     client_refreshed_at: Arc<Mutex<Instant>>,
+    /// Cooldown preventing immediate reconnect-retry amplification across outer retries.
+    last_reconnect_retry_at: Arc<Mutex<Option<Instant>>>,
     transport_policy: HttpTransportPolicy,
     /// Optional custom headers to send with every request.
     pub extra_headers: Vec<(String, String)>,
@@ -223,6 +225,7 @@ impl AnthropicProvider {
             ))),
             request_timeout,
             client_refreshed_at: Arc::new(Mutex::new(Instant::now())),
+            last_reconnect_retry_at: Arc::new(Mutex::new(None)),
             transport_policy: HttpTransportPolicy::SameOriginRedirect,
             extra_headers: Vec::new(),
             api_version: "2023-06-01".to_string(),
@@ -281,7 +284,10 @@ impl AnthropicProvider {
     ///
     /// `Default` stays upgraded to `SameOriginRedirect` so Anthropic credentials never
     /// cross origins on redirects.
-    pub fn with_transport_policy(mut self, policy: HttpTransportPolicy) -> Result<Self, AgentError> {
+    pub fn with_transport_policy(
+        mut self,
+        policy: HttpTransportPolicy,
+    ) -> Result<Self, AgentError> {
         self.transport_policy = match policy {
             HttpTransportPolicy::Default => HttpTransportPolicy::SameOriginRedirect,
             other => other,
@@ -476,9 +482,16 @@ impl AnthropicProvider {
         self.maybe_refresh_stale_client(url).await;
         let client = self.current_client();
         match self.build_request(&client, url, api_key, body).send().await {
-            Ok(resp) => Ok(resp),
+            Ok(resp) => {
+                if resp.status().is_success() {
+                    clear_reconnect_retry_cooldown(&self.last_reconnect_retry_at);
+                }
+                Ok(resp)
+            }
             Err(e) => {
-                if !GenericProvider::is_connection_recoverable(&e) {
+                if !GenericProvider::is_connection_recoverable(&e)
+                    || !should_attempt_reconnect_retry(&self.last_reconnect_retry_at)
+                {
                     return Err(AgentError::LlmApi(format!(
                         "HTTP request failed: {}",
                         format_reqwest_error(&e)
@@ -841,7 +854,12 @@ impl LlmProvider for AnthropicProvider {
             .await?;
 
         self.update_rate_limit(resp.headers());
-        mark_if_rate_limited(self.credential_pool.as_deref(), &api_key, resp.status(), resp.headers());
+        mark_if_rate_limited(
+            self.credential_pool.as_deref(),
+            &api_key,
+            resp.status(),
+            resp.headers(),
+        );
 
         if !resp.status().is_success() {
             let status = resp.status();
@@ -852,10 +870,7 @@ impl LlmProvider for AnthropicProvider {
             )));
         }
 
-        let resp_json: Value = resp
-            .json()
-            .await
-            .map_err(|e| AgentError::LlmApi(format!("Failed to parse response: {e}")))?;
+        let resp_json = read_json_reply(resp).await?;
 
         Self::parse_response(&resp_json)
     }

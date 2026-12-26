@@ -4,9 +4,12 @@ use async_trait::async_trait;
 use indexmap::IndexMap;
 use serde_json::{json, Value};
 
+use hermes_core::windows_shell::{
+    find_path_key, has_path_segment_ci, is_local_absolute_path, join_segments, last_path_segment,
+    resolve_windows_shell_or_default, split_path_entries, unquote_path_entry,
+};
 use hermes_core::{tool_schema, JsonSchema, ToolError, ToolHandler, ToolSchema};
 
-use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -136,30 +139,6 @@ enum MsixGitEntry {
     SharedAliasDir,
 }
 
-fn unquote_path_entry(entry: &str) -> Cow<'_, str> {
-    if entry.contains('"') {
-        Cow::Owned(entry.replace('"', ""))
-    } else {
-        Cow::Borrowed(entry)
-    }
-}
-
-fn split_path_entries(path: &str, sep: char) -> Vec<&str> {
-    let mut entries = Vec::new();
-    let mut in_quotes = false;
-    let mut start = 0;
-    for (idx, ch) in path.char_indices() {
-        if ch == '"' {
-            in_quotes = !in_quotes;
-        } else if ch == sep && !in_quotes {
-            entries.push(&path[start..idx]);
-            start = idx + ch.len_utf8();
-        }
-    }
-    entries.push(&path[start..]);
-    entries
-}
-
 fn format_path_entry(path: &Path, sep: char) -> String {
     let raw = path.to_string_lossy();
     if raw.contains(sep) {
@@ -167,70 +146,6 @@ fn format_path_entry(path: &Path, sep: char) -> String {
     } else {
         raw.into_owned()
     }
-}
-
-fn is_local_absolute_path_with(raw: &str, allow_posix_root: bool) -> bool {
-    let raw = unquote_path_entry(raw);
-    match raw.as_bytes() {
-        [] | [b'\\' | b'/', b'\\' | b'/', ..] => false,
-        [d, b':', b'\\' | b'/', ..] if d.is_ascii_alphabetic() => true,
-        [b'/', ..] => allow_posix_root,
-        _ => false,
-    }
-}
-
-fn is_local_absolute_path(raw: &str) -> bool {
-    is_local_absolute_path_with(raw, cfg!(not(windows)))
-}
-
-fn has_path_segment_ci(raw: &str, needle: &str) -> bool {
-    unquote_path_entry(raw)
-        .split(['\\', '/'])
-        .any(|seg| seg.eq_ignore_ascii_case(needle))
-}
-
-fn last_path_segment(raw: &str) -> &str {
-    raw.trim_end_matches(['\\', '/'])
-        .rsplit(['\\', '/'])
-        .next()
-        .unwrap_or("")
-}
-
-fn join_segments(root: &Path, segments: &[&str]) -> PathBuf {
-    segments
-        .iter()
-        .fold(root.to_path_buf(), |acc, seg| acc.join(seg))
-}
-
-pub(crate) fn find_path_key(
-    env: &BTreeMap<String, String>,
-    case_insensitive: bool,
-) -> Option<String> {
-    if env.contains_key("PATH") {
-        return Some("PATH".to_string());
-    }
-    if case_insensitive {
-        return env
-            .keys()
-            .find(|key| key.eq_ignore_ascii_case("PATH"))
-            .cloned();
-    }
-    None
-}
-
-fn find_git_sibling_shell(dir: &Path, shell: &str, is_file: fn(&Path) -> bool) -> Option<String> {
-    if !last_path_segment(&dir.to_string_lossy()).eq_ignore_ascii_case("cmd")
-        || !is_file(&dir.join("git.exe"))
-    {
-        return None;
-    }
-    let root = dir.parent()?;
-    [&["bin"][..], &["usr", "bin"][..]]
-        .into_iter()
-        .find_map(|rel| {
-            let exe = join_segments(root, rel).join(shell);
-            is_file(&exe).then(|| exe.to_string_lossy().into_owned())
-        })
 }
 
 /// The `bash` to start for a command line. Windows searches its system folder
@@ -247,51 +162,6 @@ pub fn host_bash() -> String {
         cfg!(windows).then_some(';'),
         Path::is_file,
     )
-}
-
-/// Resolves a Windows shell binary (`bash.exe` or `sh.exe`) from `PATH`,
-/// skipping relative, UNC, `System32` (WSL), and `WindowsApps` entries.
-pub(crate) fn resolve_windows_shell_or_default(
-    lang: &str,
-    default_interpreter: &str,
-    env: &BTreeMap<String, String>,
-    sep: Option<char>,
-    is_file: fn(&Path) -> bool,
-) -> String {
-    let Some((sep, path_key)) = sep.zip(find_path_key(env, true)) else {
-        return default_interpreter.to_string();
-    };
-    let names: &[&str] = if lang == "sh" {
-        &["sh.exe", "bash.exe"]
-    } else {
-        &["bash.exe"]
-    };
-    let safe_dirs: Vec<Cow<'_, str>> = split_path_entries(&env[&path_key], sep)
-        .into_iter()
-        .map(unquote_path_entry)
-        .filter(|e| {
-            is_local_absolute_path(e)
-                && !has_path_segment_ci(e, "System32")
-                && !has_path_segment_ci(e, "WindowsApps")
-        })
-        .collect();
-    for name in names {
-        let found = safe_dirs
-            .iter()
-            .find_map(|d| {
-                let exe = Path::new(d.as_ref()).join(name);
-                is_file(&exe).then(|| exe.to_string_lossy().into_owned())
-            })
-            .or_else(|| {
-                safe_dirs
-                    .iter()
-                    .find_map(|d| find_git_sibling_shell(Path::new(d.as_ref()), name, is_file))
-            });
-        if let Some(exe) = found {
-            return exe;
-        }
-    }
-    default_interpreter.to_string()
 }
 
 fn msix_git_bin_entry(dir: &Path, is_file: fn(&Path) -> bool) -> Option<MsixGitEntry> {

@@ -380,6 +380,19 @@ impl CronJob {
     pub fn mark_failed(&mut self) {
         self.status = JobStatus::Failed;
     }
+
+    /// Record a scheduled run that failed at `now`. The run counts, and a job
+    /// with another run due waits for that one: one bad run must not end a
+    /// recurring job. Without one the job fails and keeps its due time, so a
+    /// manual run can still make up for it.
+    pub fn mark_run_failed(&mut self, now: Timestamp) {
+        let mut advanced = self.clone();
+        if advanced.mark_executed(now) && advanced.next_run.is_some() {
+            *self = advanced;
+        } else {
+            self.mark_failed();
+        }
+    }
 }
 
 /// A standard cron weekday field (`1-5`, `0,6`, `5-7`, `*/2`, `MON-FRI`) as
@@ -644,6 +657,36 @@ mod tests {
         let mut job = CronJob::new("* * * * *", "Say hello");
         job.mark_failed();
         assert_eq!(job.status, JobStatus::Failed);
+    }
+
+    #[test]
+    fn a_failed_run_counts_and_waits_for_the_next_one() {
+        let due: Timestamp = "2026-11-16T09:00:00Z".parse().unwrap();
+        let mut job = CronJob::new("0 9 * * *", "Say hello");
+        job.repeat = Some(2);
+        job.next_run = Some(due);
+
+        job.mark_run_failed(due);
+        assert_eq!(job.status, JobStatus::Active);
+        assert_eq!(job.run_count, 1);
+        assert_eq!(job.last_run, Some(due));
+        let next = "2026-11-17T09:00:00Z".parse().unwrap();
+        assert_eq!(job.next_run, Some(next));
+
+        // No run is left after this one, so the failure stays visible.
+        job.mark_run_failed(next);
+        assert_eq!(job.status, JobStatus::Failed);
+        assert_eq!(job.run_count, 1);
+        assert_eq!(job.next_run, Some(next));
+    }
+
+    #[test]
+    fn a_failed_run_without_a_next_time_fails_the_job() {
+        let mut job = CronJob::new("0 9 * * *", "Say hello");
+        job.schedule = "not a schedule".into();
+        job.mark_run_failed(Timestamp::now());
+        assert_eq!(job.status, JobStatus::Failed);
+        assert_eq!(job.run_count, 0);
     }
 
     #[test]

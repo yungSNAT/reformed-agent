@@ -629,7 +629,10 @@ fn classify_error_does_not_treat_subscription_pricing_as_a_missing_model() {
 
 #[test]
 fn classify_error_recognises_a_hyphenated_status_without_matching_ids() {
-    assert_eq!(classify_error("503-service unavailable"), ErrorClass::Retryable);
+    assert_eq!(
+        classify_error("503-service unavailable"),
+        ErrorClass::Retryable
+    );
     for id in ["503-abc12", "req-503-abc", "req-503-abc12", "503-example"] {
         assert_eq!(classify_error(id), ErrorClass::Fatal, "{id}");
     }
@@ -637,7 +640,11 @@ fn classify_error_recognises_a_hyphenated_status_without_matching_ids() {
 
 #[test]
 fn classify_error_distinguishes_expired_tokens_from_usage() {
-    for err in ["401 token expired", "HTTP 401 token expired", "403 token revoked"] {
+    for err in [
+        "401 token expired",
+        "HTTP 401 token expired",
+        "403 token revoked",
+    ] {
         assert_eq!(classify_error(err), ErrorClass::Auth, "{err}");
     }
     for count in ["usage 401 token", "401 tokens", "403 token budget"] {
@@ -769,6 +776,19 @@ fn classify_error_reads_status_codes_as_whole_tokens() {
         ("API error 403 Forbidden", ErrorClass::Auth),
         ("HTTP 413.", ErrorClass::ContextOverflow),
         ("status=502", ErrorClass::Retryable),
+        ("status=504", ErrorClass::Retryable),
+        ("status=599", ErrorClass::Retryable),
+        ("status=408", ErrorClass::Retryable),
+        ("status=5", ErrorClass::Fatal),
+        ("status=50", ErrorClass::Fatal),
+        ("status=5000", ErrorClass::Fatal),
+        ("status=4080", ErrorClass::Fatal),
+        ("status=5a0", ErrorClass::Fatal),
+        ("status=50a", ErrorClass::Fatal),
+        (
+            "API error 529 <unknown status code>: <no body>",
+            ErrorClass::Retryable,
+        ),
         ("API error 429, slow down", ErrorClass::RateLimit),
     ] {
         assert_eq!(classify_error(err), want, "{err}");
@@ -1912,10 +1932,13 @@ fn runs_finish_when_every_call_is_dropped() {
 }
 
 include!("tests/llm_retry_stream.rs");
+include!("tests/stream_refusal.rs");
 include!("tests/oauth_unauthorized_refresh.rs");
 include!("tests/prompt_cache_prefix.rs");
+include!("tests/error_in_ok_reply.rs");
 include!("tests/prompt_cache_lifecycle.rs");
 include!("tests/prompt_cache_keep_alive_auth.rs");
+include!("tests/dropped_connections.rs");
 
 #[test]
 fn quiet_mode_suppresses_status_callback() {

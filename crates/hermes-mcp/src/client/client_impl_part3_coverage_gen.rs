@@ -88,7 +88,7 @@ async fn modern_stdio_failed_cancel_aborts_session_and_does_not_replay_request()
     assert_detached(&client);
 
     assert!(matches!(
-        client.recover_modern_stdio().await,
+        client.recover_stdio().await,
         Err(McpError::Config(_))
     ));
     assert!(client.modern_stdio);

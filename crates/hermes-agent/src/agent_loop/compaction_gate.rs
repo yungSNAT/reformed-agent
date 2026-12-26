@@ -48,6 +48,15 @@ impl AgentLoop {
         self.compress_with_status(ctx, &message, false, before_chars);
     }
 
+    /// Compact `ctx` after a provider refused it as too long. The model's own
+    /// limit can be far below the budget. Returns whether that saved space.
+    pub(super) fn compact_refused_request(&self, ctx: &mut ContextManager) -> bool {
+        let before_chars = ctx.total_chars();
+        let message = "The model says the request is too long. Compacting and trying again.";
+        self.compress_with_status(ctx, message, true, before_chars);
+        ctx.total_chars() < before_chars
+    }
+
     /// The rapid-refill watch over automatic compaction. Reset it when the
     /// conversation is reset or compacted by hand.
     pub fn refill_watch(&self) -> MutexGuard<'_, RefillWatch> {

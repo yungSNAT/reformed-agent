@@ -7,7 +7,9 @@ use std::collections::BTreeMap;
 
 use crate::tools::file::{file_edit_lock, PatchBackend, SearchBackend};
 use hermes_core::ToolError;
+use line_endings::{to_lf, with_line_endings_of, LfView};
 
+mod line_endings;
 mod nearest;
 mod similarity;
 pub(crate) mod v4a_apply;
@@ -30,127 +32,102 @@ pub(crate) mod v4a_apply;
 /// 7. Context-aware (every non-blank line at least 0.80 similar)
 pub struct LocalPatchBackend;
 
+/// The first match and how many places match the same way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct FuzzyMatch {
     start: usize,
     end: usize,
+    count: usize,
     strategy: &'static str,
 }
+
+/// What one strategy finds: the first span that matches and how many do.
+type Found = Option<((usize, usize), usize)>;
+type Strategy = fn(&str, &str) -> Found;
+
+/// Precise strategies first, similarity-based last.
+const STRATEGIES: [(&str, Strategy); 7] = [
+    ("exact", LocalPatchBackend::strategy_exact),
+    ("line_trimmed", LocalPatchBackend::strategy_line_trimmed),
+    (
+        "whitespace_normalized",
+        LocalPatchBackend::strategy_whitespace_normalized,
+    ),
+    (
+        "escape_normalized",
+        LocalPatchBackend::strategy_escape_normalized,
+    ),
+    (
+        "unicode_normalized",
+        LocalPatchBackend::strategy_unicode_normalized,
+    ),
+    ("block_anchor", LocalPatchBackend::strategy_block_anchor),
+    ("context_aware", LocalPatchBackend::strategy_context_aware),
+];
 
 impl LocalPatchBackend {
     pub fn new() -> Self {
         Self
     }
 
-    /// Find the best fuzzy match for `needle` in `haystack`.
-    /// Returns (start_index, end_index) of the best match, or None.
+    /// Match `needle` in `haystack` with the first strategy that finds it.
     fn fuzzy_find(haystack: &str, needle: &str) -> Option<FuzzyMatch> {
-        // Strategy 1: Exact match
-        if let Some(pos) = haystack.find(needle) {
-            return Some(FuzzyMatch {
-                start: pos,
-                end: pos + needle.len(),
-                strategy: "exact",
-            });
-        }
-
-        // Strategy 2: Line-trimmed match
-        if let Some((start, end)) = Self::strategy_line_trimmed(haystack, needle) {
-            return Some(FuzzyMatch {
+        STRATEGIES.iter().find_map(|&(strategy, find)| {
+            let ((start, end), count) = find(haystack, needle)?;
+            Some(FuzzyMatch {
                 start,
                 end,
-                strategy: "line_trimmed",
-            });
-        }
-
-        // Strategy 3: Whitespace normalized
-        if let Some((start, end)) = Self::strategy_whitespace_normalized(haystack, needle) {
-            return Some(FuzzyMatch {
-                start,
-                end,
-                strategy: "whitespace_normalized",
-            });
-        }
-
-        // Strategy 4: Escape normalized
-        if let Some((start, end)) = Self::strategy_escape_normalized(haystack, needle) {
-            return Some(FuzzyMatch {
-                start,
-                end,
-                strategy: "escape_normalized",
-            });
-        }
-
-        // Strategy 5: Unicode normalized
-        if let Some((start, end)) = Self::strategy_unicode_normalized(haystack, needle) {
-            return Some(FuzzyMatch {
-                start,
-                end,
-                strategy: "unicode_normalized",
-            });
-        }
-
-        // Strategy 6: Block anchor
-        if let Some((start, end)) = Self::strategy_block_anchor(haystack, needle) {
-            return Some(FuzzyMatch {
-                start,
-                end,
-                strategy: "block_anchor",
-            });
-        }
-
-        // Strategy 7: Context-aware
-        Self::strategy_context_aware(haystack, needle).map(|(start, end)| FuzzyMatch {
-            start,
-            end,
-            strategy: "context_aware",
+                count,
+                strategy,
+            })
         })
     }
 
-    /// Strategy 2: Match with line-by-line whitespace trimming.
-    fn strategy_line_trimmed(haystack: &str, needle: &str) -> Option<(usize, usize)> {
-        let needle_lines: Vec<&str> = needle.lines().map(|l| l.trim()).collect();
-        let haystack_lines: Vec<&str> = haystack.lines().collect();
+    /// Strategy 1: Exact match.
+    fn strategy_exact(haystack: &str, needle: &str) -> Found {
+        let start = haystack.find(needle)?;
+        Some((
+            (start, start + needle.len()),
+            haystack.matches(needle).count(),
+        ))
+    }
 
+    /// Strategy 2: Match with line-by-line whitespace trimming.
+    fn strategy_line_trimmed(haystack: &str, needle: &str) -> Found {
+        let needle_lines: Vec<&str> = needle.lines().map(str::trim).collect();
         if needle_lines.is_empty() {
             return None;
         }
-
-        for i in 0..haystack_lines.len().saturating_sub(needle_lines.len() - 1) {
-            let mut matches = true;
-            for (j, nl) in needle_lines.iter().enumerate() {
-                if i + j >= haystack_lines.len() || haystack_lines[i + j].trim() != *nl {
-                    matches = false;
-                    break;
-                }
-            }
-            if matches {
-                return Some(Self::line_positions(
-                    haystack,
-                    &haystack_lines,
-                    i,
-                    i + needle_lines.len(),
-                ));
-            }
-        }
-        None
+        let haystack_lines: Vec<&str> = haystack.lines().map(str::trim).collect();
+        let starts: Vec<usize> = haystack_lines
+            .windows(needle_lines.len())
+            .enumerate()
+            .filter_map(|(i, window)| (window == needle_lines).then_some(i))
+            .collect();
+        Self::first_line_block(haystack, needle, &starts)
     }
 
     /// Strategy 3: Collapse multiple whitespace to single space.
-    fn strategy_whitespace_normalized(haystack: &str, needle: &str) -> Option<(usize, usize)> {
+    fn strategy_whitespace_normalized(haystack: &str, needle: &str) -> Found {
         let norm_needle = Self::normalize_whitespace(needle);
-        let norm_haystack = Self::normalize_whitespace(haystack);
-
-        if let Some(pos) = norm_haystack.find(&norm_needle) {
-            let start = Self::map_normalized_pos(haystack, &norm_haystack, pos);
-            let end = Self::map_normalized_pos(haystack, &norm_haystack, pos + norm_needle.len());
-            return Some((start, end));
+        // Blank text would match at the start of any file.
+        if norm_needle.is_empty() {
+            return None;
         }
-        None
+        let norm_haystack = Self::normalize_whitespace(haystack);
+        let ((norm_start, norm_end), count) = Self::strategy_exact(&norm_haystack, &norm_needle)?;
+        let start = Self::map_normalized_pos(haystack, &norm_haystack, norm_start);
+        let end = Self::map_normalized_pos(haystack, &norm_haystack, norm_end);
+        // Normalizing dropped the line breaks `needle` ends with.
+        let breaks = needle[needle.trim_end().len()..].matches('\n').count();
+        Some((
+            (start, Self::past_line_breaks(haystack, end, breaks)),
+            count,
+        ))
     }
 
     /// Strategy 4: Convert escape sequences to actual characters.
-    fn strategy_escape_normalized(haystack: &str, needle: &str) -> Option<(usize, usize)> {
+    fn strategy_escape_normalized(haystack: &str, needle: &str) -> Found {
         let unescaped = needle
             .replace("\\n", "\n")
             .replace("\\t", "\t")
@@ -160,9 +137,7 @@ impl LocalPatchBackend {
             return None; // No escapes to convert
         }
 
-        haystack
-            .find(&unescaped)
-            .map(|pos| (pos, pos + unescaped.len()))
+        Self::strategy_exact(haystack, &to_lf(&unescaped))
     }
 
     fn unicode_alias(ch: char) -> Option<&'static str> {
@@ -198,42 +173,73 @@ impl LocalPatchBackend {
         value[..byte_idx.min(value.len())].chars().count()
     }
 
-    fn strategy_unicode_normalized(haystack: &str, needle: &str) -> Option<(usize, usize)> {
+    fn strategy_unicode_normalized(haystack: &str, needle: &str) -> Found {
         let (norm_haystack, spans) = Self::unicode_normalize_with_spans(haystack);
         let (norm_needle, _) = Self::unicode_normalize_with_spans(needle);
-        if norm_haystack == haystack && norm_needle == needle {
+        if (norm_haystack == haystack && norm_needle == needle) || norm_needle.is_empty() {
             return None;
         }
-        let pos = norm_haystack.find(&norm_needle)?;
-        let start_char = Self::normalized_byte_to_char_idx(&norm_haystack, pos);
-        let end_char = Self::normalized_byte_to_char_idx(&norm_haystack, pos + norm_needle.len());
-        if start_char >= spans.len() || end_char == 0 || end_char > spans.len() {
-            return None;
+        let mut distinct: Vec<(usize, usize)> = Vec::new();
+        for (norm_start, _) in norm_haystack.match_indices(&norm_needle) {
+            let norm_end = norm_start + norm_needle.len();
+            let start_char = Self::normalized_byte_to_char_idx(&norm_haystack, norm_start);
+            let end_char = Self::normalized_byte_to_char_idx(&norm_haystack, norm_end);
+            let orig = (spans[start_char].0, spans[end_char - 1].1);
+            if distinct.last() != Some(&orig) {
+                distinct.push(orig);
+            }
         }
-        Some((spans[start_char].0, spans[end_char - 1].1))
+        distinct
+            .first()
+            .copied()
+            .map(|first| (first, distinct.len()))
     }
 
     /// Strategy 6: Match by anchoring on first and last lines.
-    fn strategy_block_anchor(haystack: &str, needle: &str) -> Option<(usize, usize)> {
+    fn strategy_block_anchor(haystack: &str, needle: &str) -> Found {
         let needle_lines: Vec<&str> = needle.lines().collect();
         if needle_lines.len() < 2 {
             return None;
         }
         let haystack_lines: Vec<&str> = haystack.lines().collect();
-        similarity::find_block_anchor_line(&haystack_lines, &needle_lines)
-            .map(|i| Self::line_positions(haystack, &haystack_lines, i, i + needle_lines.len()))
+        let starts = similarity::find_block_anchor_lines(&haystack_lines, &needle_lines);
+        Self::first_line_block(haystack, needle, &starts)
     }
 
     /// Strategy 7 (last resort): the first and last lines, and every other
     /// non-blank line, must each be at least 0.80 similar, as upstream requires.
-    fn strategy_context_aware(haystack: &str, needle: &str) -> Option<(usize, usize)> {
+    fn strategy_context_aware(haystack: &str, needle: &str) -> Found {
         let needle_lines: Vec<&str> = needle.lines().collect();
         if needle_lines.is_empty() {
             return None;
         }
         let haystack_lines: Vec<&str> = haystack.lines().collect();
-        similarity::find_context_aware_line(&haystack_lines, &needle_lines)
-            .map(|i| Self::line_positions(haystack, &haystack_lines, i, i + needle_lines.len()))
+        let starts = similarity::find_context_aware_lines(&haystack_lines, &needle_lines);
+        Self::first_line_block(haystack, needle, &starts)
+    }
+
+    /// The first of the blocks of `needle`'s height that begin at line `starts`.
+    fn first_line_block(haystack: &str, needle: &str, starts: &[usize]) -> Found {
+        let first = *starts.first()?;
+        let lines: Vec<&str> = haystack.lines().collect();
+        let (start, end) =
+            Self::line_positions(haystack, &lines, first, first + needle.lines().count());
+        // Lines are compared without their breaks, so replace the last one
+        // too when `needle` has it, or the new text's own adds a blank line.
+        let breaks = usize::from(needle.ends_with('\n'));
+        Some((
+            (start, Self::past_line_breaks(haystack, end, breaks)),
+            starts.len(),
+        ))
+    }
+
+    /// Moves `end` past up to `breaks` line breaks, stopping at the next text.
+    fn past_line_breaks(haystack: &str, end: usize, breaks: usize) -> usize {
+        haystack[end..]
+            .split_inclusive('\n')
+            .take(breaks)
+            .take_while(|line| line.trim().is_empty())
+            .fold(end, |end, line| end + line.len())
     }
 
     fn normalize_whitespace(s: &str) -> String {
@@ -325,18 +331,22 @@ impl PatchBackend for LocalPatchBackend {
         .map_err(|e| ToolError::ExecutionFailed(format!("Failed to read '{}': {}", path, e)))?;
         let content = read.content.as_str();
 
-        if old_string == new_string {
+        // An edit keeps the file's line endings, so it cannot change only those.
+        let old_string = to_lf(old_string);
+        if old_string == to_lf(new_string) {
             return Err(ToolError::InvalidParams(
                 "old_string and new_string are identical; no replacement needed".into(),
             ));
         }
 
+        let view = LfView::new(content);
         let (new_content, reply) = if old_string.is_empty() {
             // Empty old_string means create new file or append
             let new_content = if content.is_empty() {
                 new_string.to_string()
             } else {
-                format!("{}\n{}", content, new_string)
+                let appended = with_line_endings_of(content, &format!("\n{new_string}"));
+                format!("{content}{appended}")
             };
             (
                 new_content,
@@ -344,41 +354,40 @@ impl PatchBackend for LocalPatchBackend {
             )
         } else if replace_all {
             // Simple replace all occurrences
-            if !content.contains(old_string) {
+            let spans: Vec<(usize, usize)> = view
+                .text()
+                .match_indices(&old_string)
+                .map(|(start, matched)| (start, start + matched.len()))
+                .collect();
+            if spans.is_empty() {
                 return Err(ToolError::ExecutionFailed(format!(
                     "Could not find '{}' in '{}'{}",
                     &old_string[..old_string.floor_char_boundary(100)],
                     path,
-                    nearest::readable_span_hint(&target_path, content, old_string).await
+                    nearest::readable_span_hint(&target_path, content, &old_string).await
                 )));
             }
-            let new_content = content.replace(old_string, new_string);
-            let count = content.matches(old_string).count();
             (
-                new_content,
-                json!({"status": "ok", "replacements": count}).to_string(),
+                view.replace(&spans, new_string),
+                json!({"status": "ok", "replacements": spans.len()}).to_string(),
             )
         } else {
             // Single replacement with fuzzy matching
-            let exact_count = content.matches(old_string).count();
-            if exact_count > 1 {
-                return Err(ToolError::ExecutionFailed(format!(
-                    "Found {exact_count} matches for the specified text in '{path}'. Use replace_all=true to replace all occurrences."
-                )));
-            }
-            let Some(found) = Self::fuzzy_find(content, old_string) else {
+            let Some(found) = Self::fuzzy_find(view.text(), &old_string) else {
                 return Err(ToolError::ExecutionFailed(format!(
                     "Could not find a match for the specified text in '{}'{}",
                     path,
-                    nearest::readable_span_hint(&target_path, content, old_string).await
+                    nearest::readable_span_hint(&target_path, content, &old_string).await
                 )));
             };
-            let mut new_content = String::with_capacity(content.len());
-            new_content.push_str(&content[..found.start]);
-            new_content.push_str(new_string);
-            new_content.push_str(&content[found.end..]);
+            if found.count > 1 {
+                return Err(ToolError::ExecutionFailed(format!(
+                    "Found {} matches for the specified text in '{path}'. Add surrounding lines to make it unique, or use replace_all=true to replace all exact occurrences.",
+                    found.count
+                )));
+            }
             (
-                new_content,
+                view.replace(&[(found.start, found.end)], new_string),
                 json!({"status": "ok", "replacements": 1, "strategy": found.strategy}).to_string(),
             )
         };
@@ -1483,5 +1492,21 @@ mod tests {
         assert!(files.is_empty());
         LocalSearchBackend::search_dir_names_depth(&glob, &missing, &mut files, 0).await;
         assert!(files.is_empty());
+    }
+
+    #[test]
+    fn unicode_normalized_deduplicates_matches_within_single_source_span() {
+        assert_eq!(
+            LocalPatchBackend::strategy_unicode_normalized("a\u{2026}b", "."),
+            Some(((1, 4), 1))
+        );
+        assert_eq!(
+            LocalPatchBackend::strategy_unicode_normalized("a\u{2026}b\u{2026}c", "."),
+            Some(((1, 4), 2))
+        );
+        assert_eq!(
+            LocalPatchBackend::strategy_unicode_normalized("'hi'", "\u{2018}hi\u{2019}"),
+            Some(((0, 4), 1))
+        );
     }
 }

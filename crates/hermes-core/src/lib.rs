@@ -30,6 +30,7 @@ pub mod traits;
 pub mod types;
 mod url_redaction;
 pub mod version;
+pub mod windows_shell;
 
 // Re-export all error types
 pub use errors::{

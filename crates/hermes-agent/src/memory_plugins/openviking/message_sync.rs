@@ -15,7 +15,7 @@ fn openviking_sync_trace_enabled() -> bool {
 pub(super) fn preview_sync_value(value: impl AsRef<str>) -> String {
     let mut text = value.as_ref().replace('\n', "\\n");
     if let Some((cut, _)) = text.char_indices().nth(160) {
-        text.truncate(cut);
+        crate::budget::truncate_utf8(&mut text, cut);
         text.push_str("...");
     }
     text

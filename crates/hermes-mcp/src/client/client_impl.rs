@@ -21,6 +21,7 @@ impl McpClient {
             sampling_metrics: SamplingMetrics::default(),
             connected_at: None,
             ping_unsupported: false,
+            restart_stdio: false,
             modern_stdio: false,
             modern_http: false,
             supports_resources: false,
@@ -122,6 +123,7 @@ impl McpClient {
 
         self.connected = true;
         self.connected_at = Some(Instant::now());
+        self.restart_stdio = false;
         self.ping_unsupported = false;
 
         Ok(())
@@ -131,6 +133,7 @@ impl McpClient {
     pub async fn disconnect(&mut self) -> Result<(), McpError> {
         self.connected = false;
         self.connected_at = None;
+        self.restart_stdio = false;
         self.modern_stdio = false;
         self.modern_http = false;
         self.tools.clear();
@@ -172,7 +175,7 @@ impl McpClient {
     /// Sends a `tools/list` JSON-RPC request and parses the response into
     /// a `Vec<ToolSchema>`. The result is also cached internally.
     pub async fn list_tools(&mut self) -> Result<Vec<ToolSchema>, McpError> {
-        self.recover_modern_stdio().await?;
+        self.recover_stdio().await?;
         self.list_tools_with_timeout(self.connect_timeout).await
     }
 
@@ -221,9 +224,7 @@ impl McpClient {
                 false,
             ));
         }
-        self.recover_modern_stdio()
-            .await
-            .map_err(|err| (err, false))?;
+        self.recover_stdio().await.map_err(|err| (err, false))?;
         let params = serde_json::json!({
             "name": name,
             "arguments": arguments,
@@ -286,7 +287,7 @@ impl McpClient {
 
     /// List resources available on this server.
     pub async fn list_resources(&mut self) -> Result<Vec<ResourceInfo>, McpError> {
-        self.recover_modern_stdio().await?;
+        self.recover_stdio().await?;
         let resources: Vec<ResourceInfo> = self
             .list_pages("resources/list", "resources", self.connect_timeout)
             .await?;
@@ -317,7 +318,7 @@ impl McpClient {
 
     /// Cheaply exercise the MCP session so HTTP/SSE servers do not expire it idle.
     pub async fn keepalive_probe(&mut self) -> Result<(), McpError> {
-        self.recover_modern_stdio().await?;
+        self.recover_stdio().await?;
         if self.modern_http {
             return Ok(());
         }
@@ -421,7 +422,7 @@ impl McpClient {
 
     /// List prompts available on this server.
     pub async fn list_prompts(&mut self) -> Result<Vec<PromptInfo>, McpError> {
-        self.recover_modern_stdio().await?;
+        self.recover_stdio().await?;
         self.list_pages("prompts/list", "prompts", self.connect_timeout).await
     }
 
@@ -938,7 +939,7 @@ impl McpClient {
 
     /// Send a JSON-RPC request and return the `result` field from the response.
     async fn send_request(&mut self, method: &str, params: Value) -> Result<Value, McpError> {
-        self.recover_modern_stdio().await?;
+        self.recover_stdio().await?;
         if self.uses_modern_protocol() {
             return self
                 .send_modern_request(method, params, self.connect_timeout)
@@ -968,6 +969,12 @@ impl McpClient {
     async fn receive_legacy_response(&mut self, id: u64) -> Result<Value, McpError> {
         loop {
             let response = self.transport_mut()?.receive().await?;
+            if !response.is_object() {
+                return Err(McpError::Protocol {
+                    code: -32600,
+                    message: "Invalid JSON-RPC message: expected object".to_string(),
+                });
+            }
             if Self::response_matches_id(&response, id) {
                 return Self::parse_jsonrpc_result(response);
             }
@@ -1083,13 +1090,13 @@ impl McpClient {
             Ok(Ok(id)) => id,
             Ok(Err(error)) => {
                 if matches!(error, McpError::ConnectionError(_)) {
-                    self.abort_modern_stdio();
+                    self.abort_stdio();
                 }
                 return Err(error);
             }
             Err(_) => {
                 // A cancelled write may have emitted only part of the line.
-                self.abort_modern_stdio();
+                self.abort_stdio();
                 return Err(timed_out());
             }
         };
@@ -1099,7 +1106,7 @@ impl McpClient {
             return match response {
                 Ok(response) => Self::parse_modern_result(response),
                 Err(err) => {
-                    self.abort_modern_stdio();
+                    self.abort_stdio();
                     Err(err)
                 }
             };
@@ -1112,14 +1119,15 @@ impl McpClient {
         )
         .await;
         if !matches!(sent, Ok(Ok(()))) {
-            self.abort_modern_stdio();
+            self.abort_stdio();
         }
         Err(timed_out())
     }
 
-    fn abort_modern_stdio(&mut self) {
+    fn abort_stdio(&mut self) {
         // Dropping a StdioTransport kills its child even after a partial write.
         self.transport = None;
+        self.restart_stdio = true;
         self.connected = false;
         self.connected_at = None;
         self.tools.clear();
@@ -1128,17 +1136,22 @@ impl McpClient {
         self.supports_prompts = false;
     }
 
-    async fn recover_modern_stdio(&mut self) -> Result<(), McpError> {
+    async fn recover_stdio(&mut self) -> Result<(), McpError> {
+        if self
+            .transport
+            .as_mut()
+            .is_some_and(|transport| transport.server_gone())
+        {
+            let name = self.config.server_name.as_deref().unwrap_or("unnamed");
+            warn!("MCP stdio server '{name}' is gone; starting it again");
+            self.abort_stdio();
+        }
         // Recover at the next explicit request. The failed call may already
         // have run on the server, so never resend it here.
-        if !self.modern_stdio || self.transport.is_some() {
+        if !self.restart_stdio {
             return Ok(());
         }
-        let result = self.connect().await;
-        if result.is_err() {
-            self.modern_stdio = true;
-        }
-        result
+        self.connect().await
     }
 
     async fn discover_modern_stdio(&mut self) -> Result<bool, McpError> {

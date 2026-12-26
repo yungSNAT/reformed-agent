@@ -276,32 +276,10 @@ fn command_field_mut(params: &mut Value) -> Option<&mut String> {
         .map(|(_, s)| s)
 }
 
+/// Trims the ends only. A line break inside a command is shell syntax: it ends
+/// a comment, a command or a line of a heredoc.
 fn normalize_command(command: &str) -> String {
-    let trimmed = command.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    // Keep semantics unchanged: only collapse embedded newlines/tabs into spaces
-    // and trim shell-unsafe leading/trailing whitespace.
-    collapse_newline_whitespace(trimmed)
-}
-
-fn collapse_newline_whitespace(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut prev_space = false;
-    for ch in input.chars() {
-        let is_space = matches!(ch, '\n' | '\r' | '\t');
-        if is_space {
-            if !prev_space {
-                out.push(' ');
-                prev_space = true;
-            }
-            continue;
-        }
-        prev_space = ch == ' ';
-        out.push(ch);
-    }
-    out.trim().to_string()
+    command.trim().to_string()
 }
 
 fn is_command_oriented_tool(tool_name: &str, params: &Value) -> bool {
@@ -472,7 +450,7 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
-    fn rewrite_params_normalizes_newlines_only() {
+    fn rewrite_params_trims_the_ends_of_a_command() {
         let engine = RtkFilterEngine::default();
         let params = json!({ "command": "  echo hello\\nworld\t\t" });
         let (rewritten, changed) = engine.rewrite_params("terminal", &params, false);
@@ -484,7 +462,7 @@ mod tests {
     }
 
     #[test]
-    fn rewrite_params_normalizes_nested_commands_without_changing_other_fields() {
+    fn rewrite_params_trims_nested_commands_and_changes_nothing_else() {
         let engine = RtkFilterEngine::default();
         let params = json!({
             "command": 42,
@@ -492,7 +470,7 @@ mod tests {
         });
         let expected = json!({
             "command": 42,
-            "arguments": {"cmd": "echo first second", "cwd": "fixtures"}
+            "arguments": {"cmd": "echo\r\n\tfirst \rsecond", "cwd": "fixtures"}
         });
         assert_eq!(
             engine.rewrite_params("fixture", &params, false),

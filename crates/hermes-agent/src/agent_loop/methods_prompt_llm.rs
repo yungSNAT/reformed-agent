@@ -193,6 +193,8 @@ impl AgentLoop {
             .harness_profile
             .resolve_prompt_profile(model_for_prompt, self.config.prompt_profile);
         if effective_profile == PromptProfile::Minimal {
+            let provider = self.effective_provider_for_prompt(model_for_prompt);
+            builder = builder.with_timestamp(Some(model_for_prompt), provider.as_deref());
             return builder.build().to_string();
         }
         builder = builder.with_block(CONVERSATIONAL_SUPPORT_GUIDANCE);
@@ -625,6 +627,7 @@ impl AgentLoop {
 
     // -- Retry-aware LLM call ---------------------------------------------
 
+    #[cfg(test)]
     fn call_llm_with_retry<'a>(
         &'a self,
         ctx: &'a ContextManager,
@@ -641,12 +644,27 @@ impl AgentLoop {
         Box::pin(self.call_llm_with_retry_inner(ctx, tool_schemas, route, max_tokens_override))
     }
 
+    #[cfg(test)]
     async fn call_llm_with_retry_inner(
         &self,
         ctx: &ContextManager,
         tool_schemas: &[ToolSchema],
         route: Option<&TurnRuntimeRoute>,
         max_tokens_override: Option<u32>,
+    ) -> Result<hermes_core::LlmResponse, AgentError> {
+        self.call_llm_after_refusal(ctx, tool_schemas, route, max_tokens_override, None)
+            .await
+    }
+
+    /// `refused` is the error of a streamed attempt at this same request. It counts as the
+    /// first attempt, so the waits and the fallback models follow it as they follow any other.
+    async fn call_llm_after_refusal(
+        &self,
+        ctx: &ContextManager,
+        tool_schemas: &[ToolSchema],
+        route: Option<&TurnRuntimeRoute>,
+        max_tokens_override: Option<u32>,
+        mut refused: Option<AgentError>,
     ) -> Result<hermes_core::LlmResponse, AgentError> {
         let model = route
             .map(|r| r.model.as_str())
@@ -709,6 +727,9 @@ impl AgentLoop {
             // now holds the new token: a rebuilt route could load the old key.
             let sent_at = tokio::time::Instant::now();
             let result = loop {
+                if let Some(err) = refused.take() {
+                    break Err(err);
+                }
                 let sent = target.provider.active_credential();
                 let result = self
                     .metered_completion(
@@ -754,6 +775,15 @@ impl AgentLoop {
                     return Ok(response);
                 }
                 Err(e) => {
+                    if matches!(e, AgentError::ContextTooLong) {
+                        tracing::warn!(
+                            attempt,
+                            error_class = ?ErrorClass::ContextOverflow,
+                            "LLM API error: {}",
+                            e
+                        );
+                        return Err(e);
+                    }
                     let err_str = e.to_string();
                     let class = classify_error(&err_str);
                     let err_preview = &err_str[..err_str.floor_char_boundary(200)];
@@ -906,6 +936,16 @@ impl AgentLoop {
                             return Err(AgentError::LlmApi(err_str));
                         }
                         ErrorClass::RateLimit | ErrorClass::Retryable => {
+                            // Another try could take the whole time limit again, so only the
+                            // user's own fallback models get one.
+                            let out_of_time = err_str.contains(crate::provider::NO_REPLY_IN_TIME);
+                            // The built-in fallback model would go to the same server.
+                            let unreachable = err_str.contains(crate::provider::NO_CONNECTION);
+                            let effective_max_retries = if out_of_time {
+                                attempt
+                            } else {
+                                effective_max_retries
+                            };
                             let pool_may_recover = if class == ErrorClass::RateLimit {
                                 let active_pool = match route {
                                     Some(rt) => self.credential_pool_for_route(rt),
@@ -929,12 +969,15 @@ impl AgentLoop {
                             let eager_failover = class == ErrorClass::RateLimit
                                 && !pool_may_recover
                                 && configured_failover;
-                            let failover_chain =
-                                if attempt >= effective_max_retries || eager_failover {
-                                    self.resolve_retry_failover_chain(model)
-                                } else {
-                                    Vec::new()
-                                };
+                            let include_automatic = !(out_of_time || unreachable);
+                            let failover_chain = if (attempt >= effective_max_retries
+                                || eager_failover)
+                                && (configured_failover || include_automatic)
+                            {
+                                self.resolve_retry_failover_chain(model, include_automatic)
+                            } else {
+                                Vec::new()
+                            };
                             if attempt >= effective_max_retries
                                 || (eager_failover && !failover_chain.is_empty())
                             {
@@ -1211,7 +1254,17 @@ impl AgentLoop {
                             && partial_tool_in_flight
                             && is_transient_stream_error(&err)
                             && stream_attempt < max_stream_retries;
+                        // A server that answered needs a wait, not another request at once.
+                        let server_answered = match &err {
+                            AgentError::LlmApi(message) => {
+                                message.starts_with("API error ")
+                                    || message.starts_with("Bedrock model overloaded: ")
+                                    || message.starts_with("Bedrock API error ")
+                            }
+                            other => matches!(other, AgentError::RateLimited { .. }),
+                        };
                         let should_retry_before_deltas = !deltas_were_sent
+                            && !server_answered
                             && is_transient_stream_error(&err)
                             && stream_attempt < max_stream_retries;
 
@@ -1252,6 +1305,15 @@ impl AgentLoop {
                             }
                             stream_attempt += 1;
                             continue 'stream_attempt;
+                        }
+                        if !chunk_received
+                            && settled
+                            && matches!(
+                                classify_error(&err.to_string()),
+                                ErrorClass::RateLimit | ErrorClass::Retryable
+                            )
+                        {
+                            return Ok(StreamCollectOutcome::Refused(err));
                         }
                         return Err(err);
                     }

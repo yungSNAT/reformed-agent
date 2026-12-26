@@ -69,11 +69,170 @@ mod tests {
         context.truncate_to_budget(&budget);
         assert_eq!(
             context.get_messages(),
-            &[messages[0].clone(), messages[2].clone(), messages[3].clone()]
+            &[
+                messages[0].clone(),
+                messages[2].clone(),
+                messages[3].clone()
+            ]
         );
     }
 
     // ---- ContextCompressor tests ----
+
+    fn attachment(parts: serde_json::Value) -> Message {
+        let prefix = crate::provider::ACP_MULTIMODAL_PREFIX;
+        Message::user(format!("{prefix}{parts}"))
+    }
+
+    fn screenshot() -> Message {
+        let url = format!("data:image/png;base64,{}", "A".repeat(300_000));
+        attachment(serde_json::json!([
+            {"type": "text", "text": "What is this?"},
+            {"type": "image_url", "image_url": {"url": url}},
+        ]))
+    }
+
+    fn history_of(messages: impl IntoIterator<Item = Message>) -> ContextManager {
+        let mut context = ContextManager::default_budget();
+        messages.into_iter().for_each(|m| context.add_message(m));
+        context
+    }
+
+    #[test]
+    fn a_screenshot_does_not_compact_the_conversation() {
+        let mut messages: Vec<Message> = (0..10)
+            .map(|i| Message::user(format!("Question {i}")))
+            .collect();
+        messages.push(screenshot());
+        let mut context = history_of(messages.clone());
+
+        assert_eq!(context.total_chars(), 10 * 10 + 13 + 6_000);
+        context.compress();
+
+        assert_eq!(context.get_messages(), messages);
+        assert!(context.compressed_transcripts().is_empty());
+    }
+
+    #[test]
+    fn only_the_images_of_an_attachment_count_as_an_estimate() {
+        let data = "A".repeat(50_000);
+        let size = |parts| history_of([attachment(parts)]).total_chars();
+        for image in [
+            serde_json::json!({"type": "image_url", "image_url": {"url": data}}),
+            serde_json::json!({"type": "input_image", "image_url": data}),
+            serde_json::json!({"type": "input_image", "url": data}),
+            serde_json::json!({"type": "image", "data": data}),
+        ] {
+            assert_eq!(
+                size(serde_json::json!([image, image])),
+                12_000,
+                "{}",
+                image["type"]
+            );
+        }
+
+        let text = serde_json::json!({"type": "text", "text": data});
+        let image = serde_json::json!({"type": "image", "data": data});
+        assert_eq!(size(serde_json::json!([text, image])), 56_000);
+
+        let file = serde_json::json!({"type": "file", "name": "plan.pdf"});
+        assert_eq!(size(serde_json::json!([file])), file.to_string().len());
+
+        let padded_text = serde_json::json!({"type": "text", "text": "hi", "extra": data});
+        assert_eq!(
+            size(serde_json::json!([padded_text])),
+            padded_text.to_string().len()
+        );
+
+        let empty_image = serde_json::json!({"type": "image_url", "image_url": {"url": "  "}});
+        assert_eq!(
+            size(serde_json::json!([empty_image])),
+            empty_image.to_string().len()
+        );
+
+        let padded_image = serde_json::json!({"type": "image", "data": "AA", "extra": data});
+        assert_eq!(
+            size(serde_json::json!([padded_image])),
+            padded_image.to_string().len()
+        );
+
+        let anthropic_image = serde_json::json!({"type": "image", "source": {"data": data}});
+        assert_eq!(size(serde_json::json!([anthropic_image])), 6_000);
+
+        let broken = Message::user(format!("{}[{data}", crate::provider::ACP_MULTIMODAL_PREFIX));
+        let written = broken.content.as_ref().map(String::len);
+        assert_eq!(Some(history_of([broken]).total_chars()), written);
+    }
+
+    #[test]
+    fn image_part_metadata_and_nested_keys_are_validated() {
+        let data = "A".repeat(50_000);
+        let size = |parts| history_of([attachment(parts)]).total_chars();
+        let exact_meta = "m".repeat(128);
+        let over_meta = "m".repeat(129);
+        for valid in [
+            serde_json::json!({"type": "image_url", "image_url": {"url": data, "detail": "high"}}),
+            serde_json::json!({"type": "image_url", "image_url": {"url": data, "detail": exact_meta}}),
+            serde_json::json!({"type": "input_image", "url": data, "detail": "low"}),
+            serde_json::json!({"type": "image", "data": data, "media_type": "image/png"}),
+            serde_json::json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}}),
+        ] {
+            assert_eq!(size(serde_json::json!([valid])), 6_000, "{valid}");
+        }
+        for invalid in [
+            serde_json::json!({"type": "image_url", "image_url": {"url": data, "detail": over_meta}}),
+            serde_json::json!({"type": "image_url", "image_url": {"url": "x", "extra": data}}),
+            serde_json::json!({"type": "image_url", "image_url": {"url": "x", "detail": data}}),
+            serde_json::json!({"type": "image_url", "url": "x", "extra": data}),
+            serde_json::json!({"type": "image_url"}),
+            serde_json::json!({"type": "image", "source": {"data": "x", "extra": data}}),
+            serde_json::json!({"type": "image", "source": {"data": "x", "media_type": data}}),
+            serde_json::json!({"type": "image"}),
+            serde_json::json!({"type": "text", "text": 123}),
+        ] {
+            assert_eq!(
+                size(serde_json::json!([invalid])),
+                invalid.to_string().len(),
+                "{invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn truncation_does_not_count_image_data_as_text() {
+        let texts = ["first", "second", "third"].map(Message::user);
+        let mut context = history_of(texts.into_iter().chain([screenshot()]));
+        let mut budget = BudgetConfig {
+            max_result_size_chars: 100_000,
+            max_aggregate_chars: 5 + 6 + 5 + 13 + 6_000,
+        };
+        context.truncate_to_budget(&budget);
+        assert_eq!(context.len(), 4);
+
+        budget.max_aggregate_chars -= 1;
+        context.truncate_to_budget(&budget);
+        assert_eq!(context.len(), 3, "one removal is enough");
+    }
+
+    #[test]
+    fn total_chars_counts_text_and_tool_call_arguments() {
+        let call = |arguments: &str| ToolCall {
+            id: "call".into(),
+            function: FunctionCall {
+                name: "write_file".into(),
+                arguments: arguments.into(),
+            },
+            extra_content: None,
+        };
+        let mut context = ContextManager::new(1_000);
+        context.add_message(Message::user("Save both"));
+        let calls = vec![call(&"a".repeat(300)), call(&"b".repeat(20))];
+        context.add_message(Message::assistant_with_tool_calls(
+            Some("Saving".into()),
+            calls,
+        ));
+        assert_eq!(context.total_chars(), 9 + 6 + 320);
+    }
 
     #[test]
     fn test_compressor_no_op_when_small() {
@@ -183,7 +342,10 @@ mod tests {
             cm.add_message(message);
         }
         cm.compress();
-        (cm.take_compressed_transcripts().len(), cm.get_messages().to_vec())
+        (
+            cm.take_compressed_transcripts().len(),
+            cm.get_messages().to_vec(),
+        )
     }
 
     /// A history whose last assistant turn calls a tool 6 times with results
@@ -198,9 +360,8 @@ mod tests {
             Message::assistant_with_tool_calls(None, (1..=6).map(terminal_call).collect()),
         ];
         history.extend(note.map(Message::system));
-        history.extend(
-            (1..=6).map(|n| Message::tool_result(format!("call_{n}"), "x".repeat(40_000))),
-        );
+        history
+            .extend((1..=6).map(|n| Message::tool_result(format!("call_{n}"), "x".repeat(40_000))));
         history
     }
 
@@ -316,8 +477,12 @@ mod tests {
         cm.protect_prefill(0..1);
         cm.reset();
         for i in 0..10 {
-            cm.add_message(Message::user(format!("question {i}, long enough to fill the budget")));
-            cm.add_message(Message::assistant(format!("answer {i}, long enough to fill the budget")));
+            cm.add_message(Message::user(format!(
+                "question {i}, long enough to fill the budget"
+            )));
+            cm.add_message(Message::assistant(format!(
+                "answer {i}, long enough to fill the budget"
+            )));
         }
         cm.compress();
         assert_eq!(cm.take_compressed_transcripts().len(), 1);
@@ -349,7 +514,11 @@ mod tests {
         let mut replaced = vec![Message::system("System prompt")];
         replaced.extend(turns);
         assert_eq!(cm.take_compressed_transcripts(), vec![replaced]);
-        assert_eq!(cm.get_messages()[1..3], prefill, "the model still sees the prefill");
+        assert_eq!(
+            cm.get_messages()[1..3],
+            prefill,
+            "the model still sees the prefill"
+        );
     }
 
     #[test]
@@ -461,7 +630,13 @@ mod tests {
                 let summary = messages[1].content.as_deref().unwrap();
                 assert!(summary.contains("Ship the design"));
                 assert!(summary.chars().count() <= 4099);
-                assert_eq!(messages.iter().filter(|m| m.role == MessageRole::System).count(), 2);
+                assert_eq!(
+                    messages
+                        .iter()
+                        .filter(|m| m.role == MessageRole::System)
+                        .count(),
+                    2
+                );
             }
         }
     }
@@ -491,7 +666,10 @@ mod tests {
     #[test]
     fn summary_items_keep_file_names_and_later_sentences() {
         let request = "Fix src/main.rs for v1.2.3. Do not change the public API!";
-        let msgs = [Message::user(request), Message::assistant("Edited main.rs.")];
+        let msgs = [
+            Message::user(request),
+            Message::assistant("Edited main.rs."),
+        ];
         let summary = ContextCompressor::build_summary(&msgs, &[], "");
         assert!(summary.contains(&format!("- {request}\n")), "{summary}");
         assert!(summary.ends_with("- Edited main.rs."), "{summary}");
@@ -499,13 +677,19 @@ mod tests {
 
     #[test]
     fn a_pruned_result_is_listed_without_part_of_its_archive_path() {
-        let pointer = format!("[read_file] x (9 chars result) — full result: /{}", "p".repeat(200));
+        let pointer = format!(
+            "[read_file] x (9 chars result) — full result: /{}",
+            "p".repeat(200)
+        );
         let msgs = [
             Message::user(pointer.clone()),
             Message::tool_result("call", pointer),
         ];
         let summary = ContextCompressor::build_summary(&msgs, &[], "");
-        assert!(summary.ends_with("- [read_file] x (9 chars result)"), "{summary}");
+        assert!(
+            summary.ends_with("- [read_file] x (9 chars result)"),
+            "{summary}"
+        );
         assert_eq!(summary.matches("full result: /ppp").count(), 1, "{summary}");
     }
 
@@ -517,7 +701,10 @@ mod tests {
                 [
                     Message::user(format!("needle question {i} {detail}")),
                     Message::assistant(format!("needle answer {i} {detail}")),
-                    Message::tool_result(format!("call-{i}"), format!("needle result {i} {detail}")),
+                    Message::tool_result(
+                        format!("call-{i}"),
+                        format!("needle result {i} {detail}"),
+                    ),
                 ]
             })
             .collect();
