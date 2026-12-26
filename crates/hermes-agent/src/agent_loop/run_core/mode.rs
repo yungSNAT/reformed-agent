@@ -300,6 +300,26 @@ fn record_stream_delta(seen: &mut (String, bool), delta: &hermes_core::StreamDel
     }
 }
 
+fn stream_failure_outcome(
+    agent: &AgentLoop,
+    params: &LlmAttemptParams<'_>,
+    seen: &Mutex<(String, bool)>,
+    err: AgentError,
+) -> LlmAttemptOutcome {
+    let api_elapsed = params.api_start.elapsed().as_millis() as u64;
+    agent.update_route_learning(
+        params.turn_runtime_route,
+        Some(params.active_model),
+        api_elapsed,
+        false,
+    );
+    let output_shown = {
+        let seen = seen.lock().expect("stream seen mutex poisoned");
+        !seen.0.is_empty() || seen.1
+    };
+    LlmAttemptOutcome::failed(err, output_shown)
+}
+
 async fn call_streaming_attempt(
     agent: &AgentLoop,
     state: &mut RunLoopState,
@@ -345,20 +365,7 @@ async fn call_streaming_attempt(
             outcome
         }
         Err(e @ AgentError::Config(_)) => LlmAttemptOutcome::EarlyReturn(Err(e)),
-        Err(e) => {
-            let api_elapsed = params.api_start.elapsed().as_millis() as u64;
-            agent.update_route_learning(
-                params.turn_runtime_route,
-                Some(params.active_model),
-                api_elapsed,
-                false,
-            );
-            let output_shown = {
-                let seen = seen.lock().expect("stream seen mutex poisoned");
-                !seen.0.is_empty() || seen.1
-            };
-            LlmAttemptOutcome::failed(e, output_shown)
-        }
+        Err(e) => stream_failure_outcome(agent, params, &seen, e),
     };
     if matches!(outcome, LlmAttemptOutcome::EarlyReturn(Err(_))) {
         state.extend_cut_reply(&seen.lock().expect("stream seen mutex poisoned").0);
@@ -408,13 +415,8 @@ async fn call_blocking_attempt(
     });
     let ctx = reminded.as_ref().unwrap_or(&state.ctx);
     let (tools, route) = (&state.tool_schemas, params.turn_runtime_route);
-    let call = Box::pin(agent.call_llm_after_refusal(
-        ctx,
-        tools,
-        route,
-        params.max_tokens,
-        refused,
-    ));
+    let call =
+        Box::pin(agent.call_llm_after_refusal(ctx, tools, route, params.max_tokens, refused));
     // A stop must not wait for a slow model or for the pause before a retry.
     let response = tokio::select! {
         biased;
