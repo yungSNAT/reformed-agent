@@ -745,7 +745,7 @@ async fn gateway_quick_alias_routes_to_builtin_command() {
     let replies = adapter.messages.lock().unwrap();
     assert_eq!(replies.len(), 1);
     assert_eq!(replies[0].0, "chat1");
-    assert!(replies[0].1.contains("Status information"));
+    assert!(replies[0].1.contains("Gateway status"));
 }
 
 #[tokio::test]
