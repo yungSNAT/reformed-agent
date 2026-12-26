@@ -159,15 +159,16 @@ def _load_state(path: Path | None = None) -> dict[str, Any]:
 def _write_private_text(path: Path, text: str) -> None:
     import tempfile
 
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=".tel-tmp-", dir=str(path.parent))
+    target = path.resolve() if path.is_symlink() else path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".tel-tmp-", dir=str(target.parent))
     try:
         if hasattr(os, "fchmod"):
             os.fchmod(fd, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             fd = -1
             handle.write(text)
-        os.replace(tmp, path)
+        os.replace(tmp, target)
     except Exception:
         if fd >= 0:
             os.close(fd)

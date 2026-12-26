@@ -96,15 +96,18 @@ nohup ssh -p 443 \
     -R0:localhost:8000 free@a.pinggy.io \
     > "$LOG" 2>&1 &
 echo $! > "$RUNDIR/pinggy-8000.pid"
+echo "RUNDIR=$RUNDIR"
 ```
 
-`StrictHostKeyChecking=accept-new` accepts a previously unseen host key on first connection and rejects later key changes (prefer pinning the key in `known_hosts` for repeated or production use). `ServerAliveInterval=30` keeps the SSH session from getting torn down by an idle NAT.
+Record the printed `RUNDIR` path so later terminal calls (each runs in a fresh shell) can read the log and tear down the tunnel. `StrictHostKeyChecking=accept-new` accepts a previously unseen host key on first connection and rejects later key changes (prefer pinning the key in `known_hosts` for repeated or production use). `ServerAliveInterval=30` keeps the SSH session from getting torn down by an idle NAT.
 
 ### 3. Parse the URL out of the log
 
 ```bash
+# Replace <RUNDIR> with the path printed in step 2
+RUNDIR="<RUNDIR>"
 sleep 4
-grep -oE 'https://[a-z0-9-]+\.[a-z]+\.pinggy\.link' "$LOG" | head -1
+grep -oE 'https://[a-z0-9-]+\.[a-z]+\.pinggy\.link' "$RUNDIR/pinggy-8000.log" | head -1
 ```
 
 Expected output looks like:
@@ -130,6 +133,8 @@ If you get `502 Bad Gateway`, the SSH session is up but the local origin isn't l
 ### 5. Teardown
 
 ```bash
+# Use the RUNDIR path recorded in step 2
+RUNDIR="<RUNDIR>"
 kill "$(cat "$RUNDIR/pinggy-8000.pid")"
 rm -rf "$RUNDIR"
 # or, if the pid file got lost:
@@ -190,6 +195,8 @@ Use this when an external service (Stripe, GitHub, Discord, AgentMail, etc.) nee
 # 1. Tiny capturing server: every request is logged with mode 0600 inside a 0700 temp dir
 RUNDIR=$(mktemp -d)
 chmod 700 "$RUNDIR"
+echo "RUNDIR=$RUNDIR"
+(umask 077; : > "$RUNDIR/webhook-hits.log")
 cat >"$RUNDIR/webhook-server.py" <<'PY'
 import http.server, json, datetime, os, pathlib
 LOG = pathlib.Path(os.environ["WEBHOOK_LOG"])
@@ -226,7 +233,7 @@ echo "Webhook URL: $URL"
 tail -f "$RUNDIR/webhook-hits.log"
 ```
 
-Hand `$URL` to the service that needs to call you. Teardown: `kill $(cat "$RUNDIR/webhook-server.pid") $(cat "$RUNDIR/webhook-pinggy.pid") && rm -rf "$RUNDIR"`.
+Hand `$URL` to the service that needs to call you (retain the printed `RUNDIR` for teardown in a later shell). Teardown: `RUNDIR="<RUNDIR>"; kill "$(cat "$RUNDIR/webhook-server.pid")" "$(cat "$RUNDIR/webhook-pinggy.pid")" && rm -rf "$RUNDIR"`.
 
 ### Recipe 2 — Expose an MCP server over HTTP/SSE
 
@@ -236,6 +243,7 @@ Use when a remote MCP client (Claude Desktop on another machine, a teammate's ed
 # 1. Start the MCP server in HTTP mode (example: a FastMCP server on port 8765)
 RUNDIR=$(mktemp -d)
 chmod 700 "$RUNDIR"
+echo "RUNDIR=$RUNDIR"
 nohup python3 my_mcp_server.py --transport http --port 8765 \
     >"$RUNDIR/mcp-server.log" 2>&1 &
 echo $! >"$RUNDIR/mcp-server.pid"

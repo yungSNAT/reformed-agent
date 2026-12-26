@@ -326,8 +326,13 @@ case "$CMD" in
         [[ -n "$p" ]] || continue
         rel="$p"
         if [[ -n "$prefix" ]]; then
-          [[ "$p" == "$prefix/"* ]] || die "refusing export path outside prefix '$prefix': $p"
-          rel="${p#"$prefix"/}"
+          if [[ "$p" == "$prefix" ]]; then
+            rel="$p"
+          elif [[ "$p" == "$prefix/"* ]]; then
+            rel="${p#"$prefix"/}"
+          else
+            die "refusing export path outside prefix '$prefix': $p"
+          fi
         fi
         case "$rel" in
           ""|.|/*|..|../*|*/../*|*/..|./*|*/./*|*/.|*\\*) die "refusing unsafe export path: $p" ;;
@@ -348,7 +353,7 @@ case "$CMD" in
               [[ ! -L "$cur" ]] || die "refusing export through symlink: $cur"
               mkdir -p -- "$cur"
               real_cur=$(CDPATH= cd -- "$cur" && pwd -P)
-              [[ "$real_cur" == "$to_abs/"* ]] || die "refusing export outside $to: $p"
+              [[ "$real_cur" == "${to_abs%/}/"* ]] || die "refusing export outside $to: $p"
             done
           fi
           base="${parts[$((${#parts[@]} - 1))]}"
@@ -356,8 +361,8 @@ case "$CMD" in
           dest="$cur/$base"
           [[ ! -L "$dest" ]] || die "refusing export over symlink: $dest"
           tmp=$(mktemp "$cur/.export-tmp-XXXXXX")
-          if curl -fsS "$BASE_URL/api/v1/drives/$id/files/$(urlenc_path "$p")" "${auth_header[@]}" -o "$tmp"; then
-            mv -f -- "$tmp" "$dest"
+          if curl -fsS "$BASE_URL/api/v1/drives/$id/files/$(urlenc_path "$p")" "${auth_header[@]}" -o "$tmp" && mv -f -- "$tmp" "$dest"; then
+            :
           else
             rm -f -- "$tmp"
             exit 1

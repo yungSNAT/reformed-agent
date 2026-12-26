@@ -28,7 +28,6 @@ NEVER prints secret values — only lengths, scope, expiry, and HTTP status.
 import argparse
 import json
 import os
-import re
 import sys
 import tempfile
 import time
@@ -37,7 +36,17 @@ import urllib.parse
 import urllib.request
 
 UA = "python-httpx/0.27"  # CF blocks default urllib UA on many providers
-SERVER_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
+
+
+def _is_safe_server_name(name: str) -> bool:
+    return (
+        0 < len(name) <= 128
+        and name not in (".", "..")
+        and "/" not in name
+        and "\\" not in name
+        and "\x00" not in name
+        and not any(ord(ch) < 32 or ord(ch) == 127 for ch in name)
+    )
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -138,7 +147,7 @@ def main():
     ap.add_argument("--write", action="store_true", help="persist a working refreshed token")
     args = ap.parse_args()
 
-    if not SERVER_NAME_RE.fullmatch(args.server):
+    if not _is_safe_server_name(args.server):
         print(f"FATAL: invalid server name: {args.server!r}"); sys.exit(2)
     tdir = _tokens_dir()
     tpath = os.path.join(tdir, args.server + ".json")

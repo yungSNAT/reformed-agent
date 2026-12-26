@@ -380,15 +380,16 @@ def parse_env_file(path: Path) -> Dict[str, str]:
 def _write_private_text(path: Path, text: str) -> None:
     import tempfile
 
-    ensure_parent(path)
-    fd, tmp = tempfile.mkstemp(prefix=".env-tmp-", dir=str(path.parent))
+    target = path.resolve() if path.is_symlink() else path
+    ensure_parent(target)
+    fd, tmp = tempfile.mkstemp(prefix=".env-tmp-", dir=str(target.parent))
     try:
         if hasattr(os, "fchmod"):
             os.fchmod(fd, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fd = -1
             fh.write(text)
-        os.replace(tmp, path)
+        os.replace(tmp, target)
     except Exception:
         if fd >= 0:
             os.close(fd)
