@@ -95,15 +95,19 @@ fn request_timeout_duration(seconds: Option<f64>) -> Option<Duration> {
 const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(900);
 const RECONNECT_RETRY_COOLDOWN: Duration = Duration::from_secs(30);
 
-fn should_attempt_reconnect_retry(slot: &Mutex<Option<Instant>>) -> bool {
+fn should_attempt_reconnect_retry_at(slot: &Mutex<Option<Instant>>, now: Instant) -> bool {
     let mut guard = slot
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if guard.is_some_and(|at| at.elapsed() < RECONNECT_RETRY_COOLDOWN) {
+    if guard.is_some_and(|at| now.saturating_duration_since(at) < RECONNECT_RETRY_COOLDOWN) {
         return false;
     }
-    *guard = Some(Instant::now());
+    *guard = Some(now);
     true
+}
+
+fn should_attempt_reconnect_retry(slot: &Mutex<Option<Instant>>) -> bool {
+    should_attempt_reconnect_retry_at(slot, Instant::now())
 }
 
 fn clear_reconnect_retry_cooldown(slot: &Mutex<Option<Instant>>) {
@@ -527,5 +531,29 @@ mod coverage_extra {
             blocks,
             vec![serde_json::json!({"type": "text", "text": "fallback"})]
         );
+    }
+
+    #[test]
+    fn reconnect_retry_cooldown_honours_exact_boundary_and_clear() {
+        let slot = Mutex::new(None);
+        let start = Instant::now();
+        assert!(should_attempt_reconnect_retry_at(&slot, start));
+        assert!(!should_attempt_reconnect_retry_at(
+            &slot,
+            start + RECONNECT_RETRY_COOLDOWN - Duration::from_nanos(1),
+        ));
+        assert!(should_attempt_reconnect_retry_at(
+            &slot,
+            start + RECONNECT_RETRY_COOLDOWN,
+        ));
+        assert!(!should_attempt_reconnect_retry_at(
+            &slot,
+            start + RECONNECT_RETRY_COOLDOWN + Duration::from_secs(1),
+        ));
+        clear_reconnect_retry_cooldown(&slot);
+        assert!(should_attempt_reconnect_retry_at(
+            &slot,
+            start + RECONNECT_RETRY_COOLDOWN + Duration::from_secs(1),
+        ));
     }
 }
