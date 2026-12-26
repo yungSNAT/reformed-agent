@@ -294,13 +294,18 @@ jobs:
       - uses: $/tests/desktop-ui # nosemgrep: yaml.github-actions.security.third-party-action-not-pinned-to-commit-sha.third-party-action-not-pinned-to-commit-sha
         if: needs.changes.outputs.webview != 'false' && hashFiles('desktop/ui/app.js') != ''
 
-  # Process trees, command lines, program lookup and file access lists differ
-  # on Windows; this required check fast-passes on docs/YAML-only ready PRs.
-  windows-test:
+  # Keep the CLI integration tests, workspace suites and filtered native tests
+  # on separate runners. Each runner exports only its own profiles.
+  windows-coverage:
     needs: [changes]
     if: >-
       !cancelled() &&
-      (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+      (github.event_name != 'pull_request' ||
+        (!github.event.pull_request.draft && (needs.changes.result != 'success' || needs.changes.outputs.rust_changed != 'false')))
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [cli, workspace, filtered]
     runs-on: windows-latest
     timeout-minutes: 45
     env:
@@ -308,34 +313,26 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
       HERMES_NO_BROWSER: "1"
       LLVM_PROFILE_FILE_NAME: reformed-agent-%p-%m.profraw
-      RUN_RUST: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.rust_changed != 'false' }}
+      SUITE: ${{ matrix.suite }}
     steps:
-      - name: Docs/metadata fast-pass
-        if: env.RUN_RUST != 'true'
-        shell: pwsh
-        run: |
-          Write-Output "No Rust changes; fast-passed required windows-test check."
       - name: Checkout
-        if: env.RUN_RUST == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install the pinned Rust toolchain
-        if: env.RUN_RUST == 'true'
         run: rustup toolchain install --component llvm-tools
       - name: Install cargo-llvm-cov and cargo-nextest
-        if: env.RUN_RUST == 'true'
         uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-llvm-cov@0.9.1,cargo-nextest@0.9.150
           fallback: none
       - name: Cache cargo
-        if: env.RUN_RUST == 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Reuse the existing cache with just one writer on main.
+          shared-key: windows-test
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.suite == 'filtered' }}
       - name: Configure rust-lld linker
-        if: env.RUN_RUST == 'true'
         shell: pwsh
         run: |
           $lldDir = Join-Path (rustc --print sysroot).Trim() 'lib\rustlib\x86_64-pc-windows-msvc\bin'
@@ -349,20 +346,24 @@ jobs:
           }
       - name: Native tests with line coverage
         id: windows_coverage
-        if: env.RUN_RUST == 'true'
         shell: pwsh
         run: |
           cargo llvm-cov clean --workspace
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # gateway_windows builds the matching CLI for the real desktop close and reopen tests.
           $env:REFORMED_TEST_REQUIRE_ENSURE_PROFILE = '1'
-          cargo llvm-cov nextest --locked --no-fail-fast --no-report -p hermes-cli --test '*'
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($env:SUITE -eq 'cli') {
+            cargo llvm-cov nextest --locked --no-fail-fast --no-report -p hermes-cli --test '*'
+            exit $LASTEXITCODE
+          }
           $env:REFORMED_TEST_REQUIRE_ENGINE = '1'
-          cargo llvm-cov nextest --locked --no-fail-fast --no-report --features hermes-environments/docker `
-            -p hermes-config -p hermes-core -p hermes-environments -p hermes-mcp -p hermes-parity-tools -p hermes-py `
-            -p hermes-skills -p hermes-app-runtime
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($env:SUITE -eq 'workspace') {
+            cargo llvm-cov nextest --locked --no-fail-fast --no-report --features hermes-environments/docker `
+              -p hermes-config -p hermes-core -p hermes-environments -p hermes-mcp -p hermes-parity-tools -p hermes-py `
+              -p hermes-skills -p hermes-app-runtime
+            exit $LASTEXITCODE
+          }
+          if ($env:SUITE -ne 'filtered') { throw "Unknown suite $env:SUITE" }
           $suites = @(
             @{
               pkg = 'hermes-acp'
@@ -615,6 +616,9 @@ jobs:
           if (-not ($credOut | Where-Object { $_ -cmatch '^test a_new_store_keeps_its_key_in_the_real_credential_store \.\.\. ok$' })) {
             throw "real_credential_store did not run a_new_store_keeps_its_key_in_the_real_credential_store"
           }
+      - name: Export Windows line coverage
+        shell: pwsh
+        run: |
           $profdata = Get-ChildItem (Join-Path (rustc --print sysroot) "lib\rustlib") -Recurse -Filter "llvm-profdata.exe" -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
           if ($profdata -and (Test-Path "target\llvm-cov-target")) {
             foreach ($raw in Get-ChildItem "target\llvm-cov-target" -Filter "*.profraw" -File) {
@@ -630,34 +634,49 @@ jobs:
               }
             }
           }
-          cargo llvm-cov report --remap-path-prefix --lcov --output-path coverage-rust-windows.lcov `
+          cargo llvm-cov report --remap-path-prefix --lcov --output-path coverage-rust-windows-$env:SUITE.lcov `
             --ignore-filename-regex '(^|[/\\])tests[/\\]|[/\\](tests\.rs|[0-9a-zA-Z_-]+[_-]tests\.rs)$' `
             -p hermes-config -p hermes-core -p hermes-environments -p hermes-mcp -p hermes-parity-tools -p hermes-py `
             -p hermes-skills -p hermes-app-runtime -p hermes-auth -p hermes-desktop-gateway -p hermes-tools -p hermes-agent `
             -p hermes-cron -p hermes-gateway -p hermes-cli -p hermes-acp
           exit $LASTEXITCODE
       - name: Native documentation tests
-        if: ${{ !cancelled() && env.RUN_RUST == 'true' && (steps.windows_coverage.outcome == 'success' || steps.windows_coverage.outcome == 'failure') }}
+        if: ${{ !cancelled() && matrix.suite == 'workspace' && (steps.windows_coverage.outcome == 'success' || steps.windows_coverage.outcome == 'failure') }}
         run: >-
           cargo test --locked --no-fail-fast --doc
           -p hermes-config -p hermes-core -p hermes-environments -p hermes-mcp -p hermes-parity-tools -p hermes-py
       - name: Token store key in Credential Manager by default
-        if: ${{ !cancelled() && env.RUN_RUST == 'true' }}
+        if: ${{ !cancelled() && matrix.suite == 'cli' }}
         timeout-minutes: 10
         run: >-
           cargo test --locked -p hermes-auth --test real_credential_store
           --config profile.dev.package.hermes-auth.debug-assertions=false -- --ignored
       - name: Keep the Windows coverage report
-        if: env.RUN_RUST == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: coverage-rust-windows
-          path: coverage-rust-windows.lcov
+          name: coverage-rust-windows-${{ matrix.suite }}
+          path: coverage-rust-windows-${{ matrix.suite }}.lcov
           if-no-files-found: error
           retention-days: 1
       - name: Plugin provenance tests
-        if: ${{ !cancelled() && env.RUN_RUST == 'true' && steps.windows_coverage.outcome != 'success' }}
+        if: ${{ !cancelled() && matrix.suite == 'filtered' && steps.windows_coverage.outcome != 'success' }}
         run: cargo test --locked -p hermes-agent --lib plugin_provenance
+
+  # Keep the required check name. Only a successful docs classification may
+  # skip the whole Windows matrix on a ready pull request.
+  windows-test:
+    needs: [changes, windows-coverage]
+    if: always() && needs.changes.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check Windows suites
+        env:
+          RUN_RUST: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.rust_changed != 'false' }}
+          RESULT: ${{ needs.windows-coverage.result }}
+        run: |
+          echo "Windows coverage: $RESULT"
+          [[ "$RESULT" == success || ( "$RUN_RUST" == false && "$RESULT" == skipped ) ]]
 
   # Uploads core Linux + Windows coverage to Codecov, keeping the OIDC token
   # isolated from test execution. Same-repo PRs and pushes authenticate via
@@ -686,12 +705,18 @@ jobs:
           name: coverage-rust
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: coverage-rust-windows
+          name: coverage-rust-windows-cli
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: coverage-rust-windows-workspace
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: coverage-rust-windows-filtered
       - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           use_oidc: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
           flags: core
-          files: coverage-rust.lcov,coverage-rust-windows.lcov
+          files: coverage-rust.lcov,coverage-rust-windows-cli.lcov,coverage-rust-windows-workspace.lcov,coverage-rust-windows-filtered.lcov
           disable_search: true
           fail_ci_if_error: true
 
