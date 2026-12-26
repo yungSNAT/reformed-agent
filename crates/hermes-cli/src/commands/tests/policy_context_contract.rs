@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 
 #[test]
@@ -729,8 +732,38 @@ async fn runtime_skin_commands_list_and_validate_changes_before_queuing_them() {
     assert_eq!(app.take_pending_theme_change(), None);
     let listed = command_output(&mut app, "/skin", &["list"]).await;
     assert!(
-        listed.contains("Built-in skins (active: ultra-cyberpunk)"),
+        listed.contains("Available skins (active: ultra-cyberpunk)"),
         "{listed}"
     );
     assert!(listed.contains("✓ ultra-cyberpunk"), "{listed}");
+
+    let skins_dir = hermes_config::hermes_home().join("skins");
+    std::fs::create_dir_all(&skins_dir).expect("create skins dir");
+    let theme = crate::theme::Theme {
+        name: "catppuccin".into(),
+        ..crate::theme::light_theme()
+    };
+    std::fs::write(
+        skins_dir.join("catppuccin.json"),
+        serde_json::to_string(&theme).expect("serialize theme"),
+    )
+    .expect("write custom skin");
+
+    let with_custom = command_output(&mut app, "/skin", &["list"]).await;
+    assert!(with_custom.contains("catppuccin"), "{with_custom}");
+    assert!(with_custom.contains("Custom skin"), "{with_custom}");
+    let switched_custom = command_output(&mut app, "/skin", &["set", "catppuccin"]).await;
+    assert!(
+        switched_custom.contains("Skin switched to `catppuccin`"),
+        "{switched_custom}"
+    );
+    assert_eq!(
+        app.take_pending_theme_change().as_deref(),
+        Some("catppuccin")
+    );
+    let active_custom = command_output(&mut app, "/skin", &[]).await;
+    assert!(
+        active_custom.contains("Current skin: catppuccin"),
+        "{active_custom}"
+    );
 }

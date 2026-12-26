@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Durable Telegram polling checkpoint and backlog-gap continuity tracking.
 //!
 //! Persists the timestamp of the last successful `getUpdates` poll separately

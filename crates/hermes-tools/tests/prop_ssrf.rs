@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Bounded invariant coverage: SSRF protection blocks private IPs
 //! **Validates: Requirement 22.2**
 //!

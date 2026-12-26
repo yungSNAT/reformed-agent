@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Restart-supervised child gateway lifecycle running on a dedicated OS thread.
 
 use std::io;

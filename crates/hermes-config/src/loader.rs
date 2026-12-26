@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Configuration loading from YAML, JSON, and environment variables.
 
 use std::io::Write;

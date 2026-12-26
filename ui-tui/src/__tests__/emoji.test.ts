@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 import { describe, expect, it } from 'vitest'
 
 import { ensureEmojiPresentation } from '../lib/emoji.js'

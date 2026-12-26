@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Pre-open filesystem hardening, WAL configuration, and bounded busy retry for
 //! SQLite cron job persistence.
 

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! GitHub OAuth device flow — obtain a token suitable for `GITHUB_COPILOT_TOKEN`.
 //!
 //! Uses the same public OAuth application as [GitHub CLI](https://cli.github.com/)

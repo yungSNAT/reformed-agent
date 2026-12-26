@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::cookies::{clear_cookie, redirect_with_cookie, sign_cookie, verify_signed_json};
 use super::*;
 use axum::http::header::{COOKIE, LOCATION, SET_COOKIE};

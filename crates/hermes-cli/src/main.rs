@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Hermes Agent — binary entry point.
 //!
 //! Initializes logging, parses CLI arguments, and dispatches to the

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Line counts of the untracked files `git status` names, read from the pinned root without
 //! following a link.
 

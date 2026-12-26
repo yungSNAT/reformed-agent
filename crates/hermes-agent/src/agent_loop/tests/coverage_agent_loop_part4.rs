@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 mod coverage_agent_loop_part4 {
     use super::coverage_agent_loop::{
         base_cfg, make_schema, make_tc, resp, with_trace, PrefetchMemoryPlugin, QueueProvider,

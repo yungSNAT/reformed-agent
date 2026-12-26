@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Bounded display and cursor paging for `session.resume` history.
 //!
 //! Keeps resumed session frames within WebSocket budgets by:

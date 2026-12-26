@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use std::time::{Duration, Instant};
 
 use super::super::git::{open_repo, repo_dir, repo_status_pinned_until_with};

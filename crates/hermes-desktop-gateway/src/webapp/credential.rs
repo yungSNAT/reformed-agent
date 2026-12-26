@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The browser credential (upstream gateway/webapp_listener.py `browser_session_token` and
 //! hermes_cli/browser_credential.py): one token a Webapp tab holds, kept in
 //! `<home>/webapp/session-token` (0600 in a 0700 folder) so open tabs survive a gateway restart.

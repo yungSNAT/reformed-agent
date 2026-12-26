@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Native A2A JSON-RPC 2.0 task server and SSRF-guarded outbound client.
 
 use std::collections::{HashMap, VecDeque};

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Verbatim-or-deny-only Slack Block Kit approval card rendering.
 
 use std::collections::BTreeMap;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Strict loopback-only gateway URL validation and gateway status snapshot.
 
 use std::fmt;

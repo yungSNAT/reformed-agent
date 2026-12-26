@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Boundary inputs for every clause of the `@url` address policy and the HTML
 //! stripper: each address sits just inside or just outside one range, or
 //! matches one side of a compound condition only.

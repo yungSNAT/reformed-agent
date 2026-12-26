@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! SSRF-guarded outbound A2A JSON-RPC 2.0 HTTP client.
 
 use std::fmt;

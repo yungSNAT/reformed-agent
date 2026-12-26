@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Safe inline Markdown parser (`**strong**`, `*em*`, `` `code` ``, `[label](url)`).
 
 use super::InlineNode;

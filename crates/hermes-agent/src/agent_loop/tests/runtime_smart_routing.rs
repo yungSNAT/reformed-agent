@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
     #[test]
     fn test_runtime_provider_command_args_override_primary_acp_metadata() {
         let mut runtime_providers = HashMap::new();

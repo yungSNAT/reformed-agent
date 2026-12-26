@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """Fetch federal contracts/awards from USAspending.gov API v2.
 
 No auth required. POST to /api/v2/search/spending_by_award/ with filters.

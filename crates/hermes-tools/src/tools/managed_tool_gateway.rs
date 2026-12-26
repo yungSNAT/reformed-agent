@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Generic `managed_tool_gateway` tool — dispatches an arbitrary tool
 //! call through an HTTP gateway.
 //!

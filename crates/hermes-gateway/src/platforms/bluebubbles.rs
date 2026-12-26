@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! BlueBubbles REST API adapter (iMessage).
 
 use std::sync::Arc;

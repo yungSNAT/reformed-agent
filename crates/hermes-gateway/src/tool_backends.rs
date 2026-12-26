@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Real [`MessagingBackend`] / [`ClarifyBackend`] implementations backed by a
 //! running [`Gateway`].
 //!

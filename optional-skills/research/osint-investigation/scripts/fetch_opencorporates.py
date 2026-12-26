@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """Search OpenCorporates company registry data.
 
 OpenCorporates aggregates ~200M companies from 130+ jurisdictions. The

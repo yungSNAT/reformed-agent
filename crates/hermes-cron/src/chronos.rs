@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Chronos managed-cron provider.
 //!
 //! Chronos is the NAS-mediated cron provider used for hosted agents that can

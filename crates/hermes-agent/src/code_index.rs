@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Workspace code indexing and repo-map rendering for always-on context.
 //!
 //! This module keeps a lightweight in-memory index of source files and

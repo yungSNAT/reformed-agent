@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Opt-in hashline read/edit addressing (`[tools] hashline_edit = false`).
 //!
 //! Uses a full-file SHA-256 `file_revision` precondition alongside compact

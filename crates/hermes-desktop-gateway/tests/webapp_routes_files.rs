@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The file and repository routes through the full local runtime: who may call them, what a
 //! signed-in Webapp tab or a native client on this machine may read, and that a repository's
 //! own configuration runs no program through a read.

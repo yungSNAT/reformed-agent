@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::redact_sensitive_text;
 
 fn assert_idempotent_redaction(cases: &[(&str, &str)]) {

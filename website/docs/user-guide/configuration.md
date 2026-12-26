@@ -1255,7 +1255,7 @@ display:
   platforms: {}           # Per-platform display overrides (see below)
   tool_progress_overrides: {}  # DEPRECATED — use display.platforms instead
   interim_assistant_messages: true  # Gateway: send natural mid-turn assistant updates as separate messages
-  skin: default           # Not read by the terminal: use /skin or HERMES_THEME (see user-guide/features/skins)
+  skin: reformation       # Default terminal skin: built-in or custom skins/<name>.json; HERMES_THEME overrides (see user-guide/features/skins)
   personality: "kawaii"  # Legacy cosmetic field still surfaced in some summaries
   compact: false          # Compact output mode (less whitespace)
   resume_display: full    # full (show previous messages on resume) | minimal (one-liner only)

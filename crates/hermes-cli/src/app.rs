@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Application state management for the interactive CLI.
 //!
 //! The `App` struct owns the configuration, agent loop, tool registry,

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! OAuth credential management for provider integrations.
 //!
 //! This module provides a lightweight token cache with auto-refresh support.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 const QQBOT_MAX_BODY_BYTES: usize = 64 * 1024;
 const QQBOT_USER_AGENT: &str = "ReformedAgent/qqbot-onboard";
 const QQBOT_MAX_REFRESHES: usize = 3;

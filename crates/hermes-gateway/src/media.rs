@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Media caching for images, audio, and documents.
 //!
 //! Downloads and caches media files locally to avoid repeated downloads

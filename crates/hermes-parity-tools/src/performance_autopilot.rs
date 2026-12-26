@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Run performance autopilot checks and emit actionable tuning recommendations.
 //! Port of `scripts/run-performance-autopilot.py`.
 

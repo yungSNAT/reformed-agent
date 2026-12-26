@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Generate test-intent reports from the evidence domains shared with the coverage audit.
 
 use std::collections::BTreeMap;

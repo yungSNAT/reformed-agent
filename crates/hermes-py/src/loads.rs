@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `json.loads` as Python reads a document: objects keep their keys in
 //! document order (a repeated key keeps its first place and its last
 //! value), integers stay integers however large Python would hold them up

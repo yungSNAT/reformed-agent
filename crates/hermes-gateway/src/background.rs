@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Background task management for the gateway.
 //!
 //! Supports /background and /btw commands that run agent tasks asynchronously.

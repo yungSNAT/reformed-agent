@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::{
     is_forceable_subprocess_env, scrub_subprocess_env, should_strip_subprocess_env, LocalBackend,
     TokioCommand,

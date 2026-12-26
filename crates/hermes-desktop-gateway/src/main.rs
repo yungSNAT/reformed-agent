@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `hermes-desktop-gateway`: serve Hermes Desktop on a loopback port.
 
 use std::io::{IsTerminal as _, Write};

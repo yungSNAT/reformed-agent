@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Sync upstream changes into this fork. Port of `scripts/sync-upstream.sh`,
 //! which stays as a shim that runs this subcommand.
 //!
