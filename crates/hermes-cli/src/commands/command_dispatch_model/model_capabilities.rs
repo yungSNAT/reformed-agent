@@ -364,7 +364,25 @@ async fn handle_model_explain_command(
     let (provider, model_id) = split_provider_model(&guarded);
     let client = default_client();
     client.fetch(false).await;
-    let capabilities = resolve_model_capabilities(provider, model_id, client, Some(&app.config));
+    let mut capabilities = resolve_model_capabilities(provider, model_id, client, Some(&app.config));
+    let mut local_probe_source: Option<&'static str> = None;
+    if !provider_is_openai_codex_oauth(provider, Some(&app.config))
+        && model_context_override_for_config(provider, model_id, &app.config).is_none()
+    {
+        if let Some((_, provider_cfg)) =
+            crate::model_switch::configured_llm_provider(&app.config, provider)
+        {
+            if let Some(base_url) = provider_cfg.base_url.as_deref() {
+                if let Ok(probed) = hermes_intelligence::LocalContextProber::default()
+                    .probe(base_url, &guarded, provider_cfg.api_key.as_deref())
+                    .await
+                {
+                    capabilities.context_window = probed.context_length;
+                    local_probe_source = Some(probed.source.as_str());
+                }
+            }
+        }
+    }
 
     let mut out = String::new();
     let _ = writeln!(out, "Model capability report");
@@ -375,6 +393,9 @@ async fn handle_model_explain_command(
     let _ = writeln!(out, "vision: {}", capabilities.supports_vision);
     let _ = writeln!(out, "reasoning: {}", capabilities.supports_reasoning);
     let _ = writeln!(out, "context_window: {}", capabilities.context_window);
+    if let Some(source) = local_probe_source {
+        let _ = writeln!(out, "context_window_source: local_server ({source})");
+    }
     let _ = writeln!(
         out,
         "acp_multimodal_parts: {}",
@@ -1030,5 +1051,70 @@ mod model_capabilities_extra_cov_tests {
         )
         .await
         .unwrap());
+    }
+
+    #[tokio::test]
+    async fn model_explain_probes_local_server_context_window_cross_platform() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::TcpListener;
+
+        let _lock = crate::test_env_lock::lock_async().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind loopback mock llama.cpp server");
+        let addr = listener.local_addr().expect("mock local_addr");
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("accept probe");
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).await.unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+            }
+            let body = r#"{"n_ctx": 16384, "model_alias": "my-custom-gguf"}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = reader.get_mut().write_all(resp.as_bytes()).await;
+        });
+
+        let mut config = hermes_config::GatewayConfig::default();
+        config.llm_providers.insert(
+            "llama-cpp".into(),
+            hermes_config::LlmProviderConfig {
+                base_url: Some(format!("http://{addr}/v1")),
+                models: vec!["my-custom-gguf".into()],
+                discover_models: false,
+                ..Default::default()
+            },
+        );
+
+        let cli = <crate::cli::Cli as clap::Parser>::try_parse_from(["hermes"]).unwrap();
+        let mut app = App::new(cli).await.unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<crate::tui::Event>();
+        app.set_stream_handle(Some(tx.into()));
+        app.state_root = tmp.path().to_path_buf();
+        app.config = config.into();
+        app.ui_messages.clear();
+
+        handle_model_explain_command(&mut app, &["llama-cpp:my-custom-gguf"], false)
+            .await
+            .unwrap();
+        let output = app
+            .ui_messages
+            .iter()
+            .rev()
+            .find_map(|row| row.message.content.as_deref())
+            .unwrap_or("");
+        assert!(output.contains("context_window: 16384"), "{output}");
+        assert!(
+            output.contains("context_window_source: local_server (llama.cpp /props)"),
+            "{output}"
+        );
+        let _ = server.await;
     }
 }
