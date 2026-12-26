@@ -390,7 +390,7 @@ fn covers_credential_guard_edge_helpers() {
         &["custom.key".to_string()]
     ));
     assert_eq!(store_key(Path::new(":stream")), PathBuf::from(":stream"));
-    assert!(judge_write(Path::new("~otheruser/file"), None, None));
+    assert!(judge_write(Path::new("~otheruser/file"), None, StoreScope::All));
     assert_eq!(
         expand_home(Path::new("~"), Some(Path::new("/home/u"))),
         Some(PathBuf::from("/home/u"))

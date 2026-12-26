@@ -436,8 +436,18 @@ fn cron_output_allow_omits_only_named_homes_cron_prefix() {
         Some(&active),
         Some(&run_md),
         None,
+        StoreScope::AllowCronOutputUnder(&active),
+    ));
+    // Direct link-target helper still denies unexpanded ~user paths (kills -> false mutant).
+    assert!(is_link_target_write_denied_allowing_cron_output(
+        Path::new("~nobody/file"),
         Some(&active),
     ));
+    // Read-only protection preserves non-secret cron/webhooks.json reads whilst keeping webhook_subscriptions.json blocked.
+    let read_protected = ProtectedPaths::with_roots_for_read(Some(&home), Some(&active));
+    assert!(!read_protected.contains(&active.join("cron/output/job-1/chart.png")));
+    assert!(!read_protected.contains(&active.join("webhooks.json")));
+    assert!(read_protected.contains(&active.join("webhook_subscriptions.json")));
     // Another home's cron/ prefix stays denied.
     assert!(is_write_denied_with_roots_allowing_cron_output(
         &sibling.join("cron/output/job-1/run.md"),

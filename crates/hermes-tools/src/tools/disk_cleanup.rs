@@ -568,19 +568,13 @@ impl DiskCleanup {
             return false;
         };
         let mut cur = home;
-        for comp in rel.components() {
+        rel.components().all(|comp| {
             let std::path::Component::Normal(name) = comp else {
                 return false;
             };
             cur.push(name);
-            let Ok(meta) = fs::symlink_metadata(&cur) else {
-                return false;
-            };
-            if is_reparse_or_symlink(&meta) {
-                return false;
-            }
-        }
-        true
+            fs::symlink_metadata(&cur).is_ok_and(|meta| !is_reparse_or_symlink(&meta))
+        })
     }
 
     fn is_protected_cron_path(&self, path: &Path) -> bool {
@@ -1462,6 +1456,7 @@ mod tests {
 
         assert!(!cleaner.track(&output_dir, "cron-output").unwrap());
         assert!(!cleaner.track(&jobs, "cron-output").unwrap());
+        assert!(cleaner.holds_credential_path_for(cleaner.hermes_home(), None));
         assert!(!cleaner.is_cleanable_cron_output_file(&outside));
         assert!(!cleaner.is_cleanable_cron_output_file(&output_dir.join("../job-1/run.md")));
         assert!(!cleaner

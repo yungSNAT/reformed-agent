@@ -367,14 +367,14 @@ pub fn is_write_denied(path: &Path) -> bool {
     let safe_root = std::env::var_os("HERMES_WRITE_SAFE_ROOT")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from);
-    judge_write(path, safe_root.as_deref(), None)
+    judge_write(path, safe_root.as_deref(), StoreScope::All)
 }
 
 /// `is_write_denied` without the `HERMES_WRITE_SAFE_ROOT` sandbox, for a
 /// writer outside the file tools that follows a link a model could plant
 /// (the memory tool): the safe root confines the file tools only.
 pub fn is_link_target_write_denied(path: &Path) -> bool {
-    judge_write(path, None, None)
+    judge_write(path, None, StoreScope::All)
 }
 
 /// Like [`is_link_target_write_denied`], omitting only the literal `cron`
@@ -384,7 +384,11 @@ pub(crate) fn is_link_target_write_denied_allowing_cron_output(
     path: &Path,
     allow_cron_output_under: Option<&Path>,
 ) -> bool {
-    judge_write(path, None, allow_cron_output_under)
+    judge_write(
+        path,
+        None,
+        allow_cron_output_under.map_or(StoreScope::All, StoreScope::AllowCronOutputUnder),
+    )
 }
 
 /// `path` as an absolute path where the local backend writes it
@@ -475,25 +479,21 @@ fn is_dos_device_name(component: &str) -> bool {
         )
 }
 
-fn judge_write(
-    path: &Path,
-    safe_root: Option<&Path>,
-    allow_cron_output_under: Option<&Path>,
-) -> bool {
+#[derive(Clone, Copy)]
+enum StoreScope<'a> {
+    All,
+    AllowCronOutputUnder(&'a Path),
+    ReadOnly,
+}
+
+fn judge_write(path: &Path, safe_root: Option<&Path>, scope: StoreScope<'_>) -> bool {
     let Some(path) = local_write_path(path) else {
         return true;
     };
     let (account, selected) = account_homes();
-    if selected.is_some_and(|home| {
-        is_expanded_write_denied(
-            &path,
-            Some(&home),
-            None,
-            None,
-            None,
-            allow_cron_output_under,
-        )
-    }) {
+    if selected
+        .is_some_and(|home| is_expanded_write_denied(&path, Some(&home), None, None, None, scope))
+    {
         return true;
     }
     is_expanded_write_denied(
@@ -502,7 +502,7 @@ fn judge_write(
         Some(hermes_config::hermes_home().as_path()),
         hermes_config::paths::auth_json_override().as_deref(),
         safe_root,
-        allow_cron_output_under,
+        scope,
     )
 }
 
@@ -629,9 +629,14 @@ pub fn is_write_denied_with_roots_and_safe_root(
     safe_root: Option<&Path>,
 ) -> bool {
     match expand_home(path, home) {
-        Some(expanded) => {
-            is_expanded_write_denied(&expanded, home, hermes_home, None, safe_root, None)
-        }
+        Some(expanded) => is_expanded_write_denied(
+            &expanded,
+            home,
+            hermes_home,
+            None,
+            safe_root,
+            StoreScope::All,
+        ),
         None => true,
     }
 }
@@ -651,7 +656,7 @@ pub(crate) fn is_write_denied_with_roots_allowing_cron_output(
             hermes_home,
             None,
             None,
-            allow_cron_output_under,
+            allow_cron_output_under.map_or(StoreScope::All, StoreScope::AllowCronOutputUnder),
         ),
         None => true,
     }
@@ -727,26 +732,31 @@ fn credential_stores(
     home: Option<&Path>,
     hermes_home: Option<&Path>,
     auth_override: Option<&Path>,
-    allow_cron_output_under: Option<&Path>,
+    scope: StoreScope<'_>,
 ) -> std::io::Result<Vec<(PathBuf, bool)>> {
     let (mut hermes_homes, unlisted) = hermes_home.map(profile_homes).unwrap_or_default();
     let mut unlisted_profiles: Vec<_> = unlisted.into_iter().collect();
-    for previous in home
-        .map(hermes_config::paths::protected_agent_write_deny_homes)
-        .transpose()?
-        .unwrap_or_default()
-    {
+    let discover_previous = match scope {
+        StoreScope::ReadOnly => hermes_config::paths::protected_agent_homes,
+        StoreScope::All | StoreScope::AllowCronOutputUnder(_) => {
+            hermes_config::paths::protected_agent_write_deny_homes
+        }
+    };
+    for previous in home.map(discover_previous).transpose()?.unwrap_or_default() {
         if !hermes_homes.contains(&previous) {
             let (profiles, unlisted) = profile_homes(&previous);
             hermes_homes.extend(profiles);
             unlisted_profiles.extend(unlisted);
         }
     }
-    let allowed_cron_keys: Vec<PathBuf> = allow_cron_output_under
-        .into_iter()
-        .flat_map(root_forms)
-        .map(|form| store_key(&form))
-        .collect();
+    let allowed_cron_keys: Vec<PathBuf> = match scope {
+        StoreScope::AllowCronOutputUnder(root) => root_forms(root)
+            .into_iter()
+            .map(|form| store_key(&form))
+            .collect(),
+        StoreScope::All | StoreScope::ReadOnly => Vec::new(),
+    };
+    let read_only = matches!(scope, StoreScope::ReadOnly);
     let profile_stores = hermes_homes.iter().flat_map(|hermes_home| {
         let skip_cron = !allowed_cron_keys.is_empty()
             && root_forms(hermes_home)
@@ -756,7 +766,10 @@ fn credential_stores(
         let auth = hermes_home.join("auth");
         WRITE_DENY_HERMES_HOME_PREFIX
             .iter()
-            .filter(move |store| !(skip_cron && **store == "cron"))
+            .filter(move |store| {
+                !(skip_cron && **store == "cron")
+                    && !(read_only && matches!(**store, "cron" | "webhooks.json"))
+            })
             .map(move |store| hermes_home.join(store))
             .chain(
                 std::fs::read_dir(&auth)
@@ -840,27 +853,30 @@ impl ProtectedPaths {
     /// Like [`Self::current`], omitting only the literal `cron` prefix of
     /// `allow_cron_output_under`.
     pub(crate) fn current_allowing_cron_output(allow_cron_output_under: Option<&Path>) -> Self {
+        let scope =
+            allow_cron_output_under.map_or(StoreScope::All, StoreScope::AllowCronOutputUnder);
         let (account, selected) = account_homes();
         let protected = Self::build(
             account.as_deref(),
             Some(&hermes_config::hermes_home()),
             hermes_config::paths::auth_json_override().as_deref(),
-            allow_cron_output_under,
+            scope,
         );
         match selected {
-            Some(home) => protected.merged(Self::build(
-                Some(&home),
-                None,
-                None,
-                allow_cron_output_under,
-            )),
+            Some(home) => protected.merged(Self::build(Some(&home), None, None, scope)),
             None => protected,
         }
     }
 
     /// The paths under the given roots.
     pub fn with_roots(home: Option<&Path>, hermes_home: Option<&Path>) -> Self {
-        Self::build(home, hermes_home, None, None)
+        Self::build(home, hermes_home, None, StoreScope::All)
+    }
+
+    /// Like [`Self::with_roots`], omitting non-secret write-only guards (`cron`,
+    /// `webhooks.json`) so local image reads keep their previous policy.
+    pub(crate) fn with_roots_for_read(home: Option<&Path>, hermes_home: Option<&Path>) -> Self {
+        Self::build(home, hermes_home, None, StoreScope::ReadOnly)
     }
 
     /// These paths and another Hermes home's stores and sources.
@@ -879,7 +895,7 @@ impl ProtectedPaths {
             None,
             Some(hermes_home),
             None,
-            allow_cron_output_under,
+            allow_cron_output_under.map_or(StoreScope::All, StoreScope::AllowCronOutputUnder),
         ))
     }
 
@@ -893,11 +909,9 @@ impl ProtectedPaths {
         home: Option<&Path>,
         hermes_home: Option<&Path>,
         auth_override: Option<&Path>,
-        allow_cron_output_under: Option<&Path>,
+        scope: StoreScope<'_>,
     ) -> Self {
-        let Ok(mut paths) =
-            credential_stores(home, hermes_home, auth_override, allow_cron_output_under)
-        else {
+        let Ok(mut paths) = credential_stores(home, hermes_home, auth_override, scope) else {
             return Self {
                 members: Vec::new(),
                 incomplete: true,
@@ -1204,7 +1218,7 @@ fn is_expanded_write_denied(
     hermes_home: Option<&Path>,
     auth_override: Option<&Path>,
     safe_root: Option<&Path>,
-    allow_cron_output_under: Option<&Path>,
+    scope: StoreScope<'_>,
 ) -> bool {
     #[cfg(test)]
     GUARD_CALLS.with(|calls| calls.set(calls.get() + 1));
@@ -1269,8 +1283,7 @@ fn is_expanded_write_denied(
     }
 
     let form_keys = forms.each_ref().map(|form| store_key(form));
-    let Ok(stores) = credential_stores(home, hermes_home, auth_override, allow_cron_output_under)
-    else {
+    let Ok(stores) = credential_stores(home, hermes_home, auth_override, scope) else {
         return true;
     };
     for (store, exact) in &stores {
