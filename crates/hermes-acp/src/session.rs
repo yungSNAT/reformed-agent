@@ -125,7 +125,7 @@ pub struct SessionState {
     /// turn still runs: it waits for that turn to end, then starts its own.
     #[serde(skip)]
     after_cancel: Option<u64>,
-    /// Recovery only. Keep the running input out of history until its reply commits.
+    /// The running input. Only ordinary sessions expose it before its reply commits.
     #[serde(skip)]
     pending_input: Option<Value>,
     pub created_at: u64,
@@ -207,9 +207,9 @@ impl SessionState {
         self.turn_seq.is_some_and(|seq| seq <= self.cancel_through)
     }
 
-    fn prompt_snapshot(&self) -> Self {
+    fn prompt_snapshot(&self, deferred: bool) -> Self {
         let mut snapshot = self.clone();
-        if let Some(input) = snapshot.pending_input.take() {
+        if let Some(input) = snapshot.pending_input.take().filter(|_| deferred) {
             snapshot.history.push(input);
         }
         snapshot
@@ -578,7 +578,7 @@ impl SessionManager {
     pub fn request_cancel(&self, session_id: &str) -> Option<SessionState> {
         let mut sessions = self.sessions.lock_or_recover();
         let state = sessions.get_mut(session_id)?;
-        let before = state.prompt_snapshot();
+        let before = state.prompt_snapshot(self.editor_permissions());
         state.cancel();
         Some(before)
     }
@@ -599,13 +599,13 @@ impl SessionManager {
         if state.turn_cancelled() {
             return None;
         }
-        if self.editor_permissions() {
-            state.pending_input = Some(message);
-        } else {
-            state.history.push(message);
+        let deferred = self.editor_permissions();
+        if !deferred {
+            state.history.push(message.clone());
         }
+        state.pending_input = Some(message);
         state.touch();
-        Some(state.prompt_snapshot())
+        Some(state.prompt_snapshot(deferred))
     }
 
     /// Check cancellation and append the complete turn under the same lock.
@@ -617,13 +617,11 @@ impl SessionManager {
         if state.turn_cancelled() {
             return false;
         }
-        if self.editor_permissions() {
-            let Some(input) = state.pending_input.take() else {
-                return false;
-            };
-            state.history.push(input);
-        } else if state.history.is_empty() {
+        let Some(input) = state.pending_input.take() else {
             return false;
+        };
+        if self.editor_permissions() {
+            state.history.push(input);
         }
         state.history.push(reply);
         state.touch();
@@ -663,13 +661,16 @@ impl SessionManager {
         if history.is_empty() {
             self.clear_history(session_id);
         } else if let Some(state) = self.sessions.lock_or_recover().get_mut(session_id) {
-            if !self.editor_permissions() && state.turn_seq.is_some() {
-                if let Some(input) = state
-                    .history
-                    .pop()
-                    .filter(|m| m["role"] == "user" && history.last() != Some(m))
-                {
-                    history.push(input);
+            // A legacy append can follow the running input. An identical question
+            // from an earlier completed turn does not count as the live one.
+            if let Some(input) = state
+                .pending_input
+                .as_ref()
+                .filter(|_| !self.editor_permissions())
+            {
+                let mut unanswered = history.iter().rev().take_while(|m| m["role"] == "user");
+                if !unanswered.any(|m| m == input) {
+                    history.push(input.clone());
                 }
             }
             state.history = history;

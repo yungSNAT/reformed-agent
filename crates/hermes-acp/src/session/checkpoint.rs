@@ -23,10 +23,6 @@ impl Checkpoints {
             return;
         }
         state.clear_transient();
-        // Older hosts may also supply a history ending in an unanswered prompt.
-        if state.history.last().is_some_and(|m| m["role"] == "user") {
-            state.history.pop();
-        }
         if let Err(error) = store.save(state) {
             self.failed.store(true, Ordering::Release);
             tracing::error!("ACP checkpoint failed: {error}");
@@ -37,6 +33,10 @@ impl Checkpoints {
 impl SessionState {
     // A host can store snapshots in memory without going through serde.
     fn clear_transient(&mut self) {
+        // Older hosts and legacy clients can append several unanswered messages.
+        while self.history.last().is_some_and(|m| m["role"] == "user") {
+            self.history.pop();
+        }
         self.phase = super::SessionPhase::Idle;
         self.home = None;
         self.base_url = None;
@@ -103,6 +103,9 @@ impl SessionManager {
         };
         let store = cp.store.lock_or_recover();
         let mut saved = store.read(None)?;
+        for state in &mut saved {
+            state.clear_transient();
+        }
         let active = self.sessions.lock_or_recover();
         saved.retain(|s| !active.contains_key(&s.session_id));
         saved.extend(active.values().cloned());
@@ -351,6 +354,34 @@ mod tests {
     }
 
     #[test]
+    fn two_restarts_keep_only_answered_history_even_for_an_older_store() {
+        use serde_json::json;
+        let question = json!({"role":"user","content":"complete"});
+        let answer = json!({"role":"assistant","content":"answer"});
+        let completed = vec![question, answer];
+        let mut history = completed.clone();
+        history.push(json!({"role":"user","content":"draft one"}));
+        history.push(json!({"role":"user","content":"draft two"}));
+
+        let manager = SessionManager::with_checkpoints(Store::default(), None);
+        let id = manager.create_session("/fixture").session_id;
+        manager.set_history(&id, history.clone());
+        manager.save_session(&id);
+        manager.remove_session(&id);
+        assert_eq!(manager.available_sessions().unwrap()[0].history, completed);
+        let mut legacy = manager.reconnect(&id, Default::default()).unwrap().unwrap();
+        assert_eq!(legacy.history, completed);
+        legacy.history = history;
+        let manager = SessionManager::with_checkpoints(Store(Mutex::new(Some(legacy))), None);
+        for _ in 0..2 {
+            assert_eq!(manager.available_sessions().unwrap()[0].history, completed);
+            let loaded = manager.reconnect(&id, Default::default()).unwrap().unwrap();
+            assert_eq!(loaded.history, completed);
+            manager.remove_session(&id);
+        }
+    }
+
+    #[test]
     fn ordinary_compaction_keeps_the_running_question_once() {
         use crate::TurnStart;
         use serde_json::json;
@@ -368,6 +399,20 @@ mod tests {
         manager.set_history(&id, vec![summary.clone(), question.clone()]);
         let compacted = manager.get_session(&id).unwrap().history;
         assert_eq!(compacted, vec![summary.clone(), question.clone()]);
+        let legacy = json!({"id":"later","role":"user","content":"legacy"});
+        manager
+            .edit_history(&id, |h| h.push(legacy.clone()))
+            .unwrap();
+        manager.set_history(&id, vec![summary.clone(), question.clone(), legacy.clone()]);
+        assert_eq!(
+            manager.get_session(&id).unwrap().history,
+            vec![summary.clone(), question.clone(), legacy]
+        );
+        manager.set_history(&id, vec![question.clone(), reply.clone()]);
+        assert_eq!(
+            manager.get_session(&id).unwrap().history,
+            vec![question.clone(), reply.clone(), question.clone()]
+        );
         manager.set_history(&id, vec![summary.clone()]);
         assert!(manager.commit_prompt(&id, reply.clone()));
         assert_eq!(
