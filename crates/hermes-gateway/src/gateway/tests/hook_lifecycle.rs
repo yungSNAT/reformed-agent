@@ -2082,38 +2082,12 @@ async fn gateway_core_helpers_lifecycle_policy_profile_and_recovery_edges() {
 }
 
 #[tokio::test]
-async fn routing_methods_policies_reactions_drain_cap_and_quick_aliases() {
-    let mut quick = BTreeMap::new();
-    for (k, target) in [
-        ("q_reply", "/background"),
-        ("q_help", "/help"),
-        ("q_unknown", "/nonexistent_cmd_xyz"),
-        ("q_yolo", "/yolo"),
-        ("q_ver", "/version"),
-        ("q_pers", "/personality pirate"),
-    ] {
-        quick.insert(
-            k.to_string(),
-            hermes_config::QuickCommandConfig {
-                kind: "alias".into(),
-                target: Some(target.into()),
-                ..Default::default()
-            },
-        );
-    }
-
+async fn routing_methods_policies_reactions_and_drain_cap() {
     let sent = Arc::new(Mutex::new(Vec::new()));
     let session_mgr = Arc::new(SessionManager::new(SessionConfig::default()));
     let mut dm = DmManager::with_pair_behavior();
     dm.authorize_user("user1");
-    let gw = Gateway::new(
-        session_mgr.clone(),
-        dm,
-        GatewayConfig {
-            quick_commands: quick,
-            ..GatewayConfig::default()
-        },
-    );
+    let gw = Gateway::new(session_mgr.clone(), dm, GatewayConfig::default());
     gw.register_adapter(
         "telegram",
         Arc::new(EdgeAdapter {
@@ -2155,17 +2129,6 @@ async fn routing_methods_policies_reactions_drain_cap_and_quick_aliases() {
 
     let react_dm = telegram_incoming("c-react", "user1", "react test", Some("m2"), true);
     gw.route_message(&react_dm).await.unwrap();
-
-    for cmd in [
-        "/q_reply",
-        "/q_help",
-        "/q_unknown",
-        "/q_yolo",
-        "/q_ver",
-        "/q_pers",
-    ] {
-        assert!(gw.resolve_quick_command(cmd).await.unwrap().is_some());
-    }
 
     let (gw_drain, _, _) =
         gateway_with_test_adapter(SessionConfig::default(), GatewayConfig::default()).await;

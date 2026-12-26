@@ -136,6 +136,11 @@ impl Gateway {
         }
         let slash_command = is_slash_command.then(|| {
             let text = Self::normalize_slash_command_text(&incoming.text);
+            let text = if crate::commands::retired_command_notice(&text).is_some() {
+                text
+            } else {
+                self.expand_quick_alias(&text).unwrap_or(text)
+            };
             let result = handle_command(&text);
             (text, result)
         });
@@ -460,11 +465,32 @@ impl Gateway {
         exec_bounds::execute_quick_command(cmd, name, Duration::from_secs(timeout_secs)).await
     }
 
+    /// The command an alias quick command stands for, with the typed arguments at the end.
+    /// Expanded once, so aliases that name each other cannot loop.
+    fn normalized_quick_alias_target(target: Option<&str>) -> Option<&str> {
+        target
+            .map(|value| value.trim().trim_start_matches('/'))
+            .filter(|value| !value.is_empty())
+    }
+
+    fn expand_quick_alias(&self, input: &str) -> Option<String> {
+        let (cmd, args) = Self::split_slash_command(input);
+        let quick = self
+            .config
+            .quick_commands
+            .get(&Self::quick_command_key(&cmd))
+            .filter(|quick| quick.kind.trim().eq_ignore_ascii_case("alias"))?;
+        let target = Self::normalized_quick_alias_target(quick.target.as_deref())?;
+        Some(Self::normalize_slash_command_text(&format!(
+            "/{target} {args}"
+        )))
+    }
+
     pub(super) async fn resolve_quick_command(
         &self,
         input: &str,
     ) -> Result<Option<String>, GatewayError> {
-        let (cmd, args) = Self::split_slash_command(input);
+        let (cmd, _) = Self::split_slash_command(input);
         let key = Self::quick_command_key(&cmd);
         let Some(quick) = self.config.quick_commands.get(&key).cloned() else {
             return Ok(None);
@@ -482,45 +508,10 @@ impl Gateway {
                     Self::run_quick_exec(&key, command, quick.timeout_secs()).await?,
                 ))
             }
-            "alias" => {
-                let Some(target) = quick.target.as_deref().filter(|v| !v.trim().is_empty()) else {
-                    return Ok(Some(format!(
-                        "Quick command `{key}` has no target defined."
-                    )));
-                };
-                let mut rewritten = target.trim().to_string();
-                if !args.is_empty() {
-                    rewritten.push(' ');
-                    rewritten.push_str(&args);
-                }
-                Ok(match handle_command(&rewritten) {
-                    GatewayCommandResult::Reply(text)
-                    | GatewayCommandResult::ShowHelp(text)
-                    | GatewayCommandResult::Unknown(text)
-                    | GatewayCommandResult::ResetSession(text)
-                    | GatewayCommandResult::ToggleVerbose(text)
-                    | GatewayCommandResult::ToggleYolo(text)
-                    | GatewayCommandResult::ToggleReasoning(text)
-                    | GatewayCommandResult::ShowUsage(text)
-                    | GatewayCommandResult::ShowStatus(text)
-                    | GatewayCommandResult::ShowVersion(text)
-                    | GatewayCommandResult::CompressContext(text)
-                    | GatewayCommandResult::StopAgent(text) => Some(text),
-                    GatewayCommandResult::QueuePrompt { prompt } => Some(format!(
-                        "🧵 Queued follow-up for the active session: {prompt}"
-                    )),
-                    GatewayCommandResult::SteerPrompt { prompt } => {
-                        Some(format!("🧭 Steering instruction accepted: {prompt}"))
-                    }
-                    GatewayCommandResult::SwitchModel { request } => {
-                        Some(format!("🔀 Model switch alias parsed: {}", request.model))
-                    }
-                    GatewayCommandResult::SwitchFast { reply, .. }
-                    | GatewayCommandResult::SwitchPersonality { reply, .. }
-                    | GatewayCommandResult::SetTitle { reply, .. } => Some(reply),
-                    _ => Some(format!("Quick command `{key}` routed to `{rewritten}`.")),
-                })
-            }
+            // `expand_quick_alias` already replaced an alias that has a target.
+            "alias" => Ok(Self::normalized_quick_alias_target(quick.target.as_deref())
+                .is_none()
+                .then(|| format!("Quick command `{key}` has no target defined."))),
             other => Ok(Some(format!(
                 "Quick command `{key}` has unsupported type `{other}`."
             ))),
