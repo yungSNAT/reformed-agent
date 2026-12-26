@@ -522,12 +522,6 @@ class HonchoSessionManager:
         logger.info("Created new session for %s (honcho: %s)", key, session.honcho_session_id)
         return session
 
-    _REASONING_LEVELS = ("minimal", "low", "medium", "high", "max")
-
-    def _default_reasoning_level(self) -> str:
-        """Return the configured default reasoning level."""
-        return self._dialectic_reasoning_level
-
     def dialectic_query(
         self, session_key: str, query: str,
         reasoning_level: str | None = None,
@@ -566,7 +560,7 @@ class HonchoSessionManager:
         if self._dialectic_dynamic and reasoning_level:
             level = reasoning_level
         else:
-            level = self._default_reasoning_level()
+            level = self._dialectic_reasoning_level
 
         try:
             if self._ai_observe_others:

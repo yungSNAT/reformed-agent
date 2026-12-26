@@ -77,11 +77,6 @@ _CORR_PREFIX = "hermes-"
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _parse_comma_list(value: str) -> List[str]:
-    """Split a comma-separated string into a stripped list."""
-    return [v.strip() for v in value.split(",") if v.strip()]
-
-
 def _guess_extension(data: bytes) -> str:
     """Guess file extension from magic bytes."""
     if data[:4] == b"\x89PNG":
@@ -402,7 +397,6 @@ class SimplexAdapter(BasePlatformAdapter):
         except (ValueError, AttributeError):
             timestamp = datetime.now(tz=timezone.utc)
 
-        # Build source
         source = self.build_source(
             chat_id=chat_id,
             chat_name=chat_name,

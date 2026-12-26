@@ -1194,15 +1194,6 @@ def _configured_home_channels() -> list[dict]:
     return result
 
 
-def _home_sub_matches(sub: dict, home: dict) -> bool:
-    """True if a notify_subs row corresponds to the given home channel."""
-    return (
-        sub.get("platform") == home["platform"]
-        and str(sub.get("chat_id", "")) == str(home["chat_id"])
-        and str(sub.get("thread_id") or "") == str(home["thread_id"] or "")
-    )
-
-
 @router.get("/home-channels")
 def get_home_channels(
     task_id: Optional[str] = Query(None),
