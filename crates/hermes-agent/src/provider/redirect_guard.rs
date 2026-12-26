@@ -55,6 +55,16 @@ pub(crate) fn same_origin_redirect_policy() -> reqwest::redirect::Policy {
     })
 }
 
+/// How [`format_reqwest_error`] words a request that ran out of time. Each new try could take
+/// as long again, so the retry rules look for it.
+pub(crate) const NO_REPLY_IN_TIME: &str = "connection gave no reply in time";
+
+/// How [`format_reqwest_error`] words a request that never reached the server. Another try at
+/// once would fail the same way, so the retry rules look for it.
+pub(crate) const NO_CONNECTION: &str = "connection could not be opened";
+
+/// The error's text, led by what happened to the connection: reqwest's own text leaves that out,
+/// and the retry rules read the text.
 pub(crate) fn format_reqwest_error(err: &reqwest::Error) -> String {
     let mut source = std::error::Error::source(err);
     while let Some(cause) = source {
@@ -64,5 +74,14 @@ pub(crate) fn format_reqwest_error(err: &reqwest::Error) -> String {
         }
         source = cause.source();
     }
-    err.to_string()
+    let happened = if err.is_timeout() {
+        NO_REPLY_IN_TIME
+    } else if err.is_connect() {
+        NO_CONNECTION
+    } else if err.is_request() {
+        "connection lost"
+    } else {
+        return err.to_string();
+    };
+    format!("{happened}: {err}")
 }

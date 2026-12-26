@@ -28,9 +28,63 @@ Usage:
 
 NEVER prints secret values — only lengths, scope, expiry, and HTTP status.
 """
-import json, os, sys, time, argparse, urllib.request, urllib.error, urllib.parse
+import argparse
+import json
+import os
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
 
 UA = "python-httpx/0.27"  # CF blocks default urllib UA on many providers
+
+
+def _is_safe_server_name(name: str) -> bool:
+    return (
+        0 < len(name) <= 128
+        and name not in (".", "..")
+        and "/" not in name
+        and "\\" not in name
+        and "\x00" not in name
+        and not any(ord(ch) < 32 or ord(ch) == 127 for ch in name)
+    )
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
+def _require_https(url, label):
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme != "https" or not parsed.hostname:
+        print(f"FATAL: {label} must use https:// (got {url})")
+        sys.exit(2)
+
+
+def _atomic_write_private(path, text):
+    parent = os.path.dirname(path) or "."
+    fd, tmp = tempfile.mkstemp(prefix=".oauth-tmp-", dir=parent)
+    try:
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            fd = -1
+            f.write(text)
+        os.replace(tmp, path)
+    except Exception:
+        if fd >= 0:
+            os.close(fd)
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def _hermes_home():
@@ -56,7 +110,7 @@ def _post(url, data=None, headers=None, form=False, timeout=30):
         req.add_header(k, v)
     req.add_header("User-Agent", UA)
     try:
-        r = urllib.request.urlopen(req, timeout=timeout)
+        r = _OPENER.open(req, timeout=timeout)
         return r.status, dict(r.headers), r.read()
     except urllib.error.HTTPError as e:
         return e.code, dict(e.headers), e.read()
@@ -64,7 +118,7 @@ def _post(url, data=None, headers=None, form=False, timeout=30):
 
 def _get_json(url, timeout=20):
     req = urllib.request.Request(url, headers={"User-Agent": UA})
-    return json.loads(urllib.request.urlopen(req, timeout=timeout).read())
+    return json.loads(_OPENER.open(req, timeout=timeout).read())
 
 
 def _mcp_initialize(mcp_url, access_token):
@@ -96,15 +150,20 @@ def main():
     ap.add_argument("--write", action="store_true", help="persist a working refreshed token")
     args = ap.parse_args()
 
+    if not _is_safe_server_name(args.server):
+        print(f"FATAL: invalid server name: {args.server!r}"); sys.exit(2)
     tdir = _tokens_dir()
     tpath = os.path.join(tdir, args.server + ".json")
     cpath = os.path.join(tdir, args.server + ".client.json")
-    tok = json.load(open(tpath))
-    client = json.load(open(cpath))
+    with open(tpath, encoding="utf-8") as f:
+        tok = json.load(f)
+    with open(cpath, encoding="utf-8") as f:
+        client = json.load(f)
 
     mcp_url = args.mcp_url or tok.get("resource")
     if not mcp_url:
         print("FATAL: no --mcp-url and no `resource` in token file"); sys.exit(2)
+    _require_https(mcp_url, "mcp_url")
     resource = tok.get("resource") or mcp_url
 
     print(f"server={args.server} mcp_url={mcp_url}")
@@ -132,6 +191,7 @@ def main():
             token_ep = _get_json(as_url)["token_endpoint"]
         except Exception as e:
             print(f"FATAL: cannot discover token_endpoint ({e}); pass --token-endpoint"); sys.exit(2)
+    _require_https(token_ep, "token_endpoint")
     print(f"[2] token_endpoint={token_ep}")
 
     rstatus, _rh, rbody = _post(
@@ -161,10 +221,7 @@ def main():
                         "expires_at": time.time() + float(j.get("expires_in", 3600))})
             if j.get("refresh_token"):
                 new["refresh_token"] = j["refresh_token"]
-            tmp = tpath + ".tmp"
-            open(tmp, "w").write(json.dumps(new, indent=2))
-            os.chmod(tmp, 0o600)
-            os.replace(tmp, tpath)
+            _atomic_write_private(tpath, json.dumps(new, indent=2))
             print(f"     wrote {tpath} (0600). NOW RESTART the gateway to clear the breaker.")
         print("BRANCH=REFRESH_FIXED  -> refreshed token works. Persist (--write) + restart gateway.")
         return

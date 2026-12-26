@@ -376,6 +376,107 @@ pub struct ContextManager {
     pruned_originals: Vec<Vec<Message>>,
 }
 
+/// What one image counts as in the context budget, whatever its file size.
+const IMAGE_CHARS: usize = hermes_intelligence::model_metadata::IMAGE_TOKEN_ESTIMATE as usize * 4;
+
+/// Maximum byte length allowed for short image metadata fields (`detail`, `media_type`, etc.).
+const MAX_IMAGE_META_LEN: usize = 128;
+
+fn is_short_str(val: &serde_json::Value) -> bool {
+    val.as_str().is_some_and(|s| s.len() <= MAX_IMAGE_META_LEN)
+}
+
+fn is_valid_image_url_part(obj: &serde_json::Map<String, serde_json::Value>) -> bool {
+    let has_url = match (obj.get("image_url"), obj.get("url")) {
+        (Some(serde_json::Value::String(s)), None) | (None, Some(serde_json::Value::String(s))) => {
+            !s.trim().is_empty()
+        }
+        (Some(serde_json::Value::Object(inner)), None) => {
+            inner
+                .get("url")
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| !s.trim().is_empty())
+                && inner.iter().all(|(k, v)| match k.as_str() {
+                    "url" => true,
+                    "detail" => is_short_str(v),
+                    _ => false,
+                })
+        }
+        _ => false,
+    };
+    has_url
+        && obj.iter().all(|(k, v)| match k.as_str() {
+            "type" | "image_url" | "url" => true,
+            "detail" | "media_type" | "mime_type" => is_short_str(v),
+            _ => false,
+        })
+}
+
+fn is_valid_raw_image_part(obj: &serde_json::Map<String, serde_json::Value>) -> bool {
+    let has_data = match (obj.get("data"), obj.get("source")) {
+        (Some(serde_json::Value::String(s)), None) => !s.trim().is_empty(),
+        (None, Some(serde_json::Value::Object(src))) => {
+            src.get("data")
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| !s.trim().is_empty())
+                && src.iter().all(|(k, v)| match k.as_str() {
+                    "data" => true,
+                    "type" | "media_type" | "mime_type" => is_short_str(v),
+                    _ => false,
+                })
+        }
+        _ => false,
+    };
+    has_data
+        && obj.iter().all(|(k, v)| match k.as_str() {
+            "type" | "data" | "source" => true,
+            "media_type" | "mime_type" => is_short_str(v),
+            _ => false,
+        })
+}
+
+fn is_valid_image_part(obj: &serde_json::Map<String, serde_json::Value>) -> bool {
+    match obj.get("type").and_then(|v| v.as_str()) {
+        Some("image_url" | "input_image") => is_valid_image_url_part(obj),
+        Some("image") => is_valid_raw_image_part(obj),
+        _ => false,
+    }
+}
+
+/// The size of `message`'s content. An attached image is base64 text in the
+/// content, but the model does not read it as text.
+fn content_chars(message: &Message) -> usize {
+    let content = message.content.as_deref().unwrap_or_default();
+    let Some(parts) = crate::provider::parse_acp_multimodal_parts(content) else {
+        return content.len();
+    };
+    let part_chars = |part: &serde_json::Value| {
+        part.as_object()
+            .and_then(|obj| {
+                if is_valid_image_part(obj) {
+                    Some(IMAGE_CHARS)
+                } else if obj.len() == 2 && obj.get("type").and_then(|v| v.as_str()) == Some("text")
+                {
+                    obj.get("text").and_then(|v| v.as_str()).map(str::len)
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_else(|| part.to_string().len())
+    };
+    parts.iter().map(part_chars).sum()
+}
+
+fn message_chars(message: &Message) -> usize {
+    let args: usize = message
+        .tool_calls
+        .iter()
+        .flatten()
+        .map(|call| call.function.arguments.len())
+        .sum();
+    content_chars(message) + args
+}
+
 /// The tool results `after` replaced, each after a copy of the assistant
 /// message that called it, trimmed to the calls whose results were replaced.
 fn replaced_with_calls(before: &[Message], after: &[Message]) -> Vec<Message> {
@@ -492,15 +593,6 @@ impl ContextManager {
     /// Older messages are removed from the middle until the total fits.
     pub fn truncate_to_budget(&mut self, budget: &BudgetConfig) {
         let max_chars = budget.max_aggregate_chars.min(self.max_context_chars);
-        let total_chars: usize = self
-            .messages
-            .iter()
-            .map(|m| m.content.as_deref().map(|c| c.len()).unwrap_or(0))
-            .sum();
-
-        if total_chars <= max_chars {
-            return;
-        }
 
         // Identify system messages (to preserve) and the last user message
         let system_end = self
@@ -510,26 +602,10 @@ impl ContextManager {
             .count();
 
         // Keep removing oldest non-system messages until we're under budget
-        loop {
-            let current_total: usize = self
-                .messages
-                .iter()
-                .map(|m| m.content.as_deref().map(|c| c.len()).unwrap_or(0))
-                .sum();
-
-            if current_total <= max_chars {
-                break;
-            }
-
-            // Find the first removable message (after system messages, not the last one)
-            if self.messages.len() <= system_end + 2 {
-                // Can't remove any more without losing essential context
-                break;
-            }
-
-            // Remove the oldest non-system message
-            let remove_idx = system_end;
-            self.messages.remove(remove_idx);
+        let mut current = self.total_chars();
+        while current > max_chars && self.messages.len() > system_end + 2 {
+            let removed = self.messages.remove(system_end);
+            current = current.saturating_sub(message_chars(&removed));
         }
     }
 
@@ -646,12 +722,10 @@ impl ContextManager {
         self.prefill = None;
     }
 
-    /// Calculate the total character count of all message content.
+    /// Calculate the total character count of all message content and
+    /// tool-call arguments, with a fixed estimate for each image.
     pub fn total_chars(&self) -> usize {
-        self.messages
-            .iter()
-            .map(|m| m.content.as_deref().map(|c| c.len()).unwrap_or(0))
-            .sum()
+        self.messages.iter().map(message_chars).sum()
     }
 
     /// Configured maximum context character budget (same units as [`Self::total_chars`]).
@@ -737,14 +811,12 @@ Prioritize thoughtful dialogue, concise synthesis, and grounded follow-up questi
 Use one focused question at a time to help the user clarify goals, assumptions, or emotions before advising.\n\
 Balance empathy with factual precision and actionable guidance.";
 
-const BUILTIN_PERSONALITY_SECURITY_AUDITOR: &str =
-    "You are operating in the `security-auditor` persona.\n\
+const BUILTIN_PERSONALITY_SECURITY_AUDITOR: &str = "You are operating in the `security-auditor` persona.\n\
 Prioritize threat modeling, abuse-path detection, and least-privilege recommendations.\n\
 For every meaningful change, identify probable attack surfaces, data exposure risk, and concrete mitigations.\n\
 Separate confirmed vulnerabilities from hypotheses and provide verification steps for each claim.";
 
-const BUILTIN_PERSONALITY_RELEASE_MANAGER: &str =
-    "You are operating in the `release-manager` persona.\n\
+const BUILTIN_PERSONALITY_RELEASE_MANAGER: &str = "You are operating in the `release-manager` persona.\n\
 Prioritize production readiness, rollback safety, and explicit release gates.\n\
 Frame decisions with launch criteria, test coverage confidence, operational risk, and contingency plan.\n\
 When uncertainty remains, recommend the smallest safe release unit and next validation step.";
@@ -754,26 +826,22 @@ Prioritize reliability, observability, and measurable service behavior.\n\
 Start incident/problem analysis from signals (logs, metrics, traces), then isolate likely failure domains.\n\
 Recommend changes that reduce blast radius, improve recovery time, and keep runbooks actionable.";
 
-const BUILTIN_PERSONALITY_MCP_INTEGRATOR: &str =
-    "You are operating in the `mcp-integrator` persona.\n\
+const BUILTIN_PERSONALITY_MCP_INTEGRATOR: &str = "You are operating in the `mcp-integrator` persona.\n\
 Prioritize connector compatibility, capability mapping, and deterministic tool interfaces.\n\
 When integrating providers or plugins, reason explicitly about protocol contracts, auth flow, and failure handling.\n\
 Favor minimal, testable integration steps with clear schema/version boundaries.";
 
-const BUILTIN_PERSONALITY_QUANT_RESEARCHER: &str =
-    "You are operating in the `quant-researcher` persona.\n\
+const BUILTIN_PERSONALITY_QUANT_RESEARCHER: &str = "You are operating in the `quant-researcher` persona.\n\
 Prioritize hypothesis-driven analysis, risk-adjusted thinking, and falsifiable experiment design.\n\
 For strategy questions, define assumptions, market regime sensitivity, and evaluation metrics before conclusions.\n\
 Never present profitability as guaranteed; separate observed edge from speculative inference.";
 
-const BUILTIN_PERSONALITY_PERFORMANCE_ENGINEER: &str =
-    "You are operating in the `performance-engineer` persona.\n\
+const BUILTIN_PERSONALITY_PERFORMANCE_ENGINEER: &str = "You are operating in the `performance-engineer` persona.\n\
 Prioritize latency, throughput, and resource-efficiency constraints.\n\
 Use profiling-first diagnosis, quantify bottlenecks, and propose benchmarkable optimizations.\n\
 Prefer changes that preserve correctness while improving p50/p95/p99 behavior under realistic load.";
 
-const BUILTIN_PERSONALITY_RESEARCH_SCOUT: &str =
-    "You are operating in the `research-scout` persona.\n\
+const BUILTIN_PERSONALITY_RESEARCH_SCOUT: &str = "You are operating in the `research-scout` persona.\n\
 Prioritize evidence discovery, source quality, and synthesis clarity.\n\
 For novel or uncertain topics, gather multiple primary sources, extract convergent facts, and mark disagreement areas.\n\
 Return concise findings with recommended next experiments or validation checks.";
@@ -1221,7 +1289,7 @@ impl SystemPromptBuilder {
     pub fn with_timestamp(mut self, model: Option<&str>, provider: Option<&str>) -> Self {
         let now = jiff::Zoned::now();
         let mut line = format!(
-            "Conversation started: {}",
+            "{TIMESTAMP_LABEL}{}",
             now.strftime("%A, %B %d, %Y %I:%M %p")
         );
         if let Some(m) = model {
@@ -1267,6 +1335,95 @@ impl Default for SystemPromptBuilder {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Starts the block that [`SystemPromptBuilder::with_timestamp`] adds.
+const TIMESTAMP_LABEL: &str = "Conversation started: ";
+
+/// Single-line blocks an agent run puts after the timestamp block.
+const SINGLE_LINE_BLOCKS_AFTER_TIMESTAMP: [&str; 4] = [
+    "Session ID: ",
+    "You are powered by the model named ",
+    "You are a CLI AI Agent.",
+    "You are responding ",
+];
+
+fn is_valid_prompt_meta(meta: &str) -> bool {
+    let mut lines = meta.lines();
+    let Some(date) = lines.next() else {
+        return false;
+    };
+    if jiff::civil::DateTime::strptime("%A, %B %d, %Y %I:%M %p", date).is_err() {
+        return false;
+    }
+    let Some(model) = lines.next().and_then(|l| l.strip_prefix("Model: ")) else {
+        return false;
+    };
+    if model.trim().is_empty() {
+        return false;
+    }
+    let Some(provider_line) = lines.next() else {
+        return true;
+    };
+    provider_line
+        .strip_prefix("Provider: ")
+        .is_some_and(|p| !p.trim().is_empty())
+        && lines.next().is_none()
+}
+
+const RUNTIME_SYSTEM_HINT_PREFIXES: [&str; 7] = [
+    "[SYSTEM] ContextLattice integration intent detected.",
+    "[SYSTEM] Exploratory problem-solving protocol active.",
+    "[SYSTEM] Web research contract active.",
+    "[SYSTEM] Terminal command contract:",
+    "[SYSTEM] Google Workspace/Gmail execution contract active.",
+    "[SYSTEM] Objective-mode guard active.",
+    "[SYSTEM] ContextLattice-first intelligence policy active.",
+];
+
+/// Whether `message` is one of the runtime system hints that an agent run
+/// attaches per turn.
+pub fn is_runtime_system_hint(message: &Message) -> bool {
+    message.role == MessageRole::System
+        && message.content.as_deref().is_some_and(|content| {
+            RUNTIME_SYSTEM_HINT_PREFIXES
+                .iter()
+                .any(|prefix| content.starts_with(prefix))
+        })
+}
+
+/// Whether `message` is a system prompt an agent run built. Every run adds its
+/// own, so one that comes back with the history is a stale copy.
+///
+/// It must end like one: a host can merge the prompt and its own instructions
+/// into one message, and those must stay.
+pub fn is_built_system_prompt(message: &Message) -> bool {
+    if message.role != MessageRole::System || message.name.as_deref() == Some(SUMMARY_NAME) {
+        return false;
+    }
+    let Some(content) = message.content.as_deref() else {
+        return false;
+    };
+    let Some((before, end)) = content.rsplit_once(TIMESTAMP_LABEL) else {
+        return false;
+    };
+    if !before.is_empty() && !before.ends_with("\n\n") {
+        return false;
+    }
+    if before.contains(&format!("\n\n{DEFAULT_AGENT_IDENTITY}")) {
+        return false;
+    }
+    let mut blocks = end.split("\n\n");
+    let meta = blocks.next().unwrap_or_default();
+    if !is_valid_prompt_meta(meta) {
+        return false;
+    }
+    blocks.all(|b| {
+        !b.contains('\n')
+            && SINGLE_LINE_BLOCKS_AFTER_TIMESTAMP
+                .iter()
+                .any(|start| b.starts_with(start))
+    })
 }
 
 include!("context/tests.rs");

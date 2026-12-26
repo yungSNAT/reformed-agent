@@ -15,7 +15,7 @@ fn indexing_gateway(home: &std::path::Path, api: &str) -> Arc<Chat> {
         home.join("config.yaml"),
         format!(
             "model:\n  default: m\n  provider: local\nproviders:\n  local:\n    api: {api}\n    \
-             name: Local\n    api_mode: chat_completions\n"
+             name: Local\n    api_mode: chat_completions\nagent:\n  api_max_retries: 0\n"
         ),
     )
     .unwrap();

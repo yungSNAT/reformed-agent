@@ -634,10 +634,7 @@ impl LlmProvider for CodexProvider {
                 .await;
         }
 
-        let resp_json: Value = resp
-            .json()
-            .await
-            .map_err(|e| AgentError::LlmApi(format!("Failed to parse response: {e}")))?;
+        let resp_json = crate::sse_buffer::read_json_reply(resp).await?;
 
         Self::parse_response(&resp_json)
     }

@@ -191,6 +191,19 @@ impl RunLoopState {
         )
     }
 
+    /// Store `results` straight after the assistant message at `assistant_idx`.
+    /// A policy or plugin note may follow that message by now, and
+    /// OpenAI-compatible APIs reject a message between a tool call and its result.
+    fn insert_tool_results(
+        &mut self,
+        assistant_idx: usize,
+        results: impl IntoIterator<Item = Message>,
+    ) {
+        let messages = self.ctx.get_messages_mut();
+        let at = assistant_idx + 1;
+        messages.splice(at..at, results);
+    }
+
     fn reset_finalizer_retries(&mut self) {
         self.finalizer_evidence_retries = 0;
         self.finalizer_output_quality_retries = 0;
@@ -199,5 +212,26 @@ impl RunLoopState {
         self.finalizer_google_workspace_retries = 0;
         self.finalizer_task_focus_retries = 0;
         self.finalizer_repo_research_plan_retries = 0;
+    }
+}
+
+impl AgentLoop {
+    fn stopped_result(&self, state: &mut RunLoopState) -> AgentResult {
+        AgentResult {
+            messages: self.messages_for_persisted_result(
+                &state.ctx,
+                state.persist_user_idx,
+                state.prefill_range.clone(),
+            ),
+            finished_naturally: false,
+            total_turns: state.total_turns,
+            tool_errors: std::mem::take(&mut state.tool_errors),
+            usage: state.accumulated_usage.take(),
+            interrupted: false,
+            reply_cut_off: false,
+            session_cost_usd: Some(state.run_cost_usd(self)),
+            session_started_hooks_fired: state.session_started_hooks_fired,
+            compressed_transcripts: state.ctx.take_compressed_transcripts(),
+        }
     }
 }

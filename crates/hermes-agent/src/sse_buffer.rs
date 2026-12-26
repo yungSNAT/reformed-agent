@@ -78,6 +78,33 @@ pub(crate) async fn read_bounded_error_body(
         .await
 }
 
+/// Formats a body-read failure after an HTTP 200 status has arrived. Timeouts
+/// keep `NO_REPLY_IN_TIME` so user fallbacks can run, whilst truncated or
+/// corrupt bodies are not labelled as retryable lost connections.
+pub(crate) fn format_response_body_read_error(err: &reqwest::Error) -> String {
+    if err.is_timeout() {
+        crate::provider::format_reqwest_error(err)
+    } else {
+        tracing::debug!(%err, "provider reply body ended before completion");
+        "the body ended early".to_string()
+    }
+}
+
+/// Reads a whole JSON reply after an HTTP 200 status has arrived.
+pub(crate) async fn read_json_reply(
+    response: reqwest::Response,
+) -> Result<serde_json::Value, AgentError> {
+    let body = response.bytes().await.map_err(|err| {
+        let reason = format_response_body_read_error(&err);
+        AgentError::LlmApi(format!("Failed to read response: {reason}"))
+    })?;
+    serde_json::from_slice(&body).map_err(|err| {
+        // Its line and column could be taken for an HTTP status.
+        tracing::debug!(%err, "provider reply is not JSON");
+        AgentError::LlmApi("Failed to parse response: the body is not JSON".into())
+    })
+}
+
 /// The event blocks of a streaming response, read chunk by chunk.
 pub(crate) struct SseEvents {
     response: reqwest::Response,

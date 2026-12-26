@@ -22,6 +22,8 @@ pub struct GenericProvider {
     completion_response_limit: Option<usize>,
     /// Last time we rebuilt the client transport.
     client_refreshed_at: Arc<Mutex<Instant>>,
+    /// Cooldown preventing immediate reconnect-retry amplification across outer retries.
+    last_reconnect_retry_at: Arc<Mutex<Option<Instant>>>,
     /// Optional custom headers to send with every request.
     pub extra_headers: Vec<(String, String)>,
     /// Optional rate limit tracker.
@@ -49,6 +51,7 @@ impl GenericProvider {
             direct_endpoint: false,
             completion_response_limit: None,
             client_refreshed_at: Arc::new(Mutex::new(Instant::now())),
+            last_reconnect_retry_at: Arc::new(Mutex::new(None)),
             extra_headers: Vec::new(),
             rate_limiter: None,
             credential_pool: None,
@@ -308,10 +311,10 @@ impl GenericProvider {
     }
 
     fn is_connection_recoverable(err: &reqwest::Error) -> bool {
-        if err.is_redirect() {
+        if err.is_redirect() || err.is_timeout() {
             return false;
         }
-        if err.is_connect() || err.is_timeout() || err.is_request() {
+        if err.is_connect() || err.is_request() {
             return true;
         }
         let msg = err.to_string().to_lowercase();
@@ -632,9 +635,16 @@ impl GenericProvider {
         self.maybe_refresh_stale_client(url).await;
         let client = self.current_client();
         match self.build_request(&client, url, api_key, body).send().await {
-            Ok(resp) => Ok(resp),
+            Ok(resp) => {
+                if resp.status().is_success() {
+                    clear_reconnect_retry_cooldown(&self.last_reconnect_retry_at);
+                }
+                Ok(resp)
+            }
             Err(e) => {
-                if !Self::is_connection_recoverable(&e) {
+                if !Self::is_connection_recoverable(&e)
+                    || !should_attempt_reconnect_retry(&self.last_reconnect_retry_at)
+                {
                     return Err(AgentError::LlmApi(format!(
                         "HTTP request failed: {}",
                         format_reqwest_error(&e)
@@ -965,10 +975,7 @@ impl LlmProvider for GenericProvider {
             )));
         }
 
-        let resp_json: Value = resp
-            .json()
-            .await
-            .map_err(|e| AgentError::LlmApi(format!("Failed to parse response: {e}")))?;
+        let resp_json = read_json_reply(resp).await?;
 
         parse_openai_response(&resp_json, joins).map_err(|error| mask_key_in_error(error, &api_key))
     }

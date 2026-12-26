@@ -619,7 +619,11 @@ impl AgentLoop {
         Self::builtin_degrade_model(active_provider.as_str(), active_model)
     }
 
-    fn resolve_retry_failover_chain(&self, active_model: &str) -> Vec<String> {
+    fn resolve_retry_failover_chain(
+        &self,
+        active_model: &str,
+        include_automatic: bool,
+    ) -> Vec<String> {
         let mut out = Vec::new();
         let mut seen = std::collections::HashSet::new();
         let active_lc = active_model.trim().to_ascii_lowercase();
@@ -644,11 +648,13 @@ impl AgentLoop {
         if let Some(ref fallback) = self.config.retry.fallback_model {
             push_candidate(fallback);
         }
-        match self.resolve_reliability_degrade_model(active_model, None) {
-            Some(dynamic) => push_candidate(&dynamic),
-            // Failover sends these model names to the primary runtime, so the
-            // built-in model stays a last resort whatever the provider.
-            None => push_candidate(Self::BUILTIN_DEGRADE_MODEL),
+        if include_automatic {
+            match self.resolve_reliability_degrade_model(active_model, None) {
+                Some(dynamic) => push_candidate(&dynamic),
+                // Failover sends these model names to the primary runtime, so the
+                // built-in model stays a last resort whatever the provider.
+                None => push_candidate(Self::BUILTIN_DEGRADE_MODEL),
+            }
         }
 
         out

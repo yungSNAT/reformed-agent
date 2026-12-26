@@ -76,6 +76,39 @@ fn test_parse_openai_response_empty_choices_includes_error_context() {
 }
 
 #[test]
+fn an_error_code_in_a_200_reply_is_kept_as_its_status() {
+    let error = |code: Value| serde_json::json!({"code": code, "message": "Provider returned error"});
+    for (code, status) in [
+        (serde_json::json!(400), "status=400; "),
+        (serde_json::json!(429), "status=429; "),
+        (serde_json::json!(" 502 "), "status=502; "),
+        (serde_json::json!(599), "status=599; "),
+        // Not an HTTP error status, or one the retry without tools handles.
+        (serde_json::json!(399), ""),
+        (serde_json::json!(600), ""),
+        (serde_json::json!(404), ""),
+        (serde_json::json!("server_error"), ""),
+        (Value::Null, ""),
+    ] {
+        for (payload, problem) in [
+            (serde_json::json!({"error": error(code.clone())}), "No choices in response"),
+            (
+                serde_json::json!({"choices": [], "error": error(code.clone())}),
+                "Empty choices array",
+            ),
+        ] {
+            let err = parse_openai_response(&payload, false).unwrap_err().to_string();
+            let expected = format!("{problem} ({status}error=Provider returned error)");
+            assert!(err.ends_with(&expected), "{code}: {err}");
+        }
+    }
+
+    let both = serde_json::json!({"status": 400, "error": error(serde_json::json!(502))});
+    let err = parse_openai_response(&both, false).unwrap_err().to_string();
+    assert!(err.contains("(status=400; error="), "{err}");
+}
+
+#[test]
 fn test_parse_openai_response_truncates_provider_messages_by_character() {
     let payload = serde_json::json!({"message": "界".repeat(241)});
     let err = parse_openai_response(&payload, false)

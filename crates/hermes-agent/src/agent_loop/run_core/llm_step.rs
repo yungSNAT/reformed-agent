@@ -204,6 +204,7 @@ impl AgentLoop {
         let mut inner_attempt = 0u32;
         let mut inner_cut = 0u32;
         let mut remind_to_answer = false;
+        let mut compacted = false;
         let mut turn_usage_acc: Option<UsageStats> = None;
         loop {
             if self.interrupt.take_interrupt_graceful().is_some() {
@@ -220,13 +221,24 @@ impl AgentLoop {
                 remind_to_answer,
                 api_start,
             };
-            let mut r = match mode.call_llm_attempt(self, state, &params, llm_span).await {
+            let outcome = mode.call_llm_attempt(self, state, &params, llm_span).await;
+            // Whilst a cut reply is continued, the user has already seen its start.
+            if matches!(outcome, LlmAttemptOutcome::TooLong(_))
+                && !compacted
+                && state.cut_reply.is_none()
+            {
+                compacted = true;
+                if self.compact_refused_request(&mut state.ctx) {
+                    continue;
+                }
+            }
+            let mut r = match outcome {
                 LlmAttemptOutcome::Response(r) => r,
                 LlmAttemptOutcome::EarlyReturn(Ok(mut result)) => {
                     add_turn_usage(&mut result, turn_usage_acc.as_ref());
                     return SemanticLoopOutcome::EarlyReturn(Box::new(Ok(result)));
                 }
-                LlmAttemptOutcome::EarlyReturn(Err(err)) => {
+                LlmAttemptOutcome::EarlyReturn(Err(err)) | LlmAttemptOutcome::TooLong(err) => {
                     // The user already has the text so far, so keep it as a cut reply.
                     let Some(mut cut) = state.take_cut_reply() else {
                         return SemanticLoopOutcome::EarlyReturn(Box::new(Err(err)));

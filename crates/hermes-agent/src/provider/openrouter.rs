@@ -381,10 +381,7 @@ impl OpenRouterProvider {
             )));
         }
 
-        let resp_json: Value = resp
-            .json()
-            .await
-            .map_err(|e| AgentError::LlmApi(format!("Failed to parse response: {e}")))?;
+        let resp_json = read_json_reply(resp).await?;
         Self::parse_openrouter_response(&resp_json, joins)
             .map_err(|error| mask_key_in_error(error, api_key))
     }
