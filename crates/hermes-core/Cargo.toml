@@ -17,7 +17,6 @@ uuid = { workspace = true }
 tracing = { workspace = true }
 regex = { workspace = true }
 url = { workspace = true }
-bytes = { workspace = true }
 indexmap = { workspace = true }
 futures = { workspace = true }
 sha2 = "0.10"
