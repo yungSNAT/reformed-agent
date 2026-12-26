@@ -88,6 +88,51 @@ fn non_seekable_backup_reports_the_rewind_and_leaves_the_destination_alone() {
 }
 
 #[test]
+fn restore_leaves_the_log_of_a_skipped_database_alone() {
+    let tmp = tempdir().unwrap();
+    let home = tmp.path().join("profile");
+    std::fs::create_dir(&home).unwrap();
+    let log = home.join("gateway.pid-wal");
+    std::fs::write(&log, b"keep").unwrap();
+    let roots = ExternalRestoreRoots::from_declared_paths(tmp.path(), &home, []);
+    let path = tmp.path().join("backup.tar.gz");
+    write_tar_gz(
+        &path,
+        &[(
+            "hermes/gateway.pid",
+            tar::EntryType::Regular,
+            b"SQLite format 3\0",
+        )],
+    );
+    let report = restore_backup_archive_with_roots(open_tar_gz(&path), &home, &roots).unwrap();
+    assert_eq!(report.restored, 0);
+    assert!(!home.join("gateway.pid").exists());
+    assert_eq!(std::fs::read(log).unwrap(), b"keep");
+}
+
+#[cfg(unix)]
+#[test]
+fn restore_refuses_a_dangling_home_link_without_creating_its_target() {
+    let tmp = tempdir().unwrap();
+    let home = tmp.path().join("profile");
+    let missing = tmp.path().join("missing");
+    std::os::unix::fs::symlink(&missing, &home).unwrap();
+    let roots = ExternalRestoreRoots::from_declared_paths(tmp.path(), &home, []);
+    let path = tmp.path().join("backup.tar.gz");
+    write_tar_gz(
+        &path,
+        &[(
+            "hermes/sessions.db",
+            tar::EntryType::Regular,
+            b"SQLite format 3\0",
+        )],
+    );
+    assert!(restore_backup_archive_with_roots(open_tar_gz(&path), &home, &roots).is_err());
+    assert!(home.is_symlink());
+    assert!(!missing.exists());
+}
+
+#[test]
 fn restore_backup_archive_succeeds_within_limits() {
     let tmp = tempdir().unwrap();
     let hermes = tmp.path().join(".hermes");

@@ -3,7 +3,7 @@
 
 use std::ffi::OsStr;
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 
 use hermes_core::AgentError;
@@ -30,23 +30,27 @@ pub(super) fn is_run_file(path: &Path) -> bool {
 }
 
 /// Whether `content` starts as every SQLite 3 database does.
-pub(super) fn is_database(mut content: impl Read) -> bool {
+pub(super) fn is_database(mut content: impl Read) -> io::Result<bool> {
     let mut start = [0; 16];
-    content.read_exact(&mut start).is_ok() && start == *b"SQLite format 3\0"
-}
-
-fn is_database_file(path: &Path) -> bool {
-    path.is_file() && File::open(path).is_ok_and(is_database)
+    match content.read_exact(&mut start) {
+        Ok(()) => Ok(start == *b"SQLite format 3\0"),
+        Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => Ok(false),
+        Err(err) => Err(err),
+    }
 }
 
 /// Whether `path` is a file SQLite keeps beside a database, which a copy of that database
 /// already takes in.
-fn is_side_file(path: &Path) -> bool {
+fn is_side_file(path: &Path) -> io::Result<bool> {
     let path = path.to_string_lossy();
-    SIDE_SUFFIXES
+    let database = SIDE_SUFFIXES
         .iter()
-        .filter_map(|suffix| path.strip_suffix(suffix))
-        .any(|database| is_database_file(Path::new(database)))
+        .find_map(|suffix| path.strip_suffix(suffix))
+        .map(Path::new);
+    match database {
+        Some(file) if file.is_file() => is_database(File::open(file)?),
+        _ => Ok(false),
+    }
 }
 
 /// Archives `hermes_dir` as `hermes/`, leaving out the files that mark a running process and
@@ -102,30 +106,32 @@ pub(in crate::commands) fn append_file<W: Write>(
     name: &Path,
     path: &Path,
 ) -> io::Result<()> {
-    if is_side_file(path) {
+    if is_side_file(path)? {
         return Ok(());
     }
-    if !is_database_file(path) {
-        return append_as_it_is(tar, name, path);
+    if !std::fs::metadata(path)?.is_file() {
+        return tar.append_path_with_name(path, name);
     }
+    let mut file = File::open(path)?;
+    if !is_database(&mut file)? {
+        file.rewind()?;
+        return append_regular_file(tar, name, file);
+    }
+    drop(file);
     let folder = tempfile::tempdir()?;
     let copy = folder.path().join("copy.db");
     copy_db_file(path, &copy)
         .map_err(|err| io::Error::other(format!("{}: {err}", path.display())))?;
-    append_as_it_is(tar, name, &copy)
+    append_regular_file(tar, name, File::open(copy)?)
 }
 
 /// Archives exactly the bytes the entry's header counts. A log that grew meanwhile would
 /// otherwise push every later entry out of place.
-fn append_as_it_is<W: Write>(
+fn append_regular_file<W: Write>(
     tar: &mut tar::Builder<W>,
     name: &Path,
-    path: &Path,
+    file: File,
 ) -> io::Result<()> {
-    if !std::fs::metadata(path)?.is_file() {
-        return tar.append_path_with_name(path, name);
-    }
-    let file = File::open(path)?;
     let meta = file.metadata()?;
     let mut header = tar::Header::new_gnu();
     header.set_metadata(&meta);
@@ -219,6 +225,30 @@ pub(super) fn settle_database(target: &Path) -> Result<(), AgentError> {
 #[cfg(test)]
 mod backup_live_file_tests {
     use super::*;
+
+    #[test]
+    fn a_header_read_error_does_not_turn_a_database_into_a_plain_file() {
+        let home = tempfile::tempdir().unwrap();
+        let write_only = File::create(home.path().join("unreadable")).unwrap();
+        assert!(is_database(write_only).is_err());
+    }
+
+    #[test]
+    fn backup_keeps_every_byte_after_checking_the_header() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("notes");
+        for bytes in [b"".as_slice(), b"short", b"SQLite format 3!\0more"] {
+            std::fs::write(&path, bytes).unwrap();
+            let mut tar = tar::Builder::new(Vec::new());
+            append_file(&mut tar, Path::new("notes"), &path).unwrap();
+            let data = tar.into_inner().unwrap();
+            let mut archive = tar::Archive::new(&data[..]);
+            let mut entry = archive.entries().unwrap().next().unwrap().unwrap();
+            let mut saved = Vec::new();
+            entry.read_to_end(&mut saved).unwrap();
+            assert_eq!(saved, bytes);
+        }
+    }
 
     #[test]
     fn a_shrinking_file_cannot_be_saved_with_invented_bytes() {
