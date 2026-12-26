@@ -10,6 +10,7 @@
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs;
+use std::future::Future;
 use std::panic::{resume_unwind, AssertUnwindSafe};
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
@@ -176,7 +177,7 @@ fn script_timeout_secs(job: &CronJob) -> u64 {
     DEFAULT_SCRIPT_TIMEOUT_SECS
 }
 
-fn python_for_scripts() -> Result<(String, &'static [&'static str]), CronError> {
+async fn python_for_scripts() -> Result<(String, &'static [&'static str]), CronError> {
     let configured = ["HERMES_CRON_PYTHON", "PYTHON"]
         .into_iter()
         .filter_map(|name| std::env::var(name).ok())
@@ -184,7 +185,51 @@ fn python_for_scripts() -> Result<(String, &'static [&'static str]), CronError> 
     if let Some(program) = configured {
         return Ok((program, &[]));
     }
-    find_python(PYTHONS, runs_python3).map(|(program, args)| (program.to_string(), args))
+    find_python(PYTHONS, runs_python3)
+        .await
+        .map(|(program, args)| (program.to_string(), args))
+}
+
+/// The first of `pythons` that `runs`. An only name is not tried first: if it
+/// is missing, starting the script says so.
+async fn find_python<F: Future<Output = bool> + Send>(
+    pythons: &[Python],
+    runs: impl Fn(Python) -> F,
+) -> Result<Python, CronError> {
+    for &python in pythons {
+        if pythons.len() == 1 || runs(python).await {
+            return Ok(python);
+        }
+    }
+    Err(CronError::Scheduler(
+        "script execution failed: no Python 3 found. Install it from \
+         https://www.python.org/downloads/, or set HERMES_CRON_PYTHON to its path"
+            .into(),
+    ))
+}
+
+async fn runs_python3((program, args): Python) -> bool {
+    let Ok(mut child) = Command::new(program)
+        .args(args)
+        .args(["-c", "import sys; sys.exit(sys.version_info[0] < 3)"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .suppress_windows_console()
+        .kill_on_drop(true)
+        .spawn()
+    else {
+        return false;
+    };
+    // A stalled launcher must leave time for the next name. The job timeout
+    // also covers this wait and cancels the probe if it expires first.
+    match timeout(StdDuration::from_secs(3), child.wait()).await {
+        Ok(status) => status.is_ok_and(|status| status.success()),
+        Err(_) => {
+            let _ = child.kill().await;
+            false
+        }
+    }
 }
 
 /// The first of `pythons` that `runs`. An only name is not tried first: if it
@@ -350,7 +395,7 @@ fn without_verbatim_disk_prefix(path: PathBuf) -> PathBuf {
     }
 }
 
-fn command_for_script_path(script_path: &Path) -> Result<Command, CronError> {
+async fn command_for_script_path(script_path: &Path) -> Result<Command, CronError> {
     let ext = script_path
         .extension()
         .and_then(|v| v.to_str())
@@ -362,7 +407,7 @@ fn command_for_script_path(script_path: &Path) -> Result<Command, CronError> {
         command.suppress_windows_console();
         Ok(command)
     } else {
-        let (python, args) = python_for_scripts()?;
+        let (python, args) = python_for_scripts().await?;
         let mut command = Command::new(python);
         command.args(args);
         command.arg(script_path);
@@ -867,32 +912,34 @@ impl CronRunner {
         hermes_config::tool_guard::check_command(script, workdir.unwrap_or(Path::new(".")))
             .await
             .map_err(CronError::Scheduler)?;
-        let mut command = if let Some(script_path) = resolve_cron_script_path(script)? {
-            command_for_script_path(&script_path)?
-        } else {
-            let shell = shell_for_inline_script(job)?;
-            let mut command = Command::new(shell);
-            command.arg("-lc").arg(script);
-            command.suppress_windows_console();
-            command
-        };
-
-        if let Some(workdir) = workdir {
-            command.current_dir(workdir);
-            command.env("TERMINAL_CWD", workdir);
-        }
-
-        command.kill_on_drop(true);
         let timeout_secs = script_timeout_secs(job);
-        let output = timeout(StdDuration::from_secs(timeout_secs), command.output())
+        let run = async {
+            let mut command = if let Some(script_path) = resolve_cron_script_path(script)? {
+                command_for_script_path(&script_path).await?
+            } else {
+                let mut command = Command::new(shell_for_inline_script(job)?);
+                command.arg("-lc").arg(script);
+                command.suppress_windows_console();
+                command
+            };
+            if let Some(workdir) = workdir {
+                command.current_dir(workdir);
+                command.env("TERMINAL_CWD", workdir);
+            }
+            command
+                .kill_on_drop(true)
+                .output()
+                .await
+                .map_err(|e| CronError::Scheduler(format!("script execution failed: {e}")))
+        };
+        let output = timeout(StdDuration::from_secs(timeout_secs), run)
             .await
             .map_err(|_| {
                 CronError::Scheduler(format!(
                     "script timed out after {}s (job={})",
                     timeout_secs, job.id
                 ))
-            })?
-            .map_err(|e| CronError::Scheduler(format!("script execution failed: {e}")))?;
+            })??;
 
         Ok(ScriptRun {
             success: output.status.success(),
@@ -1215,7 +1262,7 @@ pub(crate) mod tests {
     use hermes_core::ToolError;
     use std::sync::Mutex;
 
-    fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
+    pub(super) fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -1592,7 +1639,7 @@ tools_config:
         // On Windows a bare `sh` is found only where PATH lists its folder,
         // which the Git for Windows installer does not do.
         assert!(Path::new(&shell).is_absolute(), "{shell}");
-        let command = command_for_script_path(Path::new("job.SH")).unwrap();
+        let command = block_on(command_for_script_path(Path::new("job.SH"))).unwrap();
         assert_eq!(command.as_std().get_program(), shell.as_str());
         let job = CronJob::new("* * * * *", "unused");
         assert_eq!(shell_for_inline_script(&job).unwrap(), shell);
@@ -1662,31 +1709,49 @@ tools_config:
         assert_eq!(result.messages[0].content.as_deref(), Some("python 3"));
     }
 
-    #[test]
-    fn test_python_is_the_first_name_that_runs() {
+    #[tokio::test]
+    async fn test_python_is_the_first_name_that_runs() {
         let names: &[Python] = &[("python3", &[]), ("python", &[]), ("py", &["-3"])];
-        assert_eq!(find_python(names, |_| true).unwrap(), names[0]);
+        assert_eq!(find_python(names, async |_| true).await.unwrap(), names[0]);
         assert_eq!(
-            find_python(names, |(name, _)| *name == "py").unwrap(),
+            find_python(names, async |(name, _)| name == "py")
+                .await
+                .unwrap(),
             names[2]
         );
-        let err = find_python(names, |_| false).unwrap_err().to_string();
+        let err = find_python(names, async |_| false)
+            .await
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("HERMES_CRON_PYTHON"), "{err}");
 
         let only = &names[..1];
         assert_eq!(
-            find_python(only, |_| panic!("the only name was tried")).unwrap(),
+            find_python(only, async |_| panic!("the only name was tried"))
+                .await
+                .unwrap(),
             names[0]
         );
     }
 
     /// `sh` stands in for Python and exits as told, whatever follows.
     #[cfg(unix)]
-    #[test]
-    fn test_a_python_that_fails_does_not_count() {
-        assert!(runs_python3(&("sh", &["-c", "exit 0"])));
-        assert!(!runs_python3(&("sh", &["-c", "exit 1"])));
-        assert!(!runs_python3(&("hermes-no-such-python", &[])));
+    #[tokio::test]
+    async fn test_a_python_that_fails_does_not_count() {
+        assert!(runs_python3(("sh", &["-c", "exit 0"])).await);
+        assert!(!runs_python3(("sh", &["-c", "exit 1"])).await);
+        assert!(!runs_python3(("hermes-no-such-python", &[])).await);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_stalled_python_probe_leaves_time_for_the_next_candidate() {
+        let names: &[Python] = &[("sh", &["-c", "exec sleep 30"]), ("sh", &["-c", "exit 0"])];
+        let selected = timeout(StdDuration::from_secs(10), find_python(names, runs_python3))
+            .await
+            .expect("the first probe blocked the next one")
+            .unwrap();
+        assert_eq!(selected, names[1]);
     }
 
     #[test]
