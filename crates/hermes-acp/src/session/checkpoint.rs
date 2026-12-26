@@ -112,3 +112,39 @@ impl SessionManager {
         Ok(Some(copy))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct Store(Mutex<Option<SessionState>>);
+
+    impl CheckpointStore for Store {
+        fn read(&self, _: Option<&str>) -> Result<Vec<SessionState>, String> {
+            Ok(self.0.lock_or_recover().iter().cloned().collect())
+        }
+
+        fn save(&self, state: SessionState) -> Result<(), String> {
+            *self.0.lock_or_recover() = Some(state);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_closed_turn_cannot_resurrect_a_session_or_overwrite_its_checkpoint() {
+        let manager = SessionManager::with_checkpoints(Store::default());
+        let reconnect = |id: &str| manager.reconnect(id, SessionMetaUpdate::default()).unwrap();
+        assert!(reconnect("unknown").is_none());
+        let id = manager.create_session("/fixture").session_id;
+        assert!(reconnect("different").is_none());
+        let crate::TurnStart::Started(seq) = manager.begin_turn(&id, None) else {
+            panic!("expected a new turn");
+        };
+        manager.close_session(&id).unwrap();
+        manager.checkpoint(&id);
+        assert!(reconnect(&id).is_none());
+        assert!(manager.finish_turn(&id, seq, crate::SessionPhase::Idle));
+        assert_eq!(reconnect(&id).unwrap().session_id, id);
+    }
+}

@@ -99,6 +99,11 @@ async fn import_reports_the_path_of_a_missing_archive() {
 
 #[cfg(unix)]
 fn run_isolated_test(test: &str, sandbox: &Path) -> (String, String) {
+    run_isolated_profile(test, sandbox, false)
+}
+
+#[cfg(unix)]
+fn run_isolated_profile(test: &str, sandbox: &Path, recovery: bool) -> (String, String) {
     let (_, module) = module_path!().split_once("::").unwrap();
     let test = format!("{module}::{test}");
     let home = sandbox.join("home");
@@ -112,6 +117,7 @@ fn run_isolated_test(test: &str, sandbox: &Path) -> (String, String) {
         .current_dir(sandbox)
         .env_clear()
         .env("HERMES_ACP_COVERAGE_SANDBOX", sandbox)
+        .env("HERMES_ACP_RECOVERY", if recovery { "1" } else { "0" })
         .env("HOME", &home)
         .env("HERMES_HOME", home.join(".hermes"))
         .env("XDG_CONFIG_HOME", home.join(".config"))
@@ -213,9 +219,18 @@ async fn isolated_acp_actions() {
 #[cfg(unix)]
 #[test]
 fn acp_default_action_starts_on_stdio_with_no_terminal_attached() {
-    let sandbox = tempfile::tempdir().unwrap();
-    let (_, stderr) = run_isolated_test("isolated_acp_start", sandbox.path());
-    assert!(stderr.contains("Starting ACP server (model="), "{stderr}");
+    for recovery in [false, true] {
+        let sandbox = tempfile::tempdir().unwrap();
+        let (_, stderr) = run_isolated_profile("isolated_acp_start", sandbox.path(), recovery);
+        assert!(stderr.contains("Starting ACP server (model="), "{stderr}");
+        assert_eq!(
+            sandbox
+                .path()
+                .join("home/.hermes/.acp-writer.lock")
+                .is_file(),
+            recovery
+        );
+    }
 }
 
 #[cfg(unix)]
@@ -234,7 +249,10 @@ async fn isolated_acp_start() {
     .await
     .expect("stdio server should return at EOF")
     .unwrap();
-    assert!(cron_dir.is_dir());
+    assert_eq!(
+        cron_dir.is_dir(),
+        std::env::var("HERMES_ACP_RECOVERY").unwrap() == "0"
+    );
 }
 
 #[cfg(unix)]

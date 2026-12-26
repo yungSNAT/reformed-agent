@@ -96,10 +96,22 @@ async fn a_closed_transport_or_cancelled_turn_never_grants_permission() {
         .unwrap()
         .unwrap();
     let req: Value = serde_json::from_str(&line).unwrap();
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(!waiting.is_finished());
     m.request_cancel(&id);
     let late = json!({"jsonrpc":"2.0","id":req["id"],"result":{"outcome":{"outcome":"selected","optionId":"allow-once"}}});
     assert!(m.permission_reply(&late.to_string()));
     assert!(!waiting.await.unwrap());
+    assert!(!m.approve_tool(&id, seq, "read", &Value::Null));
+    assert!(m.client.lock_or_recover().pending.is_empty());
+}
+
+#[test]
+fn a_closed_output_rejects_the_call_without_leaving_a_waiter() {
+    let (m, id, seq) = setup();
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let _client = m.connect_editor(tx).unwrap();
+    drop(rx);
     assert!(!m.approve_tool(&id, seq, "read", &Value::Null));
     assert!(m.client.lock_or_recover().pending.is_empty());
 }

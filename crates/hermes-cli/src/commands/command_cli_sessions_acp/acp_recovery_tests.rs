@@ -143,7 +143,127 @@ async fn failed_write_refuses_success_and_further_requests() {
             .await;
         assert_eq!(response.error.unwrap().code, -32603);
     }
-    assert_eq!(sessions.list_sessions().len(), 1);
+    let active = sessions.list_session_states();
+    assert_eq!(active.len(), 1);
+    db.execute(
+        "CREATE TABLE acp_checkpoints_v1 (id TEXT PRIMARY KEY, snapshot TEXT)",
+        [],
+    )
+    .unwrap();
+    sessions.save_session(&active[0].session_id);
+    let saved: i64 = db
+        .query_row("SELECT count(*) FROM acp_checkpoints_v1", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(saved, 0);
+}
+
+fn editor_read_tool(
+    sessions: &Arc<SessionManager>,
+    id: &str,
+) -> hermes_agent::agent_loop::ToolRegistry {
+    use hermes_core::ToolHandler;
+
+    let config = hermes_config::GatewayConfig::default();
+    let backend = crate::terminal_backend::build_terminal_backend(&config);
+    let reader = hermes_tools::ReadFileHandler::new(backend.clone());
+    let schema = reader.schema();
+    let tools = Arc::new(hermes_tools::ToolRegistry::new());
+    tools.register(
+        "read_file",
+        "file",
+        schema.clone(),
+        Arc::new(reader),
+        Arc::new(|| true),
+        vec![],
+        true,
+        "",
+        "",
+        None,
+    );
+    let executor = super::super::CliAcpPromptExecutor {
+        config: Arc::new(config),
+        tool_registry: tools,
+        terminal_backend: backend,
+        interrupts: Arc::default(),
+        event_sink: Arc::default(),
+        session_manager: sessions.clone(),
+    };
+    executor.tools_for_prompt(&sessions.get_session(id).unwrap(), &[schema])
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn editor_decisions_reach_the_offered_tool_only_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("fixture.txt");
+    std::fs::write(&file, "approved fixture").unwrap();
+    let sessions = Arc::new(open(dir.path(), "test-model").unwrap());
+    let id = sessions
+        .create_session(&dir.path().to_string_lossy())
+        .session_id;
+    assert!(matches!(
+        sessions.begin_turn(&id, None),
+        hermes_acp::TurnStart::Started(_)
+    ));
+    let tools = editor_read_tool(&sessions, &id);
+    let sink = Arc::default();
+    let server = hermes_acp::AcpServer::with_components(
+        Arc::new(handler(sessions.clone(), Arc::clone(&sink))),
+        sessions,
+        sink,
+        Arc::new(PermissionStore::new()),
+    );
+    let (editor, agent) = tokio::io::duplex(8192);
+    let (reader, writer) = tokio::io::split(agent);
+    let task = tokio::spawn(async move { server.run_on(reader, writer).await.unwrap() });
+    let timeout = std::time::Duration::from_secs(10);
+    tokio::time::timeout(timeout, check_decisions(editor, &tools, &file, &id))
+        .await
+        .unwrap();
+    tokio::time::timeout(timeout, task).await.unwrap().unwrap();
+}
+
+async fn check_decisions(
+    editor: tokio::io::DuplexStream,
+    tools: &hermes_agent::agent_loop::ToolRegistry,
+    file: &Path,
+    id: &str,
+) {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let (input, mut output) = tokio::io::split(editor);
+    let mut lines = BufReader::new(input).lines();
+    output
+        .write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"session/list\",\"id\":1}\n")
+        .await
+        .unwrap();
+    let ready = lines.next_line().await.unwrap().unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&ready).unwrap()["id"], 1);
+    for option in ["allow-once", "reject-once"] {
+        let read = tools.get("read_file").unwrap().handler.clone();
+        let args = json!({"path":file});
+        let result = tokio::spawn(async move { read(args) });
+        let line = lines.next_line().await.unwrap().unwrap();
+        let req: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(req["method"], "session/request_permission");
+        assert_eq!(req["params"]["sessionId"], id);
+        let answer = json!({"jsonrpc":"2.0","id":req["id"],"result":{"outcome":{"outcome":"selected","optionId":option}}});
+        output
+            .write_all(format!("{answer}\n").as_bytes())
+            .await
+            .unwrap();
+        let result = result.await.unwrap();
+        if option == "allow-once" {
+            assert!(result.unwrap().contains("approved fixture"));
+        } else {
+            assert!(result
+                .unwrap_err()
+                .to_string()
+                .contains("Editor permission denied"));
+        }
+    }
+    output.shutdown().await.unwrap();
 }
 
 struct Interrupted(Arc<SessionManager>);

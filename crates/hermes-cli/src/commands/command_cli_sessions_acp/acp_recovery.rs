@@ -93,24 +93,23 @@ pub(super) fn require_consent(
     session: &SessionState,
 ) {
     for name in tools.names() {
-        let Some(entry) = tools.get(&name).cloned() else {
-            continue;
-        };
-        let sessions = sessions.clone();
-        let id = session.session_id.clone();
-        let seq = session.turn_seq;
-        tools.register(
-            name.clone(),
-            entry.schema,
-            std::sync::Arc::new(move |args| {
-                if !seq.is_some_and(|n| sessions.approve_tool(&id, n, &name, &args)) {
-                    return Err(hermes_core::ToolError::ExecutionFailed(
-                        "Editor permission denied".into(),
-                    ));
-                }
-                (entry.handler)(args)
-            }),
-        );
+        if let Some(entry) = tools.get(&name).cloned() {
+            let sessions = sessions.clone();
+            let id = session.session_id.clone();
+            let seq = session.turn_seq;
+            tools.register(
+                name.clone(),
+                entry.schema,
+                std::sync::Arc::new(move |args| {
+                    if !seq.is_some_and(|n| sessions.approve_tool(&id, n, &name, &args)) {
+                        return Err(hermes_core::ToolError::ExecutionFailed(
+                            "Editor permission denied".into(),
+                        ));
+                    }
+                    (entry.handler)(args)
+                }),
+            );
+        }
     }
 }
 
