@@ -47,10 +47,11 @@ fn lines_pasted_as_keys_become_one_paste() {
     }
     let shutdown = std::sync::atomic::AtomicBool::new(false);
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let mut seq = vec![key('x')].into_iter();
+    let mut seq = vec![key('x'), key('y')].into_iter();
+    let mut next_event = |_| seq.next();
     assert!(forward_terminal_events(
         &shutdown,
-        |_| seq.next(),
+        &mut next_event,
         None,
         &tx
     ));
@@ -58,11 +59,12 @@ fn lines_pasted_as_keys_become_one_paste() {
     shutdown.store(true, std::sync::atomic::Ordering::Relaxed);
     assert!(forward_terminal_events(
         &shutdown,
-        |_| Some(key('y')),
+        &mut next_event,
         None,
         &tx
     ));
     assert!(rx.try_recv().is_err());
+    assert_eq!(seq.next(), Some(key('y')));
     shutdown.store(false, std::sync::atomic::Ordering::Relaxed);
     drop(rx);
     assert!(!forward_terminal_events(
