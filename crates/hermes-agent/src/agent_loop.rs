@@ -41,9 +41,9 @@ use crate::budget;
 use crate::code_index::CodeIndex;
 use crate::coding_context::resolve_runtime_mode;
 use crate::context::{
-    is_built_system_prompt, load_builtin_memory_snapshot, load_soul_md_from_home,
-    refill_watch::RefillWatch, resolve_personality, tool_result_prune, ContextManager,
-    SystemPromptBuilder,
+    is_built_system_prompt, is_runtime_system_hint, load_builtin_memory_snapshot,
+    load_soul_md_from_home, refill_watch::RefillWatch, resolve_personality, tool_result_prune,
+    ContextManager, SystemPromptBuilder,
 };
 use crate::context_files::{load_hermes_context_files, load_workspace_context};
 use crate::context_references::preprocess_context_references_async;

@@ -1368,6 +1368,27 @@ fn is_valid_prompt_meta(meta: &str) -> bool {
         && lines.next().is_none()
 }
 
+const RUNTIME_SYSTEM_HINT_PREFIXES: [&str; 7] = [
+    "[SYSTEM] ContextLattice integration intent detected.",
+    "[SYSTEM] Exploratory problem-solving protocol active.",
+    "[SYSTEM] Web research contract active.",
+    "[SYSTEM] Terminal command contract:",
+    "[SYSTEM] Google Workspace/Gmail execution contract active.",
+    "[SYSTEM] Objective-mode guard active.",
+    "[SYSTEM] ContextLattice-first intelligence policy active.",
+];
+
+/// Whether `message` is one of the runtime system hints that an agent run
+/// attaches per turn.
+pub fn is_runtime_system_hint(message: &Message) -> bool {
+    message.role == MessageRole::System
+        && message.content.as_deref().is_some_and(|content| {
+            RUNTIME_SYSTEM_HINT_PREFIXES
+                .iter()
+                .any(|prefix| content.starts_with(prefix))
+        })
+}
+
 /// Whether `message` is a system prompt an agent run built. Every run adds its
 /// own, so one that comes back with the history is a stale copy.
 ///
@@ -1384,6 +1405,9 @@ pub fn is_built_system_prompt(message: &Message) -> bool {
         return false;
     };
     if !before.is_empty() && !before.ends_with("\n\n") {
+        return false;
+    }
+    if before.contains(&format!("\n\n{DEFAULT_AGENT_IDENTITY}")) {
         return false;
     }
     let mut blocks = end.split("\n\n");

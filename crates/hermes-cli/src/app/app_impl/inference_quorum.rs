@@ -46,9 +46,11 @@ impl App {
         let mut non_system_messages: Vec<hermes_core::Message> = Vec::new();
 
         for message in base_messages {
-            // The run adds its own prompt; merged into the sections, this copy
-            // could no longer be told from them.
-            if hermes_agent::context::is_built_system_prompt(&message) {
+            // The run adds its own prompt and runtime hints; merged into the
+            // sections, stale copies could no longer be told from host notes.
+            if hermes_agent::context::is_built_system_prompt(&message)
+                || hermes_agent::context::is_runtime_system_hint(&message)
+            {
                 continue;
             }
             if message.role == hermes_core::MessageRole::System {

@@ -969,11 +969,12 @@ impl AgentLoop {
                             let eager_failover = class == ErrorClass::RateLimit
                                 && !pool_may_recover
                                 && configured_failover;
+                            let include_automatic = !(out_of_time || unreachable);
                             let failover_chain = if (attempt >= effective_max_retries
                                 || eager_failover)
-                                && (configured_failover || !(out_of_time || unreachable))
+                                && (configured_failover || include_automatic)
                             {
-                                self.resolve_retry_failover_chain(model)
+                                self.resolve_retry_failover_chain(model, include_automatic)
                             } else {
                                 Vec::new()
                             };

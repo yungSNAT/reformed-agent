@@ -261,11 +261,26 @@ fn a_built_prompt_is_told_from_other_messages() {
                 "{platform}, {provider}"
             );
             assert!(!is_built_system_prompt(&Message::user(&prompt)));
-            // The prompt merged with a host's own instructions.
-            let merged = format!("{prompt}\n\n{HOST_RULE}");
-            assert!(!is_built_system_prompt(&Message::system(merged)));
+            // The prompt merged with a host's own instructions (appended or prepended).
+            let merged_after = format!("{prompt}\n\n{HOST_RULE}");
+            assert!(!is_built_system_prompt(&Message::system(merged_after)));
+            let merged_before = format!("{HOST_RULE}\n\n{prompt}");
+            assert!(!is_built_system_prompt(&Message::system(merged_before)));
         }
     }
+}
+
+#[tokio::test]
+async fn prepended_host_instructions_before_custom_soul_prompt_are_preserved() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join("SOUL.md"), "Custom soul.").unwrap();
+    let (first, _) = next_turn(config(&home), Vec::new(), "Turn 1?", false).await;
+    let built_prompt = first[0].content.as_deref().unwrap();
+    let merged = Message::system(format!("{HOST_RULE}\n\n{built_prompt}"));
+    let (request, returned) =
+        next_turn(config(&home), vec![merged.clone()], "Turn 2?", false).await;
+    assert!(request.contains(&merged));
+    assert!(returned.contains(&merged));
 }
 
 #[test]

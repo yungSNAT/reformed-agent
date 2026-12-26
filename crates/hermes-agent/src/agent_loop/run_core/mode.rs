@@ -24,6 +24,7 @@ enum LlmAttemptOutcome {
 impl LlmAttemptOutcome {
     fn failed(err: AgentError, text_shown: bool) -> Self {
         if !text_shown
+            && !matches!(err, AgentError::Io(_))
             && (matches!(err, AgentError::ContextTooLong)
                 || classify_error(&err.to_string()) == ErrorClass::ContextOverflow)
         {

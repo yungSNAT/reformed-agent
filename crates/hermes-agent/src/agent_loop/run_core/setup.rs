@@ -1,22 +1,3 @@
-const RUNTIME_SYSTEM_HINT_PREFIXES: [&str; 7] = [
-    "[SYSTEM] ContextLattice integration intent detected.",
-    "[SYSTEM] Exploratory problem-solving protocol active.",
-    "[SYSTEM] Web research contract active.",
-    "[SYSTEM] Terminal command contract:",
-    "[SYSTEM] Google Workspace/Gmail execution contract active.",
-    "[SYSTEM] Objective-mode guard active.",
-    "[SYSTEM] ContextLattice-first intelligence policy active.",
-];
-
-fn is_runtime_system_hint(message: &Message) -> bool {
-    message.role == MessageRole::System
-        && message.content.as_deref().is_some_and(|content| {
-            RUNTIME_SYSTEM_HINT_PREFIXES
-                .iter()
-                .any(|prefix| content.starts_with(prefix))
-        })
-}
-
 fn reconcile_runtime_hints(ctx: &mut ContextManager, prefill_end: usize, hints: Vec<Message>) {
     let mut seen: HashSet<String> = ctx.get_messages()[..prefill_end]
         .iter()
@@ -151,7 +132,18 @@ impl AgentLoop {
         // The history may be an earlier run's result, which holds the prompt
         // and hints that run added. Replace those with this run's.
         let prompt = ctx.get_messages().first();
-        messages.retain(|m| Some(m) != prompt && !is_built_system_prompt(m));
+        let current_identity = prompt
+            .and_then(|m| m.content.as_deref())
+            .and_then(|c| c.split("\n\n").next())
+            .filter(|s| !s.is_empty());
+        messages.retain(|m| {
+            let prepended = current_identity.is_some_and(|id| {
+                m.content
+                    .as_deref()
+                    .is_some_and(|c| !c.starts_with(id) && c.contains(&format!("\n\n{id}")))
+            });
+            Some(m) != prompt && (!is_built_system_prompt(m) || prepended)
+        });
         for msg in messages {
             ctx.add_message(msg);
         }

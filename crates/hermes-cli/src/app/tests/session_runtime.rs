@@ -2010,6 +2010,7 @@ fn quorum_messages_leave_out_the_last_runs_system_prompt() {
         Vec::new(),
         vec![
             hermes_core::Message::system(prompt),
+            hermes_core::Message::system("[SYSTEM] Terminal command contract: stale hint"),
             hermes_core::Message::system("[SESSION_OBJECTIVE] map the river"),
             hermes_core::Message::user("mission prompt"),
         ],
@@ -2502,6 +2503,53 @@ async fn objective_continuation_accounts_for_mode_and_the_completed_turn() {
     };
     assert!(app
         .should_force_objective_continuation(&assistant_only, 1)
+        .await
+        .is_some());
+}
+
+#[tokio::test]
+async fn objective_continuation_anchors_on_host_turn_across_synthetic_finalizer_retries() {
+    use hermes_core::{AgentResult, Message};
+
+    const TEST: &str = "app::tests::objective_continuation_anchors_on_host_turn_across_synthetic_finalizer_retries";
+    if !crate::isolated_test_profile::enter(TEST) {
+        return;
+    }
+    let mut app = build_minimal_test_app_with_memory(hermes_home_dir(), false);
+    upsert_objective_contract("Review the fixture notes", false).unwrap();
+    set_objective_contract_behavior_mode("mission").unwrap();
+    app.messages.push(Message::user("Run the check"));
+    let with_finalizer = AgentResult {
+        messages: vec![
+            Message::user("Run the check"),
+            Message::tool_result("t1", "ran check"),
+            Message::system("[SYSTEM] Output quality contract: rewrite."),
+            Message::user(
+                "Re-issue the response now with concrete unique items and zero placeholders.",
+            ),
+            Message::assistant("I will proceed with the next steps shortly."),
+        ],
+        ..Default::default()
+    };
+    assert_eq!(
+        app.should_force_objective_continuation(&with_finalizer, 1)
+            .await,
+        None
+    );
+
+    // If compaction drops the host anchor, fallback still inspects the latest turn.
+    app.messages.push(Message::user("Compacted away"));
+    let fallback = AgentResult {
+        messages: vec![
+            Message::user("Turn 1"),
+            Message::tool_result("t1", "ran tool"),
+            Message::user("Turn 2"),
+            Message::assistant("I will proceed with the next steps shortly."),
+        ],
+        ..Default::default()
+    };
+    assert!(app
+        .should_force_objective_continuation(&fallback, 8)
         .await
         .is_some());
 }
