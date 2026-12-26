@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! A streamed reply whose body ends inside a tool call, with no HTTP error, for each provider.
 
 use super::*;

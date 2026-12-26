@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Notices a streamed reply that ended inside a tool call without an HTTP error, as happens when
 //! the connection closes on a body that gave no length.
 

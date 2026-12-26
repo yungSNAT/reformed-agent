@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Waits for a model host that cannot be reached at all.
 //!
 //! No request reaches a server during a wait, so it spends no retry and no money.

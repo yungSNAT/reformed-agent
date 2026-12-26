@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! A connection that drops part-way through a streamed reply, from a local server to each kind
 //! of caller.
 
