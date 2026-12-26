@@ -288,7 +288,69 @@ fn web_resources_check_each_redirect_target() {
         };
         assert_eq!(read("/page").await.unwrap(), "moved page");
         let refused = read("/away").await.unwrap_err().to_string();
-        assert!(refused.contains("Blocked: redirect target"), "{refused}");
+        assert!(
+            refused.contains("Blocked: 'http://169.254.169.254/'"),
+            "{refused}"
+        );
+    });
+}
+
+#[test]
+fn web_resources_go_through_a_configured_proxy() {
+    use wiremock::matchers::{header, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let test = "web_resources_go_through_a_configured_proxy";
+    if run_isolated_test(module_path!(), test) {
+        return;
+    }
+    // These would override the proxy set below.
+    for key in ["http_proxy", "NO_PROXY", "no_proxy", "REQUEST_METHOD"] {
+        std::env::remove_var(key);
+    }
+    with_private_urls("false", |state| async move {
+        let proxy = MockServer::start().await;
+        // Only the proxy is at a private address, and it is reached by name.
+        let address = format!("http://localhost:{}", proxy.address().port());
+        std::env::set_var("HTTP_PROXY", address);
+        Mock::given(path("/page"))
+            .and(header("host", "93.184.216.34"))
+            .respond_with(ResponseTemplate::new(404).set_body_string("no such page"))
+            .expect(1)
+            .mount(&proxy)
+            .await;
+
+        let read = |uri: &str| read_resource(json!({"uri": uri}), &state);
+        // An error page is still a page.
+        let page = read("http://93.184.216.34/page").await.unwrap();
+        assert_eq!(page, "no such page");
+        let refused = read("http://10.0.0.1/page").await.unwrap_err().to_string();
+        assert!(refused.contains("Blocked"), "{refused}");
+    });
+}
+
+#[test]
+fn web_resources_stop_at_the_time_limit() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    if run_isolated_test(module_path!(), "web_resources_stop_at_the_time_limit") {
+        return;
+    }
+    with_private_urls("true", |_| async move {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let uri = format!("http://{}/", listener.local_addr().unwrap());
+        // The page starts, then never ends.
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let _ = socket.read(&mut [0; 2048]).await.unwrap();
+            let start = b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nstart";
+            socket.write_all(start).await.unwrap();
+            std::future::pending::<()>().await;
+        });
+        let fetch = fetch_web_resource(&uri, Duration::from_secs(1));
+        let stopped = fetch.await.unwrap_err().to_string();
+        assert!(stopped.contains("took too long"), "{stopped}");
+        assert!(!server.is_finished());
     });
 }
 
@@ -300,7 +362,7 @@ fn web_resources_stop_at_the_size_limit() {
         return;
     }
     with_private_urls("true", |state| async move {
-        let limit = usize::try_from(MAX_WEB_RESOURCE_BYTES).unwrap();
+        let limit = MAX_WEB_RESOURCE_BYTES;
         for (declared, size) in [
             (true, limit),
             (true, limit + 1),
@@ -328,7 +390,7 @@ fn web_resources_stop_at_the_size_limit() {
                 assert_eq!(result.unwrap().len(), limit);
             } else {
                 let refused = result.unwrap_err().to_string();
-                assert!(refused.contains("exceeds limit"), "{refused}");
+                assert!(refused.contains("exceeded maximum size"), "{refused}");
             }
         }
     });

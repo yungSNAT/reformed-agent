@@ -120,7 +120,7 @@ pub(super) fn build_backend_http_client(
     build_backend_http_client_from_builder(builder, label)
 }
 
-pub(super) async fn read_bounded_response_bytes(
+pub(crate) async fn read_bounded_response_bytes(
     mut resp: Response,
     max_bytes: usize,
     err_prefix: &str,

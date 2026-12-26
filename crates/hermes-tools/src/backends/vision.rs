@@ -101,7 +101,7 @@ fn build_vision_http_client_for(
     builder.build().map_err(client_setup_err)
 }
 
-fn has_proxy_env() -> bool {
+pub(crate) fn has_proxy_env() -> bool {
     [
         "HTTP_PROXY",
         "http_proxy",

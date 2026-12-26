@@ -17,17 +17,19 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::backends::delegation::read_bounded_response_bytes;
+use crate::backends::vision::has_proxy_env;
+use crate::backends::web::get_with_checked_redirects;
 use crate::credential_guard::{CredentialGuard, ProtectedPaths};
 use crate::tools::file::{content_looks_like_internal_read_status, file_edit_lock};
 use crate::tools::url_safety::{
-    checked_get_bytes, CheckedFetchError, CheckedFetchPolicy, CheckedGetOptions, SafeFetchClient,
-    DEFAULT_CONNECT_TIMEOUT,
+    ensure_url_fetch_allowed, CheckedFetchPolicy, SafePublicDnsResolver,
 };
 
 const MAX_RESOURCE_CHARS: usize = 200_000;
 /// Largest web page fetched. It exceeds `MAX_RESOURCE_CHARS` because `offset`
 /// and `search_resource` reach past the first `MAX_RESOURCE_CHARS`.
-const MAX_WEB_RESOURCE_BYTES: u64 = 4 << 20;
+const MAX_WEB_RESOURCE_BYTES: usize = 4 << 20;
 const WEB_RESOURCE_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_SEARCH_RESULTS: usize = 200;
 const MAX_SCAN_FILES: usize = 600;
@@ -518,7 +520,7 @@ async fn search_resource(params: Value, state: &UltraFeatureState) -> Result<Str
 
 async fn resolve_resource(uri: &str, state: &UltraFeatureState) -> Result<String, ToolError> {
     if uri.starts_with("http://") || uri.starts_with("https://") {
-        return fetch_web_resource(uri).await;
+        return fetch_web_resource(uri, WEB_RESOURCE_TIMEOUT).await;
     }
     if let Some(path) = uri.strip_prefix("file://") {
         return tokio::fs::read_to_string(clean_path(PathBuf::from(path)))
@@ -551,16 +553,31 @@ async fn resolve_resource(uri: &str, state: &UltraFeatureState) -> Result<String
         .map_err(io_err("read path resource"))
 }
 
-/// Fetches a web page under the shared address rules: `uri` and every redirect
-/// target are checked before they are contacted, private addresses need
-/// `security.allow_private_urls`, and an oversized body stops the download.
-async fn fetch_web_resource(uri: &str) -> Result<String, ToolError> {
-    let failed = |e: CheckedFetchError| ToolError::ExecutionFailed(format!("fetch failed: {e}"));
-    let policy = CheckedFetchPolicy::HonorPrivateUrlsConfig;
-    let client = SafeFetchClient::new(policy, DEFAULT_CONNECT_TIMEOUT).map_err(failed)?;
-    let options = CheckedGetOptions::new(WEB_RESOURCE_TIMEOUT, MAX_WEB_RESOURCE_BYTES);
-    let fetched = checked_get_bytes(&client, uri, options).await;
-    let (body, _) = fetched.map_err(failed)?;
+/// Fetches a web page as the built-in web extractor does: `uri` and every
+/// redirect target are checked before they are contacted, and private addresses
+/// need `security.allow_private_urls`. The download stops at an oversized body or
+/// once `limit` has passed.
+async fn fetch_web_resource(uri: &str, limit: Duration) -> Result<String, ToolError> {
+    let deadline = tokio::time::Instant::now() + limit;
+    let mut builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
+    // A proxy looks names up itself, and may have a private address. Without
+    // one, the address connected to is checked as well as the one looked up.
+    if !has_proxy_env() {
+        builder = builder.dns_resolver(Arc::new(SafePublicDnsResolver::new(
+            CheckedFetchPolicy::HonorPrivateUrlsConfig,
+        )));
+    }
+    let client = builder
+        .build()
+        .map_err(|e| ToolError::ExecutionFailed(format!("fetch failed: {e}")))?;
+    let resp = get_with_checked_redirects(&client, uri, deadline, |hop| async move {
+        ensure_url_fetch_allowed(&hop).await
+    })
+    .await?;
+    let read = read_bounded_response_bytes(resp, MAX_WEB_RESOURCE_BYTES, "fetch failed");
+    let body = tokio::time::timeout_at(deadline, read)
+        .await
+        .map_err(|_| ToolError::Timeout(format!("Fetching '{uri}' took too long")))??;
     Ok(String::from_utf8_lossy(&body).into_owned())
 }
 
