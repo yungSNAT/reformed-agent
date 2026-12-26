@@ -1,6 +1,3 @@
-# SPDX-License-Identifier: MIT
-# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
-
 """Find a program on PATH without searching the working folder.
 
 Skill scripts run inside whatever folder the agent is working in, which can be
