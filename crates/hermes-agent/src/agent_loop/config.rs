@@ -72,6 +72,32 @@ pub struct RuntimeProviderConfig {
     /// OAuth2 client_id for refresh flows (provider config centre).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oauth_client_id: Option<String>,
+    /// Explicit per-model context window overrides (in tokens).
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub model_context_windows: HashMap<String, u64>,
+}
+
+impl RuntimeProviderConfig {
+    /// Return any explicit configured context window override for `model` under `provider`.
+    #[must_use]
+    pub fn model_context_override(&self, provider: &str, model: &str) -> Option<u64> {
+        let trimmed = model.trim();
+        let bare = trimmed
+            .split_once(':')
+            .filter(|(p, _)| p.trim().eq_ignore_ascii_case(provider.trim()))
+            .map_or(trimmed, |(_, rest)| rest.trim());
+        let qualified = format!("{}:{}", provider.trim(), bare);
+        self.model_context_windows
+            .iter()
+            .find_map(|(key, value)| {
+                let key = key.trim();
+                if key.eq_ignore_ascii_case(bare) || key.eq_ignore_ascii_case(&qualified) {
+                    Some((*value).max(1))
+                } else {
+                    None
+                }
+            })
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

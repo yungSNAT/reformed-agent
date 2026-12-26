@@ -731,6 +731,7 @@ fn test_smart_model_routing_copilot_acp_missing_cli_falls_back() {
             args: vec!["--acp".to_string(), "--stdio".to_string()],
             oauth_token_url: None,
             oauth_client_id: None,
+            model_context_windows: HashMap::new(),
         },
     );
 
@@ -779,6 +780,7 @@ fn test_smart_model_routing_copilot_acp_tcp_mode_skips_cli_check() {
             args: vec!["--acp".to_string(), "--stdio".to_string()],
             oauth_token_url: None,
             oauth_client_id: None,
+            model_context_windows: HashMap::new(),
         },
     );
 

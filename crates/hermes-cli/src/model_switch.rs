@@ -302,7 +302,7 @@ fn dedup_model_ids(models: impl IntoIterator<Item = String>) -> Vec<String> {
     out
 }
 
-fn resolve_configured_api_key(provider: &LlmProviderConfig) -> Option<String> {
+pub(crate) fn resolve_configured_api_key(provider: &LlmProviderConfig) -> Option<String> {
     if let Some(env_name) = provider
         .api_key_env
         .as_deref()

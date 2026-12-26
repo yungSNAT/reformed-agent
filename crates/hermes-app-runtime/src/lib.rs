@@ -282,6 +282,7 @@ pub fn build_agent_config_with_reasoning(
                         args: cfg.args.clone(),
                         oauth_token_url: cfg.oauth_token_url.clone(),
                         oauth_client_id: cfg.oauth_client_id.clone(),
+                        model_context_windows: cfg.model_context_windows.clone(),
                     },
                 )
             })

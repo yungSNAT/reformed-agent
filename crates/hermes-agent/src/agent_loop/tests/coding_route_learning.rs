@@ -947,6 +947,7 @@ fn test_smart_model_routing_cheap_route_for_simple_turn() {
             args: Vec::new(),
             oauth_token_url: None,
             oauth_client_id: None,
+            model_context_windows: HashMap::new(),
         },
     );
 
@@ -996,6 +997,7 @@ fn test_smart_model_routing_online_learning_prefers_primary_when_cheap_unstable(
             args: Vec::new(),
             oauth_token_url: None,
             oauth_client_id: None,
+            model_context_windows: HashMap::new(),
         },
     );
     let mut config = AgentConfig {
