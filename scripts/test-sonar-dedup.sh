@@ -6,27 +6,21 @@ workflow=.github/workflows/sonar.yml
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-awk '
-    { sub(/\r$/, "") }
-    /^        id: target$/ { step = 1 }
-    step && /^        run: \|$/ { body = 1; next }
-    body && NF && !/^          / { exit }
-    body { sub(/^          /, ""); print }
-' "$workflow" > "$tmp/target_step"
-test -s "$tmp/target_step"
-bash -n "$tmp/target_step"
+for id in target record; do
+    awk -v id="$id" '
+        { sub(/\r$/, "") }
+        $0 == "        id: " id { step = 1 }
+        step && /^        run: \|$/ { body = 1; next }
+        body && NF && !/^          / { exit }
+        body { sub(/^          /, ""); print }
+    ' "$workflow" > "$tmp/$id"
+    test -s "$tmp/$id"
+    bash -n "$tmp/$id"
+done
 
-# Stub rustc so the step writes a mock reader binary that echoes MOCK_TARGET.
+# Stub rustc so the step writes a mock reader that prints MOCK_TARGET.
 rustc() {
-    local out=""
-    while (( $# )); do
-        if [[ "$1" == "-o" ]]; then
-            out="$2"
-            shift 2
-        else
-            shift
-        fi
-    done
+    local out="${*: -1}"
     cat > "$out" <<'EOF'
 #!/usr/bin/env bash
 printf '%s' "$MOCK_TARGET"
@@ -37,19 +31,18 @@ export -f rustc
 
 gh() {
     [[ "$1" == api ]] || { echo "expected gh api: $*" >&2; return 1; }
-    local url="$2"
-    case "$url" in
-        "repos/yungSNAT/reformed-agent/actions/runs/999")
+    case "$2" in
+        repos/yungSNAT/reformed-agent/actions/runs/999)
             [[ "$3" == --jq && "$4" == .path ]] || { echo "bad runs jq: $*" >&2; return 1; }
             printf '%s\n' "$MOCK_PRODUCER"
             ;;
-        "repos/yungSNAT/reformed-agent/actions/workflows/sonar-pr.yml/runs?head_sha=${EXPECT_SHA}&event=pull_request&status=success&per_page=100")
-            [[ "$MOCK_PR_API" != fail ]] || return 1
-            printf '%s\n' "$MOCK_PR_API"
+        "repos/yungSNAT/reformed-agent/commits/$SHA/check-runs?check_name=SonarCloud%20Code%20Analysis&per_page=100")
+            printf '%s\n' "$MOCK_CHECKS"
+            [[ "$MOCK_FAIL" != checks ]]
             ;;
-        "repos/yungSNAT/reformed-agent/commits/${EXPECT_SHA}/check-runs?check_name=SonarCloud%20Code%20Analysis&status=completed&per_page=100")
-            [[ "$MOCK_CHECK_API" != fail ]] || return 1
-            printf '%s\n' "$MOCK_CHECK_API"
+        "repos/yungSNAT/reformed-agent/actions/artifacts?name=sonar-analysed-"*)
+            printf '%s\n' "$MOCK_ARTIFACTS"
+            [[ "$MOCK_FAIL" != artifacts ]]
             ;;
         *)
             echo "unexpected gh api call: $*" >&2
@@ -59,93 +52,99 @@ gh() {
 }
 export -f gh
 
-SHA="0123456789abcdef0123456789abcdef01234567"
-OTHER_SHA="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-COMP="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-OTHER_COMP="cccccccccccccccccccccccccccccccccccccccc"
-export EXPECT_SHA="$SHA"
-TARGET_PAYLOAD="number=1771
-branch=ryan/test
-base=main
-comparison=$COMP
-sha=$SHA
-"
-PR_OK='{"workflow_runs":[{"pull_requests":[{"number":1771,"head":{"sha":"'"$SHA"'"},"base":{"ref":"main","sha":"'"$COMP"'"}}]}]}'
-CHECK_OK='{"check_runs":[{"id":10,"completed_at":"2026-12-26T10:00:00Z","app":{"slug":"sonarqubecloud"},"conclusion":"success","details_url":"https://sonarcloud.io/dashboard?id=yungSNAT_reformed-agent&pullRequest=1771"}]}'
+export SHA=0123456789abcdef0123456789abcdef01234567
+base_sha=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+
+target() {
+    printf 'number=%s\nbranch=ryan/test\nbase=%s\ncomparison=%s\nsha=%s\n' "$1" "$2" "$3" "$4"
+}
+
+# A check run: conclusion, time, pull request, app and status.
+check_run() {
+    jq -nc --arg conclusion "$1" --arg at "2026-12-26T$2Z" --arg app "${4:-sonarqubecloud}" --arg status "${5:-completed}" \
+        --arg url "https://sonarcloud.io/dashboard?id=yungSNAT_reformed-agent&pullRequest=${3:-1771}" \
+        '{id: 1, $status, $conclusion, completed_at: (if $status == "completed" then $at else null end), app: {slug: $app}, details_url: $url}'
+}
+
+checks() {
+    printf '%s\n' "$@" | jq -sc '{total_count: length, check_runs: .}'
+}
+
+# The record that the workflow's own step names for a target, uploaded by a run.
+artifacts() {
+    local target=$1 at=$2 branch=${3:-main} head_repo=${4:-1} expired=${5:-false}
+    printf '%s' "$target" > "$tmp/current"
+    : > "$tmp/name"
+    RUNNER_TEMP="$tmp" GITHUB_OUTPUT="$tmp/name" bash -e "$tmp/record"
+    jq -nc --arg name "$(sed -n 's/^name=//p' "$tmp/name")" --arg at "2026-12-26T${at}Z" --arg branch "$branch" \
+        --argjson head_repo "$head_repo" --argjson expired "$expired" \
+        '{total_count: 1, artifacts: [{$name, $expired, created_at: $at,
+          workflow_run: {head_branch: $branch, head_repository_id: $head_repo, repository_id: 1}}]}'
+}
 
 check() {
-    local name=$1 want_sha=$2
+    local name=$1 want=$2 got
     export RUNNER_TEMP="$tmp/run_$name"
     mkdir -p "$RUNNER_TEMP"
-    export GITHUB_OUTPUT="$RUNNER_TEMP/out"
-    export GITHUB_STEP_SUMMARY="$RUNNER_TEMP/summary"
+    export GITHUB_OUTPUT="$RUNNER_TEMP/out" GITHUB_STEP_SUMMARY="$RUNNER_TEMP/summary"
     : > "$GITHUB_OUTPUT"
     : > "$GITHUB_STEP_SUMMARY"
-    RUN_ID=999 bash -eo pipefail "$tmp/target_step"
-    local got_sha
-    got_sha=$(sed -n 's/^sha=//p' "$GITHUB_OUTPUT")
-    if [[ "$got_sha" != "$want_sha" ]]; then
-        echo "Case $name failed: got sha='$got_sha', want '$want_sha'" >&2
+    # Actions runs a step that names no shell with bash -e.
+    RUN_ID=999 bash -e "$tmp/target"
+    got=$(sed -n 's/^sha=//p' "$GITHUB_OUTPUT")
+    if [[ "$got" != "$want" ]]; then
+        echo "Case $name failed: got sha='$got', want '$want'" >&2
         cat "$GITHUB_OUTPUT" >&2
         exit 1
     fi
 }
 
-export MOCK_TARGET="$TARGET_PAYLOAD"
-export MOCK_PRODUCER=".github/workflows/ci-ready.yml"
-export MOCK_PR_API="$PR_OK"
-export MOCK_CHECK_API="$CHECK_OK"
-export GITHUB_EVENT_NAME="workflow_run"
-export MODE="live"
+# $() removes the last newline, which the reader prints.
+current=$(target 1771 main "$base_sha" "$SHA")$'\n'
+passed=$(check_run success 10:00:00)
+export MOCK_TARGET="$current" MOCK_FAIL='' MODE=live GITHUB_EVENT_NAME=workflow_run
+export MOCK_PRODUCER=.github/workflows/ci-ready.yml
+MOCK_CHECKS=$(checks "$passed")
+MOCK_ARTIFACTS=$(artifacts "$current" 10:00:09)
+export MOCK_CHECKS MOCK_ARTIFACTS
 
-# Exact draft->ready duplicate: skips analysis (empty sha output).
-check dup-skipped ""
+# A draft that passed and was marked ready unchanged is not analysed again.
+check same-target ''
+MOCK_CHECKS=$(checks "$(check_run failure 09:00:00)" "$passed") check newer-pass ''
 
-# Older failed check superseded by newer passing check still skips.
-MOCK_CHECK_API='{"check_runs":[{"id":1,"completed_at":"2026-12-26T09:00:00Z","app":{"slug":"sonarqubecloud"},"conclusion":"failure","details_url":"https://sonarcloud.io/dashboard?id=yungSNAT_reformed-agent&pullRequest=1771"},{"id":2,"completed_at":"2026-12-26T10:00:00Z","app":{"slug":"sonarqubecloud"},"conclusion":"success","details_url":"https://sonarcloud.io/dashboard?id=yungSNAT_reformed-agent&pullRequest=1771"}]}' \
-    check newer-success-skips ""
+# Manual runs, verify mode, the draft workflow and main always go ahead.
+GITHUB_EVENT_NAME=workflow_dispatch check manual "$SHA"
+MODE=verify check verify "$SHA"
+MOCK_PRODUCER=.github/workflows/sonar-pr.yml check draft-workflow "$SHA"
+MOCK_TARGET="sha=$SHA"$'\n' check main-push "$SHA"
+MOCK_TARGET='' check no-target ''
 
-# Older passing check followed by newer failing check does NOT skip.
-MOCK_CHECK_API='{"check_runs":[{"id":1,"completed_at":"2026-12-26T09:00:00Z","app":{"slug":"sonarqubecloud"},"conclusion":"success","details_url":"https://sonarcloud.io/dashboard?id=yungSNAT_reformed-agent&pullRequest=1771"},{"id":2,"completed_at":"2026-12-26T10:00:00Z","app":{"slug":"sonarqubecloud"},"conclusion":"failure","details_url":"https://sonarcloud.io/dashboard?id=yungSNAT_reformed-agent&pullRequest=1771"}]}' \
-    check stale-success-newer-failure "$SHA"
+# The record must be for this exact target.
+for old in "1771 release $base_sha $SHA" "1771 main ${base_sha//b/c} $SHA" \
+    "9999 main $base_sha $SHA" "1771 main $base_sha ${SHA//0/f}"; do
+    read -r number base comparison sha <<< "$old"
+    record=$(target "$number" "$base" "$comparison" "$sha")$'\n'
+    MOCK_ARTIFACTS=$(artifacts "$record" 10:00:09) check "record-${old// /-}" "$SHA"
+done
 
-# Manual workflow_dispatch and verify mode always run.
-GITHUB_EVENT_NAME="workflow_dispatch" check manual-runs "$SHA"
-MODE="verify" check verify-runs "$SHA"
+# It must also be live, come from main and follow the newest check.
+MOCK_ARTIFACTS='{"total_count":0,"artifacts":[]}' check no-record "$SHA"
+MOCK_ARTIFACTS=$(artifacts "$current" 10:00:09 ryan/test) check branch-record "$SHA"
+MOCK_ARTIFACTS=$(artifacts "$current" 10:00:09 main 2) check fork-record "$SHA"
+MOCK_ARTIFACTS=$(artifacts "$current" 10:00:09 main 1 true) check expired-record "$SHA"
+MOCK_ARTIFACTS=$(artifacts "$current" 09:59:59) check older-record "$SHA"
 
-# Sonar PR coverage itself is never deduplicated.
-MOCK_PRODUCER=".github/workflows/sonar-pr.yml" check sonar-pr-runs "$SHA"
+# The newest SonarCloud check must be a pass for this pull request.
+MOCK_CHECKS=$(checks) check no-check "$SHA"
+MOCK_CHECKS=$(checks "$passed" "$(check_run failure 10:00:05)") check newer-failure "$SHA"
+MOCK_CHECKS=$(checks "$passed" "$(check_run failure 10:00:05 9999)") check newer-failure-elsewhere "$SHA"
+MOCK_CHECKS=$(checks "$passed" "$(check_run '' 10:00:05 1771 sonarqubecloud in_progress)") check running "$SHA"
+MOCK_CHECKS=$(checks "$(check_run success 10:00:00 9999)") check other-pull-request "$SHA"
+MOCK_CHECKS=$(checks "$(check_run success 10:00:00 1771 other-app)") check other-app "$SHA"
+MOCK_CHECKS=$(checks "$passed" | jq -c '.total_count = 101') check more-pages "$SHA"
 
-# Missing or mismatched Sonar PR coverage runs fail open and run.
-MOCK_PR_API='{"workflow_runs":[]}' check no-pr-run "$SHA"
-MOCK_PR_API='{"workflow_runs":[{"pull_requests":[{"number":1771,"head":{"sha":"'"$OTHER_SHA"'"},"base":{"ref":"main","sha":"'"$COMP"'"}}]}]}' check wrong-head "$SHA"
-MOCK_PR_API='{"workflow_runs":[{"pull_requests":[{"number":9999,"head":{"sha":"'"$SHA"'"},"base":{"ref":"main","sha":"'"$COMP"'"}}]}]}' check wrong-number "$SHA"
-MOCK_PR_API='{"workflow_runs":[{"pull_requests":[{"number":1771,"head":{"sha":"'"$SHA"'"},"base":{"ref":"release","sha":"'"$COMP"'"}}]}]}' check wrong-base "$SHA"
-MOCK_PR_API='{"workflow_runs":[{"pull_requests":[{"number":1771,"head":{"sha":"'"$SHA"'"},"base":{"ref":"main","sha":"'"$OTHER_COMP"'"}}]}]}' check wrong-comparison "$SHA"
-
-# Missing, failed, wrong-app or wrong-PR check runs fail open and run.
-MOCK_CHECK_API='{"check_runs":[]}' check empty-checks "$SHA"
-MOCK_CHECK_API='{"check_runs":[{"id":1,"completed_at":"2026-12-26T10:00:00Z","app":{"slug":"sonarqubecloud"},"conclusion":"failure","details_url":"https://sonarcloud.io/dashboard?id=yungSNAT_reformed-agent&pullRequest=1771"}]}' check failed-check "$SHA"
-MOCK_CHECK_API='{"check_runs":[{"id":1,"completed_at":"2026-12-26T10:00:00Z","app":{"slug":"other-app"},"conclusion":"success","details_url":"https://sonarcloud.io/dashboard?id=yungSNAT_reformed-agent&pullRequest=1771"}]}' check wrong-app "$SHA"
-MOCK_CHECK_API='{"check_runs":[{"id":1,"completed_at":"2026-12-26T10:00:00Z","app":{"slug":"sonarqubecloud"},"conclusion":"success","details_url":"https://sonarcloud.io/dashboard?id=yungSNAT_reformed-agent&pullRequest=9999"}]}' check wrong-pr-url "$SHA"
-
-# Push targets, empty targets and malformed target fields bypass dedup cleanly.
-MOCK_TARGET="sha=$SHA
-" check push-target "$SHA"
-MOCK_TARGET="" check empty-target ""
-MOCK_TARGET="number=0
-branch=ryan/test
-base=main
-comparison=$COMP
-sha=$SHA
-" check invalid-number "$SHA"
-MOCK_TARGET="number=1771
-branch=ryan/test
-base=main
-comparison=$COMP
-sha=not-a-sha
-" check invalid-sha "not-a-sha"
-
-# API errors fail open and run.
-MOCK_PR_API="fail" check pr-api-error "$SHA"
-MOCK_CHECK_API="fail" check check-api-error "$SHA"
+# API errors and unreadable responses run the analysis, even after partial output.
+MOCK_FAIL=checks check checks-error "$SHA"
+MOCK_FAIL=artifacts check artifacts-error "$SHA"
+MOCK_CHECKS='{}' check checks-malformed "$SHA"
+MOCK_ARTIFACTS='{}' check artifacts-malformed "$SHA"
