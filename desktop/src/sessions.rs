@@ -26,6 +26,8 @@ const MAX_TOOL_NAME_BYTES: usize = 64;
 // The gateway sends at most 200 and 400 characters, of up to 4 bytes each.
 const MAX_TOOL_CONTEXT_BYTES: usize = 800;
 const MAX_TOOL_RESULT_BYTES: usize = 1600;
+/// What the agent streams before it sends a part of its reply again from the start.
+const RECONNECT_NOTICE: &str = "[connection dropped mid tool-call; reconnecting...]";
 
 /// Summary row for one stored session returned by `session.list`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -200,7 +202,11 @@ pub fn parse_session_history(fallback_id: &str, value: Value) -> Result<SessionH
 
     let mut messages = Vec::with_capacity(raw_messages.len());
     for (idx, row) in raw_messages.iter().enumerate() {
-        messages.push(parse_message_row(idx, row));
+        let message = parse_message_row(idx, row);
+        // The model can call a tool without writing anything, which leaves nothing to show.
+        if message.role != MessageRole::Assistant || !message.content.trim().is_empty() {
+            messages.push(message);
+        }
     }
     let message_count = value["message_count"]
         .as_u64()
@@ -361,10 +367,12 @@ impl StreamAccumulator {
         let wire_text = note.payload["text"]
             .as_str()
             .or_else(|| note.payload["content"].as_str())
-            .filter(|text| !text.is_empty());
+            .filter(|text| !text.trim().is_empty());
         let final_text = match wire_text {
-            Some(text) => bound_utf8(text, MAX_INPUT_BYTES).to_owned(),
-            None => accumulated,
+            Some(text) if !holds_whole_reply(&accumulated, text) => {
+                bound_utf8(text, MAX_INPUT_BYTES).to_owned()
+            }
+            _ => accumulated,
         };
         let blocks = markdown::render_markdown(&final_text).blocks;
         let status = parse_completion_status(note.payload["status"].as_str().unwrap_or("complete"));
@@ -423,6 +431,13 @@ impl StreamAccumulator {
             result,
         })
     }
+}
+
+/// Whether the text streamed for a reply can stand as the whole reply. The gateway completes a
+/// reply with `last_part`, which leaves out what the model wrote before its last tool call.
+fn holds_whole_reply(streamed: &str, last_part: &str) -> bool {
+    let tail = last_part.trim();
+    streamed.trim_end().ends_with(tail) && !streamed.contains(RECONNECT_NOTICE)
 }
 
 /// Whether the result of a finished tool call says that the tool failed, for a gateway that does
