@@ -272,21 +272,27 @@ impl HermesAcpHandler {
     }
 
     fn compact_session_history(&self, session_id: &str) -> Option<String> {
-        let state = self.session_manager.get_session(session_id)?;
-        let total = state.history.len();
+        self.session_manager
+            .compact_history(session_id, Self::compact_history)
+    }
+
+    fn compact_history(history: &mut Vec<Value>, keep_from: usize) -> (String, bool) {
+        let total = history.len();
         if total == 0 {
-            return Some("Conversation is empty (nothing to compact).".to_string());
+            return (
+                "Conversation is empty (nothing to compact).".to_string(),
+                false,
+            );
         }
-        if total <= 8 {
-            return Some(format!(
-                "Conversation is already compact ({} messages).",
-                total
-            ));
+        let split = total.saturating_sub(6).min(keep_from);
+        if total <= 8 || split == 0 {
+            return (
+                format!("Conversation is already compact ({} messages).", total),
+                false,
+            );
         }
 
-        let keep_recent = 6usize;
-        let split = total.saturating_sub(keep_recent);
-        let (older, recent) = state.history.split_at(split);
+        let (older, recent) = history.split_at(split);
 
         let mut preserved_system = Vec::new();
         let mut summary_lines = Vec::new();
@@ -339,17 +345,15 @@ impl HermesAcpHandler {
         new_history.extend(preserved_system);
         new_history.push(summary_msg);
         new_history.extend_from_slice(recent);
-        let new_total = new_history.len();
-
-        self.session_manager.set_history(session_id, new_history);
-        self.session_manager.save_session(session_id);
-
-        Some(format!(
-            "Context compacted: {} -> {} messages (compressed {}).",
-            total,
-            new_total,
-            older.len()
-        ))
+        let compressed = older.len();
+        *history = new_history;
+        (
+            format!(
+                "Context compacted: {total} -> {} messages (compressed {compressed}).",
+                history.len()
+            ),
+            true,
+        )
     }
 
     async fn execute_prompt_turn(
@@ -358,28 +362,18 @@ impl HermesAcpHandler {
         user_text: String,
         user_content: Value,
     ) -> Result<Option<Usage>, String> {
-        let mut history = self
-            .session_manager
-            .get_session(session_id)
-            .map(|s| s.history)
-            .unwrap_or_default();
-        history.push(json!({
-            "role": "user",
-            "content": user_content,
-        }));
-        self.session_manager
-            .set_history(session_id, history.clone());
-
-        self.event_sink
-            .push(AcpEvent::thinking(session_id, "Processing prompt..."));
+        let message = json!({"role": "user", "content": user_content});
         let session_snapshot = self
             .session_manager
-            .get_session(session_id)
+            .start_prompt(session_id, message)
             .ok_or_else(|| format!("Session not found: {session_id}"))?;
+        let history = &session_snapshot.history;
+        self.event_sink
+            .push(AcpEvent::thinking(session_id, "Processing prompt..."));
 
         let prompt_result = if let Some(executor) = &self.prompt_executor {
             executor
-                .execute_prompt(&session_snapshot, &user_text, &history)
+                .execute_prompt(&session_snapshot, &user_text, history)
                 .await
         } else {
             let turn = history
@@ -402,7 +396,7 @@ impl HermesAcpHandler {
                 events: Vec::new(),
                 streamed_text: false,
             })
-        }?;
+        };
 
         let PromptExecutionOutput {
             response_text,
@@ -410,7 +404,13 @@ impl HermesAcpHandler {
             total_turns,
             events,
             streamed_text,
-        } = prompt_result;
+        } = prompt_result?;
+
+        let response_text = response_text.trim();
+        let reply = json!({"role": "assistant", "content": response_text});
+        if !self.session_manager.commit_prompt(session_id, reply) {
+            return Ok(None);
+        }
 
         let streamed_message = streamed_text
             || events.iter().any(|event| {
@@ -423,23 +423,16 @@ impl HermesAcpHandler {
             self.event_sink.push(event);
         }
 
-        let response_text = response_text.trim().to_string();
         if !response_text.is_empty() && !streamed_message {
             // One event: a delta and a completion would each reach the
             // client as an agent_message_chunk and show the reply twice.
             self.event_sink
-                .push(AcpEvent::message_complete(session_id, &response_text));
+                .push(AcpEvent::message_complete(session_id, response_text));
         }
         self.event_sink.push(AcpEvent::step_complete(
             session_id,
             total_turns.unwrap_or(1),
         ));
-
-        history.push(json!({
-            "role": "assistant",
-            "content": response_text,
-        }));
-        self.session_manager.set_history(session_id, history);
 
         if let Some(usage) = usage.as_ref() {
             self.session_manager
@@ -518,8 +511,12 @@ impl HermesAcpHandler {
                 Some(lines.join("\n"))
             }
             "reset" => {
-                self.session_manager.set_history(session_id, Vec::new());
-                self.session_manager.save_session(session_id);
+                let state = self.session_manager.reset_history(session_id)?;
+                if state.turn_seq.is_some() {
+                    if let Some(executor) = &self.prompt_executor {
+                        executor.cancel_prompt(&state);
+                    }
+                }
                 Some("Conversation history cleared.".to_string())
             }
             "compact" => self.compact_session_history(session_id),

@@ -13,7 +13,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+mod checkpoint;
+pub use checkpoint::CheckpointStore;
 mod close;
+mod consent;
 
 // ---------------------------------------------------------------------------
 // SessionPhase
@@ -87,35 +90,47 @@ pub enum QueuedOrFinished {
 // ---------------------------------------------------------------------------
 
 /// Tracks per-session state for an ACP-managed Hermes agent.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionState {
     pub session_id: String,
     pub cwd: String,
     pub model: Option<String>,
     pub provider: Option<String>,
     pub api_mode: Option<String>,
+    #[serde(skip)]
     pub base_url: Option<String>,
     pub profile: Option<String>,
+    #[serde(skip)]
     pub home: Option<String>,
     pub title: Option<String>,
+    #[serde(skip)]
     pub phase: SessionPhase,
     pub history: Vec<Value>,
     pub mode: Option<String>,
     pub config_options: HashMap<String, String>,
     /// Prompts queued by `/queue` to run after the current prompt completes.
+    #[serde(skip)]
     pub queued_prompts: Vec<String>,
     /// Last interrupted prompt text that `/steer` can replay with guidance.
+    #[serde(skip)]
     pub interrupted_prompt_text: Option<String>,
     /// Prompts received for this session so far; each prompt's number.
+    #[serde(skip)]
     pub prompts_received: u64,
     /// A `session/cancel` covers every prompt numbered up to this.
+    #[serde(skip)]
     pub cancel_through: u64,
     /// The number of the running turn's prompt. Kept apart from `phase`,
     /// which a cancel sets whilst the turn still runs.
+    #[serde(skip)]
     pub turn_seq: Option<u64>,
     /// The lowest numbered prompt sent after a cancel whilst the cancelled
     /// turn still runs: it waits for that turn to end, then starts its own.
+    #[serde(skip)]
     after_cancel: Option<u64>,
+    /// The running input. Only ordinary sessions expose it before its reply commits.
+    #[serde(skip)]
+    pending_input: Option<Value>,
     pub created_at: u64,
     pub updated_at: u64,
     /// Total prompt tokens across all turns.
@@ -168,6 +183,7 @@ impl SessionState {
             cancel_through: 0,
             turn_seq: None,
             after_cancel: None,
+            pending_input: None,
             created_at: now,
             updated_at: now,
             total_prompt_tokens: 0,
@@ -182,11 +198,32 @@ impl SessionState {
             .as_secs();
     }
 
+    fn cancel(&mut self) {
+        self.phase = SessionPhase::Cancelled;
+        self.cancel_through = self.prompts_received.max(self.turn_seq.unwrap_or_default());
+        self.queued_prompts.clear();
+        self.after_cancel = None;
+        self.touch();
+    }
+
+    fn turn_cancelled(&self) -> bool {
+        self.turn_seq.is_some_and(|seq| seq <= self.cancel_through)
+    }
+
+    fn prompt_snapshot(&self, deferred: bool) -> Self {
+        let mut snapshot = self.clone();
+        if let Some(input) = snapshot.pending_input.take().filter(|_| deferred) {
+            snapshot.history.push(input);
+        }
+        snapshot
+    }
+
     /// Finish the turn numbered `seq`, if it is the running one; whether a
     /// cancel covers it.
     fn finish_turn(&mut self, seq: u64, phase: SessionPhase) -> bool {
         if self.turn_seq == Some(seq) {
             self.turn_seq = None;
+            self.pending_input = None;
             self.phase = phase;
             self.touch();
         }
@@ -244,6 +281,9 @@ type PersistCallback = dyn Fn(&SessionState) + Send + Sync;
 pub struct SessionManager {
     sessions: Mutex<HashMap<String, SessionState>>,
     on_persist: Option<Box<PersistCallback>>,
+    checkpoints: Option<checkpoint::Checkpoints>,
+    default_model: Option<String>,
+    client: Mutex<consent::Client>,
     /// Woken whenever a turn ends, for prompts waiting out a cancelled one.
     turn_ended: tokio::sync::Notify,
     closed_turns: close::ClosedTurns,
@@ -272,6 +312,7 @@ impl SessionManager {
     pub fn create_session_with_meta(&self, cwd: &str, update: SessionMetaUpdate) -> SessionState {
         let session_id = uuid::Uuid::new_v4().to_string();
         let mut state = SessionState::new(session_id.clone(), cwd.to_string());
+        state.model.clone_from(&self.default_model);
         apply_session_meta(&mut state, update);
         {
             let mut sessions = self.sessions.lock_or_recover();
@@ -540,12 +581,8 @@ impl SessionManager {
     pub fn request_cancel(&self, session_id: &str) -> Option<SessionState> {
         let mut sessions = self.sessions.lock_or_recover();
         let state = sessions.get_mut(session_id)?;
-        let before = state.clone();
-        state.phase = SessionPhase::Cancelled;
-        state.cancel_through = state.prompts_received;
-        state.queued_prompts.clear();
-        state.after_cancel = None;
-        state.touch();
+        let before = state.prompt_snapshot(self.editor_permissions());
+        state.cancel();
         Some(before)
     }
 
@@ -553,17 +590,111 @@ impl SessionManager {
     pub fn cancel_pending(&self, session_id: &str) -> bool {
         let sessions = self.sessions.lock_or_recover();
         match sessions.get(session_id) {
-            Some(state) => state
-                .turn_seq
-                .is_some_and(|seq| seq <= state.cancel_through),
+            Some(state) => state.turn_cancelled(),
             None => self.closed_turns.contains(session_id),
         }
     }
 
-    /// Update session history.
-    pub fn set_history(&self, session_id: &str, history: Vec<Value>) {
+    /// Record the pending user message and take one snapshot for the executor.
+    pub(crate) fn start_prompt(&self, id: &str, message: Value) -> Option<SessionState> {
         let mut sessions = self.sessions.lock_or_recover();
-        if let Some(state) = sessions.get_mut(session_id) {
+        let state = sessions.get_mut(id)?;
+        if state.turn_cancelled() {
+            return None;
+        }
+        let deferred = self.editor_permissions();
+        if !deferred {
+            state.history.push(message.clone());
+        }
+        state.pending_input = Some(message);
+        state.touch();
+        Some(state.prompt_snapshot(deferred))
+    }
+
+    /// Check cancellation and append the complete turn under the same lock.
+    pub(crate) fn commit_prompt(&self, id: &str, reply: Value) -> bool {
+        let mut sessions = self.sessions.lock_or_recover();
+        let Some(state) = sessions.get_mut(id) else {
+            return false;
+        };
+        if state.turn_cancelled() {
+            return false;
+        }
+        let Some(input) = state.pending_input.take() else {
+            return false;
+        };
+        if self.editor_permissions() {
+            state.history.push(input);
+        }
+        state.history.push(reply);
+        state.touch();
+        true
+    }
+
+    /// Invalidate the current turn and its permissions under the history lock.
+    fn clear_history(&self, session_id: &str) -> Option<SessionState> {
+        let mut sessions = self.sessions.lock_or_recover();
+        let state = sessions.get_mut(session_id)?;
+        state.history.clear();
+        state.pending_input = None;
+        state.interrupted_prompt_text = None;
+        if state.turn_seq.is_some() {
+            state.cancel();
+        } else {
+            state.touch();
+        }
+        Some(state.clone())
+    }
+
+    /// Keep legacy appends ordered with prompt commits and resets.
+    pub(crate) fn append_message(&self, id: &str, message: Value) -> Option<()> {
+        let mut sessions = self.sessions.lock_or_recover();
+        let state = sessions.get_mut(id)?;
+        state.history.push(message);
+        state.touch();
+        Some(())
+    }
+
+    /// Compact only the prefix before the live question and any later appends.
+    pub(crate) fn compact_history(
+        &self,
+        id: &str,
+        compact: impl FnOnce(&mut Vec<Value>, usize) -> (String, bool),
+    ) -> Option<String> {
+        let mut sessions = self.sessions.lock_or_recover();
+        let state = sessions.get_mut(id)?;
+        let keep_from = state
+            .pending_input
+            .as_ref()
+            .filter(|_| !self.editor_permissions())
+            .and_then(|input| state.history.iter().rposition(|m| m == input))
+            .unwrap_or(state.history.len());
+        let (message, changed) = compact(&mut state.history, keep_from);
+        if changed {
+            state.touch();
+            drop(sessions);
+            self.save_session(id);
+        }
+        Some(message)
+    }
+
+    /// Replace history supplied by the host, retaining an ordinary turn's live input.
+    pub fn set_history(&self, session_id: &str, mut history: Vec<Value>) {
+        if history.is_empty() {
+            self.clear_history(session_id);
+        } else if let Some(state) = self.sessions.lock_or_recover().get_mut(session_id) {
+            // A legacy append can follow the running input. An identical question
+            // from an earlier completed turn does not count as the live one.
+            if let Some(input) = state
+                .pending_input
+                .as_ref()
+                .filter(|_| !self.editor_permissions())
+            {
+                let mut unanswered = history.iter().rev().take_while(|m| m["role"] == "user");
+                if !unanswered.any(|m| m == input) {
+                    history.push(input.clone());
+                }
+            }
             state.history = history;
             state.touch();
         }
@@ -685,7 +816,10 @@ impl SessionManager {
 
     /// Persist a session state via the registered callback.
     pub fn save_session(&self, session_id: &str) {
-        if let Some(state) = self.get_session(session_id) {
+        if self.on_persist.is_none() {
+            // The checkpoint writer takes its own snapshot under the writer lock.
+            self.checkpoint(session_id);
+        } else if let Some(state) = self.get_session(session_id) {
             self.persist(&state);
         }
     }
@@ -701,6 +835,7 @@ impl SessionManager {
     }
 
     fn persist(&self, state: &SessionState) {
+        self.checkpoint(&state.session_id);
         if let Some(ref cb) = self.on_persist {
             cb(state);
         }
@@ -748,6 +883,76 @@ fn apply_session_meta(state: &mut SessionState, update: SessionMetaUpdate) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+
+    async fn request(manager: &Arc<SessionManager>, method: &str, params: Value) {
+        use crate::{AcpHandler, AcpRequest, HermesAcpHandler, PermissionStore};
+        let handler = HermesAcpHandler::new(
+            Arc::clone(manager),
+            Arc::default(),
+            Arc::new(PermissionStore::new()),
+        );
+        let reply = handler
+            .handle_request(AcpRequest {
+                jsonrpc: "2.0".into(),
+                id: Some(1.into()),
+                method: method.into(),
+                params: Some(params),
+            })
+            .await;
+        assert!(reply.error.is_none(), "{:?}", reply.error);
+    }
+
+    #[tokio::test]
+    async fn compact_no_op_leaves_the_session_timestamp_unchanged() {
+        let manager = Arc::new(SessionManager::new());
+        let id = manager.create_session(".").session_id;
+        manager
+            .sessions
+            .lock_or_recover()
+            .get_mut(&id)
+            .unwrap()
+            .updated_at = 1;
+        request(
+            &manager,
+            "session/prompt",
+            serde_json::json!({"sessionId":id,"text":"/compact"}),
+        )
+        .await;
+        assert_eq!(manager.get_session(&id).unwrap().updated_at, 1);
+    }
+
+    #[tokio::test]
+    async fn compact_keeps_the_running_input_and_later_legacy_messages() {
+        use serde_json::json;
+        let manager = Arc::new(SessionManager::new());
+        let id = manager.create_session(".").session_id;
+        let input = json!({"role":"user","content":"still running"});
+        let reply = json!({"role":"assistant","content":"response"});
+        manager.set_history(&id, vec![input.clone(), reply.clone()]);
+        assert_eq!(manager.begin_turn(&id, None), TurnStart::Started(1));
+        manager.start_prompt(&id, input.clone()).unwrap();
+        for n in 0..6 {
+            request(
+                &manager,
+                "message.send",
+                json!({"conversation_id":id,"text":n.to_string()}),
+            )
+            .await;
+        }
+        let before = manager.get_session(&id).unwrap().history;
+        request(
+            &manager,
+            "session/prompt",
+            json!({"sessionId":id,"text":"/compact"}),
+        )
+        .await;
+        assert!(manager.commit_prompt(&id, reply.clone()));
+        let after = manager.get_session(&id).unwrap().history;
+        assert_eq!(after[0]["meta"]["compressed_message_count"], 2);
+        assert_eq!(&after[1..after.len() - 1], &before[2..]);
+        assert_eq!(after.last(), Some(&reply));
+    }
 
     #[test]
     fn only_one_turn_of_a_session_starts_at_a_time() {
