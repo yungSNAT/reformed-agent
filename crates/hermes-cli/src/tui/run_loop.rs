@@ -16,6 +16,79 @@ fn tui_event(event: CrosstermEvent) -> Option<TerminalEvent> {
     }
 }
 
+/// The longest pause between the keys of a paste. Nobody types 2 keys this fast.
+const PASTED_KEY_GAP: Duration = Duration::from_millis(8);
+/// Upper bound on events coalesced in one burst so a runaway stream cannot grow unboundedly.
+const MAX_PASTED_KEY_EVENTS: usize = 65_536;
+
+/// The next terminal events, if there are any. With a `gap`, keys that follow each other within it
+/// are read together, to find a paste that arrived as keys.
+fn next_events(
+    mut read_within: impl FnMut(Duration) -> Option<CrosstermEvent>,
+    gap: Option<Duration>,
+) -> Vec<CrosstermEvent> {
+    let mut events = Vec::from_iter(read_within(Duration::from_millis(16)));
+    if let Some(gap) = gap {
+        while events.len() < MAX_PASTED_KEY_EVENTS
+            && events
+                .last()
+                .is_some_and(|event| pasted_char(event).is_some() || is_key_release(event))
+        {
+            let Some(event) = read_within(gap) else {
+                break;
+            };
+            events.push(event);
+        }
+    }
+    join_pasted_lines(events)
+}
+
+/// Turns keys that were read together into one paste when they hold a line break with text behind
+/// it. As keys, the line break would submit the first line on its own.
+fn join_pasted_lines(mut events: Vec<CrosstermEvent>) -> Vec<CrosstermEvent> {
+    let raw: String = events.iter().filter_map(pasted_char).collect();
+    let text = raw.replace("\r\n", "\n").replace('\r', "\n");
+    if text.trim_end_matches('\n').contains('\n') {
+        events.retain(|event| pasted_char(event).is_none() && !is_key_release(event));
+        events.insert(0, CrosstermEvent::Paste(text));
+    }
+    events
+}
+
+fn pasted_char(event: &CrosstermEvent) -> Option<char> {
+    let CrosstermEvent::Key(key) = event else {
+        return None;
+    };
+    match key.code {
+        _ if key.kind == KeyEventKind::Release => None,
+        KeyCode::Enter | KeyCode::Char('\n') if key.modifiers.is_empty() => Some('\n'),
+        KeyCode::Char('\r') if key.modifiers.is_empty() => Some('\r'),
+        KeyCode::Tab if key.modifiers.is_empty() => Some('\t'),
+        _ => typed_char(key),
+    }
+}
+
+fn forward_terminal_events(
+    shutdown: &std::sync::atomic::AtomicBool,
+    mut poll_and_read: impl FnMut(Duration) -> Option<CrosstermEvent>,
+    gap: Option<Duration>,
+    event_sender: &mpsc::UnboundedSender<TerminalEvent>,
+) -> bool {
+    let read_within = |wait| {
+        (!shutdown.load(std::sync::atomic::Ordering::Relaxed))
+            .then(|| poll_and_read(wait))
+            .flatten()
+    };
+    !next_events(read_within, gap)
+        .into_iter()
+        .filter_map(tui_event)
+        .any(|event| event_sender.send(event).is_err())
+}
+
+fn is_key_release(event: &CrosstermEvent) -> bool {
+    matches!(event, CrosstermEvent::Key(key) if key.kind == KeyEventKind::Release)
+}
+
 enum TerminalEvent {
     Key(KeyEvent),
     Resize,
@@ -109,12 +182,21 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
                 std::thread::sleep(Duration::from_millis(16));
                 continue;
             };
-            if crossterm::event::poll(Duration::from_millis(16)).unwrap_or(false) {
-                if let Some(msg) = crossterm::event::read().ok().and_then(tui_event) {
-                    if event_sender.send(msg).is_err() {
-                        break;
-                    }
-                }
+            let poll_and_read = |wait| {
+                crossterm::event::poll(wait)
+                    .unwrap_or(false)
+                    .then(|| crossterm::event::read().ok())
+                    .flatten()
+            };
+            // Only Windows reports a paste as keys. Others report it as a paste.
+            let gap = cfg!(windows).then_some(PASTED_KEY_GAP);
+            if !forward_terminal_events(
+                &event_shutdown_for_thread,
+                poll_and_read,
+                gap,
+                &event_sender,
+            ) {
+                break;
             }
         }
     });
