@@ -282,12 +282,13 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let home = dir.path();
         write_skin(home, "upper.json", &custom_theme("upper"));
-        std::fs::write(home.join("skins").join("album.yaml"), "{}").expect("write yaml");
-        std::fs::write(home.join("skins").join("UPPER.JSON"), "{}").expect("write upper");
         std::fs::create_dir_all(home.join("skins").join("bad.json")).expect("create dir");
-        std::fs::write(home.join("skins").join("-bad.json"), "{}").expect("write bad");
-        std::fs::write(home.join("skins").join("dark.json"), "{}").expect("write shadow");
-        std::fs::write(home.join("skins").join("default.json"), "{}").expect("write alias");
+        // These would load, so only their names keep them out.
+        write_skin(home, "album.yaml", &custom_theme("album"));
+        write_skin(home, "CAPS.JSON", &custom_theme("caps"));
+        write_skin(home, "-bad.json", &custom_theme("-bad"));
+        write_skin(home, "dark.json", &custom_theme("dark"));
+        write_skin(home, "default.json", &custom_theme("default"));
 
         assert_eq!(
             custom_skin_names(home),
