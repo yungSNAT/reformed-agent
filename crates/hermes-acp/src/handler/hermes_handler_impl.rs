@@ -504,7 +504,10 @@ impl HermesAcpHandler {
                 Some(lines.join("\n"))
             }
             "reset" => {
-                self.session_manager.set_history(session_id, Vec::new());
+                let interrupted = self.session_manager.reset_history(session_id);
+                if let (Some(state), Some(executor)) = (interrupted, &self.prompt_executor) {
+                    executor.cancel_prompt(&state);
+                }
                 self.session_manager.save_session(session_id);
                 Some("Conversation history cleared.".to_string())
             }

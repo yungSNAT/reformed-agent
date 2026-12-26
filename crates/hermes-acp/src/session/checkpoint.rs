@@ -290,6 +290,34 @@ mod tests {
     }
 
     #[test]
+    fn reset_stops_an_ordinary_reply_and_allows_a_fresh_turn() {
+        use crate::{SessionPhase, TurnStart};
+        use serde_json::json;
+        let manager = SessionManager::new();
+        let id = manager.create_session("/fixture").session_id;
+        let user = json!({"role":"user","content":"request"});
+        let reply = json!({"role":"assistant","content":"answer"});
+        assert!(manager.reset_history("missing").is_none());
+        assert_eq!(manager.begin_turn(&id, None), TurnStart::Started(1));
+        manager.start_prompt(&id, user.clone()).unwrap();
+        manager.push_queued_prompt(&id, "queued");
+        manager.set_interrupted_prompt_text(&id, Some("earlier".into()));
+        manager.set_history(&id, vec![]);
+        assert!(manager.cancel_pending(&id));
+        assert!(!manager.commit_prompt(&id, reply.clone()));
+        assert!(manager.start_prompt(&id, user.clone()).is_none());
+        assert!(manager.finish_turn(&id, 1, SessionPhase::Idle));
+        assert!(!manager.commit_prompt(&id, reply.clone()));
+        let reset = manager.get_session(&id).unwrap();
+        assert!(reset.history.is_empty() && reset.queued_prompts.is_empty());
+        assert!(reset.interrupted_prompt_text.is_none());
+        assert_eq!(manager.begin_turn(&id, None), TurnStart::Started(2));
+        manager.start_prompt(&id, user.clone()).unwrap();
+        assert!(manager.commit_prompt(&id, reply.clone()));
+        assert_eq!(manager.get_session(&id).unwrap().history, vec![user, reply]);
+    }
+
+    #[test]
     fn reset_failure_and_close_discard_pending_input() {
         use serde_json::json;
         let manager = SessionManager::with_checkpoints(Store::default(), None);

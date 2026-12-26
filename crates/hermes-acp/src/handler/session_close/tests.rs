@@ -194,6 +194,35 @@ fn spawn_close(
 }
 
 #[tokio::test]
+async fn reset_interrupts_a_live_executor_and_discards_its_successful_reply() {
+    let manager = Arc::new(SessionManager::new());
+    let executor = Arc::new(GatedExecutor {
+        honours_cancel: true,
+        ..Default::default()
+    });
+    let handler = handler_with(manager.clone(), Some(executor.clone()));
+    let id = new_session(&handler).await;
+    let running = spawn_prompt(&handler, &id);
+    started(&executor).await;
+    let reset = request(
+        "session/prompt",
+        Some(json!({
+            "sessionId":id, "prompt":[{"type":"text","text":"/reset"}]
+        })),
+    );
+    assert_eq!(
+        stop_reason(&handler.handle_request(reset).await),
+        "end_turn"
+    );
+    let response = tokio::time::timeout(LONG, running).await.unwrap().unwrap();
+    assert_eq!(stop_reason(&response), "cancelled");
+    assert_eq!(executor.cancels.load(Ordering::SeqCst), 1);
+    let state = manager.get_session(&id).unwrap();
+    assert!(state.history.is_empty());
+    assert!(state.turn_seq.is_none());
+}
+
+#[tokio::test]
 async fn initialize_advertises_session_close() {
     let handler = handler_with(Arc::new(SessionManager::new()), None);
     let resp = handler.handle_request(request("initialize", None)).await;

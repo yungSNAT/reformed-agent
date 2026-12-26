@@ -195,6 +195,18 @@ impl SessionState {
             .as_secs();
     }
 
+    fn cancel(&mut self) {
+        self.phase = SessionPhase::Cancelled;
+        self.cancel_through = self.prompts_received.max(self.turn_seq.unwrap_or_default());
+        self.queued_prompts.clear();
+        self.after_cancel = None;
+        self.touch();
+    }
+
+    fn turn_cancelled(&self) -> bool {
+        self.turn_seq.is_some_and(|seq| seq <= self.cancel_through)
+    }
+
     fn prompt_snapshot(&self) -> Self {
         let mut snapshot = self.clone();
         if let Some(input) = snapshot.pending_input.take() {
@@ -567,11 +579,7 @@ impl SessionManager {
         let mut sessions = self.sessions.lock_or_recover();
         let state = sessions.get_mut(session_id)?;
         let before = state.prompt_snapshot();
-        state.phase = SessionPhase::Cancelled;
-        state.cancel_through = state.prompts_received;
-        state.queued_prompts.clear();
-        state.after_cancel = None;
-        state.touch();
+        state.cancel();
         Some(before)
     }
 
@@ -579,9 +587,7 @@ impl SessionManager {
     pub fn cancel_pending(&self, session_id: &str) -> bool {
         let sessions = self.sessions.lock_or_recover();
         match sessions.get(session_id) {
-            Some(state) => state
-                .turn_seq
-                .is_some_and(|seq| seq <= state.cancel_through),
+            Some(state) => state.turn_cancelled(),
             None => self.closed_turns.contains(session_id),
         }
     }
@@ -590,6 +596,9 @@ impl SessionManager {
     pub(crate) fn start_prompt(&self, id: &str, message: Value) -> Option<SessionState> {
         let mut sessions = self.sessions.lock_or_recover();
         let state = sessions.get_mut(id)?;
+        if state.turn_cancelled() {
+            return None;
+        }
         if self.editor_permissions() {
             state.pending_input = Some(message);
         } else {
@@ -605,30 +614,43 @@ impl SessionManager {
         let Some(state) = sessions.get_mut(id) else {
             return false;
         };
+        if state.turn_cancelled() {
+            return false;
+        }
         if self.editor_permissions() {
             let Some(input) = state.pending_input.take() else {
                 return false;
             };
-            if state
-                .turn_seq
-                .is_some_and(|seq| seq <= state.cancel_through)
-            {
-                return false;
-            }
             state.history.push(input);
+        } else if state.history.is_empty() {
+            return false;
         }
         state.history.push(reply);
         state.touch();
         true
     }
 
+    /// Invalidate the current turn and its permissions under the history lock.
+    /// Return the interrupted session so the handler can stop its executor.
+    pub(crate) fn reset_history(&self, session_id: &str) -> Option<SessionState> {
+        let mut sessions = self.sessions.lock_or_recover();
+        let state = sessions.get_mut(session_id)?;
+        state.history.clear();
+        state.pending_input = None;
+        state.interrupted_prompt_text = None;
+        if state.turn_seq.is_none() {
+            state.touch();
+            return None;
+        }
+        state.cancel();
+        Some(state.clone())
+    }
+
     /// Update session history.
     pub fn set_history(&self, session_id: &str, history: Vec<Value>) {
-        let mut sessions = self.sessions.lock_or_recover();
-        if let Some(state) = sessions.get_mut(session_id) {
-            if history.is_empty() {
-                state.pending_input = None;
-            }
+        if history.is_empty() {
+            self.reset_history(session_id);
+        } else if let Some(state) = self.sessions.lock_or_recover().get_mut(session_id) {
             state.history = history;
             state.touch();
         }

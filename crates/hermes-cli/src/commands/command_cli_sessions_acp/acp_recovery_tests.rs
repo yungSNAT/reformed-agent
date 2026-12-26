@@ -337,7 +337,7 @@ async fn a_failed_prompt_cannot_restore_a_cleared_conversation() {
     let response = server
         .handle_request(request("session/prompt", params))
         .await;
-    assert!(response.error.is_some());
+    assert_eq!(response.result.unwrap()["stopReason"], "cancelled");
     assert!(manager.get_session(&id).unwrap().history.is_empty());
 }
 

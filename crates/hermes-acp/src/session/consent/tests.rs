@@ -156,6 +156,36 @@ async fn a_closed_transport_or_cancelled_turn_never_grants_permission() {
     assert!(m.client.lock_or_recover().pending.is_empty());
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reset_invalidates_a_pending_decision_but_compaction_preserves_it() {
+    for reset in [false, true] {
+        let (m, id, seq) = setup();
+        m.start_prompt(&id, json!({"role":"user","content":"read"}))
+            .unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let _editor = m.connect_editor(tx).unwrap().unwrap();
+        let waiting = request(&m, &id, seq);
+        let line = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let req: Value = serde_json::from_str(&line).unwrap();
+        if reset {
+            m.set_history(&id, vec![]);
+        } else {
+            m.set_history(&id, vec![json!({"role":"system","content":"summary"})]);
+        }
+        let reply = json!({
+            "jsonrpc":"2.0", "id":req["id"],
+            "result":{"outcome":{"outcome":"selected","optionId":"allow-once"}}
+        });
+        assert!(m.permission_reply(&reply.to_string()));
+        assert_eq!(waiting.await.unwrap(), !reset);
+        assert_eq!(m.current_turn(&id, seq), !reset);
+        assert!(m.client.lock_or_recover().pending.is_empty());
+    }
+}
+
 #[test]
 fn a_closed_output_rejects_the_call_without_leaving_a_waiter() {
     let (m, id, seq) = setup();
