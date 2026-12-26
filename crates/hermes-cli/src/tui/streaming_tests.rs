@@ -74,6 +74,14 @@ fn streaming_counts_each_character_once_and_applies_controls() {
     assert!(!state.stream_needs_break);
     assert!(!state.stream_muted);
 
+    // A dropped reply takes back its own text and leaves what came before it.
+    let withdraw = serde_json::json!({"control": "withdraw_text", "chars": 7});
+    for (content, extra) in [(None, withdraw), (Some("again"), serde_json::Value::Null)] {
+        let event = stream_chunk_event(content, extra, None);
+        assert!(process_stream_lane_event(&mut app, &mut state, event));
+    }
+    assert_eq!(state.stream_buffer, "aé\n\nagain");
+
     state.awaiting_run_complete = true;
     assert!(process_stream_lane_event(
         &mut app,

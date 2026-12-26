@@ -46,6 +46,26 @@ pub type SharedTextCallback = Arc<dyn Fn(&str) + Send + Sync>;
 /// Shared callback that receives 2 strings.
 pub type SharedTextPairCallback = Arc<dyn Fn(&str, &str) + Send + Sync>;
 
+/// What a caller of `run_stream` can do about reply text it has already shown, when the connection
+/// drops part-way through the reply.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum StreamedText {
+    /// The text stays where it is, so a reply that has shown any is never started again: the user
+    /// would read it twice, or read 2 replies that disagree.
+    #[default]
+    Stays,
+    /// The caller removes the last `chars` characters it was sent when a chunk's `extra` holds
+    /// `{"control": "withdraw_text", "chars": n}`.
+    CanWithdraw,
+    /// The caller shows the finished reply whole when the run ends. After a drop the run streams
+    /// no more text, so the preview stops and only the finished reply follows it.
+    RepeatedAtEnd,
+}
+
+/// The status kind of a notice about the connection to the model: a reply started again after a
+/// drop, or a wait for a host that cannot be reached.
+pub const CONNECTION_STATUS: &str = "connection";
+
 /// Callbacks invoked during tool execution for progress reporting.
 #[derive(Default)]
 pub struct AgentCallbacks {
@@ -60,6 +80,8 @@ pub struct AgentCallbacks {
     pub on_tool_outcome: Option<ToolOutcomeCallback>,
     /// Called for each stream delta.
     pub on_stream_delta: Option<TextCallback>,
+    /// What becomes of streamed text when the connection drops part-way through a reply.
+    pub streamed_text: StreamedText,
     /// Called after each completed LLM step (full response assembled).
     pub on_step_complete: Option<StepCallback>,
     /// Called when background memory/skill review completes or fails.

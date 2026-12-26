@@ -55,7 +55,7 @@ pub mod workspace_delegation;
 // Re-export primary agent types
 pub use agent_loop::{
     AgentCallbacks, AgentConfig, AgentLoop, ApiMode, CheapModelRouteConfig, ErrorClass,
-    RetryConfig, SmartModelRoutingConfig, TurnMetrics,
+    RetryConfig, SmartModelRoutingConfig, StreamedText, TurnMetrics, CONNECTION_STATUS,
 };
 
 // Re-export context management

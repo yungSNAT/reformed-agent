@@ -21,6 +21,7 @@ async fn a_message_reaches_no_cloud_provider_when_the_rule_says_so() {
         let config: hermes_config::GatewayConfig = serde_json::from_value(serde_json::json!({
             "model": "mock:main",
             "llm_providers": {"mock": {"base_url": "http://127.0.0.1:9", "api_key": "made-up"}},
+            "agent": {"api_max_retries": 0},
             "safety": {"cloud_escalation": rule}
         }))
         .expect("settings");

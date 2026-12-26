@@ -79,6 +79,7 @@ use crate::tool_call_args::{repair_tool_call_arguments, ToolArgumentRepair};
 mod compaction_gate;
 pub(crate) mod cut_reply;
 mod delegation_origin;
+mod host_wait;
 mod otel_genai;
 mod repo_report_intent;
 
@@ -134,6 +135,10 @@ mod read_file_focus;
 #[cfg(test)]
 #[path = "agent_loop/tests/unified_run_parity.rs"]
 mod unified_run_parity_tests;
+
+#[cfg(test)]
+#[path = "agent_loop/tests/stream_withdrawal.rs"]
+mod stream_withdrawal_tests;
 
 #[cfg(test)]
 #[path = "agent_loop/tests/next_turn_history.rs"]

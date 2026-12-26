@@ -1107,10 +1107,17 @@
         callbacks.on_stream_delta.as_ref().unwrap()("streamed answer");
         callbacks.on_thinking.as_ref().unwrap()("   ");
         callbacks.on_stream_delta.as_ref().unwrap()("");
+        let status = callbacks.status_callback.as_ref().unwrap();
+        status("lifecycle", "compression check");
+        status(hermes_agent::CONNECTION_STATUS, "waiting");
+        // An editor cannot take back text it was sent.
+        assert_eq!(callbacks.streamed_text, hermes_agent::StreamedText::Stays);
 
         assert!(streamed.load(std::sync::atomic::Ordering::Acquire));
         let events = sink.drain_all();
-        assert_eq!(events.len(), 2);
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[2].kind, hermes_acp::AcpEventKind::AgentThoughtChunk);
+        assert_eq!(events[2].text.as_deref(), Some("waiting\n"));
         assert_eq!(events[0].kind, hermes_acp::AcpEventKind::AgentThoughtChunk);
         assert_eq!(
             events[0].session_update.as_deref(),

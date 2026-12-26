@@ -264,7 +264,17 @@ fn callbacks(turn: &Turn, session: &Arc<LiveSession>, unfinished: &Unfinished) -
     let (start_turn, start_session) = (unslotted(turn), Arc::clone(session));
     let (started, start_id) = (Arc::clone(&running), new_id.clone());
     let (end_turn, end_session) = (unslotted(turn), Arc::clone(session));
+    let (status_turn, status_session) = (unslotted(turn), Arc::clone(session));
     AgentCallbacks {
+        // `message.complete` carries the finished reply, which replaces a preview it does not end.
+        streamed_text: hermes_agent::StreamedText::RepeatedAtEnd,
+        status_callback: Some(Arc::new(move |kind: &str, text: &str| {
+            if kind != hermes_agent::CONNECTION_STATUS {
+                return;
+            }
+            let payload = json!({"kind": kind, "text": text});
+            status_turn.emit(&status_session, "status.update", payload, None);
+        })),
         on_tool_start: Some(Box::new(move |name: &str, arguments: &Value| {
             let id = start_id();
             lock(&started).push_back((id.clone(), name.to_string()));

@@ -732,6 +732,11 @@ fn process_stream_lane_event(app: &mut App, state: &mut TuiState, event: Event) 
                                 .unwrap_or(false);
                         } else if control == "stream_break" {
                             state.stream_needs_break = true;
+                        } else if control == "withdraw_text" {
+                            let chars = extra.get("chars").and_then(|v| v.as_u64()).unwrap_or(0);
+                            for _ in 0..chars {
+                                state.stream_buffer.pop();
+                            }
                         }
                     }
                     if let Some(ui_event) = extra.get("ui_event").and_then(|v| v.as_str()) {

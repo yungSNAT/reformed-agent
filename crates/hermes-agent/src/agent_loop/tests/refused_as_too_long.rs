@@ -318,7 +318,7 @@ async fn a_refusal_after_scrubbed_only_or_empty_thinking_still_retries() {
             finish_reason: None,
             usage: None,
         },
-        text_chunk(STREAM_RECONNECT_MARKER),
+        withdraw_text_chunk(),
     ];
     let reconnect_model = Arc::new(SmallModel {
         before_refusal: thinking_then_reconnect,
@@ -326,7 +326,7 @@ async fn a_refusal_after_scrubbed_only_or_empty_thinking_still_retries() {
     });
     let result = run(&agent_for(&reconnect_model, &home), long_chat(), true)
         .await
-        .expect("reconnect marker clears prior stream state");
+        .expect("a withdrawal clears what the request had shown");
     assert_eq!(reply_of(&result), Some("by the mill"));
     assert_eq!(reconnect_model.requests.lock().unwrap().len(), 2);
 }

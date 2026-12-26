@@ -1377,6 +1377,8 @@ fn build_gateway_agent_callbacks(
         on_tool_start: Some(on_tool_start),
         on_tool_complete: Some(on_tool_complete),
         on_step_complete: Some(on_step_complete),
+        // The gateway sends the finished reply as a message of its own.
+        streamed_text: hermes_agent::StreamedText::RepeatedAtEnd,
         ..Default::default()
     }
 }
@@ -1684,6 +1686,10 @@ mod gateway_command_cov_tests {
             ..Default::default()
         };
         let cbs = build_gateway_agent_callbacks(&GatewayConfig::default(), &gw, &ctx);
+        assert_eq!(
+            cbs.streamed_text,
+            hermes_agent::StreamedText::RepeatedAtEnd
+        );
         (cbs.status_callback.unwrap())("info", "   ");
         (cbs.on_tool_start.unwrap())("read_file", &serde_json::json!({"path": "a.txt"}));
         let mut ctx_off = ctx.clone();

@@ -2542,19 +2542,21 @@
             stream_read_max_retries: 2,
             ..AgentConfig::default()
         };
-        let agent = AgentLoop::new(cfg, Arc::new(ToolRegistry::new()), provider.clone());
+        let agent = AgentLoop::new(cfg, Arc::new(ToolRegistry::new()), provider.clone())
+            .with_callbacks(AgentCallbacks {
+                streamed_text: StreamedText::CanWithdraw,
+                ..AgentCallbacks::default()
+            });
         let mut ctx = ContextManager::default_budget();
         ctx.add_message(Message::system("system"));
         ctx.add_message(Message::user("run"));
-        let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<bool>::new()));
         let seen_ref = seen.clone();
 
         let out = agent
             .collect_stream_llm_response(&ctx, &[], None, "dummy-model", None, &move |chunk| {
                 if let Some(delta) = chunk.delta {
-                    if let Some(text) = delta.content {
-                        seen_ref.lock().expect("seen lock").push(text);
-                    }
+                    seen_ref.lock().expect("seen lock").push(is_text_withdrawal(&delta));
                 }
             })
             .await;
@@ -2570,10 +2572,8 @@
             .expect("missing tool call");
         assert_eq!(tc.function.name, "write_file");
         assert_eq!(*provider.calls.lock().expect("calls lock"), 2);
-        assert!(seen.lock().expect("seen lock").iter().any(|text| {
-            text.to_lowercase()
-                .contains("connection dropped mid tool-call; reconnecting")
-        }));
+        let seen = seen.lock().expect("seen lock");
+        assert_eq!(seen.iter().filter(|withdrawn| **withdrawn).count(), 1);
     }
 
     #[tokio::test]
@@ -2585,19 +2585,21 @@
             stream_read_max_retries: 1,
             ..AgentConfig::default()
         };
-        let agent = AgentLoop::new(cfg, Arc::new(ToolRegistry::new()), provider.clone());
+        let agent = AgentLoop::new(cfg, Arc::new(ToolRegistry::new()), provider.clone())
+            .with_callbacks(AgentCallbacks {
+                streamed_text: StreamedText::CanWithdraw,
+                ..AgentCallbacks::default()
+            });
         let mut ctx = ContextManager::default_budget();
         ctx.add_message(Message::system("system"));
         ctx.add_message(Message::user("run"));
-        let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<bool>::new()));
         let seen_ref = seen.clone();
 
         let out = agent
             .collect_stream_llm_response(&ctx, &[], None, "dummy-model", None, &move |chunk| {
                 if let Some(delta) = chunk.delta {
-                    if let Some(text) = delta.content {
-                        seen_ref.lock().expect("seen lock").push(text);
-                    }
+                    seen_ref.lock().expect("seen lock").push(is_text_withdrawal(&delta));
                 }
             })
             .await;
@@ -2608,10 +2610,8 @@
         };
         assert!(err.to_string().contains("Stream read error"));
         assert_eq!(*provider.calls.lock().expect("calls lock"), 2);
-        assert!(seen.lock().expect("seen lock").iter().any(|text| {
-            text.to_lowercase()
-                .contains("connection dropped mid tool-call; reconnecting")
-        }));
+        let seen = seen.lock().expect("seen lock");
+        assert_eq!(seen.iter().filter(|withdrawn| **withdrawn).count(), 1);
     }
 
     #[tokio::test]
@@ -2644,10 +2644,7 @@
         };
         assert!(err.to_string().contains("Stream read error"));
         assert_eq!(*provider.calls.lock().expect("calls lock"), 1);
-        assert!(!seen.lock().expect("seen lock").iter().any(|text| {
-            text.to_lowercase()
-                .contains("connection dropped mid tool-call; reconnecting")
-        }));
+        assert_eq!(*seen.lock().expect("seen lock"), ["Partial text"]);
     }
 
     #[tokio::test]

@@ -19,7 +19,7 @@ impl AgentLoop {
                 if let Some(refused) = self.session_cap_refusal(&messages) {
                     return Ok(refused);
                 }
-                let mode = RunMode::Streaming(StreamDriver::new(on_chunk));
+                let mode = RunMode::Streaming(StreamDriver::new(on_chunk, self.callbacks.streamed_text));
                 let result =
                     Self::complete_memory_flush(self.run_unified(messages, tools, mode)).await;
                 self.note_sub_agent_results_delivered(&result);

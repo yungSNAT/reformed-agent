@@ -868,6 +868,10 @@ async fn a_reconnect_keeps_only_the_last_attempts_text() {
         reply_ending(" part two", SCRIPTED_FAILURE),
     ]));
     let (agent, _tmp) = make_agent(provider.clone(), true);
+    let agent = agent.with_callbacks(AgentCallbacks {
+        streamed_text: StreamedText::CanWithdraw,
+        ..AgentCallbacks::default()
+    });
     let notices = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let seen = notices.clone();
     let result = agent
@@ -875,7 +879,8 @@ async fn a_reconnect_keeps_only_the_last_attempts_text() {
             vec![Message::user("hi")],
             None,
             Some(Box::new(move |chunk: StreamChunk| {
-                if chunk.delta.and_then(|d| d.content).as_deref() == Some(STREAM_RECONNECT_MARKER) {
+                let extra = chunk.delta.and_then(|d| d.extra);
+                if extra.is_some_and(|e| e == json!({"control": "withdraw_text", "chars": 5})) {
                     seen.fetch_add(1, Ordering::Relaxed);
                 }
             })),

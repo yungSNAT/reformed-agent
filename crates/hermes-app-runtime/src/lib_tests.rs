@@ -518,6 +518,16 @@ mod tests {
     }
 
     #[test]
+    fn no_retries_also_means_no_wait_for_an_unreachable_host() {
+        let mut cfg = GatewayConfig::default();
+        for (retries, waits) in [(None, true), (Some(1), true), (Some(0), false)] {
+            cfg.agent.api_max_retries = retries;
+            let retry = build_retry_config(&cfg);
+            assert_eq!(retry.max_unreachable_wait_ms > 0, waits, "{retries:?}");
+        }
+    }
+
+    #[test]
     fn test_build_agent_config_maps_agent_api_max_retries() {
         let mut cfg = GatewayConfig::default();
         cfg.agent.api_max_retries = Some(11);

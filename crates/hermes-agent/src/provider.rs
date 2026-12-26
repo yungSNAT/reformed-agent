@@ -44,7 +44,8 @@ mod redirect_guard;
 mod strict_tool_call;
 mod think_scrubber;
 pub(crate) use redirect_guard::{
-    format_reqwest_error, CROSS_ORIGIN_REDIRECT_ERR_LOWER, NO_CONNECTION, NO_REPLY_IN_TIME,
+    format_reconnect_error, format_reqwest_error, host_unreachable, never_sent,
+    CROSS_ORIGIN_REDIRECT_ERR_LOWER, NO_CONNECTION, NO_REPLY_IN_TIME,
 };
 
 struct ChatRequestParams<'a> {

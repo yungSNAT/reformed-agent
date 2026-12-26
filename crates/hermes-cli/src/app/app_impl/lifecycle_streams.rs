@@ -5,6 +5,7 @@ impl App {
         let tool_done_shared = shared.clone();
         let status_shared = shared;
         AgentCallbacks {
+            streamed_text: hermes_agent::StreamedText::CanWithdraw,
             on_thinking: Some(Box::new(move |thinking: &str| {
                 let preview = App::preview_for_status(thinking, 220);
                 if preview.is_empty() {

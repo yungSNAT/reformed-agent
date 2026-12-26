@@ -180,6 +180,7 @@ mod coverage_agent_loop_part4 {
             s_cfg.stream_read_max_retries = 3;
             let s_agent = AgentLoop::new(s_cfg, Arc::new(ToolRegistry::new()), stream_provider)
                 .with_callbacks(AgentCallbacks {
+                    streamed_text: StreamedText::CanWithdraw,
                     on_thinking: Some(Box::new(move |t| {
                         thinking_ref.lock().unwrap().push_str(t);
                     })),

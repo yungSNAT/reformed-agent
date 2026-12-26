@@ -695,6 +695,12 @@ impl AgentLoop {
             (retry.max_retries, retry.base_delay_ms);
         let default_extra_body = self.extra_body_for_api_mode(&self.config.api_mode);
         let effective_max_tokens = max_tokens_override.or(self.config.max_tokens);
+        let configured_failover = !retry.fallback_models.is_empty()
+            || retry
+                .fallback_model
+                .as_deref()
+                .is_some_and(|m| !m.trim().is_empty());
+        let mut host_wait = host_wait::HostWait::default();
 
         // At most one adoption and one OAuth refresh per call.
         let mut unauthorized_retry = OAuthUnauthorizedRetry::default();
@@ -772,9 +778,18 @@ impl AgentLoop {
                         response.usage.as_ref(),
                         sent_at,
                     );
+                    self.note_host_is_back(&host_wait);
                     return Ok(response);
                 }
                 Err(e) => {
+                    let host_unreachable = crate::provider::host_unreachable(&e);
+                    // With fallback models of the user's own, those are tried first.
+                    if host_unreachable && !configured_failover {
+                        if self.wait_for_host(&mut host_wait).await {
+                            continue;
+                        }
+                        return Err(e);
+                    }
                     if matches!(e, AgentError::ContextTooLong) {
                         tracing::warn!(
                             attempt,
@@ -959,13 +974,6 @@ impl AgentLoop {
                             } else {
                                 false
                             };
-                            let configured_failover = !retry.fallback_models.is_empty()
-                                || retry
-                                    .fallback_model
-                                    .as_deref()
-                                    .map(str::trim)
-                                    .map(|m| !m.is_empty())
-                                    .unwrap_or(false);
                             let eager_failover = class == ErrorClass::RateLimit
                                 && !pool_may_recover
                                 && configured_failover;
@@ -983,6 +991,7 @@ impl AgentLoop {
                             {
                                 if !failover_chain.is_empty() {
                                     let mut failover_errors = Vec::new();
+                                    let mut all_unreachable = host_unreachable;
                                     for fallback in failover_chain {
                                         let reason = if eager_failover {
                                             "Rate limited; credential pool rotation cannot recover"
@@ -1029,10 +1038,15 @@ impl AgentLoop {
                                                 return Ok(resp);
                                             }
                                             Err(err) => {
+                                                all_unreachable &=
+                                                    crate::provider::host_unreachable(&err);
                                                 failover_errors
                                                     .push(format!("{} => {}", fallback, err));
                                             }
                                         }
+                                    }
+                                    if all_unreachable && self.wait_for_host(&mut host_wait).await {
+                                        continue;
                                     }
                                     return Err(AgentError::LlmApi(format!(
                                         "{} | failover attempts failed: {}",
@@ -1245,15 +1259,6 @@ impl AgentLoop {
                                 continue 'stream_attempt;
                             }
                         }
-                        let partial_tool_in_flight = tool_calls.iter().any(|tc| {
-                            !tc.id.is_empty()
-                                || !tc.function.name.is_empty()
-                                || !tc.function.arguments.trim().is_empty()
-                        });
-                        let should_retry_for_partial_tool = deltas_were_sent
-                            && partial_tool_in_flight
-                            && is_transient_stream_error(&err)
-                            && stream_attempt < max_stream_retries;
                         // A server that answered needs a wait, not another request at once.
                         let server_answered = match &err {
                             AgentError::LlmApi(message) => {
@@ -1263,47 +1268,32 @@ impl AgentLoop {
                             }
                             other => matches!(other, AgentError::RateLimited { .. }),
                         };
-                        let should_retry_before_deltas = !deltas_were_sent
-                            && !server_answered
-                            && is_transient_stream_error(&err)
-                            && stream_attempt < max_stream_retries;
-
-                        if should_retry_for_partial_tool || should_retry_before_deltas {
-                            let next_attempt = stream_attempt + 2;
+                        let dropped = !server_answered && is_transient_stream_error(&err);
+                        if dropped && finish_reason.as_deref().is_some_and(|r| !r.is_empty()) {
+                            // The reply is whole. Another request would only be charged again.
+                            tracing::warn!("connection dropped after the reply ended: {err}");
+                            break;
+                        }
+                        // No call of this reply has started: calls run only once a reply is whole.
+                        let may_start_again = !deltas_were_sent
+                            || self.callbacks.streamed_text != StreamedText::Stays;
+                        if dropped && may_start_again && stream_attempt < max_stream_retries {
+                            stream_attempt += 1;
                             let total_attempts = max_stream_retries + 1;
-                            let failed_attempt = stream_attempt + 1;
-                            if should_retry_for_partial_tool {
-                                on_chunk(StreamChunk {
-                                    delta: Some(hermes_core::StreamDelta {
-                                        content: Some(STREAM_RECONNECT_MARKER.to_string()),
-                                        tool_calls: None,
-                                        extra: None,
-                                    }),
-                                    finish_reason: None,
-                                    usage: None,
-                                });
+                            tracing::warn!(
+                                text_shown = deltas_were_sent,
+                                "Streaming attempt {stream_attempt}/{total_attempts} failed; retrying: {err}"
+                            );
+                            if deltas_were_sent {
+                                on_chunk(withdraw_text_chunk());
                                 self.emit_status(
-                                    "lifecycle",
+                                    CONNECTION_STATUS,
                                     &format!(
-                                        "Connection dropped mid tool-call; reconnecting (attempt {}/{})",
-                                        next_attempt, total_attempts
+                                        "Connection dropped part-way through the reply; starting it again (attempt {}/{total_attempts})",
+                                        stream_attempt + 1
                                     ),
                                 );
-                                tracing::warn!(
-                                    "Streaming attempt {}/{} failed after partial tool-call data; retrying: {}",
-                                    failed_attempt,
-                                    total_attempts,
-                                    err
-                                );
-                            } else {
-                                tracing::warn!(
-                                    "Streaming attempt {}/{} failed before deltas; retrying: {}",
-                                    failed_attempt,
-                                    total_attempts,
-                                    err
-                                );
                             }
-                            stream_attempt += 1;
                             continue 'stream_attempt;
                         }
                         if !chunk_received
@@ -1466,9 +1456,6 @@ impl AgentLoop {
         }
     }
 }
-
-/// Shown in the stream when a dropped connection is retried. It is not part of the reply.
-const STREAM_RECONNECT_MARKER: &str = "\n\n[connection dropped mid tool-call; reconnecting...]\n\n";
 
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "methods_prompt_llm_coverage_gen.rs"]

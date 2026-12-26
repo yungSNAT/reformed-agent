@@ -604,3 +604,17 @@ fn drops_a_tool_call_without_an_id_and_bounds_long_text() {
     assert_eq!(event["context"], context);
     assert_eq!(event["result"], summary);
 }
+
+#[test]
+fn a_status_is_forwarded_only_with_text() {
+    let mut acc = StreamAccumulator::default();
+    let mut status =
+        |payload| acc.translate(&make_note("status.update", 1, Some("adm-1"), payload));
+    assert!(matches!(
+        status(json!({"kind": "lifecycle", "text": " Waiting. "})),
+        Some(StreamEvent::Status { message_id, text, .. })
+            if message_id == "adm-1" && text == "Waiting."
+    ));
+    assert_eq!(status(json!({"text": " "})), None);
+    assert_eq!(status(json!({})), None);
+}

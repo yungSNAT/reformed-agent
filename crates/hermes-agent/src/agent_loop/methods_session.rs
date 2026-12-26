@@ -16,9 +16,12 @@ struct BudgetReservation<'a> {
     open: bool,
 }
 
-/// Known-unbilled rejections: explicit auth/rate-limit/context errors and HTTP 4xx API
-/// responses other than 408 (timeout) and 499 (client closed).
+/// Known-unbilled rejections: explicit auth/rate-limit/context errors, HTTP 4xx API responses
+/// other than 408 (timeout) and 499 (client closed), and requests that never reached a server.
 fn is_unbilled_rejection(error: &AgentError) -> bool {
+    if crate::provider::never_sent(error) {
+        return true;
+    }
     match error {
         AgentError::AuthFailed(_) | AgentError::RateLimited { .. } | AgentError::ContextTooLong => {
             true

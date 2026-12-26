@@ -1231,6 +1231,11 @@ function applyMessageStreamEvent(event, options = {}) {
       renderTranscript();
       break;
     }
+    case "status": {
+      // The next text or the end of the reply writes over it.
+      setBadge(document.getElementById("chat-stream-badge"), event.text, "badge-external");
+      break;
+    }
     case "message_complete": {
       const target = getOrCreateAssistantMessage(
         event.message_id,
@@ -1293,6 +1298,7 @@ function handleStreamEvent(event) {
     case "message_start":
     case "message_delta":
     case "message_complete":
+    case "status":
     case "tool_call": {
       // A recovered turn may finish in a session this window is not showing.
       if (event.kind === "message_complete") {

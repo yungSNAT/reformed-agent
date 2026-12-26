@@ -1,8 +1,8 @@
 use super::*;
 use crate::agent_loop::{classify_error, is_transient_stream_error, ErrorClass};
 use crate::provider::redirect_guard::{
-    format_origin, same_origin, validate_redirect_target, CROSS_ORIGIN_REDIRECT_ERR_LOWER,
-    CROSS_ORIGIN_REDIRECT_ERR_PREFIX,
+    format_origin, names_unreachable_host, same_origin, validate_redirect_target,
+    CROSS_ORIGIN_REDIRECT_ERR_LOWER, CROSS_ORIGIN_REDIRECT_ERR_PREFIX,
 };
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -327,4 +327,48 @@ fn refused_cross_origin_redirect_is_non_retryable_in_error_classifiers() {
     );
     assert_eq!(classify_error(&msg), ErrorClass::Fatal);
     assert!(!is_transient_stream_error(&AgentError::LlmApi(msg)));
+}
+
+#[test]
+fn only_a_host_that_was_never_reached_counts_as_unreachable() {
+    use std::io::{Error, ErrorKind};
+    for kind in [
+        ErrorKind::ConnectionRefused,
+        ErrorKind::HostUnreachable,
+        ErrorKind::NetworkUnreachable,
+        ErrorKind::NetworkDown,
+    ] {
+        assert!(names_unreachable_host(&Error::from(kind)), "{kind}");
+    }
+    assert!(names_unreachable_host(&Error::other(
+        "dns error: no such host"
+    )));
+    for kind in [ErrorKind::ConnectionReset, ErrorKind::InvalidData] {
+        assert!(!names_unreachable_host(&Error::from(kind)), "{kind}");
+    }
+}
+
+#[tokio::test]
+async fn a_host_without_a_secure_connection_was_reached() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("https://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        use tokio::io::AsyncWriteExt;
+        let (mut socket, _) = listener.accept().await.unwrap();
+        socket
+            .write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n")
+            .await
+            .unwrap();
+        socket.shutdown().await.unwrap();
+    });
+    let err = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .get(url)
+        .send()
+        .await
+        .unwrap_err();
+    server.await.unwrap();
+    assert!(format_reqwest_error(&err).starts_with("connection could not be opened: "));
 }

@@ -301,7 +301,19 @@ fn acp_stream_callbacks(
     let thought_sink = event_sink.clone();
     let thought_session_id = session_id.to_string();
     let stream_session_id = session_id.to_string();
+    let status_sink = event_sink.clone();
+    let status_session_id = session_id.to_string();
+    // `streamed_text` keeps its default: an editor cannot take back text it was sent.
     hermes_agent::AgentCallbacks {
+        status_callback: Some(Arc::new(move |kind: &str, message: &str| {
+            if kind != hermes_agent::CONNECTION_STATUS {
+                return;
+            }
+            status_sink.push(hermes_acp::AcpEvent::agent_thought_chunk(
+                &status_session_id,
+                &format!("{message}\n"),
+            ));
+        })),
         on_thinking: Some(Box::new(move |thinking: &str| {
             if thinking.trim().is_empty() {
                 return;

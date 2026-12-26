@@ -1115,6 +1115,8 @@ fn build_agent_for_gateway_context(
     let agent = AgentLoop::new(agent_config, agent_tools, provider).with_callbacks(
         hermes_agent::AgentCallbacks {
             on_step_complete: Some(Box::new(|_| hermes_telemetry::record_llm_request())),
+            // The gateway sends the finished reply as a message of its own.
+            streamed_text: hermes_agent::StreamedText::RepeatedAtEnd,
             ..Default::default()
         },
     );

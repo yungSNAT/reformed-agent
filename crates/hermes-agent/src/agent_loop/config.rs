@@ -14,6 +14,10 @@ pub struct RetryConfig {
     /// Maximum backoff cap (ms).
     #[serde(default = "default_max_delay_ms")]
     pub max_delay_ms: u64,
+    /// How long 1 request waits for a host that cannot be reached (ms). These waits use none of
+    /// `max_retries`. 0 turns them off.
+    #[serde(default = "default_max_unreachable_wait_ms")]
+    pub max_unreachable_wait_ms: u64,
     /// Optional fallback model identifier (tried after all retries on the primary model fail).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback_model: Option<String>,
@@ -32,12 +36,19 @@ fn default_max_delay_ms() -> u64 {
     30_000
 }
 
+/// Long enough for a router or a local model server to restart, and short enough that a scheduled
+/// job or a chat with nobody watching still ends.
+fn default_max_unreachable_wait_ms() -> u64 {
+    300_000
+}
+
 impl Default for RetryConfig {
     fn default() -> Self {
         Self {
             max_retries: default_max_retries(),
             base_delay_ms: default_base_delay_ms(),
             max_delay_ms: default_max_delay_ms(),
+            max_unreachable_wait_ms: default_max_unreachable_wait_ms(),
             fallback_model: None,
             fallback_models: Vec::new(),
         }

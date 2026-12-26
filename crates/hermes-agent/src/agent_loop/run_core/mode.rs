@@ -11,7 +11,40 @@ enum RunMode {
 struct StreamDriver {
     stream_mute: Arc<AtomicBool>,
     stream_needs_break: Arc<AtomicBool>,
+    stream_scrubber: Arc<Mutex<StreamingContextScrubber>>,
+    streamed_text: StreamedText,
+    attempt: Arc<Mutex<AttemptText>>,
     on_chunk: Box<dyn Fn(StreamChunk) + Send + Sync>,
+}
+
+/// The reply text 1 streamed request has sent to the caller.
+#[derive(Default)]
+struct AttemptText {
+    chars: usize,
+    /// A turn break was still to be written when the request started.
+    break_pending: bool,
+    /// The run sends no more text: the caller shows the finished reply instead.
+    ended: bool,
+}
+
+/// Sent by the stream collector when it starts a reply again after a dropped connection.
+fn withdraw_text_chunk() -> StreamChunk {
+    StreamChunk {
+        delta: Some(hermes_core::StreamDelta {
+            content: None,
+            tool_calls: None,
+            extra: Some(serde_json::json!({"control": "withdraw_text"})),
+        }),
+        finish_reason: None,
+        usage: None,
+    }
+}
+
+fn is_text_withdrawal(delta: &hermes_core::StreamDelta) -> bool {
+    delta
+        .extra
+        .as_ref()
+        .is_some_and(|extra| extra["control"] == "withdraw_text")
 }
 
 enum LlmAttemptOutcome {
@@ -35,18 +68,33 @@ impl LlmAttemptOutcome {
 }
 
 impl StreamDriver {
-    fn new(raw_emit: Box<dyn Fn(StreamChunk) + Send + Sync>) -> Self {
+    fn new(
+        raw_emit: Box<dyn Fn(StreamChunk) + Send + Sync>,
+        streamed_text: StreamedText,
+    ) -> Self {
         let stream_mute = Arc::new(AtomicBool::new(false));
         let stream_needs_break = Arc::new(AtomicBool::new(false));
         let stream_scrubber = Arc::new(Mutex::new(StreamingContextScrubber::new()));
         let mute_for_emit = stream_mute.clone();
         let break_for_emit = stream_needs_break.clone();
         let scrubber_for_emit = stream_scrubber.clone();
+        let attempt = Arc::new(Mutex::new(AttemptText::default()));
+        let attempt_for_emit = attempt.clone();
+        let counted_emit = move |mut chunk: StreamChunk| {
+            if let Some(text) = chunk.delta.as_mut().and_then(|delta| delta.content.take()) {
+                let mut attempt = attempt_for_emit.lock().unwrap_or_else(|e| e.into_inner());
+                if !attempt.ended {
+                    attempt.chars += text.chars().count();
+                    chunk.delta.as_mut().expect("held the text").content = Some(text);
+                }
+            }
+            raw_emit(chunk);
+        };
         let on_chunk: Box<dyn Fn(StreamChunk) + Send + Sync> =
             Box::new(move |chunk: StreamChunk| {
                 emit_scrubbed_stream_chunk(
                     chunk,
-                    &raw_emit,
+                    &counted_emit,
                     &mute_for_emit,
                     &break_for_emit,
                     &scrubber_for_emit,
@@ -55,7 +103,35 @@ impl StreamDriver {
         Self {
             stream_mute,
             stream_needs_break,
+            stream_scrubber,
+            streamed_text,
+            attempt,
             on_chunk,
+        }
+    }
+
+    fn begin_attempt(&self) {
+        let mut attempt = self.attempt.lock().unwrap_or_else(|e| e.into_inner());
+        attempt.chars = 0;
+        attempt.break_pending = self.stream_needs_break.load(Ordering::Acquire);
+    }
+
+    /// Takes back the text of the request that has just been dropped, before it is sent again.
+    fn withdraw_text(&self) {
+        *self
+            .stream_scrubber
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = StreamingContextScrubber::new();
+        let chars = {
+            let mut attempt = self.attempt.lock().unwrap_or_else(|e| e.into_inner());
+            self.stream_needs_break
+                .store(attempt.break_pending, Ordering::Release);
+            let chars = std::mem::take(&mut attempt.chars);
+            attempt.ended |= chars > 0 && self.streamed_text == StreamedText::RepeatedAtEnd;
+            chars
+        };
+        if chars > 0 && self.streamed_text == StreamedText::CanWithdraw {
+            self.emit_control(serde_json::json!({"control": "withdraw_text", "chars": chars}));
         }
     }
 
@@ -282,11 +358,6 @@ impl RunMode {
 
 fn record_stream_delta(seen: &mut (String, bool), delta: &hermes_core::StreamDelta) {
     if let Some(text) = delta.content.as_deref() {
-        if text == STREAM_RECONNECT_MARKER {
-            // The next attempt sends the text again from its start.
-            *seen = (String::new(), false);
-            return;
-        }
         seen.0.push_str(text);
     }
     let has_thinking = delta
@@ -332,11 +403,18 @@ async fn call_streaming_attempt(
 ) -> LlmAttemptOutcome {
     // A failed stream returns no text, but the user has already seen some of it.
     let seen = Mutex::new((String::new(), false));
+    driver.begin_attempt();
     let on_chunk = |chunk: StreamChunk| {
         if let Some(delta) = chunk.delta.as_ref() {
             let mut seen = seen
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if is_text_withdrawal(delta) {
+                // The next attempt sends the text again from its start.
+                *seen = (String::new(), false);
+                driver.withdraw_text();
+                return;
+            }
             record_stream_delta(&mut seen, delta);
         }
         (driver.on_chunk)(chunk);

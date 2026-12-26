@@ -321,6 +321,32 @@ async fn a_session_starts_without_opening_the_sessions_database() {
     assert!(!home.path().join("sessions.db").exists());
 }
 
+/// A turn whose model cannot be reached says that it waits, and a stop ends the wait.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_says_that_it_waits_for_the_model_host_until_it_is_stopped() {
+    let home = tempfile::tempdir().unwrap();
+    drop(gateway(home.path(), CLOSED));
+    // The tests' gateway asks for no retries, which also turns the wait off.
+    let path = home.path().join("config.yaml");
+    let config = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, config.replace("api_max_retries: 0", "")).unwrap();
+    let chat = Arc::new(Chat::new(
+        hermes_config::load_config(home.path().to_str()).unwrap(),
+    ));
+    let (conn, mut events) = canonical(1);
+    let session = create(&chat, &conn).await;
+    submit(&chat, &conn, &session, "U1", "s-1").await.unwrap();
+    let status = next_event(&mut events, "status.update").await;
+    let text = status["payload"]["text"].as_str().unwrap();
+    assert!(text.starts_with("Cannot reach the model host."), "{status}");
+
+    chat.call(&conn, "session.interrupt", json!({"session_id": session}))
+        .await
+        .unwrap();
+    let end = next_event(&mut events, "message.complete").await;
+    assert_eq!(end["payload"]["status"], "interrupted", "{end}");
+}
+
 /// A stop between the model's chunks lets the agent end where it can keep what it did: the
 /// command's call and output are saved with the prompt.
 #[cfg(unix)]

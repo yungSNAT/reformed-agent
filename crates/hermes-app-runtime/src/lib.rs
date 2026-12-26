@@ -66,6 +66,10 @@ fn build_retry_config(config: &GatewayConfig) -> RetryConfig {
     let mut retry_cfg = RetryConfig::default();
     if let Some(max_retries) = config.agent.api_max_retries {
         retry_cfg.max_retries = max_retries;
+        if max_retries == 0 {
+            // The user wants a failure at once, so nothing waits for an unreachable host either.
+            retry_cfg.max_unreachable_wait_ms = 0;
+        }
     }
     let mut seen = HashSet::new();
 

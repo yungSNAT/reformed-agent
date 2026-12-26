@@ -655,7 +655,7 @@ impl GenericProvider {
                     .map_err(|e2| {
                         AgentError::LlmApi(format!(
                             "HTTP request failed after reconnect retry: {}",
-                            format_reqwest_error(&e2)
+                            format_reconnect_error(&e, &e2)
                         ))
                     })
             }
