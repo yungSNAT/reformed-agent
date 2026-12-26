@@ -21,12 +21,19 @@ pub(super) fn find_openclaw_shell_refs(homes: &[PathBuf]) -> Vec<PathBuf> {
 /// A line inside a quoted string can look like a comment or a standalone command.
 fn shell_lines(text: &str) -> impl Iterator<Item = (&str, bool)> {
     let mut quote = None;
+    // A here-document can contain arbitrary command-looking text. Leave it for manual review.
+    let mut heredoc = false;
     text.split_inclusive('\n').map(move |line| {
+        if heredoc || line.contains("<<") {
+            heredoc = true;
+            return (line, true);
+        }
         let inside = quote.is_some();
         let mut chars = line.chars();
+        let mut word_start = true;
         while let Some(ch) = chars.next() {
             match ch {
-                '#' if quote.is_none() => break,
+                '#' if word_start && quote.is_none() => break,
                 '\\' if quote != Some('\'') => {
                     chars.next();
                 }
@@ -34,6 +41,7 @@ fn shell_lines(text: &str) -> impl Iterator<Item = (&str, bool)> {
                 '\'' | '"' | '`' if quote.is_none() => quote = Some(ch),
                 _ => {}
             }
+            word_start = ch.is_whitespace() || matches!(ch, ';' | '&' | '|' | '(' | ')');
         }
         (line, inside || quote.is_some())
     })
@@ -54,7 +62,7 @@ fn stands_alone(previous: &str, line: &str) -> bool {
     let mut words = line.split_whitespace();
     let single = match words.next() {
         Some("alias" | "export") => words.count() == 1,
-        Some("." | "eval" | "source") => true,
+        Some("." | "eval" | "source" | "openclaw" | "clawdbot") => true,
         _ => false,
     };
     single

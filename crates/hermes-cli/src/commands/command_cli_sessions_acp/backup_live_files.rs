@@ -61,7 +61,8 @@ fn is_side_file(path: &Path) -> io::Result<bool> {
     {
         return Ok(false);
     }
-    check_side_files(file)
+    check_side_files(file)?;
+    Ok(true)
 }
 
 /// SQLite can leave an empty file. Otherwise require its header and minimum size.
@@ -83,7 +84,7 @@ fn recovery_header(path: &OsStr, suffix: &str, len: u64) -> io::Result<bool> {
     })
 }
 
-/// Reject ambiguous siblings before SQLite can open them or an archive can omit them.
+/// Reject ambiguous siblings. Only active files need settling before a restore.
 fn check_side_files(database: &Path) -> io::Result<bool> {
     let mut present = false;
     for suffix in SIDE_SUFFIXES {
@@ -93,6 +94,17 @@ fn check_side_files(database: &Path) -> io::Result<bool> {
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
             result => result?,
         };
+        // TRUNCATE leaves an empty journal. PERSIST clears its 28-byte header at commit.
+        if suffix == "-journal" && meta.is_file() && database.is_file() {
+            if meta.len() == 0 {
+                continue;
+            }
+            let mut header = [0; 28];
+            File::open(&path)?.read_exact(&mut header)?;
+            if header == [0; 28] {
+                continue;
+            }
+        }
         if !meta.is_file() || !recovery_header(&path, suffix, meta.len())? {
             return Err(io::Error::other(format!(
                 "Cannot identify {path:?} as a SQLite recovery file. Check it before retrying."
@@ -263,6 +275,63 @@ pub(super) fn settle_database(target: &Path) -> Result<(), AgentError> {
 #[cfg(test)]
 mod backup_live_file_tests {
     use super::*;
+
+    #[test]
+    fn an_inactive_persistent_journal_does_not_block_backup_or_restore() {
+        let home = tempfile::tempdir().unwrap();
+        let db = home.path().join("notes.db");
+        let journal = home.path().join("notes.db-journal");
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "PRAGMA journal_mode=PERSIST; CREATE TABLE notes(x); INSERT INTO notes VALUES (42);",
+        )
+        .unwrap();
+        drop(conn);
+        assert!(journal.metadata().unwrap().len() > 0);
+        assert!(is_side_file(&journal).unwrap());
+        settle_database(&db).unwrap();
+        let mut tar = tar::Builder::new(Vec::new());
+        append_home(&mut tar, home.path()).unwrap();
+        let data = tar.into_inner().unwrap();
+        let mut archive = tar::Archive::new(&data[..]);
+        let names: Vec<_> = archive
+            .entries()
+            .unwrap()
+            .map(|e| e.unwrap().path().unwrap().into_owned())
+            .collect();
+        assert!(names.contains(&Path::new("hermes/notes.db").to_owned()));
+        assert!(!names.contains(&Path::new("hermes/notes.db-journal").to_owned()));
+        std::fs::write(&journal, b"").unwrap();
+        settle_database(&db).unwrap();
+        std::fs::write(&journal, [1; 28]).unwrap();
+        assert!(settle_database(&db).is_err());
+    }
+
+    #[test]
+    fn backup_includes_a_read_only_database() {
+        let home = tempfile::tempdir().unwrap();
+        let db = home.path().join("notes.db");
+        Connection::open(&db)
+            .unwrap()
+            .execute_batch("CREATE TABLE notes(x); INSERT INTO notes VALUES (42);")
+            .unwrap();
+        let original = db.metadata().unwrap().permissions();
+        let mut read_only = original.clone();
+        read_only.set_readonly(true);
+        std::fs::set_permissions(&db, read_only).unwrap();
+        let mut tar = tar::Builder::new(Vec::new());
+        append_file(&mut tar, Path::new("notes.db"), &db).unwrap();
+        std::fs::set_permissions(&db, original).unwrap();
+        let data = tar.into_inner().unwrap();
+        let copy = home.path().join("copy");
+        tar::Archive::new(&data[..]).unpack(&copy).unwrap();
+        let conn = Connection::open(copy.join("notes.db")).unwrap();
+        assert_eq!(
+            conn.query_row("SELECT x FROM notes", [], |row| row.get::<_, i32>(0))
+                .unwrap(),
+            42
+        );
+    }
 
     #[test]
     fn sqlite_recovery_headers_need_their_format_and_size() {
@@ -440,9 +509,14 @@ mod backup_live_file_tests {
             .status()
             .unwrap();
         assert!(status.success());
-        let mut tar = tar::Builder::new(Vec::new());
-        append_home(&mut tar, home.path()).unwrap();
-        let bytes = tar.into_inner().unwrap();
-        assert_eq!(tar::Archive::new(&bytes[..]).entries().unwrap().count(), 1);
+        let check = || {
+            let mut tar = tar::Builder::new(Vec::new());
+            append_home(&mut tar, home.path()).unwrap();
+            let bytes = tar.into_inner().unwrap();
+            assert_eq!(tar::Archive::new(&bytes[..]).entries().unwrap().count(), 1);
+        };
+        check();
+        outside.close().unwrap();
+        check();
     }
 }

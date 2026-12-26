@@ -153,6 +153,8 @@ pub(super) fn restore_backup_archive_with_limits(
     limits: RestoreLimits,
 ) -> Result<RestoreReport, hermes_core::AgentError> {
     let (archive, databases) = checked_backup(archive, limits)?;
+    // A gateway can start whilst a large archive is being checked.
+    refuse_running_gateway(hermes_dir)?;
     settle_replaced_databases(&databases, hermes_dir, external_roots)?;
     restore_checked_backup(archive, hermes_dir, external_roots, limits)
 }

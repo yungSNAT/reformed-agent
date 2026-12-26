@@ -43,6 +43,22 @@ fn cleanup_preserves_commands_that_share_a_line_with_a_reference() {
 }
 
 #[test]
+fn cleanup_disables_direct_commands_but_never_edits_heredoc_text() {
+    let script = "openclaw start\nclawdbot\ncat <<'END'\nalias oc=clawdbot\nEND\n";
+    let (cleaned, left) = turn_off_openclaw(script);
+    assert_eq!(left, [4]);
+    assert_eq!(
+        cleaned,
+        ": # openclaw start\n: # clawdbot\ncat <<'END'\nalias oc=clawdbot\nEND\n"
+    );
+    let parameter = "PS1=${#x}\"\nalias oc=clawdbot\n\"\n";
+    assert_eq!(
+        turn_off_openclaw(parameter),
+        (parameter.to_owned(), vec![2])
+    );
+}
+
+#[test]
 fn cleanup_reports_references_inside_a_multiline_prompt_without_editing_them() {
     let original = "# OpenClaw\nPS1=\"\n# $(openclaw --version)\nsource ~/.openclaw/env\n\"\n";
     assert!(shell_lines(original).any(uses_openclaw));

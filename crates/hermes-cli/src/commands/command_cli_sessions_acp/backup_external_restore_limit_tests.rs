@@ -88,6 +88,20 @@ fn non_seekable_backup_reports_the_rewind_and_leaves_the_destination_alone() {
 }
 
 #[test]
+fn restore_rechecks_the_gateway_before_extracting_a_preflighted_archive() {
+    let tmp = tempdir().unwrap();
+    let home = tmp.path().join("profile");
+    std::fs::create_dir(&home).unwrap();
+    let roots = ExternalRestoreRoots::from_declared_paths(tmp.path(), &home, []);
+    let path = tmp.path().join("backup.tar.gz");
+    write_tar_gz(&path, &[("hermes/notes", tar::EntryType::Regular, b"data")]);
+    std::fs::write(home.join("gateway.pid"), "4242").unwrap();
+    let err = restore_backup_archive_with_roots(open_tar_gz(&path), &home, &roots).unwrap_err();
+    assert!(err.to_string().contains("gateway"));
+    assert!(!home.join("notes").exists());
+}
+
+#[test]
 fn restore_does_not_settle_a_database_named_by_a_link_with_a_body() {
     let tmp = tempdir().unwrap();
     let home = tmp.path().join("profile");

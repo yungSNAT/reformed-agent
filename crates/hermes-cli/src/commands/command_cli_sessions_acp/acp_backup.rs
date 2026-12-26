@@ -668,6 +668,7 @@ pub async fn handle_cli_backup(output: Option<String>) -> Result<(), hermes_core
             .and_then(flate2::write::GzEncoder::finish)
             .map_err(|e| hermes_core::AgentError::Io(format!("Tar finish error: {}", e)))?;
         let size = staged.as_file().metadata()?.len();
+        staged.as_file().sync_all()?;
         staged.persist(&target).map_err(|e| e.error)?;
         Ok((size, external_files.len()))
     })
