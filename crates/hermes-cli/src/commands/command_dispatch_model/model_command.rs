@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 async fn handle_model_command(app: &mut App, args: &[&str]) -> Result<CommandResult, AgentError> {
     if let Some(sub) = args.first().map(|v| v.trim()) {
         if sub.eq_ignore_ascii_case("failover") {

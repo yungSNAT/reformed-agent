@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[test]
 fn git_helper_edge_cases_cover_paths_home_and_head_parsing() {
     assert_eq!(lexical_parent(Path::new("standalone.conf")), PathBuf::new());

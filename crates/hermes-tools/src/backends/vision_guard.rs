@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Local-file exfiltration and URL/SSRF safety guards for the vision backend.
 
 use std::io::Read;

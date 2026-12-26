@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[tokio::test]
 async fn acp_mcp_server_params_convert_to_hermes_configs() {
     let params = json!({

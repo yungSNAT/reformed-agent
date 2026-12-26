@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 import type { Msg, Role } from '../types.js'
 
 import { appendToolShelfMessage } from './liveProgress.js'

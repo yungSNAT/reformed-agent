@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Shared-gateway discovery: loopback-only origins, untrusted replies, and the legacy
 //! profile, instance and protocol checks before and after a ticket is minted.
 

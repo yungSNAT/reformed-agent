@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Deterministic autonomy evals for outcome loops and memory recall quality.
 //!
 //! These helpers are deliberately pure: callers provide the turn evidence and

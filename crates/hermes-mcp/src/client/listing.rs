@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::{Duration, HashSet, McpClient, McpError};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};

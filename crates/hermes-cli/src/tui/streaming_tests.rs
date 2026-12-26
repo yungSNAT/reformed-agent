@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 fn stream_chunk_event(
     content: Option<&str>,
     extra: serde_json::Value,

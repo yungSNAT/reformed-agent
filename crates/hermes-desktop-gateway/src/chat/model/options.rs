@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Provider key-variable resolution, picker row formatting and model-switch parsing.
 
 use hermes_config::{GatewayConfig, LlmProviderConfig};

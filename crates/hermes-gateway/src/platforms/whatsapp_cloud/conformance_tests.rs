@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Gateway adapter conformance suite for the Meta WhatsApp Cloud API adapter.
 //!
 //! Verified on recorded fixtures only (not live-tested against Meta's Graph API).

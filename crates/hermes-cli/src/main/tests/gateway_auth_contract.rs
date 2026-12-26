@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 async fn gateway_fixture_auth(cli: &Cli, action: &str, provider: &str) -> Result<(), AgentError> {
     run_auth(
         cli.clone(),

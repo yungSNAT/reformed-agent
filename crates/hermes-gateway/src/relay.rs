@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Relay connector protocol contracts.
 //!
 //! Reformed Agent does not register the upstream experimental relay connector as a

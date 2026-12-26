@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The `dns_exfil` rule: a DNS query that carries data in the queried name.
 //!
 //! `host` is also an English noun, an HTTP header and a flag name, so it needs the exfil shape

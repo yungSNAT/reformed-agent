@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 
 const PROBE_MODE: &str = "HERMES_STARTUP_HELPERS_COVERAGE_PROBE";

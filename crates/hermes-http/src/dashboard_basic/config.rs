@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Environment and `config.yaml` resolution for dashboard basic authentication.
 
 use std::fmt;

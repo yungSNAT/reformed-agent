@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Durable subagent continuation records, independent resource budgets and
 //! monotonic execution-authority revalidation on resume (`V1-3B`).
 

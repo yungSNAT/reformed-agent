@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Who a bot answers, when more than one settings file says so.
 
 use serde_yaml::{Mapping, Value as Yaml};

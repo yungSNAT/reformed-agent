@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Media cache downloads with the default setting, private URLs refused.
 //!
 //! The shared `url_safety` check caches `HERMES_ALLOW_PRIVATE_URLS` for the

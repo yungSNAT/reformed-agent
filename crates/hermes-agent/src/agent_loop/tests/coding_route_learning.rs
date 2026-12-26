@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[test]
 fn coding_context_prunes_non_coding_skill_categories_in_prompt_only() {
     use hermes_core::JsonSchema;

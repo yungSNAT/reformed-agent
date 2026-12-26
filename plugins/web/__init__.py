@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 # Bundled web search providers — plugins/web/.
 #
 # Each subdirectory follows the image_gen plugin layout:

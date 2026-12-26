@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """Remote node server.
 
 Runs on the machine that will host the Meet bot (typically the user's

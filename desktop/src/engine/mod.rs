@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Supervised private child `reformed desktop-gateway --private` engine lifecycle.
 //!
 //! The session token is generated from OS randomness into a zeroising buffer and written solely on

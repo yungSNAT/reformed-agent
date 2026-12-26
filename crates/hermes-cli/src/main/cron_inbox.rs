@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `cron inbox`: read the results that scheduled jobs deliver to the Inbox.
 
 use std::io::Write;

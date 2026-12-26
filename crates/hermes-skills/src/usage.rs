@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Skill usage sidecar and curator provenance filters.
 
 use std::collections::{BTreeMap, BTreeSet};

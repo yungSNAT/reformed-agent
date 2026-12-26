@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """Search the GDELT 2.0 DOC API for news mentions.
 
 GDELT monitors world news in 100+ languages and indexes the full text.

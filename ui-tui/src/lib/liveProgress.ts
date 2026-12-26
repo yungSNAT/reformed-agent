@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 import type { Msg, TodoItem } from '../types.js'
 
 export const countPendingTodos = (todos: readonly TodoItem[]) =>

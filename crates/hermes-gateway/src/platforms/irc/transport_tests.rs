@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Offline IRC transport and lifecycle edge cases.
 
 use std::sync::atomic::AtomicBool;

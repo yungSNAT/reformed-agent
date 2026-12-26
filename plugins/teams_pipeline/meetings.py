@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """Graph-backed Teams meeting helpers for the plugin runtime."""
 
 from __future__ import annotations

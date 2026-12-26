@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The worker loop (`worker_loop`, `run_sync_for_event` and
 //! `maybe_run_assist_hook` in the script): claim the oldest pending queue
 //! row, run `scripts/sync-upstream.sh` for it, run the upkeep, CLI drift and

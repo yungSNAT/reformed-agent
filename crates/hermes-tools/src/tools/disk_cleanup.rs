@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Rust-native disk cleanup for ephemeral Hermes files.
 //!
 //! This mirrors the bundled `plugins/disk-cleanup` behavior without loading

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Owner-only files and folders. On Unix that is mode 0600 or 0700; on
 //! Windows, where those modes mean nothing, it is a protected DACL that lets
 //! in only the current user, SYSTEM and Administrators (both can take any

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Session management (Requirement 7.3-7.6).
 //!
 //! Provides per-user and per-chat session tracking with configurable

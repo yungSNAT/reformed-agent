@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Slash command handler (Requirement 9.2).
 //!
 //! Defines and dispatches all supported `/` commands in the interactive

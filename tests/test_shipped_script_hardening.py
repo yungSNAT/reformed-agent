@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """Hardening in skill and plugin scripts that ship with the repository.
 
 Each module is loaded from its file. The host modules a plugin imports at the

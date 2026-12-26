@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Deterministic AWS Bedrock `toolUseId` sanitization and `toolUse`/`toolResult` pairing.
 
 use std::collections::HashMap;

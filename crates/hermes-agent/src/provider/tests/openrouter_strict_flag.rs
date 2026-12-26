@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[test]
 fn test_openrouter_request_keeps_strict_flag_so_replayed_tool_calls_are_nested() {
     let extra = serde_json::json!({"strict_api": true});
