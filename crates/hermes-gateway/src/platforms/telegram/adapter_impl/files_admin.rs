@@ -10,11 +10,9 @@ impl TelegramAdapter {
 
     /// The download address of a file. It holds the bot token, so keep it out of logs.
     pub(in super::super) fn file_url(&self, file_path: &str) -> Result<String, GatewayError> {
-        if file_path.is_empty()
-            || file_path.starts_with('/')
-            || file_path.chars().any(|ch| {
-                matches!(ch, '\\' | '?' | '#' | '%') || ch.is_control() || ch.is_whitespace()
-            })
+        if file_path
+            .chars()
+            .any(|ch| matches!(ch, '\\' | '?' | '#' | '%') || ch.is_control() || ch.is_whitespace())
             || file_path
                 .split('/')
                 .any(|seg| seg.is_empty() || seg == "." || seg == "..")

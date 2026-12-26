@@ -178,13 +178,6 @@ impl Style {
             Self::Struck => '~',
         }
     }
-
-    fn markdown_width(self) -> usize {
-        match self {
-            Self::Italic => 1,
-            Self::Bold | Self::Struck => 2,
-        }
-    }
 }
 
 /// What is already open around a piece of text. A style inside itself needs no second mark, and a
@@ -311,38 +304,48 @@ fn tokenize(text: &str, in_link: bool) -> (Vec<Token<'_>>, Vec<Run>) {
     let mut tokens = Vec::new();
     let mut runs = Vec::new();
     let mut ready = String::new();
-    let mut at = 0;
-    while let Some(c) = text[at..].chars().next() {
-        let rest = &text[at..];
-        // Each backslash is read on its own: the second one in `\\*` escapes the star.
-        let width = if c == '\\' { 1 } else { run_width(rest, c) };
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        let prev_len = rest.len();
         let image = c == '!' && rest[1..].starts_with('[');
-        let after = rest[width * c.len_utf8()..].chars().next();
         if let Some(escaped) = escaped_mark(rest) {
             push_escaped(&mut ready, escaped);
-            at += 2;
+            rest = &rest[2..];
         } else if let Some((code, len)) = code_span(rest) {
             ready.push('`');
             push_code(&mut ready, code);
             ready.push('`');
-            at += len;
+            rest = &rest[len..];
         } else if let Some((label, target, len)) =
             link(&rest[usize::from(image)..]).filter(|_| !in_link)
         {
             tokens.push(Token::Ready(std::mem::take(&mut ready)));
             tokens.push(Token::Link { label, target });
-            at += usize::from(image) + len;
-        } else if c == '*' || (c == '~' && width == 2) {
-            tokens.push(Token::Ready(std::mem::take(&mut ready)));
-            tokens.push(Token::Run(runs.len()));
-            runs.push(new_emphasis_run(text, at, c, width, after));
-            at += width;
-        } else {
-            for _ in 0..width {
-                push_escaped(&mut ready, c);
+            rest = &rest[usize::from(image)..][len..];
+        } else if matches!(c, '*' | '~' | '`') {
+            let width = run_width(rest, c);
+            if c == '*' || (c == '~' && width == 2) {
+                let after = rest[width..].chars().next();
+                tokens.push(Token::Ready(std::mem::take(&mut ready)));
+                tokens.push(Token::Run(runs.len()));
+                runs.push(new_emphasis_run(
+                    text,
+                    text.len() - prev_len,
+                    c,
+                    width,
+                    after,
+                ));
+            } else {
+                for _ in 0..width {
+                    push_escaped(&mut ready, c);
+                }
             }
-            at += width * c.len_utf8();
+            rest = &rest[width..];
+        } else {
+            push_escaped(&mut ready, c);
+            rest = &rest[c.len_utf8()..];
         }
+        assert_ne!(rest.len(), prev_len);
     }
     tokens.push(Token::Ready(ready));
     (tokens, runs)
@@ -360,15 +363,15 @@ fn pair_runs(runs: &mut [Run]) {
             };
             open.truncate(slot + 1);
             let opener = &mut earlier[open[slot]];
-            let style = match opener.left.min(closer.left) {
-                _ if closer.mark == '~' => Style::Struck,
-                1 => Style::Italic,
-                _ => Style::Bold,
+            let (style, width) = match opener.left.min(closer.left) {
+                _ if closer.mark == '~' => (Style::Struck, 2),
+                1 => (Style::Italic, 1),
+                _ => (Style::Bold, 2),
             };
             opener.opens.push(style);
             closer.closes.push(style);
-            opener.left -= style.markdown_width();
-            closer.left -= style.markdown_width();
+            opener.left -= width;
+            closer.left -= width;
             if opener.left == 0 {
                 open.pop();
             }
@@ -407,11 +410,13 @@ fn code_span(text: &str) -> Option<(&str, usize)> {
     if width == 0 {
         return None;
     }
-    let mut from = width;
-    loop {
-        let start = from + text[from..].find('`')?;
-        let ticks = run_width(&text[start..], '`');
+    let mut tail = &text[width..];
+    while let Some(rel) = tail.find('`') {
+        let after_open = &tail[rel..];
+        let ticks = run_width(after_open, '`');
+        assert_ne!(ticks, 0);
         if ticks == width {
+            let start = text.len() - after_open.len();
             let content = &text[width..start];
             // The spaces in `` `code` `` only keep the ticks apart.
             let content = content
@@ -421,8 +426,9 @@ fn code_span(text: &str) -> Option<(&str, usize)> {
                 .unwrap_or(content);
             return Some((content, start + width));
         }
-        from = start + ticks;
+        tail = &after_open[ticks..];
     }
+    None
 }
 
 /// The label and target of the link that `text` starts with, and the length of the whole link.

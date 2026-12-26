@@ -471,6 +471,8 @@ async fn invalid_images_and_svgs_are_rejected() {
             )]
         );
     }
+    assert_eq!(TELEGRAM_MEDIA_CACHE_MAX_BYTES, 536_870_912);
+    assert_eq!(TELEGRAM_MEDIA_CACHE_TTL_SECS, 604_800);
     assert!(!bot.home.path().join("cache/images").exists());
     assert!(!bot.home.path().join("cache/documents").exists());
 }
@@ -505,6 +507,8 @@ async fn trailing_whitespace_cannot_hide_svg_or_fake_image_extension() {
             ["[The user sent a document, but it could not be downloaded.]"]
         );
     }
+    assert_eq!(TELEGRAM_MEDIA_CACHE_MAX_BYTES, 536_870_912);
+    assert_eq!(TELEGRAM_MEDIA_CACHE_TTL_SECS, 604_800);
     assert!(!bot.home.path().join("cache/images").exists());
     assert!(!bot.home.path().join("cache/documents").exists());
 }

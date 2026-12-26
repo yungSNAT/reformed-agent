@@ -1138,6 +1138,7 @@ mod tests {
             .await
             .unwrap();
         assert!(invalid.is_none());
+        assert!(looks_like_image(b"nonempty", "image/x-custom"));
     }
 
     #[tokio::test]

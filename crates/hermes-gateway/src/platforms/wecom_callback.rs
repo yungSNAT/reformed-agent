@@ -954,6 +954,14 @@ mod tests {
             WeComCallbackAdapter::xml_tag("<A>a < <![CDATA[b]]></A>", "A").as_deref(),
             Some("a < b")
         );
+        assert_eq!(
+            WeComCallbackAdapter::xml_tag("<A>\n<![CDATA[keep ]]>\n</A>", "A").as_deref(),
+            Some("keep ")
+        );
+        assert_eq!(
+            WeComCallbackAdapter::xml_tag("<A>   </A>", "A").as_deref(),
+            Some("   ")
+        );
     }
 
     #[test]

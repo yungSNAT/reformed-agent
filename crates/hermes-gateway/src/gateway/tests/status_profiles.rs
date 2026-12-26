@@ -770,16 +770,30 @@ async fn gateway_discord_slash_requires_allowlist() {
         .await
         .expect("Discord reload");
     }
-    let sent_msgs = sent.lock().unwrap();
-    assert_eq!(sent_msgs.len(), 4);
-    assert_eq!(sent_msgs[1].0, "guild:1");
-    assert!(!sent_msgs[1].1.trim().is_empty());
+    {
+        let sent_msgs = sent.lock().unwrap();
+        assert_eq!(sent_msgs.len(), 4);
+        assert_eq!(sent_msgs[1].0, "guild:1");
+        assert!(!sent_msgs[1].1.trim().is_empty());
+        assert_eq!(
+            sent_msgs[2].1,
+            "MCP reload requested (generation 1). Nothing was reconnected: \
+             chats do not connect to MCP servers. Use the CLI for MCP tools."
+        );
+        assert!(sent_msgs[3].1.contains("Reloaded installed skill commands"));
+    }
+
+    let plain = IncomingMessage {
+        text: "hello".into(),
+        message_id: Some("m8".into()),
+        ..denied.clone()
+    };
+    assert!(gw.route_message(&plain).await.is_err());
     assert_eq!(
-        sent_msgs[2].1,
-        "MCP reload requested (generation 1). Nothing was reconnected: \
-         chats do not connect to MCP servers. Use the CLI for MCP tools."
+        gw.session_transcript_len("discord", "guild:1", "random_user")
+            .await,
+        1
     );
-    assert!(sent_msgs[3].1.contains("Reloaded installed skill commands"));
 }
 
 #[tokio::test]
