@@ -8720,7 +8720,7 @@
       "classification": "policy_only",
       "classification_path": "website/docs",
       "existing_coverage": "claimed_by_shared_diff_classification",
-      "local_blob": "0994bb261027c1fc6e49cc589088bd14144de234",
+      "local_blob": "487702d01b1318560ee51d4506f5f88ce21c2846",
       "necessity": "not_runtime_required",
       "owner": "sheawinkler",
       "path": "website/docs/guides/google-gemini.md",

@@ -1,3 +1,8 @@
+/// Default Gemini model selected by the interactive setup wizard.
+pub const GEMINI_SETUP_DEFAULT_MODEL: &str = "gemini:gemini-4-neon";
+/// Default Vertex AI model selected by the interactive setup wizard.
+pub const VERTEX_SETUP_DEFAULT_MODEL: &str = "vertex:google/gemini-helium";
+
 const CURATED_PROVIDER_MODELS: &[(&str, &[&str])] = &[
     (
         "openrouter",
@@ -298,18 +303,20 @@ const CURATED_PROVIDER_MODELS: &[(&str, &[&str])] = &[
     (
         "gemini",
         &[
-            "gemini-3.1-pro-preview",
-            "gemini-3-pro-preview",
+            "gemini-4-neon",
+            "gemini-helium",
             "gemini-3.5-flash",
+            "gemini-3.1-pro-preview",
             "gemini-3.1-flash-lite-preview",
         ],
     ),
     (
         "vertex",
         &[
+            "google/gemini-4-neon",
+            "google/gemini-helium",
+            "google/gemini-3.5-flash",
             "google/gemini-3.1-pro-preview",
-            "google/gemini-3-pro-preview",
-            "google/gemini-3-flash-preview",
             "google/gemini-3.1-flash-lite-preview",
             "google/gemini-2.5-pro",
             "google/gemini-2.5-flash",
@@ -325,10 +332,6 @@ const CURATED_PROVIDER_MODELS: &[(&str, &[&str])] = &[
     ),
     (
         "google",
-        &[
-            "gemini-3.1-pro-preview",
-            "gemini-3-pro-preview",
-            "gemini-3.5-flash",
-        ],
+        &["gemini-4-neon", "gemini-helium", "gemini-3.5-flash"],
     ),
 ];

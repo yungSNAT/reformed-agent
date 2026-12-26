@@ -1128,7 +1128,19 @@ mod tests {
     }
 
     #[test]
-    fn gemini_curated_models_expose_35_flash_for_api_key_and_oauth_pickers() {
+    fn gemini_curated_models_expose_supported_models_for_api_key_vertex_and_oauth() {
+        for provider in ["gemini", "google"] {
+            let models = provider_curated_models(provider);
+            assert_eq!(models.first().copied(), Some("gemini-4-neon"));
+            assert!(
+                models.contains(&"gemini-helium"),
+                "{provider} picker should include gemini-helium"
+            );
+        }
+        let vertex = provider_curated_models("vertex");
+        assert_eq!(vertex.first().copied(), Some("google/gemini-4-neon"));
+        assert!(vertex.contains(&"google/gemini-helium"));
+        assert!(!vertex.contains(&"google/gemini-3-flash-preview"));
         for provider in ["gemini", "google-gemini-cli"] {
             let models = provider_curated_models(provider);
             assert!(

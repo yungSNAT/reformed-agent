@@ -330,12 +330,12 @@ const SETUP_MODEL_OPTIONS: &[SetupModelOption] = &[
     },
     SetupModelOption {
         provider: "gemini",
-        model: "gemini:gemini-3.1-pro-preview",
+        model: hermes_cli::model_switch::GEMINI_SETUP_DEFAULT_MODEL,
         label: "Google AI Studio Gemini (API key)",
     },
     SetupModelOption {
         provider: "vertex",
-        model: "vertex:google/gemini-3-flash-preview",
+        model: hermes_cli::model_switch::VERTEX_SETUP_DEFAULT_MODEL,
         label: "Google Vertex AI (OAuth2 service account or ADC)",
     },
     SetupModelOption {

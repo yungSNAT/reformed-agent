@@ -928,7 +928,7 @@
             .find(|option| option.provider == "vertex")
             .expect("vertex setup option");
 
-        assert_eq!(vertex.model, "vertex:google/gemini-3-flash-preview");
+        assert_eq!(vertex.model, "vertex:google/gemini-helium");
         assert_eq!(setup_provider_display("vertex"), "Google Vertex AI");
         assert!(!setup_provider_requires_api_key("vertex"));
         assert_eq!(setup_provider_default_base_url("vertex"), None);
@@ -938,9 +938,30 @@
         );
         assert_eq!(provider_env_var("google-vertex"), None);
         let curated = hermes_cli::model_switch::provider_curated_models("vertex-ai");
-        assert!(curated.contains(&"google/gemini-3-flash-preview"));
+        assert!(curated.contains(&"google/gemini-4-neon"));
+        assert!(curated.contains(&"google/gemini-helium"));
+        assert!(!curated.contains(&"google/gemini-3-flash-preview"));
         assert!(curated.contains(&"google/gemini-2.5-pro"));
         assert!(provider_picker_description("vertex").contains("OAuth2 service account or ADC"));
+    }
+
+    #[test]
+    fn setup_gemini_defaults_to_supported_neon_on_openai_endpoint() {
+        let providers = setup_provider_defaults();
+        let gemini = providers
+            .iter()
+            .find(|option| option.provider == "gemini")
+            .expect("gemini setup option");
+
+        assert_eq!(gemini.model, "gemini:gemini-4-neon");
+        assert_eq!(
+            setup_provider_default_base_url("gemini"),
+            Some(provider_profiles::GEMINI_OPENAI_BASE_URL)
+        );
+        let curated = hermes_cli::model_switch::provider_curated_models("gemini");
+        assert_eq!(curated.first().copied(), Some("gemini-4-neon"));
+        assert!(curated.contains(&"gemini-helium"));
+        assert!(!curated.contains(&"gemini-3-flash-preview"));
     }
 
     #[test]
