@@ -59,6 +59,30 @@ fn cleanup_disables_direct_commands_but_never_edits_heredoc_text() {
         turn_off_openclaw(parameter),
         (parameter.to_owned(), vec![2])
     );
+    for prefix in [
+        "# documentation <<END\n",
+        "printf '<<quoted'\n",
+        "cat <<< input\n",
+        "echo $((1<<2))\n",
+        "cat <<EOF\nexample\nEOF\n",
+        "cat <<-'END'\ndata\n\tEND\n",
+    ] {
+        let script = format!("{prefix}openclaw start\n");
+        assert_eq!(
+            turn_off_openclaw(&script),
+            (format!("{prefix}: # openclaw start\n"), vec![])
+        );
+    }
+    let script = "cat <<EOF # ((text\nopenclaw start\nEOF\nopenclaw stop\n";
+    assert_eq!(
+        turn_off_openclaw(script),
+        (
+            script.replace("openclaw stop", ": # openclaw stop"),
+            vec![2]
+        )
+    );
+    let script = "cat <<'END OF TEXT'\nEND\nopenclaw start\nEND OF TEXT\n";
+    assert_eq!(turn_off_openclaw(script), (script.to_owned(), vec![3]));
 }
 
 #[test]
@@ -81,6 +105,11 @@ fn cleanup_keeps_the_source_until_shell_edits_succeed() {
     let source = home.path().join("old");
     std::fs::create_dir(&source).unwrap();
     let config = home.path().join(".bashrc");
+    assert_eq!(
+        save_shell_file(&config, "do not recreate").unwrap_err(),
+        "file disappeared before backup"
+    );
+    assert!(!config.exists());
     let cleanup = || super::super::finish_claw_cleanup(&source, std::slice::from_ref(&config));
     assert!(cleanup().is_err());
     assert!(source.is_dir());

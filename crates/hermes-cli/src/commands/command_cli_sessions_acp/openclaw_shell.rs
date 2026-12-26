@@ -25,10 +25,18 @@ pub(super) fn find_openclaw_shell_refs(homes: &[PathBuf]) -> Vec<PathBuf> {
 fn shell_lines(text: &str) -> impl Iterator<Item = (&str, bool)> {
     let mut quote = None;
     // A here-document can contain arbitrary command-looking text. Leave it for manual review.
-    let mut heredoc = false;
+    let mut heredoc = None;
     text.split_inclusive('\n').map(move |line| {
-        if heredoc || line.contains("<<") {
-            heredoc = true;
+        if let Some((end, tabs)) = heredoc {
+            let body = line.trim_end_matches(['\n', '\r']);
+            let body = if tabs {
+                body.trim_start_matches('\t')
+            } else {
+                body
+            };
+            if Some(body) == end {
+                heredoc = None;
+            }
             return (line, true);
         }
         let inside = quote.is_some();
@@ -37,6 +45,28 @@ fn shell_lines(text: &str) -> impl Iterator<Item = (&str, bool)> {
         while let Some(ch) = chars.next() {
             match ch {
                 '#' if word_start && quote.is_none() => break,
+                '<' if quote.is_none() && chars.as_str().starts_with('<') => {
+                    chars.next();
+                    let tail = chars.as_str();
+                    if tail.starts_with('<') {
+                        chars.next();
+                    } else if !(line[..line.len() - tail.len()].contains("((")
+                        && tail.contains("))"))
+                    {
+                        let marker = tail.strip_prefix('-').unwrap_or(tail).trim_start();
+                        let word = marker.split_whitespace().next().unwrap_or("");
+                        // An ambiguous terminator or a second here-document needs manual review.
+                        let end = match word.chars().next() {
+                            Some(q @ ('\'' | '"')) => word[1..].strip_suffix(q),
+                            _ => Some(word),
+                        };
+                        heredoc = Some((
+                            end.filter(|_| !marker.contains("<<")),
+                            tail.starts_with('-'),
+                        ));
+                        return (line, true);
+                    }
+                }
                 '\\' if quote != Some('\'') => {
                     chars.next();
                 }
@@ -107,9 +137,14 @@ fn clean_file(path: &Path) -> Result<(Option<PathBuf>, Vec<usize>), String> {
     if cleaned == text {
         return Ok((None, left));
     }
+    let copy = save_shell_file(path, &cleaned)?;
+    Ok((Some(copy), left))
+}
+
+fn save_shell_file(path: &Path, cleaned: &str) -> Result<PathBuf, String> {
     let copy = crate::agent_import::back_up(path)?.ok_or("file disappeared before backup")?;
     hermes_config::atomic_write_bytes(path, cleaned.as_bytes()).map_err(|err| err.to_string())?;
-    Ok((Some(copy), left))
+    Ok(copy)
 }
 
 pub(super) fn clean_openclaw_shell_refs(

@@ -45,13 +45,18 @@ fn visit_backup_entries<R: std::io::Read>(
     Ok(())
 }
 
+struct DatabaseMember {
+    name: PathBuf,
+    is_database: bool,
+}
+
 /// Copy only the compressed bytes read during preflight. A concurrent edit
 /// to the input cannot change the second pass or invalidate its budget. Also
-/// gives the names of the databases it holds.
+/// identifies databases and possible recovery files.
 fn checked_backup(
     archive: tar::Archive<BackupReader>,
     limits: RestoreLimits,
-) -> Result<(tar::Archive<BackupReader>, Vec<PathBuf>), hermes_core::AgentError> {
+) -> Result<(tar::Archive<BackupReader>, Vec<DatabaseMember>), hermes_core::AgentError> {
     use std::io::{Read, Seek, Write};
 
     fn with_context<T>(step: &str, result: std::io::Result<T>) -> std::io::Result<T> {
@@ -79,25 +84,26 @@ fn checked_backup(
         copy: &mut copy,
     };
     let mut check = tar::Archive::new(flate2::read::GzDecoder::new(reader));
-    let mut databases = Vec::new();
+    let mut members = Vec::new();
     // Decode every name before the first write, including names Windows cannot represent.
     visit_backup_entries(&mut check, limits, |mut entry| {
         let name = entry.path().map_err(archive_io_err)?.into_owned();
-        if entry.header().entry_type().is_file()
-            && is_database(&mut entry).map_err(archive_io_err)?
-        {
-            databases.push(name);
+        if entry.header().entry_type().is_file() {
+            let is_database = is_database(&mut entry).map_err(archive_io_err)?;
+            if is_database || live_files::side_file_owner(&name)?.is_some() {
+                members.push(DatabaseMember { name, is_database });
+            }
         }
         Ok(())
     })?;
     drop(check);
     with_context("Rewind backup snapshot", copy.rewind())?;
-    Ok((tar::Archive::new(BackupReader::new(copy)), databases))
+    Ok((tar::Archive::new(BackupReader::new(copy)), members))
 }
 
 /// Readies the database each of `members` replaces, before anything is written.
 fn settle_replaced_databases(
-    members: &[PathBuf],
+    members: &[DatabaseMember],
     hermes_dir: &Path,
     external_roots: &ExternalRestoreRoots,
 ) -> Result<(), hermes_core::AgentError> {
@@ -105,12 +111,36 @@ fn settle_replaced_databases(
     else {
         return Ok(());
     };
-    for parsed in members.iter().filter_map(|name| parse_archive_member(name)) {
-        let plan = resolve_parsed_member_plan(&parsed, &hermes_resolved, external_roots, false)
-            .map_err(create_dir_err)?;
-        if let Some(plan) = plan {
-            settle_database(&plan.target)?;
+    let mut targets = HashSet::new();
+    let mut log_owners = Vec::new();
+    for member in members {
+        let Some(parsed) = parse_archive_member(&member.name) else {
+            continue;
+        };
+        if let Some(plan) =
+            resolve_parsed_member_plan(&parsed, &hermes_resolved, external_roots, false)
+                .map_err(create_dir_err)?
+        {
+            if let Some((db, _)) = live_files::side_file_owner(&plan.target)? {
+                log_owners.push(db.to_owned());
+            }
+            if member.is_database {
+                targets.insert(plan.target);
+            }
         }
+    }
+    // Older archives can contain a database and its log. Never apply a log by itself
+    // to a database that belongs to the destination.
+    for db in log_owners {
+        if !targets.contains(&db) && live_files::is_database_file(&db)? {
+            return Err(hermes_core::AgentError::Config(format!(
+                "Cannot restore a log for {} without its database. Nothing was restored.",
+                db.display()
+            )));
+        }
+    }
+    for target in targets {
+        settle_database(&target)?;
     }
     Ok(())
 }

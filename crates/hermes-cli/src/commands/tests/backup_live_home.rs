@@ -112,7 +112,9 @@ async fn a_backup_holds_the_rows_open_databases_keep_in_their_logs() {
         assert!(entries.iter().any(|entry| entry == kept), "{entries:?}");
     }
     let left_out = |entry: &&String| {
-        [".db-wal", ".db-shm"].iter().any(|end| entry.ends_with(end))
+        [".db-wal", ".db-shm"]
+            .iter()
+            .any(|end| entry.ends_with(end))
             || run_files.iter().any(|name| entry.ends_with(name))
     };
     assert_eq!(entries.iter().find(left_out), None);
@@ -189,6 +191,47 @@ async fn backup_preserves_the_previous_archive_if_a_database_cannot_be_copied() 
 }
 
 #[tokio::test]
+async fn an_orphan_database_log_cannot_overwrite_a_destination_log() {
+    if !entered("an_orphan_database_log_cannot_overwrite_a_destination_log") {
+        return;
+    }
+    let home = hermes_config::hermes_home();
+    let db = home.join("sessions.db");
+    let wal = beside(&db, "-wal");
+    stopped_mid_write(&db, "orphan");
+    let log = std::fs::read(&wal).unwrap();
+    std::fs::remove_file(&db).unwrap();
+    let error = handle_cli_backup(Some(archive_path().to_string_lossy().into_owned()))
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("no matching database"),
+        "{error}"
+    );
+    assert_eq!(std::fs::read(&wal).unwrap(), log);
+    std::fs::remove_file(&wal).unwrap();
+
+    let live = open_live_db(&db, "keep");
+    let before = std::fs::read(&wal).unwrap();
+    write_archive(&[("hermes/sessions.db-wal", &log)]);
+    let error = import().await.unwrap_err();
+    assert!(
+        error.to_string().contains("without its database"),
+        "{error}"
+    );
+    assert_eq!(std::fs::read(&wal).unwrap(), before);
+    drop(live);
+    assert_eq!(notes(&db), ["keep"]);
+
+    std::fs::write(home.join("minutes"), b"plain text").unwrap();
+    // Entries without an archive root are ignored in both passes.
+    write_archive(&[("sessions.db-wal", &log), ("hermes/minutes-wal", b"notes")]);
+    import().await.unwrap();
+    assert!(!wal.exists());
+    assert_eq!(std::fs::read(home.join("minutes-wal")).unwrap(), b"notes");
+}
+
+#[tokio::test]
 async fn an_import_replays_no_log_left_beside_the_database_it_replaces() {
     if !entered("an_import_replays_no_log_left_beside_the_database_it_replaces") {
         return;
@@ -227,7 +270,10 @@ async fn an_import_changes_nothing_whilst_a_database_it_replaces_is_open() {
     std::fs::write(home.join("config.yaml"), "model: live\n").unwrap();
     std::fs::remove_file(&db).unwrap();
     let live = open_live_db(&db, "live");
-    let refused = import().await.expect_err("the database is open").to_string();
+    let refused = import()
+        .await
+        .expect_err("the database is open")
+        .to_string();
     assert!(refused.contains("sessions.db is open"), "{refused}");
     assert_eq!(
         std::fs::read_to_string(home.join("config.yaml")).unwrap(),
@@ -297,9 +343,7 @@ async fn an_import_of_an_earlier_archive_keeps_its_log_and_leaves_out_run_files(
 
     assert_eq!(notes(&home.join("sessions.db")), ["logged"]);
     assert!(!home.join("gateway.pid").exists());
-    assert!(!home
-        .join("profiles/work/interactive.session.lock")
-        .exists());
+    assert!(!home.join("profiles/work/interactive.session.lock").exists());
 }
 
 #[tokio::test]
@@ -314,7 +358,10 @@ async fn an_import_that_stops_part_way_says_what_it_already_restored() {
         ("hermes/notes.md", b"blocked by a folder\n"),
     ]);
 
-    let stopped = import().await.expect_err("a folder is in the way").to_string();
+    let stopped = import()
+        .await
+        .expect_err("a folder is in the way")
+        .to_string();
 
     assert!(
         stopped.contains("1 file(s) were already restored"),

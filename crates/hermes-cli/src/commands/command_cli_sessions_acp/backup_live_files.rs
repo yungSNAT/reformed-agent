@@ -45,23 +45,49 @@ pub(super) fn is_database(mut content: impl Read) -> io::Result<bool> {
     }
 }
 
-/// Whether `path` is a file SQLite keeps beside a database, which a copy of that database
-/// already takes in.
-fn is_side_file(path: &Path) -> io::Result<bool> {
-    let Some(base) = SIDE_SUFFIXES.iter().find_map(|suffix| {
-        path.as_os_str()
-            .as_encoded_bytes()
+/// Strip only an exact SQLite suffix, without changing the native filename.
+pub(super) fn side_file_owner(path: &Path) -> io::Result<Option<(&Path, &'static str)>> {
+    let bytes = path.as_os_str().as_encoded_bytes();
+    let Some((base, suffix)) = SIDE_SUFFIXES.into_iter().find_map(|suffix| {
+        bytes
             .strip_suffix(suffix.as_bytes())
+            .map(|base| (base, suffix))
     }) else {
+        return Ok(None);
+    };
+    let name = std::str::from_utf8(base);
+    #[cfg(unix)]
+    if name.is_err() {
+        use std::os::unix::ffi::OsStrExt;
+        return Ok(Some((Path::new(OsStr::from_bytes(base)), suffix)));
+    }
+    Ok(Some((Path::new(name.map_err(io::Error::other)?), suffix)))
+}
+
+pub(super) fn is_database_file(path: &Path) -> io::Result<bool> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => is_database(File::open(path)?),
+        Ok(_) => Ok(false),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
+/// An orphan log must not travel to a different database as an ordinary file.
+fn is_side_file(path: &Path) -> io::Result<bool> {
+    let Some((file, suffix)) = side_file_owner(path)? else {
         return Ok(false);
     };
-    #[cfg(unix)]
-    let file = Path::new(<OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(base));
-    #[cfg(not(unix))]
-    let file = Path::new(std::str::from_utf8(base).map_err(io::Error::other)?);
-    if !std::fs::symlink_metadata(file).is_ok_and(|m| m.is_file())
-        || !is_database(File::open(file)?)?
-    {
+    if !is_database_file(file)? {
+        let meta = std::fs::symlink_metadata(path)?;
+        if meta.is_file()
+            && meta.len() >= 8
+            && recovery_header(path.as_os_str(), suffix, meta.len())?
+        {
+            return Err(io::Error::other(format!(
+                "Recovery file {path:?} has no matching database. Preserve it before retrying."
+            )));
+        }
         return Ok(false);
     }
     check_side_files(file)?;
@@ -260,7 +286,7 @@ pub(super) fn settle_database(target: &Path) -> Result<(), AgentError> {
     if !check_side_files(target)? {
         return Ok(());
     }
-    if target.is_file() && is_database(File::open(target)?)? {
+    if is_database_file(target)? {
         // The last connection to close folds the log in and removes it.
         let _ = Connection::open_with_flags(target, OpenFlags::SQLITE_OPEN_READ_WRITE)
             .and_then(|db| db.query_row("SELECT count(*) FROM sqlite_schema", [], |_| Ok(())));
@@ -278,6 +304,33 @@ pub(super) fn settle_database(target: &Path) -> Result<(), AgentError> {
 #[cfg(test)]
 mod backup_live_file_tests {
     use super::*;
+
+    #[test]
+    fn a_directory_is_not_a_gateway_pid_file() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir(home.path().join("gateway.pid")).unwrap();
+        assert!(!gateway_owns(home.path()));
+        assert!(!is_database_file(home.path()).unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_gateway_marker_that_cannot_be_inspected_blocks_import() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("file");
+        std::fs::write(&home, b"").unwrap();
+        assert_eq!(
+            std::fs::symlink_metadata(home.join("gateway.pid"))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::NotADirectory
+        );
+        assert!(gateway_owns(&home));
+        assert_eq!(
+            is_database_file(&home.join("data")).unwrap_err().kind(),
+            io::ErrorKind::NotADirectory
+        );
+    }
 
     #[test]
     fn an_inactive_persistent_journal_does_not_block_backup_or_restore() {
