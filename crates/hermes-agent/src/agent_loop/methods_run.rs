@@ -14,7 +14,7 @@ impl AgentLoop {
             return;
         };
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        let context_length = get_model_context_length(&self.config.model);
+        let context_length = self.resolve_effective_context_length().await;
         let expand = |text: String| {
             let cwd = cwd.clone();
             async move {
@@ -47,6 +47,37 @@ impl AgentLoop {
         } else if let Some(expanded) = expand(content).await {
             msg.content = Some(expanded);
         }
+    }
+
+    /// Resolve the active model's context length, probing any configured local
+    /// inference endpoint before falling back to the static lookup table.
+    async fn resolve_effective_context_length(&self) -> u64 {
+        let provider_key = self
+            .config
+            .provider
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| self.config.model.split_once(':').map(|(p, _)| p.trim()));
+        let endpoint = provider_key.and_then(|key| {
+            self.config.runtime_providers.get(key).or_else(|| {
+                self.config
+                    .runtime_providers
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(key))
+                    .map(|(_, v)| v)
+            })
+        });
+        let Some(base_url) = endpoint.and_then(|cfg| cfg.base_url.as_deref()) else {
+            return get_model_context_length(&self.config.model);
+        };
+        let api_key = endpoint.and_then(|cfg| cfg.api_key.as_deref());
+        hermes_intelligence::resolve_context_length_for_endpoint(
+            &self.config.model,
+            Some(base_url),
+            api_key,
+        )
+        .await
     }
 
     /// Run the agent loop (non-streaming).
@@ -91,6 +122,73 @@ impl AgentLoop {
                 ..AgentResult::default()
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod local_probe_methods_run_tests {
+    use super::*;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn resolve_effective_context_length_probes_configured_local_runtime_provider() {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind local mock llama.cpp server");
+        let addr = listener.local_addr().expect("mock local_addr");
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("accept probe");
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).await.unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+            }
+            let body = r#"{"n_ctx": 12288, "model_alias": "unknown-gguf"}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = reader.get_mut().write_all(resp.as_bytes()).await;
+        });
+
+        let mut cfg = AgentConfig {
+            model: "LLAMA-CPP:unknown-gguf".to_string(),
+            provider: None,
+            ..AgentConfig::default()
+        };
+        cfg.runtime_providers.insert(
+            "llama-cpp".to_string(),
+            RuntimeProviderConfig {
+                base_url: Some(format!("http://{addr}/v1")),
+                api_key: Some("local-no-key".to_string()),
+                ..RuntimeProviderConfig::default()
+            },
+        );
+        let provider = crate::provider::OpenAiProvider::new("unused-key");
+        let agent = AgentLoop::new(cfg, Default::default(), std::sync::Arc::new(provider));
+
+        assert_eq!(agent.resolve_effective_context_length().await, 12_288);
+        let _ = server.await;
+
+        // Without a configured base_url, falls back to the static lookup table.
+        let static_cfg = AgentConfig {
+            model: "unknown-static-model".to_string(),
+            provider: Some("llama-cpp".to_string()),
+            ..AgentConfig::default()
+        };
+        let static_agent = AgentLoop::new(
+            static_cfg,
+            Default::default(),
+            std::sync::Arc::new(crate::provider::OpenAiProvider::new("unused-key")),
+        );
+        assert_eq!(
+            static_agent.resolve_effective_context_length().await,
+            get_model_context_length("unknown-static-model")
+        );
     }
 }
 
