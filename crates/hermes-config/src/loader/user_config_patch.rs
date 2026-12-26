@@ -130,18 +130,8 @@ fn apply_user_config_patch_dotted(
             proxy.socks_proxy = Some(value.to_string());
         }
         ["security", "allow_private_urls"] => {
-            let normalized = value.trim().to_ascii_lowercase();
-            let parsed = match normalized.as_str() {
-                "1" | "true" | "yes" | "on" => true,
-                "0" | "false" | "no" | "off" => false,
-                _ => {
-                    return Err(ConfigError::ValidationError(format!(
-                        "security.allow_private_urls must be a boolean: {}",
-                        value
-                    )));
-                }
-            };
-            config.security.allow_private_urls = parsed;
+            config.security.allow_private_urls =
+                parse_config_bool("security.allow_private_urls", value)?;
         }
         ["web", "backend"] => {
             config.web.backend = value.trim().to_string();
@@ -181,18 +171,7 @@ fn apply_user_config_patch_dotted(
                 parse_config_bool("display.friendly_tool_labels", value)?;
         }
         ["sessions", "auto_prune"] => {
-            let normalized = value.trim().to_ascii_lowercase();
-            let parsed = match normalized.as_str() {
-                "1" | "true" | "yes" | "on" => true,
-                "0" | "false" | "no" | "off" => false,
-                _ => {
-                    return Err(ConfigError::ValidationError(format!(
-                        "sessions.auto_prune must be a boolean: {}",
-                        value
-                    )));
-                }
-            };
-            config.sessions.auto_prune = parsed;
+            config.sessions.auto_prune = parse_config_bool("sessions.auto_prune", value)?;
         }
         ["sessions", "retention_days"] => {
             config.sessions.retention_days = value.parse().map_err(|_| {
@@ -203,18 +182,8 @@ fn apply_user_config_patch_dotted(
             })?;
         }
         ["sessions", "vacuum_after_prune"] => {
-            let normalized = value.trim().to_ascii_lowercase();
-            let parsed = match normalized.as_str() {
-                "1" | "true" | "yes" | "on" => true,
-                "0" | "false" | "no" | "off" => false,
-                _ => {
-                    return Err(ConfigError::ValidationError(format!(
-                        "sessions.vacuum_after_prune must be a boolean: {}",
-                        value
-                    )));
-                }
-            };
-            config.sessions.vacuum_after_prune = parsed;
+            config.sessions.vacuum_after_prune =
+                parse_config_bool("sessions.vacuum_after_prune", value)?;
         }
         ["sessions", "min_interval_hours"] => {
             config.sessions.min_interval_hours = value.parse().map_err(|_| {
@@ -263,10 +232,7 @@ fn apply_user_config_patch_dotted(
             })?);
         }
         ["auxiliary", task, field] => {
-            let entry = config
-                .auxiliary
-                .entry((*task).to_string())
-                .or_default();
+            let entry = config.auxiliary.entry((*task).to_string()).or_default();
             match *field {
                 "provider" => entry.provider = value.to_string(),
                 "model" => entry.model = value.to_string(),
@@ -412,35 +378,24 @@ fn apply_user_config_patch_dotted(
     Ok(())
 }
 
+fn display_optional_text(value: Option<&str>) -> String {
+    value
+        .filter(|s| !s.is_empty())
+        .unwrap_or("(not set)")
+        .to_owned()
+}
+
 /// Display a single config field for `hermes config get` (same keys as [`apply_user_config_patch`]).
 pub fn user_config_field_display(config: &GatewayConfig, key: &str) -> Result<String, ConfigError> {
     if !key.contains('.') {
         return Ok(match key {
-            "model" => config
-                .model
-                .as_deref()
-                .filter(|s| !s.is_empty())
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| "(not set)".to_string()),
-            "personality" => config
-                .personality
-                .as_deref()
-                .filter(|s| !s.is_empty())
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| "(not set)".to_string()),
+            "model" => display_optional_text(config.model.as_deref()),
+            "personality" => display_optional_text(config.personality.as_deref()),
             "max_turns" => config.max_turns.to_string(),
-            "system_prompt" => config
-                .system_prompt
-                .as_deref()
-                .filter(|s| !s.is_empty())
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| "(not set)".to_string()),
-            "prefill_messages_file" => config
-                .prefill_messages_file
-                .as_deref()
-                .filter(|s| !s.is_empty())
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| "(not set)".to_string()),
+            "system_prompt" => display_optional_text(config.system_prompt.as_deref()),
+            "prefill_messages_file" => {
+                display_optional_text(config.prefill_messages_file.as_deref())
+            }
             other => {
                 return Err(ConfigError::NotFound(format!(
                     "unknown config key: {} (supported: {})",
@@ -454,20 +409,12 @@ pub fn user_config_field_display(config: &GatewayConfig, key: &str) -> Result<St
     match parts.as_slice() {
         ["budget", "max_result_size_chars"] => Ok(config.budget.max_result_size_chars.to_string()),
         ["budget", "max_aggregate_chars"] => Ok(config.budget.max_aggregate_chars.to_string()),
-        ["proxy", "http"] | ["proxy", "http_proxy"] => Ok(config
-            .proxy
-            .as_ref()
-            .and_then(|p| p.http_proxy.as_deref())
-            .filter(|s| !s.is_empty())
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| "(not set)".to_string())),
-        ["proxy", "socks"] | ["proxy", "socks_proxy"] => Ok(config
-            .proxy
-            .as_ref()
-            .and_then(|p| p.socks_proxy.as_deref())
-            .filter(|s| !s.is_empty())
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| "(not set)".to_string())),
+        ["proxy", "http"] | ["proxy", "http_proxy"] => Ok(display_optional_text(
+            config.proxy.as_ref().and_then(|p| p.http_proxy.as_deref()),
+        )),
+        ["proxy", "socks"] | ["proxy", "socks_proxy"] => Ok(display_optional_text(
+            config.proxy.as_ref().and_then(|p| p.socks_proxy.as_deref()),
+        )),
         ["web", "backend"] => Ok(if config.web.backend.trim().is_empty() {
             "(not set)".to_string()
         } else {
@@ -518,27 +465,13 @@ pub fn user_config_field_display(config: &GatewayConfig, key: &str) -> Result<St
         ["agent", "preflight_context_compress"] | ["agent", "preflightContextCompress"] => {
             Ok(config.agent.preflight_context_compress.to_string())
         }
-        ["delegation", "model"] => Ok(config
-            .delegation
-            .model
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| "(not set)".to_string())),
-        ["delegation", "provider"] => Ok(config
-            .delegation
-            .provider
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| "(not set)".to_string())),
-        ["delegation", "base_url"] => Ok(config
-            .delegation
-            .base_url
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| "(not set)".to_string())),
+        ["delegation", "model"] => Ok(display_optional_text(config.delegation.model.as_deref())),
+        ["delegation", "provider"] => {
+            Ok(display_optional_text(config.delegation.provider.as_deref()))
+        }
+        ["delegation", "base_url"] => {
+            Ok(display_optional_text(config.delegation.base_url.as_deref()))
+        }
         ["delegation", "api_key"] => Ok(config
             .delegation
             .api_key
@@ -562,20 +495,18 @@ pub fn user_config_field_display(config: &GatewayConfig, key: &str) -> Result<St
                 None => "(not set)".to_string(),
             },
         ),
-        ["llm", provider, "base_url"] => Ok(config
-            .llm_providers
-            .get(*provider)
-            .and_then(|c| c.base_url.as_deref())
-            .filter(|s| !s.is_empty())
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| "(not set)".to_string())),
-        ["llm", provider, "model"] => Ok(config
-            .llm_providers
-            .get(*provider)
-            .and_then(|c| c.model.as_deref())
-            .filter(|s| !s.is_empty())
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| "(not set)".to_string())),
+        ["llm", provider, "base_url"] => Ok(display_optional_text(
+            config
+                .llm_providers
+                .get(*provider)
+                .and_then(|c| c.base_url.as_deref()),
+        )),
+        ["llm", provider, "model"] => Ok(display_optional_text(
+            config
+                .llm_providers
+                .get(*provider)
+                .and_then(|c| c.model.as_deref()),
+        )),
         ["llm", provider, "models"] => Ok(config
             .llm_providers
             .get(*provider)
@@ -587,26 +518,24 @@ pub fn user_config_field_display(config: &GatewayConfig, key: &str) -> Result<St
             .get(*provider)
             .map(|c| c.discover_models.to_string())
             .unwrap_or_else(|| "(not set)".to_string())),
-        ["llm", provider, "api_mode"] => Ok(config
-            .llm_providers
-            .get(*provider)
-            .and_then(|c| c.api_mode.as_deref())
-            .filter(|s| !s.is_empty())
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| "(not set)".to_string())),
+        ["llm", provider, "api_mode"] => Ok(display_optional_text(
+            config
+                .llm_providers
+                .get(*provider)
+                .and_then(|c| c.api_mode.as_deref()),
+        )),
         ["llm", provider, "max_tokens"] | ["llm", provider, "max_output_tokens"] => Ok(config
             .llm_providers
             .get(*provider)
             .and_then(|c| c.max_tokens)
             .map(|value| value.to_string())
             .unwrap_or_else(|| "(not set)".to_string())),
-        ["llm", provider, "command"] => Ok(config
-            .llm_providers
-            .get(*provider)
-            .and_then(|c| c.command.as_deref())
-            .filter(|s| !s.is_empty())
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| "(not set)".to_string())),
+        ["llm", provider, "command"] => Ok(display_optional_text(
+            config
+                .llm_providers
+                .get(*provider)
+                .and_then(|c| c.command.as_deref()),
+        )),
         ["llm", provider, "args"] => Ok(config
             .llm_providers
             .get(*provider)
@@ -619,20 +548,18 @@ pub fn user_config_field_display(config: &GatewayConfig, key: &str) -> Result<St
             .and_then(|c| c.request_timeout_seconds)
             .map(|value| value.to_string())
             .unwrap_or_else(|| "(not set)".to_string())),
-        ["llm", provider, "oauth_token_url"] => Ok(config
-            .llm_providers
-            .get(*provider)
-            .and_then(|c| c.oauth_token_url.as_deref())
-            .filter(|s| !s.is_empty())
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| "(not set)".to_string())),
-        ["llm", provider, "oauth_client_id"] => Ok(config
-            .llm_providers
-            .get(*provider)
-            .and_then(|c| c.oauth_client_id.as_deref())
-            .filter(|s| !s.is_empty())
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| "(not set)".to_string())),
+        ["llm", provider, "oauth_token_url"] => Ok(display_optional_text(
+            config
+                .llm_providers
+                .get(*provider)
+                .and_then(|c| c.oauth_token_url.as_deref()),
+        )),
+        ["llm", provider, "oauth_client_id"] => Ok(display_optional_text(
+            config
+                .llm_providers
+                .get(*provider)
+                .and_then(|c| c.oauth_client_id.as_deref()),
+        )),
         ["auxiliary", task, "provider"] => Ok(config
             .auxiliary
             .get(*task)
