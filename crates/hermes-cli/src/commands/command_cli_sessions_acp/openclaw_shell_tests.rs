@@ -25,6 +25,12 @@ fn backups(home: &Path) -> Vec<PathBuf> {
 }
 
 #[test]
+fn cleanup_leaves_a_shared_search_path_for_manual_review() {
+    let original = "export PATH=\"$HOME/.openclaw/bin:$HOME/bin:$PATH\"\n";
+    assert_eq!(turn_off_openclaw(original), (original.to_owned(), vec![1]));
+}
+
+#[test]
 fn cleaning_keeps_blocks_and_line_endings_and_a_copy_of_the_original() {
     for (name, ending) in [(".bashrc", "\n"), (".zshrc", "\r\n")] {
         let home = tempfile::tempdir().unwrap();

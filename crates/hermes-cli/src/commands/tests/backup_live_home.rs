@@ -129,6 +129,36 @@ async fn a_backup_holds_the_rows_open_databases_keep_in_their_logs() {
 }
 
 #[tokio::test]
+async fn backup_preserves_the_previous_archive_if_a_database_cannot_be_copied() {
+    if !entered("backup_preserves_the_previous_archive_if_a_database_cannot_be_copied") {
+        return;
+    }
+    let home = hermes_config::hermes_home();
+    std::fs::create_dir_all(&home).unwrap();
+    let nested = home.join("nested.tar.gz");
+    let result = handle_cli_backup(Some(nested.to_string_lossy().into_owned())).await;
+    assert!(result.unwrap_err().to_string().contains("outside"));
+    assert!(!nested.exists());
+
+    let config = home.join("config.yaml");
+    std::fs::write(&config, "original").unwrap();
+    back_up().await;
+    let previous = std::fs::read(archive_path()).unwrap();
+    let db = home.join("broken.db");
+    let mut invalid = [0; 4096];
+    invalid[..16].copy_from_slice(b"SQLite format 3\0");
+    std::fs::write(&db, invalid).unwrap();
+    let result = handle_cli_backup(Some(archive_path().to_string_lossy().into_owned())).await;
+    assert!(result.unwrap_err().to_string().contains("broken.db"));
+    assert_eq!(std::fs::read(archive_path()).unwrap(), previous);
+
+    std::fs::remove_file(db).unwrap();
+    std::fs::write(config, "updated").unwrap();
+    back_up().await;
+    assert_ne!(std::fs::read(archive_path()).unwrap(), previous);
+}
+
+#[tokio::test]
 async fn an_import_replays_no_log_left_beside_the_database_it_replaces() {
     if !entered("an_import_replays_no_log_left_beside_the_database_it_replaces") {
         return;

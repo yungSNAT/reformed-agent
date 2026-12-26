@@ -36,6 +36,7 @@ fn stands_alone(previous: &str, line: &str) -> bool {
     let continues = |line: &str| line.ends_with(['\\', '|', '&']);
     let command = line.split_whitespace().next().unwrap_or_default();
     WHOLE_LINE_COMMANDS.contains(&command)
+        && !line.contains("PATH=")
         && !line.contains(';')
         && !line.contains("<<")
         && !continues(line)

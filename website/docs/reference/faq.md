@@ -801,7 +801,9 @@ rsync -av --exclude='hermes-agent' ~/.hermes/ newmachine:~/.hermes/
 ```
 
 :::tip
-The backup takes a separate snapshot of each SQLite database. Stop writers first if the files must all reflect the same point in time. The restore skips runtime files such as `gateway.pid` and `cron.pid`. An import can replace files before an error occurs, so back up the destination first.
+The backup takes a separate snapshot of each SQLite database. Stop writers first if the files must all reflect the same point in time. If a snapshot fails, the previous archive stays intact. The command reports links and special files it skips. Recreate any linked plugins on the new machine.
+
+The restore skips runtime files such as `gateway.pid` and `cron.pid`. An import can replace files before an error occurs, so back up the destination first.
 :::
 
 ### Permission denied when reloading shell after install

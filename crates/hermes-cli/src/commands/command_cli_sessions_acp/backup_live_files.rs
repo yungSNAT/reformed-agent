@@ -79,10 +79,8 @@ fn append_folder<W: Write>(tar: &mut tar::Builder<W>, name: &Path, dir: &Path) -
             use std::os::windows::fs::MetadataExt;
             use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
             if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-                return Err(io::Error::other(format!(
-                    "Cannot archive a link: {}",
-                    path.display()
-                )));
+                eprintln!("Skipping link or junction {path:?}");
+                continue;
             }
         }
         if metadata.is_dir() {
@@ -90,10 +88,7 @@ fn append_folder<W: Write>(tar: &mut tar::Builder<W>, name: &Path, dir: &Path) -
         } else if metadata.is_file() {
             append_file(tar, &name, &path)?;
         } else {
-            return Err(io::Error::other(format!(
-                "Cannot archive a special file: {}",
-                path.display()
-            )));
+            eprintln!("Skipping link or special file {path:?}");
         }
     }
     Ok(())
@@ -293,13 +288,24 @@ mod backup_live_file_tests {
     fn backup_does_not_descend_into_a_directory_link() {
         let home = tempfile::tempdir().unwrap();
         std::os::unix::fs::symlink(home.path(), home.path().join("loop")).unwrap();
+        std::fs::write(home.path().join("keep"), "saved").unwrap();
+        let _socket =
+            std::os::unix::net::UnixListener::bind(home.path().join("gateway.sock")).unwrap();
         let mut tar = tar::Builder::new(Vec::new());
-        assert!(append_home(&mut tar, home.path()).is_err());
+        append_home(&mut tar, home.path()).unwrap();
+        let bytes = tar.into_inner().unwrap();
+        let mut archive = tar::Archive::new(&bytes[..]);
+        let names: Vec<_> = archive
+            .entries()
+            .unwrap()
+            .map(|entry| entry.unwrap().path().unwrap().into_owned())
+            .collect();
+        assert_eq!(names, [Path::new("hermes"), Path::new("hermes/keep")]);
     }
 
     #[cfg(windows)]
     #[test]
-    fn backup_refuses_a_junction_to_another_directory() {
+    fn backup_skips_a_junction_to_another_directory() {
         use hermes_core::subprocess::CommandNoWindowExt;
 
         let home = tempfile::tempdir().unwrap();
@@ -314,7 +320,8 @@ mod backup_live_file_tests {
             .unwrap();
         assert!(status.success());
         let mut tar = tar::Builder::new(Vec::new());
-        let error = append_home(&mut tar, home.path()).unwrap_err();
-        assert!(error.to_string().contains("Cannot archive a link"));
+        append_home(&mut tar, home.path()).unwrap();
+        let bytes = tar.into_inner().unwrap();
+        assert_eq!(tar::Archive::new(&bytes[..]).entries().unwrap().count(), 1);
     }
 }
