@@ -649,7 +649,10 @@ fn run_sessions_db_auto_maintenance(config: &GatewayConfig) {
 /// know the fallback command.
 async fn run_up(force: bool, dry_run: bool) -> Result<(), AgentError> {
     println!("Reformed Agent up");
+    #[cfg(not(target_os = "macos"))]
+    let _ = force;
     if dry_run {
+        #[cfg(target_os = "macos")]
         install_gateway_service(force, true)?;
         #[cfg(target_os = "macos")]
         if let Some(service_state) = gateway_service_status()? {
@@ -667,9 +670,9 @@ async fn run_up(force: bool, dry_run: bool) -> Result<(), AgentError> {
         return Ok(());
     }
 
-    install_gateway_service(force, false)?;
     #[cfg(target_os = "macos")]
     {
+        install_gateway_service(force, false)?;
         if try_start_gateway_service()? {
             println!("Gateway service started.");
         } else {
@@ -1057,7 +1060,13 @@ async fn run_gateway_setup(cli: &Cli) -> Result<(), AgentError> {
         .collect();
     selected.sort();
     selected.dedup();
-    if selected.is_empty() {
+    let turned_off: Vec<_> = platform_catalog
+        .iter()
+        .enumerate()
+        .filter(|(idx, _)| pre_selected.contains(idx) && !selected_result.selected.contains(idx))
+        .map(|(_, platform)| platform)
+        .collect();
+    if selected.is_empty() && turned_off.is_empty() {
         println!("No valid platforms selected.");
         return Ok(());
     }
@@ -1184,10 +1193,18 @@ async fn run_gateway_setup(cli: &Cli) -> Result<(), AgentError> {
         }
     }
 
+    for (key, _) in &turned_off {
+        if let Some(platform) = disk.platforms.get_mut(*key) {
+            platform.enabled = false;
+        }
+    }
     validate_config(&disk).map_err(|e| AgentError::Config(e.to_string()))?;
     edit.save(&disk).map_err(|e| AgentError::Config(e.to_string()))?;
 
     println!();
+    for (_, label) in &turned_off {
+        println!("Turned off {label}. Its settings are kept.");
+    }
     println!("Gateway setup complete.");
     println!("Config saved: {}", cfg_path.display());
     println!("Next step: `reformed gateway start`");
@@ -1584,7 +1601,7 @@ mod gateway_command_cov_tests {
         #[cfg(not(target_os = "macos"))]
         {
             for action in ["install", "uninstall", "migrate-legacy"] {
-                run_gateway(
+                let result = run_gateway(
                     cli_with_dir(tmp.path()),
                     Some(action.to_string()),
                     None,
@@ -1597,8 +1614,8 @@ mod gateway_command_cov_tests {
                     false,
                     false,
                 )
-                .await
-                .unwrap();
+                .await;
+                assert_eq!(result.is_err(), action == "install", "{action}");
             }
             run_up(false, true).await.unwrap();
             run_up(false, false).await.unwrap();

@@ -103,7 +103,7 @@ async fn bootstrap_exec_runs_backslash_paths_in_the_skill_dir_and_keeps_4_kib_ou
         .expect_err("exit 1")
         .to_string();
     assert!(
-        msg.contains(&"a".repeat(4096)) && !msg.contains("[truncated]"),
+        msg.contains("sh\\\\x") && msg.contains(&"a".repeat(4096)) && !msg.contains("[truncated]"),
         "{msg}"
     );
 }

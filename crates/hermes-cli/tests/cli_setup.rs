@@ -1256,3 +1256,56 @@ async fn full_setup_changes_known_tools_and_preserves_custom_keys() {
         ["fixture_custom_disabled", "read_file"]
     );
 }
+
+#[tokio::test]
+async fn gateway_setup_turns_off_unticked_platforms_and_keeps_their_settings() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let config_path = sandbox.path().join("hermes/config.yaml");
+    std::fs::create_dir(config_path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &config_path,
+        r"platforms:
+  discord: {enabled: true, token: fixture-discord, home_channel: fixture-room}
+  slack: {enabled: true, token: fixture-slack}
+  telegram: {enabled: false, token: fixture-telegram}
+",
+    )
+    .unwrap();
+
+    // Slack stays ticked in the first run and asks its questions. Nothing is ticked in the second.
+    for (platform, slack_enabled) in [("Discord", true), ("Slack", false)] {
+        let stdout = tokio::time::timeout(Duration::from_secs(30), async {
+            let mut child = isolated_hermes::isolated_hermes(sandbox.path())
+                .args(["gateway", "setup"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut menu = BufReader::new(child.stdout.take().unwrap()).lines();
+            let mut input = child.stdin.take().unwrap();
+            select(&mut menu, &mut input, platform).await;
+            input.write_all(b"\n\n\n\n").await.unwrap();
+            drop(input);
+            let mut stdout = String::new();
+            menu.into_inner().read_to_string(&mut stdout).await.unwrap();
+            assert!(child.wait().await.unwrap().success(), "{stdout}");
+            stdout
+        })
+        .await
+        .expect("gateway setup timed out");
+
+        assert_eq!(stdout.matches("Turned off ").count(), 1, "{stdout}");
+        let notice = format!("Turned off {platform}.");
+        assert!(stdout.contains(&notice), "{stdout}");
+        let platforms = hermes_config::load_user_config_file(&config_path)
+            .unwrap()
+            .platforms;
+        let discord = &platforms["discord"];
+        assert!(!discord.enabled);
+        assert_eq!(discord.token.as_deref(), Some("fixture-discord"));
+        assert_eq!(discord.home_channel.as_deref(), Some("fixture-room"));
+        let slack = &platforms["slack"];
+        assert_eq!(slack.enabled, slack_enabled);
+        assert_eq!(slack.token.as_deref(), Some("fixture-slack"));
+    }
+}

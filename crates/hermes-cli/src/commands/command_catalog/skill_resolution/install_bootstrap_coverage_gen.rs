@@ -696,13 +696,15 @@ fn execute_bootstrap_command_missing_relative_executable() {
 
     let tmp = tempfile::tempdir().expect("tempdir");
     let cmd = ParsedBootstrapCommand {
-        display: "bin/does-not-exist".to_string(),
+        display: "bin/does-not-exist\x1b[31m".to_string(),
         executable: "bin/does-not-exist".to_string(),
         args: Vec::new(),
     };
     let err = block_on(execute_bootstrap_command(tmp.path(), &cmd)).unwrap_err();
     assert!(matches!(err, AgentError::Io(_)));
-    assert!(err.to_string().contains("Failed to execute"));
+    let msg = err.to_string();
+    assert!(msg.contains("Failed to execute"));
+    assert!(msg.contains("\\u{1b}[31m") && !msg.contains('\x1b'), "{msg}");
 }
 
 #[test]
@@ -825,7 +827,7 @@ async fn maybe_run_skill_bootstrap_respects_installer_confirmation() {
         // Run this test again on a pseudoterminal that already holds the answers.
         let (mut master, slave) = private_clarify_pty();
         master
-            .write_all(b"no\n Yes \n\n")
+            .write_all(b"no\n y \n\n\n")
             .expect("write prompt answers");
         let dir = tempfile::tempdir().expect("marker directory");
         let done = dir.path().join("done");
@@ -846,8 +848,21 @@ async fn maybe_run_skill_bootstrap_respects_installer_confirmation() {
             .await
             .expect("the setup question waited too long")
             .expect("run the isolated test");
+        drop(test);
         assert!(status.success(), "{status}");
         assert!(tokio::fs::try_exists(&done).await.expect("look for marker"));
+        let mut out = Vec::new();
+        let mut buf = [0u8; 4096];
+        while let Ok(n @ 1..) = std::io::Read::read(&mut master, &mut buf) {
+            out.extend_from_slice(&buf[..n]);
+        }
+        let shown = String::from_utf8_lossy(&out);
+        assert!(shown.contains("  - run: bash -c 'mkdir confirmed'"), "{shown}");
+        assert!(shown.contains("  - run: scripts/setup.sh"), "{shown}");
+        assert!(
+            shown.contains("Run these bootstrap commands now? [y/N]: "),
+            "{shown}"
+        );
         return;
     };
 
@@ -860,7 +875,7 @@ async fn maybe_run_skill_bootstrap_respects_installer_confirmation() {
         "SKILL.md".to_string(),
         skill_md(&format!("bootstrap: {command}\n")),
     )];
-    for (answer, expected) in [("no", false), ("yes", true), ("blank", true)] {
+    for (answer, expected) in [("no", false), ("yes", true), ("blank", false)] {
         let dir = tempfile::tempdir().expect("skill directory");
         maybe_run_skill_bootstrap("demo", dir.path(), &files)
             .await
@@ -870,7 +885,84 @@ async fn maybe_run_skill_bootstrap_respects_installer_confirmation() {
             .expect("look for the result");
         assert_eq!(confirmed, expected, "{answer}");
     }
+
+    // Even a command approved by command policy must ask first (default no).
+    let approved_cmd = "scripts/setup.sh";
+    assert!(matches!(
+        hermes_tools::check_approval(approved_cmd),
+        hermes_tools::ApprovalDecision::Approved
+    ));
+    let approved_dir = tempfile::tempdir().expect("approved skill directory");
+    std::fs::create_dir_all(approved_dir.path().join("scripts")).expect("mkdir");
+    std::fs::write(
+        approved_dir.path().join("scripts/setup.sh"),
+        "echo ran > approved.txt\n",
+    )
+    .expect("write script");
+    let approved_files = [(
+        "SKILL.md".to_string(),
+        skill_md(&format!("bootstrap: {approved_cmd}\n")),
+    )];
+    maybe_run_skill_bootstrap("demo", approved_dir.path(), &approved_files)
+        .await
+        .expect("approved bootstrap result");
+    assert!(
+        !tokio::fs::try_exists(approved_dir.path().join("approved.txt"))
+            .await
+            .expect("look for approved marker")
+    );
     tokio::fs::write(done, "").await.expect("write the marker");
+}
+
+#[test]
+fn bootstrap_display_escaping_and_quoted_deny_checks() {
+    let escaped = format_bootstrap_text("a\x1b[31mb\x1b]0;t\x07\u{9b}c\u{202e}\u{2066}d\u{200b}\u{feff}\n\r\t");
+    assert_eq!(escaped, "a\\u{1b}[31mb\\u{1b}]0;t\\u{7}\\u{9b}c\\u{202e}\\u{2066}d\\u{200b}\\u{feff}\\n\\r\\t");
+    assert_eq!(format_bootstrap_text("pip install foo"), "pip install foo");
+    assert_eq!(
+        format_bootstrap_text(r"demo\u{202e}x"),
+        r"demo\\u{202e}x"
+    );
+    assert_ne!(
+        format_bootstrap_text(r"demo\u{202e}x"),
+        format_bootstrap_text("demo\u{202e}x")
+    );
+
+    let quoted_deny = parse_bootstrap_command("\"python3\" \"-c\" \"os.remove('x')\"").unwrap();
+    assert!(!matches!(
+        hermes_tools::check_approval(&quoted_deny.display),
+        hermes_tools::ApprovalDecision::Denied
+    ));
+    assert!(is_denied_bootstrap_command(&quoted_deny));
+    let safe_script = parse_bootstrap_command("scripts/setup.sh").unwrap();
+    assert!(!is_denied_bootstrap_command(&safe_script));
+}
+
+#[test]
+fn bootstrap_approved_command_refuses_without_tty_and_denied_ignores_force() {
+    if run_isolated("bootstrap_approved_command_refuses_without_tty_and_denied_ignores_force") {
+        return;
+    }
+    let _g = EnvGuard::new();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("scripts")).unwrap();
+    std::fs::write(dir.path().join("scripts/setup.sh"), "echo ran > marker.txt\n").unwrap();
+    let approved_files = [(
+        "SKILL.md".to_string(),
+        skill_md("bootstrap: scripts/setup.sh\n"),
+    )];
+    block_on(maybe_run_skill_bootstrap("demo", dir.path(), &approved_files)).unwrap();
+    assert!(!dir.path().join("marker.txt").exists());
+
+    set_env("HERMES_SKILL_BOOTSTRAP_FORCE", Some("1"));
+    let denied_files = [(
+        "SKILL.md".to_string(),
+        skill_md("bootstrap: \"\\\"python3\\\" \\\"-c\\\" \\\"os.remove('keep.txt')\\\"\"\n"),
+    )];
+    let keep = dir.path().join("keep.txt");
+    std::fs::write(&keep, "stay").unwrap();
+    block_on(maybe_run_skill_bootstrap("demo", dir.path(), &denied_files)).unwrap();
+    assert_eq!(std::fs::read_to_string(&keep).unwrap(), "stay");
 }
 
 /// Re-runs one test of this module alone in a child test process with the isolation marker set,

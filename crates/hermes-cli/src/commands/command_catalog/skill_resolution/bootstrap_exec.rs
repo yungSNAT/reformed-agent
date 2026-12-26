@@ -312,19 +312,18 @@ pub(super) async fn execute_bootstrap_command_with_limits(
         }
     }
     let run = run_bounded_command(&mut process, max_output_bytes, StreamCaptureMode::Head);
+    let display = super::format_bootstrap_text(&command.display);
     let output = tokio::time::timeout(timeout, run)
         .await
         .map_err(|_| {
             AgentError::Io(format!(
-                "Bootstrap command timed out after {}ms: {}",
+                "Bootstrap command timed out after {}ms: {display}",
                 timeout.as_millis(),
-                command.display
             ))
         })?
         .map_err(|io_err| {
             AgentError::Io(format!(
-                "Failed to execute bootstrap command '{}': {io_err}",
-                command.display
+                "Failed to execute bootstrap command '{display}': {io_err}",
             ))
         })?;
     let stdout = format_captured_stream(&output.stdout);
@@ -340,7 +339,7 @@ pub(super) async fn execute_bootstrap_command_with_limits(
     }
     let (label, detail) = format_bootstrap_failure_body(stdout, stderr);
     Err(AgentError::Config(format!(
-        "Bootstrap command failed (exit={}): {}\n{label}\n{detail}",
-        output.status, command.display
+        "Bootstrap command failed (exit={}): {display}\n{label}\n{detail}",
+        output.status
     )))
 }

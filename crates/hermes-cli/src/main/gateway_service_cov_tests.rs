@@ -29,6 +29,10 @@ fn env_file_pid_and_service_helpers_cover_edge_cases() {
 
     #[cfg(not(target_os = "macos"))]
     {
+        for dry_run in [false, true] {
+            let error = install_gateway_service(false, dry_run).unwrap_err();
+            assert!(error.to_string().contains("no gateway service was installed"));
+        }
         uninstall_gateway_service(true).unwrap();
         migrate_legacy_gateway_services(true, false).unwrap();
     }

@@ -1542,8 +1542,40 @@ impl SessionPersistence {
         )
     }
 
-    /// Delete a session from the store: its row, messages and search entries
-    /// in one transaction, then its `.jsonl` transcript. As in Hermes Agent, a
+    /// `session_id`, then the rows compaction stored its earlier transcripts in, newest first.
+    /// Leaves out a transcript that another session also continues from, and those before it.
+    fn with_compacted_transcripts(
+        conn: &rusqlite::Connection,
+        session_id: &str,
+    ) -> rusqlite::Result<Vec<String>> {
+        use rusqlite::OptionalExtension;
+        const COMPACTED_PARENT_SQL: &str = "\
+            SELECT p.id, c.model_config FROM sessions c \
+            JOIN sessions p ON p.id = c.parent_session_id \
+            WHERE c.id = ?1 AND p.end_reason = 'compression' AND NOT EXISTS ( \
+                SELECT 1 FROM sessions o WHERE o.parent_session_id = p.id AND o.id <> c.id \
+            )";
+        let mut parent_of = conn.prepare(COMPACTED_PARENT_SQL)?;
+        let mut ids = Vec::new();
+        let mut next = Some(session_id.to_string());
+        // A corrupt parent cycle ends at the first id it repeats.
+        while let Some(id) = next.filter(|id| !ids.contains(id)) {
+            next = parent_of
+                .query_row([&id], |row| Ok((row.get(0)?, row.get(1)?)))
+                .optional()?
+                // The conversation a branch or sub-agent started from is not its own transcript.
+                .filter(|(_, config): &(String, Option<String>)| {
+                    !Self::is_explicit_non_compression_child(config.as_deref(), None)
+                })
+                .map(|(parent, _)| parent);
+            ids.push(id);
+        }
+        Ok(ids)
+    }
+
+    /// Delete a session from the store: its row, messages and search entries,
+    /// and the earlier transcripts compaction stored for it, in one
+    /// transaction, then its `.jsonl` transcript. As in Hermes Agent, a
     /// session that names it as parent is kept and loses the link. Returns
     /// whether the store held the session.
     pub fn delete_session(&self, session_id: &str) -> Result<bool, AgentError> {
@@ -1572,15 +1604,17 @@ impl SessionPersistence {
                 .map_err(|e| AgentError::Io(format!("Failed to look up session: {e}")))?;
             // As upstream, a session the store does not hold changes nothing there.
             if deleted {
-                for sql in [
-                    "UPDATE sessions SET parent_session_id = NULL WHERE parent_session_id = ?1",
-                    "DELETE FROM messages WHERE session_id = ?1",
-                    "DELETE FROM sessions WHERE id = ?1",
-                ] {
-                    tx.execute(sql, rusqlite::params![session_id])
-                        .map_err(|e| {
-                            AgentError::Io(format!("Failed to delete session data: {e}"))
-                        })?;
+                let failed = |e: rusqlite::Error| {
+                    AgentError::Io(format!("Failed to delete session data: {e}"))
+                };
+                for id in Self::with_compacted_transcripts(&tx, session_id).map_err(failed)? {
+                    for sql in [
+                        "UPDATE sessions SET parent_session_id = NULL WHERE parent_session_id = ?1",
+                        "DELETE FROM messages WHERE session_id = ?1",
+                        "DELETE FROM sessions WHERE id = ?1",
+                    ] {
+                        tx.execute(sql, [&id]).map_err(failed)?;
+                    }
                 }
                 tx.commit()
                     .map_err(|e| AgentError::Io(format!("Failed to commit session delete: {e}")))?;

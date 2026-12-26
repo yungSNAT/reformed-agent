@@ -465,6 +465,41 @@ async fn execute_bootstrap_command(
     .await
 }
 
+fn format_bootstrap_text(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            let hidden = matches!(
+                c,
+                '\u{061c}'
+                    | '\u{200b}'..='\u{200f}'
+                    | '\u{2028}'..='\u{202e}'
+                    | '\u{2060}'
+                    | '\u{2066}'..='\u{2069}'
+                    | '\u{feff}'
+            );
+            if c.is_control() || hidden || c == '\\' {
+                c.escape_default().to_string()
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
+}
+
+fn is_denied_bootstrap_command(parsed: &ParsedBootstrapCommand) -> bool {
+    let resolved = std::iter::once(parsed.executable.as_str())
+        .chain(parsed.args.iter().map(String::as_str))
+        .collect::<Vec<_>>()
+        .join(" ");
+    matches!(
+        hermes_tools::check_approval(&parsed.display),
+        hermes_tools::ApprovalDecision::Denied
+    ) || matches!(
+        hermes_tools::check_approval(&resolved),
+        hermes_tools::ApprovalDecision::Denied
+    )
+}
+
 async fn maybe_run_skill_bootstrap(
     install_name: &str,
     skill_dir: &Path,
@@ -479,19 +514,18 @@ async fn maybe_run_skill_bootstrap(
         return Ok(());
     };
 
-    let mut runnable: Vec<(ParsedBootstrapCommand, hermes_tools::ApprovalDecision)> = Vec::new();
+    let mut runnable: Vec<ParsedBootstrapCommand> = Vec::new();
     let mut blocked: Vec<(String, String)> = Vec::new();
     for raw in plan.commands {
         match parse_bootstrap_command(&raw) {
             Ok(parsed) => {
-                let decision = hermes_tools::check_approval(&parsed.display);
-                if matches!(decision, hermes_tools::ApprovalDecision::Denied) {
+                if is_denied_bootstrap_command(&parsed) {
                     blocked.push((
                         parsed.display,
                         "blocked by command approval policy".to_string(),
                     ));
                 } else {
-                    runnable.push((parsed, decision));
+                    runnable.push(parsed);
                 }
             }
             Err(err) => blocked.push((raw, err.to_string())),
@@ -500,43 +534,39 @@ async fn maybe_run_skill_bootstrap(
 
     println!(
         "Detected bootstrap plan for '{}': {} runnable command(s), {} blocked.",
-        install_name,
+        format_bootstrap_text(install_name),
         runnable.len(),
         blocked.len()
     );
     for (cmd, reason) in &blocked {
-        println!("  - blocked: `{}` ({})", cmd, reason);
+        println!(
+            "  - blocked: `{}` ({})",
+            format_bootstrap_text(cmd),
+            format_bootstrap_text(reason)
+        );
     }
     if runnable.is_empty() {
         return Ok(());
     }
+    for command in &runnable {
+        println!("  - run: {}", format_bootstrap_text(&command.display));
+    }
 
-    let has_confirm = runnable.iter().any(|(_, decision)| {
-        matches!(
-            decision,
-            hermes_tools::ApprovalDecision::RequiresConfirmation
-        )
-    });
     let force_yes = skill_bootstrap_force_confirmed();
-    if has_confirm && !force_yes {
-        let proceed = prompt_bootstrap_yes_no(
-            "Run bootstrap commands that require installer confirmation now? [Y/n]: ",
-            true,
-        );
+    if !force_yes {
+        let proceed = prompt_bootstrap_yes_no("Run these bootstrap commands now? [y/N]: ", false);
         if !proceed {
             println!("Skipped bootstrap execution.");
             return Ok(());
         }
     }
 
-    for (command, decision) in runnable {
-        if matches!(decision, hermes_tools::ApprovalDecision::Approved) {
-            println!("  • running: {}", command.display);
-        } else if !force_yes {
-            println!("  • running (confirmed): {}", command.display);
-        } else {
-            println!("  • running (forced): {}", command.display);
-        }
+    let label = if force_yes { "forced" } else { "confirmed" };
+    for command in runnable {
+        println!(
+            "  • running ({label}): {}",
+            format_bootstrap_text(&command.display)
+        );
         execute_bootstrap_command(skill_dir, &command).await?;
     }
 
