@@ -329,9 +329,9 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # Reuse the existing cache with just one writer on main.
-          shared-key: windows-test
-          save-if: ${{ github.ref == 'refs/heads/main' && matrix.suite == 'filtered' }}
+          # Each suite builds a different set of features and dev-dependencies.
+          key: ${{ matrix.suite }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Configure rust-lld linker
         shell: pwsh
         run: |
@@ -666,7 +666,7 @@ jobs:
   # skip the whole Windows matrix on a ready pull request.
   windows-test:
     needs: [changes, windows-coverage]
-    if: always() && needs.changes.result != 'skipped'
+    if: "!cancelled() && needs.changes.result != 'skipped'"
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
