@@ -276,6 +276,7 @@ fn unclosed_inline_delimiters_stay_linear_and_parse_blocks_matches_render() {
         format!("{}a](unclosed", "[".repeat(25_000)),
         "[b](".repeat(25_000),
         format!("{})", "[b](".repeat(25_000)),
+        format!("*a {}", "**x ".repeat(10_000)),
         "*".repeat(50_000),
         "**a ".repeat(10_000),
         "`".repeat(50_000),

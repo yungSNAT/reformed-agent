@@ -7,25 +7,19 @@ use super::url::sanitize_url;
 
 /// Monotonic failure/position cursors so unclosed delimiters never cause `O(n^2)` rescans.
 struct Cursors {
-    next_tick: Option<usize>,
-    tick_exhausted: bool,
     next_rbracket: Option<usize>,
     rbracket_exhausted: bool,
     paren_matches: Option<HashMap<usize, usize>>,
     single_star_eof: bool,
-    double_star_eof: bool,
 }
 
 impl Cursors {
     fn new() -> Self {
         Self {
-            next_tick: None,
-            tick_exhausted: false,
             next_rbracket: None,
             rbracket_exhausted: false,
             paren_matches: None,
             single_star_eof: false,
-            double_star_eof: false,
         }
     }
 
@@ -47,28 +41,6 @@ impl Cursors {
             map
         });
         matches.get(&open_paren).copied()
-    }
-
-    fn find_tick(&mut self, input: &str, from: usize) -> Option<usize> {
-        if self.tick_exhausted {
-            return None;
-        }
-        if let Some(at) = self.next_tick
-            && at >= from
-        {
-            return Some(at);
-        }
-        match input[from..].find('`') {
-            Some(rel) => {
-                let abs = from + rel;
-                self.next_tick = Some(abs);
-                Some(abs)
-            }
-            None => {
-                self.tick_exhausted = true;
-                None
-            }
-        }
     }
 
     fn find_rbracket(&mut self, input: &str, from: usize) -> Option<usize> {
@@ -124,15 +96,13 @@ fn try_parse_special(
     cursors: &mut Cursors,
 ) -> Option<(InlineNode, usize)> {
     if rest.starts_with('`') {
-        return parse_code_span(input, pos, cursors);
+        return parse_code_span(rest);
     }
     if rest.starts_with("**") {
-        return parse_delimited(rest, "**", &mut cursors.double_star_eof, |children| {
-            InlineNode::Strong { children }
-        });
+        return parse_delimited(rest, "**", None, |children| InlineNode::Strong { children });
     }
     if rest.starts_with('*') {
-        return parse_delimited(rest, "*", &mut cursors.single_star_eof, |children| {
+        return parse_delimited(rest, "*", Some(&mut cursors.single_star_eof), |children| {
             InlineNode::Emphasis { children }
         });
     }
@@ -142,28 +112,28 @@ fn try_parse_special(
     None
 }
 
-fn parse_code_span(input: &str, pos: usize, cursors: &mut Cursors) -> Option<(InlineNode, usize)> {
-    let body_start = pos + 1;
-    let close = cursors.find_tick(input, body_start)?;
-    if close == body_start {
+fn parse_code_span(rest: &str) -> Option<(InlineNode, usize)> {
+    let after_open = &rest[1..];
+    let close = after_open.find('`')?;
+    if close == 0 {
         return None;
     }
     let node = InlineNode::Code {
-        text: input[body_start..close].to_owned(),
+        text: after_open[..close].to_owned(),
     };
-    Some((node, close - pos + 1))
+    Some((node, close + 2))
 }
 
 fn parse_delimited<F>(
     rest: &str,
     marker: &str,
-    eof_flag: &mut bool,
+    eof_flag: Option<&mut bool>,
     build: F,
 ) -> Option<(InlineNode, usize)>
 where
     F: FnOnce(Vec<InlineNode>) -> InlineNode,
 {
-    if *eof_flag {
+    if eof_flag.as_deref().copied().unwrap_or(false) {
         return None;
     }
     let mlen = marker.len();
@@ -175,7 +145,7 @@ where
 
 /// Finds the end of the emphasis that starts at `body`. As in `CommonMark`, a marker cannot open
 /// before white space or close after it, so multiplication signs and wildcards stay as text.
-fn find_closing_marker(body: &str, marker: &str, eof_flag: &mut bool) -> Option<usize> {
+fn find_closing_marker(body: &str, marker: &str, eof_flag: Option<&mut bool>) -> Option<usize> {
     if body.starts_with(marker) || body.starts_with(char::is_whitespace) {
         return None;
     }
@@ -197,7 +167,9 @@ fn find_closing_marker(body: &str, marker: &str, eof_flag: &mut bool) -> Option<
             return None;
         }
     }
-    *eof_flag = true;
+    if let Some(flag) = eof_flag {
+        *flag = true;
+    }
     None
 }
 
