@@ -1654,17 +1654,17 @@ async fn keepalive_survives_manager_drop_while_client_held_and_stops_when_releas
     let held_client = Arc::clone(&manager.clients["srv"].client);
     drop(manager);
 
-    let count_pings = |log: &Arc<std::sync::Mutex<Vec<Value>>>| {
+    let count_pings = |log: &Arc<std::sync::Mutex<Vec<serde_json::Value>>>| {
         log.lock()
             .unwrap()
             .iter()
             .filter(|r| r["method"] == "ping")
             .count()
     };
-    tokio::time::sleep(interval + Duration::from_millis(1)).await;
+    tokio::time::sleep(interval + std::time::Duration::from_millis(1)).await;
     assert_eq!(count_pings(&sent), 1);
     drop(held_client);
-    tokio::time::sleep(interval + Duration::from_millis(1)).await;
+    tokio::time::sleep(interval + std::time::Duration::from_millis(1)).await;
     assert_eq!(count_pings(&sent), 1);
 }
 
@@ -1681,7 +1681,7 @@ async fn keepalive_stops_on_manager_drop_when_no_external_owner_exists() {
         .await
         .expect("connect solo");
     drop(manager);
-    tokio::time::sleep(interval + Duration::from_millis(1)).await;
+    tokio::time::sleep(interval + std::time::Duration::from_millis(1)).await;
     assert_eq!(
         sent.lock()
             .unwrap()
