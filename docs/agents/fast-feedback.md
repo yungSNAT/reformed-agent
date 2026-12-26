@@ -9,8 +9,12 @@ cargo test --locked -p hermes-tools --lib -- --exact \
   backends::file::tests::fuzzy_find_does_not_replace_an_unrelated_line
 ```
 
-Check that both names appear in the output. A misspelt filter can select
-zero tests and still exit successfully. To discover names, use
+Check that each requested name reports `ok`. Cargo can exit successfully
+when a filter matches nothing or a test reports `ignored`. For an ignored
+test, follow its setup instructions and run it separately with `--ignored`
+after `--` if it is safe to run directly.
+
+To discover names, use
 `cargo test --locked -p hermes-tools --lib -- --list`. To check a whole
 module in one pass, use `cargo test --locked -p hermes-tools --lib backends::file::`.
 
