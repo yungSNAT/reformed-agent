@@ -146,6 +146,54 @@ async fn failed_write_refuses_success_and_further_requests() {
     assert_eq!(sessions.list_sessions().len(), 1);
 }
 
+struct Interrupted(Arc<SessionManager>);
+
+#[async_trait::async_trait]
+impl hermes_acp::AcpPromptExecutor for Interrupted {
+    async fn execute_prompt(
+        &self,
+        session: &SessionState,
+        _user_text: &str,
+        _history: &[Value],
+    ) -> Result<hermes_acp::PromptExecutionOutput, String> {
+        self.0.request_cancel(&session.session_id);
+        Ok(hermes_acp::PromptExecutionOutput {
+            response_text: "earlier reply".into(),
+            ..Default::default()
+        })
+    }
+}
+
+#[tokio::test]
+async fn an_interruption_never_reuses_the_previous_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let id;
+    let history = vec![
+        json!({"role":"user","content":"earlier question"}),
+        json!({"role":"assistant","content":"earlier reply"}),
+    ];
+    {
+        let manager = Arc::new(open(dir.path(), "test-model").unwrap());
+        id = manager.create_session("/fixture").session_id;
+        manager.set_history(&id, history.clone());
+        manager.save_session(&id);
+        let server = handler(manager.clone(), Arc::default())
+            .with_prompt_executor(Arc::new(Interrupted(manager.clone())));
+        let params = json!({"sessionId":id,"prompt":[{"type":"text","text":"unfinished"}]});
+        let response = server
+            .handle_request(request("session/prompt", params))
+            .await;
+        assert_eq!(response.result.unwrap()["stopReason"], "cancelled");
+        assert_eq!(manager.get_session(&id).unwrap().history, history);
+    }
+    let manager = Arc::new(open(dir.path(), "test-model").unwrap());
+    let server = handler(manager.clone(), Arc::default());
+    let params = json!({"sessionId":id,"cwd":"/fixture","mcpServers":[]});
+    let response = server.handle_request(request("session/load", params)).await;
+    assert!(response.error.is_none());
+    assert_eq!(manager.get_session(&id).unwrap().history, history);
+}
+
 #[tokio::test]
 async fn editor_refuses_unconfigured_servers_before_opening_a_session() {
     let dir = tempfile::tempdir().unwrap();

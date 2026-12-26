@@ -399,7 +399,17 @@ impl HermesAcpHandler {
                 events: Vec::new(),
                 streamed_text: false,
             })
-        }?;
+        };
+
+        // An interrupted executor can return the conversation up to the previous
+        // reply. Never pair that reply with a new, unfinished user message.
+        if self.session_manager.editor_permissions()
+            && (prompt_result.is_err() || self.session_manager.cancel_pending(session_id))
+        {
+            history.pop();
+            self.session_manager.set_history(session_id, history);
+            return prompt_result.map(|_| None);
+        }
 
         let PromptExecutionOutput {
             response_text,
@@ -407,7 +417,7 @@ impl HermesAcpHandler {
             total_turns,
             events,
             streamed_text,
-        } = prompt_result;
+        } = prompt_result?;
 
         let streamed_message = streamed_text
             || events.iter().any(|event| {
