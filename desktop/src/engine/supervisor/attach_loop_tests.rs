@@ -189,11 +189,25 @@ fn a_permanent_refusal_stops_without_retrying() {
     assert!(clock.waits.lock().expect("waits").is_empty());
 }
 
-/// Holds the lock that a gateway keeps for as long as it serves `home`.
-fn hold_lock(home: &Path) -> File {
-    let lock = File::create(home.join("desktop_admissions.lock")).expect("create the lock file");
+/// A parallel test can spawn a child that briefly inherits the open file on Unix.
+/// Release the lock explicitly before the next probe, even if that child still has a copy.
+struct HeldLock(File);
+
+impl Drop for HeldLock {
+    fn drop(&mut self) {
+        self.0.unlock().expect("release the test lock");
+    }
+}
+
+fn hold_file(path: &Path) -> HeldLock {
+    let lock = File::create(path).expect("create the lock file");
     lock.try_lock().expect("hold the lock");
-    lock
+    HeldLock(lock)
+}
+
+/// Holds the lock that a gateway keeps for as long as it serves `home`.
+fn hold_lock(home: &Path) -> HeldLock {
+    hold_file(&home.join("desktop_admissions.lock"))
 }
 
 /// Starts as the app does on a profile whose gateway holds the lock and is refused with

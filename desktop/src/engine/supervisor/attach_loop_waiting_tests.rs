@@ -27,10 +27,8 @@ const PRIVATE_PORT: u16 = 1234;
 
 /// Claims `home` as a shared gateway does at the beginning of its start. Dropping it lets go.
 #[cfg(unix)]
-pub(super) fn claim(home: &Path) -> std::fs::File {
-    let lock = std::fs::File::create(home.join("gateway.lock")).expect("create the lock file");
-    lock.try_lock().expect("claim the profile");
-    lock
+pub(super) fn claim(home: &Path) -> super::HeldLock {
+    super::hold_file(&home.join("gateway.lock"))
 }
 
 #[cfg(windows)]
@@ -59,6 +57,33 @@ fn a_profile_is_claimed_only_whilst_a_gateway_has_it() {
     drop(gateway);
     assert!(!claimed(home.path()));
     assert!(!claimed(&home.path().join("absent")));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_profile_is_not_claimed_through_a_symlink() {
+    let owner = tempfile::tempdir().expect("gateway profile");
+    let other = tempfile::tempdir().expect("other profile");
+    let _gateway = claim(owner.path());
+    let lock = "gateway.lock";
+    std::os::unix::fs::symlink(owner.path().join(lock), other.path().join(lock))
+        .expect("link to the held lock");
+    assert!(!claimed(other.path()));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_profile_is_not_blocked_by_a_pipe_in_place_of_the_lock() {
+    let home = tempfile::tempdir().expect("profile");
+    let made = std::process::Command::new("mkfifo")
+        .arg(home.path().join("gateway.lock"))
+        .status()
+        .expect("mkfifo");
+    assert!(made.success(), "mkfifo failed");
+    let path = home.path().to_owned();
+    let (send, answer) = channel();
+    std::thread::spawn(move || send.send(claimed(&path)));
+    assert_eq!(answer.recv_timeout(Duration::from_secs(10)), Ok(false));
 }
 
 /// Whether the app joined the shared gateway, and the states that it went through.
