@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Consolidated integration test binary for `hermes-cli`.
 //!
 //! Keeps process-isolated integration suites in one linked binary instead of
