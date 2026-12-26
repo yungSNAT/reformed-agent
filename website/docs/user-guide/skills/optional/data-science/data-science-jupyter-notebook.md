@@ -72,12 +72,14 @@ uv run "$SCRIPT" servers
 
 If no servers found, start one:
 ```
-jupyter-lab --no-browser --port=8888 --notebook-dir=$HOME/notebooks \
-  --IdentityProvider.token='' --ServerApp.password='' > ~/.hermes/cache/scratch/jupyter.log 2>&1 &
+mkdir -m 700 -p ~/.hermes/cache/scratch
+(umask 077 && jupyter-lab --no-browser --port=8888 --notebook-dir="$HOME/notebooks" \
+  > ~/.hermes/cache/scratch/jupyter.log 2>&1) &
 sleep 3
+JUPYTER_TOKEN=$(grep -oE 'token=[A-Za-z0-9_-]+' ~/.hermes/cache/scratch/jupyter.log | head -1 | cut -d= -f2)
 ```
 
-Note: Token/password disabled for local agent access. The server runs headless.
+Keep token authentication and XSRF protection enabled (never pass empty tokens, empty passwords or `--ServerApp.disable_check_xsrf=True`).
 
 ### Creating a Notebook for REPL Use
 
@@ -86,9 +88,10 @@ If you just need a REPL (no existing notebook), create a minimal notebook file:
 mkdir -p ~/notebooks
 ```
 Write a minimal .ipynb JSON file with one empty code cell, then start a kernel
-session via the Jupyter REST API:
+session via the Jupyter REST API using the token from `jupyter.log`:
 ```
 curl -s -X POST http://127.0.0.1:8888/api/sessions \
+  -H "Authorization: token $JUPYTER_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"path":"scratch.ipynb","type":"notebook","name":"scratch.ipynb","kernel":{"name":"python"}}'
 ```
@@ -185,9 +188,10 @@ uv run "$SCRIPT" restart-run-all --path <notebook.ipynb> --save-outputs --compac
    execution_count increments) — only the websocket reply channel is broken.
    zmq transport uses jupyter_client directly and sidesteps the issue.
 
-10. **When starting a fresh server for REST-only use**, add
-    `--ServerApp.disable_check_xsrf=True` — otherwise POST /api/sessions returns
-    `"'_xsrf' argument missing from POST"` and kernel session creation fails.
+10. **When calling the Jupyter REST API directly**, pass
+    `-H "Authorization: token $JUPYTER_TOKEN"` from `jupyter.log` (token auth
+    satisfies CSRF checks without disabling XSRF protection). Do not pass
+    `--ServerApp.disable_check_xsrf=True`.
 
 ## Timeout Defaults
 

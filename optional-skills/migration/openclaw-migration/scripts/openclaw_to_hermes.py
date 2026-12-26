@@ -377,10 +377,46 @@ def parse_env_file(path: Path) -> Dict[str, str]:
     return data
 
 
-def save_env_file(path: Path, data: Dict[str, str]) -> None:
+def _write_private_text(path: Path, text: str) -> None:
+    import tempfile
+
     ensure_parent(path)
-    lines = [f"{key}={value}" for key, value in data.items()]
-    path.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+    fd, tmp = tempfile.mkstemp(prefix=".env-tmp-", dir=str(path.parent))
+    try:
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fd = -1
+            fh.write(text)
+        os.replace(tmp, path)
+    except Exception:
+        if fd >= 0:
+            os.close(fd)
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def save_env_file(path: Path, data: Dict[str, str]) -> None:
+    existing_lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+    seen = set()
+    lines: List[str] = []
+    for raw_line in existing_lines:
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in raw_line:
+            lines.append(raw_line)
+            continue
+        key, _, _ = raw_line.partition("=")
+        key = key.strip()
+        if key in data and key not in seen:
+            lines.append(f"{key}={data[key]}")
+            seen.add(key)
+    for key, value in data.items():
+        if key not in seen:
+            lines.append(f"{key}={value}")
+    _write_private_text(path, "\n".join(lines) + ("\n" if lines else ""))
 
 
 def backup_existing(path: Path, backup_root: Path) -> Optional[Path]:

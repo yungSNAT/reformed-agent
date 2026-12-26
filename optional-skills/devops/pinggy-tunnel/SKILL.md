@@ -39,33 +39,33 @@ Optional:
 
 ```bash
 # Plain HTTP/HTTPS tunnel for port 8000 (free tier)
-ssh -p 443 -o StrictHostKeyChecking=no -o ServerAliveInterval=30 \
+ssh -p 443 -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=30 \
     -R0:localhost:8000 free@a.pinggy.io
 
 # TCP tunnel (databases, raw SSH, etc.)
-ssh -p 443 -o StrictHostKeyChecking=no -R0:localhost:5432 tcp@a.pinggy.io
+ssh -p 443 -o StrictHostKeyChecking=accept-new -R0:localhost:5432 tcp@a.pinggy.io
 
 # TLS tunnel (Pinggy can't decrypt — bring your own certs at origin)
-ssh -p 443 -o StrictHostKeyChecking=no -R0:localhost:443 tls@a.pinggy.io
+ssh -p 443 -o StrictHostKeyChecking=accept-new -R0:localhost:443 tls@a.pinggy.io
 
 # Basic auth gate (b:user:pass)
-ssh -p 443 -o StrictHostKeyChecking=no -R0:localhost:8000 \
+ssh -p 443 -o StrictHostKeyChecking=accept-new -R0:localhost:8000 \
     "b:admin:secret+free@a.pinggy.io"
 
 # Bearer token gate (k:token)
-ssh -p 443 -o StrictHostKeyChecking=no -R0:localhost:8000 \
+ssh -p 443 -o StrictHostKeyChecking=accept-new -R0:localhost:8000 \
     "k:mysecrettoken+free@a.pinggy.io"
 
 # IP whitelist (w:CIDR)
-ssh -p 443 -o StrictHostKeyChecking=no -R0:localhost:8000 \
+ssh -p 443 -o StrictHostKeyChecking=accept-new -R0:localhost:8000 \
     "w:203.0.113.0/24+free@a.pinggy.io"
 
 # Enable CORS + force HTTPS redirect
-ssh -p 443 -o StrictHostKeyChecking=no -R0:localhost:8000 \
+ssh -p 443 -o StrictHostKeyChecking=accept-new -R0:localhost:8000 \
     "co+x:https+free@a.pinggy.io"
 
 # Pro tier (persistent URL, no 60-min cap)
-ssh -p 443 -o StrictHostKeyChecking=no -R0:localhost:8000 "$PINGGY_TOKEN+a.pinggy.io"
+ssh -p 443 -o StrictHostKeyChecking=accept-new -R0:localhost:8000 "$PINGGY_TOKEN+a.pinggy.io"
 ```
 
 ## Procedure — Start a Tunnel and Get the URL
@@ -86,24 +86,25 @@ If nothing is listening yet, start it first (e.g. `python3 -m http.server 8000 -
 Use `terminal(background=True)` and capture output to a logfile (Pinggy prints the URLs on stdout, then keeps the connection open):
 
 ```bash
-LOG=/tmp/pinggy-8000.log
+RUNDIR=$(mktemp -d)
+chmod 700 "$RUNDIR"
+LOG="$RUNDIR/pinggy-8000.log"
 nohup ssh -p 443 \
-    -o StrictHostKeyChecking=no \
-    -o UserKnownHostsFile=/dev/null \
+    -o StrictHostKeyChecking=accept-new \
     -o ServerAliveInterval=30 \
     -o ServerAliveCountMax=3 \
     -R0:localhost:8000 free@a.pinggy.io \
     > "$LOG" 2>&1 &
-echo $! > /tmp/pinggy-8000.pid
+echo $! > "$RUNDIR/pinggy-8000.pid"
 ```
 
-`StrictHostKeyChecking=no` + `UserKnownHostsFile=/dev/null` skips the first-run host-key prompt. `ServerAliveInterval=30` keeps the SSH session from getting torn down by an idle NAT.
+`StrictHostKeyChecking=accept-new` accepts a previously unseen host key on first connection and rejects later key changes (prefer pinning the key in `known_hosts` for repeated or production use). `ServerAliveInterval=30` keeps the SSH session from getting torn down by an idle NAT.
 
 ### 3. Parse the URL out of the log
 
 ```bash
 sleep 4
-grep -oE 'https://[a-z0-9-]+\.[a-z]+\.pinggy\.link' /tmp/pinggy-8000.log | head -1
+grep -oE 'https://[a-z0-9-]+\.[a-z]+\.pinggy\.link' "$LOG" | head -1
 ```
 
 Expected output looks like:
@@ -129,7 +130,8 @@ If you get `502 Bad Gateway`, the SSH session is up but the local origin isn't l
 ### 5. Teardown
 
 ```bash
-kill "$(cat /tmp/pinggy-8000.pid)"
+kill "$(cat "$RUNDIR/pinggy-8000.pid")"
+rm -rf "$RUNDIR"
 # or, if the pid file got lost:
 pkill -f 'ssh -p 443 .* free@a\.pinggy\.io'
 ```
@@ -172,7 +174,7 @@ Then open `http://localhost:4300` in a browser to see live request/response pair
 - **`+` in usernames must be quoted.** Bare `ssh ... b:admin:secret+free@a.pinggy.io` works in bash but breaks under shells that treat `+` specially or when assembled programmatically. Always wrap in double quotes.
 - **Don't tunnel anything sensitive without an access-control flag.** A bare HTTP tunnel is reachable by anyone with the URL. Use `b:`, `k:`, or `w:` for non-public services.
 - **`process(action='log')` may miss SSH banner output.** Pinggy prints the URLs and then the SSH session goes interactive. Always redirect to a logfile and `grep` the file directly — same pattern as `cloudflared-quick-tunnel`.
-- **Host-key prompt on first run.** Default OpenSSH config asks the user to accept Pinggy's host key. Always pass `-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null` for unattended runs.
+- **Host-key prompt on first run.** Default OpenSSH config asks the user to accept Pinggy's host key. Use `-o StrictHostKeyChecking=accept-new` for first-run automation (never `StrictHostKeyChecking=no` + `/dev/null`), and pin Pinggy's verified host key in `known_hosts` for repeated or sensitive use.
 - **TCP and TLS tunnels return a `<subdomain>.a.pinggy.online:<port>` pair, not an https URL.** Parse with a different regex (`tcp://` and a port). Don't assume every Pinggy tunnel is HTTP.
 - **Pro mode requires the token as the username, not a flag.** Use `"$PINGGY_TOKEN+a.pinggy.io"` (no `free@`). With a token you can also add `:persistent` for a stable subdomain — see `pinggy.io/docs/`.
 
@@ -185,17 +187,21 @@ Composite patterns combining a local origin with a Pinggy tunnel. Each recipe is
 Use this when an external service (Stripe, GitHub, Discord, AgentMail, etc.) needs to POST to a publicly reachable URL during a local task.
 
 ```bash
-# 1. Tiny capturing server: every request gets appended to /tmp/webhook-hits.log
-cat >/tmp/webhook-server.py <<'PY'
-import http.server, json, datetime, pathlib
-LOG = pathlib.Path("/tmp/webhook-hits.log")
+# 1. Tiny capturing server: every request is logged with mode 0600 inside a 0700 temp dir
+RUNDIR=$(mktemp -d)
+chmod 700 "$RUNDIR"
+cat >"$RUNDIR/webhook-server.py" <<'PY'
+import http.server, json, datetime, os, pathlib
+LOG = pathlib.Path(os.environ["WEBHOOK_LOG"])
 class H(http.server.BaseHTTPRequestHandler):
     def _capture(self):
         n = int(self.headers.get("content-length") or 0)
         body = self.rfile.read(n).decode("utf-8", "replace") if n else ""
-        rec = {"t": datetime.datetime.utcnow().isoformat(), "path": self.path,
+        rec = {"t": datetime.datetime.now(datetime.timezone.utc).isoformat(), "path": self.path,
                "method": self.command, "headers": dict(self.headers), "body": body}
-        with LOG.open("a") as f: f.write(json.dumps(rec) + "\n")
+        fd = os.open(LOG, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec) + "\n")
         self.send_response(200); self.send_header("content-type","application/json")
         self.end_headers(); self.wfile.write(b'{"ok":true}\n')
     def do_GET(self): self._capture()
@@ -203,24 +209,24 @@ class H(http.server.BaseHTTPRequestHandler):
     def log_message(self,*a,**k): pass
 http.server.HTTPServer(("127.0.0.1", 18080), H).serve_forever()
 PY
-nohup python3 /tmp/webhook-server.py >/tmp/webhook-server.log 2>&1 &
-echo $! >/tmp/webhook-server.pid
+WEBHOOK_LOG="$RUNDIR/webhook-hits.log" nohup python3 "$RUNDIR/webhook-server.py" >"$RUNDIR/webhook-server.log" 2>&1 &
+echo $! >"$RUNDIR/webhook-server.pid"
 
 # 2. Tunnel — bearer-token-gate so randos can't pollute the capture log
-nohup ssh -p 443 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+nohup ssh -p 443 -o StrictHostKeyChecking=accept-new \
     -o ServerAliveInterval=30 \
     -R0:localhost:18080 "k:$(openssl rand -hex 12)+free@a.pinggy.io" \
-    >/tmp/webhook-pinggy.log 2>&1 &
-echo $! >/tmp/webhook-pinggy.pid
+    >"$RUNDIR/webhook-pinggy.log" 2>&1 &
+echo $! >"$RUNDIR/webhook-pinggy.pid"
 sleep 5
-URL=$(grep -oE 'https://[a-z0-9-]+\.[a-z]+\.pinggy\.link' /tmp/webhook-pinggy.log | head -1)
+URL=$(grep -oE 'https://[a-z0-9-]+\.[a-z]+\.pinggy\.link' "$RUNDIR/webhook-pinggy.log" | head -1)
 echo "Webhook URL: $URL"
 
-# 3. While the agent works, watch hits land
-tail -f /tmp/webhook-hits.log
+# 3. While the agent works, watch hits land (avoid exposing sensitive headers in shared logs)
+tail -f "$RUNDIR/webhook-hits.log"
 ```
 
-Hand `$URL` to the service that needs to call you. Teardown: `kill $(cat /tmp/webhook-server.pid) $(cat /tmp/webhook-pinggy.pid)`.
+Hand `$URL` to the service that needs to call you. Teardown: `kill $(cat "$RUNDIR/webhook-server.pid") $(cat "$RUNDIR/webhook-pinggy.pid") && rm -rf "$RUNDIR"`.
 
 ### Recipe 2 — Expose an MCP server over HTTP/SSE
 
@@ -228,24 +234,26 @@ Use when a remote MCP client (Claude Desktop on another machine, a teammate's ed
 
 ```bash
 # 1. Start the MCP server in HTTP mode (example: a FastMCP server on port 8765)
+RUNDIR=$(mktemp -d)
+chmod 700 "$RUNDIR"
 nohup python3 my_mcp_server.py --transport http --port 8765 \
-    >/tmp/mcp-server.log 2>&1 &
-echo $! >/tmp/mcp-server.pid
+    >"$RUNDIR/mcp-server.log" 2>&1 &
+echo $! >"$RUNDIR/mcp-server.pid"
 
 # 2. Tunnel with a bearer token — MCP traffic should not be open to the internet
 TOKEN=$(openssl rand -hex 16)
-nohup ssh -p 443 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+nohup ssh -p 443 -o StrictHostKeyChecking=accept-new \
     -o ServerAliveInterval=30 \
     -R0:localhost:8765 "k:$TOKEN+free@a.pinggy.io" \
-    >/tmp/mcp-pinggy.log 2>&1 &
-echo $! >/tmp/mcp-pinggy.pid
+    >"$RUNDIR/mcp-pinggy.log" 2>&1 &
+echo $! >"$RUNDIR/mcp-pinggy.pid"
 sleep 5
-URL=$(grep -oE 'https://[a-z0-9-]+\.[a-z]+\.pinggy\.link' /tmp/mcp-pinggy.log | head -1)
+URL=$(grep -oE 'https://[a-z0-9-]+\.[a-z]+\.pinggy\.link' "$RUNDIR/mcp-pinggy.log" | head -1)
 echo "MCP URL: $URL"
 echo "Bearer token: $TOKEN"
 ```
 
-The remote client connects to `$URL` with `Authorization: Bearer $TOKEN`. Hermes' own native MCP client config: `{"transport": "http", "url": "<URL>", "headers": {"Authorization": "Bearer <TOKEN>"}}`.
+The remote client connects to `$URL` with `Authorization: Bearer $TOKEN`. Hermes' own native MCP client config: `{"transport": "http", "url": "<URL>", "headers": {"Authorization": "Bearer <TOKEN>"}}`. Teardown: `kill $(cat "$RUNDIR/mcp-server.pid") $(cat "$RUNDIR/mcp-pinggy.pid") && rm -rf "$RUNDIR"`.
 
 ### Recipe 3 — Expose a local LLM endpoint (Ollama / vLLM / llama.cpp)
 
@@ -253,14 +261,16 @@ Share a local model with a remote caller (another agent, a phone, a teammate). O
 
 ```bash
 # Pre-req: the model server is already running on 127.0.0.1:11434 (Ollama default)
+RUNDIR=$(mktemp -d)
+chmod 700 "$RUNDIR"
 TOKEN=$(openssl rand -hex 16)
-nohup ssh -p 443 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+nohup ssh -p 443 -o StrictHostKeyChecking=accept-new \
     -o ServerAliveInterval=30 \
     -R0:localhost:11434 "k:$TOKEN+co+free@a.pinggy.io" \
-    >/tmp/llm-pinggy.log 2>&1 &
-echo $! >/tmp/llm-pinggy.pid
+    >"$RUNDIR/llm-pinggy.log" 2>&1 &
+echo $! >"$RUNDIR/llm-pinggy.pid"
 sleep 5
-URL=$(grep -oE 'https://[a-z0-9-]+\.[a-z]+\.pinggy\.link' /tmp/llm-pinggy.log | head -1)
+URL=$(grep -oE 'https://[a-z0-9-]+\.[a-z]+\.pinggy\.link' "$RUNDIR/llm-pinggy.log" | head -1)
 echo "Endpoint: $URL"
 echo "Token:    $TOKEN"
 
@@ -268,7 +278,7 @@ echo "Token:    $TOKEN"
 curl -s "$URL/api/tags" -H "Authorization: Bearer $TOKEN" | head
 ```
 
-`co` enables CORS so a browser caller can hit the endpoint. Drop `co` for backend-only callers. For an OpenAI-compatible vLLM/llama.cpp endpoint, callers use base URL `$URL/v1` with `Authorization: Bearer $TOKEN` — but note Pinggy strips/replaces nothing in the body, so the model server itself sees Pinggy's token; the local server should be configured to ignore auth (it's already on `127.0.0.1`) and let Pinggy do the gating.
+`co` enables CORS so a browser caller can hit the endpoint. Drop `co` for backend-only callers. Teardown: `kill $(cat "$RUNDIR/llm-pinggy.pid") && rm -rf "$RUNDIR"`. For an OpenAI-compatible vLLM/llama.cpp endpoint, callers use base URL `$URL/v1` with `Authorization: Bearer $TOKEN` — but note Pinggy strips/replaces nothing in the body, so the model server itself sees Pinggy's token; the local server should be configured to ignore auth (it's already on `127.0.0.1`) and let Pinggy do the gating.
 
 ### Recipe 4 — Share a dev server with a one-shot password
 
@@ -277,7 +287,7 @@ The fastest "let a teammate poke at my running app" pattern. Random password, pr
 ```bash
 PASS=$(openssl rand -base64 12 | tr -d '+/=' | head -c 12)
 echo "Dev server password: $PASS"
-ssh -p 443 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+ssh -p 443 -o StrictHostKeyChecking=accept-new \
     -o ServerAliveInterval=30 \
     -R0:localhost:3000 "b:dev:$PASS+co+x:https+free@a.pinggy.io"
 # URL prints to the terminal. Share URL + password. Ctrl-C to tear down.
@@ -289,21 +299,22 @@ ssh -p 443 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
 
 ```bash
 # End-to-end: spin up a trivial origin, tunnel it, hit it, tear down
-python3 -m http.server 18000 --bind 127.0.0.1 >/tmp/origin.log 2>&1 &
+RUNDIR=$(mktemp -d)
+chmod 700 "$RUNDIR"
+python3 -m http.server 18000 --bind 127.0.0.1 >"$RUNDIR/origin.log" 2>&1 &
 ORIGIN_PID=$!
 
 nohup ssh -p 443 \
-    -o StrictHostKeyChecking=no \
-    -o UserKnownHostsFile=/dev/null \
-    -R0:localhost:18000 free@a.pinggy.io >/tmp/pinggy-verify.log 2>&1 &
+    -o StrictHostKeyChecking=accept-new \
+    -R0:localhost:18000 free@a.pinggy.io >"$RUNDIR/pinggy-verify.log" 2>&1 &
 SSH_PID=$!
 
 sleep 5
-URL=$(grep -oE 'https://[a-z0-9-]+\.[a-z]+\.pinggy\.link' /tmp/pinggy-verify.log | head -1)
+URL=$(grep -oE 'https://[a-z0-9-]+\.[a-z]+\.pinggy\.link' "$RUNDIR/pinggy-verify.log" | head -1)
 echo "URL: $URL"
 curl -sI "$URL/" | head -1
 
-kill "$SSH_PID" "$ORIGIN_PID"
+kill "$SSH_PID" "$ORIGIN_PID" && rm -rf "$RUNDIR"
 ```
 
 Expected: a `pinggy.link` URL and `HTTP/2 200` on the curl head.
