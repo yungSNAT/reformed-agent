@@ -17,8 +17,10 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
+
 use crate::backends::delegation::read_bounded_response_bytes;
-use crate::backends::vision::has_proxy_env;
+use crate::backends::vision::PROXY_ENV;
 use crate::backends::web::get_with_checked_redirects;
 use crate::credential_guard::{CredentialGuard, ProtectedPaths};
 use crate::tools::file::{content_looks_like_internal_read_status, file_edit_lock};
@@ -553,21 +555,43 @@ async fn resolve_resource(uri: &str, state: &UltraFeatureState) -> Result<String
         .map_err(io_err("read path resource"))
 }
 
+/// Checks each address as it is connected to, including that of a host
+/// `NO_PROXY` exempts. Only a configured proxy may be at a private address.
+struct CheckedUnlessProxy(SafePublicDnsResolver);
+
+impl Resolve for CheckedUnlessProxy {
+    fn resolve(&self, name: Name) -> Resolving {
+        if !is_proxy_host(name.as_str()) {
+            return self.0.resolve(name);
+        }
+        Box::pin(async move {
+            let found = tokio::net::lookup_host((name.as_str(), 0)).await?;
+            let found: Addrs = Box::new(found.collect::<Vec<_>>().into_iter());
+            Ok(found)
+        })
+    }
+}
+
+fn is_proxy_host(name: &str) -> bool {
+    let mut proxies = PROXY_ENV.iter().filter_map(|key| std::env::var(key).ok());
+    proxies.any(|proxy| {
+        // The scheme may be left out, as in `proxy:3128`.
+        let address = proxy.split_once("://").map_or(&*proxy, |(_, rest)| rest);
+        url::Url::parse(&format!("http://{address}"))
+            .is_ok_and(|url| url.host_str() == Some(&name.to_ascii_lowercase()))
+    })
+}
+
 /// Fetches a web page as the built-in web extractor does: `uri` and every
 /// redirect target are checked before they are contacted, and private addresses
 /// need `security.allow_private_urls`. The download stops at an oversized body or
 /// once `limit` has passed.
 async fn fetch_web_resource(uri: &str, limit: Duration) -> Result<String, ToolError> {
     let deadline = tokio::time::Instant::now() + limit;
-    let mut builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
-    // A proxy looks names up itself, and may have a private address. Without
-    // one, the address connected to is checked as well as the one looked up.
-    if !has_proxy_env() {
-        builder = builder.dns_resolver(Arc::new(SafePublicDnsResolver::new(
-            CheckedFetchPolicy::HonorPrivateUrlsConfig,
-        )));
-    }
-    let client = builder
+    let checked = SafePublicDnsResolver::new(CheckedFetchPolicy::HonorPrivateUrlsConfig);
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .dns_resolver(Arc::new(CheckedUnlessProxy(checked)))
         .build()
         .map_err(|e| ToolError::ExecutionFailed(format!("fetch failed: {e}")))?;
     let resp = get_with_checked_redirects(&client, uri, deadline, |hop| async move {

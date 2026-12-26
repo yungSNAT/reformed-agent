@@ -219,6 +219,10 @@ fn with_private_urls<F: std::future::Future>(
     let home = tempfile::tempdir().unwrap();
     std::env::set_var("HERMES_HOME", home.path());
     std::env::set_var("HERMES_ALLOW_PRIVATE_URLS", allowed);
+    // Proxy settings of the machine that runs the tests.
+    for key in PROXY_ENV.into_iter().chain(["NO_PROXY", "no_proxy"]) {
+        std::env::remove_var(key);
+    }
     let state = UltraFeatureState::new(home.path().join("ultra"));
     tokio::runtime::Runtime::new()
         .unwrap()
@@ -304,10 +308,6 @@ fn web_resources_go_through_a_configured_proxy() {
     if run_isolated_test(module_path!(), test) {
         return;
     }
-    // These would override the proxy set below.
-    for key in ["http_proxy", "NO_PROXY", "no_proxy", "REQUEST_METHOD"] {
-        std::env::remove_var(key);
-    }
     with_private_urls("false", |state| async move {
         let proxy = MockServer::start().await;
         // Only the proxy is at a private address, and it is reached by name.
@@ -326,6 +326,31 @@ fn web_resources_go_through_a_configured_proxy() {
         assert_eq!(page, "no such page");
         let refused = read("http://10.0.0.1/page").await.unwrap_err().to_string();
         assert!(refused.contains("Blocked"), "{refused}");
+    });
+}
+
+#[test]
+fn only_a_configured_proxy_may_be_at_a_private_address() {
+    let test = "only_a_configured_proxy_may_be_at_a_private_address";
+    if run_isolated_test(module_path!(), test) {
+        return;
+    }
+    with_private_urls("false", |_| async move {
+        let checked = SafePublicDnsResolver::new(CheckedFetchPolicy::HonorPrivateUrlsConfig);
+        let resolver = CheckedUnlessProxy(checked);
+        // A host that `NO_PROXY` exempts is looked up here, not by the proxy.
+        std::env::set_var("NO_PROXY", "*");
+        for (proxy, allowed) in [
+            ("http://localhost:3128", true),
+            ("http://user:pass@LOCALHOST:3128", true),
+            ("localhost:3128", true),
+            ("http://proxy.example:3128", false),
+            ("", false),
+        ] {
+            std::env::set_var("HTTPS_PROXY", proxy);
+            let found = resolver.resolve("localhost".parse().unwrap()).await;
+            assert_eq!(found.is_ok(), allowed, "{proxy}");
+        }
     });
 }
 
