@@ -23,6 +23,10 @@ pub mod handler;
 )]
 pub mod permissions;
 pub mod protocol;
+#[cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
 pub mod server;
 #[cfg_attr(
     not(test),
