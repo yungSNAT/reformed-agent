@@ -1,4 +1,24 @@
 impl TelegramAdapter {
+    pub(crate) fn clean_bot_username(raw: &str) -> Option<&str> {
+        let clean = raw.trim().trim_start_matches('@');
+        (!clean.is_empty() && !clean.contains(char::is_whitespace)).then_some(clean)
+    }
+
+    fn usable_bot_username(&self) -> Option<&str> {
+        self.config
+            .bot_username
+            .as_deref()
+            .and_then(Self::clean_bot_username)
+            .or_else(|| self.learned_bot_username.get().map(String::as_str))
+    }
+
+    /// The bot's own name: a usable configured or learned name, falling back to
+    /// the raw configured value so blank configs stay conservative before `getMe`.
+    fn bot_username(&self) -> Option<&str> {
+        self.usable_bot_username()
+            .or(self.config.bot_username.as_deref())
+    }
+
     pub fn should_process_message(&self, msg: &TelegramMessage, is_command: bool) -> bool {
         self.should_process_message_with_sender_auth(msg, is_command, true)
     }
@@ -59,7 +79,11 @@ impl TelegramAdapter {
         direct_mention || self.is_reply_to_bot(msg) || self.matches_mention_pattern(msg)
     }
 
-    pub(super) fn telegram_message_sender_authorized(&self, msg: &TelegramMessage, is_group: bool) -> bool {
+    pub(super) fn telegram_message_sender_authorized(
+        &self,
+        msg: &TelegramMessage,
+        is_group: bool,
+    ) -> bool {
         match msg.from.as_ref() {
             Some(user) => self.telegram_user_authorized(user, is_group),
             None if msg.sender_chat.is_some() => self.telegram_chat_authorized(
@@ -77,7 +101,12 @@ impl TelegramAdapter {
         self.config
             .allowed_users
             .iter()
-            .chain(is_group.then_some(&self.config.group_allowed_users).into_iter().flatten())
+            .chain(
+                is_group
+                    .then_some(&self.config.group_allowed_users)
+                    .into_iter()
+                    .flatten(),
+            )
             .any(|allowed| Self::telegram_user_matches_allowed(user, allowed))
     }
 
@@ -88,7 +117,12 @@ impl TelegramAdapter {
         self.config
             .allowed_users
             .iter()
-            .chain(is_group.then_some(&self.config.group_allowed_users).into_iter().flatten())
+            .chain(
+                is_group
+                    .then_some(&self.config.group_allowed_users)
+                    .into_iter()
+                    .flatten(),
+            )
             .any(|allowed| Self::telegram_chat_matches_allowed(chat, allowed))
     }
 
@@ -112,7 +146,7 @@ impl TelegramAdapter {
         if !from.is_bot.unwrap_or(false) {
             return false;
         }
-        let Some(bot_username) = self.config.bot_username.as_deref() else {
+        let Some(bot_username) = self.bot_username() else {
             return false;
         };
         let bot_username = bot_username.trim().trim_start_matches('@');
@@ -222,7 +256,7 @@ impl TelegramAdapter {
     }
 
     pub(super) fn has_direct_bot_mention(&self, msg: &TelegramMessage, is_command: bool) -> bool {
-        let Some(bot_username) = self.config.bot_username.as_deref() else {
+        let Some(bot_username) = self.bot_username() else {
             return !self.config.exclusive_bot_mentions && !self.config.require_mention;
         };
         let bot_username = bot_username.trim().trim_start_matches('@');
@@ -271,16 +305,22 @@ impl TelegramAdapter {
         Some(&text[start..end])
     }
 
-    fn contains_bot_mention_boundary(text: &str, bot_username: &str) -> bool {
-        let target = format!("@{}", bot_username.to_ascii_lowercase());
+    fn bot_mention_spans(text: &str, bot_username: &str) -> Vec<(usize, usize)> {
+        let Some(clean) = Self::clean_bot_username(bot_username) else {
+            return Vec::new();
+        };
+        let target = format!("@{}", clean.to_ascii_lowercase());
         let lower = text.to_ascii_lowercase();
         let bytes = lower.as_bytes();
         let target_bytes = target.as_bytes();
-        if target_bytes.is_empty() || bytes.len() < target_bytes.len() {
-            return false;
+        let mut spans = Vec::new();
+        if bytes.len() < target_bytes.len() {
+            return spans;
         }
-        for idx in 0..=bytes.len() - target_bytes.len() {
+        let mut idx = 0;
+        while idx + target_bytes.len() <= bytes.len() {
             if &bytes[idx..idx + target_bytes.len()] != target_bytes {
+                idx += 1;
                 continue;
             }
             let before_ok = idx == 0
@@ -291,10 +331,29 @@ impl TelegramAdapter {
             let after_ok = after_idx == bytes.len()
                 || !bytes[after_idx].is_ascii_alphanumeric() && bytes[after_idx] != b'_';
             if before_ok && after_ok {
-                return true;
+                spans.push((idx, after_idx));
+                idx = after_idx;
+            } else {
+                idx += 1;
             }
         }
-        false
+        spans
+    }
+
+    fn contains_bot_mention_boundary(text: &str, bot_username: &str) -> bool {
+        !Self::bot_mention_spans(text, bot_username).is_empty()
+    }
+
+    fn strip_bot_mention_boundary(text: &str, bot_username: &str) -> String {
+        let spans = Self::bot_mention_spans(text, bot_username);
+        let mut out = String::with_capacity(text.len());
+        let mut cursor = 0;
+        for (start, end) in spans {
+            out.push_str(&text[cursor..start]);
+            cursor = end;
+        }
+        out.push_str(&text[cursor..]);
+        out.trim().to_string()
     }
 
     pub(super) fn is_reply_to_bot(&self, msg: &TelegramMessage) -> bool {
@@ -307,7 +366,7 @@ impl TelegramAdapter {
         if user.is_bot == Some(true) {
             return true;
         }
-        match (&self.config.bot_username, &user.username) {
+        match (self.bot_username(), &user.username) {
             (Some(bot), Some(username)) => bot
                 .trim_start_matches('@')
                 .eq_ignore_ascii_case(username.trim_start_matches('@')),
@@ -334,5 +393,4 @@ impl TelegramAdapter {
     // -----------------------------------------------------------------------
     // Sending messages
     // -----------------------------------------------------------------------
-
 }

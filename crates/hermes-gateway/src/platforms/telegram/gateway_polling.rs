@@ -273,6 +273,10 @@ mod batch_isolation_tests;
 mod forwarded_tests;
 
 #[cfg(test)]
+#[path = "bot_username_tests.rs"]
+mod bot_username_tests;
+
+#[cfg(test)]
 #[path = "conformance_tests.rs"]
 mod conformance_tests;
 

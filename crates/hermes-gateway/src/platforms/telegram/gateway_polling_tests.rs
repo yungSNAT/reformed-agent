@@ -331,6 +331,15 @@ async fn gateway_polling_batches_updates_and_pauses_after_repeated_failures() {
         .mount(&server)
         .await;
 
+    Mock::given(method("POST"))
+        .and(path("/getMe"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "ok": true, "result": {"id": 1, "is_bot": true, "username": "fixture_bot"}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
     let user = |id| json!({"id": id, "is_bot": false, "first_name": "Fixture"});
     let update = |id, sender, text| {
         json!({"update_id": id, "message": {

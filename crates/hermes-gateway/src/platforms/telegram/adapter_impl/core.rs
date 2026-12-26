@@ -38,6 +38,7 @@ impl TelegramAdapter {
         Ok(Self {
             base,
             config,
+            learned_bot_username: OnceLock::new(),
             client,
             api_base,
             poll_offset: AtomicI64::new(0),
