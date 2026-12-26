@@ -212,12 +212,7 @@ class ComfyRunner:
                     if s == "cancelled":
                         return {"status": "cancelled", "data": data}
                     # pending / in_progress → continue
-                elif r.status == 404:
-                    # Cloud sometimes 404s briefly between submit and dispatcher pickup
-                    pass
-                else:
-                    # transient error — retry loop covers it
-                    pass
+                # Retry non-200 responses, including brief cloud 404s before dispatcher pickup.
             else:
                 # Local: /history/{id} grows once execution completes
                 r = http_get(
@@ -445,17 +440,14 @@ class ComfyRunner:
 # Schema / parameter injection
 # =============================================================================
 
-def _inline_schema(workflow: dict) -> dict:
-    """Generate schema using the sibling extract_schema module."""
-    from extract_schema import extract_schema  # noqa: WPS433
-    return extract_schema(workflow)
-
 
 def load_schema(schema_path: str | None, workflow: dict) -> dict:
     if schema_path:
         with open(schema_path) as f:
             return json.load(f)
-    return _inline_schema(workflow)
+    # Generate the schema only when no file was supplied.
+    from extract_schema import extract_schema  # noqa: WPS433
+    return extract_schema(workflow)
 
 
 def inject_params(
