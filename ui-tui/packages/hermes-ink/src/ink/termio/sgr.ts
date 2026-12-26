@@ -318,33 +318,13 @@ export function applySGR(paramStr: string, style: TextStyle): TextStyle {
       continue
     }
 
-    if (code === 38) {
+    if (code === 38 || code === 48 || code === 58) {
       const c = parseExtendedColor(params, i)
 
       if (c) {
-        s.fg = 'index' in c ? { type: 'indexed', index: c.index } : { type: 'rgb', ...c }
-        i += p.colon ? 1 : 'index' in c ? 3 : 5
+        const key = code === 38 ? 'fg' : code === 48 ? 'bg' : 'underlineColor'
 
-        continue
-      }
-    }
-
-    if (code === 48) {
-      const c = parseExtendedColor(params, i)
-
-      if (c) {
-        s.bg = 'index' in c ? { type: 'indexed', index: c.index } : { type: 'rgb', ...c }
-        i += p.colon ? 1 : 'index' in c ? 3 : 5
-
-        continue
-      }
-    }
-
-    if (code === 58) {
-      const c = parseExtendedColor(params, i)
-
-      if (c) {
-        s.underlineColor = 'index' in c ? { type: 'indexed', index: c.index } : { type: 'rgb', ...c }
+        s[key] = 'index' in c ? { type: 'indexed', index: c.index } : { type: 'rgb', ...c }
         i += p.colon ? 1 : 'index' in c ? 3 : 5
 
         continue

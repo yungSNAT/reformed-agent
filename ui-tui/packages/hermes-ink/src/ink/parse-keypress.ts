@@ -303,7 +303,6 @@ export function parseMultipleKeypresses(
     pasteBuffer = ''
   }
 
-  // Build new state
   const newState: KeyParseState = {
     mode: inPaste ? 'IN_PASTE' : 'NORMAL',
     incomplete: tokenizer.buffer(),

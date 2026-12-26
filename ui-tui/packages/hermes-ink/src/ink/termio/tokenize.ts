@@ -269,17 +269,6 @@ function tokenize(
         break
 
       case 'osc':
-        if (code === C0.BEL) {
-          i++
-          emitSequence(data.slice(seqStart, i))
-        } else if (code === C0.ESC && i + 1 < data.length && data.charCodeAt(i + 1) === ESC_TYPE.ST) {
-          i += 2
-          emitSequence(data.slice(seqStart, i))
-        } else {
-          i++
-        }
-
-        break
 
       case 'dcs':
 

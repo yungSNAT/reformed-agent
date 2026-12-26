@@ -144,29 +144,7 @@ const EDGE_RIGHT = 2
 const EDGE_BOTTOM = 3
 
 function resolveEdge(edges: Value[], physicalEdge: number, ownerSize: number, allowAuto = false): number {
-  let v = edges[physicalEdge]!
-
-  if (v.unit === Unit.Undefined) {
-    if (physicalEdge === EDGE_LEFT || physicalEdge === EDGE_RIGHT) {
-      v = edges[Edge.Horizontal]!
-    } else {
-      v = edges[Edge.Vertical]!
-    }
-  }
-
-  if (v.unit === Unit.Undefined) {
-    v = edges[Edge.All]!
-  }
-
-  if (v.unit === Unit.Undefined) {
-    if (physicalEdge === EDGE_LEFT) {
-      v = edges[Edge.Start]!
-    }
-
-    if (physicalEdge === EDGE_RIGHT) {
-      v = edges[Edge.End]!
-    }
-  }
+  const v = resolveEdgeRaw(edges, physicalEdge)
 
   if (v.unit === Unit.Undefined) {
     return 0
