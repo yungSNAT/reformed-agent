@@ -464,6 +464,33 @@ async fn handler_post_text_message_and_dedup() {
     assert!(rx.try_recv().is_err());
 }
 
+/// The shape WeCom documents: every string value in a CDATA section, the envelope's too.
+#[tokio::test]
+async fn handler_post_reads_a_cdata_message() {
+    let app = make_app("a", "ww_test", 1);
+    let xml = "<xml><ToUserName><![CDATA[ww_test]]></ToUserName><FromUserName><![CDATA[alice]]></FromUserName><CreateTime>1700000000</CreateTime><MsgType><![CDATA[text]]></MsgType><Content><![CDATA[hi <ChatId>grp9</ChatId>]]></Content><MsgId>m-2</MsgId><AgentID>1</AgentID></xml>";
+    let enc = encrypt_xml(1, xml, &app.corp_id);
+    let sig = sign(&app, &enc);
+    let body = format!(
+        "<xml><ToUserName><![CDATA[ww_test]]></ToUserName><AgentID><![CDATA[1]]></AgentID><Encrypt><![CDATA[{enc}]]></Encrypt></xml>"
+    );
+    let request = format!(
+        "POST {PATH}?msg_signature={sig}&timestamp={TS}&nonce={NONCE} HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    let (inbound, mut rx, seen) = new_state();
+    let r = exchange(&[app], request.as_bytes(), inbound, seen).await;
+    assert!(r.ends_with("success"), "{r}");
+    let msg = rx.try_recv().expect("inbound message");
+    assert_eq!(msg.chat_id, "ww_test:alice");
+    assert_eq!(msg.user_id, "alice");
+    assert_eq!(msg.text, "hi <ChatId>grp9</ChatId>");
+    assert!(
+        msg.is_dm,
+        "a chat ID typed by the sender must not move the message"
+    );
+}
+
 #[tokio::test]
 async fn handler_post_group_mention_is_stripped() {
     let app = make_app("a", "ww_test", 1);

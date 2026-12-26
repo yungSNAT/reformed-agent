@@ -151,12 +151,11 @@ fn test_has_unclosed_inline_code_ignores_fenced_blocks() {
 }
 
 #[test]
-fn test_split_unclosed_code_block_and_telegram_double_backticks() {
+fn test_split_unclosed_code_block() {
     let unclosed = "```rust\nlet a = 1;\nlet b = 2;\nlet c = 3;\nlet d = 4;";
     let chunks = split_markdown(unclosed, 24);
     assert!(chunks.len() > 1);
     assert!(chunks[1].starts_with("```rust\n"));
-    assert_eq!(to_telegram_markdown_v2("``hi.``"), "``hi\\.``");
 }
 
 #[test]

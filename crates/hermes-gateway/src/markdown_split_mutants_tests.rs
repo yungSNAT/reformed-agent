@@ -261,7 +261,7 @@ fn table_continuation_and_scanner_edge_cases() {
 }
 
 #[test]
-fn scanner_escapes_isolated_delimiters_toggle_and_telegram_ticks() {
+fn scanner_escapes_isolated_delimiters_and_toggles() {
     assert!(scan_markdown_state("\\*a").open_marks.is_empty());
     assert!(scan_markdown_state("a\\*b").open_marks.is_empty());
     assert!(scan_markdown_state("a\\").open_marks.is_empty());
@@ -271,10 +271,4 @@ fn scanner_escapes_isolated_delimiters_toggle_and_telegram_ticks() {
         split_markdown("**bold** plain text", 12),
         ["**bold** ", "plain text"]
     );
-    assert_eq!(to_telegram_markdown_v2("`a_b` c.d"), "`a_b` c\\.d");
-    assert_eq!(
-        to_telegram_markdown_v2("```\na`b_c\n```"),
-        "```\na`b_c\n```"
-    );
-    assert_eq!(to_telegram_markdown_v2("````a_b"), "````a_b");
 }

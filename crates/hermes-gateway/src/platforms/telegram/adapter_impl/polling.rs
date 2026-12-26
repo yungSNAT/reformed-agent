@@ -32,7 +32,34 @@ impl TelegramAdapter {
             .is_ok()
     }
 
+    /// Learns the bot's own name once, for the checks that look for a mention of it.
+    async fn learn_bot_username(&self) -> Result<(), GatewayError> {
+        if self.usable_bot_username().is_some() {
+            return Ok(());
+        }
+        let url = format!("{}/getMe", self.api_base);
+        let resp: TelegramResponse<User> = self
+            .post_json_with_request_timeout(
+                &url,
+                &serde_json::json!({}),
+                Some(self.poll_request_timeout()),
+            )
+            .await?;
+        let error = Self::telegram_response_error("getMe", &resp);
+        let username = resp
+            .result
+            .and_then(|me| me.username)
+            .and_then(|name| Self::clean_bot_username(&name).map(str::to_owned))
+            .ok_or(error)?;
+        let _ = self.learned_bot_username.set(username);
+        Ok(())
+    }
+
     async fn fetch_updates(&self, offset: i64) -> Result<Vec<Update>, GatewayError> {
+        // Without its name the bot would take messages that mention it for ordinary
+        // chatter, and a fetched message is not delivered again.
+        self.learn_bot_username().await?;
+
         let url = format!("{}/getUpdates", self.api_base);
 
         let body = serde_json::json!({

@@ -39,27 +39,18 @@ impl Gateway {
         let reply_thread_id = Self::reply_thread_id(incoming);
         let mut notes = Vec::new();
         let response_result = if streaming {
-            let adapter = self.get_adapter(&incoming.platform).await;
-            let draft = adapter
-                .as_ref()
-                .filter(|_| incoming.is_dm)
-                .and_then(|a| a.direct_reply_draft(&incoming.chat_id, reply_thread_id));
-            if draft.is_none() {
-                if let Err(e) = self
-                    .send_message_with_options(
-                        &incoming.platform,
-                        &incoming.chat_id,
-                        "...",
-                        None,
-                        SendMessageOptions::non_conversational_threaded(reply_thread_id),
-                    )
-                    .await
-                {
-                    self.reply_finish(pending_reply, fence).await;
-                    return Err(e);
-                }
-            }
-            self.stream_agent_reply(incoming, messages, runtime_context, &mut notes, draft)
+            let Some(adapter) = self.get_adapter(&incoming.platform).await else {
+                self.reply_finish(pending_reply, fence).await;
+                return Err(GatewayError::Platform(format!(
+                    "No adapter registered for platform: {}",
+                    incoming.platform
+                )));
+            };
+            let draft = incoming
+                .is_dm
+                .then(|| adapter.direct_reply_draft(&incoming.chat_id, reply_thread_id))
+                .flatten();
+            self.stream_agent_reply(messages, runtime_context, &mut notes, draft)
                 .await
         } else {
             let Some(result) = self
@@ -156,60 +147,24 @@ impl Gateway {
 
     async fn stream_agent_reply(
         &self,
-        incoming: &IncomingMessage,
         messages: Vec<Message>,
         context: GatewayRuntimeContext,
         notes: &mut Vec<String>,
         draft: Option<hermes_core::traits::ReplyDraft<'_>>,
     ) -> Result<String, GatewayError> {
-        if let Some(draft) = draft {
-            let reply = self.run_streaming_handler(messages, context, notes, draft.on_chunk);
-            tokio::pin!(reply);
-            return tokio::select! {
-                biased;
-                response = &mut reply => response,
-                () = draft.run => reply.await,
-            };
+        let Some(draft) = draft else {
+            // Without a draft to update, each partial text would be one more permanent message.
+            return self
+                .run_streaming_handler(messages, context, notes, Arc::new(|_| {}))
+                .await;
+        };
+        let reply = self.run_streaming_handler(messages, context, notes, draft.on_chunk);
+        tokio::pin!(reply);
+        tokio::select! {
+            biased;
+            response = &mut reply => response,
+            () = draft.run => reply.await,
         }
-        let stream_handle = self
-            .stream_manager
-            .start_stream(&incoming.platform, &incoming.chat_id)
-            .await;
-        let stream_id = stream_handle.id;
-        let stream_manager = self.stream_manager.clone();
-        let chat_id = incoming.chat_id.clone();
-        let thread_id = Self::reply_thread_id(incoming).map(str::to_owned);
-        let adapter = self.adapters.read().await.get(&incoming.platform).cloned();
-        let sid = stream_id.clone();
-        let on_chunk: Arc<dyn Fn(String) + Send + Sync> = Arc::new(move |chunk: String| {
-            let sm = stream_manager.clone();
-            let sid = sid.clone();
-            let chat_id = chat_id.clone();
-            let thread_id = thread_id.clone();
-            let adapter = adapter.clone();
-            tokio::spawn(async move {
-                if sm.update_stream(&sid, &chunk).await != Some(true) {
-                    return;
-                }
-                if let (Some(content), Some(adapter)) = (sm.get_stream_content(&sid).await, adapter)
-                {
-                    let _ = adapter
-                        .send_message_with_options(
-                            &chat_id,
-                            &content,
-                            None,
-                            SendMessageOptions::non_conversational_threaded(thread_id.as_deref()),
-                        )
-                        .await;
-                }
-            });
-        });
-
-        let result = self
-            .run_streaming_handler(messages, context, notes, on_chunk)
-            .await;
-        self.stream_manager.finish_stream(&stream_id).await;
-        result
     }
 
     async fn run_streaming_handler(

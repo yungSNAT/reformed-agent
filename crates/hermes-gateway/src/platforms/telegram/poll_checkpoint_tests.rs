@@ -24,6 +24,7 @@ use crate::platforms::telegram::TelegramConfig;
 fn fixture_adapter(server_uri: &str) -> TelegramAdapter {
     let config: TelegramConfig = serde_json::from_value(json!({
         "token": "checkpoint-fixture-token",
+        "bot_username": "fixture_bot",
         "command_menu_enabled": false,
         "poll_timeout": 5
     }))

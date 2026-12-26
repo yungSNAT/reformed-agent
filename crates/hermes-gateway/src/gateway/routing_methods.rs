@@ -4,6 +4,124 @@
 use super::*;
 
 impl Gateway {
+    /// Whether this sender may use the bot in this chat. An adapter asks before it
+    /// downloads a file that came with a message; routing makes the same checks.
+    pub async fn admits_sender(&self, incoming: &IncomingMessage, sender: IncomingSender) -> bool {
+        self.admits_sender_in(&hermes_config::hermes_home(), incoming, sender)
+            .await
+    }
+
+    pub(crate) async fn admits_sender_in(
+        &self,
+        hermes_home: &std::path::Path,
+        incoming: &IncomingMessage,
+        sender: IncomingSender,
+    ) -> bool {
+        let access_policy = self.platform_access_policy(&incoming.platform).await;
+        if !self
+            .passes_access_policy(access_policy.as_ref(), incoming, sender)
+            .await
+        {
+            return false;
+        }
+        let mute_key = crate::chat_mute::chat_key(&incoming.platform, &incoming.chat_id);
+        if !Self::is_slash_command(incoming, sender)
+            && crate::chat_mute::is_muted(hermes_home, &mute_key, crate::chat_mute::now())
+        {
+            return false;
+        }
+        !incoming.is_dm
+            || self
+                .dm_manager
+                .read()
+                .await
+                .is_authorized_for_platform(&incoming.platform, &incoming.user_id)
+    }
+
+    fn is_slash_command(incoming: &IncomingMessage, sender: IncomingSender) -> bool {
+        !sender.is_forwarded && incoming.text.trim_start().starts_with('/')
+    }
+
+    async fn passes_group_access_policy(
+        &self,
+        policy: &PlatformAccessPolicy,
+        incoming: &IncomingMessage,
+        bypasses_user_allowlist: bool,
+    ) -> bool {
+        let denial = if policy.is_channel_ignored(&incoming.chat_id) {
+            Some("Group message denied: channel is ignored by platform policy")
+        } else if !policy.is_channel_allowed(&incoming.chat_id) {
+            Some("Group message denied: channel not in platform allowlist")
+        } else if matches!(policy.group_mode, GroupAccessMode::Disabled) {
+            Some("Group traffic denied by platform policy")
+        } else if matches!(policy.group_mode, GroupAccessMode::Allowlist)
+            && !bypasses_user_allowlist
+            && !policy.is_user_allowed(&incoming.user_id)
+            && !policy.is_group_chat_authorized(&incoming.chat_id)
+        {
+            self.warn_fail_closed_default_once(&incoming.platform, policy)
+                .await;
+            Some("Group message denied: user not in allowlist")
+        } else {
+            None
+        };
+        if let Some(reason) = denial {
+            debug!(
+                platform = incoming.platform,
+                chat_id = incoming.chat_id,
+                user_id = incoming.user_id,
+                "{reason}"
+            );
+            return false;
+        }
+        true
+    }
+
+    async fn passes_access_policy(
+        &self,
+        access_policy: Option<&PlatformAccessPolicy>,
+        incoming: &IncomingMessage,
+        sender: IncomingSender,
+    ) -> bool {
+        let Some(policy) = access_policy else {
+            return true;
+        };
+        let source_authorized = {
+            let dm_manager = self.dm_manager.read().await;
+            dm_manager.is_authorized_source(
+                &incoming.platform,
+                &incoming.user_id,
+                &incoming.chat_id,
+                incoming.is_dm,
+            )
+        };
+        let bypasses_user_allowlist =
+            source_authorized || policy.allows_sender_without_user_allowlist(incoming, sender);
+        if !incoming.is_dm
+            && !self
+                .passes_group_access_policy(policy, incoming, bypasses_user_allowlist)
+                .await
+        {
+            return false;
+        }
+        if Self::is_slash_command(incoming, sender)
+            && policy.slash_requires_allowlist
+            && policy.has_allowlist()
+            && !bypasses_user_allowlist
+            && !policy.is_user_allowed(&incoming.user_id)
+        {
+            self.warn_fail_closed_default_once(&incoming.platform, policy)
+                .await;
+            debug!(
+                platform = incoming.platform,
+                user_id = incoming.user_id,
+                "Slash command denied: user not in platform allowlist"
+            );
+            return false;
+        }
+        true
+    }
+
     pub(super) async fn route_message_once_from_sender(
         &self,
         incoming: &IncomingMessage,
@@ -12,78 +130,12 @@ impl Gateway {
     ) -> Result<RouteStep, GatewayError> {
         let replayed = drain.active_reservation.is_some();
         let access_policy = self.platform_access_policy(&incoming.platform).await;
-        let is_slash_command = !sender.is_forwarded && incoming.text.trim_start().starts_with('/');
-        if let Some(policy) = access_policy.as_ref() {
-            let source_authorized = {
-                let dm_manager = self.dm_manager.read().await;
-                dm_manager.is_authorized_source(
-                    &incoming.platform,
-                    &incoming.user_id,
-                    &incoming.chat_id,
-                    incoming.is_dm,
-                )
-            };
-            let bypasses_user_allowlist =
-                source_authorized || policy.allows_sender_without_user_allowlist(incoming, sender);
-            if !incoming.is_dm {
-                if policy.is_channel_ignored(&incoming.chat_id) {
-                    debug!(
-                        platform = incoming.platform,
-                        chat_id = incoming.chat_id,
-                        "Group message denied: channel is ignored by platform policy"
-                    );
-                    return Ok(RouteStep::Done);
-                }
-                if !policy.is_channel_allowed(&incoming.chat_id) {
-                    debug!(
-                        platform = incoming.platform,
-                        chat_id = incoming.chat_id,
-                        "Group message denied: channel not in platform allowlist"
-                    );
-                    return Ok(RouteStep::Done);
-                }
-                match policy.group_mode {
-                    GroupAccessMode::Disabled => {
-                        debug!(
-                            platform = incoming.platform,
-                            user_id = incoming.user_id,
-                            "Group traffic denied by platform policy"
-                        );
-                        return Ok(RouteStep::Done);
-                    }
-                    GroupAccessMode::Allowlist => {
-                        if !bypasses_user_allowlist
-                            && !policy.is_user_allowed(&incoming.user_id)
-                            && !policy.is_group_chat_authorized(&incoming.chat_id)
-                        {
-                            self.warn_fail_closed_default_once(&incoming.platform, policy)
-                                .await;
-                            debug!(
-                                platform = incoming.platform,
-                                user_id = incoming.user_id,
-                                "Group message denied: user not in allowlist"
-                            );
-                            return Ok(RouteStep::Done);
-                        }
-                    }
-                    GroupAccessMode::Open => {}
-                }
-            }
-            if is_slash_command
-                && policy.slash_requires_allowlist
-                && policy.has_allowlist()
-                && !bypasses_user_allowlist
-                && !policy.is_user_allowed(&incoming.user_id)
-            {
-                self.warn_fail_closed_default_once(&incoming.platform, policy)
-                    .await;
-                debug!(
-                    platform = incoming.platform,
-                    user_id = incoming.user_id,
-                    "Slash command denied: user not in platform allowlist"
-                );
-                return Ok(RouteStep::Done);
-            }
+        let is_slash_command = Self::is_slash_command(incoming, sender);
+        if !self
+            .passes_access_policy(access_policy.as_ref(), incoming, sender)
+            .await
+        {
+            return Ok(RouteStep::Done);
         }
 
         // Recorded before the mute check, so a message dropped whilst muted is
@@ -139,15 +191,17 @@ impl Gateway {
         }
         let slash_command = is_slash_command.then(|| {
             let text = Self::normalize_slash_command_text(&incoming.text);
+            let text = if crate::commands::retired_command_notice(&text).is_some() {
+                text
+            } else {
+                self.expand_quick_alias(&text).unwrap_or(text)
+            };
             let result = handle_command(&text);
             (text, result)
         });
         let slash_command = match slash_command {
             Some((text, result @ GatewayCommandResult::ResetSession(_)))
-                if !self
-                    .config
-                    .quick_commands
-                    .contains_key(&Self::quick_command_key(&text)) =>
+                if !self.handles_quick_command_directly(&text) =>
             {
                 // An explicit reset is its own session transition. Running
                 // policy admission first can discard the same session twice.
@@ -463,11 +517,43 @@ impl Gateway {
         exec_bounds::execute_quick_command(cmd, name, Duration::from_secs(timeout_secs)).await
     }
 
+    /// The command an alias quick command stands for, with the typed arguments at the end.
+    /// Expanded once, so aliases that name each other cannot loop.
+    fn normalized_quick_alias_target(target: Option<&str>) -> Option<&str> {
+        target
+            .map(|value| value.trim().trim_start_matches('/'))
+            .filter(|value| !value.is_empty())
+    }
+
+    fn expand_quick_alias(&self, input: &str) -> Option<String> {
+        let (cmd, args) = Self::split_slash_command(input);
+        let quick = self
+            .config
+            .quick_commands
+            .get(&Self::quick_command_key(&cmd))
+            .filter(|quick| quick.kind.trim().eq_ignore_ascii_case("alias"))?;
+        let target = Self::normalized_quick_alias_target(quick.target.as_deref())?;
+        Some(Self::normalize_slash_command_text(&format!(
+            "/{target} {args}"
+        )))
+    }
+
+    pub(super) fn handles_quick_command_directly(&self, input: &str) -> bool {
+        let (cmd, _) = Self::split_slash_command(input);
+        self.config
+            .quick_commands
+            .get(&Self::quick_command_key(&cmd))
+            .is_some_and(|quick| {
+                !quick.kind.trim().eq_ignore_ascii_case("alias")
+                    || Self::normalized_quick_alias_target(quick.target.as_deref()).is_none()
+            })
+    }
+
     pub(super) async fn resolve_quick_command(
         &self,
         input: &str,
     ) -> Result<Option<String>, GatewayError> {
-        let (cmd, args) = Self::split_slash_command(input);
+        let (cmd, _) = Self::split_slash_command(input);
         let key = Self::quick_command_key(&cmd);
         let Some(quick) = self.config.quick_commands.get(&key).cloned() else {
             return Ok(None);
@@ -485,45 +571,10 @@ impl Gateway {
                     Self::run_quick_exec(&key, command, quick.timeout_secs()).await?,
                 ))
             }
-            "alias" => {
-                let Some(target) = quick.target.as_deref().filter(|v| !v.trim().is_empty()) else {
-                    return Ok(Some(format!(
-                        "Quick command `{key}` has no target defined."
-                    )));
-                };
-                let mut rewritten = target.trim().to_string();
-                if !args.is_empty() {
-                    rewritten.push(' ');
-                    rewritten.push_str(&args);
-                }
-                Ok(match handle_command(&rewritten) {
-                    GatewayCommandResult::Reply(text)
-                    | GatewayCommandResult::ShowHelp(text)
-                    | GatewayCommandResult::Unknown(text)
-                    | GatewayCommandResult::ResetSession(text)
-                    | GatewayCommandResult::ToggleVerbose(text)
-                    | GatewayCommandResult::ToggleYolo(text)
-                    | GatewayCommandResult::ToggleReasoning(text)
-                    | GatewayCommandResult::ShowUsage(text)
-                    | GatewayCommandResult::ShowStatus(text)
-                    | GatewayCommandResult::ShowVersion(text)
-                    | GatewayCommandResult::CompressContext(text)
-                    | GatewayCommandResult::StopAgent(text) => Some(text),
-                    GatewayCommandResult::QueuePrompt { prompt } => Some(format!(
-                        "🧵 Queued follow-up for the active session: {prompt}"
-                    )),
-                    GatewayCommandResult::SteerPrompt { prompt } => {
-                        Some(format!("🧭 Steering instruction accepted: {prompt}"))
-                    }
-                    GatewayCommandResult::SwitchModel { request } => {
-                        Some(format!("🔀 Model switch alias parsed: {}", request.model))
-                    }
-                    GatewayCommandResult::SwitchFast { reply, .. }
-                    | GatewayCommandResult::SwitchPersonality { reply, .. }
-                    | GatewayCommandResult::SetTitle { reply, .. } => Some(reply),
-                    _ => Some(format!("Quick command `{key}` routed to `{rewritten}`.")),
-                })
-            }
+            // `expand_quick_alias` already replaced an alias that has a target.
+            "alias" => Ok(Self::normalized_quick_alias_target(quick.target.as_deref())
+                .is_none()
+                .then(|| format!("Quick command `{key}` has no target defined."))),
             other => Ok(Some(format!(
                 "Quick command `{key}` has unsupported type `{other}`."
             ))),

@@ -7,10 +7,38 @@ impl TelegramAdapter {
     /// Download a file from Telegram by file_id.
     /// Returns the URL from which the file can be downloaded.
     pub async fn get_file_url(&self, file_id: &str) -> Result<String, GatewayError> {
+        let file_path = self.get_file_path(file_id).await?;
+        self.file_url(&file_path)
+    }
+
+    /// The download address of a file. It holds the bot token, so keep it out of logs.
+    pub(in super::super) fn file_url(&self, file_path: &str) -> Result<String, GatewayError> {
+        if file_path
+            .chars()
+            .any(|ch| matches!(ch, '\\' | '?' | '#' | '%') || ch.is_control() || ch.is_whitespace())
+            || file_path
+                .split('/')
+                .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+        {
+            return Err(GatewayError::ConnectionFailed(
+                "Invalid Telegram file path".into(),
+            ));
+        }
+        let bot = format!("/bot{}", self.config.token);
+        let server = self.api_base.strip_suffix(&bot).unwrap_or(&self.api_base);
+        Ok(format!("{server}/file{bot}/{file_path}"))
+    }
+
+    pub(in super::super) async fn get_file_path(
+        &self,
+        file_id: &str,
+    ) -> Result<String, GatewayError> {
         let url = format!("{}/getFile", self.api_base);
         let body = serde_json::json!({ "file_id": file_id });
 
-        let resp: TelegramResponse<TelegramFile> = self.post_json(&url, &body).await?;
+        let resp: TelegramResponse<TelegramFile> = self
+            .post_json_with_request_timeout(&url, &body, Some(TELEGRAM_FILE_TIMEOUT))
+            .await?;
 
         let file = resp.result.ok_or_else(|| {
             GatewayError::ConnectionFailed(
@@ -18,14 +46,8 @@ impl TelegramAdapter {
             )
         })?;
 
-        let file_path = file
-            .file_path
-            .ok_or_else(|| GatewayError::ConnectionFailed("File path not available".into()))?;
-
-        Ok(format!(
-            "https://api.telegram.org/file/bot{}/{}",
-            self.config.token, file_path
-        ))
+        file.file_path
+            .ok_or_else(|| GatewayError::ConnectionFailed("File path not available".into()))
     }
 
     // -----------------------------------------------------------------------
@@ -66,24 +88,18 @@ impl TelegramAdapter {
     /// Check whether a text message mentions this bot (for group filtering).
     ///
     /// Returns `true` if the message contains `@bot_username` or if the
-    /// bot_username is not configured (pass-through).
+    /// bot_username is not known (pass-through).
     pub fn is_mentioned_in(&self, text: &str) -> bool {
-        match self.config.bot_username {
-            Some(ref bot_user) => {
-                let mention = format!("@{}", bot_user);
-                text.contains(&mention)
-            }
+        match self.usable_bot_username() {
+            Some(bot_user) => Self::contains_bot_mention_boundary(text, bot_user),
             None => true,
         }
     }
 
     /// Strip the bot mention from text, returning the cleaned message.
     pub fn strip_mention(&self, text: &str) -> String {
-        match self.config.bot_username {
-            Some(ref bot_user) => {
-                let mention = format!("@{}", bot_user);
-                text.replace(&mention, "").trim().to_string()
-            }
+        match self.usable_bot_username() {
+            Some(bot_user) => Self::strip_bot_mention_boundary(text, bot_user),
             None => text.to_string(),
         }
     }

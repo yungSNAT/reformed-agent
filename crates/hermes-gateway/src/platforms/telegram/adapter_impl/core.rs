@@ -41,8 +41,11 @@ impl TelegramAdapter {
         Ok(Self {
             base,
             config,
+            learned_bot_username: OnceLock::new(),
             client,
             api_base,
+            media_cache_dir: hermes_config::hermes_home().join("cache"),
+            media_cache: Mutex::new(None),
             poll_offset: AtomicI64::new(0),
             stop_signal: Arc::new(Notify::new()),
             backoff_ms: AtomicU64::new(0),

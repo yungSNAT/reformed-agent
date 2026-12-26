@@ -430,38 +430,7 @@ fn table_continuation_prefix(
 // Cross-platform format conversion (Task 18.4)
 // ---------------------------------------------------------------------------
 
-/// Escape special characters for Telegram MarkdownV2 format.
-pub fn to_telegram_markdown_v2(text: &str) -> String {
-    const SPECIAL: &str = "_*[]()~`>#+-=|{}.!";
-    let mut result = String::with_capacity(text.len() * 2);
-    let mut in_code_block = false;
-    let mut in_inline_code = false;
-    let mut chars = text.chars().peekable();
-
-    while let Some(c) = chars.next() {
-        if c == '`' {
-            let ticks = take_ticks(&mut chars);
-            in_code_block ^= ticks == 3;
-            in_inline_code ^= ticks == 1;
-            result.extend(std::iter::repeat_n('`', ticks));
-            continue;
-        }
-        if !(in_code_block || in_inline_code) && SPECIAL.contains(c) {
-            result.push('\\');
-        }
-        result.push(c);
-    }
-    result
-}
-
-fn take_ticks(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> usize {
-    let mut ticks = 1;
-    while ticks < 3 && chars.peek() == Some(&'`') {
-        chars.next();
-        ticks += 1;
-    }
-    ticks
-}
+pub use crate::telegram_markdown::to_telegram_markdown_v2;
 
 /// Convert standard Markdown to Slack mrkdwn format.
 pub fn to_slack_mrkdwn(text: &str) -> String {

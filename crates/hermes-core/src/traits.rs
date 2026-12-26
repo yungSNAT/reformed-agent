@@ -207,7 +207,7 @@ pub trait PlatformAdapter: Send + Sync {
     /// Stop the platform adapter gracefully.
     async fn stop(&self) -> Result<(), GatewayError>;
 
-    /// Replace the usual streaming anchor and partial sends in a direct chat.
+    /// Show a reply in a direct chat while it is written. `None` leaves only the finished reply.
     fn direct_reply_draft(
         &self,
         _chat_id: &str,

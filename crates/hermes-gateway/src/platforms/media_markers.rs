@@ -340,8 +340,13 @@ fn parse_marker_payload(
     trim_unquoted_path(s, leading, payload_start, span_end, explicit_consumed)
 }
 
+/// Leaves at most one blank line between paragraphs, so a removed marker or image leaves no hole.
+pub(super) fn collapse_blank_lines(text: &str) -> Cow<'_, str> {
+    BLANK_LINES_RE.replace_all(text, "\n\n")
+}
+
 fn tidy_remaining_text(cleaned: &str, marker_removed: bool) -> String {
-    let normalised = BLANK_LINES_RE.replace_all(cleaned, "\n\n");
+    let normalised = collapse_blank_lines(cleaned);
     let remaining = normalised.trim();
     if marker_removed && remaining.chars().all(is_marker_residue) {
         return String::new();
