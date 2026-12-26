@@ -11,11 +11,23 @@
 //! - **Permissions**: approval callback bridging
 
 pub mod auth;
+#[cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
 pub mod events;
 pub mod handler;
+#[cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
 pub mod permissions;
 pub mod protocol;
 pub mod server;
+#[cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
 pub mod session;
 pub mod tools;
 
