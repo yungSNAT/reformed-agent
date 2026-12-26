@@ -5,33 +5,7 @@
 mod tests {
     use super::*;
 
-    struct EnvGuard {
-        key: &'static str,
-        previous: Option<String>,
-    }
-
-    impl EnvGuard {
-        fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
-            let previous = std::env::var(key).ok();
-            std::env::set_var(key, value);
-            Self { key, previous }
-        }
-
-        fn remove(key: &'static str) -> Self {
-            let previous = std::env::var(key).ok();
-            std::env::remove_var(key);
-            Self { key, previous }
-        }
-    }
-
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            match self.previous.take() {
-                Some(value) => std::env::set_var(self.key, value),
-                None => std::env::remove_var(self.key),
-            }
-        }
-    }
+    use crate::memory_plugins::config_io::tests::EnvGuard;
 
     #[test]
     fn test_hindsight_plugin_name() {
@@ -53,75 +27,8 @@ mod tests {
         assert!(names.contains(&"hindsight_reflect"));
     }
 
-    #[test]
-    fn test_hindsight_context_mode_hides_tools() {
-        let plugin = HindsightPlugin::new();
-        *plugin.config.lock().unwrap() = Some(HindsightConfig {
-            api_key: "test".into(),
-            api_url: DEFAULT_API_URL.into(),
-            bank_id: "hermes".into(),
-            bank_id_template: String::new(),
-            budget: "mid".into(),
-            mode: "cloud".into(),
-            memory_mode: "context".into(),
-            prefetch_method: "recall".into(),
-            auto_retain: true,
-            auto_recall: true,
-            retain_every_n_turns: 1,
-            retain_context: String::new(),
-            recall_max_tokens: 4096,
-            recall_max_input_chars: 800,
-            recall_types: default_recall_types(),
-            recall_prompt_preamble: String::new(),
-            bank_mission: String::new(),
-            retain_async: true,
-            retain_tags: Vec::new(),
-            observation_scopes: None,
-            timeout_secs: DEFAULT_TIMEOUT_SECS,
-        });
-        assert!(plugin.get_tool_schemas().is_empty());
-    }
-
-    #[test]
-    fn test_hindsight_client_build_errors_are_handled_quietly() {
-        let cfg = HindsightConfig {
-            api_key: "test".into(),
-            api_url: DEFAULT_API_URL.into(),
-            bank_id: "hermes".into(),
-            bank_id_template: String::new(),
-            budget: "mid".into(),
-            mode: "cloud".into(),
-            memory_mode: "context".into(),
-            prefetch_method: "recall".into(),
-            auto_retain: true,
-            auto_recall: true,
-            retain_every_n_turns: 1,
-            retain_context: String::new(),
-            recall_max_tokens: 4096,
-            recall_max_input_chars: 800,
-            recall_types: default_recall_types(),
-            recall_prompt_preamble: String::new(),
-            bank_mission: String::new(),
-            retain_async: true,
-            retain_tags: Vec::new(),
-            observation_scopes: None,
-            timeout_secs: DEFAULT_TIMEOUT_SECS,
-        };
-        let out = Arc::new(Mutex::new(String::new()));
-        run_hindsight_prefetch(cfg.clone(), "query".into(), Arc::clone(&out), |_| {
-            Err("client build failed".into())
-        });
-        assert!(out.lock().unwrap().is_empty());
-
-        retain_hindsight_turns_with_client(&cfg, "s1", "doc-1", &["turn".into()], "test", |_| {
-            Err("client build failed".into())
-        });
-    }
-
-    #[test]
-    fn test_hindsight_system_prompt_modes() {
-        let plugin = HindsightPlugin::new();
-        let make_config = |mode: &str| HindsightConfig {
+    fn make_config(mode: &str) -> HindsightConfig {
+        HindsightConfig {
             api_key: "test".into(),
             api_url: DEFAULT_API_URL.into(),
             bank_id: "hermes".into(),
@@ -143,7 +50,33 @@ mod tests {
             retain_tags: Vec::new(),
             observation_scopes: None,
             timeout_secs: DEFAULT_TIMEOUT_SECS,
-        };
+        }
+    }
+
+    #[test]
+    fn test_hindsight_context_mode_hides_tools() {
+        let plugin = HindsightPlugin::new();
+        *plugin.config.lock().unwrap() = Some(make_config("context"));
+        assert!(plugin.get_tool_schemas().is_empty());
+    }
+
+    #[test]
+    fn test_hindsight_client_build_errors_are_handled_quietly() {
+        let cfg = make_config("context");
+        let out = Arc::new(Mutex::new(String::new()));
+        run_hindsight_prefetch(cfg.clone(), "query".into(), Arc::clone(&out), |_| {
+            Err("client build failed".into())
+        });
+        assert!(out.lock().unwrap().is_empty());
+
+        retain_hindsight_turns_with_client(&cfg, "s1", "doc-1", &["turn".into()], "test", |_| {
+            Err("client build failed".into())
+        });
+    }
+
+    #[test]
+    fn test_hindsight_system_prompt_modes() {
+        let plugin = HindsightPlugin::new();
 
         *plugin.config.lock().unwrap() = Some(make_config("hybrid"));
         assert!(plugin.system_prompt_block().contains("hindsight_recall"));
