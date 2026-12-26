@@ -1,3 +1,22 @@
+const RUNTIME_SYSTEM_HINT_PREFIXES: [&str; 7] = [
+    "[SYSTEM] ContextLattice integration intent detected.",
+    "[SYSTEM] Exploratory problem-solving protocol active.",
+    "[SYSTEM] Web research contract active.",
+    "[SYSTEM] Terminal command contract:",
+    "[SYSTEM] Google Workspace/Gmail execution contract active.",
+    "[SYSTEM] Objective-mode guard active.",
+    "[SYSTEM] ContextLattice-first intelligence policy active.",
+];
+
+fn is_runtime_system_hint(message: &Message) -> bool {
+    message.role == MessageRole::System
+        && message.content.as_deref().is_some_and(|content| {
+            RUNTIME_SYSTEM_HINT_PREFIXES
+                .iter()
+                .any(|prefix| content.starts_with(prefix))
+        })
+}
+
 impl AgentLoop {
     async fn init_run_state(
         &self,
@@ -97,10 +116,14 @@ impl AgentLoop {
     fn install_messages_and_hints(
         &self,
         ctx: &mut ContextManager,
-        messages: Vec<Message>,
+        mut messages: Vec<Message>,
         tool_schemas: &[ToolSchema],
         prefill_end: usize,
     ) {
+        // The history may be an earlier run's result, which holds the prompt
+        // and hints that run added. Replace those with this run's.
+        let prompt = ctx.get_messages().first();
+        messages.retain(|m| Some(m) != prompt && !is_built_system_prompt(m));
         for msg in messages {
             ctx.add_message(msg);
         }
@@ -114,9 +137,32 @@ impl AgentLoop {
             objective_mode_system_hint(ctx.get_messages()),
             contextlattice_intelligence_system_hint(ctx.get_messages(), tool_schemas),
         ];
-        for hint in hints.into_iter().flatten() {
-            ctx.add_message(Message::system(hint));
+        let hints: Vec<Message> = hints.into_iter().flatten().map(Message::system).collect();
+        let mut seen: HashSet<String> = ctx.get_messages()[..prefill_end]
+            .iter()
+            .filter(|m| is_runtime_system_hint(m))
+            .filter_map(|m| m.content.clone())
+            .collect();
+        let mut history = ctx.get_messages_mut().split_off(prefill_end);
+        history.retain(|m| {
+            if !is_runtime_system_hint(m) {
+                return true;
+            }
+            hints.contains(m)
+                && m.content
+                    .as_deref()
+                    .is_some_and(|content| seen.insert(content.to_string()))
+        });
+        for hint in hints {
+            if hint
+                .content
+                .as_deref()
+                .is_some_and(|content| seen.insert(content.to_string()))
+            {
+                history.push(hint);
+            }
         }
+        ctx.get_messages_mut().append(&mut history);
         self.add_recovered_sub_agent_results(ctx, tool_schemas, prefill_end);
     }
 

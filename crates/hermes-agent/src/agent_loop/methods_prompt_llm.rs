@@ -193,6 +193,8 @@ impl AgentLoop {
             .harness_profile
             .resolve_prompt_profile(model_for_prompt, self.config.prompt_profile);
         if effective_profile == PromptProfile::Minimal {
+            builder =
+                builder.with_timestamp(Some(model_for_prompt), self.config.provider.as_deref());
             return builder.build().to_string();
         }
         builder = builder.with_block(CONVERSATIONAL_SUPPORT_GUIDANCE);

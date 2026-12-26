@@ -294,6 +294,27 @@ impl App {
         }
     }
 
+    fn objective_turn_start(messages: &[hermes_core::Message], baseline_len: usize) -> usize {
+        let enforcer_start = messages
+            .iter()
+            .rposition(|m| {
+                m.role == hermes_core::MessageRole::System
+                    && m.content
+                        .as_deref()
+                        .is_some_and(|c| c.starts_with("[OBJECTIVE_CONTINUATION_ENFORCER]"))
+            })
+            .map(|idx| idx + 1);
+        let user_start = messages
+            .iter()
+            .rposition(|m| m.role == hermes_core::MessageRole::User)
+            .map(|idx| idx + 1);
+        match enforcer_start.into_iter().chain(user_start).max() {
+            Some(start) => start,
+            None if messages.len() > baseline_len => baseline_len,
+            None => 0,
+        }
+    }
+
     async fn should_force_objective_continuation(
         &self,
         result: &hermes_core::AgentResult,
@@ -312,11 +333,8 @@ impl App {
             return None;
         }
 
-        let new_messages = if result.messages.len() > baseline_len {
-            &result.messages[baseline_len..]
-        } else {
-            &result.messages[..]
-        };
+        let new_messages =
+            &result.messages[Self::objective_turn_start(&result.messages, baseline_len)..];
 
         let had_tool_activity = new_messages.iter().any(|message| {
             message.role == hermes_core::MessageRole::Tool

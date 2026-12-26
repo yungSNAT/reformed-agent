@@ -1285,7 +1285,7 @@ impl SystemPromptBuilder {
     pub fn with_timestamp(mut self, model: Option<&str>, provider: Option<&str>) -> Self {
         let now = jiff::Zoned::now();
         let mut line = format!(
-            "Conversation started: {}",
+            "{TIMESTAMP_LABEL}{}",
             now.strftime("%A, %B %d, %Y %I:%M %p")
         );
         if let Some(m) = model {
@@ -1331,6 +1331,69 @@ impl Default for SystemPromptBuilder {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Starts the block that [`SystemPromptBuilder::with_timestamp`] adds.
+const TIMESTAMP_LABEL: &str = "Conversation started: ";
+
+/// Single-line blocks an agent run puts after the timestamp block.
+const SINGLE_LINE_BLOCKS_AFTER_TIMESTAMP: [&str; 2] =
+    ["Session ID: ", "You are powered by the model named "];
+
+/// Multi-line platform blocks an agent run puts after the timestamp block.
+const MULTI_LINE_BLOCKS_AFTER_TIMESTAMP: [&str; 2] =
+    ["You are a CLI AI Agent.", "You are responding "];
+
+/// Whether `message` is a system prompt an agent run built. Every run adds its
+/// own, so one that comes back with the history is a stale copy.
+///
+/// It must end like one: a host can merge the prompt and its own instructions
+/// into one message, and those must stay.
+pub fn is_built_system_prompt(message: &Message) -> bool {
+    if message.role != MessageRole::System || message.name.as_deref() == Some(SUMMARY_NAME) {
+        return false;
+    }
+    let Some(content) = message.content.as_deref() else {
+        return false;
+    };
+    let Some((before, end)) = content.rsplit_once(TIMESTAMP_LABEL) else {
+        return false;
+    };
+    if !before.is_empty() && !before.ends_with("\n\n") {
+        return false;
+    }
+    let mut blocks = end.split("\n\n");
+    let meta = blocks.next().unwrap_or_default();
+    let mut lines = meta.lines();
+    let Some(date) = lines.next() else {
+        return false;
+    };
+    if jiff::civil::DateTime::strptime("%A, %B %d, %Y %I:%M %p", date).is_err() {
+        return false;
+    }
+    let Some(model) = lines.next().and_then(|l| l.strip_prefix("Model: ")) else {
+        return false;
+    };
+    if model.trim().is_empty() {
+        return false;
+    }
+    if let Some(provider_line) = lines.next() {
+        let Some(provider) = provider_line.strip_prefix("Provider: ") else {
+            return false;
+        };
+        if provider.trim().is_empty() || lines.next().is_some() {
+            return false;
+        }
+    }
+    blocks.all(|b| {
+        (SINGLE_LINE_BLOCKS_AFTER_TIMESTAMP
+            .iter()
+            .any(|start| b.starts_with(start))
+            && !b.contains('\n'))
+            || MULTI_LINE_BLOCKS_AFTER_TIMESTAMP
+                .iter()
+                .any(|start| b.starts_with(start))
+    })
 }
 
 include!("context/tests.rs");

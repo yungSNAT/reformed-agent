@@ -54,6 +54,11 @@ impl App {
         let mut non_system_messages: Vec<hermes_core::Message> = Vec::new();
 
         for message in base_messages {
+            // The run adds its own prompt; merged into the sections, this copy
+            // could no longer be told from them.
+            if hermes_agent::context::is_built_system_prompt(&message) {
+                continue;
+            }
             if message.role == hermes_core::MessageRole::System {
                 if let Some(content) = message.content.as_deref().map(str::trim) {
                     if !content.is_empty() {
