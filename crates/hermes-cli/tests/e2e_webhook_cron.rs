@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! E2E: cron 完成事件经 `webhooks.json` POST 到外部 HTTP（WireMock 收 webhook）。
 
 use hermes_cli::webhook_delivery::{

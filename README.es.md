@@ -244,6 +244,8 @@ Las pruebas de gobernanza de paridad usan pytest 9.2.0; si el Python de ese ento
 
 Se distribuye bajo la licencia MIT. Consulta [LICENSE](./LICENSE), [NOTICE](./NOTICE) y [UPSTREAM_ATTRIBUTION.md](./UPSTREAM_ATTRIBUTION.md).
 
+Incluye los avisos de derechos de autor y de permiso de [LICENSE](./LICENSE) en todas las copias o partes sustanciales del software. Consulta las licencias específicas de los archivos que reutilices. Te pedimos que conserves los encabezados del código y los créditos de [NOTICE](./NOTICE) para que se pueda identificar a los autores originales.
+
 ---
 
 <p align="center"><sub>Post tenebras lux.<br>Hecho por <a href="https://github.com/yungSNAT">yungSNAT</a>. <i>Ad gloriam eius, non meam.</i></sub></p>

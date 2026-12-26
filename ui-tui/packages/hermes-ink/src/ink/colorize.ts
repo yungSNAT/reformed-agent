@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 import chalk from 'chalk'
 
 import type { Color, TextStyles } from './styles.js'

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 import { lruEvict } from './lru.js'
 import { stringWidth } from './stringWidth.js'
 

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[test]
 fn self_model_rendering_edge_cases() {
     if run_isolated("self_model_rendering_edge_cases") {

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The nightly elite gate and its launchd commands, run in a sandbox with fake
 //! `cargo` and `launchctl` on `PATH` and a throwaway git repository. Each case
 //! records stdout, stderr, the exit code, every file written and every fake

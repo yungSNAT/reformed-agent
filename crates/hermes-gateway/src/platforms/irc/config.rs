@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Configuration loading, redacted debug formatting and validation for the IRC adapter.
 
 use std::collections::HashMap;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Pure-Rust IRC RFC 1459/2812 protocol parsing, formatting and sanitisation helpers.
 
 use crate::gateway::IncomingMessage;

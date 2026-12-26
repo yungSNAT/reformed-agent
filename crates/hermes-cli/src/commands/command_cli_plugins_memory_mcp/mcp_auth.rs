@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! URL-bound MCP authentication storage and hardened secret-file persistence.
 //!
 //! Stores per-server tokens in `mcp_auth.json` bound to each HTTP server's

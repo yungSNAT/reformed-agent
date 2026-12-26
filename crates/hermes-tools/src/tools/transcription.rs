@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Speech-to-text transcription through OpenAI-compatible and Voxtral
 //! `/audio/transcriptions` endpoints, with optional Nous-managed gateway
 //! routing for OpenAI audio.

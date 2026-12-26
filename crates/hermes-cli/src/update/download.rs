@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! HTTPS downloads held in memory, limited in size and to GitHub's release hosts.
 
 use std::time::Duration;

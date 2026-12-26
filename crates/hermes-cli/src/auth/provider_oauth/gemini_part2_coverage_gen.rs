@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[test]
 fn default_auth_path_and_project_environment_precedence() {
     const TEST: &str = "default_auth_path_and_project_environment_precedence";

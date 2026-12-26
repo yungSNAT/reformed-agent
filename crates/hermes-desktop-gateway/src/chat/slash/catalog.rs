@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The slash catalogue and its completion: `commands.catalog` and `complete.slash` (upstream
 //! tui_gateway/methods_tools.py and methods_complete.py), for the commands this backend serves.
 //!

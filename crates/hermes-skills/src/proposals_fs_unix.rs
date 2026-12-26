@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Unix directory-fd-relative (`openat`/`mkdirat`/`linkat`/`renameat`/`unlinkat`/`fdopendir`) primitives.
 
 use std::ffi::{CStr, CString};

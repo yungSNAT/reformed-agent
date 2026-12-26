@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Opens web links from replies in the system's browser and keeps the window on its own page.
 
 use std::path::Path;

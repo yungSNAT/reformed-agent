@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::SessionPersistence;
 use hermes_core::Message;
 use std::sync::atomic::{AtomicUsize, Ordering};

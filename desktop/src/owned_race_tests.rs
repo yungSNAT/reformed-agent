@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Concurrency and generation-guard regression tests for owned child gateway transitions.
 
 use std::sync::Arc;

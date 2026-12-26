@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 impl HermesAcpHandler {
     pub fn new(
         session_manager: Arc<SessionManager>,

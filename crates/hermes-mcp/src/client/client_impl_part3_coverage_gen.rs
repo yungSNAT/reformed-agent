@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[tokio::test]
 async fn modern_http_keepalive_is_silent_and_resource_reads_add_metadata() {
     let result = json!({"resultType": "complete", "contents": []});

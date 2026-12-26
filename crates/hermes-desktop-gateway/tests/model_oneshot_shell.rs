@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `llm.oneshot` after a shell-set key is disconnected. Its own test binary: it sets the key's
 //! environment variable for the whole process before starting a Tokio runtime.
 

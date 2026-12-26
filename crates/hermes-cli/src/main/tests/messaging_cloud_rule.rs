@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 /// A turn from a messaging platform. `mock` stands in for the cloud, on a port where nothing listens.
 #[tokio::test]
 async fn a_message_reaches_no_cloud_provider_when_the_rule_says_so() {

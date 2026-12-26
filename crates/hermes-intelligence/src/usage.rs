@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Usage/pricing tracker — records token usage and computes cost summaries.
 //!
 //! Requirement 16.3

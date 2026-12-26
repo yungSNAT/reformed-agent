@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
     /// A background task reaches its child on standard input, never on the
     /// command line, which other local users can read while the child runs.
     #[cfg(unix)]

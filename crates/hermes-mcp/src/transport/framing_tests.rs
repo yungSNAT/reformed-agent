@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Stdio framing: the MCP specification's one-message-per-line form and the
 //! older Content-Length form, on the client and on `hermes mcp serve`.
 

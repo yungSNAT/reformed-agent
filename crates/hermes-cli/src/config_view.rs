@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The settings as `reformed config show` prints them. People paste that output when they ask
 //! for help, so text or a number is printed only under a setting known to hold no secret.
 

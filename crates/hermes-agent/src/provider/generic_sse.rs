@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Typed OpenAI-compatible Server-Sent Events (SSE) stream parsing for
 //! `GenericProvider`.
 

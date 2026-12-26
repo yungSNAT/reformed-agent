@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Rate limit tracking for LLM providers.
 //!
 //! Parses `x-ratelimit-*`, `anthropic-ratelimit-*`, and `retry-after` headers

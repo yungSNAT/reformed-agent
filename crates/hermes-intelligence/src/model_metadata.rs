@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Model metadata, context lengths, and token estimation utilities.
 //!
 //! Pure utility functions with no agent dependency. Used by context

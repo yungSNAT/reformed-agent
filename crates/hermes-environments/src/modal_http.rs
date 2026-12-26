@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Shared HTTP client, configured-endpoint validation, and timeout helpers for
 //! the Modal terminal backends.
 

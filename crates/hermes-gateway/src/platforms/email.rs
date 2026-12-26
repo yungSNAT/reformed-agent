@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Email adapter: IMAP for receiving, SMTP for sending.
 //!
 //! Uses SMTP over TLS for sending (see `smtp.rs`) and TLS+TCP for IMAP

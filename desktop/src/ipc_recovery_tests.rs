@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Interrupted-turn recovery through IPC: a turn is recorded before `prompt.submit`, retired when
 //! it completes, and on reconnect only reported, never sent again.
 

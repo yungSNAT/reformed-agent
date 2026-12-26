@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 import { useEffect, useRef } from 'react'
 
 import { LONG_RUN_CHARMS } from '../content/charms.js'

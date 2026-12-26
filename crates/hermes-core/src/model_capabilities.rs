@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Authoritative shared model-capability and provider-specific reasoning registry (`V1-2`).
 //!
 //! Distinguishes canonical model identifiers and aliases, provider availability,

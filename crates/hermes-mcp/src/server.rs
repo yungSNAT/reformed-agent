@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! MCP Server (Requirement 14.4)
 //!
 //! Exposes hermes-agent tools as MCP tools to external clients.

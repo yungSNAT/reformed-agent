@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Typed session listing, history loading, and streaming Markdown AST translation.
 
 use std::collections::HashMap;

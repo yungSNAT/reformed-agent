@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::super::*;
 
 use crate::relay::http_guard::{read_bounded_json, PLATFORM_JSON_MAX_BYTES};

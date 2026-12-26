@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Low-level Unix descriptor, stat, owner-only trust-boundary and orphaned temp-alias helpers.
 
 use std::ffi::{CStr, CString};

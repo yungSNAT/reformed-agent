@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Host and Origin check for requests to a server that has no auth token.
 //!
 //! A web page can make the user's browser send requests to a loopback server,

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Integration tests for gateway workspace project-instruction pinning and
 //! restricted / capability-downgraded session exclusion (PR M5).
 

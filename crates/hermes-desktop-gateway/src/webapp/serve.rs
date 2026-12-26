@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The Webapp's state, bind, control verbs and routes.
 
 use std::collections::HashMap;

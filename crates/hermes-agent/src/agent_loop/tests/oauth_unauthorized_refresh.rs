@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
     /// A provider that answers 401 to every key but `accepted`, sending the
     /// key it holds the way a real provider's `replace_credential` does.
     struct UnauthorizedUntilRefreshed {

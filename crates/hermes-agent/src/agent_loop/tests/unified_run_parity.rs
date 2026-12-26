@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Golden dual-mode behavioral regression tests verifying that `AgentLoop::run`
 //! and `AgentLoop::run_stream(Some(...))` produce identical outcomes through the
 //! unified `run_core` driver across normal completion, tool calls, semantic retry,

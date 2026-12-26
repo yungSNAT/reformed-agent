@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 fn is_truthy_sync_flag(value: &str) -> bool {
     matches!(
         value.trim().to_ascii_lowercase().as_str(),

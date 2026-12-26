@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! In PTY mode `script` runs the command in a session of its own, outside the
 //! process group the backend ends. A timeout or `kill_process` must still end
 //! a grandchild there that ignores the terminal's hangup (`nohup`).

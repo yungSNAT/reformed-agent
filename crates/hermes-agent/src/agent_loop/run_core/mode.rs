@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 /// Typed execution mode for the unified agent loop driver.
 ///
 /// Encapsulates streaming-only state (scrubber, housekeeping mute, turn-break

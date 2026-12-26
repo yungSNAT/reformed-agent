@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::tests::{client_for, spawn_http_sequence, test_opts};
 use super::*;
 use crate::tools::url_safety::dns_resolver::{SafePublicDnsResolver, DEFAULT_CONNECT_TIMEOUT};

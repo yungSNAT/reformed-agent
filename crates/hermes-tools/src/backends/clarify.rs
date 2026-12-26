@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Real clarify backend: returns JSON signal for the agent loop to ask the user.
 
 use async_trait::async_trait;
