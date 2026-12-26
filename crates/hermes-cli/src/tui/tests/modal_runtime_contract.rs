@@ -565,3 +565,74 @@ fn tui_state_and_run_loop_helpers_cover_remaining_branches() {
     assert!(!completed);
     assert!(redraw);
 }
+
+#[test]
+fn skin_picker_confirms_custom_and_unknown_skins() {
+    if !crate::isolated_test_profile::enter(
+        "tui::tests::skin_picker_confirms_custom_and_unknown_skins",
+    ) {
+        return;
+    }
+    let home = hermes_config::hermes_home();
+    let skins = home.join("skins");
+    std::fs::create_dir_all(&skins).expect("create skins dir");
+    let theme = crate::theme::Theme {
+        name: "catppuccin".into(),
+        ..crate::theme::light_theme()
+    };
+    std::fs::write(
+        skins.join("catppuccin.json"),
+        serde_json::to_string(&theme).expect("serialize theme"),
+    )
+    .expect("write custom skin");
+    let mut app = build_test_app(&home);
+    let mut state = TuiState::default();
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    runtime.block_on(async {
+        open_skin_modal(&mut state);
+        let modal = state.modal.as_mut().expect("skin modal");
+        assert!(modal
+            .items
+            .iter()
+            .any(|item| item.value == "catppuccin" && item.detail == "Custom skin"));
+        modal.query = "catppuccin".into();
+        modal.refresh_filter();
+        process_modal_confirm(&mut state, &mut app).await.unwrap();
+        assert!(!state.modal_active());
+        assert_eq!(
+            std::env::var("HERMES_THEME").as_deref(),
+            Ok("catppuccin")
+        );
+        assert_eq!(
+            app.take_pending_theme_change().as_deref(),
+            Some("catppuccin")
+        );
+        assert_eq!(state.status_message, "Skin: catppuccin");
+        assert_eq!(
+            app.ui_messages.last().unwrap().message.content.as_deref(),
+            Some("Switched skin to `catppuccin`.")
+        );
+
+        let mut modal = PickerModal::new(
+            PickerKind::Skin,
+            "Select Skin",
+            vec![PickerItem {
+                label: "missing".into(),
+                detail: String::new(),
+                value: "missing".into(),
+            }],
+        );
+        modal.refresh_filter();
+        state.open_modal(modal);
+        process_modal_confirm(&mut state, &mut app).await.unwrap();
+        assert_eq!(
+            app.take_pending_theme_change().as_deref(),
+            Some("reformation")
+        );
+        assert_eq!(
+            std::env::var("HERMES_THEME").as_deref(),
+            Ok("reformation")
+        );
+        assert_eq!(state.status_message, "Skin: reformation");
+    });
+}
