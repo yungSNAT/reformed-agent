@@ -50,8 +50,78 @@ fn has_unquoted_trailing_background_operator(command: &str) -> bool {
     slash_count.is_multiple_of(2)
 }
 
+fn strip_unquoted_continuations(command: &str) -> String {
+    let mut out = String::with_capacity(command.len());
+    let mut chars = command.chars().peekable();
+    let mut quote: Option<char> = None;
+    while let Some(ch) = chars.next() {
+        if let Some(q) = quote {
+            out.push(ch);
+            if q == '"' && ch == '\\' {
+                if let Some(next) = chars.next() {
+                    out.push(next);
+                }
+            } else if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        if matches!(ch, '\'' | '"') {
+            quote = Some(ch);
+            out.push(ch);
+            continue;
+        }
+        if ch == '\\' && matches!(chars.peek(), Some('\n' | '\r')) {
+            if chars.peek() == Some(&'\r') {
+                chars.next();
+            }
+            if chars.peek() == Some(&'\n') {
+                chars.next();
+            }
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn split_unquoted_commands(command: &str) -> Vec<&str> {
+    let bytes = command.as_bytes();
+    let mut segments = Vec::new();
+    let mut start = 0;
+    let mut quote: Option<u8> = None;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if q == b'"' && b == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if b == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'\\' && i + 1 < bytes.len() {
+            i += 2;
+            continue;
+        }
+        if matches!(b, b'\'' | b'"') {
+            quote = Some(b);
+        } else if matches!(b, b'\n' | b';' | b'|' | b'&') {
+            segments.push(&command[start..i]);
+            start = i + 1;
+        }
+        i += 1;
+    }
+    segments.push(&command[start..]);
+    segments
+}
+
 fn collapsed_lower_words(command: &str) -> String {
-    command
+    strip_unquoted_continuations(command)
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
@@ -86,12 +156,7 @@ fn is_help_variant(command: &str) -> bool {
 }
 
 pub(crate) fn long_lived_foreground_error(command: &str) -> Option<String> {
-    if is_help_variant(command) {
-        return None;
-    }
-    let lower = collapsed_lower_words(command);
-    let padded = format!(" {lower} ");
-    let long_lived = [
+    const LONG_LIVED: &[&str] = &[
         " pnpm dev ",
         " npm run dev ",
         " yarn dev ",
@@ -104,11 +169,19 @@ pub(crate) fn long_lived_foreground_error(command: &str) -> Option<String> {
         " python3 -m http.server ",
         " uvicorn ",
         " gunicorn ",
-    ]
-    .iter()
-    .any(|needle| padded.contains(needle));
+    ];
+    let unwrapped = strip_unquoted_continuations(command);
+    let has_long_lived = split_unquoted_commands(&unwrapped)
+        .into_iter()
+        .any(|segment| {
+            if is_help_variant(segment) {
+                return false;
+            }
+            let padded = format!(" {} ", collapsed_lower_words(segment));
+            LONG_LIVED.iter().any(|needle| padded.contains(needle))
+        });
 
-    long_lived.then(|| {
+    has_long_lived.then(|| {
         "This foreground command appears to start a long-lived server/watch process. Run it with background=true, then verify readiness with logs or a health check.".to_string()
     })
 }

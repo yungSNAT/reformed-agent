@@ -380,5 +380,43 @@ fn combined_long_stdout_and_stderr_share_budget_so_stdout_tail_survives_rtk_filt
     assert_eq!(shared_stream_budgets(125, 85), ((67, 46), (51, 34)));
     assert_eq!(shared_stream_budgets(250, 50), ((88, 60), (30, 20)));
     assert_eq!(shared_stream_budgets(50, 250), ((30, 20), (88, 60)));
-    assert_eq!(shared_stream_budgets(250, 250), ((59, 40), (59, 40)));
+    assert_eq!(shared_stream_budgets(250, 250), ((56, 38), (56, 38)));
+}
+
+#[test]
+fn dual_long_streams_with_middle_diagnostics_stay_within_rtk_line_ceiling() {
+    let make_stream = |tag: &str| {
+        (1..=300)
+            .map(|i| {
+                if (120..132).contains(&i) {
+                    format!("{tag} error: diagnostic {i}")
+                } else {
+                    format!("{tag} ordinary line {i}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n"
+    };
+    let output = hermes_core::CommandOutput {
+        exit_code: 1,
+        stdout: make_stream("stdout"),
+        stderr: make_stream("stderr"),
+    };
+    let formatted =
+        crate::tools::terminal::format_command_output_for_command("cargo test", &output);
+    let filtered = crate::rtk_filter::RtkFilterEngine::default().filter_and_log(
+        "terminal",
+        &serde_json::json!({"command": "cargo test"}),
+        &formatted,
+        false,
+        false,
+    );
+    assert!(
+        formatted.lines().count() <= 220,
+        "formatted lines: {}",
+        formatted.lines().count()
+    );
+    assert_eq!(filtered, formatted.trim());
+    assert!(filtered.contains("stderr ordinary line 20"), "{filtered}");
 }

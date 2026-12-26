@@ -3422,3 +3422,29 @@ async fn process_reports_hold_the_output_uncut() {
     let exited = backend.wait_process(&session_id, Some(10)).await.unwrap();
     assert_eq!(exited["output"], json!(preview));
 }
+
+#[test]
+fn heredoc_scanner_handles_multiline_arith_operator_comments_and_escaped_delims() {
+    assert_eq!(
+        rewrite_compound_background("echo $((\n1 << 2\n))\ncd /tmp && true &"),
+        "echo $((\n1 << 2\n))\ncd /tmp && { true & }"
+    );
+    assert_eq!(
+        rewrite_compound_background("true;# <<NOPE\ncd /tmp && true &"),
+        "true;# <<NOPE\ncd /tmp && { true & }"
+    );
+    assert_eq!(
+        rewrite_compound_background("((n = 1 << 2))\ncd /tmp && true &"),
+        "((n = 1 << 2))\ncd /tmp && { true & }"
+    );
+    assert_eq!(
+        rewrite_compound_background(
+            "cat <<\"E\\\"OF\"\ncd /tmp && true &\nE\"OF\ncd /tmp && true &"
+        ),
+        "cat <<\"E\\\"OF\"\ncd /tmp && true &\nE\"OF\ncd /tmp && { true & }"
+    );
+    assert_eq!(
+        rewrite_compound_background("cat <<'E\\OF'\ncd /tmp && true &\nE\\OF\ncd /tmp && true &"),
+        "cat <<'E\\OF'\ncd /tmp && true &\nE\\OF\ncd /tmp && { true & }"
+    );
+}

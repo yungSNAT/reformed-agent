@@ -1635,3 +1635,59 @@ fn cache_mcp_image_block_rejects_unusable_payloads_and_an_unavailable_cache() {
     assert!(cache_mcp_image_block(&item, &cache).is_none());
     assert_eq!(std::fs::read(&cache).unwrap(), b"Existing notes");
 }
+
+#[tokio::test(start_paused = true)]
+async fn keepalive_survives_manager_drop_while_client_held_and_stops_when_released() {
+    let mut transport = no_tools_server();
+    transport
+        .responses
+        .push_back(json!({"jsonrpc": "2.0", "id": 3, "result": {}}));
+    let sent = Arc::clone(&transport.sent);
+    let config = McpServerConfig::http("http://127.0.0.1:9/mcp")
+        .with_keepalive_interval(MIN_MCP_KEEPALIVE_INTERVAL_SECS);
+    let interval = mcp_keepalive_interval_duration(&config);
+    let mut manager = McpManager::new(Arc::new(hermes_tools::ToolRegistry::new()));
+    manager
+        .connect_with_transport_for_test("srv", config.clone(), Box::new(transport))
+        .await
+        .expect("connect");
+    let held_client = Arc::clone(&manager.clients["srv"].client);
+    drop(manager);
+
+    let count_pings = |log: &Arc<std::sync::Mutex<Vec<Value>>>| {
+        log.lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r["method"] == "ping")
+            .count()
+    };
+    tokio::time::sleep(interval + Duration::from_millis(1)).await;
+    assert_eq!(count_pings(&sent), 1);
+    drop(held_client);
+    tokio::time::sleep(interval + Duration::from_millis(1)).await;
+    assert_eq!(count_pings(&sent), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn keepalive_stops_on_manager_drop_when_no_external_owner_exists() {
+    let config = McpServerConfig::http("http://127.0.0.1:9/mcp")
+        .with_keepalive_interval(MIN_MCP_KEEPALIVE_INTERVAL_SECS);
+    let interval = mcp_keepalive_interval_duration(&config);
+    let transport = no_tools_server();
+    let sent = Arc::clone(&transport.sent);
+    let mut manager = McpManager::new(Arc::new(hermes_tools::ToolRegistry::new()));
+    manager
+        .connect_with_transport_for_test("solo", config, Box::new(transport))
+        .await
+        .expect("connect solo");
+    drop(manager);
+    tokio::time::sleep(interval + Duration::from_millis(1)).await;
+    assert_eq!(
+        sent.lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r["method"] == "ping")
+            .count(),
+        0
+    );
+}

@@ -519,6 +519,18 @@ fn multiline_foreground_guards_still_catch_wrappers_and_dev_servers() {
     }
 }
 
+#[test]
+fn multiline_foreground_guards_scope_help_and_join_continuations() {
+    use crate::tools::terminal::long_lived_foreground_error;
+
+    assert!(long_lived_foreground_error("echo help\npnpm dev").is_some());
+    assert!(long_lived_foreground_error("pnpm dev --help").is_none());
+    assert!(long_lived_foreground_error("pnpm \\\ndev").is_some());
+    assert!(long_lived_foreground_error("pnpm \\\r\ndev").is_some());
+    assert!(long_lived_foreground_error("echo 'pnpm \\\ndev'").is_none());
+    assert!(long_lived_foreground_error("echo \"a \\\"b\\\nc\\\"\" ; echo \\; ok").is_none());
+}
+
 #[tokio::test]
 async fn raw_mode_passthrough_and_single_shot_consumption() {
     let registry = ToolRegistry::new();

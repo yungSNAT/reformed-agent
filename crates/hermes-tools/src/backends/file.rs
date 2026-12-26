@@ -176,16 +176,23 @@ impl LocalPatchBackend {
     fn strategy_unicode_normalized(haystack: &str, needle: &str) -> Found {
         let (norm_haystack, spans) = Self::unicode_normalize_with_spans(haystack);
         let (norm_needle, _) = Self::unicode_normalize_with_spans(needle);
-        if norm_haystack == haystack && norm_needle == needle {
+        if (norm_haystack == haystack && norm_needle == needle) || norm_needle.is_empty() {
             return None;
         }
-        let ((norm_start, norm_end), count) = Self::strategy_exact(&norm_haystack, &norm_needle)?;
-        let start_char = Self::normalized_byte_to_char_idx(&norm_haystack, norm_start);
-        let end_char = Self::normalized_byte_to_char_idx(&norm_haystack, norm_end);
-        if start_char >= spans.len() || end_char == 0 || end_char > spans.len() {
-            return None;
+        let mut distinct: Vec<(usize, usize)> = Vec::new();
+        for (norm_start, _) in norm_haystack.match_indices(&norm_needle) {
+            let norm_end = norm_start + norm_needle.len();
+            let start_char = Self::normalized_byte_to_char_idx(&norm_haystack, norm_start);
+            let end_char = Self::normalized_byte_to_char_idx(&norm_haystack, norm_end);
+            let orig = (spans[start_char].0, spans[end_char - 1].1);
+            if distinct.last() != Some(&orig) {
+                distinct.push(orig);
+            }
         }
-        Some(((spans[start_char].0, spans[end_char - 1].1), count))
+        distinct
+            .first()
+            .copied()
+            .map(|first| (first, distinct.len()))
     }
 
     /// Strategy 6: Match by anchoring on first and last lines.
@@ -1485,5 +1492,17 @@ mod tests {
         assert!(files.is_empty());
         LocalSearchBackend::search_dir_names_depth(&glob, &missing, &mut files, 0).await;
         assert!(files.is_empty());
+    }
+
+    #[test]
+    fn unicode_normalized_deduplicates_matches_within_single_source_span() {
+        assert_eq!(
+            LocalPatchBackend::strategy_unicode_normalized("a\u{2026}b", "."),
+            Some(((1, 4), 1))
+        );
+        assert_eq!(
+            LocalPatchBackend::strategy_unicode_normalized("a\u{2026}b\u{2026}c", "."),
+            Some(((1, 4), 2))
+        );
     }
 }

@@ -22,7 +22,7 @@ Commands on this page use the native `reformed` executable (`reformed.exe` on Wi
 Separate required components from optional tooling when preparing managed practice machines:
 
 - **Required:** a verified `reformed` binary (see [Installation](../getting-started/installation.md) and [Installer scripts](../getting-started/install-scripts.mdx)) and a local OpenAI-compatible model server (such as Ollama or `llama.cpp`) running a tool-capable open-weight model on loopback or your internal network.
-- **Optional:** Git for Windows, or a POSIX `sh` on `PATH` (for example from MSYS2), when running local shell commands or cron scripts on native Windows; Docker when isolating terminal commands inside containers; and `cosign` 3.1.3 or later when verifying release signatures on install or update.
+- **Optional:** Git for Windows (with Git's `cmd` folder on `PATH`), or a POSIX `sh` on `PATH` (for example from MSYS2), when running local shell commands or cron scripts on native Windows; Docker when isolating terminal commands inside containers; and `cosign` 3.1.3 or later when verifying release signatures on install or update.
 
 The `reformed` CLI is a single executable, so practice workstations need no Python virtual environment or Node.js dependency tree. Every published archive carries a `SHA256SUMS` entry, a cosign signature bundle and a SLSA build provenance attestation so IT teams can verify it before rollout.
 

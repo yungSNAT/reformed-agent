@@ -62,7 +62,7 @@ fn next_keepalive_wait(
 fn spawn_keepalive_task(
     server_name: String,
     config: &McpServerConfig,
-    client: SharedMcpClient,
+    client: std::sync::Weak<tokio::sync::Mutex<McpClient>>,
     available: Arc<AtomicBool>,
     shutdown: Arc<AtomicBool>,
 ) -> Option<tokio::task::JoinHandle<()>> {
@@ -74,6 +74,9 @@ fn spawn_keepalive_task(
         let mut wait = interval;
         loop {
             tokio::time::sleep(wait).await;
+            let Some(client) = client.upgrade() else {
+                break;
+            };
             if shutdown.load(Ordering::SeqCst) {
                 break;
             }
@@ -137,7 +140,7 @@ fn make_managed_client(
     let keepalive_task = spawn_keepalive_task(
         name.to_string(),
         &config,
-        Arc::clone(&shared_client),
+        Arc::downgrade(&shared_client),
         Arc::clone(&available),
         Arc::clone(&keepalive_shutdown),
     );
@@ -858,7 +861,9 @@ impl McpManager {
 impl Drop for McpManager {
     fn drop(&mut self) {
         for managed in self.clients.values_mut() {
-            stop_keepalive_task(managed);
+            if Arc::strong_count(&managed.client) <= 1 {
+                stop_keepalive_task(managed);
+            }
         }
     }
 }

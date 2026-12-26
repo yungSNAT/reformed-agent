@@ -64,7 +64,8 @@ impl LineItem {
 }
 
 /// Allocates `(head, tail)` line caps for stdout and stderr so combined output
-/// stays within the 200-line budget that `rtk_filter` preserves intact.
+/// stays within the 220-line ceiling that `rtk_filter` preserves intact, even
+/// when both streams include middle diagnostic excerpts and markers.
 pub fn shared_stream_budgets(
     stdout_lines: usize,
     stderr_lines: usize,
@@ -76,16 +77,19 @@ pub fn shared_stream_budgets(
     if stdout_lines == 0 || stderr_lines == 0 || stdout_lines + stderr_lines <= TOTAL_LINES {
         return ((HEAD_LINES, TAIL_LINES), (HEAD_LINES, TAIL_LINES));
     }
-    // Reserve 2 lines for the stderr separator and omission marker.
-    let total = TOTAL_LINES - 2;
-    let out_budget = if stderr_lines <= total / 2 {
-        total - stderr_lines
-    } else if stdout_lines <= total / 2 {
-        stdout_lines
+    // Single-truncated-stream budget leaves room for 1 stream's diagnostic block
+    // plus stderr/exit markers (<= 216 <= 220); dual-truncated streams reserve
+    // diagnostic and marker overhead for both streams (2 * 14 + 4 = 32 -> 188).
+    let single_total = TOTAL_LINES - 2;
+    let both_total = (TOTAL_LINES + 20) - 2 * (MAX_DIAG_EXCERPTS + 2) - 4;
+    let half_both = both_total / 2;
+    let (out_budget, err_budget) = if stderr_lines <= half_both {
+        (single_total - stderr_lines, stderr_lines)
+    } else if stdout_lines <= half_both {
+        (stdout_lines, single_total - stdout_lines)
     } else {
-        total / 2
+        (half_both, both_total - half_both)
     };
-    let err_budget = total - out_budget;
     (split(out_budget), split(err_budget))
 }
 

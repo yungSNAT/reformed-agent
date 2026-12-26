@@ -741,6 +741,7 @@ fn rewrite_compound_background(command: &str) -> String {
     let mut pending_heredocs: std::collections::VecDeque<(String, bool)> =
         std::collections::VecDeque::new();
     let mut quote = None;
+    let mut arith_parens = 0usize;
     for line in command.split_inclusive('\n') {
         let (body, newline) = line
             .strip_suffix('\n')
@@ -760,7 +761,7 @@ fn rewrite_compound_background(command: &str) -> String {
             out.push_str(newline);
             continue;
         }
-        collect_heredoc_delimiters(body, &mut quote, &mut pending_heredocs);
+        collect_heredoc_delimiters(body, &mut quote, &mut arith_parens, &mut pending_heredocs);
         out.push_str(&rewrite_compound_background_line(body));
         out.push_str(newline);
     }
@@ -809,33 +810,44 @@ fn step_heredoc_quote(bytes: &[u8], i: usize, quote: &mut Option<u8>) -> Option<
     None
 }
 
+fn is_shell_token_boundary(bytes: &[u8], i: usize) -> bool {
+    i == 0
+        || bytes[i - 1].is_ascii_whitespace()
+        || matches!(bytes[i - 1], b';' | b'&' | b'|' | b'(' | b')')
+}
+
 fn collect_heredoc_delimiters(
     line: &str,
     quote: &mut Option<u8>,
+    arith_parens: &mut usize,
     pending: &mut std::collections::VecDeque<(String, bool)>,
 ) {
     let bytes = line.as_bytes();
     let mut i = 0;
-    let mut arith_parens = 0usize;
     while i < bytes.len() {
         if let Some(next_i) = step_heredoc_quote(bytes, i, quote) {
             i = next_i;
             continue;
         }
         let b = bytes[i];
-        if b == b'#' && (i == 0 || bytes[i - 1].is_ascii_whitespace()) {
+        if b == b'#' && is_shell_token_boundary(bytes, i) {
             break;
         }
         if bytes[i..].starts_with(b"$((") {
-            arith_parens += 2;
+            *arith_parens += 2;
             i += 3;
             continue;
         }
-        if arith_parens > 0 {
+        if bytes[i..].starts_with(b"((") && is_shell_token_boundary(bytes, i) {
+            *arith_parens += 2;
+            i += 2;
+            continue;
+        }
+        if *arith_parens > 0 {
             if b == b'(' {
-                arith_parens += 1;
+                *arith_parens += 1;
             } else if b == b')' {
-                arith_parens -= 1;
+                *arith_parens -= 1;
             }
             i += 1;
             continue;
@@ -854,6 +866,15 @@ fn parse_heredoc_word(bytes: &[u8], mut i: usize) -> (String, usize) {
     while i < bytes.len() {
         let b = bytes[i];
         if let Some(q) = quote {
+            if q == b'"'
+                && b == b'\\'
+                && i + 1 < bytes.len()
+                && matches!(bytes[i + 1], b'"' | b'\\')
+            {
+                word.push(bytes[i + 1]);
+                i += 2;
+                continue;
+            }
             if b == q {
                 quote = None;
             } else {
