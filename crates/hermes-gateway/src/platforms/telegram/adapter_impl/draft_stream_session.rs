@@ -310,12 +310,11 @@ impl<'a> TelegramDraftStreamSession<'a> {
         let preview = self.accumulated[..preview_end].to_string();
         let parse_mode = self.effective_parse_mode();
         if let Some(message_id) = self.fallback_message_id {
-            self.edit_text_with_parse_fallback(message_id, &preview, parse_mode)
-                .await?;
+            self.edit_chunk(message_id, &preview, parse_mode).await?;
             return Ok(preview);
         }
         let sent_ids = self
-            .send_chunk_with_parse_fallback(&preview, parse_mode, self.config.reply_to_message_id)
+            .send_chunk(&preview, parse_mode, self.config.reply_to_message_id)
             .await?;
         self.fallback_message_id = sent_ids.first().copied();
         Ok(preview)
@@ -330,23 +329,20 @@ impl<'a> TelegramDraftStreamSession<'a> {
         for (idx, chunk) in chunks.iter().enumerate().skip(self.committed_ids.len()) {
             if let (0, Some(message_id)) = (idx, self.fallback_message_id) {
                 if *chunk != self.last_flushed_preview {
-                    self.edit_text_with_parse_fallback(message_id, chunk, parse_mode)
-                        .await?;
+                    self.edit_chunk(message_id, chunk, parse_mode).await?;
                 }
                 self.committed_ids.push(message_id);
                 continue;
             }
             let chunk_reply_to =
                 reply_to.filter(|_| self.adapter.should_thread_reply(reply_to, idx));
-            let ids = self
-                .send_chunk_with_parse_fallback(chunk, parse_mode, chunk_reply_to)
-                .await?;
+            let ids = self.send_chunk(chunk, parse_mode, chunk_reply_to).await?;
             self.committed_ids.extend(ids);
         }
         Ok(())
     }
 
-    async fn send_chunk_with_parse_fallback(
+    async fn send_chunk(
         &self,
         chunk: &str,
         parse_mode: Option<&str>,
@@ -361,25 +357,9 @@ impl<'a> TelegramDraftStreamSession<'a> {
                 .send_text_chunks(base_chat_id, chunk, None, reply_to, None, thread_id)
                 .await;
         }
-        match self
-            .adapter
+        self.adapter
             .send_text_inner(base_chat_id, chunk, parse_mode, reply_to, None, thread_id)
             .await
-        {
-            Ok(ids) => Ok(ids),
-            Err(err) if parse_mode.is_some() && is_telegram_parse_error(&err) => {
-                let err_detail = err.to_string();
-                warn!(
-                    chat_id = base_chat_id,
-                    error = %err_detail,
-                    "Telegram sendMessage parse error during draft stream; retrying as plain text"
-                );
-                self.adapter
-                    .send_text_chunks(base_chat_id, chunk, None, reply_to, None, thread_id)
-                    .await
-            }
-            Err(err) => Err(err),
-        }
     }
 
     async fn edit_once_allow_not_modified(
@@ -407,7 +387,7 @@ impl<'a> TelegramDraftStreamSession<'a> {
         }
     }
 
-    async fn edit_text_with_parse_fallback(
+    async fn edit_chunk(
         &self,
         message_id: i64,
         text: &str,
@@ -416,23 +396,7 @@ impl<'a> TelegramDraftStreamSession<'a> {
         let parse_mode = self.effective_chunk_parse_mode(text, parse_mode);
         let target_chat = draft_capability_key(&self.chat_id, self.config.message_thread_id);
         let msg_id = message_id.to_string();
-        match self
-            .edit_once_allow_not_modified(&target_chat, &msg_id, text, parse_mode)
+        self.edit_once_allow_not_modified(&target_chat, &msg_id, text, parse_mode)
             .await
-        {
-            Ok(()) => Ok(()),
-            Err(err) if parse_mode.is_some() && is_telegram_parse_error(&err) => {
-                let err_detail = err.to_string();
-                warn!(
-                    chat_id = %target_chat,
-                    message_id,
-                    error = %err_detail,
-                    "Telegram editMessageText parse error during draft stream; retrying as plain text"
-                );
-                self.edit_once_allow_not_modified(&target_chat, &msg_id, text, None)
-                    .await
-            }
-            Err(err) => Err(err),
-        }
     }
 }

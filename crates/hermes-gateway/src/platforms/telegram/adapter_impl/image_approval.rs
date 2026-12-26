@@ -47,17 +47,17 @@ fn sanitize_approval_preview(text: &str) -> String {
 
 #[must_use]
 fn format_approval_card_text(request: &GatewayApprovalRequest, interactive: bool) -> String {
-    if interactive {
-        format!(
-            "*Command approval required*\n\nCommand:\n`{}`\n\nReason: {}",
-            request.command, request.description
-        )
+    let how_to_answer = if interactive {
+        ""
     } else {
-        format!(
-            "*Command approval required*\n\nCommand:\n`{}`\n\nReason: {}\n\nReply with `/approve` or `/deny`.",
-            request.command, request.description
-        )
-    }
+        "\n\nReply with `/approve` or `/deny`."
+    };
+    // A code block and an escaped reason show both exactly, over any number of lines.
+    format!(
+        "**Command approval required**\n\nCommand:\n```\n{}\n```\n\nReason: {}{how_to_answer}",
+        request.command,
+        escape_markdown(&request.description)
+    )
 }
 
 #[must_use]
