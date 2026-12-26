@@ -19,8 +19,16 @@ use std::time::Duration;
 
 use crate::credential_guard::{CredentialGuard, ProtectedPaths};
 use crate::tools::file::{content_looks_like_internal_read_status, file_edit_lock};
+use crate::tools::url_safety::{
+    checked_get_bytes, CheckedFetchError, CheckedFetchPolicy, CheckedGetOptions, SafeFetchClient,
+    DEFAULT_CONNECT_TIMEOUT,
+};
 
 const MAX_RESOURCE_CHARS: usize = 200_000;
+/// Largest web page fetched. It exceeds `MAX_RESOURCE_CHARS` because `offset`
+/// and `search_resource` reach past the first `MAX_RESOURCE_CHARS`.
+const MAX_WEB_RESOURCE_BYTES: u64 = 4 << 20;
+const WEB_RESOURCE_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_SEARCH_RESULTS: usize = 200;
 const MAX_SCAN_FILES: usize = 600;
 const ULTRA_FEATURE_VERSION: &str = "2026-07-05";
@@ -510,12 +518,7 @@ async fn search_resource(params: Value, state: &UltraFeatureState) -> Result<Str
 
 async fn resolve_resource(uri: &str, state: &UltraFeatureState) -> Result<String, ToolError> {
     if uri.starts_with("http://") || uri.starts_with("https://") {
-        return reqwest::get(uri)
-            .await
-            .map_err(|e| ToolError::ExecutionFailed(format!("fetch failed: {e}")))?
-            .text()
-            .await
-            .map_err(|e| ToolError::ExecutionFailed(format!("read body failed: {e}")));
+        return fetch_web_resource(uri).await;
     }
     if let Some(path) = uri.strip_prefix("file://") {
         return tokio::fs::read_to_string(clean_path(PathBuf::from(path)))
@@ -546,6 +549,19 @@ async fn resolve_resource(uri: &str, state: &UltraFeatureState) -> Result<String
     tokio::fs::read_to_string(clean_path(PathBuf::from(uri)))
         .await
         .map_err(io_err("read path resource"))
+}
+
+/// Fetches a web page under the shared address rules: `uri` and every redirect
+/// target are checked before they are contacted, private addresses need
+/// `security.allow_private_urls`, and an oversized body stops the download.
+async fn fetch_web_resource(uri: &str) -> Result<String, ToolError> {
+    let failed = |e: CheckedFetchError| ToolError::ExecutionFailed(format!("fetch failed: {e}"));
+    let policy = CheckedFetchPolicy::HonorPrivateUrlsConfig;
+    let client = SafeFetchClient::new(policy, DEFAULT_CONNECT_TIMEOUT).map_err(failed)?;
+    let options = CheckedGetOptions::new(WEB_RESOURCE_TIMEOUT, MAX_WEB_RESOURCE_BYTES);
+    let fetched = checked_get_bytes(&client, uri, options).await;
+    let (body, _) = fetched.map_err(failed)?;
+    Ok(String::from_utf8_lossy(&body).into_owned())
 }
 
 fn uri_to_local_path(uri: &str, state: &UltraFeatureState) -> Option<PathBuf> {

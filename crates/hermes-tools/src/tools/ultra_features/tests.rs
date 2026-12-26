@@ -1,6 +1,6 @@
 use super::*;
 
-use crate::test_env::with_env;
+use crate::test_env::{run_isolated_test, with_env};
 
 /// Drives one edit family at `path` (a relative path) to change `Thing`.
 #[cfg(unix)]
@@ -207,6 +207,131 @@ async fn github_resources_are_requested_under_the_agents_name() {
     assert_eq!(read("owner/repo/7").await.unwrap(), "pull request seven");
     let missing = read("owner/repo/8").await.unwrap_err().to_string();
     assert!(missing.contains("GitHub returned 404"), "{missing}");
+}
+
+/// Runs `check` with an empty home folder and private addresses allowed or
+/// not. The setting is cached for the process, so call it only from a child
+/// process started by `run_isolated_test`.
+fn with_private_urls<F: std::future::Future>(
+    allowed: &str,
+    check: impl FnOnce(UltraFeatureState) -> F,
+) {
+    let home = tempfile::tempdir().unwrap();
+    std::env::set_var("HERMES_HOME", home.path());
+    std::env::set_var("HERMES_ALLOW_PRIVATE_URLS", allowed);
+    let state = UltraFeatureState::new(home.path().join("ultra"));
+    tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(check(state));
+}
+
+#[test]
+fn web_resources_refuse_private_and_metadata_addresses() {
+    let test = "web_resources_refuse_private_and_metadata_addresses";
+    if run_isolated_test(module_path!(), test) {
+        return;
+    }
+    with_private_urls("false", |state| async move {
+        let server = wiremock::MockServer::start().await;
+        let port = server.address().port();
+        for uri in [
+            server.uri(),
+            format!("http://localhost:{port}/"),
+            format!("http://[::1]:{port}/"),
+            "http://10.0.0.1/".into(),
+            "http://172.16.0.1/".into(),
+            "http://192.168.0.1/".into(),
+            "http://169.254.0.1/".into(),
+            "http://169.254.169.254/".into(),
+            "https://metadata.google.internal/".into(),
+        ] {
+            let read = read_resource(json!({"uri": uri}), &state).await;
+            let search = search_resource(json!({"uri": uri, "pattern": "a"}), &state).await;
+            for result in [read, search] {
+                let refused = result.unwrap_err().to_string();
+                assert!(refused.contains("Blocked"), "{uri}: {refused}");
+            }
+        }
+        assert!(server.received_requests().await.unwrap().is_empty());
+    });
+}
+
+#[test]
+fn web_resources_check_each_redirect_target() {
+    use wiremock::matchers::path;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let test = "web_resources_check_each_redirect_target";
+    if run_isolated_test(module_path!(), test) {
+        return;
+    }
+    // With private addresses allowed the test server is a permitted address,
+    // whilst metadata addresses are still refused.
+    with_private_urls("true", |state| async move {
+        let server = MockServer::start().await;
+        for (from, to) in [("/page", "/moved"), ("/away", "http://169.254.169.254/")] {
+            Mock::given(path(from))
+                .respond_with(ResponseTemplate::new(302).insert_header("location", to))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        Mock::given(path("/moved"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("moved page"))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let read = |page: &str| {
+            let params = json!({"uri": format!("{}{page}", server.uri())});
+            read_resource(params, &state)
+        };
+        assert_eq!(read("/page").await.unwrap(), "moved page");
+        let refused = read("/away").await.unwrap_err().to_string();
+        assert!(refused.contains("Blocked: redirect target"), "{refused}");
+    });
+}
+
+#[test]
+fn web_resources_stop_at_the_size_limit() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    if run_isolated_test(module_path!(), "web_resources_stop_at_the_size_limit") {
+        return;
+    }
+    with_private_urls("true", |state| async move {
+        let limit = usize::try_from(MAX_WEB_RESOURCE_BYTES).unwrap();
+        for (declared, size) in [
+            (true, limit),
+            (true, limit + 1),
+            (false, limit),
+            (false, limit + 1),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let uri = format!("http://{}/", listener.local_addr().unwrap());
+            let length = if declared {
+                format!("Content-Length: {size}\r\n")
+            } else {
+                String::new()
+            };
+            tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let _ = socket.read(&mut [0; 2048]).await.unwrap();
+                let head = format!("HTTP/1.1 200 OK\r\n{length}Connection: close\r\n\r\n");
+                socket.write_all(head.as_bytes()).await.unwrap();
+                // The client hangs up part way through an oversized body.
+                let _ = socket.write_all(&vec![b'a'; size]).await;
+                let _ = socket.shutdown().await;
+            });
+            let result = resolve_resource(&uri, &state).await;
+            if size == limit {
+                assert_eq!(result.unwrap().len(), limit);
+            } else {
+                let refused = result.unwrap_err().to_string();
+                assert!(refused.contains("exceeds limit"), "{refused}");
+            }
+        }
+    });
 }
 
 #[tokio::test]
