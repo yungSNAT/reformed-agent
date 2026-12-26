@@ -18,6 +18,7 @@ use crate::rpc::GatewayToken;
 mod health;
 mod platform;
 
+pub(crate) use platform::claimed;
 pub use platform::resolve;
 
 /// Prefix of a refusal that retrying cannot fix; the attach loop stops on it.

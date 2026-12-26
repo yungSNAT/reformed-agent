@@ -22,6 +22,9 @@ use crate::engine::launch_tests::CHILD_WAIT;
 use crate::engine::launch_tests::FastClock;
 use crate::rpc::GatewayToken;
 
+#[path = "attach_loop_waiting_tests.rs"]
+mod waiting;
+
 /// Closes the app whilst it looks for the gateway that serves its profile, as with Keep running or
 /// (`join`) without it. Returns whether the app then started its own gateway or joined that one.
 fn closed_during_discovery(join: bool) -> bool {

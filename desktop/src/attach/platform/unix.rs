@@ -6,6 +6,10 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::path::PathBuf;
 
+use rustix::fs::FlockOperation;
+use rustix::fs::Mode;
+use rustix::fs::OFlags;
+use rustix::io::Errno;
 use serde_json::Value;
 use tokio::io::AsyncBufReadExt;
 use tokio::io::AsyncReadExt;
@@ -44,6 +48,15 @@ pub fn resolve(home: &Path) -> Result<(SocketAddr, GatewayToken), String> {
     };
     resolve_local(&home, control, |addr| {
         health::require_same_version(addr, CONTROL_TIMEOUT)
+    })
+}
+
+/// Whether a gateway has claimed `home`, as it does before it is ready: it holds `gateway.lock`.
+pub(crate) fn claimed(home: &Path) -> bool {
+    // A link or a FIFO in place of the lock is neither followed nor waited for.
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    rustix::fs::open(home.join("gateway.lock"), flags, Mode::empty()).is_ok_and(|lock| {
+        rustix::fs::flock(&lock, FlockOperation::NonBlockingLockShared) == Err(Errno::WOULDBLOCK)
     })
 }
 

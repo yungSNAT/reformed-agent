@@ -17,6 +17,7 @@ use super::Supervisor;
 use super::stopped;
 use crate::attach::OTHER_VERSION;
 use crate::attach::PERMANENT;
+use crate::attach::claimed;
 use crate::engine::Attached;
 use crate::engine::Clock;
 use crate::engine::Config;
@@ -102,6 +103,9 @@ impl Supervisor {
     /// Starts a private gateway. When another gateway already holds the lock that a private one
     /// needs and `resolve` can verify it, this window joins that gateway instead and calls
     /// `joined` first. It refuses to join a gateway of another version, and says so.
+    ///
+    /// A shared gateway has the profile before it takes that lock and after it lets go of it. A
+    /// private one must not take the lock in between, so this waits until the other is ready or gone.
     pub(crate) fn private_or_join(
         config: Config,
         resolve: Resolve,
@@ -110,8 +114,22 @@ impl Supervisor {
         joined: Box<dyn FnOnce() + Send>,
     ) -> Self {
         Self::spawn(on_change, move |inbox, events, shared| {
-            let held = check_admissions_lock(&resolve_config_home(&config.home)).is_err();
-            let running = if held { find(&resolve) } else { None };
+            let home = resolve_config_home(&config.home);
+            let held = || check_admissions_lock(&home).is_err();
+            let mut policy = Policy::default();
+            while !held() && claimed(&home) && find(&resolve).is_none() {
+                let Decision::Retry(delay) = policy.after_exit(Duration::ZERO) else {
+                    shared.set(stopped(&format!(
+                        "The shared gateway did not finish starting. {}",
+                        way_out(Some(&home))
+                    )));
+                    return;
+                };
+                if matches!(clock.wait(inbox, delay), Some(Event::Stop)) {
+                    return;
+                }
+            }
+            let running = if held() { find(&resolve) } else { None };
             let Some(first) = running else {
                 super::supervise(&config, &*clock, inbox, events, shared);
                 return;
@@ -141,10 +159,11 @@ fn find(resolve: &Resolve) -> Option<Result<Peer, String>> {
     }
 }
 
-/// What to do once the loop has stopped. A gateway that still holds the profile keeps the app
-/// from starting its own, so it has to stop first.
+/// What to do once the loop has stopped. A gateway that still has the profile keeps the app from
+/// starting its own, so it has to stop first.
 fn way_out(home: Option<&Path>) -> &'static str {
-    if home.is_some_and(|home| check_admissions_lock(&resolve_config_home(home)).is_err()) {
+    let has_profile = |home: PathBuf| check_admissions_lock(&home).is_err() || claimed(&home);
+    if home.map(resolve_config_home).is_some_and(has_profile) {
         "Stop that gateway with `reformed gateway stop`, then close and reopen the app to try again."
     } else {
         "Close and reopen the app to try again."

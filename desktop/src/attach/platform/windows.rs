@@ -1,8 +1,10 @@
 //! The profile's named pipe, verified by the shared `hermes-config` pipe client: the server
 //! must run as the same user in the same logon, elevation and integrity context.
 
+use std::io::ErrorKind;
 use std::net::SocketAddr;
 use std::path::Path;
+use std::time::Duration;
 
 use hermes_config::owner_only::local_pipe;
 use serde_json::Value;
@@ -22,6 +24,16 @@ pub fn resolve(home: &Path) -> Result<(SocketAddr, GatewayToken), String> {
         |payload| query(&home, payload),
         |addr| health::require_same_version(addr, CONTROL_TIMEOUT),
     )
+}
+
+/// Whether a gateway has claimed `home`, as it does before it is ready: the profile's pipe exists.
+pub(crate) fn claimed(home: &Path) -> bool {
+    // Opening a missing pipe fails at once, so there is no answer to wait for.
+    local_pipe::canonical_home(home).is_ok_and(|home| {
+        local_pipe::exchange(&home, b"\n", Duration::ZERO)
+            .err()
+            .is_none_or(|err| err.kind() != ErrorKind::NotFound)
+    })
 }
 
 /// One bounded exchange; `identify` must name the process that verifiably serves the pipe.

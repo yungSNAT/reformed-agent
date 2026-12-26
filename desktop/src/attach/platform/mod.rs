@@ -6,6 +6,10 @@ mod unix;
 mod windows;
 
 #[cfg(unix)]
+pub(crate) use unix::claimed;
+#[cfg(unix)]
 pub use unix::resolve;
+#[cfg(windows)]
+pub(crate) use windows::claimed;
 #[cfg(windows)]
 pub use windows::resolve;
