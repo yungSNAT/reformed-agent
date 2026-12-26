@@ -98,7 +98,7 @@ const RECONNECT_RETRY_COOLDOWN: Duration = Duration::from_secs(30);
 fn should_attempt_reconnect_retry(slot: &Mutex<Option<Instant>>) -> bool {
     let mut guard = slot
         .lock()
-        .expect("reconnect retry cooldown mutex poisoned");
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if guard.is_some_and(|at| at.elapsed() < RECONNECT_RETRY_COOLDOWN) {
         return false;
     }
@@ -109,7 +109,7 @@ fn should_attempt_reconnect_retry(slot: &Mutex<Option<Instant>>) -> bool {
 fn clear_reconnect_retry_cooldown(slot: &Mutex<Option<Instant>>) {
     *slot
         .lock()
-        .expect("reconnect retry cooldown mutex poisoned") = None;
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
 }
 
 /// Transport-level isolation policy applied when constructing provider HTTP clients.
