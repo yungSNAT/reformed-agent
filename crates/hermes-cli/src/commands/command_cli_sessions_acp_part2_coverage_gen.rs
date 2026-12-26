@@ -574,7 +574,7 @@ async fn claw(hermes: &Path) {
     std::fs::write(legacy.join("config.yaml"), "{}").unwrap();
     std::fs::write(legacy.join(".env"), "FIXTURE=1\n").unwrap();
     let shell = home.join(".bashrc");
-    let original = "# openclaw path\n# CLAWDBOT marker\nexport KEEP=1\n";
+    let original = "# openclaw path\nalias oc=clawdbot\nexport KEEP=1\n";
     std::fs::write(&shell, original).unwrap();
 
     handle_cli_claw(None).await.unwrap();
@@ -583,7 +583,10 @@ async fn claw(hermes: &Path) {
     assert_eq!(std::fs::read_to_string(&shell).unwrap(), original);
     handle_cli_claw(Some("cleanup".into())).await.unwrap();
     assert!(!legacy.exists());
-    assert_eq!(std::fs::read_to_string(&shell).unwrap(), "export KEEP=1\n");
+    assert_eq!(
+        std::fs::read_to_string(&shell).unwrap(),
+        "# openclaw path\n: # alias oc=clawdbot\nexport KEEP=1\n"
+    );
     handle_cli_claw(Some("bogus".into())).await.unwrap();
 }
 
