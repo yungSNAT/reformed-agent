@@ -733,3 +733,35 @@ async fn kanban_view_live_tui_renders_and_restores_pty() {
         String::from_utf8_lossy(&captured)
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn kanban_view_non_live_flags_skip_alt_screen_on_pty() {
+    use std::io::Read;
+
+    let sandbox = tempfile::tempdir().unwrap();
+    let home = sandbox.path();
+    assert_kanban(home, &["init", "PtySnap"], "Board selected").await;
+    assert_kanban(home, &["add", "Snapshot task", "--lane", "todo"], "K-0001").await;
+
+    for (args, needle) in [
+        (&["kanban", "view", "--once"][..], "Snapshot task"),
+        (&["kanban", "view", "--list"][..], "PtySnap"),
+        (&["kanban", "view", "--help"][..], "reformed kanban view"),
+    ] {
+        let (mut child, mut master) = spawn_kanban_pty(home, args);
+        let status = tokio::time::timeout(Duration::from_secs(5), child.wait())
+            .await
+            .expect("non-live view on PTY must exit promptly")
+            .unwrap();
+        assert!(status.success(), "{args:?} failed with {status}");
+        let mut captured = Vec::new();
+        let mut buf = [0u8; 4096];
+        while let Ok(n @ 1..) = master.read(&mut buf) {
+            captured.extend_from_slice(&buf[..n]);
+        }
+        let raw = String::from_utf8_lossy(&captured);
+        assert!(raw.contains(needle), "{args:?} missing `{needle}`: {raw}");
+        assert!(!raw.contains("\x1b[?1049h"), "{args:?} entered alt screen");
+    }
+}

@@ -94,7 +94,7 @@ fn render_header(
     frame.render_widget(bar, area);
 }
 
-fn format_header_text(
+pub(super) fn format_header_text(
     width: usize,
     state: &LiveState,
     columns: &[VisibleColumn],
@@ -106,7 +106,7 @@ fn format_header_text(
         return format!(" Reformed Kanban | {board_title} | refresh error: {err}");
     }
     let card_total: usize = columns.iter().map(|c| c.cards.len()).sum();
-    let pan_note = if columns.len() > col_end.saturating_sub(col_start) && !columns.is_empty() {
+    let pan_note = if columns.len() > col_end.saturating_sub(col_start) {
         format!(" | cols {}-{}/{}", col_start + 1, col_end, columns.len())
     } else {
         String::new()
@@ -224,7 +224,7 @@ fn render_single_column(frame: &mut Frame<'_>, area: Rect, row_offset: usize, co
     frame.render_widget(body, area);
 }
 
-fn build_column_lines(
+pub(super) fn build_column_lines(
     cards: &[ViewCard],
     row_offset: usize,
     max_rows: usize,
@@ -329,7 +329,7 @@ pub(super) fn format_card_meta(card: &ViewCard) -> String {
     parts.join(" ")
 }
 
-fn column_palette(name: &str) -> (Color, Style) {
+pub(super) fn column_palette(name: &str) -> (Color, Style) {
     match name {
         "doing" | "running" | "ready" => (
             NHS_BLUE,

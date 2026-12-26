@@ -203,7 +203,7 @@ impl SqliteReadErr {
     }
 }
 
-fn is_retryable_sqlite_err(err: &rusqlite::Error) -> bool {
+pub(super) fn is_retryable_sqlite_err(err: &rusqlite::Error) -> bool {
     matches!(
         err,
         rusqlite::Error::SqliteFailure(ffi, _)
@@ -255,8 +255,8 @@ pub(crate) fn read_sqlite_board_readonly(
 fn read_sqlite_snapshot(path: &Path, immutable: bool) -> Result<Vec<ViewCard>, SqliteReadErr> {
     let uri = sqlite_readonly_uri(path, immutable).map_err(SqliteReadErr::Fatal)?;
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
-        | OpenFlags::SQLITE_OPEN_URI
-        | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        .union(OpenFlags::SQLITE_OPEN_URI)
+        .union(OpenFlags::SQLITE_OPEN_NO_MUTEX);
     let conn = Connection::open_with_flags(&uri, flags)
         .map_err(|err| map_sqlite_err("open", path, err))?;
     conn.execute_batch(&format!(

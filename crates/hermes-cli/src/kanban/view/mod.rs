@@ -25,6 +25,8 @@ mod tests;
 #[cfg(test)]
 mod tests_extra;
 #[cfg(test)]
+mod tests_mutants;
+#[cfg(test)]
 mod tests_sqlite;
 
 const DEFAULT_INTERVAL_MS: u64 = 2_000;
@@ -188,20 +190,18 @@ pub(crate) fn view_help_text() -> &'static str {
 /// Parse flags and optional board selector for `reformed kanban view`.
 pub(crate) fn parse_view_options(args: &[&str]) -> Result<ViewOptions, AgentError> {
     let mut opts = ViewOptions::default();
-    let mut idx = 0usize;
-    while idx < args.len() {
-        apply_option_token(&mut opts, args, &mut idx)?;
-        idx += 1;
+    let mut iter = args.iter().copied();
+    while let Some(token) = iter.next() {
+        apply_option_token(&mut opts, token, &mut iter)?;
     }
     Ok(opts)
 }
 
-fn apply_option_token(
+fn apply_option_token<'a>(
     opts: &mut ViewOptions,
-    args: &[&str],
-    idx: &mut usize,
+    token: &'a str,
+    iter: &mut impl Iterator<Item = &'a str>,
 ) -> Result<(), AgentError> {
-    let token = args[*idx];
     let (flag, inline) = match token.split_once('=') {
         Some((f, v)) if f.starts_with("--") => (f, Some(v)),
         _ => (token, None),
@@ -217,7 +217,7 @@ fn apply_option_token(
             apply_bool_flag(opts, flag);
         }
         "--columns" | "--db" | "--interval" | "--width" | "--assignee" | "--tenant" => {
-            apply_value_flag(opts, flag, require_value(args, idx, flag, inline)?)?;
+            apply_value_flag(opts, flag, require_value(iter, flag, inline)?)?;
         }
         other if other.starts_with('-') => {
             return Err(AgentError::Config(format!(
@@ -306,18 +306,15 @@ fn is_known_flag(token: &str) -> bool {
 }
 
 fn require_value<'a>(
-    args: &[&'a str],
-    idx: &mut usize,
+    iter: &mut impl Iterator<Item = &'a str>,
     flag: &str,
     inline: Option<&'a str>,
 ) -> Result<&'a str, AgentError> {
     let raw = match inline {
         Some(value) => value,
         None => {
-            *idx += 1;
-            let next = args
-                .get(*idx)
-                .copied()
+            let next = iter
+                .next()
                 .ok_or_else(|| AgentError::Config(format!("Missing value for {flag}")))?;
             if is_known_flag(next) {
                 return Err(AgentError::Config(format!("Missing value for {flag}")));

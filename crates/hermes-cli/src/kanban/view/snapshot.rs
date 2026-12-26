@@ -147,7 +147,11 @@ fn core_columns_for_state(state: &LiveState, cards: &[ViewCard]) -> Vec<String> 
     append_extra_columns(base, cards, false)
 }
 
-fn append_extra_columns(base: &[&str], cards: &[ViewCard], include_archived: bool) -> Vec<String> {
+pub(super) fn append_extra_columns(
+    base: &[&str],
+    cards: &[ViewCard],
+    include_archived: bool,
+) -> Vec<String> {
     let mut cols: Vec<String> = base.iter().map(|s| (*s).to_string()).collect();
     let extras: BTreeSet<&str> = cards
         .iter()
@@ -213,7 +217,7 @@ fn render_snapshot_page(
     Ok(buffer_to_text(terminal.backend().buffer()))
 }
 
-fn estimate_snapshot_height(columns: &[VisibleColumn], width: u16) -> u16 {
+pub(super) fn estimate_snapshot_height(columns: &[VisibleColumn], width: u16) -> u16 {
     let col_count = columns.len().max(1);
     let visible = ((width / MIN_COLUMN_WIDTH) as usize).max(1).min(col_count);
     let col_inner = (width as usize / visible).saturating_sub(2).max(12);
@@ -254,7 +258,7 @@ pub(super) fn estimate_card_rows(card: &ViewCard, inner_width: usize) -> usize {
     badge_rows + title_rows + meta_rows
 }
 
-fn wrapped_line_count(text: &str, max_width: usize) -> usize {
+pub(super) fn wrapped_line_count(text: &str, max_width: usize) -> usize {
     let width = max_width.max(1);
     let mut rows = 1usize;
     let mut col = 0usize;

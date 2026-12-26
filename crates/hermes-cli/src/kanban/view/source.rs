@@ -16,7 +16,7 @@ pub(crate) use super::sqlite::{sqlite_readonly_uri, sqlite_readonly_uri_from_str
 use super::{BoardSnapshot, LoadedView, SourceKind, ViewCard, ViewOptions};
 use crate::kanban::{kanban_store_path_in, KanbanBoard, KanbanLane, KanbanStore, KanbanTask};
 
-const MAX_JSON_STORE_BYTES: u64 = 16 * 1024 * 1024;
+pub(super) const MAX_JSON_STORE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Load all discovered boards strictly read-only without creating files or locks.
 pub(crate) fn load_view(home: &Path, opts: &ViewOptions) -> Result<LoadedView, AgentError> {
@@ -133,7 +133,7 @@ fn finalize_loaded_view(
         .and_then(|wanted| find_board_index(&boards, wanted, None))
         .unwrap_or(default_idx);
     Ok(LoadedView {
-        current_index: preferred.min(boards.len() - 1),
+        current_index: preferred,
         boards,
         all_boards_mode: opts.all_boards,
         warnings,
