@@ -67,7 +67,7 @@ impl AcpHandler for HermesAcpHandler {
                 AcpResponse::success(request.id, session_id_response(&state.session_id))
             }
 
-            AcpMethod::LoadSession => {
+            AcpMethod::LoadSession | AcpMethod::ResumeSession => {
                 let Some(p) = params_obj(&request.params) else {
                     return AcpResponse::error(request.id, -32602, "Missing params");
                 };
@@ -83,6 +83,9 @@ impl AcpHandler for HermesAcpHandler {
                 match self.session_manager.update_session_meta(session_id, meta) {
                     Some(state) => {
                         self.register_session_mcp_servers(&state, mcp_servers).await;
+                        if method == AcpMethod::ResumeSession {
+                            self.emit_session_info_update(session_id);
+                        }
                         self.replay_session_history(&state);
                         self.advertise_available_commands(session_id);
                         self.emit_usage_update(session_id);
@@ -93,39 +96,6 @@ impl AcpHandler for HermesAcpHandler {
                         -32602,
                         format!("Session not found: {}", session_id),
                     ),
-                }
-            }
-
-            AcpMethod::ResumeSession => {
-                let Some(p) = params_obj(&request.params) else {
-                    return AcpResponse::error(request.id, -32602, "Missing params");
-                };
-                let session_id = param_str_any(p, &["sessionId", "session_id"]).unwrap_or("");
-                let cwd = param_str(p, "cwd").unwrap_or(".");
-                let mcp_servers = acp_mcp_servers_from_params(Some(p));
-                let mut meta = match session_meta_from_params(p) {
-                    Ok(meta) => meta,
-                    Err(err) => return AcpResponse::error(request.id, -32602, err),
-                };
-                meta.cwd = Some(cwd.to_string());
-
-                if let Some(state) = self.session_manager.update_session_meta(session_id, meta) {
-                    self.register_session_mcp_servers(&state, mcp_servers).await;
-                    self.emit_session_info_update(&state.session_id);
-                    self.replay_session_history(&state);
-                    self.advertise_available_commands(&state.session_id);
-                    self.emit_usage_update(&state.session_id);
-                    AcpResponse::success(request.id, json!({}))
-                } else {
-                    let meta = match session_meta_from_params(p) {
-                        Ok(meta) => meta,
-                        Err(err) => return AcpResponse::error(request.id, -32602, err),
-                    };
-                    let state = self.session_manager.create_session_with_meta(cwd, meta);
-                    self.register_session_mcp_servers(&state, mcp_servers).await;
-                    self.advertise_available_commands(&state.session_id);
-                    self.emit_usage_update(&state.session_id);
-                    AcpResponse::success(request.id, session_id_response(&state.session_id))
                 }
             }
 
