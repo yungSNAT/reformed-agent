@@ -80,11 +80,17 @@ pub struct RenderedMarkdown {
     pub blocks: Vec<MarkdownBlock>,
 }
 
+/// Parses Markdown into structured safe AST blocks without rendering HTML.
+#[must_use]
+pub fn parse_blocks(input: &str) -> Vec<MarkdownBlock> {
+    block::parse_blocks(input)
+}
+
 /// Parses Markdown into structured safe blocks and renders sanitised HTML with raw HTML escaped
 /// and unsafe URL schemes stripped.
 #[must_use]
 pub fn render_markdown(input: &str) -> RenderedMarkdown {
-    let blocks = block::parse_blocks(input);
+    let blocks = parse_blocks(input);
     let rendered_html = html::render_blocks(&blocks);
     RenderedMarkdown {
         html: rendered_html,

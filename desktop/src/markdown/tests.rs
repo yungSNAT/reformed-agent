@@ -270,3 +270,30 @@ fn handles_malformed_inline_delimiters_and_non_table_pipes_safely() {
         Some(MarkdownBlock::Table { .. })
     ));
 }
+
+#[test]
+fn unclosed_inline_delimiters_stay_linear_and_parse_blocks_matches_render() {
+    let cases = [
+        "[".repeat(50_000),
+        format!("{}a]x", "[".repeat(25_000)),
+        format!("{}a](unclosed", "[".repeat(25_000)),
+        "[b](".repeat(25_000),
+        format!("{})", "[b](".repeat(25_000)),
+        format!("*a {}", "**x ".repeat(10_000)),
+        "*".repeat(50_000),
+        "**a ".repeat(10_000),
+        "`".repeat(50_000),
+    ];
+    let started = std::time::Instant::now();
+    for input in &cases {
+        let blocks = super::parse_blocks(input);
+        assert_eq!(blocks.len(), 1);
+    }
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "inline parser took {:?} on pathological unclosed delimiters",
+        started.elapsed()
+    );
+    let sample = "Hello **bold** and [link](https://example.com)";
+    assert_eq!(super::parse_blocks(sample), render_markdown(sample).blocks);
+}
