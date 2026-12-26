@@ -151,31 +151,33 @@ fn update_yaml_mcp_server(
         .map_err(|e| hermes_core::AgentError::Config(e.to_string()))
 }
 
-fn upsert_sentrux_mcp_profile(config_dir: &Path) -> Result<bool, hermes_core::AgentError> {
-    let mcp_config_path = config_dir.join("mcp_servers.json");
-    let mut servers: serde_json::Value = if mcp_config_path.exists() {
-        let content = std::fs::read_to_string(&mcp_config_path)
-            .map_err(|e| hermes_core::AgentError::Io(e.to_string()))?;
-        serde_json::from_str(&content).unwrap_or(serde_json::json!({}))
-    } else {
-        serde_json::json!({})
+fn upsert_mcp_preset(
+    config_dir: &Path,
+    name: &str,
+    entry: serde_json::Value,
+    update_yaml: impl FnOnce() -> Result<(), hermes_core::AgentError>,
+) -> Result<(), hermes_core::AgentError> {
+    let path = config_dir.join("mcp_servers.json");
+    let (previous, mut servers) = match read_mcp_servers_object(&path)? {
+        Some((raw, map)) => (Some(raw), map),
+        None => (None, serde_json::Map::new()),
     };
-    if let Some(obj) = servers.as_object_mut() {
-        obj.insert(SENTRUX_MCP_SERVER_NAME.to_string(), sentrux_entry());
-    }
-    let json = serde_json::to_string_pretty(&servers)
-        .map_err(|e| hermes_core::AgentError::Config(e.to_string()))?;
-    std::fs::write(&mcp_config_path, json)
-        .map_err(|e| hermes_core::AgentError::Io(e.to_string()))?;
-    update_yaml_mcp_server(
-        config_dir,
-        SENTRUX_MCP_SERVER_NAME,
-        Some(format!("{SENTRUX_MCP_COMMAND} {SENTRUX_MCP_ARG}")),
-        None,
-        true,
-        None,
-        false,
-    )?;
+    servers.insert(name.to_owned(), entry);
+    write_mcp_servers_with_yaml_rollback(&path, previous.as_deref(), &servers, update_yaml)
+}
+
+fn upsert_sentrux_mcp_profile(config_dir: &Path) -> Result<bool, hermes_core::AgentError> {
+    upsert_mcp_preset(config_dir, SENTRUX_MCP_SERVER_NAME, sentrux_entry(), || {
+        update_yaml_mcp_server(
+            config_dir,
+            SENTRUX_MCP_SERVER_NAME,
+            Some(format!("{SENTRUX_MCP_COMMAND} {SENTRUX_MCP_ARG}")),
+            None,
+            true,
+            None,
+            false,
+        )
+    })?;
     Ok(command_on_path(SENTRUX_MCP_COMMAND))
 }
 
@@ -225,7 +227,6 @@ fn write_mcp_servers_with_yaml_rollback(
 }
 
 fn upsert_reliquary_mcp_profile(config_dir: &Path) -> Result<bool, hermes_core::AgentError> {
-    let mcp_config_path = config_dir.join("mcp_servers.json");
     let (rel_path, cfg_path) = reliquary_mcp_paths(config_dir);
     let rel_str = rel_path.to_string_lossy();
     let cfg_str = cfg_path.to_string_lossy();
@@ -234,156 +235,90 @@ fn upsert_reliquary_mcp_profile(config_dir: &Path) -> Result<bool, hermes_core::
             "Reliquary MCP paths cannot contain whitespace because config.yaml splits command strings on whitespace; use a whitespace-free HERMES_HOME or configure mcp_servers.json directly".into(),
         ));
     }
-    let (previous, mut servers) = match read_mcp_servers_object(&mcp_config_path)? {
-        Some((raw, map)) => (Some(raw), map),
-        None => (None, serde_json::Map::new()),
-    };
-    servers.insert(
-        RELIQUARY_MCP_SERVER_NAME.to_string(),
+    upsert_mcp_preset(
+        config_dir,
+        RELIQUARY_MCP_SERVER_NAME,
         reliquary_mcp_entry(&rel_path, &cfg_path),
-    );
-    write_mcp_servers_with_yaml_rollback(&mcp_config_path, previous.as_deref(), &servers, || {
-        update_yaml_mcp_server(
-            config_dir,
-            RELIQUARY_MCP_SERVER_NAME,
-            Some(format!(
-                "{RELIQUARY_MCP_COMMAND} mcp --rel {rel_str} --config {cfg_str}"
-            )),
-            None,
-            false,
-            None,
-            false,
-        )
-    })?;
+        || {
+            update_yaml_mcp_server(
+                config_dir,
+                RELIQUARY_MCP_SERVER_NAME,
+                Some(format!(
+                    "{RELIQUARY_MCP_COMMAND} mcp --rel {rel_str} --config {cfg_str}"
+                )),
+                None,
+                false,
+                None,
+                false,
+            )
+        },
+    )?;
     Ok(command_on_path(RELIQUARY_MCP_COMMAND))
 }
 
 fn upsert_unreal_mcp_profile(config_dir: &Path) -> Result<(), hermes_core::AgentError> {
-    let mcp_config_path = config_dir.join("mcp_servers.json");
-    let mut servers: serde_json::Value = if mcp_config_path.exists() {
-        let content = std::fs::read_to_string(&mcp_config_path)
-            .map_err(|e| hermes_core::AgentError::Io(e.to_string()))?;
-        serde_json::from_str(&content).unwrap_or(serde_json::json!({}))
-    } else {
-        serde_json::json!({})
-    };
-    if let Some(obj) = servers.as_object_mut() {
-        obj.insert(UNREAL_MCP_SERVER_NAME.to_string(), unreal_mcp_entry());
-    }
-    let json = serde_json::to_string_pretty(&servers)
-        .map_err(|e| hermes_core::AgentError::Config(e.to_string()))?;
-    std::fs::write(&mcp_config_path, json)
-        .map_err(|e| hermes_core::AgentError::Io(e.to_string()))?;
-    update_yaml_mcp_server(
+    upsert_mcp_preset(
         config_dir,
         UNREAL_MCP_SERVER_NAME,
-        None,
-        Some(UNREAL_MCP_URL.to_string()),
-        false,
-        Some(10),
-        false,
+        unreal_mcp_entry(),
+        || {
+            update_yaml_mcp_server(
+                config_dir,
+                UNREAL_MCP_SERVER_NAME,
+                None,
+                Some(UNREAL_MCP_URL.to_string()),
+                false,
+                Some(10),
+                false,
+            )
+        },
     )
+}
+
+fn remove_mcp_preset(config_dir: &Path, name: &str) -> Result<(), hermes_core::AgentError> {
+    let path = config_dir.join("mcp_servers.json");
+    let update_yaml = || update_yaml_mcp_server(config_dir, name, None, None, false, None, true);
+    if let Some((previous, mut servers)) = read_mcp_servers_object(&path)? {
+        if servers.remove(name).is_some() {
+            return write_mcp_servers_with_yaml_rollback(
+                &path,
+                Some(&previous),
+                &servers,
+                update_yaml,
+            );
+        }
+    }
+    update_yaml()
 }
 
 fn remove_sentrux_mcp_profile(config_dir: &Path) -> Result<(), hermes_core::AgentError> {
-    let mcp_config_path = config_dir.join("mcp_servers.json");
-    if mcp_config_path.exists() {
-        let content = std::fs::read_to_string(&mcp_config_path)
-            .map_err(|e| hermes_core::AgentError::Io(e.to_string()))?;
-        let mut servers: serde_json::Value =
-            serde_json::from_str(&content).unwrap_or(serde_json::json!({}));
-        if let Some(obj) = servers.as_object_mut() {
-            obj.remove(SENTRUX_MCP_SERVER_NAME);
-        }
-        let json = serde_json::to_string_pretty(&servers)
-            .map_err(|e| hermes_core::AgentError::Config(e.to_string()))?;
-        std::fs::write(&mcp_config_path, json)
-            .map_err(|e| hermes_core::AgentError::Io(e.to_string()))?;
-    }
-    update_yaml_mcp_server(
-        config_dir,
-        SENTRUX_MCP_SERVER_NAME,
-        None,
-        None,
-        false,
-        None,
-        true,
-    )
+    remove_mcp_preset(config_dir, SENTRUX_MCP_SERVER_NAME)
 }
 
 fn remove_reliquary_mcp_profile(config_dir: &Path) -> Result<(), hermes_core::AgentError> {
-    let mcp_config_path = config_dir.join("mcp_servers.json");
-    if let Some((previous, mut servers)) = read_mcp_servers_object(&mcp_config_path)? {
-        servers.remove(RELIQUARY_MCP_SERVER_NAME);
-        return write_mcp_servers_with_yaml_rollback(
-            &mcp_config_path,
-            Some(&previous),
-            &servers,
-            || {
-                update_yaml_mcp_server(
-                    config_dir,
-                    RELIQUARY_MCP_SERVER_NAME,
-                    None,
-                    None,
-                    false,
-                    None,
-                    true,
-                )
-            },
-        );
-    }
-    update_yaml_mcp_server(
-        config_dir,
-        RELIQUARY_MCP_SERVER_NAME,
-        None,
-        None,
-        false,
-        None,
-        true,
-    )
+    remove_mcp_preset(config_dir, RELIQUARY_MCP_SERVER_NAME)
 }
 
 fn remove_unreal_mcp_profile(config_dir: &Path) -> Result<(), hermes_core::AgentError> {
-    let mcp_config_path = config_dir.join("mcp_servers.json");
-    if mcp_config_path.exists() {
-        let content = std::fs::read_to_string(&mcp_config_path)
-            .map_err(|e| hermes_core::AgentError::Io(e.to_string()))?;
-        let mut servers: serde_json::Value =
-            serde_json::from_str(&content).unwrap_or(serde_json::json!({}));
-        if let Some(obj) = servers.as_object_mut() {
-            obj.remove(UNREAL_MCP_SERVER_NAME);
-        }
-        let json = serde_json::to_string_pretty(&servers)
-            .map_err(|e| hermes_core::AgentError::Config(e.to_string()))?;
-        std::fs::write(&mcp_config_path, json)
-            .map_err(|e| hermes_core::AgentError::Io(e.to_string()))?;
-    }
-    update_yaml_mcp_server(
-        config_dir,
-        UNREAL_MCP_SERVER_NAME,
-        None,
-        None,
-        false,
-        None,
-        true,
-    )
+    remove_mcp_preset(config_dir, UNREAL_MCP_SERVER_NAME)
 }
 
-fn sentrux_mcp_status(config_dir: &Path) -> (bool, bool, bool) {
+fn mcp_preset_status(config_dir: &Path, name: &str) -> (bool, bool) {
     let mcp_config_path = config_dir.join("mcp_servers.json");
     let from_json = std::fs::read_to_string(&mcp_config_path)
         .ok()
         .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-        .and_then(|v| v.get(SENTRUX_MCP_SERVER_NAME).cloned())
+        .and_then(|v| v.get(name).cloned())
         .is_some();
     let from_yaml = hermes_config::load_user_config_file(&config_dir.join("config.yaml"))
         .ok()
-        .map(|cfg| {
-            cfg.mcp_servers
-                .iter()
-                .any(|entry| entry.name == SENTRUX_MCP_SERVER_NAME)
-        })
+        .map(|cfg| cfg.mcp_servers.iter().any(|entry| entry.name == name))
         .unwrap_or(false);
+    (from_json, from_yaml)
+}
+
+fn sentrux_mcp_status(config_dir: &Path) -> (bool, bool, bool) {
+    let (from_json, from_yaml) = mcp_preset_status(config_dir, SENTRUX_MCP_SERVER_NAME);
     (command_on_path(SENTRUX_MCP_COMMAND), from_json, from_yaml)
 }
 
@@ -425,21 +360,7 @@ fn reliquary_mcp_status(config_dir: &Path) -> (bool, &'static str, &'static str)
 }
 
 fn unreal_mcp_status(config_dir: &Path) -> (bool, bool) {
-    let mcp_config_path = config_dir.join("mcp_servers.json");
-    let from_json = std::fs::read_to_string(&mcp_config_path)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-        .and_then(|v| v.get(UNREAL_MCP_SERVER_NAME).cloned())
-        .is_some();
-    let from_yaml = hermes_config::load_user_config_file(&config_dir.join("config.yaml"))
-        .ok()
-        .map(|cfg| {
-            cfg.mcp_servers
-                .iter()
-                .any(|entry| entry.name == UNREAL_MCP_SERVER_NAME)
-        })
-        .unwrap_or(false);
-    (from_json, from_yaml)
+    mcp_preset_status(config_dir, UNREAL_MCP_SERVER_NAME)
 }
 
 #[cfg(test)]
@@ -449,3 +370,46 @@ mod mcp_auth_cli_tests;
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "mcp_commands_coverage_gen.rs"]
 mod coverage_gen_commands_command_cli_plugins_memory_mcp_mcp_commands;
+
+#[cfg(test)]
+mod mcp_preset_tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn mcp_preset_removal_and_setup_preserve_invalid_servers() {
+        let tmp = tempdir().unwrap();
+        let dir = tmp.path();
+        let json = dir.join("mcp_servers.json");
+        let yaml = dir.join("config.yaml");
+        let original = "other: unchanged\n";
+        std::fs::write(&yaml, original).unwrap();
+        for raw in [r#"{"other":"#, "[]"] {
+            std::fs::write(&json, raw).unwrap();
+            assert!(remove_sentrux_mcp_profile(dir).is_err());
+            assert!(remove_unreal_mcp_profile(dir).is_err());
+            assert!(upsert_sentrux_mcp_profile(dir).is_err());
+            assert!(upsert_unreal_mcp_profile(dir).is_err());
+            assert_eq!(std::fs::read_to_string(&json).unwrap(), raw);
+            assert_eq!(std::fs::read_to_string(&yaml).unwrap(), original);
+        }
+    }
+
+    #[test]
+    fn mcp_preset_removal_rolls_back_on_invalid_yaml() {
+        let tmp = tempdir().unwrap();
+        let dir = tmp.path();
+        let json = dir.join("mcp_servers.json");
+        let original = serde_json::json!({
+            (SENTRUX_MCP_SERVER_NAME): {},
+            (UNREAL_MCP_SERVER_NAME): {},
+            "other": {}
+        })
+        .to_string();
+        std::fs::write(&json, &original).unwrap();
+        std::fs::write(dir.join("config.yaml"), "broken: [").unwrap();
+        assert!(remove_sentrux_mcp_profile(dir).is_err());
+        assert!(remove_unreal_mcp_profile(dir).is_err());
+        assert_eq!(std::fs::read_to_string(&json).unwrap(), original);
+    }
+}
