@@ -6,6 +6,7 @@ license.workspace = true
 repository.workspace = true
 description = "CLI/TUI interface for Reformed Agent"
 autobins = false
+autotests = false
 default-run = "reformed"
 
 # Release archives package the `reformed` binary.
@@ -242,10 +243,46 @@ hermes-core = { workspace = true }
 hermes-cron = { workspace = true }
 tracing-subscriber = { workspace = true }
 
-# Doubles as the stdio MCP server it configures, so it supplies its own main.
+# Consolidated integration test binary for process-isolated tests.
+[[test]]
+name = "it"
+path = "tests/it.rs"
+
+# Standalone binaries: explicit CI --test targets, harness=false, self-re-execing
+# or env-mutating tests.
 [[test]]
 name = "cli_mcp_servers"
 harness = false
+
+[[test]]
+name = "cli_pair_cache_sec_w10"
+
+[[test]]
+name = "cli_skills_audit_bounds"
+
+[[test]]
+name = "cli_skills_snapshot_import_sec"
+
+[[test]]
+name = "cli_skills_snapshot_sec"
+
+[[test]]
+name = "e2e_native_tui"
+
+[[test]]
+name = "gateway_lifecycle"
+
+[[test]]
+name = "legacy_wrapper"
+
+[[test]]
+name = "linked_home"
+
+[[test]]
+name = "local_services_direct"
+
+[[test]]
+name = "v1_1d_uninstall_safety"
 
 [lints]
 workspace = true
