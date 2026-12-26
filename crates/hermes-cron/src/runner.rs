@@ -12,6 +12,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::panic::{resume_unwind, AssertUnwindSafe};
 use std::path::{Component, Path, PathBuf};
+use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::LazyLock;
 use std::time::Duration as StdDuration;
@@ -72,6 +73,15 @@ const DEFAULT_SCRIPT_SHELL: &str = "/bin/bash";
 #[cfg(windows)]
 const DEFAULT_SCRIPT_SHELL: &str = "sh";
 const MAX_SCRIPT_OUTPUT_CHARS: usize = 64_000;
+/// A program that runs Python and the arguments that go before the script.
+type Python = (&'static str, &'static [&'static str]);
+/// The default Python for `.py` scripts.
+#[cfg(not(windows))]
+const PYTHONS: &[Python] = &[("python3", &[])];
+/// A python.org install has no `python3` (Windows then starts a Microsoft
+/// Store notice) and by default puts only its `py` launcher on PATH.
+#[cfg(windows)]
+const PYTHONS: &[Python] = &[("python3", &[]), ("python", &[]), ("py", &["-3"])];
 const CRON_PLATFORM: &str = "cron";
 const CRON_DEFAULT_TOOLSET: &str = "hermes-cron";
 pub const CRON_HARD_DISABLED_TOOLS: &[&str] = &["cronjob", "send_message", "clarify"];
@@ -171,16 +181,44 @@ fn script_timeout_secs(job: &CronJob) -> u64 {
     DEFAULT_SCRIPT_TIMEOUT_SECS
 }
 
-fn python_for_scripts() -> String {
-    std::env::var("HERMES_CRON_PYTHON")
-        .ok()
-        .filter(|v| !v.trim().is_empty())
-        .or_else(|| {
-            std::env::var("PYTHON")
-                .ok()
-                .filter(|v| !v.trim().is_empty())
-        })
-        .unwrap_or_else(|| "python3".to_string())
+fn python_for_scripts() -> Result<(String, &'static [&'static str]), CronError> {
+    let configured = ["HERMES_CRON_PYTHON", "PYTHON"]
+        .into_iter()
+        .filter_map(|name| std::env::var(name).ok())
+        .find(|value| !value.trim().is_empty());
+    if let Some(program) = configured {
+        return Ok((program, &[]));
+    }
+    find_python(PYTHONS, runs_python3).map(|(program, args)| (program.to_string(), args))
+}
+
+/// The first of `pythons` that `runs`. An only name is not tried first: if it
+/// is missing, starting the script says so.
+fn find_python(pythons: &[Python], runs: impl Fn(&Python) -> bool) -> Result<Python, CronError> {
+    match pythons {
+        [only] => Some(only),
+        several => several.iter().find(|python| runs(python)),
+    }
+    .copied()
+    .ok_or_else(|| {
+        CronError::Scheduler(
+            "script execution failed: no Python 3 found. Install it from \
+             https://www.python.org/downloads/, or set HERMES_CRON_PYTHON to its path"
+                .into(),
+        )
+    })
+}
+
+fn runs_python3((program, args): &Python) -> bool {
+    std::process::Command::new(program)
+        .args(*args)
+        .args(["-c", "import sys; sys.exit(sys.version_info[0] < 3)"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .suppress_windows_console()
+        .status()
+        .is_ok_and(|status| status.success())
 }
 
 fn shell_for_inline_script(job: &CronJob) -> String {
@@ -309,7 +347,7 @@ fn without_verbatim_disk_prefix(path: PathBuf) -> PathBuf {
     }
 }
 
-fn command_for_script_path(script_path: &Path) -> Command {
+fn command_for_script_path(script_path: &Path) -> Result<Command, CronError> {
     let ext = script_path
         .extension()
         .and_then(|v| v.to_str())
@@ -319,12 +357,14 @@ fn command_for_script_path(script_path: &Path) -> Command {
         let mut command = Command::new(DEFAULT_SCRIPT_SHELL);
         command.arg(script_path);
         command.suppress_windows_console();
-        command
+        Ok(command)
     } else {
-        let mut command = Command::new(python_for_scripts());
+        let (python, args) = python_for_scripts()?;
+        let mut command = Command::new(python);
+        command.args(args);
         command.arg(script_path);
         command.suppress_windows_console();
-        command
+        Ok(command)
     }
 }
 
@@ -825,7 +865,7 @@ impl CronRunner {
             .await
             .map_err(CronError::Scheduler)?;
         let mut command = if let Some(script_path) = resolve_cron_script_path(script)? {
-            command_for_script_path(&script_path)
+            command_for_script_path(&script_path)?
         } else {
             let shell = shell_for_inline_script(job);
             let mut command = Command::new(shell);
@@ -1568,6 +1608,62 @@ tools_config:
             .find_map(|m| m.content.clone())
             .unwrap_or_default();
         assert_eq!(reply.trim(), "scripts-ok");
+    }
+
+    #[test]
+    fn test_no_agent_python_script_runs_with_the_installed_python() {
+        let _lock = crate::test_env_lock();
+        let home = tempfile::tempdir().unwrap();
+        let scripts = home.path().join("scripts");
+        std::fs::create_dir_all(&scripts).unwrap();
+        std::fs::write(
+            scripts.join("report.py"),
+            "import sys\nprint('python', sys.version_info[0])\n",
+        )
+        .unwrap();
+        let _home = EnvGuard::set("HERMES_HOME", home.path().to_string_lossy().as_ref());
+        let _cron_python = EnvGuard::remove("HERMES_CRON_PYTHON");
+        let _python = EnvGuard::remove("PYTHON");
+
+        let runner = CronRunner::new(
+            Arc::new(MockLlmProvider::Success),
+            Arc::new(ToolRegistry::new()),
+        );
+        let mut job = CronJob::new("* * * * *", "unused").with_owner(
+            crate::owner::CronJobOwner::local_cli(vec!["read_file".into()]),
+        );
+        job.no_agent = true;
+        job.script = Some("report.py".to_string());
+
+        let result = block_on(runner.run_job(&job)).expect("script-only result");
+        assert_eq!(result.messages[0].content.as_deref(), Some("python 3"));
+    }
+
+    #[test]
+    fn test_python_is_the_first_name_that_runs() {
+        let names: &[Python] = &[("python3", &[]), ("python", &[]), ("py", &["-3"])];
+        assert_eq!(find_python(names, |_| true).unwrap(), names[0]);
+        assert_eq!(
+            find_python(names, |(name, _)| *name == "py").unwrap(),
+            names[2]
+        );
+        let err = find_python(names, |_| false).unwrap_err().to_string();
+        assert!(err.contains("HERMES_CRON_PYTHON"), "{err}");
+
+        let only = &names[..1];
+        assert_eq!(
+            find_python(only, |_| panic!("the only name was tried")).unwrap(),
+            names[0]
+        );
+    }
+
+    /// `sh` stands in for Python and exits as told, whatever follows.
+    #[cfg(unix)]
+    #[test]
+    fn test_a_python_that_fails_does_not_count() {
+        assert!(runs_python3(&("sh", &["-c", "exit 0"])));
+        assert!(!runs_python3(&("sh", &["-c", "exit 1"])));
+        assert!(!runs_python3(&("hermes-no-such-python", &[])));
     }
 
     #[test]
