@@ -1,10 +1,12 @@
 # Network Egress Isolation for Docker Deployments
 
-The default Docker Compose profile runs Reformed Agent with
-`network_mode: host`. That is convenient for local gateway and dashboard
-development, but it gives commands executed by the runtime the host network
-surface. For production-like deployments, segment the container network so
-Hermes can reach only the services it needs.
+The default Docker Compose profile runs Reformed Agent on Compose's default
+bridge network (not `network_mode: host`), isolating the container network
+namespace from the host whilst keeping outbound NAT egress available. Linux
+capabilities are dropped to the set needed for `/data` ownership, `tini`
+signal forwarding and privilege drop. For stricter production-like
+deployments, segment the container network so Hermes can reach only the
+services it needs.
 
 This is primarily defense in depth against prompt injection that tries to
 exfiltrate data through terminal tools such as `curl`, `wget`, or raw HTTP
@@ -69,7 +71,6 @@ networks:
 
 services:
   gateway:
-    network_mode: ""
     networks:
       - internal
       - egress
@@ -83,7 +84,6 @@ allowlist:
 ```yaml
 services:
   gateway:
-    network_mode: ""
     networks:
       - internal
       - egress

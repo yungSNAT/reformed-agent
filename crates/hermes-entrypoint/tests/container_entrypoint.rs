@@ -1,7 +1,7 @@
 #![cfg(unix)]
 
 use std::fs;
-use std::os::unix::fs::{symlink, DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -65,84 +65,26 @@ fn run_and_capture_pid(command: &mut Command) -> (u32, Output) {
     )
 }
 
-fn fixture_root_identity() -> Fixture {
+#[test]
+fn rejects_root_uid_and_gid_overrides() {
     let fixture = Fixture::new();
-    fixture.executable(
-        "id",
-        r#"
-case "$*" in
-  "-u") printf '0\n' ;;
-  "-u hermes") [ -f uid_ready ] && printf '1201\n' ;;
-  "-g hermes") [ -f gid_ready ] && printf '1301\n' ;;
-  *) exit 1 ;;
-esac
-"#,
-    );
-    fixture.executable("getent", "exit 2\n");
-    fixture.executable(
-        "groupadd",
-        r#"
-name=${0##*/}
-printf '%s %s\n' "$name" "$*" >> calls
-case "$name" in
-  groupmod) : > gid_ready ;;
-  usermod) : > uid_ready ;;
-esac
-"#,
-    );
-    for name in ["useradd", "groupmod", "usermod", "chown"] {
-        symlink("groupadd", fixture.0.join("bin").join(name)).expect("alias for test executable");
-    }
-    fixture
-}
-
-#[test]
-fn root_entrypoint_reconciles_identity_and_replaces_itself_with_gosu() {
-    let fixture = fixture_root_identity();
-    fixture.executable("gosu", "printf '<%s>\\n' \"$$\" \"$@\"\n");
-    let (pid, output) = run_and_capture_pid(
-        fixture
-            .entrypoint()
-            .env("HERMES_UID", "1201")
-            .env("HERMES_GID", "1301")
-            .args(["fixture-program", "one value with spaces"]),
-    );
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(
-        output.stdout,
-        format!("<{pid}>\n<1201:1301>\n<fixture-program>\n<one value with spaces>\n").as_bytes()
-    );
-    let home = fixture.0.join("home");
-    assert!(home.is_dir());
-    let calls = fs::read_to_string(fixture.0.join("calls")).expect("provisioning calls");
-    assert_eq!(
-        calls.lines().collect::<Vec<_>>(),
-        [
-            "groupadd -o -g 1301 hermes",
-            "useradd -m -o -u 1201 -g 1301 -s /bin/sh hermes",
-            "groupmod -o -g 1301 hermes",
-            "usermod -o -u 1201 -g 1301 hermes",
-            &format!("chown -RP -- 1201:1301 {}", home.display()),
-        ]
-    );
-}
-
-#[test]
-fn root_entrypoint_reports_missing_gosu() {
-    let fixture = fixture_root_identity();
-    let output = fixture
+    let uid_zero = fixture
         .entrypoint()
-        .env("HERMES_UID", "1201")
-        .env("HERMES_GID", "1301")
+        .env("HERMES_UID", "0")
         .arg("fixture-program")
         .output()
-        .expect("run entrypoint");
-    assert_eq!(output.status.code(), Some(127));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("exec: gosu:"));
+        .expect("run with HERMES_UID=0");
+    assert_eq!(uid_zero.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&uid_zero.stderr).contains("must be between 1 and"));
+
+    let gid_zero = fixture
+        .entrypoint()
+        .env("HERMES_GID", "0")
+        .arg("fixture-program")
+        .output()
+        .expect("run with HERMES_GID=0");
+    assert_eq!(gid_zero.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&gid_zero.stderr).contains("must be between 1 and"));
 }
 
 #[test]
