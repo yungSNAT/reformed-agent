@@ -1725,7 +1725,7 @@
         "plugin/plugins/skills"
       ],
       "path": "tests/hermes_cli/test_skin_engine.py",
-      "rationale": "crates/hermes-cli/src/skin_engine.rs only provides static BUILTIN_SKINS, canonical_skin_name, active_skin_name (via HERMES_THEME), and resolve_theme. User YAML skins, invalid-section fallback, list_skins with user skins, customCSS passthrough/32KiB cap, tool_prefix display integration, and prompt_toolkit style overrides are not implemented.",
+      "rationale": "crates/hermes-cli/src/skin_engine.rs provides static BUILTIN_SKINS, canonical_skin_name, active_skin_name (HERMES_THEME over display.skin in config.yaml), custom JSON skins under <home>/skins/ with built-in name precedence, available_skins and resolve_theme. Upstream YAML skins, invalid-section fallback, customCSS passthrough/32KiB cap, tool_prefix display integration, and prompt_toolkit style overrides are not implemented.",
       "rust_tests": [],
       "status": "deferred_not_covered",
       "ticket": 924,

@@ -401,12 +401,14 @@ fn open_personality_modal(state: &mut TuiState, app: &App) {
 }
 
 fn open_skin_modal(state: &mut TuiState) {
-    let mut items = Vec::with_capacity(crate::skin_engine::BUILTIN_SKINS.len());
-    for (name, detail) in crate::skin_engine::BUILTIN_SKINS {
+    let home = hermes_config::hermes_home();
+    let skins = crate::skin_engine::available_skins(&home);
+    let mut items = Vec::with_capacity(skins.len());
+    for (name, detail) in skins {
         items.push(PickerItem {
-            label: (*name).to_string(),
-            detail: (*detail).to_string(),
-            value: (*name).to_string(),
+            label: name.clone(),
+            detail,
+            value: name,
         });
     }
     let mut modal = PickerModal::new(PickerKind::Skin, "Select Skin", items);
@@ -414,7 +416,7 @@ fn open_skin_modal(state: &mut TuiState) {
     if let Some(idx) = modal.filtered_indices.iter().position(|item_idx| {
         modal.items[*item_idx]
             .value
-            .eq_ignore_ascii_case(active_canonical)
+            .eq_ignore_ascii_case(&active_canonical)
     }) {
         modal.selected_filtered = idx;
     }
@@ -512,9 +514,9 @@ async fn process_modal_confirm(state: &mut TuiState, app: &mut App) -> Result<()
             state.status_message = format!("Personality: {}", item.value);
         }
         PickerKind::Skin => {
-            let skin = crate::skin_engine::canonical_skin_name(item.value.as_str())
-                .unwrap_or(crate::skin_engine::DEFAULT_SKIN)
-                .to_string();
+            let home = hermes_config::hermes_home();
+            let skin = crate::skin_engine::resolve_skin_name(&home, item.value.as_str())
+                .unwrap_or_else(|| crate::skin_engine::DEFAULT_SKIN.to_string());
             std::env::set_var("HERMES_THEME", &skin);
             app.request_theme_change(&skin);
             app.push_ui_assistant(format!("Switched skin to `{}`.", skin));

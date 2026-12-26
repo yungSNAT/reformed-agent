@@ -242,6 +242,7 @@ INSTALL_LOG="$(
     "PATH=${BIN_DIR}:${PATH}" \
     ${installer_env[@]+"${installer_env[@]}"} \
     INSTALL_LEGACY_ALIAS=false \
+    "HERMES_REPO=${REPO}" \
     RUN_SETUP_MODE=never \
     HERMES_INSTALL_PROBE_TIMEOUT_SECONDS=15 \
     "${INSTALLER}" "${VERSION}" --dir "${BIN_DIR}" --hermes-home "${HERMES_HOME_SMOKE}" --skip-setup
