@@ -91,7 +91,7 @@ async fn test_load_session_replays_persisted_history_to_client() {
 }
 
 #[tokio::test]
-async fn test_resume_session_replays_reasoning_only_turn() {
+async fn test_resume_session_reconnects_without_replaying_reasoning() {
     let handler = make_handler();
     let created = handler.session_manager.create_session("/tmp");
     let session_id = created.session_id;
@@ -120,11 +120,7 @@ async fn test_resume_session_replays_reasoning_only_turn() {
         events[0].content.as_ref().expect("session info")["cwd"],
         "/tmp"
     );
-    assert_eq!(events[1].kind, AcpEventKind::AgentThoughtChunk);
-    assert_eq!(
-        events[1].content.as_ref().unwrap()["text"],
-        "Reasoning persisted without assistant text."
-    );
+    assert_eq!(events.len(), 3);
     assert_eq!(
         events[events.len() - 2].kind,
         AcpEventKind::AvailableCommandsUpdate
@@ -216,7 +212,7 @@ async fn test_resume_session_updates_runtime_metadata_without_prompt_execution()
     assert_eq!(info["profile"], "research");
     assert_eq!(info["home"], "/profiles/research");
     assert_eq!(info["title"], "Active workspace");
-    assert!(events
+    assert!(!events
         .iter()
         .any(|event| event.kind == AcpEventKind::UserMessageChunk));
     assert!(events

@@ -466,6 +466,9 @@ where
     Ok(checks)
 }
 
+#[path = "acp_recovery.rs"]
+mod acp_recovery;
+
 /// Handle `hermes acp [action]`.
 pub async fn handle_cli_acp(
     action: Option<String>,
@@ -501,28 +504,37 @@ pub async fn handle_cli_acp(
                 skill_provider,
             );
             crate::runtime_tool_wiring::wire_stdio_clarify_backend(&tool_registry);
-            let cron_data_dir = hermes_config::cron_dir();
-            tokio::fs::create_dir_all(&cron_data_dir)
-                .await
-                .map_err(|e| hermes_core::AgentError::Io(e.to_string()))?;
-            let cron_scheduler = Arc::new(build_runtime_cron_scheduler(
-                &config,
-                &model,
-                cron_data_dir,
-                &tool_registry,
-            ));
-            cron_scheduler
-                .load_persisted_jobs()
-                .await
-                .map_err(|e| hermes_core::AgentError::Config(format!("cron load: {e}")))?;
-            cron_scheduler.start().await;
-            crate::runtime_tool_wiring::wire_cron_scheduler_backend(&tool_registry, cron_scheduler);
+            let session_manager = if std::env::var("HERMES_ACP_RECOVERY").as_deref() == Ok("1") {
+                // An editor may reconnect frequently. Leave scheduled work to the gateway.
+                acp_recovery::open(&hermes_config::hermes_home(), &model)?
+            } else {
+                let cron_data_dir = hermes_config::cron_dir();
+                tokio::fs::create_dir_all(&cron_data_dir)
+                    .await
+                    .map_err(|e| hermes_core::AgentError::Io(e.to_string()))?;
+                let cron_scheduler = Arc::new(build_runtime_cron_scheduler(
+                    &config,
+                    &model,
+                    cron_data_dir,
+                    &tool_registry,
+                ));
+                cron_scheduler
+                    .load_persisted_jobs()
+                    .await
+                    .map_err(|e| hermes_core::AgentError::Config(format!("cron load: {e}")))?;
+                cron_scheduler.start().await;
+                crate::runtime_tool_wiring::wire_cron_scheduler_backend(
+                    &tool_registry,
+                    cron_scheduler,
+                );
+                hermes_acp::SessionManager::new()
+            };
+            let session_manager = Arc::new(session_manager);
             let mcp_manager = Arc::new(tokio::sync::Mutex::new(hermes_mcp::McpManager::new(
                 tool_registry.clone(),
             )));
 
             let event_sink = Arc::new(hermes_acp::EventSink::default());
-            let session_manager = Arc::new(hermes_acp::SessionManager::new());
             let prompt_executor = Arc::new(CliAcpPromptExecutor {
                 config: Arc::new(config.clone()),
                 tool_registry: tool_registry.clone(),

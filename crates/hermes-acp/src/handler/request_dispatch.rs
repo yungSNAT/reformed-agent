@@ -1,6 +1,28 @@
 #[async_trait::async_trait]
 impl AcpHandler for HermesAcpHandler {
     async fn handle_request(&self, request: AcpRequest) -> AcpResponse {
+        let id = request.id.clone();
+        if !self.session_manager.checkpoint_failed()
+            || matches!(
+                AcpMethod::from(request.method.as_str()),
+                AcpMethod::Cancel | AcpMethod::CloseSession
+            )
+        {
+            let response = self.dispatch_request(request).await;
+            if !self.session_manager.checkpoint_failed() {
+                return response;
+            }
+        }
+        AcpResponse::error(
+            id,
+            -32603,
+            "Session storage failed. Restart before continuing.",
+        )
+    }
+}
+
+impl HermesAcpHandler {
+    async fn dispatch_request(&self, request: AcpRequest) -> AcpResponse {
         let method = AcpMethod::from(request.method.as_str());
         match method {
             // -- Lifecycle --------------------------------------------------
@@ -72,30 +94,31 @@ impl AcpHandler for HermesAcpHandler {
                     return AcpResponse::error(request.id, -32602, "Missing params");
                 };
                 let session_id = param_str_any(p, &["sessionId", "session_id"]).unwrap_or("");
-                let cwd = param_str(p, "cwd").unwrap_or(".");
                 let mcp_servers = acp_mcp_servers_from_params(Some(p));
                 let mut meta = match session_meta_from_params(p) {
                     Ok(meta) => meta,
                     Err(err) => return AcpResponse::error(request.id, -32602, err),
                 };
-                meta.cwd = Some(cwd.to_string());
+                meta.cwd = param_str(p, "cwd").map(str::to_owned);
 
-                match self.session_manager.update_session_meta(session_id, meta) {
-                    Some(state) => {
+                match self.session_manager.reconnect(session_id, meta) {
+                    Ok(Some(state)) => {
                         self.register_session_mcp_servers(&state, mcp_servers).await;
                         if method == AcpMethod::ResumeSession {
                             self.emit_session_info_update(session_id);
+                        } else {
+                            self.replay_session_history(&state);
                         }
-                        self.replay_session_history(&state);
                         self.advertise_available_commands(session_id);
                         self.emit_usage_update(session_id);
                         AcpResponse::success(request.id, json!({}))
                     }
-                    None => AcpResponse::error(
+                    Ok(None) => AcpResponse::error(
                         request.id,
                         -32602,
                         format!("Session not found: {}", session_id),
                     ),
+                    Err(_) => AcpResponse::error(request.id, -32603, "Cannot read saved session"),
                 }
             }
 
@@ -141,7 +164,9 @@ impl AcpHandler for HermesAcpHandler {
                     .and_then(|p| param_str(p, "profile"))
                     .map(str::trim)
                     .filter(|profile| !profile.is_empty());
-                let mut sessions = self.session_manager.list_session_states();
+                let Ok(mut sessions) = self.session_manager.available_sessions() else {
+                    return AcpResponse::error(request.id, -32603, "Cannot read saved sessions");
+                };
                 if let Some(cwd) = cwd_filter {
                     sessions.retain(|s| s.cwd == cwd);
                 }

@@ -10,6 +10,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+mod checkpoint;
+pub use checkpoint::CheckpointStore;
 mod close;
 
 // ---------------------------------------------------------------------------
@@ -84,34 +86,43 @@ pub enum QueuedOrFinished {
 // ---------------------------------------------------------------------------
 
 /// Tracks per-session state for an ACP-managed Hermes agent.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionState {
     pub session_id: String,
     pub cwd: String,
     pub model: Option<String>,
     pub provider: Option<String>,
     pub api_mode: Option<String>,
+    #[serde(skip)]
     pub base_url: Option<String>,
     pub profile: Option<String>,
+    #[serde(skip)]
     pub home: Option<String>,
     pub title: Option<String>,
+    #[serde(skip)]
     pub phase: SessionPhase,
     pub history: Vec<Value>,
     pub mode: Option<String>,
     pub config_options: HashMap<String, String>,
     /// Prompts queued by `/queue` to run after the current prompt completes.
+    #[serde(skip)]
     pub queued_prompts: Vec<String>,
     /// Last interrupted prompt text that `/steer` can replay with guidance.
+    #[serde(skip)]
     pub interrupted_prompt_text: Option<String>,
     /// Prompts received for this session so far; each prompt's number.
+    #[serde(skip)]
     pub prompts_received: u64,
     /// A `session/cancel` covers every prompt numbered up to this.
+    #[serde(skip)]
     pub cancel_through: u64,
     /// The number of the running turn's prompt. Kept apart from `phase`,
     /// which a cancel sets whilst the turn still runs.
+    #[serde(skip)]
     pub turn_seq: Option<u64>,
     /// The lowest numbered prompt sent after a cancel whilst the cancelled
     /// turn still runs: it waits for that turn to end, then starts its own.
+    #[serde(skip)]
     after_cancel: Option<u64>,
     pub created_at: u64,
     pub updated_at: u64,
@@ -241,6 +252,7 @@ type PersistCallback = dyn Fn(&SessionState) + Send + Sync;
 pub struct SessionManager {
     sessions: Mutex<HashMap<String, SessionState>>,
     on_persist: Option<Box<PersistCallback>>,
+    checkpoints: Option<checkpoint::Checkpoints>,
     /// Woken whenever a turn ends, for prompts waiting out a cancelled one.
     turn_ended: tokio::sync::Notify,
     closed_turns: close::ClosedTurns,
@@ -698,6 +710,7 @@ impl SessionManager {
     }
 
     fn persist(&self, state: &SessionState) {
+        self.checkpoint(&state.session_id);
         if let Some(ref cb) = self.on_persist {
             cb(state);
         }
