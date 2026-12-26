@@ -51,28 +51,62 @@ elif grep -q 'twozero_td' "$HERMES_CFG" 2>/dev/null; then
     echo -e " ${OK} twozero_td MCP entry exists in Hermes config"
 else
     echo -e " ${WARN} Adding twozero_td MCP entry to Hermes config..."
-    python3 -c "
-import yaml, sys, copy
+    cfg_err=""
+    if cfg_err=$(python3 -c '
+import os, sys, tempfile, yaml
 
-cfg_path = '$HERMES_CFG'
-with open(cfg_path, 'r') as f:
-    cfg = yaml.safe_load(f) or {}
+def write_private_atomic(path, data):
+    parent = os.path.dirname(path)
+    fd, tmp_name = tempfile.mkstemp(dir=parent, prefix=".config.", suffix=".tmp")
+    try:
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            fd = -1
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_name, path)
+        tmp_name = ""
+    finally:
+        if fd >= 0:
+            os.close(fd)
+        if tmp_name and os.path.exists(tmp_name):
+            os.unlink(tmp_name)
 
-if 'mcp_servers' not in cfg:
-    cfg['mcp_servers'] = {}
+cfg_path, endpoint = os.path.realpath(sys.argv[1]), sys.argv[2]
+with open(cfg_path, "rb") as f:
+    raw = f.read()
+loaded = yaml.safe_load(raw.decode("utf-8"))
+if loaded is None:
+    cfg = {}
+elif isinstance(loaded, dict):
+    cfg = loaded
+else:
+    raise SystemExit(f"Expected YAML mapping in {cfg_path}")
 
-if 'twozero_td' not in cfg['mcp_servers']:
-    cfg['mcp_servers']['twozero_td'] = {
-        'url': '${MCP_ENDPOINT}',
-        'timeout': 120,
-        'connect_timeout': 60
+if cfg.get("mcp_servers") is None:
+    cfg["mcp_servers"] = {}
+servers = cfg["mcp_servers"]
+if not isinstance(servers, dict):
+    raise SystemExit(f"Expected mcp_servers mapping in {cfg_path}")
+
+if "twozero_td" not in servers:
+    servers["twozero_td"] = {
+        "url": endpoint,
+        "timeout": 120,
+        "connect_timeout": 60,
     }
-    with open(cfg_path, 'w') as f:
-        yaml.dump(cfg, f, default_flow_style=False, sort_keys=False)
-" 2>/dev/null && echo -e " ${OK} twozero_td MCP entry added to config" \
-              || { echo -e " ${FAIL} Could not update config (is PyYAML installed?)"; \
-                   manual_steps+=("Add twozero_td MCP entry to ${HERMES_CFG} manually"); }
-    manual_steps+=("Restart Hermes session to pick up config change")
+    write_private_atomic(cfg_path + ".bak", raw)
+    out = yaml.dump(cfg, default_flow_style=False, sort_keys=False).encode("utf-8")
+    write_private_atomic(cfg_path, out)
+' "$HERMES_CFG" "$MCP_ENDPOINT" 2>&1); then
+        echo -e " ${OK} twozero_td MCP entry added to config"
+        manual_steps+=("Restart Hermes session to pick up config change")
+    else
+        echo -e " ${FAIL} Could not update config: ${cfg_err}"
+        manual_steps+=("Add twozero_td MCP entry to ${HERMES_CFG} manually")
+    fi
 fi
 
 # ── 4. Test if MCP port is responding ──
