@@ -1914,6 +1914,7 @@ fn runs_finish_when_every_call_is_dropped() {
 include!("tests/llm_retry_stream.rs");
 include!("tests/oauth_unauthorized_refresh.rs");
 include!("tests/prompt_cache_prefix.rs");
+include!("tests/error_in_ok_reply.rs");
 include!("tests/prompt_cache_lifecycle.rs");
 include!("tests/prompt_cache_keep_alive_auth.rs");
 

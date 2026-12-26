@@ -215,6 +215,9 @@ pub(crate) fn classify_error(err: &str) -> ErrorClass {
         || lower.contains("connection")
         || lower.contains("disconnected")
         || lower.contains("overloaded")
+        // A server failure inside a 200 reply, as `openai_response_parse` words it.
+        || lower.contains("status=5")
+        || lower.contains("status=408")
     {
         ErrorClass::Retryable
     } else {
