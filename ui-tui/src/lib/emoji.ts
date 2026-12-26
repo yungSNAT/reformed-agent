@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 const VS15 = 0xfe0e
 const VS16 = 0xfe0f
 const KEYCAP = 0x20e3

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[test]
 fn sync_turn_falls_back_when_server_errors() {
     let server = start_server(500, "{}");

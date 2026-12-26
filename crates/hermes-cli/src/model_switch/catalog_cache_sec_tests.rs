@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 use crate::fs_bounded::tests::make_test_link;
 use crate::test_env_lock;

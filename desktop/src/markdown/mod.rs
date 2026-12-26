@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Pure-Rust Markdown parser, URL sanitiser, and XSS-safe HTML renderer.
 
 mod block;

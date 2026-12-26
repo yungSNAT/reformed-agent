@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """Build a structured findings.json with evidence chains (stdlib-only).
 
 Aggregates cross_links.csv (entity_resolution output) and an optional

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Shared HTTP endpoint validation, redirect policies, SSRF public-IP pinning,
 //! and bounded body readers for `hermes-mcp`.
 

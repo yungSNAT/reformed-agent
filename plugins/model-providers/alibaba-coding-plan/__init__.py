@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """Alibaba Cloud Coding Plan provider profile.
 
 Separate from the standard `alibaba` profile because it hits a different

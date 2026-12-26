@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! MiniMax rules. MiniMax runs separate global and China services, each with
 //! its own keys, so neither may use the other's saved entry. `minimax-oauth`
 //! signs in to the global service and keeps an entry of its own.

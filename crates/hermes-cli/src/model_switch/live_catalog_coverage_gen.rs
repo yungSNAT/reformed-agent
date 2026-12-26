@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 // Coverage tests for the private helpers in `model_switch::live_catalog`.
 
 use super::*;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Parity contract tests for `detect_api_mode_for_url` covering direct
 //! Anthropic, OpenAI, xAI, third-party `/anthropic` gateways and lookalike host rejection.
 

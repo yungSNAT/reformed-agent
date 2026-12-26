@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 import { accessSync, constants } from 'node:fs'
 import { delimiter, join } from 'node:path'
 

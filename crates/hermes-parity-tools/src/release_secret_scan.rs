@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Check tracked files for release credentials without retaining matched text.
 
 use std::borrow::Cow;

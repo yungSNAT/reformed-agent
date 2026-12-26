@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 const PRECISION_WHEEL_FRAME_MS = 16
 const PRECISION_WHEEL_STICKY_MS = 80
 

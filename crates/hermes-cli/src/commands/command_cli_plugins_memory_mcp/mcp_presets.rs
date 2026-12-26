@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 fn remove_preset_profile_locked(
     config_dir: &Path,
     server_name: &str,

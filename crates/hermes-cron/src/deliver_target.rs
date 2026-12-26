@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The places a cron job can deliver its results to, and their names.
 
 use serde::{Deserialize, Serialize};

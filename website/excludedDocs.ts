@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 // Doc ids left out of the build and the sidebar; see the docs-site inventory.
 
 // Pages for upstream features this port lacks.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Owned hardened async HTTP transport for dashboard OIDC requests.
 
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};

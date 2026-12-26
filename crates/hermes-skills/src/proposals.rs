@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Exact-revision reviewable skill proposals staged outside live discovery.
 //!
 //! V1 targets root-level skills (`<skills_root>/<skill_id>/SKILL.md`) and fails closed

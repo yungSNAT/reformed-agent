@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Toolset system (Requirement 5)
 //!
 //! Manages named groups of tools (toolsets) with:

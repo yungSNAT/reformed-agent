@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! A request to a service on this computer never goes to the proxy the environment names; every
 //! other request still does. Only child processes get the proxy variables.
 

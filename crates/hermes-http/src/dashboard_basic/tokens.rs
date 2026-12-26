@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Stateless HMAC-SHA256 session tokens for dashboard basic authentication.
 //!
 //! Wire format matches upstream `plugins/dashboard_auth/basic/__init__.py`:

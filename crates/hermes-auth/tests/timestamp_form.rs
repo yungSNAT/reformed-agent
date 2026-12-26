@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Stored timestamps keep the text form they had under chrono.
 
 use serde_json::{json, Value};

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 /// A tool that works until its call ends, then reports whether a panic ended it.
 struct EndlessTool {
     started: mpsc::UnboundedSender<()>,

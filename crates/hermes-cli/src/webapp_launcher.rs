@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `reformed webapp`'s status, sign-out and launch flows (upstream `hermes_cli/webapp_launcher.py`)
 //! over the runtime's control socket, with upstream's messages. Each flow gets the control client
 //! as `query(verb, params)` and gives the lines to print and the exit code.

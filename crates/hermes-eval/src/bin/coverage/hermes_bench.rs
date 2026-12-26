@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 mod tests {
     #[cfg(feature = "agent-loop")]
     use crate::run_agent_rollout;

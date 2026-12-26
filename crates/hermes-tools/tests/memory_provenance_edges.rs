@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Edge-case, schema-version, content-fingerprint reconciliation, symlink/nofollow and
 //! default-trait tests for PR M3 traceable memory provenance and scope separation.
 

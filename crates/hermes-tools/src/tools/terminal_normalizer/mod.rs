@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Bounded, diagnostic-preserving presentation normalizer for terminal tool output (B4.1).
 //!
 //! Applies only to human/model-facing terminal output after ANSI stripping and secret

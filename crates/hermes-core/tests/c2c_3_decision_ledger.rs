@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Integration tests for C2C-3 canonical NDJSON decision ledger, content-addressed
 //! artifacts, external checkpoint anchoring, concurrency, and fail-closed verification.
 

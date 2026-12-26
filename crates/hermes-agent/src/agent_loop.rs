@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Core agent loop engine.
 //!
 //! The `AgentLoop` orchestrates the autonomous agent cycle:

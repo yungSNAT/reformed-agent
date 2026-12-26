@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The profile's named pipe, verified by the shared `hermes-config` pipe client: the server
 //! must run as the same user in the same logon, elevation and integrity context.
 

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! RetainDB memory provider — cloud long-term memory API.
 //!
 //! Mirrors Python `plugins/memory/retaindb/__init__.py` (core memory + ingest).

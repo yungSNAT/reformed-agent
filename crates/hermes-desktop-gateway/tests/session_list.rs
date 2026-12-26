@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `session.list` as the desktop's sidebar sends it: the stored sessions of the served home,
 //! newest first, a page at a time, with the start of each one's first user message and nothing
 //! else from its messages.

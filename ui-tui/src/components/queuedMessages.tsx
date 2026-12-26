@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 import { Box, Text } from '@hermes/ink'
 
 import { compactPreview } from '../lib/text.js'

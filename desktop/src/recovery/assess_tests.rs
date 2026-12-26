@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Cases ported from the legacy desktop's recovery tests: the gateway's reply decides, and a
 //! reply that disagrees with the record confirms nothing.
 

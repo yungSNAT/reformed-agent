@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Bounded invariant coverage: tool registry consistency
 //! **Validates: Requirements 4.1, 4.2, 4.3**
 //!

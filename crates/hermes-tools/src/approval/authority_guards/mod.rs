@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Token-preserving command-tree classification for unattended ship-code guards and the
 //! Windows dangerous-command approval floor (V1-1B).
 

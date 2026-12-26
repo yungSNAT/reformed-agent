@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Sealed, atomic persistence for named HTTP MCP server configurations.
 //!
 //! Stores server definitions in `mcp-servers.json` with owner-only file

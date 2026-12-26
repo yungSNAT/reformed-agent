@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Real TTS backends: ElevenLabs and OpenAI TTS.
 //!
 //! Zero-Python: Edge TTS (which required the `edge-tts` Python CLI) is no

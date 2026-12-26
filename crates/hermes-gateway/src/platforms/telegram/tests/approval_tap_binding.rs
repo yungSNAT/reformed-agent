@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 
 /// A button tap from user `from`, carrying its card's message in `chat`, or none as in DM Topics.

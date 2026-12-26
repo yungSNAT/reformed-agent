@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 struct LockedOAuthStore {
     path: PathBuf,
     _file_lock: std::fs::File,

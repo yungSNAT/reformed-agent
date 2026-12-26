@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Subprocess execution, environment scrubbing, and bounded output reading
 //! for `security.tool_guard` hooks.
 

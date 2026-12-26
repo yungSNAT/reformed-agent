@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Credential scrubbing for `reformed profile export`.
 //!
 //! Profile YAML files can contain hand-written secrets alongside portable

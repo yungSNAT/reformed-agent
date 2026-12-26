@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Delegation backends: in-process signal vs HTTP RPC.
 //!
 //! [`SignalDelegationBackend`] returns a JSON envelope for the agent loop to

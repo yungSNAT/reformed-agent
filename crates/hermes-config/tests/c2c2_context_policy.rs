@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! C2C-2 context_policy configuration and compaction semantics tests.
 
 use hermes_config::{CompactionPolicy, ContextPolicyConfig, GatewayConfig, StateMode};

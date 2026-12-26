@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Unit tests for session parsing, Markdown AST rendering, and streaming translation.
 
 use serde_json::json;

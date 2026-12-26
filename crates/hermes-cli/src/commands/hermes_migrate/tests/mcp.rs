@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Compatibility with Hermes' named server map, without connecting to a server.
 
 use super::{assert_no_secret, run, tree, SECRET};

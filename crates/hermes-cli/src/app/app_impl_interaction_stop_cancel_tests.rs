@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Unit tests for CLI `App::reset_session` and gateway `/stop` continuation cancellation.
 
 use std::path::{Path, PathBuf};

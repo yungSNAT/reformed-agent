@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Real vision backend: call OpenAI-compatible multimodal API.
 
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};

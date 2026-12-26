@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[test]
 fn test_redact_approval_command_removes_credential_values() {
     let fake_ghp = format!("ghp_{}", "X".repeat(36));

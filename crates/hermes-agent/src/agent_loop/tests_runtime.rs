@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 #[test]
 fn test_route_learning_decay_and_ttl() {

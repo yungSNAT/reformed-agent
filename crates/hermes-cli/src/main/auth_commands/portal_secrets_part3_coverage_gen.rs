@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[tokio::test]
 async fn gemini_oauth_add_and_login_save_pool_vault_and_auth_state() {
     const TEST: &str = "gemini_oauth_add_and_login_save_pool_vault_and_auth_state";

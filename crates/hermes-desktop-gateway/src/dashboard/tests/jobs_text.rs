@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! What becomes of the text that a job file holds.
 
 use hermes_cron::persistence::JobFiles;
@@ -5,11 +8,16 @@ use hermes_cron::JobStatus;
 
 use super::jobs::{assert_says, assert_silent, drawn, files, job, named, said};
 
+fn key_shaped_text() -> String {
+    // Keep distinct ends so the checks also verify which characters remain visible.
+    format!("sk-Zq8{}5hJ0", "x".repeat(23))
+}
+
 #[test]
 fn stored_text_is_cleaned_masked_cut_and_escaped() {
     let known = "quokka-4471-lantern-9920";
     hermes_core::secret_values::register("dashboard test", known);
-    let shaped = "sk-Zq8vN3xK7mP2wR9tY4bL6cD1fG5hJ0";
+    let shaped = key_shaped_text();
     let heading = |name: &str| {
         let page = drawn(&files(vec![named(job("a", JobStatus::Active, 5), name)]));
         let start = page.find("<h3>").unwrap() + 4;
@@ -76,7 +84,7 @@ fn stored_text_is_cleaned_masked_cut_and_escaped() {
     ] {
         assert_says(&page, shown);
     }
-    for hidden in [known, shaped, "<b>", "<i>", "\u{1b}", "\u{202e}"] {
+    for hidden in [known, &shaped, "<b>", "<i>", "\u{1b}", "\u{202e}"] {
         assert_silent(&page, hidden);
     }
 }
@@ -86,13 +94,7 @@ fn an_id_that_is_unsafe_in_a_command_is_not_shown() {
     let known = "wombat-3382-harbour-7715";
     hermes_core::secret_values::register("dashboard test", known);
     let long = "a".repeat(101);
-    for id in [
-        "a;b",
-        "-x",
-        known,
-        "sk-Zq8vN3xK7mP2wR9tY4bL6cD1fG5hJ0",
-        &long,
-    ] {
+    for id in ["a;b", "-x", known, &key_shaped_text(), &long] {
         let page = said(named(job(id, JobStatus::Failed, -60), "Kept"));
         assert_says(
             &page,

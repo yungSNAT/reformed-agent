@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 /// Config/state root shared by CLI, `reformed gateway`, cron, and `webhooks.json`.
 fn hermes_state_root(cli: &Cli) -> PathBuf {
     state_dir(cli.config_dir.as_deref().map(Path::new))

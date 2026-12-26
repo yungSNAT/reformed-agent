@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Serialize [`RunRecord`](crate::result::RunRecord) to disk for CI artifacts and baselines.
 //!
 //! Parquet / historical diff (`hermes bench compare`) can build on the same JSON.

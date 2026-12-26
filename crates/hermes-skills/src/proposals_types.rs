@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Types, errors, identifier validation and byte-faithful unified diffing for skill proposals.
 
 use std::fmt;

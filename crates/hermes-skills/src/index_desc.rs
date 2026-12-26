@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Bounded `skills.index_desc_limit` formatting and cache invalidation (`V1-2`).
 
 /// Default maximum characters retained per skill description in the index.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 use crate::test_support::{capture_logs, test_adapter};
 use hermes_config::session::SessionConfig;

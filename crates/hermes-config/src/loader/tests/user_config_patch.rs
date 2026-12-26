@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[test]
 fn an_empty_model_template_cannot_reassign_the_original_provider_key() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());

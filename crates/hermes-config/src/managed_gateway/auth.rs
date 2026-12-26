@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Nous OAuth subscriber-token reader, ported from
 //! `tools/managed_tool_gateway.py::read_nous_access_token`.
 //!

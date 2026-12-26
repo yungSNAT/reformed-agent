@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! ByteRover memory provider plugin.
 //!
 //! Implements `MemoryProviderPlugin` for ByteRover — persistent knowledge tree
