@@ -769,6 +769,10 @@ fn classify_error_reads_status_codes_as_whole_tokens() {
         ("API error 403 Forbidden", ErrorClass::Auth),
         ("HTTP 413.", ErrorClass::ContextOverflow),
         ("status=502", ErrorClass::Retryable),
+        (
+            "API error 529 <unknown status code>: <no body>",
+            ErrorClass::Retryable,
+        ),
         ("API error 429, slow down", ErrorClass::RateLimit),
     ] {
         assert_eq!(classify_error(err), want, "{err}");
@@ -1912,6 +1916,7 @@ fn runs_finish_when_every_call_is_dropped() {
 }
 
 include!("tests/llm_retry_stream.rs");
+include!("tests/stream_refusal.rs");
 include!("tests/oauth_unauthorized_refresh.rs");
 include!("tests/prompt_cache_prefix.rs");
 include!("tests/error_in_ok_reply.rs");

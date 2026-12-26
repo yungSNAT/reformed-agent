@@ -625,6 +625,7 @@ impl AgentLoop {
 
     // -- Retry-aware LLM call ---------------------------------------------
 
+    #[cfg(test)]
     fn call_llm_with_retry<'a>(
         &'a self,
         ctx: &'a ContextManager,
@@ -641,12 +642,27 @@ impl AgentLoop {
         Box::pin(self.call_llm_with_retry_inner(ctx, tool_schemas, route, max_tokens_override))
     }
 
+    #[cfg(test)]
     async fn call_llm_with_retry_inner(
         &self,
         ctx: &ContextManager,
         tool_schemas: &[ToolSchema],
         route: Option<&TurnRuntimeRoute>,
         max_tokens_override: Option<u32>,
+    ) -> Result<hermes_core::LlmResponse, AgentError> {
+        self.call_llm_after_refusal(ctx, tool_schemas, route, max_tokens_override, None)
+            .await
+    }
+
+    /// `refused` is the error of a streamed attempt at this same request. It counts as the
+    /// first attempt, so the waits and the fallback models follow it as they follow any other.
+    async fn call_llm_after_refusal(
+        &self,
+        ctx: &ContextManager,
+        tool_schemas: &[ToolSchema],
+        route: Option<&TurnRuntimeRoute>,
+        max_tokens_override: Option<u32>,
+        mut refused: Option<AgentError>,
     ) -> Result<hermes_core::LlmResponse, AgentError> {
         let model = route
             .map(|r| r.model.as_str())
@@ -709,6 +725,9 @@ impl AgentLoop {
             // now holds the new token: a rebuilt route could load the old key.
             let sent_at = tokio::time::Instant::now();
             let result = loop {
+                if let Some(err) = refused.take() {
+                    break Err(err);
+                }
                 let sent = target.provider.active_credential();
                 let result = self
                     .metered_completion(
@@ -1220,7 +1239,17 @@ impl AgentLoop {
                             && partial_tool_in_flight
                             && is_transient_stream_error(&err)
                             && stream_attempt < max_stream_retries;
+                        // A server that answered needs a wait, not another request at once.
+                        let server_answered = match &err {
+                            AgentError::LlmApi(message) => {
+                                message.starts_with("API error ")
+                                    || message.starts_with("Bedrock model overloaded: ")
+                                    || message.starts_with("Bedrock API error ")
+                            }
+                            other => matches!(other, AgentError::RateLimited { .. }),
+                        };
                         let should_retry_before_deltas = !deltas_were_sent
+                            && !server_answered
                             && is_transient_stream_error(&err)
                             && stream_attempt < max_stream_retries;
 
@@ -1261,6 +1290,14 @@ impl AgentLoop {
                             }
                             stream_attempt += 1;
                             continue 'stream_attempt;
+                        }
+                        if !chunk_received
+                            && matches!(
+                                classify_error(&err.to_string()),
+                                ErrorClass::RateLimit | ErrorClass::Retryable
+                            )
+                        {
+                            return Ok(StreamCollectOutcome::Refused(err));
                         }
                         return Err(err);
                     }
