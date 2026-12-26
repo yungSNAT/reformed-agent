@@ -254,10 +254,20 @@ fn a_running_gateway_of_another_version_is_named_instead_of_the_held_lock() {
 /// leave the shared one without safe storage for its messages.
 #[test]
 fn a_gateway_that_is_still_starting_is_joined_even_though_it_holds_no_lock() {
+    assert_waits_for_gateway("starting", false);
+}
+
+#[test]
+fn a_failed_ensure_cannot_take_the_lock_from_a_gateway_that_claimed_the_profile() {
+    assert_waits_for_gateway("refused", true);
+}
+
+fn assert_waits_for_gateway(mode: &str, claimed: bool) {
     let home = tempfile::tempdir().expect("profile");
+    let _claim = claimed.then(|| waiting::claim(home.path()));
     let config = crate::engine::launch_tests::fake_engine_config(
         home.path(),
-        "starting",
+        mode,
         1234,
         env!("CARGO_PKG_VERSION"),
         &[],

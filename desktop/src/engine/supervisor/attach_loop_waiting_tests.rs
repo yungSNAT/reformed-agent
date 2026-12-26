@@ -27,14 +27,14 @@ const PRIVATE_PORT: u16 = 1234;
 
 /// Claims `home` as a shared gateway does at the beginning of its start. Dropping it lets go.
 #[cfg(unix)]
-fn claim(home: &Path) -> std::fs::File {
+pub(super) fn claim(home: &Path) -> std::fs::File {
     let lock = std::fs::File::create(home.join("gateway.lock")).expect("create the lock file");
     lock.try_lock().expect("claim the profile");
     lock
 }
 
 #[cfg(windows)]
-fn claim(
+pub(super) fn claim(
     home: &Path,
 ) -> (
     hermes_config::owner_only::local_pipe::Listener,

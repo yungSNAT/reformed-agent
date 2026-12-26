@@ -81,9 +81,9 @@ impl Supervisor {
                 Err(ensure::Failure::Stop) => return,
                 // A private gateway must not take the lock before the one that is starting does.
                 Err(ensure::Failure::Starting) => None,
-                // A private gateway cannot start beside one that holds the lock, so keep trying.
+                // Even a failed ensure can leave a gateway starting with the profile claimed.
                 Err(ensure::Failure::Fallback(_))
-                    if check_admissions_lock(&resolve_config_home(&config.home)).is_err() =>
+                    if has_profile(&resolve_config_home(&config.home)) =>
                 {
                     None
                 }
@@ -159,11 +159,18 @@ fn find(resolve: &Resolve) -> Option<Result<Peer, String>> {
     }
 }
 
+fn has_profile(home: &Path) -> bool {
+    check_admissions_lock(home).is_err() || claimed(home)
+}
+
 /// What to do once the loop has stopped. A gateway that still has the profile keeps the app from
 /// starting its own, so it has to stop first.
 fn way_out(home: Option<&Path>) -> &'static str {
-    let has_profile = |home: PathBuf| check_admissions_lock(&home).is_err() || claimed(&home);
-    if home.map(resolve_config_home).is_some_and(has_profile) {
+    if home
+        .map(resolve_config_home)
+        .as_deref()
+        .is_some_and(has_profile)
+    {
         "Stop that gateway with `reformed gateway stop`, then close and reopen the app to try again."
     } else {
         "Close and reopen the app to try again."
