@@ -826,6 +826,25 @@ fn test_provider_profile_vision_preserves_acp_multimodal_parts() {
 }
 
 #[test]
+fn image_mentions_add_no_field_to_the_request() {
+    let provider = GenericProvider::new("https://api.openai.com/v1", "key", "gpt-4o");
+    for text in ["see a.png", "see b.jpg", "data:image/png;base64,AAA"] {
+        let body = provider.chat_request_body(ChatRequestParams {
+            messages: &[Message::user(text)],
+            tools: &[],
+            max_tokens: None,
+            temperature: None,
+            effective_model: "gpt-4o",
+            extra_body: None,
+            stream: false,
+        });
+        let mut fields: Vec<_> = body.as_object().unwrap().keys().collect();
+        fields.sort();
+        assert_eq!(fields, ["messages", "model"], "{text}");
+    }
+}
+
+#[test]
 fn test_supports_vision_override_can_disable_multimodal_parts() {
     let parts = serde_json::json!([
         {"type": "text", "text": "inspect"},

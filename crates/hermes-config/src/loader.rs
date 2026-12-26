@@ -1711,7 +1711,7 @@ pub fn project_env_values(home: &Path) -> Option<std::collections::HashMap<Strin
     let Some(path) = project_env_path(home) else {
         return Some(values);
     };
-    let contents = sanitize_env_lines(&std::fs::read_to_string(path).ok()?);
+    let contents = sanitize_env_lines(&read_env_text(&path).ok()?);
     for (key, value) in contents.lines().filter_map(dotenv_assignment) {
         let name = env_name_key(key);
         let denied = PROJECT_ENV_DENYLIST.contains(&name.as_str())
@@ -1799,13 +1799,33 @@ fn startup_only_on(key: &str, ignores_case: bool) -> bool {
     STARTUP_ONLY_ENV.contains(&env_name_key_on(key, ignores_case).as_str())
 }
 
+fn should_report_unreadable_env_path(path: &Path) -> bool {
+    static REPORTED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<PathBuf>>> =
+        std::sync::OnceLock::new();
+    REPORTED
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(path.to_path_buf())
+}
+
 /// Sets what the file at `path` holds, except the proxy variables, which it returns by
 /// [`env_name_key`] for [`proxy_env_steps`].
 fn load_dotenv_file(path: &Path) -> std::collections::BTreeMap<String, String> {
     let mut proxy_env = std::collections::BTreeMap::new();
-    let contents = match std::fs::read_to_string(path) {
+    let contents = match read_env_text(path) {
         Ok(c) => c,
-        Err(_) => return proxy_env,
+        Err(err) => {
+            // Once per path, and not through `tracing`, as for an ignored project file.
+            if should_report_unreadable_env_path(path) {
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "Could not read {}, so none of its keys are set: {err}",
+                    path.display()
+                );
+            }
+            return proxy_env;
+        }
     };
 
     for (key, value) in dotenv_assignments(&contents) {
@@ -1818,6 +1838,35 @@ fn load_dotenv_file(path: &Path) -> std::collections::BTreeMap<String, String> {
         }
     }
     proxy_env
+}
+
+/// The raw bytes and decoded text of the `.env` file at `path`. Windows PowerShell saves text as
+/// UTF-16, or as UTF-8 behind a byte order mark, which would otherwise become part of the first
+/// key's name. NUL characters are rejected so environment updates cannot panic.
+fn read_env_bytes_and_text(path: &Path) -> std::io::Result<(Vec<u8>, String)> {
+    fn utf16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> Option<String> {
+        let units = bytes.chunks(2).map(|pair| pair.try_into().map(unit));
+        String::from_utf16(&units.collect::<Result<Vec<u16>, _>>().ok()?).ok()
+    }
+    let bytes = std::fs::read(path)?;
+    let text = match bytes.as_slice() {
+        [0xff, 0xfe, rest @ ..] => utf16(rest, u16::from_le_bytes),
+        [0xfe, 0xff, rest @ ..] => utf16(rest, u16::from_be_bytes),
+        [0xef, 0xbb, 0xbf, rest @ ..] | rest => String::from_utf8(rest.to_vec()).ok(),
+    }
+    .filter(|text| !text.contains('\0'));
+    let text = text.ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "the file is neither UTF-8 nor UTF-16 text; save it as UTF-8",
+        )
+    })?;
+    Ok((bytes, text))
+}
+
+/// The text of the `.env` file at `path`.
+fn read_env_text(path: &Path) -> std::io::Result<String> {
+    read_env_bytes_and_text(path).map(|(_, text)| text)
 }
 
 /// Split a `.env` line into its trimmed key and raw value. Blank lines,
@@ -1837,12 +1886,14 @@ pub fn dotenv_assignment(line: &str) -> Option<(&str, &str)> {
     (!key.is_empty()).then_some((key, value))
 }
 
+/// Repairs the assignments in the file at `path` and saves it as UTF-8, the only encoding that
+/// other readers of the file know.
 fn sanitize_env_file_if_needed(path: &Path) {
-    let Ok(original) = std::fs::read_to_string(path) else {
+    let Ok((saved, original)) = read_env_bytes_and_text(path) else {
         return;
     };
     let sanitized = sanitize_env_lines(&original);
-    if sanitized != original {
+    if saved != sanitized.as_bytes() {
         let _ = atomic_write_bytes(path, sanitized.as_bytes());
     }
 }
@@ -1893,8 +1944,15 @@ fn split_concatenated_assignments(line: &str) -> Vec<String> {
 fn find_embedded_assignment_start(value: &str) -> Option<usize> {
     let bytes = value.as_bytes();
     let mut i = 0usize;
+    let mut quote: Option<u8> = None;
     while i < bytes.len() {
-        if bytes[i].is_ascii_uppercase() {
+        if let Some(q) = quote {
+            if bytes[i] == q {
+                quote = None;
+            }
+        } else if bytes[i] == b'"' || bytes[i] == b'\'' {
+            quote = Some(bytes[i]);
+        } else if bytes[i].is_ascii_uppercase() {
             let mut j = i + 1;
             while j < bytes.len()
                 && (bytes[j].is_ascii_uppercase() || bytes[j].is_ascii_digit() || bytes[j] == b'_')

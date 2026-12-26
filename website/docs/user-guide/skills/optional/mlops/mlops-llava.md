@@ -1,18 +1,19 @@
 ---
-title: "Llava — Large Language and Vision Assistant"
-sidebar_label: "Llava"
+title: "LLaVA — Large Language and Vision Assistant"
+sidebar_label: "LLaVA"
 description: "Large Language and Vision Assistant"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Llava
+# LLaVA
 
 Large Language and Vision Assistant. Enables visual instruction tuning and image-based conversations. Combines CLIP vision encoder with Vicuna/LLaMA language models. Supports multi-turn image chat, visual question answering, and instruction following. Use for vision-language chatbots or image understanding tasks. Best for conversational image analysis.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/mlops/llava` |
 | Path | `optional-skills/mlops/llava` |
@@ -31,7 +32,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# LLaVA - Large Language and Vision Assistant
+## LLaVA - Large Language and Vision Assistant
 
 Open-source vision-language model for conversational image understanding.
 

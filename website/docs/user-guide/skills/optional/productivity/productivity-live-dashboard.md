@@ -2,6 +2,7 @@
 title: "Live Dashboard — Build self-updating dashboards from live sources"
 sidebar_label: "Live Dashboard"
 description: "Build self-updating dashboards from live sources"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
@@ -12,7 +13,7 @@ Build self-updating dashboards from live sources.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/productivity/live-dashboard` |
 | Path | `optional-skills/productivity/live-dashboard` |
