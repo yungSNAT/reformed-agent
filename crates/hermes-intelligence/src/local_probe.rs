@@ -6,12 +6,16 @@
 
 mod parse;
 
+use std::collections::hash_map::RandomState;
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::{LazyLock, RwLock};
+use std::hash::BuildHasher;
+use std::net::SocketAddr;
+use std::sync::{Arc, LazyLock, RwLock};
 use std::time::{Duration, Instant};
 
 use hermes_core::sync::RwLockExt;
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::redirect::Policy;
 use reqwest::{Client, Response, Url};
 use serde_json::Value;
@@ -20,9 +24,9 @@ use crate::model_metadata::get_model_context_length;
 
 use parse::strip_provider_prefix;
 pub use parse::{
-    is_local_inference_provider, is_plausible_context_length, openai_models_url,
-    parse_llama_cpp_props, parse_ollama_show_context, parse_openai_models_context, server_root_url,
-    validate_local_probe_url,
+    is_local_inference_provider, is_permitted_local_ip, is_plausible_context_length,
+    openai_models_url, parse_llama_cpp_props, parse_ollama_show_context,
+    parse_openai_models_context, server_root_url, validate_local_probe_url,
 };
 
 /// Default timeout for each local server metadata request.
@@ -127,8 +131,44 @@ struct CachedProbeEntry {
     expires_at: Instant,
 }
 
-static PROBE_CACHE: LazyLock<RwLock<HashMap<(String, String), CachedProbeEntry>>> =
+type ProbeCacheKey = (String, String, Option<u64>);
+
+static PROBE_CACHE: LazyLock<RwLock<HashMap<ProbeCacheKey, CachedProbeEntry>>> =
     LazyLock::new(|| RwLock::new(HashMap::new()));
+
+static CACHE_AUTH_HASHER: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+
+struct LocalOnlyDnsResolver;
+
+impl Resolve for LocalOnlyDnsResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        let host = name.as_str().to_string();
+        Box::pin(async move {
+            let resolved = tokio::net::lookup_host((host.as_str(), 0))
+                .await
+                .map_err(|err| -> Box<dyn std::error::Error + Send + Sync> { Box::new(err) })?;
+            let permitted = filter_permitted_local_addrs(resolved)?;
+            let addrs: Addrs = Box::new(permitted.into_iter());
+            Ok(addrs)
+        })
+    }
+}
+
+fn filter_permitted_local_addrs(
+    addrs: impl IntoIterator<Item = SocketAddr>,
+) -> Result<Vec<SocketAddr>, Box<dyn std::error::Error + Send + Sync>> {
+    let permitted: Vec<SocketAddr> = addrs
+        .into_iter()
+        .filter(|addr| is_permitted_local_ip(addr.ip()))
+        .collect();
+    if permitted.is_empty() {
+        return Err(Box::new(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "resolved address is not a permitted local endpoint",
+        )));
+    }
+    Ok(permitted)
+}
 
 /// Short-timeout HTTP prober for local inference servers.
 #[derive(Debug, Clone)]
@@ -143,13 +183,15 @@ impl Default for LocalContextProber {
 }
 
 impl LocalContextProber {
-    /// Build a prober with an explicit per-request timeout, redirects disabled and no proxy.
+    /// Build a prober with an explicit per-request timeout, redirects disabled,
+    /// no proxy and a local-only DNS resolver.
     #[must_use]
     pub fn new(timeout: Duration) -> Self {
         let http = Client::builder()
             .timeout(timeout)
             .redirect(Policy::none())
             .no_proxy()
+            .dns_resolver(Arc::new(LocalOnlyDnsResolver))
             .build()
             .expect("local probe HTTP client builds");
         Self { http }
@@ -182,10 +224,7 @@ impl LocalContextProber {
         }
         let bare = strip_provider_prefix(model);
         if !bare.is_empty() {
-            if let Some(found) = self
-                .try_ollama_show(&root, bare, auth, &mut last_err)
-                .await?
-            {
+            if let Some(found) = self.try_ollama_show(&root, bare, auth).await? {
                 return Ok(found);
             }
         }
@@ -249,26 +288,17 @@ impl LocalContextProber {
         root: &str,
         bare: &str,
         auth: Option<&str>,
-        last_err: &mut Option<LocalProbeError>,
     ) -> Result<Option<LocalModelProbe>, LocalProbeError> {
         let show_url = format!("{root}/api/show");
         let payload = serde_json::json!({ "name": bare });
-        match self.fetch_text(&show_url, Some(&payload), auth).await {
-            Ok(body) => {
-                Ok(
-                    parse_ollama_show_context(&body).map(|context_length| LocalModelProbe {
-                        context_length,
-                        model_id: Some(bare.to_string()),
-                        source: LocalProbeSource::OllamaShow,
-                    }),
-                )
-            }
-            Err(err) if is_transport_failure(err.kind) => Err(err),
-            Err(err) => {
-                *last_err = Some(err);
-                Ok(None)
-            }
-        }
+        let body = self.fetch_text(&show_url, Some(&payload), auth).await?;
+        Ok(
+            parse_ollama_show_context(&body).map(|context_length| LocalModelProbe {
+                context_length,
+                model_id: Some(bare.to_string()),
+                source: LocalProbeSource::OllamaShow,
+            }),
+        )
     }
 
     async fn fetch_text(
@@ -320,18 +350,28 @@ pub async fn resolve_context_length_for_endpoint(
     let cache_key = (
         server_root_url(&parsed),
         strip_provider_prefix(model).to_ascii_lowercase(),
+        auth_cache_fingerprint(api_key),
     );
     if let Some(cached) = read_cached_probe(&cache_key) {
         return cached.unwrap_or_else(|| get_model_context_length(model));
     }
 
-    let probed = LocalContextProber::default()
+    let probed = match LocalContextProber::default()
         .probe(raw_url, model, api_key)
         .await
-        .ok()
-        .map(|entry| entry.context_length);
+    {
+        Ok(entry) => Some(entry.context_length),
+        Err(err) => {
+            tracing::debug!(error = %err, "local context probe failed; using static fallback");
+            None
+        }
+    };
     write_cached_probe(cache_key, probed);
     probed.unwrap_or_else(|| get_model_context_length(model))
+}
+
+fn auth_cache_fingerprint(api_key: Option<&str>) -> Option<u64> {
+    normalize_api_key(api_key).map(|key| CACHE_AUTH_HASHER.hash_one(key))
 }
 
 fn is_transport_failure(kind: LocalProbeErrorKind) -> bool {
@@ -385,16 +425,20 @@ async fn read_bounded_utf8(url: &str, mut resp: Response) -> Result<String, Loca
     })
 }
 
-fn read_cached_probe(key: &(String, String)) -> Option<Option<u64>> {
-    let cache = PROBE_CACHE.read_or_recover();
-    let entry = cache.get(key)?;
-    (Instant::now() < entry.expires_at).then_some(entry.context_length)
+fn is_entry_fresh(now: Instant, expires_at: Instant) -> bool {
+    now < expires_at
 }
 
-fn write_cached_probe(key: (String, String), context_length: Option<u64>) {
+fn read_cached_probe(key: &ProbeCacheKey) -> Option<Option<u64>> {
+    let cache = PROBE_CACHE.read_or_recover();
+    let entry = cache.get(key)?;
+    is_entry_fresh(Instant::now(), entry.expires_at).then_some(entry.context_length)
+}
+
+fn write_cached_probe(key: ProbeCacheKey, context_length: Option<u64>) {
     let mut cache = PROBE_CACHE.write_or_recover();
     let now = Instant::now();
-    cache.retain(|_, entry| now < entry.expires_at);
+    cache.retain(|_, entry| is_entry_fresh(now, entry.expires_at));
     cache.insert(
         key,
         CachedProbeEntry {

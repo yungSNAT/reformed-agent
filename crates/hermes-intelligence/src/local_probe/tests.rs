@@ -6,8 +6,10 @@ fn validate_local_probe_url_accepts_loopback_and_private_and_rejects_remote_or_m
         "http://127.0.0.1:8080/v1",
         "http://localhost:11434/v1",
         "http://[::1]:8080/v1",
+        "http://[::ffff:127.0.0.1]:8080/v1",
         "https://192.168.1.50:8000/v1",
         "http://10.0.0.5:8080",
+        "http://100.64.0.1:8080/v1",
         "http://host.docker.internal:11434/v1",
     ] {
         assert!(
@@ -19,6 +21,16 @@ fn validate_local_probe_url_accepts_loopback_and_private_and_rejects_remote_or_m
     let fixture_token = concat!("fixture", "-only");
     let bad_cred_parse = format!("http://user:{fixture_token}@bad host:8080/v1");
     let bad_cred_local = format!("http://user:{fixture_token}@127.0.0.1:8080/v1");
+
+    let cred_parse_err = validate_local_probe_url(&bad_cred_parse).expect_err("bad host");
+    assert_eq!(cred_parse_err.url, "http://bad host:8080/v1");
+    let plain_parse_err =
+        validate_local_probe_url("http://bad host:8080/v1").expect_err("plain bad host");
+    assert_eq!(plain_parse_err.url, "http://bad host:8080/v1");
+    let no_scheme_err = validate_local_probe_url("not a url").expect_err("no scheme");
+    assert_eq!(no_scheme_err.url, "not a url");
+    let cred_local_err = validate_local_probe_url(&bad_cred_local).expect_err("cred local");
+    assert_eq!(cred_local_err.url, "http://127.0.0.1:8080/v1");
 
     for bad_url in [
         "not a url",
@@ -34,6 +46,7 @@ fn validate_local_probe_url_accepts_loopback_and_private_and_rejects_remote_or_m
         "http://[fd00:ec2::254]/latest",
         "http://[::ffff:169.254.169.254]/latest",
         "http://[::ffff:100.100.100.200]/latest",
+        "http://[::ffff:0.0.0.0]/latest",
         "http://0.0.0.0:8080/v1",
         "http://[::]:8080/v1",
         "http://metadata.google.internal/v1",
@@ -183,4 +196,71 @@ fn error_and_source_labels_and_key_normalisation_are_consistent() {
     assert!(is_local_inference_provider("OLLAMA-LOCAL"));
     assert!(!is_local_inference_provider("openai"));
     assert!(!is_local_inference_provider("local"));
+
+    let now = Instant::now();
+    assert!(!is_entry_fresh(now, now));
+    assert!(!is_entry_fresh(now + Duration::from_secs(1), now));
+    assert!(is_entry_fresh(now, now + Duration::from_secs(1)));
+
+    assert_eq!(auth_cache_fingerprint(None), None);
+    assert_eq!(auth_cache_fingerprint(Some("local-no-key")), None);
+    let fp_a = auth_cache_fingerprint(Some("key-a"));
+    let fp_b = auth_cache_fingerprint(Some("key-b"));
+    assert!(fp_a.is_some());
+    assert_eq!(fp_a, auth_cache_fingerprint(Some(" key-a ")));
+    assert_ne!(fp_a, fp_b);
+}
+
+#[test]
+fn permitted_local_ip_and_dns_filter_enforce_local_and_metadata_rules() {
+    use std::net::{IpAddr, SocketAddr};
+
+    for ok_ip in [
+        "127.0.0.1",
+        "10.0.0.5",
+        "172.16.0.1",
+        "192.168.1.50",
+        "100.64.0.1",
+        "100.127.255.254",
+        "::1",
+        "fd12::1",
+        "::ffff:127.0.0.1",
+    ] {
+        let ip: IpAddr = ok_ip.parse().expect("valid IP");
+        assert!(is_permitted_local_ip(ip), "expected permitted IP {ok_ip}");
+    }
+    for bad_ip in [
+        "100.63.255.255",
+        "100.128.0.1",
+        "101.64.0.1",
+        "100.100.100.200",
+        "169.254.169.254",
+        "0.0.0.0",
+        "8.8.8.8",
+        "fe80::1",
+        "fd00:ec2::254",
+        "::",
+        "2001:4860::1",
+        "::ffff:100.100.100.200",
+        "::ffff:169.254.169.254",
+        "::ffff:8.8.8.8",
+        "::ffff:0.0.0.0",
+    ] {
+        let ip: IpAddr = bad_ip.parse().expect("valid IP");
+        assert!(!is_permitted_local_ip(ip), "must reject IP {bad_ip}");
+    }
+
+    let mixed: Vec<SocketAddr> = vec![
+        "169.254.169.254:80".parse().unwrap(),
+        "8.8.8.8:80".parse().unwrap(),
+        "127.0.0.1:8080".parse().unwrap(),
+    ];
+    let kept = filter_permitted_local_addrs(mixed).expect("loopback entry remains");
+    assert_eq!(kept, vec!["127.0.0.1:8080".parse::<SocketAddr>().unwrap()]);
+
+    let blocked: Vec<SocketAddr> = vec![
+        "169.254.169.254:80".parse().unwrap(),
+        "8.8.8.8:80".parse().unwrap(),
+    ];
+    assert!(filter_permitted_local_addrs(blocked).is_err());
 }

@@ -374,8 +374,9 @@ async fn handle_model_explain_command(
             crate::model_switch::configured_llm_provider(&app.config, provider)
         {
             if let Some(base_url) = provider_cfg.base_url.as_deref() {
+                let api_key = crate::model_switch::resolve_configured_api_key(provider_cfg);
                 if let Ok(probed) = hermes_intelligence::LocalContextProber::default()
-                    .probe(base_url, &guarded, provider_cfg.api_key.as_deref())
+                    .probe(base_url, &guarded, api_key.as_deref())
                     .await
                 {
                     capabilities.context_window = probed.context_length;
@@ -421,10 +422,16 @@ async fn handle_model_explain_command(
             let alternatives: Vec<String> = catalog
                 .into_iter()
                 .filter(|candidate| {
-                    model_meets_requirements(
-                        resolve_model_capabilities(provider, candidate, client, Some(&app.config)),
-                        requirements,
-                    )
+                    !candidate.eq_ignore_ascii_case(model_id)
+                        && model_meets_requirements(
+                            resolve_model_capabilities(
+                                provider,
+                                candidate,
+                                client,
+                                Some(&app.config),
+                            ),
+                            requirements,
+                        )
                 })
                 .take(8)
                 .collect();
@@ -1066,21 +1073,25 @@ mod model_capabilities_extra_cov_tests {
             .expect("bind loopback mock llama.cpp server");
         let addr = listener.local_addr().expect("mock local_addr");
         let server = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.expect("accept probe");
-            let mut reader = BufReader::new(stream);
-            let mut line = String::new();
-            loop {
-                line.clear();
-                if reader.read_line(&mut line).await.unwrap_or(0) == 0 || line == "\r\n" {
+            for _ in 0..2 {
+                let Ok((stream, _)) = listener.accept().await else {
                     break;
+                };
+                let mut reader = BufReader::new(stream);
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).await.unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
                 }
+                let body = r#"{"n_ctx": 16384, "model_alias": "my-custom-gguf"}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = reader.get_mut().write_all(resp.as_bytes()).await;
             }
-            let body = r#"{"n_ctx": 16384, "model_alias": "my-custom-gguf"}"#;
-            let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            let _ = reader.get_mut().write_all(resp.as_bytes()).await;
         });
 
         let mut config = hermes_config::GatewayConfig::default();
@@ -1115,6 +1126,26 @@ mod model_capabilities_extra_cov_tests {
         assert!(
             output.contains("context_window_source: local_server (llama.cpp /props)"),
             "{output}"
+        );
+
+        app.ui_messages.clear();
+        handle_model_explain_command(
+            &mut app,
+            &["--min-context", "32768", "llama-cpp:my-custom-gguf"],
+            false,
+        )
+        .await
+        .unwrap();
+        let failed = app
+            .ui_messages
+            .iter()
+            .rev()
+            .find_map(|row| row.message.content.as_deref())
+            .unwrap_or("");
+        assert!(failed.contains("requirements: FAILED"), "{failed}");
+        assert!(
+            failed.contains("alternatives: none in provider catalog"),
+            "{failed}"
         );
         let _ = server.await;
     }

@@ -62,9 +62,7 @@ impl AgentLoop {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .or_else(|| self.config.model.split_once(':').map(|(p, _)| p.trim()));
-        let Some(provider_key) =
-            provider_key.filter(|key| hermes_intelligence::is_local_inference_provider(key))
-        else {
+        let Some(provider_key) = provider_key else {
             return get_model_context_length(&self.config.model);
         };
         let endpoint = self.config.runtime_providers.get(provider_key).or_else(|| {
@@ -74,14 +72,24 @@ impl AgentLoop {
                 .find(|(k, _)| k.eq_ignore_ascii_case(provider_key))
                 .map(|(_, v)| v)
         });
+        if let Some(override_ctx) =
+            endpoint.and_then(|cfg| cfg.model_context_override(provider_key, &self.config.model))
+        {
+            return override_ctx;
+        }
+        if !hermes_intelligence::is_local_inference_provider(provider_key) {
+            return get_model_context_length(&self.config.model);
+        }
         let Some(base_url) = endpoint.and_then(|cfg| cfg.base_url.as_deref()) else {
             return get_model_context_length(&self.config.model);
         };
-        let api_key = endpoint.and_then(|cfg| cfg.api_key.as_deref());
+        let api_key = self
+            .resolve_runtime_api_key_with_source(provider_key, None, None)
+            .map(|(key, _)| key);
         hermes_intelligence::resolve_context_length_for_endpoint(
             &self.config.model,
             Some(base_url),
-            api_key,
+            api_key.as_deref(),
         )
         .await
     }
@@ -217,6 +225,70 @@ mod local_probe_methods_run_tests {
         assert_eq!(
             cloud_agent.resolve_effective_context_length().await,
             get_model_context_length("openai:unknown-static-model")
+        );
+
+        // Explicit `model_context_windows` override wins over probing and static defaults.
+        let mut override_cfg = AgentConfig {
+            model: "llama-cpp:override-gguf".to_string(),
+            provider: Some("llama-cpp".to_string()),
+            ..AgentConfig::default()
+        };
+        override_cfg.runtime_providers.insert(
+            "llama-cpp".to_string(),
+            RuntimeProviderConfig {
+                base_url: Some("http://127.0.0.1:9/v1".to_string()),
+                model_context_windows: std::collections::HashMap::from([
+                    ("override-gguf".to_string(), 4_096),
+                    ("llama-cpp:zero-gguf".to_string(), 0),
+                    ("qwen2.5:7b".to_string(), 16_384),
+                ]),
+                ..RuntimeProviderConfig::default()
+            },
+        );
+        let override_agent = AgentLoop::new(
+            override_cfg.clone(),
+            Default::default(),
+            std::sync::Arc::new(crate::provider::OpenAiProvider::new("unused-key")),
+        );
+        assert_eq!(
+            override_agent.resolve_effective_context_length().await,
+            4_096
+        );
+
+        let mut zero_cfg = override_cfg.clone();
+        zero_cfg.model = "zero-gguf".to_string();
+        let zero_agent = AgentLoop::new(
+            zero_cfg,
+            Default::default(),
+            std::sync::Arc::new(crate::provider::OpenAiProvider::new("unused-key")),
+        );
+        assert_eq!(zero_agent.resolve_effective_context_length().await, 1);
+
+        let mut tagged_cfg = override_cfg;
+        tagged_cfg.model = "qwen2.5:7b".to_string();
+        let tagged_agent = AgentLoop::new(
+            tagged_cfg,
+            Default::default(),
+            std::sync::Arc::new(crate::provider::OpenAiProvider::new("unused-key")),
+        );
+        assert_eq!(
+            tagged_agent.resolve_effective_context_length().await,
+            16_384
+        );
+
+        // No provider configured returns the static fallback without panicking.
+        let bare_agent = AgentLoop::new(
+            AgentConfig {
+                model: "bare-unknown-model".to_string(),
+                provider: None,
+                ..AgentConfig::default()
+            },
+            Default::default(),
+            std::sync::Arc::new(crate::provider::OpenAiProvider::new("unused-key")),
+        );
+        assert_eq!(
+            bare_agent.resolve_effective_context_length().await,
+            get_model_context_length("bare-unknown-model")
         );
     }
 }

@@ -22,59 +22,64 @@ async fn spawn_mock_server(
         .await
         .expect("bind loopback mock server");
     let addr = listener.local_addr().expect("mock server local_addr");
+    let routes = Arc::new(routes);
     tokio::spawn(async move {
         for _ in 0..max_requests {
             let Ok((stream, _)) = listener.accept().await else {
                 break;
             };
-            let mut reader = BufReader::new(stream);
-            let mut req_line = String::new();
-            if reader.read_line(&mut req_line).await.unwrap_or(0) == 0 {
-                continue;
-            }
-            let path = req_line.split_whitespace().nth(1).unwrap_or("").to_string();
-            let mut content_len = 0usize;
-            let mut auth_header = None;
-            loop {
-                let mut header = String::new();
-                if reader.read_line(&mut header).await.unwrap_or(0) == 0 || header == "\r\n" {
-                    break;
+            let routes = Arc::clone(&routes);
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(stream);
+                let mut req_line = String::new();
+                if reader.read_line(&mut req_line).await.unwrap_or(0) == 0 {
+                    return;
                 }
-                if let Some((k, v)) = header.split_once(':') {
-                    if k.eq_ignore_ascii_case("content-length") {
-                        content_len = v.trim().parse().unwrap_or(0);
-                    } else if k.eq_ignore_ascii_case("authorization") {
-                        auth_header = Some(v.trim().to_string());
+                let path = req_line.split_whitespace().nth(1).unwrap_or("").to_string();
+                let mut content_len = 0usize;
+                let mut auth_header = None;
+                loop {
+                    let mut header = String::new();
+                    if reader.read_line(&mut header).await.unwrap_or(0) == 0 || header == "\r\n" {
+                        break;
+                    }
+                    if let Some((k, v)) = header.split_once(':') {
+                        if k.eq_ignore_ascii_case("content-length") {
+                            content_len = v.trim().parse().unwrap_or(0);
+                        } else if k.eq_ignore_ascii_case("authorization") {
+                            auth_header = Some(v.trim().to_string());
+                        }
                     }
                 }
-            }
-            if content_len > 0 {
-                let mut body = vec![0u8; content_len];
-                let _ = reader.read_exact(&mut body).await;
-            }
-            let (status, body, delay) = match routes.get(path.as_str()) {
-                Some(route) => {
-                    if let Some(expected) = route.expect_auth {
-                        assert_eq!(
-                            auth_header.as_deref(),
-                            Some(expected),
-                            "auth header mismatch for {path}"
-                        );
-                    }
-                    (route.status, route.body.as_slice(), route.delay)
+                if content_len > 0 {
+                    let mut body = vec![0u8; content_len];
+                    let _ = reader.read_exact(&mut body).await;
                 }
-                None => ("404 Not Found", b"{}".as_slice(), None),
-            };
-            if let Some(pause) = delay {
-                tokio::time::sleep(pause).await;
-            }
-            let head = format!(
-                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                body.len()
-            );
-            let stream = reader.get_mut();
-            let _ = stream.write_all(head.as_bytes()).await;
-            let _ = stream.write_all(body).await;
+                let (status, body, delay) = match routes.get(path.as_str()) {
+                    Some(route) => {
+                        if let Some(expected) = route.expect_auth {
+                            if auth_header.as_deref() != Some(expected) {
+                                ("401 Unauthorized", b"{}".to_vec(), None)
+                            } else {
+                                (route.status, route.body.clone(), route.delay)
+                            }
+                        } else {
+                            (route.status, route.body.clone(), route.delay)
+                        }
+                    }
+                    None => ("404 Not Found", b"{}".to_vec(), None),
+                };
+                if let Some(pause) = delay {
+                    tokio::time::sleep(pause).await;
+                }
+                let head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let stream = reader.get_mut();
+                let _ = stream.write_all(head.as_bytes()).await;
+                let _ = stream.write_all(&body).await;
+            });
         }
     });
     format!("http://{addr}")
@@ -170,6 +175,25 @@ async fn prober_classifies_http_status_decode_and_no_context() {
         .expect_err("redirect / 404 must fail");
     assert_eq!(err.kind, LocalProbeErrorKind::HttpStatus);
 
+    let mut exact_cap = br#"{"n_ctx":8192}"#.to_vec();
+    exact_cap.resize(MAX_PROBE_BODY_BYTES, b' ');
+    let mut exact_routes = HashMap::new();
+    exact_routes.insert(
+        "/props",
+        MockRoute {
+            status: "200 OK",
+            body: exact_cap,
+            delay: None,
+            expect_auth: None,
+        },
+    );
+    let exact_base = spawn_mock_server(exact_routes, 1).await;
+    let exact_ok = LocalContextProber::default()
+        .probe(&exact_base, "", None)
+        .await
+        .expect("body at exact cap succeeds");
+    assert_eq!(exact_ok.context_length, 8_192);
+
     let mut big_routes = HashMap::new();
     big_routes.insert(
         "/props",
@@ -261,11 +285,20 @@ async fn prober_classifies_timeouts_truncated_bodies_and_unreachable_ports() {
             expect_auth: None,
         },
     );
-    let slow_base = spawn_mock_server(slow_routes, 1).await;
+    slow_routes.insert(
+        "/v1/models",
+        MockRoute {
+            status: "200 OK",
+            body: br#"{"data":[{"id":"m","max_model_len":8192}]}"#.to_vec(),
+            delay: None,
+            expect_auth: None,
+        },
+    );
+    let slow_base = spawn_mock_server(slow_routes, 2).await;
     let timeout_err = LocalContextProber::new(Duration::from_millis(60))
         .probe(&slow_base, "m", None)
         .await
-        .expect_err("slow server must time out");
+        .expect_err("slow /props must short-circuit without falling through to /v1/models");
     assert_eq!(timeout_err.kind, LocalProbeErrorKind::Timeout);
 
     let mut slow_models = HashMap::new();
@@ -278,11 +311,20 @@ async fn prober_classifies_timeouts_truncated_bodies_and_unreachable_ports() {
             expect_auth: None,
         },
     );
-    let slow_models_base = spawn_mock_server(slow_models, 2).await;
+    slow_models.insert(
+        "/api/show",
+        MockRoute {
+            status: "200 OK",
+            body: br#"{"model_info":{"llama.context_length":65536}}"#.to_vec(),
+            delay: None,
+            expect_auth: None,
+        },
+    );
+    let slow_models_base = spawn_mock_server(slow_models, 3).await;
     let models_timeout = LocalContextProber::new(Duration::from_millis(60))
         .probe(&slow_models_base, "m", None)
         .await
-        .expect_err("slow /v1/models must time out");
+        .expect_err("slow /v1/models must short-circuit without falling through to /api/show");
     assert_eq!(models_timeout.kind, LocalProbeErrorKind::Timeout);
 
     let mut slow_ollama = HashMap::new();
@@ -380,4 +422,57 @@ async fn resolve_context_length_uses_probed_window_and_caches_and_falls_back() {
         resolve_context_length_for_endpoint("unknown-local-miss", Some(&empty_url), None).await,
         DEFAULT_FALLBACK_CONTEXT
     );
+
+    // Cache partitions entries by authentication identity so an unauthenticated
+    // 401 does not poison a subsequent authenticated lookup.
+    let mut auth_routes = HashMap::new();
+    auth_routes.insert(
+        "/props",
+        MockRoute {
+            status: "200 OK",
+            body: br#"{"n_ctx": 20480}"#.to_vec(),
+            delay: None,
+            expect_auth: Some("Bearer valid-local-key"),
+        },
+    );
+    let auth_base = spawn_mock_server(auth_routes, 4).await;
+    let auth_url = format!("{auth_base}/v1");
+    assert_eq!(
+        resolve_context_length_for_endpoint("auth-scoped-model", Some(&auth_url), None).await,
+        DEFAULT_FALLBACK_CONTEXT
+    );
+    assert_eq!(
+        resolve_context_length_for_endpoint(
+            "auth-scoped-model",
+            Some(&auth_url),
+            Some("valid-local-key")
+        )
+        .await,
+        20_480
+    );
+    assert_eq!(
+        resolve_context_length_for_endpoint(
+            "auth-scoped-model",
+            Some(&auth_url),
+            Some("valid-local-key")
+        )
+        .await,
+        20_480
+    );
+}
+
+#[tokio::test]
+async fn local_dns_resolver_accepts_localhost_and_rejects_unresolvable_hosts() {
+    let resolver = LocalOnlyDnsResolver;
+    let localhost: Name = "localhost".parse().expect("valid DNS name");
+    let addrs: Vec<SocketAddr> = resolver
+        .resolve(localhost)
+        .await
+        .expect("localhost resolves to loopback")
+        .collect();
+    assert!(!addrs.is_empty());
+    assert!(addrs.iter().all(|addr| is_permitted_local_ip(addr.ip())));
+
+    let invalid: Name = "nonexistent.invalid".parse().expect("valid DNS name");
+    assert!(resolver.resolve(invalid).await.is_err());
 }

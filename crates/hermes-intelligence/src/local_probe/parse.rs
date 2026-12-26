@@ -45,7 +45,7 @@ pub fn validate_local_probe_url(base_url: &str) -> Result<Url, LocalProbeError> 
             message: "embedded URL credentials are not permitted".to_string(),
         });
     }
-    if is_disallowed_metadata_or_link_local(&parsed) || !is_local_endpoint(trimmed) {
+    if !is_permitted_local_host(&parsed, trimmed) {
         return Err(LocalProbeError {
             kind: LocalProbeErrorKind::NotLocal,
             url: safe_url,
@@ -210,30 +210,38 @@ fn redact_raw_url(raw: &str) -> String {
     }
 }
 
-fn is_disallowed_metadata_or_link_local(url: &Url) -> bool {
-    url.host_str().is_none_or(|host| {
+/// Return `true` when `ip` is a permitted local or private address (loopback,
+/// RFC 1918, IPv6 ULA or non-metadata CGNAT), excluding link-local,
+/// unspecified and cloud metadata addresses (including IPv4-mapped IPv6).
+#[must_use]
+pub fn is_permitted_local_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_permitted_local_ipv4(v4),
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(mapped) => is_permitted_local_ipv4(mapped),
+            None => v6.is_loopback() || (v6.is_unique_local() && v6 != AWS_METADATA_IPV6),
+        },
+    }
+}
+
+fn is_permitted_local_ipv4(v4: Ipv4Addr) -> bool {
+    v4.is_loopback() || v4.is_private() || (is_cgnat_ipv4(v4) && v4 != ALIBABA_METADATA_IPV4)
+}
+
+fn is_cgnat_ipv4(v4: Ipv4Addr) -> bool {
+    let octets = v4.octets();
+    octets[0] == 100 && (64..=127).contains(&octets[1])
+}
+
+fn is_permitted_local_host(url: &Url, raw_trimmed: &str) -> bool {
+    url.host_str().is_some_and(|host| {
         let clean = host
             .strip_prefix('[')
             .and_then(|s| s.strip_suffix(']'))
             .unwrap_or(host);
         match clean.parse::<IpAddr>() {
-            Ok(IpAddr::V4(v4)) => {
-                v4.is_link_local() || v4 == Ipv4Addr::UNSPECIFIED || v4 == ALIBABA_METADATA_IPV4
-            }
-            Ok(IpAddr::V6(v6)) => {
-                v6.is_unicast_link_local()
-                    || v6 == AWS_METADATA_IPV6
-                    || v6 == Ipv6Addr::UNSPECIFIED
-                    || v6.to_ipv4_mapped().is_some_and(|v4| {
-                        v4.is_link_local()
-                            || v4 == Ipv4Addr::UNSPECIFIED
-                            || v4 == ALIBABA_METADATA_IPV4
-                    })
-            }
-            Err(_) => {
-                clean.eq_ignore_ascii_case("metadata.google.internal")
-                    || clean.eq_ignore_ascii_case("metadata.goog")
-            }
+            Ok(ip) => is_permitted_local_ip(ip),
+            Err(_) => is_local_endpoint(raw_trimmed),
         }
     })
 }
