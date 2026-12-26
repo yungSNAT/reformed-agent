@@ -119,6 +119,7 @@ pub(crate) mod tests {
     include!("agent_loop/tests/skill_view_budget.rs");
     include!("agent_loop/tests/compaction_refill.rs");
     include!("agent_loop/tests/refine_review.rs");
+    include!("agent_loop/tests/tool_result_order.rs");
 }
 
 #[cfg(test)]
