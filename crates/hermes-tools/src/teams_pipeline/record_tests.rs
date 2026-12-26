@@ -115,6 +115,22 @@ fn imported_pipeline_jobs_require_an_identity_source_and_status() {
 }
 
 #[test]
+fn invalid_store_cannot_be_replaced_by_an_upsert() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("meeting-records.json");
+    for raw in [
+        r#"{"jobs":{"old":{}}"#,
+        r#"{"jobs":{"old":{}},"subscriptions":false}"#,
+    ] {
+        std::fs::write(&path, raw).unwrap();
+        let result = TeamsPipelineStore::new(&path)
+            .and_then(|store| store.upsert_job("new", json!({"status":"ready"})));
+        assert!(matches!(result, Err(TeamsPipelineError::Json(_))));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
+    }
+}
+
+#[test]
 fn reloaded_store_preserves_receipts_and_subscription_removal() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("meeting-records.json");
