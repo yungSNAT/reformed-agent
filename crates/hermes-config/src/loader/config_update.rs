@@ -119,6 +119,11 @@ impl<'a> Update<'a> {
         self.replace(text.as_deref())
     }
 
+    pub(super) fn save_yaml(self, root: &Value, changed: bool) -> Result<(), ConfigError> {
+        let text = encode_yaml(root, changed)?;
+        self.replace(text.as_deref())
+    }
+
     fn matches(&self, other: Option<&NoFollowRead>) -> bool {
         self.before.as_ref().map(|f| (f.identity, &f.content))
             == other.map(|f| (f.identity, &f.content))
@@ -231,15 +236,83 @@ fn save_selection(
     Ok(config)
 }
 
+pub(super) fn apply_and_validate_config_value(
+    root: &mut Value,
+    key: &str,
+    value: &str,
+    require_valid: bool,
+) -> Result<(bool, Option<GatewayConfig>), ConfigError> {
+    let guessed = scalar_yaml_value(value);
+    let fallback = match &guessed {
+        Value::String(_) => value
+            .trim()
+            .parse::<i64>()
+            .ok()
+            .map(|n| Value::Number(n.into())),
+        _ => Some(Value::String(value.to_string())),
+    };
+    let mut alt_root = fallback.is_some().then(|| root.clone());
+    let changed = super::config_path::set_yaml_path(root, key, guessed)?;
+    match validate_user_config_value(root) {
+        Ok(config) => Ok((changed, Some(config))),
+        Err(refused) => {
+            if let (Some(mut candidate_root), Some(alt)) = (alt_root.take(), fallback) {
+                let alt_changed = super::config_path::set_yaml_path(&mut candidate_root, key, alt)?;
+                if let Ok(config) = validate_user_config_value(&candidate_root) {
+                    *root = candidate_root;
+                    return Ok((alt_changed, Some(config)));
+                }
+            }
+            if require_valid {
+                Err(refused)
+            } else {
+                Ok((changed, None))
+            }
+        }
+    }
+}
+
+fn scalar_yaml_value(value: &str) -> Value {
+    if value.is_empty() {
+        return Value::String(String::new());
+    }
+    let trimmed = value.trim();
+    match trimmed.to_ascii_lowercase().as_str() {
+        "true" | "yes" | "on" => return Value::Bool(true),
+        "false" | "no" | "off" => return Value::Bool(false),
+        _ => {}
+    }
+    let unsigned = trimmed.strip_prefix(['+', '-']).unwrap_or(trimmed);
+    if unsigned.len() > 1 && unsigned.starts_with('0') && !unsigned.starts_with("0.") {
+        return Value::String(value.to_string());
+    }
+    if let Ok(n) = trimmed.parse::<i64>() {
+        return Value::Number(n.into());
+    }
+    // A float holds 15 digits exactly. A longer decimal, such as a message
+    // timestamp, stays text so that no digit is lost.
+    let digits = trimmed.bytes().filter(u8::is_ascii_digit).count();
+    let is_plain = trimmed
+        .bytes()
+        .all(|b| b.is_ascii_digit() || matches!(b, b'+' | b'-' | b'.'));
+    if let (true, Ok(n)) = (is_plain && digits <= 15, trimmed.parse::<f64>()) {
+        return Value::Number(n.into());
+    }
+    Value::String(value.to_string())
+}
+
+fn encode_yaml(root: &Value, changed: bool) -> Result<Option<String>, ConfigError> {
+    if changed {
+        let yaml = serde_yaml::to_string(root).map_err(yaml_to_config_error)?;
+        Ok(Some(normalize_yaml_sequence_indent(&yaml)))
+    } else {
+        Ok(None)
+    }
+}
+
 fn encode(root: &Value, changed: bool) -> Result<(GatewayConfig, Option<String>), ConfigError> {
     let config = validate_user_config_value(root)?;
-    let text = if changed {
-        let yaml = serde_yaml::to_string(root).map_err(yaml_to_config_error)?;
-        Some(normalize_yaml_sequence_indent(&yaml))
-    } else {
-        None
-    };
-    Ok((config, text))
+    Ok((config, encode_yaml(root, changed)?))
 }
 
 fn model_policy() -> Result<Option<serde_json::Value>, ConfigError> {

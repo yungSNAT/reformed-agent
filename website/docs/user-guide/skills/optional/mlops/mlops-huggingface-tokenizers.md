@@ -1,18 +1,19 @@
 ---
-title: "Huggingface Tokenizers — Fast tokenizers optimized for research and production"
-sidebar_label: "Huggingface Tokenizers"
+title: "HuggingFace Tokenizers — Fast tokenizers optimized for research and production"
+sidebar_label: "HuggingFace Tokenizers"
 description: "Fast tokenizers optimized for research and production"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Huggingface Tokenizers
+# HuggingFace Tokenizers
 
 Fast tokenizers optimized for research and production. Rust-based implementation tokenizes 1GB in &lt;20 seconds. Supports BPE, WordPiece, and Unigram algorithms. Train custom vocabularies, track alignments, handle padding/truncation. Integrates seamlessly with transformers. Use when you need high-performance tokenization or custom tokenizer training.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/mlops/huggingface-tokenizers` |
 | Path | `optional-skills/mlops/huggingface-tokenizers` |
@@ -31,7 +32,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# HuggingFace Tokenizers - Fast Tokenization for NLP
+## HuggingFace Tokenizers - Fast Tokenization for NLP
 
 Fast, production-ready tokenizers with Rust performance and Python ease-of-use.
 

@@ -404,11 +404,15 @@ fn program_for(command: &str, env: &HashMap<String, String>) -> std::io::Result<
     }
 }
 
+/// Drops what the strict profile does not allow. The other profiles pass
+/// everything: `env` holds the server's configured variables, whose secrets the
+/// user meant for it, and inherited ones, which `is_inherited_env_key` has
+/// already kept free of secrets.
 fn sanitize_child_env(
     env: &HashMap<String, String>,
     profile: McpSandboxProfile,
 ) -> HashMap<String, String> {
-    if matches!(profile, McpSandboxProfile::Relaxed) {
+    if !matches!(profile, McpSandboxProfile::Strict) {
         return env.clone();
     }
 
@@ -418,23 +422,21 @@ fn sanitize_child_env(
         if is_sensitive_env_key(k) {
             continue;
         }
-        if matches!(profile, McpSandboxProfile::Strict) {
-            let allowed_strict = key_upper == "PATH"
-                || key_upper == "HOME"
-                || key_upper == "USER"
-                || key_upper == "SHELL"
-                || key_upper == "TMPDIR"
-                || key_upper == "TEMP"
-                || key_upper == "TZ"
-                || key_upper == "LANG"
-                || key_upper == "TERM"
-                || key_upper.starts_with("LC_")
-                || key_upper.starts_with("MCP_")
-                || key_upper.starts_with("HERMES_MCP_")
-                || is_windows_env_key(k);
-            if !allowed_strict {
-                continue;
-            }
+        let allowed = key_upper == "PATH"
+            || key_upper == "HOME"
+            || key_upper == "USER"
+            || key_upper == "SHELL"
+            || key_upper == "TMPDIR"
+            || key_upper == "TEMP"
+            || key_upper == "TZ"
+            || key_upper == "LANG"
+            || key_upper == "TERM"
+            || key_upper.starts_with("LC_")
+            || key_upper.starts_with("MCP_")
+            || key_upper.starts_with("HERMES_MCP_")
+            || is_windows_env_key(k);
+        if !allowed {
+            continue;
         }
         out.insert(k.clone(), v.clone());
     }

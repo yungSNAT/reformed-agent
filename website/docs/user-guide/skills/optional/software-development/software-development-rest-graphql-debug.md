@@ -1,18 +1,19 @@
 ---
-title: "Rest Graphql Debug — Debug REST/GraphQL APIs: status codes, auth, schemas, repro"
-sidebar_label: "Rest Graphql Debug"
+title: "REST GraphQL Debug — Debug REST/GraphQL APIs: status codes, auth, schemas, repro"
+sidebar_label: "REST GraphQL Debug"
 description: "Debug REST/GraphQL APIs: status codes, auth, schemas, repro"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Rest Graphql Debug
+# REST GraphQL Debug
 
 Debug REST/GraphQL APIs: status codes, auth, schemas, repro.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/software-development/rest-graphql-debug` |
 | Path | `optional-skills/software-development/rest-graphql-debug` |
@@ -30,7 +31,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# API Testing & Debugging
+## API Testing & Debugging
 
 Drive REST and GraphQL diagnosis through Hermes tools — `terminal` for `curl`, `python3` scripts run there for `requests`, `web_extract` for vendor docs. Isolate the failing layer before guessing at the fix.
 

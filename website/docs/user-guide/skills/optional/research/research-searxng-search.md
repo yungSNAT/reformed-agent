@@ -1,18 +1,19 @@
 ---
-title: "Searxng Search — Free meta-search via SearXNG — aggregates results from 70+ search engines"
-sidebar_label: "Searxng Search"
+title: "SearXNG Search — Free meta-search via SearXNG — aggregates results from 70+ search engines"
+sidebar_label: "SearXNG Search"
 description: "Free meta-search via SearXNG — aggregates results from 70+ search engines"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Searxng Search
+# SearXNG Search
 
 Free meta-search via SearXNG — aggregates results from 70+ search engines. Self-hosted or use a public instance. No API key needed. Falls back automatically when the web search toolset is unavailable.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/research/searxng-search` |
 | Path | `optional-skills/research/searxng-search` |

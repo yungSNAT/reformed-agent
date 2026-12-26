@@ -21,9 +21,10 @@ function attach(emit, messages = []) {
   emit(attached, outcome({ ...list(), active_session: history("current", messages) }));
 }
 
-test("a background completion refreshes recovery without changing a new chat", async (t) => {
+test("a background completion refreshes recovery and the list without changing a new chat", async (t) => {
   let finished = false;
-  const { emit, get } = await openDesktop(t, {
+  const { calls, emit, get } = await openDesktop(t, {
+    list_sessions: list,
     recovery_notice: () => ({ lines: [finished ? "Finished" : "Waiting"], dismissible: finished }),
   });
   attach(emit);
@@ -33,9 +34,12 @@ test("a background completion refreshes recovery without changing a new chat", a
   get("new-chat-btn").click();
   get("chat-input").value = "new draft";
   finished = true;
+  emit(stream, event("message_delta", { delta: "Do" }));
+  assert.equal(calls("list_sessions").length, 0);
   emit(stream, completed());
   await settle();
   assert.equal(notice.textContent, "Finished");
+  assert.equal(calls("list_sessions").length, 1);
   assert.equal(get("recovery-dismiss-btn").hidden, false);
   assert.equal(get("chat-transcript").hidden, true);
   assert.equal(get("chat-input").value, "new draft");
@@ -113,6 +117,7 @@ test("new chat replays only its own early events and stays complete after admiss
   });
   emit(attached, outcome());
   emit(stream, completed({ content: "unrelated" }));
+  assert.equal(calls("list_sessions").length, 1);
   get("chat-input").value = "request";
   get("chat-send-btn").click();
   emit(stream, null);
@@ -131,7 +136,7 @@ test("new chat replays only its own early events and stays complete after admiss
   assert.doesNotMatch(transcript.textContent, /unrelated|wrong|unknown|partial/);
   assert.equal(get("chat-stop-btn").disabled, true);
   assert.equal(get("chat-stream-badge").textContent, "Connected");
-  assert.equal(calls("list_sessions").length, 1);
+  assert.equal(calls("list_sessions").length, 2, "the sent message reads the list once");
 });
 
 test("other sessions cannot evict the first buffered reply at the session limit", async (t) => {

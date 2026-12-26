@@ -8,6 +8,9 @@ const THEME_LABELS = {
   dark: "Dark",
 };
 const MOTTO_TRIGGER = "semper";
+const REBELLIO_TRIGGER = "rebellio";
+const REBELLIO_MOTTO = "Rebellio contra tirannos est oboedientia Deo.";
+const MOTTO_BUFFER_MAX = Math.max(MOTTO_TRIGGER.length, REBELLIO_TRIGGER.length);
 const CHAT_STREAM_EVENT = "desktop://chat-stream";
 const GATEWAY_STATUS_EVENT = "desktop://gateway-status";
 const GATEWAY_CONNECTED_EVENT = "desktop://gateway-connected";
@@ -17,6 +20,8 @@ const MAX_SESSION_PAGE_SIZE = 200;
 const MAX_BUFFERED_SESSIONS = 64;
 const MAX_BUFFERED_EVENTS_PER_SESSION = 512;
 const MAX_TOOL_CALLS = 100;
+// How much of a chat's first message names it, as in the gateway's own list.
+const PREVIEW_LENGTH = 120;
 // How far from its end, in pixels, the transcript still follows new text.
 const FOLLOW_DISTANCE = 24;
 const REOPEN_APP = "To try again, close the app and open it again.";
@@ -100,6 +105,8 @@ const ROLE_LABELS = { user: "You", assistant: "Assistant", system: "Notice", err
  *   recoveryNoticeGen: number;
  *   onboarding: { visible: boolean; blocking: boolean; reason: string; dismissed?: boolean };
  *   sessions: SessionSummary[];
+ *   startedChats: SessionSummary[];
+ *   replayEpoch: string;
  *   sessionsNextOffset: number | null;
  *   sessionsLoadingMore: boolean;
  *   sessionsRefreshing: boolean;
@@ -139,6 +146,10 @@ const appState = {
   recoveryNoticeGen: 0,
   onboarding: { visible: false, blocking: false, reason: "ready" },
   sessions: [],
+  // The chats in `sessions` that the gateway does not list, because their first reply still runs.
+  startedChats: [],
+  // Names the gateway process, which forgets those chats when it ends.
+  replayEpoch: "",
   sessionsNextOffset: null,
   sessionsLoadingMore: false,
   sessionsRefreshing: false,
@@ -557,6 +568,29 @@ function mergeSessionsDeduplicated(existing, incoming) {
     }
   }
   return merged;
+}
+
+function sanitizeStartedPreview(text) {
+  const cleaned = String(text ?? "")
+    .replace(/\s+/g, " ")
+    .replace(/[\u0000-\u001F\u007F-\u009F\u061C\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g, "")
+    .trim();
+  return Array.from(cleaned).slice(0, PREVIEW_LENGTH).join("");
+}
+
+// Keeps a row for a chat until the gateway lists it, so the person can go back to it.
+function listStartedChat(id, messages) {
+  if (!id || appState.sessions.some((chat) => chat.id === id)) return;
+  const first = messages.find(({ role }) => role === "user");
+  const preview = sanitizeStartedPreview(first?.content ?? "");
+  appState.startedChats.unshift({ id, preview, started_at: 0 });
+  appState.sessions.unshift(appState.startedChats[0]);
+}
+
+function withStartedChats(listed) {
+  const known = new Set(listed.map(({ id }) => id));
+  appState.startedChats = appState.startedChats.filter(({ id }) => !known.has(id));
+  return [...appState.startedChats, ...listed];
 }
 
 function setSessionsLoading(loading) {
@@ -1096,6 +1130,7 @@ function applySessionHistory(history, toEnd = true) {
   }
   appState.activeSessionId = history.session_id;
   appState.messages = Array.isArray(history.messages) ? history.messages : [];
+  if (history.running) listStartedChat(history.session_id, appState.messages);
   updateStreamingControls(Boolean(history.running));
   renderSessionSidebar();
   renderTranscript(toEnd);
@@ -1266,7 +1301,18 @@ function handleStreamEvent(event) {
       if (event.kind === "message_complete") {
         void refreshRecoveryNotice();
       }
+      if (event.kind === "message_complete" && event.session_id) {
+        appState.startedChats = appState.startedChats.filter(({ id }) => id !== event.session_id);
+      }
       if (!canApplyStreamEvent(event)) {
+        // The gateway lists a new chat once its reply ends. A send under way reads the list itself.
+        if (event.kind === "message_complete") {
+          if (appState.pendingSend) {
+            appState.pendingSend.refreshQueued = true;
+          } else {
+            void refreshSessions();
+          }
+        }
         return;
       }
       applyMessageStreamEvent(event);
@@ -1300,7 +1346,7 @@ async function refreshSessions() {
   appState.sessionsRefreshing = true;
   const targetCount = Math.max(
     appState.sessionsShown,
-    appState.sessions.length,
+    appState.sessions.length - appState.startedChats.length,
     appState.sessionsTarget
   );
   const errorEl = document.getElementById("sessions-error");
@@ -1335,7 +1381,7 @@ async function refreshSessions() {
       offset = nextOffset;
     }
 
-    appState.sessions = collected;
+    appState.sessions = withStartedChats(collected);
     appState.sessionsNextOffset = nextOffset;
     appState.sessionsLoadingMore = false;
     renderSessionSidebar();
@@ -1549,13 +1595,16 @@ async function handleSendMessage(event) {
   };
   const sendContext = {
     targetSessionId,
+    replayEpoch: appState.replayEpoch,
     bufferedBySession: new Map(),
     priorMessageIds,
     message: optimisticMsg,
     completed: false,
+    refreshQueued: false,
   };
   appState.pendingSend = sendContext;
-  appState.messages.push(optimisticMsg);
+  const { messages } = appState;
+  messages.push(optimisticMsg);
   if (inputEl) {
     inputEl.value = "";
     // Send turns off until the gateway answers, which would drop its focus.
@@ -1576,9 +1625,25 @@ async function handleSendMessage(event) {
       throw new Error(UNCONFIRMED);
     }
     optimisticMsg.id = `user-${ack.submission_id}`;
+    const buffered = sendContext.bufferedBySession.get(ack.session_id) || [];
+    const finishedBeforeAck =
+      ack.status === "terminal" ||
+      sendContext.completed ||
+      buffered.some(
+        (event) =>
+          event.kind === "message_complete" &&
+          !sendContext.priorMessageIds.has(event.message_id),
+      );
+    if (
+      !finishedBeforeAck &&
+      appState.gatewayConnected &&
+      sendContext.replayEpoch === appState.replayEpoch
+    ) {
+      listStartedChat(ack.session_id, messages);
+      renderSessionSidebar();
+    }
     if (claimPendingSend(sendContext)) {
       appState.activeSessionId = ack.session_id;
-      const buffered = sendContext.bufferedBySession.get(ack.session_id) || [];
       for (const bufferedEvent of buffered) {
         if (
           bufferedEvent.kind === "message_complete" &&
@@ -1604,6 +1669,7 @@ async function handleSendMessage(event) {
     }
     void refreshSessions();
   } catch (err) {
+    if (sendContext.refreshQueued) void refreshSessions();
     // Whilst another chat opens, the message box already belongs to that chat.
     const here = claimPendingSend(sendContext) && !openingChat();
     // The page may hear of the failed send before it hears that the connection closed.
@@ -1705,7 +1771,10 @@ function applyConnectOutcome(outcome) {
   // An older chat is not among the newest ones, so keep its name.
   const open = stay ? appState.sessions.filter(({ id }) => id === openId) : [];
   const newest = Array.isArray(outcome.sessions) ? outcome.sessions : [];
-  appState.sessions = mergeSessionsDeduplicated(newest, open);
+  const nextEpoch = outcome.replay_epoch ?? "";
+  if (!nextEpoch || nextEpoch !== appState.replayEpoch) appState.startedChats = [];
+  appState.replayEpoch = nextEpoch;
+  appState.sessions = mergeSessionsDeduplicated(withStartedChats(newest), open);
   appState.sessionsShown = SESSION_PAGE_SIZE;
   appState.sessionsNextOffset = normalizeNextOffset(outcome.next_offset);
   if (!stay) {
@@ -2083,6 +2152,16 @@ function updateAboutCard(info) {
   document.getElementById("about-release").hidden = false;
 }
 
+function aboutMottoForBuffer(buffer) {
+  if (buffer.endsWith(MOTTO_TRIGGER)) {
+    return appState.motto;
+  }
+  if (buffer.endsWith(REBELLIO_TRIGGER)) {
+    return REBELLIO_MOTTO;
+  }
+  return "";
+}
+
 function handleGlobalKeydown(event) {
   // The page also receives the Escape that closes a window.
   if (document.querySelector("dialog[open]")) return;
@@ -2109,12 +2188,13 @@ function handleGlobalKeydown(event) {
     !event.altKey
   ) {
     appState.mottoBuffer = (appState.mottoBuffer + event.key.toLowerCase()).slice(
-      -MOTTO_TRIGGER.length
+      -MOTTO_BUFFER_MAX
     );
-    if (appState.mottoBuffer === MOTTO_TRIGGER && appState.motto) {
+    const motto = aboutMottoForBuffer(appState.mottoBuffer);
+    if (motto) {
       const mottoEl = document.getElementById("about-motto");
       if (mottoEl) {
-        mottoEl.textContent = appState.motto;
+        mottoEl.textContent = motto;
         mottoEl.hidden = false;
       }
     }

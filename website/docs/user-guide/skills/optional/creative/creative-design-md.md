@@ -2,6 +2,7 @@
 title: "Design Md — Author, lint, diff, and export DESIGN"
 sidebar_label: "Design Md"
 description: "Author, lint, diff, and export DESIGN"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
@@ -12,7 +13,7 @@ Author, lint, diff, and export DESIGN.md files (Google's open-source format for 
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/creative/design-md` |
 | Path | `optional-skills/creative/design-md` |
@@ -29,7 +30,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# DESIGN.md
+## DESIGN.md
 
 `DESIGN.md` is an open format from Google (`google-labs-code/design.md`) that
 combines machine-readable design tokens with human-readable guidance in one

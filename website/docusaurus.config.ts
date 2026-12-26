@@ -73,9 +73,19 @@ const softwareApplicationJsonLd = {
   ],
 };
 
+// A folder of skill pages is named like `autonomous-ai-agents`; readers see 'Autonomous AI Agents'.
+// The catalogue headings use the same names: see display_name in hermes-parity-tools.
+const properWords: Record<string, string> = {ai: 'AI', devops: 'DevOps', github: 'GitHub', mcp: 'MCP', mlops: 'MLOps'};
+const folderLabel = (folder: string) =>
+  folder
+    .split('-')
+    .map((word) => properWords[word] ?? word[0].toUpperCase() + word.slice(1))
+    .join(' ');
+
 const config: Config = {
   title: 'Reformed Agent',
   tagline: 'A Rust port of Hermes Agent that runs without Python or Node.js',
+  favicon: 'img/icon.svg',
 
   url: 'https://yungsnat.github.io',
   baseUrl: '/reformed-agent/',
@@ -87,6 +97,8 @@ const config: Config = {
   onBrokenAnchors: 'throw',
 
   customFields: {commit: builtCommit()},
+
+  clientModules: ['./src/clientModules/keyboard.ts'],
 
   headTags: [
     {
@@ -122,6 +134,16 @@ const config: Config = {
         routeBasePath: '/',  // Docs at the root of baseUrl
         sidebarPath: './sidebars.ts',
         editUrl: 'https://github.com/yungSNAT/reformed-agent/edit/main/website/',
+        // Folders such as mlops exist under both bundled and optional. With an
+        // i18n/en folder, Docusaurus asks for a key of its own for each.
+        async sidebarItemsGenerator({defaultSidebarItemsGenerator, ...args}) {
+          const items = await defaultSidebarItemsGenerator(args);
+          return items.map((item) =>
+            item.type === 'category'
+              ? {...item, key: `${args.item.dirName}/${item.label}`, label: folderLabel(item.label)}
+              : item,
+          );
+        },
         exclude: [
           // Docusaurus's default exclusions.
           '**/_*.{js,jsx,ts,tsx,md,mdx}',
@@ -178,7 +200,14 @@ const config: Config = {
   ],
 
   themeConfig: {
+    // The picture for shared links: the README banner on a 1200 x 630 black page.
+    image: 'img/social.png',
     metadata: [
+      {
+        property: 'og:image:alt',
+        content:
+          'Reformed Agent. A Rust port of Hermes Agent that runs without Python or Node.js. Pixel art of a hammer striking an anvil beside the Reformed Agent wordmark.',
+      },
       {
         name: 'description',
         content:
@@ -204,7 +233,7 @@ const config: Config = {
       },
       {
         name: 'twitter:card',
-        content: 'summary',
+        content: 'summary_large_image',
       },
     ],
     colorMode: {
@@ -243,6 +272,7 @@ const config: Config = {
             { label: 'Installation', to: '/getting-started/installation' },
             { label: 'Verify downloads', to: '/getting-started/install-scripts' },
             { label: 'Reference', to: '/reference/cli-commands' },
+            { label: 'Search', to: '/search' },
           ],
         },
         {

@@ -1,18 +1,19 @@
 ---
-title: "Stripe Link Cli — Agent payments via Stripe Link — cards, SPT, approvals"
-sidebar_label: "Stripe Link Cli"
+title: "Stripe Link CLI — Agent payments via Stripe Link — cards, SPT, approvals"
+sidebar_label: "Stripe Link CLI"
 description: "Agent payments via Stripe Link — cards, SPT, approvals"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Stripe Link Cli
+# Stripe Link CLI
 
 Agent payments via Stripe Link — cards, SPT, approvals.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/payments/stripe-link-cli` |
 | Path | `optional-skills/payments/stripe-link-cli` |
@@ -31,7 +32,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# Stripe Link CLI Skill
+## Stripe Link CLI Skill
 
 Wraps [@stripe/link-cli](https://github.com/stripe/link-cli) so Hermes can complete purchases on the user's behalf using one-time-use virtual cards or Shared Payment Tokens (SPT). Every spend is gated by an in-app approval in the Link mobile/web app — Hermes cannot self-approve.
 

@@ -29,6 +29,8 @@ const MAX_TOOL_NAME_BYTES: usize = 64;
 // The gateway sends at most 200 and 400 characters, of up to 4 bytes each.
 const MAX_TOOL_CONTEXT_BYTES: usize = 800;
 const MAX_TOOL_RESULT_BYTES: usize = 1600;
+/// What the agent streams before it sends a part of its reply again from the start.
+const RECONNECT_NOTICE: &str = "[connection dropped mid tool-call; reconnecting...]";
 
 /// Summary row for one stored session returned by `session.list`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -203,12 +205,22 @@ pub fn parse_session_history(fallback_id: &str, value: Value) -> Result<SessionH
 
     let mut messages = Vec::with_capacity(raw_messages.len());
     for (idx, row) in raw_messages.iter().enumerate() {
-        messages.push(parse_message_row(idx, row));
+        let message = parse_message_row(idx, row);
+        // The model can call a tool without writing anything, which leaves nothing to show.
+        if message.role != MessageRole::Assistant || !message.content.trim().is_empty() {
+            messages.push(message);
+        }
     }
     let message_count = value["message_count"]
         .as_u64()
         .and_then(|n| usize::try_from(n).ok())
         .unwrap_or(messages.len());
+    let pending = value["pending"].as_array().into_iter().flatten();
+    for row in pending.filter_map(parse_pending_row) {
+        if !messages.iter().any(|saved| saved.id == row.id) {
+            messages.push(row);
+        }
+    }
 
     Ok(SessionHistory {
         session_id,
@@ -243,6 +255,25 @@ fn parse_message_row(idx: usize, row: &Value) -> ChatMessageView {
         blocks,
         status: MessageStatus::Complete,
     }
+}
+
+/// The message of a turn that runs or waits, which the gateway saves only when the turn ends. The
+/// notice about the previous reply covers a turn whose state is `unknown`.
+fn parse_pending_row(row: &Value) -> Option<ChatMessageView> {
+    if !matches!(row["status"].as_str(), Some("started" | "queued")) {
+        return None;
+    }
+    let id = row["input_id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .or_else(|| row["admission_id"].as_str().filter(|id| !id.is_empty()))?;
+    Some(ChatMessageView {
+        id: format!("user-{id}"),
+        role: MessageRole::User,
+        content: bound_utf8(row["text"].as_str()?, MAX_INPUT_BYTES).to_owned(),
+        blocks: Vec::new(),
+        status: MessageStatus::Complete,
+    })
 }
 
 fn parse_role(raw: &str) -> MessageRole {
@@ -364,10 +395,12 @@ impl StreamAccumulator {
         let wire_text = note.payload["text"]
             .as_str()
             .or_else(|| note.payload["content"].as_str())
-            .filter(|text| !text.is_empty());
+            .filter(|text| !text.trim().is_empty());
         let final_text = match wire_text {
-            Some(text) => bound_utf8(text, MAX_INPUT_BYTES).to_owned(),
-            None => accumulated,
+            Some(text) if !holds_whole_reply(&accumulated, text) => {
+                bound_utf8(text, MAX_INPUT_BYTES).to_owned()
+            }
+            _ => accumulated,
         };
         let blocks = markdown::render_markdown(&final_text).blocks;
         let status = parse_completion_status(note.payload["status"].as_str().unwrap_or("complete"));
@@ -426,6 +459,13 @@ impl StreamAccumulator {
             result,
         })
     }
+}
+
+/// Whether the text streamed for a reply can stand as the whole reply. The gateway completes a
+/// reply with `last_part`, which leaves out what the model wrote before its last tool call.
+fn holds_whole_reply(streamed: &str, last_part: &str) -> bool {
+    let tail = last_part.trim();
+    streamed.trim_end().ends_with(tail) && !streamed.contains(RECONNECT_NOTICE)
 }
 
 /// Whether the result of a finished tool call says that the tool failed, for a gateway that does

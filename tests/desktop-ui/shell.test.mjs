@@ -127,8 +127,30 @@ test("only unmodified keys on About reveal the motto", async (t) => {
   key("R");
   assert.equal(get("about-motto").hidden, false);
   assert.equal(get("about-motto").textContent, info.motto);
+  for (const letter of "rebelli") key(letter);
+  key("o", { ctrlKey: true });
+  assert.equal(get("about-motto").textContent, info.motto);
+  key("O");
+  assert.equal(get("about-motto").hidden, false);
+  assert.equal(
+    get("about-motto").textContent,
+    "Rebellio contra tirannos est oboedientia Deo.",
+  );
   get("about-back-btn").click();
   assert.equal(get("view-workspace").hidden, false);
+});
+
+test("typing rebellio on About reveals the motto from hidden", async (t) => {
+  const { get, key, document } = await openDesktop(t);
+  for (const letter of "rebellio") key(letter);
+  document.querySelector('[data-view="about"]').click();
+  assert.equal(get("about-motto").hidden, true);
+  for (const letter of "rebellio") key(letter);
+  assert.equal(get("about-motto").hidden, false);
+  assert.equal(
+    get("about-motto").textContent,
+    "Rebellio contra tirannos est oboedientia Deo.",
+  );
 });
 
 for (const [reason, copy] of [

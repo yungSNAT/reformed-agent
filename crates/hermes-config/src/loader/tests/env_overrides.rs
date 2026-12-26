@@ -18,6 +18,21 @@ fn sanitize_env_lines_preserves_unrecognised_lines() {
 }
 
 #[test]
+fn sanitize_env_lines_keeps_quoted_values_intact_and_splits_after_closing_quote() {
+    let quoted_double = "API_TOKEN=\"value with EMBED_KEY=1 inside\"\n";
+    assert_eq!(sanitize_env_lines(quoted_double), quoted_double);
+
+    let quoted_single = "API_TOKEN='value with EMBED_KEY=1 inside'\n";
+    assert_eq!(sanitize_env_lines(quoted_single), quoted_single);
+
+    let concatenated = "FIRST_TOKEN=\"abc\"SECOND_TOKEN='def'\n";
+    assert_eq!(
+        sanitize_env_lines(concatenated),
+        "FIRST_TOKEN=\"abc\"\nSECOND_TOKEN='def'\n"
+    );
+}
+
+#[test]
 fn load_dotenv_file_sanitizes_home_env_before_loading() {
     use tempfile::tempdir;
 
@@ -536,14 +551,42 @@ fn an_unknown_terminal_backend_in_the_environment_stops_loading() {
 fn a_config_file_naming_a_backend_that_cannot_load_stops_loading() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     for (file, text, name) in [
-        ("config.yaml", "terminal:\n  backend: vercel_sandbox\n", "vercel_sandbox"),
+        (
+            "config.yaml",
+            "terminal:\n  backend: vercel_sandbox\n",
+            "vercel_sandbox",
+        ),
         ("config.yaml", "terminal:\n  backend: Docker\n", "Docker"),
-        ("config.yaml", "terminal:\n  backend: apptainer\n", "apptainer"),
-        ("config.yaml", "terminal:\n  env_type: vercel_sandbox\n", "vercel_sandbox"),
-        ("config.yaml", "terminal:\n  backend: docker\n  timeout: soon\n", "docker"),
-        ("config.yaml", "terminal:\n  backend: docker\nx: 1\nx: 2\n", "docker"),
-        ("cli-config.yaml", "terminal:\n  backend: vercel_sandbox\n", "vercel_sandbox"),
-        ("gateway.json", r#"{"terminal": {"backend": "vercel_sandbox"}}"#, "vercel_sandbox"),
+        (
+            "config.yaml",
+            "terminal:\n  backend: apptainer\n",
+            "apptainer",
+        ),
+        (
+            "config.yaml",
+            "terminal:\n  env_type: vercel_sandbox\n",
+            "vercel_sandbox",
+        ),
+        (
+            "config.yaml",
+            "terminal:\n  backend: docker\n  timeout: soon\n",
+            "docker",
+        ),
+        (
+            "config.yaml",
+            "terminal:\n  backend: docker\nx: 1\nx: 2\n",
+            "docker",
+        ),
+        (
+            "cli-config.yaml",
+            "terminal:\n  backend: vercel_sandbox\n",
+            "vercel_sandbox",
+        ),
+        (
+            "gateway.json",
+            r#"{"terminal": {"backend": "vercel_sandbox"}}"#,
+            "vercel_sandbox",
+        ),
     ] {
         clear_managed_scope_test_env();
         clear_terminal_env_bridge_vars();
@@ -647,7 +690,10 @@ fn a_variable_that_chooses_what_a_launch_runs_is_never_written() {
         "HERMES_MATRIX_DECRYPT_FFI_ARGS",
     ] {
         assert!(!env_name_writable_on(name, false), "{name}");
-        assert!(!env_name_writable_on(&name.to_ascii_lowercase(), true), "{name}");
+        assert!(
+            !env_name_writable_on(&name.to_ascii_lowercase(), true),
+            "{name}"
+        );
     }
 }
 
@@ -708,8 +754,7 @@ fn dotenv_files_never_set_or_change_the_recorded_plugins_switch() {
             assert!(
                 !values
                     .keys()
-                    .any(|name| name.eq_ignore_ascii_case(key) && cfg!(windows)
-                        || name == key),
+                    .any(|name| name.eq_ignore_ascii_case(key) && cfg!(windows) || name == key),
                 "{spelling}: {values:?}"
             );
         }
@@ -723,12 +768,87 @@ fn dotenv_files_never_set_or_change_the_recorded_plugins_switch() {
 }
 
 #[test]
+fn an_env_file_saved_by_windows_powershell_keeps_every_key() {
+    let _guard = ENV_LOCK.lock().expect("env lock poisoned");
+    let text = "SAMPLE_FIRST=1\r\nSAMPLE_SECOND=zwei \u{e4}\r\n";
+    let utf16 = |mark: u16, bytes: fn(u16) -> [u8; 2]| -> Vec<u8> {
+        std::iter::once(mark)
+            .chain(text.encode_utf16())
+            .flat_map(bytes)
+            .collect()
+    };
+    let expected = [("SAMPLE_FIRST", "1"), ("SAMPLE_SECOND", "zwei \u{e4}")];
+    for saved in [
+        text.as_bytes().to_vec(),
+        format!("\u{feff}{text}").into_bytes(),
+        utf16(0xfeff, u16::to_le_bytes),
+        utf16(0xfeff, u16::to_be_bytes),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let env = home.path().join(".env");
+
+        // Changing one key keeps the others.
+        std::fs::write(&env, &saved).unwrap();
+        assert!(set_env_file_value(&env, "SAMPLE_FIRST", Some("2")).unwrap());
+        assert_eq!(
+            std::fs::read_to_string(&env).unwrap(),
+            "SAMPLE_FIRST=2\nSAMPLE_SECOND=zwei \u{e4}\n"
+        );
+
+        // Reading saves the file as UTF-8, for readers that know nothing else.
+        std::fs::write(&env, &saved).unwrap();
+        let values = dotenv_values_in(home.path());
+        assert_eq!(
+            std::fs::read_to_string(&env).unwrap(),
+            "SAMPLE_FIRST=1\nSAMPLE_SECOND=zwei \u{e4}\n"
+        );
+
+        std::fs::write(&env, &saved).unwrap();
+        load_dotenv_file(&env);
+        for (key, value) in expected {
+            assert_eq!(values.get(key).map(String::as_str), Some(value));
+            assert_eq!(std::env::var(key).as_deref(), Ok(value));
+            // SAFETY: test process serialises env mutation via ENV_LOCK.
+            unsafe { std::env::remove_var(key) };
+        }
+    }
+}
+
+#[test]
+fn an_env_file_that_is_not_text_is_left_alone() {
+    let _guard = ENV_LOCK.lock().expect("env lock poisoned");
+    for saved in [
+        &b"SAMPLE_BAD=\xff\n"[..],
+        &b"SAMPLE_BAD=\0\n"[..],
+        &b"\xff\xfe\0\0"[..],
+        &b"\xff\xfeS\0A"[..],
+        &b"\xff\xfe\0\xd8"[..],
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let env = home.path().join(".env");
+        std::fs::write(&env, saved).unwrap();
+        assert!(dotenv_values_in(home.path()).is_empty());
+        assert!(load_dotenv_file(&env).is_empty());
+        assert!(!should_report_unreadable_env_path(&env));
+        let fresh = home.path().join(".env.other");
+        assert!(should_report_unreadable_env_path(&fresh));
+        assert!(!should_report_unreadable_env_path(&fresh));
+        let error = set_env_file_value(&env, "SAMPLE_BAD", Some("1")).unwrap_err();
+        assert!(error.to_string().contains("save it as UTF-8"), "{error}");
+        assert_eq!(std::fs::read(&env).unwrap(), saved);
+    }
+}
+
+#[test]
 fn load_config_keeping_env_reads_the_home_without_loading_its_env_file() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let home = tempfile::tempdir().expect("home tempdir");
     std::fs::write(home.path().join(".env"), "KEEPING_ENV_TEST_KEY=from-file\n").expect("env");
-    std::fs::write(home.path().join("config.yaml"), "model:\n  default: kept-model\n")
-        .expect("config");
+    std::fs::write(
+        home.path().join("config.yaml"),
+        "model:\n  default: kept-model\n",
+    )
+    .expect("config");
     set_test_env("KEEPING_ENV_TEST_KEY", "from-host");
 
     let config = load_config_keeping_env(Some(home.path().to_str().unwrap())).expect("config");

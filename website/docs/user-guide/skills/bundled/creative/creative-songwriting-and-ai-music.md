@@ -1,18 +1,19 @@
 ---
-title: "Songwriting And Ai Music — Songwriting craft and Suno AI music prompts"
-sidebar_label: "Songwriting And Ai Music"
+title: "Songwriting And AI Music — Songwriting craft and Suno AI music prompts"
+sidebar_label: "Songwriting And AI Music"
 description: "Songwriting craft and Suno AI music prompts"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Songwriting And Ai Music
+# Songwriting And AI Music
 
 Songwriting craft and Suno AI music prompts.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/creative/songwriting-and-ai-music` |
@@ -26,7 +27,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# Songwriting & AI Music Generation
+## Songwriting & AI Music Generation
 
 Everything here is a GUIDELINE, not a rule. Art breaks rules on purpose.
 Use what serves the song. Ignore what doesn't.

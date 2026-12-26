@@ -182,14 +182,11 @@ impl TuiState {
 
     fn apply_editor_input(&mut self, key: KeyEvent) {
         use crossterm::event::{KeyCode, KeyModifiers};
+        if let Some(ch) = typed_char(&key) {
+            self.insert_char_at_cursor(ch);
+            return;
+        }
         match key.code {
-            KeyCode::Char(ch)
-                if !key.modifiers.intersects(
-                    KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER,
-                ) =>
-            {
-                self.insert_char_at_cursor(ch);
-            }
             KeyCode::Backspace => self.delete_before_cursor(),
             KeyCode::Delete => self.delete_after_cursor(),
             KeyCode::Left => self.move_cursor_left(),
