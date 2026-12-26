@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 import type { PanelSection } from '../types.js'
 
 export const SETUP_REQUIRED_TITLE = 'Setup Required'

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[test]
 fn pairing_approval_revocation_and_pending_cleanup_persist() {
     let root = tempfile::tempdir().unwrap();

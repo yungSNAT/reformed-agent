@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Pluggable data source for the session insights engine.
 //!
 //! Production code wires this to a SQLite-backed [`SessionDataSource`];

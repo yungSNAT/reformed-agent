@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Local mode, as upstream Hermes Desktop v0.23.2 uses it (apps/desktop/electron/local-gateway.ts):
 //! `hermes gateway ensure --json` finds the runtime through `<home>/gateway.sock`'s `identify`,
 //! the desktop mints a one-use ticket there with `session-ticket`, then dials

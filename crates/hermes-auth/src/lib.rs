@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Unified auth module: PKCE helpers, token store, and refresh manager.
 
 #![cfg_attr(

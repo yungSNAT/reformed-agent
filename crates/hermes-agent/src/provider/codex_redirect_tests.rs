@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::redirect_test_helpers::{
     assert_chain_refused, assert_cross_port_completion_and_stream, assert_guard_err,
     assert_host_and_scheme_refused, codex_ok_body, codex_sse_body, mount_any_ok, mount_ok_and_sse,

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Check freshness and source floors of `website/static/api/skills-index.json`.
 //! Port of `scripts/check-skills-index-freshness.mjs`.
 

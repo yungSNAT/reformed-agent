@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Skill write provenance tracking.
 //!
 //! Python upstream uses a `ContextVar`; Rust keeps the same nested-scope

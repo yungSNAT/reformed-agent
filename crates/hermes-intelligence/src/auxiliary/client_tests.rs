@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 // Additional routing override tests for `super::AuxiliaryClient`.
 
 use super::*;

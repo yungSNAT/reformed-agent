@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Golden parity harness for CLI command surface and key TUI flow contracts.
 
 use std::collections::{BTreeMap, BTreeSet};

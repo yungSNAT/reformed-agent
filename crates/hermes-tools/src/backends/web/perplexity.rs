@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Direct Perplexity Search API backend.
 use async_trait::async_trait;
 use hermes_core::ToolError;

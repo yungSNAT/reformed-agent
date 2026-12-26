@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! A terminal backend chosen in `config.yaml`, not only through the
 //! environment, turns the stale-write guard off: its files are not on this
 //! machine. Its own binary, as loading the config sets process environment.

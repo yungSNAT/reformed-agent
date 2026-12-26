@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Exclusive profile configuration lock and atomic monotonic generation counter.
 
 use std::fs::{self, File};

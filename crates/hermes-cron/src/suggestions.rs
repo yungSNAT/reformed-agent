@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Consent-first suggested cron jobs.
 //!
 //! Suggestions are ready-to-run cron job specs that become real jobs only when

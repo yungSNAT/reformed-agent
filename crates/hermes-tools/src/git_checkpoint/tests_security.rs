@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Security regression tests for `git_checkpoint` hardening (`ra-t3c-09-r4`).
 
 use std::path::PathBuf;

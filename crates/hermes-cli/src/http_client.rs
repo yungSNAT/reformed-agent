@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! HTTP client helpers shared by the Skills Hub commands and the ContextLattice
 //! status probe.
 

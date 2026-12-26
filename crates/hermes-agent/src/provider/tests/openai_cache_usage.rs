@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 fn openai_reply_with_usage(usage: Value) -> Value {
     serde_json::json!({
         "choices": [{"message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],

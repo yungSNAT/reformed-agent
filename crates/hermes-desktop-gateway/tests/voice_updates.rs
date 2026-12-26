@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Voice and updates, as Hermes Desktop v0.23.2 asks for them at start-up: `wake.status` on the
 //! socket, `GET /api/audio/voice-live/status` and `GET /api/hermes/update/check`. This gateway
 //! serves no wake word, voice chat or self-update. The wake word and the update check answer with

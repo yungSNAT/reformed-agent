@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Shared hardened blocking HTTP transport, base URL validation, client
 //! pooling, credential redaction, and bounded response reading for memory
 //! provider plugins.

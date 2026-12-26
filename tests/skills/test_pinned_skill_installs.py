@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """Skill setup scripts install pinned, hash-checked packages.
 
 Each test runs a setup script with a PATH that holds only the system tools it

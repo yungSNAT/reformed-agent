@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Text a plugin or the environment supplies is never taken as a command or
 //! as a switch that is off.
 

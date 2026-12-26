@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `x_search`: read-only search of public X posts through the `x_search` tool
 //! of xAI's Responses API (upstream `plugins/web/xai/x_search.py`).
 //!

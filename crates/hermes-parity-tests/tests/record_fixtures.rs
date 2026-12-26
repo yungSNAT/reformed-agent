@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The recorder prints what the Python recorder it replaced (`scripts/record_fixtures.py`)
 //! printed on the same inputs, byte for byte; the goldens under
 //! `tests/fixtures/record_fixtures/` were captured from that script.

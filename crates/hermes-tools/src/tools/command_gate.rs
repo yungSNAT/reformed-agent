@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The approval step for text the model gives a shell or an interpreter: a `terminal` command and
 //! its stdin, and `process` input.
 

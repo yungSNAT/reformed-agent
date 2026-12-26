@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Tests for the home a snapshot command resolves and for what a restore checks first.
 
 use super::state_tests::state_of;

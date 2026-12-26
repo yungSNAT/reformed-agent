@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """Durable local state for the Teams pipeline plugin."""
 
 from __future__ import annotations

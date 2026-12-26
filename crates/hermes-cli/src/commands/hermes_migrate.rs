@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `migrate`: move a Hermes Agent home into a Reformed home.
 //!
 //! A dry run unless `--apply`. The Hermes home is only read: links and special

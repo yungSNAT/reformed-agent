@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Credential pool for managing multiple API keys.
 //!
 //! Supports round-robin key selection with rate-limit-aware skipping.

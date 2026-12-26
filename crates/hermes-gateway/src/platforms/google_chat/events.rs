@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Google Chat HTTP callback and Cloud Pub/Sub event parsing.
 
 use base64::engine::general_purpose::STANDARD;

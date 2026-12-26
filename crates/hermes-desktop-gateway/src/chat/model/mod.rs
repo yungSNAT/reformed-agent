@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The model picker's methods and a session's model switch, as upstream's tui_gateway answers
 //! them (`methods_complete.py` for `model.options`, `model.save_key` and `model.disconnect`;
 //! `methods_tools.py` for `reload.env`; `methods_config_set.py` and `model_switch.py` for

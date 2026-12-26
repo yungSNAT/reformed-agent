@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Structured credential-field redaction for JSON/repr objects, uppercase
 //! environment assignments, password assignments, and lowercase YAML/TOML/INI
 //! configuration lines.

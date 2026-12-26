@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 /// Render the message history area.
 fn role_visuals(
     role: hermes_core::MessageRole,

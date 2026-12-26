@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Tool Registry (Requirement 4)
 //!
 //! Central registry for all tool definitions and handlers. Supports:

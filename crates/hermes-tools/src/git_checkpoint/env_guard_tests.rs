@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Cross-platform environment scrubbing tests for checkpoint subprocesses.
 
 use std::ffi::{OsStr, OsString};

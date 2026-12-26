@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 /// Stack size for the thread that runs the async runtime's main future.
 ///
 /// Windows gives the main thread 1 MiB of stack; Linux and macOS give it 8 MiB.

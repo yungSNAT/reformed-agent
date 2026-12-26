@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 export const shortCwd = (cwd: string, max = 28) => {
   const h = process.env.HOME
   const p = h && cwd.startsWith(h) ? `~${cwd.slice(h.length)}` : cwd

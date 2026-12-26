@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 import { useCallback, useContext, useLayoutEffect, useRef } from 'react'
 
 import CursorDeclarationContext from '../components/CursorDeclarationContext.js'

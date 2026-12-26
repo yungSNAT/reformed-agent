@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! MCP Client (Requirement 14.1-14.3)
 //!
 //! Connects to external MCP servers, discovers their tools, and

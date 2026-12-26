@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Read-only scoped memory search and confirmed-delivery freshness tracking.
 //!
 //! Passive reads (`scoped_search`, `scoped_trace`) and failed delivery attempts

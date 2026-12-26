@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::{
     cache_mcp_image_block, is_stale_transport_error, mcp_call_timeout_duration,
     mcp_input_schema_to_json_schema, mcp_keepalive_interval_duration, validate_mcp_server_config,
