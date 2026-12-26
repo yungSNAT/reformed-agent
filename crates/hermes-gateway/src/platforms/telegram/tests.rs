@@ -351,7 +351,7 @@ async fn a_long_edit_is_shortened_before_it_is_formatted() {
         .await
         .expect("edited");
     let bodies = request_bodies(&server).await;
-    assert_eq!(bodies[0]["text"], "\\.".repeat(MAX_MESSAGE_LENGTH));
+    assert_eq!(bodies[0]["text"], "\\.".repeat(MAX_MESSAGE_LENGTH / 2));
 }
 
 #[tokio::test]

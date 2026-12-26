@@ -305,7 +305,7 @@ impl TelegramAdapter {
         Some(&text[start..end])
     }
 
-    fn bot_mention_spans(text: &str, bot_username: &str) -> Vec<(usize, usize)> {
+    pub(in super::super) fn bot_mention_spans(text: &str, bot_username: &str) -> Vec<(usize, usize)> {
         let Some(clean) = Self::clean_bot_username(bot_username) else {
             return Vec::new();
         };

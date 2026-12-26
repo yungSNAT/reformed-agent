@@ -60,21 +60,14 @@ pub(crate) fn split_telegram_markdown_v2(text: &str, max_utf16: usize) -> Vec<St
             out.push(chunk);
             continue;
         }
-        let half_chars = (char_count / 2).max(1);
+        let half_chars = char_count / 2;
         let parts = crate::markdown_split::split_markdown(&chunk, half_chars);
-        let strictly_smaller =
-            parts.len() > 1 && parts.iter().all(|part| part.chars().count() < char_count);
-        if strictly_smaller {
-            for part in parts.into_iter().rev() {
-                queue.push_front(part);
-            }
-        } else {
-            let split_at = chunk
-                .char_indices()
-                .nth(half_chars)
-                .map_or(chunk.len(), |(idx, _)| idx);
-            queue.push_front(chunk[split_at..].to_string());
-            queue.push_front(chunk[..split_at].to_string());
+        assert!(
+            parts.iter().all(|part| part.chars().count() < char_count),
+            "split_markdown must strictly shrink chunk"
+        );
+        for part in parts.into_iter().rev() {
+            queue.push_front(part);
         }
     }
     out
