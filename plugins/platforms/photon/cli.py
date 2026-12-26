@@ -77,7 +77,7 @@ def dispatch(args: argparse.Namespace) -> int:
     if sub == "status":
         return _cmd_status(args)
     if sub == "install-sidecar":
-        return _cmd_install_sidecar(args)
+        return _install_sidecar()
     print(f"unknown subcommand: {sub}", file=sys.stderr)
     return 2
 
@@ -320,10 +320,6 @@ def _refresh_status_numbers() -> None:
         photon_auth.refresh_user_numbers(spectrum_id, project_secret)
     except Exception as e:
         print(f"      (could not refresh Photon user numbers: {e})", file=sys.stderr)
-
-
-def _cmd_install_sidecar(_args: argparse.Namespace) -> int:
-    return _install_sidecar()
 
 
 def _install_sidecar() -> int:
