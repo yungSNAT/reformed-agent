@@ -108,7 +108,8 @@ fn drain_retries_pending_rows_in_order() {
     enqueue_retaindb_turn(&st.queue_db_path, &json!({"session_id": "b"})).expect("id2");
     drain_retaindb_queue(&st);
     assert!(recv(&rx).contains("\"session_id\":\"a\""));
-    assert_eq!(pending_retaindb_rows(&st.queue_db_path).unwrap().len(), 2);
+    let pending = pending_retaindb_rows(&st.queue_db_path).expect("pending rows");
+    assert_eq!(pending.len(), 2);
     drain_retaindb_queue(&st);
     assert!(recv(&rx).contains("\"session_id\":\"a\""));
     assert!(recv(&rx).contains("\"session_id\":\"b\""));
