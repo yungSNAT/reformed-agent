@@ -296,7 +296,7 @@ fn env_text_with(
     key: &str,
     value: Option<&str>,
 ) -> Result<(String, bool), ConfigError> {
-    let original = match std::fs::read_to_string(path) {
+    let original = match read_env_text(path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(io_to_config_error(e)),
@@ -512,7 +512,7 @@ pub fn set_env_file_value(
 /// home file is sanitised first, as at start-up; the project file is never rewritten.
 pub fn dotenv_values_in(home: &Path) -> std::collections::BTreeMap<String, String> {
     fn read(path: &Path, values: &mut std::collections::BTreeMap<String, String>) {
-        let Ok(contents) = std::fs::read_to_string(path) else {
+        let Ok(contents) = read_env_text(path) else {
             return;
         };
         for (key, value) in dotenv_assignments(&contents) {
