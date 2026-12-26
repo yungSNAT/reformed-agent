@@ -198,10 +198,7 @@ impl Gateway {
         });
         let slash_command = match slash_command {
             Some((text, result @ GatewayCommandResult::ResetSession(_)))
-                if !self
-                    .config
-                    .quick_commands
-                    .contains_key(&Self::quick_command_key(&text)) =>
+                if !self.handles_quick_command_directly(&text) =>
             {
                 // An explicit reset is its own session transition. Running
                 // policy admission first can discard the same session twice.
@@ -536,6 +533,17 @@ impl Gateway {
         Some(Self::normalize_slash_command_text(&format!(
             "/{target} {args}"
         )))
+    }
+
+    pub(super) fn handles_quick_command_directly(&self, input: &str) -> bool {
+        let (cmd, _) = Self::split_slash_command(input);
+        self.config
+            .quick_commands
+            .get(&Self::quick_command_key(&cmd))
+            .is_some_and(|quick| {
+                !quick.kind.trim().eq_ignore_ascii_case("alias")
+                    || Self::normalized_quick_alias_target(quick.target.as_deref()).is_none()
+            })
     }
 
     pub(super) async fn resolve_quick_command(

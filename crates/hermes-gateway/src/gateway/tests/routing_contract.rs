@@ -295,6 +295,59 @@ async fn quick_aliases_run_their_target_command() {
 }
 
 #[tokio::test]
+async fn quick_alias_reset_uses_early_reset_whilst_direct_overrides_stay_handled() {
+    let make_gateway = |quick: QuickCommandConfig| {
+        let mut config = GatewayConfig::default();
+        config.quick_commands.insert("new".to_owned(), quick);
+        let sessions = Arc::new(SessionManager::new(SessionConfig::default()));
+        let mut dm_manager = DmManager::with_pair_behavior();
+        dm_manager.authorize_user("user1");
+        Gateway::new(sessions, dm_manager, config)
+    };
+
+    let alias_gw = make_gateway(QuickCommandConfig {
+        kind: "alias".into(),
+        target: Some("/new".into()),
+        ..Default::default()
+    });
+    assert!(!alias_gw.handles_quick_command_directly("/new"));
+
+    let empty_alias_gw = make_gateway(QuickCommandConfig {
+        kind: "alias".into(),
+        target: None,
+        ..Default::default()
+    });
+    assert!(empty_alias_gw.handles_quick_command_directly("/new"));
+    let empty_msgs = Arc::new(Mutex::new(Vec::new()));
+    empty_alias_gw
+        .register_adapter(
+            "test",
+            Arc::new(TestAdapter {
+                messages: empty_msgs.clone(),
+            }),
+        )
+        .await;
+    empty_alias_gw
+        .route_message(&test_incoming("/new"))
+        .await
+        .unwrap();
+    assert_eq!(
+        *empty_msgs.lock().unwrap(),
+        [(
+            "chat1".to_owned(),
+            "Quick command `new` has no target defined.".to_owned()
+        )]
+    );
+
+    let exec_gw = make_gateway(QuickCommandConfig {
+        kind: "exec".into(),
+        command: Some("echo override".into()),
+        ..Default::default()
+    });
+    assert!(exec_gw.handles_quick_command_directly("/new"));
+}
+
+#[tokio::test]
 async fn retired_names_answer_their_notice_over_quick_commands_and_hooks() {
     let cases = [
         ("reload_mcp", "`/reload-mcp` is now `/reload mcp`."),

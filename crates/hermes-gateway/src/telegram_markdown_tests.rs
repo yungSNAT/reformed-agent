@@ -241,12 +241,40 @@ fn split_telegram_markdown_v2_preserves_multibyte_messages_within_utf16_limit() 
     let emoji = "😀".repeat(2000);
     assert_eq!(split_telegram_markdown_v2(&emoji, 4096), vec![emoji]);
 
-    let bold = format!("**{}**", "a".repeat(4094));
-    assert_eq!(split_telegram_markdown_v2(&bold, 4096), vec![bold]);
+    let dots = ".".repeat(2048);
+    assert_eq!(split_telegram_markdown_v2(&dots, 4096), vec![dots]);
+
+    let bold_fits = format!("**{}**", "a".repeat(4092));
+    assert_eq!(
+        split_telegram_markdown_v2(&bold_fits, 4096),
+        vec![bold_fits]
+    );
+
+    let bold_source_over = format!("**{}**", "a".repeat(4094));
+    let bold_chunks = split_telegram_markdown_v2(&bold_source_over, 4096);
+    assert!(bold_chunks.len() >= 2);
+    for chunk in &bold_chunks {
+        assert!(chunk.encode_utf16().count() <= 4096);
+        assert!(to_telegram_markdown_v2(chunk).encode_utf16().count() <= 4096);
+    }
 
     let long_cjk = "日".repeat(5000);
     let long_chunks = split_telegram_markdown_v2(&long_cjk, 4096);
     assert_eq!(long_chunks.len(), 2);
     assert_eq!(long_chunks[0].chars().count(), 4096);
     assert_eq!(long_chunks[1].chars().count(), 904);
+}
+
+#[test]
+fn tilde_fence_allows_backticks_in_info_string_and_unmatched_brackets_stay_linear() {
+    assert_eq!(
+        to_telegram_markdown_v2("~~~text`tag\n*raw*\n~~~"),
+        "```text\\`tag\n*raw*\n```"
+    );
+    assert_eq!(
+        to_telegram_markdown_v2("```a`b\n*italic*"),
+        "\\`\\`\\`a\\`b\n_italic_"
+    );
+    let brackets = "[".repeat(4096);
+    assert_eq!(to_telegram_markdown_v2(&brackets), "\\[".repeat(4096));
 }

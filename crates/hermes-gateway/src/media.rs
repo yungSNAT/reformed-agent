@@ -630,7 +630,11 @@ impl MediaCache {
     ) -> Result<PathBuf, GatewayError> {
         self.validate_max_file_size(data.len() as u64, "inbound media payload")?;
         if self.max_size > 0 {
-            let current_size = self.calculate_cache_size().await.unwrap_or(0);
+            let mut current_size = self.calculate_cache_size().await.unwrap_or(0);
+            if current_size.saturating_add(data.len() as u64) > self.max_size {
+                let _ = self.cleanup_expired(self.ttl_seconds).await;
+                current_size = self.calculate_cache_size().await.unwrap_or(0);
+            }
             if current_size.saturating_add(data.len() as u64) > self.max_size {
                 return Err(GatewayError::ConnectionFailed(format!(
                     "Cache size limit exceeded while caching {} (current={}, incoming={}, max={})",
@@ -1139,6 +1143,54 @@ mod tests {
             .unwrap();
         assert!(invalid.is_none());
         assert!(looks_like_image(b"nonempty", "image/x-custom"));
+    }
+
+    #[tokio::test]
+    async fn cache_media_bytes_evicts_expired_entries_before_failing_capacity() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = MediaCache::new(&MediaCacheConfig {
+            cache_dir: dir.path().to_string_lossy().to_string(),
+            max_size: 8,
+            ttl_seconds: 1,
+            max_file_size: 8,
+        })
+        .unwrap();
+        let sub = dir.path().join("documents");
+        std::fs::create_dir_all(&sub).unwrap();
+        let stale = sub.join("old.pdf");
+        std::fs::write(&stale, b"1234").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&stale)
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(100))
+            .unwrap();
+
+        // Exact capacity fit keeps existing files untouched.
+        let first = cache
+            .cache_document_from_bytes(b"5678", Some("a.pdf"))
+            .await
+            .unwrap();
+        assert!(first.path.exists());
+        assert!(stale.exists());
+
+        // Exceeding capacity evicts the expired file and succeeds.
+        let second = cache
+            .cache_document_from_bytes(b"9012", Some("b.pdf"))
+            .await
+            .unwrap();
+        assert!(second.path.exists());
+        assert!(!stale.exists());
+
+        // Once only fresh entries remain at capacity, further writes are rejected.
+        let err = cache
+            .cache_document_from_bytes(b"3456", Some("c.pdf"))
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("Cache size limit exceeded"),
+            "{err}"
+        );
     }
 
     #[tokio::test]

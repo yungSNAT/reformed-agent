@@ -7,6 +7,8 @@
 //! `_` is never a mark. Chat about code is full of `snake_case` and `__init__.py`, and models write
 //! emphasis with `*`.
 
+use std::collections::HashMap;
+
 /// Characters that MarkdownV2 reserves outside code.
 const RESERVED: &str = "_*[]()~`>#+-=|{}.!\\";
 
@@ -60,11 +62,17 @@ fn utf16_prefix_byte_budget(text: &str, max_utf16: usize) -> usize {
     text.len()
 }
 
-/// Split Markdown into chunks whose MarkdownV2 rendering fits within `max_utf16`
-/// UTF-16 code units (Telegram's 4,096-unit message limit).
+#[cfg(any(feature = "telegram", test))]
+fn fits_telegram_chunk(text: &str, max_utf16: usize) -> bool {
+    text.encode_utf16().count() <= max_utf16
+        && to_telegram_markdown_v2(text).encode_utf16().count() <= max_utf16
+}
+
+/// Split Markdown into chunks whose source and MarkdownV2 rendering both fit
+/// within `max_utf16` UTF-16 code units (Telegram's 4,096-unit message limit).
 #[cfg(any(feature = "telegram", test))]
 pub(crate) fn split_telegram_markdown_v2(text: &str, max_utf16: usize) -> Vec<String> {
-    if to_telegram_markdown_v2(text).encode_utf16().count() <= max_utf16 {
+    if fits_telegram_chunk(text, max_utf16) {
         return vec![text.to_string()];
     }
     let mut out = Vec::new();
@@ -73,7 +81,7 @@ pub(crate) fn split_telegram_markdown_v2(text: &str, max_utf16: usize) -> Vec<St
         std::collections::VecDeque::from(crate::markdown_split::split_markdown(text, seed_bytes));
     while let Some(chunk) = queue.pop_front() {
         let char_count = chunk.chars().count();
-        if to_telegram_markdown_v2(&chunk).encode_utf16().count() <= max_utf16 || char_count <= 1 {
+        if fits_telegram_chunk(&chunk, max_utf16) || char_count <= 1 {
             out.push(chunk);
             continue;
         }
@@ -116,7 +124,7 @@ impl<'a> Fence<'a> {
         let mark = body.chars().next().filter(|c| matches!(c, '`' | '~'))?;
         let width = run_width(body, mark);
         let info = &body[width..];
-        (width >= 3 && !info.contains('`')).then(|| Self {
+        (width >= 3 && (mark != '`' || !info.contains('`'))).then(|| Self {
             mark,
             width,
             indent: line.len() - body.len(),
@@ -304,9 +312,14 @@ fn tokenize(text: &str, in_link: bool) -> (Vec<Token<'_>>, Vec<Run>) {
     let mut tokens = Vec::new();
     let mut runs = Vec::new();
     let mut ready = String::new();
+    let brackets = (!in_link).then(|| LinkBrackets {
+        square: match_brackets(text, '[', ']'),
+        round: match_brackets(text, '(', ')'),
+    });
     let mut rest = text;
     while let Some(c) = rest.chars().next() {
         let prev_len = rest.len();
+        let start = text.len() - prev_len;
         let image = c == '!' && rest[1..].starts_with('[');
         if let Some(escaped) = escaped_mark(rest) {
             push_escaped(&mut ready, escaped);
@@ -317,7 +330,7 @@ fn tokenize(text: &str, in_link: bool) -> (Vec<Token<'_>>, Vec<Run>) {
             ready.push('`');
             rest = &rest[len..];
         } else if let Some((label, target, len)) =
-            link(&rest[usize::from(image)..]).filter(|_| !in_link)
+            link(text, start + usize::from(image), brackets.as_ref())
         {
             tokens.push(Token::Ready(std::mem::take(&mut ready)));
             tokens.push(Token::Link { label, target });
@@ -328,13 +341,7 @@ fn tokenize(text: &str, in_link: bool) -> (Vec<Token<'_>>, Vec<Run>) {
                 let after = rest[width..].chars().next();
                 tokens.push(Token::Ready(std::mem::take(&mut ready)));
                 tokens.push(Token::Run(runs.len()));
-                runs.push(new_emphasis_run(
-                    text,
-                    text.len() - prev_len,
-                    c,
-                    width,
-                    after,
-                ));
+                runs.push(new_emphasis_run(text, start, c, width, after));
             } else {
                 for _ in 0..width {
                     push_escaped(&mut ready, c);
@@ -431,12 +438,23 @@ fn code_span(text: &str) -> Option<(&str, usize)> {
     None
 }
 
-/// The label and target of the link that `text` starts with, and the length of the whole link.
-fn link(text: &str) -> Option<(&str, &str, usize)> {
-    let inside = text.strip_prefix('[')?;
-    let label = &inside[..closing_bracket(inside, '[', ']')?];
-    let inside = inside[label.len() + 1..].strip_prefix('(')?;
-    let destination = &inside[..closing_bracket(inside, '(', ')')?];
+struct LinkBrackets {
+    square: HashMap<usize, usize>,
+    round: HashMap<usize, usize>,
+}
+
+/// The label and target of the link that starts at `start` in `text`, and its byte length.
+fn link<'a>(
+    text: &'a str,
+    start: usize,
+    brackets: Option<&LinkBrackets>,
+) -> Option<(&'a str, &'a str, usize)> {
+    let brackets = brackets?;
+    let label_end = *brackets.square.get(&start)?;
+    let dest_open = label_end + 1;
+    let dest_end = *brackets.round.get(&dest_open)?;
+    let label = &text[start + 1..label_end];
+    let destination = &text[dest_open + 1..dest_end];
     let (target, title) = destination
         .trim()
         .split_once(char::is_whitespace)
@@ -457,12 +475,13 @@ fn link(text: &str) -> Option<(&str, &str, usize)> {
     } else {
         label
     };
-    (opens && titled).then_some((shown, target, label.len() + destination.len() + 4))
+    (opens && titled).then_some((shown, target, dest_end + 1 - start))
 }
 
-/// Where the bracket that is open before `text` closes.
-fn closing_bracket(text: &str, open: char, close: char) -> Option<usize> {
-    let mut depth = 0_usize;
+/// Pair matching unescaped brackets across `text` in one linear pass.
+fn match_brackets(text: &str, open: char, close: char) -> HashMap<usize, usize> {
+    let mut stack = Vec::new();
+    let mut pairs = HashMap::new();
     let mut escaped = false;
     for (at, c) in text.char_indices() {
         if escaped {
@@ -470,15 +489,14 @@ fn closing_bracket(text: &str, open: char, close: char) -> Option<usize> {
         } else if c == '\\' {
             escaped = true;
         } else if c == open {
-            depth += 1;
+            stack.push(at);
         } else if c == close {
-            if depth == 0 {
-                return Some(at);
+            if let Some(start) = stack.pop() {
+                pairs.insert(start, at);
             }
-            depth -= 1;
         }
     }
-    None
+    pairs
 }
 
 /// How many times `text` repeats `mark` at its start.
