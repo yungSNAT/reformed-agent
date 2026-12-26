@@ -2027,10 +2027,12 @@ mod tests {
 
     /// A gateway over `home` whose model is a closed local port: a turn fails fast.
     fn chat_in(home: &std::path::Path) -> Arc<Chat> {
+        // Nothing listens there, so without the last line a turn would wait 5 minutes for it.
         std::fs::write(
             home.join("config.yaml"),
             "model:\n  default: m\n  provider: local\nproviders:\n  local:\n    \
-             api: http://127.0.0.1:9/v1\n    name: Local\n    api_mode: chat_completions\n",
+             api: http://127.0.0.1:9/v1\n    name: Local\n    api_mode: chat_completions\n\
+             agent:\n  api_max_retries: 0\n",
         )
         .unwrap();
         Arc::new(Chat::new(
