@@ -325,8 +325,8 @@ async fn text_held_back_from_a_dropped_reply_does_not_reach_the_next_one() {
     assert_eq!(ran.screen, "\nWhole reply");
 }
 
-/// What a session with a spending limit is charged for 1 run.
-async fn spent(script: Vec<Served>) -> f64 {
+/// What a session with a spending limit is charged for 1 run, and how much of it is an estimate.
+async fn spent(script: Vec<Served>) -> (f64, f64) {
     let (url, _) = server(script).await;
     let home = tempfile::tempdir().unwrap();
     let config = AgentConfig {
@@ -343,9 +343,11 @@ async fn spent(script: Vec<Served>) -> f64 {
     let messages = vec![Message::user("word ".repeat(4_000))];
     let result = agent.run_stream(messages, None, Some(Box::new(|_| {})));
     assert!(result.await.is_ok());
-    crate::SessionPersistence::new(home.path())
+    let saved = crate::SessionPersistence::new(home.path())
         .session_spend_usd("fixture")
-        .unwrap()
+        .unwrap();
+    // The run counts reported usage itself, so only an estimate is added here.
+    (saved, agent.session_spent_usd())
 }
 
 #[tokio::test]
@@ -356,13 +358,20 @@ async fn a_reply_cut_off_before_its_usage_is_charged_an_estimate() {
             "total_tokens": prompt + 1}})
     };
     // About 5,000 tokens were sent.
-    let estimate = spent(vec![dropped(done())]).await;
-    let few = spent(vec![dropped([done(), vec![usage(10)]].concat())]).await;
-    let many = spent(vec![dropped([done(), vec![usage(100_000)]].concat())]).await;
+    let (estimate, estimated) = spent(vec![dropped(done())]).await;
+    assert!(
+        (estimate - estimated).abs() < 1e-9,
+        "{estimate} {estimated}"
+    );
+    let (few, few_estimated) = spent(vec![dropped([done(), vec![usage(10)]].concat())]).await;
+    let (many, many_estimated) =
+        spent(vec![dropped([done(), vec![usage(100_000)]].concat())]).await;
     assert!(
         0.0 < few && few < estimate && estimate < many,
         "{few} {estimate} {many}"
     );
+    assert_eq!((few_estimated, many_estimated), (0.0, 0.0));
     // A provider that reports no usage is charged as before.
-    assert_eq!(spent(vec![whole(vec![text("Done.")], "stop")]).await, 0.0);
+    let unreported = spent(vec![whole(vec![text("Done.")], "stop")]).await;
+    assert_eq!(unreported, (0.0, 0.0));
 }

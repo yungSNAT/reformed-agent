@@ -48,6 +48,7 @@ where
         let at = self.started.elapsed();
         let mut requests = self.requests.lock().unwrap();
         requests.push((at, model.clone()));
+        assert!(requests.len() < 100, "asked again without a pause");
         (self.answer)(requests.len(), at, &model)?;
         Ok(LlmResponse {
             message: Message::assistant("Back"),
@@ -353,9 +354,10 @@ async fn a_streamed_run_waits_for_a_refused_connection() {
             sink.lock().unwrap().push_str(&text);
         }
     };
-    let result = agent
-        .run_stream(vec![Message::user("hi")], None, Some(Box::new(on_chunk)))
+    let run = agent.run_stream(vec![Message::user("hi")], None, Some(Box::new(on_chunk)));
+    let result = tokio::time::timeout(Duration::from_secs(20), run)
         .await
+        .expect("the wait is announced and ends")
         .expect("the server came up");
     server.await.unwrap();
     let last = result.messages.last().and_then(|m| m.content.as_deref());
