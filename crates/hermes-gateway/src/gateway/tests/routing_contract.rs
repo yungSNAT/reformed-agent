@@ -338,6 +338,8 @@ async fn quick_alias_reset_uses_early_reset_whilst_direct_overrides_stay_handled
             "Quick command `new` has no target defined.".to_owned()
         )]
     );
+    // A direct override is an ordinary message, so it is admitted to a session.
+    assert_eq!(empty_alias_gw.session_manager.session_count().await, 1);
 
     let exec_gw = make_gateway(QuickCommandConfig {
         kind: "exec".into(),
