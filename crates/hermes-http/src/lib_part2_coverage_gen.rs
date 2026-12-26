@@ -412,9 +412,17 @@ async fn read_server_text(client: &mut BufReader<DuplexStream>) -> String {
 async fn websocket_upgrade_routes_raw_and_json_text_and_reports_gateway_errors() {
     let home = TempDir::new().unwrap();
     let state = offline_state(home.path()).await;
+    let mut security = security::HttpSecurity::from_env();
+    security.allow_unauthenticated = true;
+    let ws_context = WsContext {
+        security: Arc::new(security),
+        rate: Arc::new(security::RateLimiter::new(0)),
+        max_body_bytes: max_request_body_bytes(),
+    };
     let app: Router = Router::new()
         .route("/v1/ws/{session_id}", get(ws_upgrade))
-        .with_state(state.clone());
+        .with_state(state.clone())
+        .layer(axum::Extension(ws_context));
     let (client, server) = tokio::io::duplex(4096);
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
     assert!(axum::serve::Listener::local_addr(&InMemoryListener(None)).is_ok());
