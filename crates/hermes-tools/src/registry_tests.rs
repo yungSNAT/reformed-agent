@@ -533,11 +533,25 @@ fn multiline_foreground_guards_scope_help_and_join_continuations() {
     assert!(long_lived_foreground_error("echo \"a \\\"b\\\nc\\\"\" ; echo \\; ok").is_none());
 
     assert_eq!(strip_unquoted_continuations("a\\\nb"), "ab");
+    assert_eq!(strip_unquoted_continuations("a\\\n\nb"), "a\nb");
     assert_eq!(strip_unquoted_continuations("a\\\r\nb"), "ab");
+    assert_eq!(strip_unquoted_continuations("a\\\rb"), "ab");
     assert_eq!(strip_unquoted_continuations("a\\b"), "a\\b");
+    assert_eq!(
+        strip_unquoted_continuations("echo 'a\\\nb'"),
+        "echo 'a\\\nb'"
+    );
     assert_eq!(
         strip_unquoted_continuations("echo '\\' ; pnpm \\\ndev"),
         "echo '\\' ; pnpm dev"
+    );
+    assert_eq!(
+        strip_unquoted_continuations("echo \"a\" ; pnpm \\\ndev"),
+        "echo \"a\" ; pnpm dev"
+    );
+    assert_eq!(
+        strip_unquoted_continuations("echo \"a\\\"b\" ; pnpm \\\ndev"),
+        "echo \"a\\\"b\" ; pnpm dev"
     );
     assert_eq!(
         strip_unquoted_continuations("echo \"a\\\"\\\nb\""),
@@ -546,6 +560,14 @@ fn multiline_foreground_guards_scope_help_and_join_continuations() {
     assert_eq!(
         split_unquoted_commands("echo '\\'; pnpm dev"),
         vec!["echo '\\'", " pnpm dev"]
+    );
+    assert_eq!(
+        split_unquoted_commands("echo \"a\"; c"),
+        vec!["echo \"a\"", " c"]
+    );
+    assert_eq!(
+        split_unquoted_commands("echo \"a\\\"b\"; c"),
+        vec!["echo \"a\\\"b\"", " c"]
     );
     assert_eq!(
         split_unquoted_commands("echo \"a\\\";b\"; c"),
