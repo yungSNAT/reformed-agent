@@ -603,13 +603,14 @@ impl HermesAcpHandler {
                     .unwrap_or("");
                 let msg_id = uuid::Uuid::new_v4().to_string();
 
-                let appended = self.session_manager.edit_history(conv_id, |history| {
-                    history.push(json!({
+                let appended = self.session_manager.append_message(
+                    conv_id,
+                    json!({
                         "id": msg_id,
                         "role": "user",
                         "content": text,
-                    }));
-                });
+                    }),
+                );
                 if appended.is_some() {
                     AcpResponse::success(
                         request.id,

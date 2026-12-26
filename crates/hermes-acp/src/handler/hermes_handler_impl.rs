@@ -269,16 +269,11 @@ impl HermesAcpHandler {
     }
 
     fn compact_session_history(&self, session_id: &str) -> Option<String> {
-        let (message, changed) = self
-            .session_manager
-            .edit_history(session_id, Self::compact_history)?;
-        if changed {
-            self.session_manager.save_session(session_id);
-        }
-        Some(message)
+        self.session_manager
+            .compact_history(session_id, Self::compact_history)
     }
 
-    fn compact_history(history: &mut Vec<Value>) -> (String, bool) {
+    fn compact_history(history: &mut Vec<Value>, keep_from: usize) -> (String, bool) {
         let total = history.len();
         if total == 0 {
             return (
@@ -286,15 +281,14 @@ impl HermesAcpHandler {
                 false,
             );
         }
-        if total <= 8 {
+        let split = total.saturating_sub(6).min(keep_from);
+        if total <= 8 || split == 0 {
             return (
                 format!("Conversation is already compact ({} messages).", total),
                 false,
             );
         }
 
-        let keep_recent = 6usize;
-        let split = total.saturating_sub(keep_recent);
         let (older, recent) = history.split_at(split);
 
         let mut preserved_system = Vec::new();

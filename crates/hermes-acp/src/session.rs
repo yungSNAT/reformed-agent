@@ -643,17 +643,36 @@ impl SessionManager {
         Some(state.clone())
     }
 
-    /// Keep compaction and legacy appends ordered with prompt commits and resets.
-    pub(crate) fn edit_history<T>(
-        &self,
-        id: &str,
-        edit: impl FnOnce(&mut Vec<Value>) -> T,
-    ) -> Option<T> {
+    /// Keep legacy appends ordered with prompt commits and resets.
+    pub(crate) fn append_message(&self, id: &str, message: Value) -> Option<()> {
         let mut sessions = self.sessions.lock_or_recover();
         let state = sessions.get_mut(id)?;
-        let result = edit(&mut state.history);
+        state.history.push(message);
         state.touch();
-        Some(result)
+        Some(())
+    }
+
+    /// Compact only the prefix before the live question and any later appends.
+    pub(crate) fn compact_history(
+        &self,
+        id: &str,
+        compact: impl FnOnce(&mut Vec<Value>, usize) -> (String, bool),
+    ) -> Option<String> {
+        let mut sessions = self.sessions.lock_or_recover();
+        let state = sessions.get_mut(id)?;
+        let keep_from = state
+            .pending_input
+            .as_ref()
+            .filter(|_| !self.editor_permissions())
+            .and_then(|input| state.history.iter().rposition(|m| m == input))
+            .unwrap_or(state.history.len());
+        let (message, changed) = compact(&mut state.history, keep_from);
+        if changed {
+            state.touch();
+            drop(sessions);
+            self.save_session(id);
+        }
+        Some(message)
     }
 
     /// Replace history supplied by the host, retaining an ordinary turn's live input.
@@ -861,6 +880,76 @@ fn apply_session_meta(state: &mut SessionState, update: SessionMetaUpdate) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+
+    async fn request(manager: &Arc<SessionManager>, method: &str, params: Value) {
+        use crate::{AcpHandler, AcpRequest, HermesAcpHandler, PermissionStore};
+        let handler = HermesAcpHandler::new(
+            Arc::clone(manager),
+            Arc::default(),
+            Arc::new(PermissionStore::new()),
+        );
+        let reply = handler
+            .handle_request(AcpRequest {
+                jsonrpc: "2.0".into(),
+                id: Some(1.into()),
+                method: method.into(),
+                params: Some(params),
+            })
+            .await;
+        assert!(reply.error.is_none(), "{:?}", reply.error);
+    }
+
+    #[tokio::test]
+    async fn compact_no_op_leaves_the_session_timestamp_unchanged() {
+        let manager = Arc::new(SessionManager::new());
+        let id = manager.create_session(".").session_id;
+        manager
+            .sessions
+            .lock_or_recover()
+            .get_mut(&id)
+            .unwrap()
+            .updated_at = 1;
+        request(
+            &manager,
+            "session/prompt",
+            serde_json::json!({"sessionId":id,"text":"/compact"}),
+        )
+        .await;
+        assert_eq!(manager.get_session(&id).unwrap().updated_at, 1);
+    }
+
+    #[tokio::test]
+    async fn compact_keeps_the_running_input_and_later_legacy_messages() {
+        use serde_json::json;
+        let manager = Arc::new(SessionManager::new());
+        let id = manager.create_session(".").session_id;
+        let input = json!({"role":"user","content":"still running"});
+        let reply = json!({"role":"assistant","content":"response"});
+        manager.set_history(&id, vec![input.clone(), reply.clone()]);
+        assert_eq!(manager.begin_turn(&id, None), TurnStart::Started(1));
+        manager.start_prompt(&id, input.clone()).unwrap();
+        for n in 0..6 {
+            request(
+                &manager,
+                "message.send",
+                json!({"conversation_id":id,"text":n.to_string()}),
+            )
+            .await;
+        }
+        let before = manager.get_session(&id).unwrap().history;
+        request(
+            &manager,
+            "session/prompt",
+            json!({"sessionId":id,"text":"/compact"}),
+        )
+        .await;
+        assert!(manager.commit_prompt(&id, reply.clone()));
+        let after = manager.get_session(&id).unwrap().history;
+        assert_eq!(after[0]["meta"]["compressed_message_count"], 2);
+        assert_eq!(&after[1..after.len() - 1], &before[2..]);
+        assert_eq!(after.last(), Some(&reply));
+    }
 
     #[test]
     fn only_one_turn_of_a_session_starts_at_a_time() {

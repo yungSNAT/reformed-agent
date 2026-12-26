@@ -400,9 +400,7 @@ mod tests {
         let compacted = manager.get_session(&id).unwrap().history;
         assert_eq!(compacted, vec![summary.clone(), question.clone()]);
         let legacy = json!({"id":"later","role":"user","content":"legacy"});
-        manager
-            .edit_history(&id, |h| h.push(legacy.clone()))
-            .unwrap();
+        manager.append_message(&id, legacy.clone()).unwrap();
         manager.set_history(&id, vec![summary.clone(), question.clone(), legacy.clone()]);
         assert_eq!(
             manager.get_session(&id).unwrap().history,
