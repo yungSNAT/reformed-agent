@@ -54,6 +54,8 @@ pub struct RequiredCapabilities {
     #[serde(default)]
     pub images: bool,
     #[serde(default)]
+    pub pdf: bool,
+    #[serde(default)]
     pub reasoning: bool,
     #[serde(default)]
     pub structured_output: bool,
@@ -69,6 +71,8 @@ pub struct RequiredCapabilities {
 pub struct RouteCapabilities {
     pub tools: Option<bool>,
     pub images: Option<bool>,
+    #[serde(default)]
+    pub pdf: Option<bool>,
     pub reasoning: Option<bool>,
     pub structured_output: Option<bool>,
     pub is_free: Option<bool>,
@@ -95,6 +99,7 @@ impl RequiredCapabilities {
         };
         check(self.tools, caps.tools)
             && check(self.images, caps.images)
+            && check(self.pdf, caps.pdf)
             && check(self.reasoning, caps.reasoning)
             && check(self.structured_output, caps.structured_output)
     }
@@ -289,28 +294,18 @@ fn check_routing_rule(
     routing_policy: &ProviderRoutingPolicy,
 ) -> Result<(), String> {
     let rule = routing_policy.effective_rule(&cand.model);
-    if !rule.only.is_empty()
-        && !provider_matches_list(&rule.only, &cand.requested_provider, &cand.runtime_provider)
-    {
-        return Err(format!(
-            "route '{}' excluded by routing_policy.only",
-            cand.requested_provider
-        ));
+    let req = &cand.requested_provider;
+    let run = &cand.runtime_provider;
+    if !rule.only.is_empty() && !provider_matches_list(&rule.only, req, run) {
+        return Err(format!("route '{req}' excluded by routing_policy.only"));
     }
-    if provider_matches_list(
-        &rule.ignore,
-        &cand.requested_provider,
-        &cand.runtime_provider,
-    ) {
-        return Err(format!(
-            "route '{}' excluded by routing_policy.ignore",
-            cand.requested_provider
-        ));
+    if provider_matches_list(&rule.ignore, req, run) {
+        return Err(format!("route '{req}' excluded by routing_policy.ignore"));
     }
     if rule.free_only && cand.capabilities.is_free != Some(true) {
         return Err(format!(
-            "route '{}:{}' excluded by free_only",
-            cand.requested_provider, cand.model
+            "route '{req}:{}' excluded by free_only",
+            cand.model
         ));
     }
     Ok(())
@@ -451,6 +446,170 @@ where
             }
         }
     }
+}
+
+/// Normalized provider failure classification used for fallback and recovery routing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ProviderFailureKind {
+    /// Quota exhaustion, billing limit or rate limit (for example HTTP 429).
+    QuotaExhaustion,
+    /// Input exceeded the model's context window (eligible for context shrinking).
+    ContextWindowExceeded,
+    /// Transport or request body exceeded payload-size limits (for example HTTP 413);
+    /// distinct from [`Self::ContextWindowExceeded`] and never shrinks context windows.
+    RequestTooLarge,
+    /// Requested model is missing, invalid or unavailable (for example HTTP 404).
+    ModelNotFound {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model_id: Option<String>,
+    },
+    /// Any other uncategorised provider error.
+    Other,
+}
+
+/// Returns `true` only when `kind` represents context-window exhaustion.
+///
+/// [`ProviderFailureKind::RequestTooLarge`] returns `false` so transport payload
+/// size errors never shrink the learned context window.
+#[must_use]
+pub fn should_shrink_context_window(kind: &ProviderFailureKind) -> bool {
+    matches!(kind, ProviderFailureKind::ContextWindowExceeded)
+}
+
+const REQUEST_TOO_LARGE_PATTERNS: &str = concat!(
+    "payload too large|request entity too large|request body exceeds|request size exceeds|",
+    "request_too_large|request too large|request exceeds the maximum size|",
+    "body too large|content too large|http 413|status 413",
+);
+
+const QUOTA_EXHAUSTION_PATTERNS: &str = concat!(
+    "quota exceeded|quota_exceeded|exceeded your current quota|insufficient_quota|",
+    "insufficient quota|billing quota|billing hard limit|rate limit|rate_limit|",
+    "ratelimit|too many requests|resource_exhausted|resource exhausted",
+);
+
+const CONTEXT_WINDOW_PATTERNS: &str = concat!(
+    "context length|context_length|maximum context|context window|context_window|",
+    "token limit exceeded|exceeds token limit|max tokens exceeded|maximum token limit|",
+    "prompt is too long|prompt too long|input is too long|too many tokens",
+);
+
+const MODEL_NOT_FOUND_DIRECT: &str = concat!(
+    "model_not_found|model not found|invalid model|unknown model|no such model|",
+    "model is not supported|model not supported",
+);
+
+const MODEL_NOT_FOUND_SUFFIXES: &str = "does not exist|not found|is not available";
+
+const MODEL_ID_STOPWORDS: &str = concat!(
+    "not|is|was|are|does|do|has|have|can|cannot|id|name|found|invalid|unknown|",
+    "unavailable|missing|error|the|this|that|for|with|from|or|and|to|of|in",
+);
+
+fn has_any(haystack: &str, pats: &str) -> bool {
+    pats.split('|').any(|needle| haystack.contains(needle))
+}
+
+fn at_word_start(s: &str, pos: usize) -> bool {
+    !s.get(..pos)
+        .and_then(|p| p.chars().next_back())
+        .is_some_and(char::is_alphanumeric)
+}
+
+/// Classifies a provider failure from optional HTTP status and error message.
+#[must_use]
+pub fn classify_provider_failure(status: Option<u16>, message: &str) -> ProviderFailureKind {
+    let lower = message.to_ascii_lowercase();
+    if status == Some(413) || has_any(&lower, REQUEST_TOO_LARGE_PATTERNS) {
+        return ProviderFailureKind::RequestTooLarge;
+    }
+    if status == Some(429) || has_any(&lower, QUOTA_EXHAUSTION_PATTERNS) {
+        return ProviderFailureKind::QuotaExhaustion;
+    }
+    if has_any(&lower, CONTEXT_WINDOW_PATTERNS) {
+        return ProviderFailureKind::ContextWindowExceeded;
+    }
+    let has_model = lower
+        .match_indices("model")
+        .any(|(p, _)| at_word_start(&lower, p));
+    if status == Some(404)
+        || has_any(&lower, MODEL_NOT_FOUND_DIRECT)
+        || (has_model && has_any(&lower, MODEL_NOT_FOUND_SUFFIXES))
+    {
+        return ProviderFailureKind::ModelNotFound {
+            model_id: extract_model_id(message),
+        };
+    }
+    ProviderFailureKind::Other
+}
+
+fn is_model_id_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | ':' | '@')
+}
+
+fn is_valid_model_id(raw: &str) -> bool {
+    raw.chars().all(is_model_id_char)
+        && raw.chars().any(|c| c.is_ascii_alphanumeric())
+        && !MODEL_ID_STOPWORDS
+            .split('|')
+            .any(|w| raw.eq_ignore_ascii_case(w))
+}
+
+fn take_model_token(s: &str) -> Option<&str> {
+    let end = s.find(|c: char| !is_model_id_char(c)).unwrap_or(s.len());
+    s.get(..end).map(|t| t.trim_end_matches(['.', ':']))
+}
+
+fn parse_model_id_after(tail: &str) -> Option<String> {
+    let mut rest = tail;
+    if rest
+        .get(..3)
+        .is_some_and(|p| p.eq_ignore_ascii_case("_id") || p.eq_ignore_ascii_case(" id"))
+    {
+        rest = rest.get(3..)?;
+    }
+    let (explicit_sep, rest) = if let Some(after_q) = rest.strip_prefix('"') {
+        (true, after_q.trim_start().strip_prefix(':')?.trim_start())
+    } else if rest.starts_with([' ', '\t', ':', '=']) {
+        let sep_end = rest
+            .find(|c: char| !matches!(c, ' ' | '\t' | ':' | '='))
+            .unwrap_or(rest.len());
+        (
+            rest.get(..sep_end)?.contains([':', '=']),
+            rest.get(sep_end..)?,
+        )
+    } else {
+        return None;
+    };
+    let quote = ["\\\"", "'", "\"", "`"]
+        .into_iter()
+        .find(|&q| rest.starts_with(q));
+    if let Some(q) = quote {
+        let inner = rest.strip_prefix(q)?;
+        let cand = inner.get(..inner.find(q)?)?.trim();
+        return is_valid_model_id(cand).then(|| cand.to_owned());
+    }
+    let cand = take_model_token(rest)?;
+    let bare_ok = cand
+        .chars()
+        .any(|c| c.is_ascii_digit() || matches!(c, '-' | '/' | '.' | '_' | ':'));
+    ((explicit_sep || bare_ok) && is_valid_model_id(cand)).then(|| cand.to_owned())
+}
+
+fn extract_model_id(message: &str) -> Option<String> {
+    let lower = message.to_ascii_lowercase();
+    let from_path = lower.match_indices("models/").find_map(|(pos, _)| {
+        at_word_start(&lower, pos).then_some(())?;
+        let cand = take_model_token(message.get(pos + 7..)?)?;
+        is_valid_model_id(cand).then(|| cand.to_owned())
+    });
+    from_path.or_else(|| {
+        lower.match_indices("model").find_map(|(pos, _)| {
+            at_word_start(&lower, pos).then_some(())?;
+            parse_model_id_after(message.get(pos + 5..)?)
+        })
+    })
 }
 
 #[cfg(test)]

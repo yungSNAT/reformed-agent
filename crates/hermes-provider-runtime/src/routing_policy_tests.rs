@@ -32,6 +32,7 @@ pub(super) fn full_verified_caps(is_free: bool) -> RouteCapabilities {
     RouteCapabilities {
         tools: Some(true),
         images: Some(true),
+        pdf: Some(true),
         reasoning: Some(true),
         structured_output: Some(true),
         is_free: Some(is_free),
@@ -137,6 +138,7 @@ fn require_verified_rejects_unverified_even_without_feature_flags() {
         RouteCapabilities {
             tools: None,
             images: Some(true),
+            pdf: None,
             reasoning: Some(true),
             structured_output: Some(false),
             is_free: Some(true),
@@ -170,6 +172,7 @@ fn required_capabilities_checks_explicit_false_and_unknown_fields() {
     let partial = RouteCapabilities {
         tools: Some(false),
         images: None,
+        pdf: None,
         reasoning: Some(true),
         structured_output: Some(true),
         is_free: Some(false),
@@ -334,6 +337,7 @@ fn mixed_model_candidates_sort_by_per_model_override_rules() {
     let required = RequiredCapabilities {
         tools: true,
         images: true,
+        pdf: true,
         reasoning: true,
         structured_output: true,
         require_verified: true,
@@ -374,3 +378,35 @@ fn normalize_model_override_key_strips_openrouter_prefix_and_dots() {
         "google/gemini-4-0"
     );
 }
+
+#[test]
+fn required_capabilities_enforces_pdf_and_serde_defaults() {
+    let mut caps = full_verified_caps(false);
+    let need_pdf = RequiredCapabilities {
+        pdf: true,
+        ..Default::default()
+    };
+    let need_verified_pdf = RequiredCapabilities {
+        pdf: true,
+        require_verified: true,
+        ..Default::default()
+    };
+    assert!(need_pdf.matches(&caps));
+    caps.pdf = Some(false);
+    assert!(!need_pdf.matches(&caps));
+    caps.pdf = None;
+    assert!(need_pdf.matches(&caps));
+    assert!(!need_verified_pdf.matches(&caps));
+
+    // Legacy JSON payloads without `pdf` deserialize cleanly via `#[serde(default)]`.
+    let req: RequiredCapabilities = serde_json::from_str(r#"{"tools":true}"#).expect("legacy req");
+    assert!(req.tools && !req.pdf);
+    let route: RouteCapabilities = serde_json::from_str(
+        r#"{"tools":true,"images":true,"reasoning":null,"structured_output":null,"is_free":false,"verified":true}"#,
+    )
+    .expect("legacy route caps");
+    assert_eq!(route.pdf, None);
+}
+
+#[path = "routing_policy_classify_tests.rs"]
+mod classify_tests;

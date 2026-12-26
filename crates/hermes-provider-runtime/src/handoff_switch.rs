@@ -31,6 +31,14 @@ pub enum HandoffTrigger {
         /// Number of reconstruction attempts already performed for this turn.
         prior_attempts: u8,
     },
+    /// Automatic recovery after provider quota exhaustion, carrying completed tool results
+    /// and active delegations without repeating completed work or resetting authority.
+    QuotaExhaustion {
+        /// Number of quota-fallback attempts already performed for this turn.
+        prior_attempts: u8,
+        /// Must be `true` when the normalized destination provider differs from the source.
+        explicit_cross_provider_consent: bool,
+    },
 }
 
 /// Destination model/provider capabilities resolved by the provider runtime.
@@ -43,7 +51,19 @@ pub struct DestinationCapabilities {
     pub reserved_output_tokens: u64,
     pub safety_margin_tokens: u64,
     pub supports_images: bool,
+    pub supports_pdf: bool,
     pub supports_other_attachments: bool,
+}
+
+/// Turn-local continuity metadata preserved across a quota-exhaustion fallback.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct QuotaFallbackContext {
+    /// Tool-call IDs already completed in this turn that must not be repeated.
+    pub completed_tool_call_ids: Vec<String>,
+    /// Active background or subagent delegations surviving the fallback.
+    pub active_delegations: usize,
+    /// Optional provider-indicated cooldown (`Retry-After`) in seconds.
+    pub retry_after_secs: Option<u64>,
 }
 
 /// Immutable session invariants carried across every handoff without reset.
@@ -167,20 +187,16 @@ impl PreparedProviderHandoff {
             });
         }
         if current_session_generation != self.session_generation {
-            return Err(HandoffSwitchError::ExecutionBoundaryChanged {
-                reason: format!(
-                    "session generation changed from {} to {current_session_generation}",
-                    self.session_generation
-                ),
-            });
+            return Err(boundary_changed(format!(
+                "session generation changed from {} to {current_session_generation}",
+                self.session_generation
+            )));
         }
         if !current_spent_usd.is_finite() || current_spent_usd > self.spent_usd {
-            return Err(HandoffSwitchError::ExecutionBoundaryChanged {
-                reason: format!(
-                    "session spend drifted from {} to {current_spent_usd}",
-                    self.spent_usd
-                ),
-            });
+            return Err(boundary_changed(format!(
+                "session spend drifted from {} to {current_spent_usd}",
+                self.spent_usd
+            )));
         }
         Ok(())
     }
@@ -195,60 +211,63 @@ impl PreparedProviderHandoff {
         exhaustion_retries: Option<&mut u8>,
     ) -> Result<(), HandoffSwitchError> {
         if session.session_id != self.session_id {
-            return Err(HandoffSwitchError::ExecutionBoundaryChanged {
-                reason: "session identity mismatch".into(),
-            });
+            return Err(boundary_changed("session identity mismatch"));
         }
         let live_src_provider = normalize_runtime_provider_name(&session.source_provider);
         let live_src_url = normalize_endpoint(session.source_base_url.as_deref())?;
         if live_src_provider != self.source_provider || live_src_url != self.source_base_url {
-            return Err(HandoffSwitchError::ExecutionBoundaryChanged {
-                reason: "session source recipient changed before commit".into(),
-            });
+            return Err(boundary_changed(
+                "session source recipient changed before commit",
+            ));
         }
         if session.authority != self.authority || session.max_spend_usd != self.max_spend_usd {
-            return Err(HandoffSwitchError::ExecutionBoundaryChanged {
-                reason: "session authority or spending limit changed before commit".into(),
-            });
+            return Err(boundary_changed(
+                "session authority or spending limit changed",
+            ));
         }
         self.validate_execution_boundary(
             session.session_generation,
             session.active_tool_calls,
             session.spent_usd,
         )?;
-        let next_generation = session.session_generation.checked_add(1).ok_or_else(|| {
-            HandoffSwitchError::ExecutionBoundaryChanged {
-                reason: "session generation overflow".into(),
-            }
-        })?;
-        match (self.trigger, exhaustion_retries) {
-            (HandoffTrigger::ContextExhaustion { .. }, None) => {
-                return Err(HandoffSwitchError::ExecutionBoundaryChanged {
-                    reason: "context-exhaustion handoff requires authoritative retry counter"
-                        .into(),
-                });
-            }
-            (HandoffTrigger::ContextExhaustion { .. }, Some(retries)) => {
-                if *retries >= MAX_CONTEXT_EXHAUSTION_RETRIES {
-                    return Err(HandoffSwitchError::ExhaustionRetryLimitReached {
-                        prior_attempts: *retries,
-                    });
-                }
-                *retries += 1;
-            }
-            (HandoffTrigger::ProviderOrModelSwitch { .. }, Some(retries)) => {
-                if *retries >= MAX_CONTEXT_EXHAUSTION_RETRIES {
-                    return Err(HandoffSwitchError::ExhaustionRetryLimitReached {
-                        prior_attempts: *retries,
-                    });
-                }
-            }
-            (HandoffTrigger::ProviderOrModelSwitch { .. }, None) => {}
-        }
+        let next_generation = session
+            .session_generation
+            .checked_add(1)
+            .ok_or_else(|| boundary_changed("session generation overflow"))?;
+        consume_exhaustion_retry(self.trigger, exhaustion_retries)?;
         session.source_provider = self.target_provider.clone();
         session.source_base_url = self.target_base_url.clone();
         session.session_generation = next_generation;
         Ok(())
+    }
+}
+
+/// Verified quota-fallback handoff pairing [`PreparedProviderHandoff`] with
+/// immutable turn-local continuity metadata.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PreparedQuotaFallbackHandoff {
+    handoff: PreparedProviderHandoff,
+    context: QuotaFallbackContext,
+}
+
+impl PreparedQuotaFallbackHandoff {
+    #[must_use]
+    pub fn handoff(&self) -> &PreparedProviderHandoff {
+        &self.handoff
+    }
+
+    #[must_use]
+    pub fn context(&self) -> &QuotaFallbackContext {
+        &self.context
+    }
+
+    /// Commits the underlying quota-fallback handoff atomically to `session`.
+    pub fn apply_to_session(
+        &self,
+        session: &mut SessionInvariants,
+        exhaustion_retries: Option<&mut u8>,
+    ) -> Result<(), HandoffSwitchError> {
+        self.handoff.apply_to_session(session, exhaustion_retries)
     }
 }
 
@@ -276,6 +295,10 @@ pub enum HandoffSwitchError {
         model: String,
         kind: &'static str,
     },
+    UnsupportedPdfAttachment {
+        provider: String,
+        model: String,
+    },
     Handoff(HandoffError),
 }
 
@@ -291,7 +314,7 @@ impl fmt::Display for HandoffSwitchError {
             }
             Self::ExhaustionRetryLimitReached { prior_attempts } => write!(
                 f,
-                "context-exhaustion handoff retry limit reached ({prior_attempts} prior attempt(s)); manual intervention required"
+                "exhaustion handoff retry limit reached ({prior_attempts} prior attempt(s)); manual intervention required"
             ),
             Self::CrossProviderConsentRequired { from, to } => write!(
                 f,
@@ -306,6 +329,10 @@ impl fmt::Display for HandoffSwitchError {
                 f,
                 "destination '{provider}/{model}' does not support {kind} attachments in this turn"
             ),
+            Self::UnsupportedPdfAttachment { provider, model } => write!(
+                f,
+                "destination '{provider}/{model}' does not support PDF attachments in this turn"
+            ),
             Self::Handoff(err) => err.fmt(f),
         }
     }
@@ -319,6 +346,43 @@ impl From<HandoffError> for HandoffSwitchError {
     }
 }
 
+fn boundary_changed(reason: impl Into<String>) -> HandoffSwitchError {
+    HandoffSwitchError::ExecutionBoundaryChanged {
+        reason: reason.into(),
+    }
+}
+
+fn cloud_blocked(reason: &str) -> HandoffSwitchError {
+    HandoffSwitchError::CloudEscalationBlocked {
+        reason: reason.into(),
+    }
+}
+
+fn consume_exhaustion_retry(
+    trigger: HandoffTrigger,
+    exhaustion_retries: Option<&mut u8>,
+) -> Result<(), HandoffSwitchError> {
+    let is_exhaustion = matches!(
+        trigger,
+        HandoffTrigger::ContextExhaustion { .. } | HandoffTrigger::QuotaExhaustion { .. }
+    );
+    match exhaustion_retries {
+        None if is_exhaustion => Err(boundary_changed(
+            "exhaustion handoff requires authoritative retry counter",
+        )),
+        Some(retries) if *retries >= MAX_CONTEXT_EXHAUSTION_RETRIES => {
+            Err(HandoffSwitchError::ExhaustionRetryLimitReached {
+                prior_attempts: *retries,
+            })
+        }
+        Some(retries) if is_exhaustion => {
+            *retries += 1;
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Parses and normalizes an endpoint URL using structured WHATWG URL parsing,
 /// requiring `http`/`https` with a valid host and rejecting any embedded userinfo
 /// or malformed authority (such as `https:///user@host/v1`).
@@ -327,136 +391,123 @@ fn normalize_endpoint(url: Option<&str>) -> Result<Option<String>, HandoffSwitch
         return Ok(None);
     };
     if raw.chars().any(char::is_control) {
-        return Err(HandoffSwitchError::CloudEscalationBlocked {
-            reason: "endpoint URL must not contain control characters".into(),
-        });
+        return Err(cloud_blocked(
+            "endpoint URL must not contain control characters",
+        ));
     }
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Ok(None);
     }
     let parsed =
-        url::Url::parse(trimmed).map_err(|_| HandoffSwitchError::CloudEscalationBlocked {
-            reason: "endpoint URL is malformed".into(),
-        })?;
-    if !matches!(parsed.scheme(), "http" | "https")
-        || parsed.host_str().is_none()
-        || parsed.cannot_be_a_base()
-    {
-        return Err(HandoffSwitchError::CloudEscalationBlocked {
-            reason: "endpoint URL must use http or https scheme".into(),
-        });
+        url::Url::parse(trimmed).map_err(|_| cloud_blocked("endpoint URL is malformed"))?;
+    let bad_scheme = !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none();
+    if bad_scheme || parsed.cannot_be_a_base() {
+        return Err(cloud_blocked("endpoint URL must use http or https scheme"));
     }
-    if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err(HandoffSwitchError::CloudEscalationBlocked {
-            reason: "endpoint URL must not contain userinfo".into(),
-        });
-    }
-    // Reject non-canonical prefixes (`https:///...`, `https:\\...`, `https:a...`) and
-    // raw `@` in authority (including empty userinfo `https://@host`).
-    let scheme_prefix = format!("{}://", parsed.scheme());
-    if !trimmed
-        .get(..scheme_prefix.len())
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(&scheme_prefix))
-    {
-        return Err(HandoffSwitchError::CloudEscalationBlocked {
-            reason: "endpoint URL has non-canonical authority prefix".into(),
-        });
-    }
-    let after = &trimmed[scheme_prefix.len()..];
-    if after.is_empty() || after.starts_with('/') || after.starts_with('\\') {
-        return Err(HandoffSwitchError::CloudEscalationBlocked {
-            reason: "endpoint URL has non-canonical authority prefix".into(),
-        });
-    }
+    let prefix = format!("{}://", parsed.scheme());
+    let Some(after) = trimmed
+        .get(..prefix.len())
+        .filter(|p| p.eq_ignore_ascii_case(&prefix))
+        .map(|_| &trimmed[prefix.len()..])
+        .filter(|a| !a.is_empty() && !a.starts_with(['/', '\\']))
+    else {
+        return Err(cloud_blocked(
+            "endpoint URL has non-canonical authority prefix",
+        ));
+    };
     let raw_authority = after.split(['/', '\\', '?', '#']).next().unwrap_or(after);
     if raw_authority.contains('@') {
-        return Err(HandoffSwitchError::CloudEscalationBlocked {
-            reason: "endpoint URL must not contain userinfo".into(),
-        });
+        return Err(cloud_blocked("endpoint URL must not contain userinfo"));
     }
     Ok(Some(parsed.as_str().to_owned()))
 }
 
 fn recipient_label(provider: &str, endpoint: Option<&str>) -> String {
-    match endpoint {
-        Some(url) => format!("{provider}@{url}"),
-        None => provider.to_owned(),
-    }
+    endpoint.map_or_else(|| provider.to_owned(), |url| format!("{provider}@{url}"))
 }
 
-/// Validates switch boundaries, cloud-escalation policy, attachment support and
-/// builds a deterministic portable handoff without resetting authority or spend.
-pub fn prepare_provider_handoff(
-    input: &ProviderHandoffInput<'_>,
-) -> Result<PreparedProviderHandoff, HandoffSwitchError> {
-    if input.session.active_tool_calls > 0 {
-        return Err(HandoffSwitchError::ActiveToolExecutionInProgress {
-            active_tool_calls: input.session.active_tool_calls,
+/// Returns `true` when MIME type or filename indicates a PDF attachment.
+#[must_use]
+pub fn is_pdf_attachment(mime_type: Option<&str>, filename: Option<&str>) -> bool {
+    let is_pdf_mime = |m: &str| {
+        m.split(';')
+            .next()
+            .is_some_and(|base| base.trim().eq_ignore_ascii_case("application/pdf"))
+    };
+    let is_pdf_name = |name: &str| {
+        name.trim()
+            .rsplit(['/', '\\'])
+            .next()
+            .and_then(|file| file.rsplit_once('.'))
+            .is_some_and(|(stem, ext)| !stem.is_empty() && ext.eq_ignore_ascii_case("pdf"))
+    };
+    mime_type.is_some_and(is_pdf_mime) || filename.is_some_and(is_pdf_name)
+}
+
+/// Fail-closed check refusing PDF attachments when `destination.supports_pdf` is `false`.
+pub fn validate_pdf_support(
+    destination: &DestinationCapabilities,
+    has_pdf_attachment: bool,
+) -> Result<(), HandoffSwitchError> {
+    if has_pdf_attachment && !destination.supports_pdf {
+        return Err(HandoffSwitchError::UnsupportedPdfAttachment {
+            provider: destination.provider.clone(),
+            model: destination.model.clone(),
         });
     }
+    Ok(())
+}
 
-    let src_norm = normalize_runtime_provider_name(&input.session.source_provider);
-    let dst_norm = normalize_runtime_provider_name(&input.destination.provider);
-    let src_endpoint = normalize_endpoint(input.session.source_base_url.as_deref())?;
-    let dst_endpoint = normalize_endpoint(input.destination.base_url.as_deref())?;
-    let cross_provider = src_norm != dst_norm || src_endpoint != dst_endpoint;
-    let src_label = recipient_label(&src_norm, src_endpoint.as_deref());
-    let dst_label = recipient_label(&dst_norm, dst_endpoint.as_deref());
-
-    match input.trigger {
-        HandoffTrigger::ContextExhaustion { prior_attempts } => {
-            if prior_attempts >= MAX_CONTEXT_EXHAUSTION_RETRIES {
-                return Err(HandoffSwitchError::ExhaustionRetryLimitReached { prior_attempts });
-            }
-            if cross_provider {
-                return Err(HandoffSwitchError::CrossProviderConsentRequired {
-                    from: src_label,
-                    to: dst_label,
-                });
-            }
-        }
+fn validate_trigger(
+    trigger: HandoffTrigger,
+    cross_provider: bool,
+    from: String,
+    to: String,
+) -> Result<(), HandoffSwitchError> {
+    let (attempts, consent) = match trigger {
+        HandoffTrigger::ContextExhaustion { prior_attempts } => (Some(prior_attempts), false),
+        HandoffTrigger::QuotaExhaustion {
+            prior_attempts,
+            explicit_cross_provider_consent,
+        } => (Some(prior_attempts), explicit_cross_provider_consent),
         HandoffTrigger::ProviderOrModelSwitch {
             explicit_cross_provider_consent,
-        } => {
-            if cross_provider && !explicit_cross_provider_consent {
-                return Err(HandoffSwitchError::CrossProviderConsentRequired {
-                    from: src_label,
-                    to: dst_label,
-                });
-            }
-        }
+        } => (None, explicit_cross_provider_consent),
+    };
+    if let Some(prior_attempts) = attempts.filter(|&a| a >= MAX_CONTEXT_EXHAUSTION_RETRIES) {
+        return Err(HandoffSwitchError::ExhaustionRetryLimitReached { prior_attempts });
     }
+    if cross_provider && !consent {
+        return Err(HandoffSwitchError::CrossProviderConsentRequired { from, to });
+    }
+    Ok(())
+}
 
-    validate_cloud_escalation(
-        input.cloud_policy,
-        &input.destination.provider,
-        &dst_norm,
-        dst_endpoint.as_deref(),
-    )
-    .map_err(|reason| HandoffSwitchError::CloudEscalationBlocked { reason })?;
-
-    for att in input.attachments {
+fn validate_attachments(
+    dest: &DestinationCapabilities,
+    attachments: &[AttachmentBudgetSpec],
+) -> Result<(), HandoffSwitchError> {
+    let err = |kind| HandoffSwitchError::UnsupportedAttachment {
+        provider: dest.provider.clone(),
+        model: dest.model.clone(),
+        kind,
+    };
+    for att in attachments {
         match att.kind {
-            AttachmentKind::Image if !input.destination.supports_images => {
-                return Err(HandoffSwitchError::UnsupportedAttachment {
-                    provider: input.destination.provider.clone(),
-                    model: input.destination.model.clone(),
-                    kind: "image",
-                });
-            }
-            AttachmentKind::Other if !input.destination.supports_other_attachments => {
-                return Err(HandoffSwitchError::UnsupportedAttachment {
-                    provider: input.destination.provider.clone(),
-                    model: input.destination.model.clone(),
-                    kind: "other",
-                });
-            }
+            AttachmentKind::Image if !dest.supports_images => return Err(err("image")),
+            AttachmentKind::Other if !dest.supports_other_attachments => return Err(err("other")),
+            // `AttachmentBudgetSpec` has no MIME/filename field, so non-image attachments
+            // fail closed whenever the destination lacks PDF support.
+            AttachmentKind::Other => validate_pdf_support(dest, true)?,
             _ => {}
         }
     }
+    Ok(())
+}
 
-    let request = HandoffRequest {
+fn build_handoff_request(input: &ProviderHandoffInput<'_>) -> HandoffRequest {
+    HandoffRequest {
         session_id: input.session.session_id.clone(),
         original_objective: input.original_objective.to_string(),
         new_user_prompt: input.new_user_prompt.to_string(),
@@ -472,8 +523,39 @@ pub fn prepare_provider_handoff(
             reserved_output_tokens: input.destination.reserved_output_tokens,
             safety_margin_tokens: input.destination.safety_margin_tokens,
         },
-    };
-    let plan = build_handoff(&request)?;
+    }
+}
+
+/// Validates switch boundaries, cloud-escalation policy, attachment support and
+/// builds a deterministic portable handoff without resetting authority or spend.
+pub fn prepare_provider_handoff(
+    input: &ProviderHandoffInput<'_>,
+) -> Result<PreparedProviderHandoff, HandoffSwitchError> {
+    if input.session.active_tool_calls > 0 {
+        return Err(HandoffSwitchError::ActiveToolExecutionInProgress {
+            active_tool_calls: input.session.active_tool_calls,
+        });
+    }
+    let src_norm = normalize_runtime_provider_name(&input.session.source_provider);
+    let dst_norm = normalize_runtime_provider_name(&input.destination.provider);
+    let src_endpoint = normalize_endpoint(input.session.source_base_url.as_deref())?;
+    let dst_endpoint = normalize_endpoint(input.destination.base_url.as_deref())?;
+    let cross_provider = src_norm != dst_norm || src_endpoint != dst_endpoint;
+    validate_trigger(
+        input.trigger,
+        cross_provider,
+        recipient_label(&src_norm, src_endpoint.as_deref()),
+        recipient_label(&dst_norm, dst_endpoint.as_deref()),
+    )?;
+    validate_cloud_escalation(
+        input.cloud_policy,
+        &input.destination.provider,
+        &dst_norm,
+        dst_endpoint.as_deref(),
+    )
+    .map_err(|reason| HandoffSwitchError::CloudEscalationBlocked { reason })?;
+    validate_attachments(input.destination, input.attachments)?;
+    let plan = build_handoff(&build_handoff_request(input))?;
 
     Ok(PreparedProviderHandoff {
         plan,
@@ -489,6 +571,23 @@ pub fn prepare_provider_handoff(
         target_model: input.destination.model.clone(),
         target_base_url: dst_endpoint,
         cross_provider,
+    })
+}
+
+/// Prepares a quota-exhaustion fallback handoff, preserving completed tool-call IDs,
+/// active delegations and optional cooldown metadata without resetting authority or spend.
+pub fn prepare_quota_fallback_handoff(
+    input: &ProviderHandoffInput<'_>,
+    context: QuotaFallbackContext,
+) -> Result<PreparedQuotaFallbackHandoff, HandoffSwitchError> {
+    if !matches!(input.trigger, HandoffTrigger::QuotaExhaustion { .. }) {
+        return Err(boundary_changed(
+            "quota-fallback requires HandoffTrigger::QuotaExhaustion",
+        ));
+    }
+    Ok(PreparedQuotaFallbackHandoff {
+        handoff: prepare_provider_handoff(input)?,
+        context,
     })
 }
 
