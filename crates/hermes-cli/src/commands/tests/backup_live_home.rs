@@ -91,6 +91,7 @@ async fn a_backup_holds_the_rows_open_databases_keep_in_their_logs() {
     let run_files = [
         "gateway.pid",
         "gateway.lock",
+        "gateway_state.json",
         "cron.pid",
         "interactive.session.lock",
     ];
@@ -144,6 +145,8 @@ async fn backup_keeps_user_files_and_directories_named_like_runtime_markers() {
         "workspace/cron.pid",
         "gateway.pid/keep",
         "profiles/work/docs/gateway.pid",
+        "workspace/gateway_state.json",
+        "profiles/work/docs/gateway_state.json",
     ];
     for name in files {
         let file = home.join(name);
@@ -367,6 +370,8 @@ async fn an_import_of_an_earlier_archive_keeps_its_log_and_leaves_out_run_files(
     );
     write_archive(&[
         ("hermes/gateway.pid", b"4242\n"),
+        ("hermes/gateway_state.json", b"stale"),
+        ("hermes/profiles/work/gateway_state.json", b"stale"),
         ("hermes/profiles/work/interactive.session.lock", b"4242\n"),
         ("hermes/sessions.db", &database),
         ("hermes/sessions.db-wal", &log),
@@ -376,6 +381,8 @@ async fn an_import_of_an_earlier_archive_keeps_its_log_and_leaves_out_run_files(
 
     assert_eq!(notes(&home.join("sessions.db")), ["logged"]);
     assert!(!home.join("gateway.pid").exists());
+    assert!(!home.join("gateway_state.json").exists());
+    assert!(!home.join("profiles/work/gateway_state.json").exists());
     assert!(!home.join("profiles/work/interactive.session.lock").exists());
 }
 

@@ -24,6 +24,7 @@ pub(super) fn is_run_file(path: &Path) -> bool {
     let marks = [
         "gateway.pid",
         "gateway.lock",
+        "gateway_state.json",
         "cron.pid",
         INTERACTIVE_SESSION_LOCK_FILE,
     ];
