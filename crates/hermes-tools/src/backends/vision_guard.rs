@@ -260,7 +260,7 @@ fn resolve_and_guard_local_image(
 ) -> Result<PathBuf, ToolError> {
     let guard = CredentialGuard::new();
     let safety = ReadSafetyGuard::new();
-    let protected = ProtectedPaths::with_roots(home, Some(&hermes_config::hermes_home()));
+    let protected = ProtectedPaths::with_roots_for_read(home, Some(&hermes_config::hermes_home()));
     check_path_against_guards(expanded, &guard, &protected)?;
     check_safety_chain(expanded, &guard, &safety, &protected)?;
     let abs = std::path::absolute(expanded).unwrap_or_else(|_| expanded.to_path_buf());
