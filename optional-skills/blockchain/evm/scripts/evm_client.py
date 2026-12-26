@@ -10,6 +10,7 @@ import os
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -546,7 +547,8 @@ COINGECKO_BASE = "https://api.coingecko.com/api/v3"
 
 def cg_price_by_id(cg_id: str) -> Optional[float]:
     try:
-        url = f"{COINGECKO_BASE}/simple/price?ids={cg_id}&vs_currencies=usd"
+        params = urllib.parse.urlencode({"ids": cg_id, "vs_currencies": "usd"})
+        url = f"{COINGECKO_BASE}/simple/price?{params}"
         data = _http_get(url)
         return data.get(cg_id, {}).get("usd")
     except Exception:
@@ -558,7 +560,8 @@ def cg_price_by_ids(cg_ids: List[str]) -> Dict[str, float]:
         return {}
     try:
         joined = ",".join(cg_ids)
-        url = f"{COINGECKO_BASE}/simple/price?ids={joined}&vs_currencies=usd"
+        params = urllib.parse.urlencode({"ids": joined, "vs_currencies": "usd"})
+        url = f"{COINGECKO_BASE}/simple/price?{params}"
         data = _http_get(url)
         return {k: v.get("usd", 0.0) for k, v in data.items() if "usd" in v}
     except Exception:
@@ -579,10 +582,8 @@ def cg_price_by_contract(chain: str, contract: str) -> Optional[float]:
     if not platform:
         return None
     try:
-        url = (
-            f"{COINGECKO_BASE}/simple/token_price/{platform}"
-            f"?contract_addresses={contract}&vs_currencies=usd"
-        )
+        params = urllib.parse.urlencode({"contract_addresses": contract, "vs_currencies": "usd"})
+        url = f"{COINGECKO_BASE}/simple/token_price/{urllib.parse.quote(platform, safe='')}?{params}"
         data = _http_get(url)
         addr_lower = contract.lower()
         for k, v in data.items():
@@ -1236,7 +1237,8 @@ def cmd_decode(args: argparse.Namespace) -> None:
     selector = input_data[:10]  # 0x + 4 bytes = 10 chars
 
     # Query 4byte.directory
-    url = f"https://www.4byte.directory/api/v1/signatures/?hex_signature={selector}"
+    params = urllib.parse.urlencode({"hex_signature": selector})
+    url = f"https://www.4byte.directory/api/v1/signatures/?{params}"
     data = _http_get(url)
 
     signatures = []
@@ -1273,11 +1275,15 @@ def cmd_decode(args: argparse.Namespace) -> None:
 
 def cmd_ens(args: argparse.Namespace) -> None:
     """Resolve ENS name <-> address via ensideas.com public API (no key needed)."""
-    query = args.name_or_address
+    query = args.name_or_address.strip()
+
+    if not query or query in {".", ".."}:
+        print_json({"error": "Invalid ENS name or address"})
+        return
 
     # ensideas.com handles both forward (name->address) and reverse (address->name)
     try:
-        data = _http_get(f"https://api.ensideas.com/ens/resolve/{query}")
+        data = _http_get(f"https://api.ensideas.com/ens/resolve/{urllib.parse.quote(query, safe='')}")
     except Exception as exc:
         print_json({"error": str(exc), "note": "ENS API unavailable"})
         return
