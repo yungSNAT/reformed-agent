@@ -934,6 +934,16 @@ impl AgentLoop {
                             return Err(AgentError::LlmApi(err_str));
                         }
                         ErrorClass::RateLimit | ErrorClass::Retryable => {
+                            // Another try could take the whole time limit again, so only the
+                            // user's own fallback models get one.
+                            let out_of_time = err_str.contains(crate::provider::NO_REPLY_IN_TIME);
+                            // The built-in fallback model would go to the same server.
+                            let unreachable = err_str.contains(crate::provider::NO_CONNECTION);
+                            let effective_max_retries = if out_of_time {
+                                attempt
+                            } else {
+                                effective_max_retries
+                            };
                             let pool_may_recover = if class == ErrorClass::RateLimit {
                                 let active_pool = match route {
                                     Some(rt) => self.credential_pool_for_route(rt),
@@ -957,12 +967,14 @@ impl AgentLoop {
                             let eager_failover = class == ErrorClass::RateLimit
                                 && !pool_may_recover
                                 && configured_failover;
-                            let failover_chain =
-                                if attempt >= effective_max_retries || eager_failover {
-                                    self.resolve_retry_failover_chain(model)
-                                } else {
-                                    Vec::new()
-                                };
+                            let failover_chain = if (attempt >= effective_max_retries
+                                || eager_failover)
+                                && (configured_failover || !(out_of_time || unreachable))
+                            {
+                                self.resolve_retry_failover_chain(model)
+                            } else {
+                                Vec::new()
+                            };
                             if attempt >= effective_max_retries
                                 || (eager_failover && !failover_chain.is_empty())
                             {

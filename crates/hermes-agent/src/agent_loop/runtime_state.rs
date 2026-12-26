@@ -287,7 +287,10 @@ fn preferred_tool_payload_fallback_model(provider_hint: &str, model_name: &str) 
 pub(crate) fn is_transient_stream_error(err: &AgentError) -> bool {
     fn has_transient_phrase(msg: &str) -> bool {
         let lower = msg.to_lowercase();
-        if lower.contains(crate::provider::CROSS_ORIGIN_REDIRECT_ERR_LOWER) {
+        if lower.contains(crate::provider::CROSS_ORIGIN_REDIRECT_ERR_LOWER)
+            || lower.contains(crate::provider::NO_REPLY_IN_TIME)
+            || lower.contains(crate::provider::NO_CONNECTION)
+        {
             return false;
         }
         lower.contains("timeout")
