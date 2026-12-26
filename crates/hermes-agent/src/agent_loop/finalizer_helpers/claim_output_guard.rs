@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 fn objective_eval_score(state: &str) -> f64 {
     match state.trim().to_ascii_lowercase().as_str() {

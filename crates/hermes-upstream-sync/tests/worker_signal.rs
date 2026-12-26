@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! The `worker` subcommand as a process, stopped by SIGTERM or SIGINT: it
 //! kills the running child's whole process group (a grandchild that ignores

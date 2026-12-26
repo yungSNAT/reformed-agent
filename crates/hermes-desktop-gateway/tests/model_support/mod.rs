@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! The harness the model and config tests share: a gateway whose home configures a scripted
 //! provider, and a client for it. Each test binary uses part of it.

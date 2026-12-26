@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! `reformed mcp serve` lists each built-in tool with the MCP behaviour hints
 //! its code supports. The server runs over stdio with an empty, isolated home

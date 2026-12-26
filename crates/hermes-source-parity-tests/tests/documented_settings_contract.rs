@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! Every setting a guide names must exist in the code.
 //!

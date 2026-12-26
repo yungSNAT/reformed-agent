@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! One agent-loop turn end to end: the model reads a file, the agent's result
 //! budget cuts what it is shown, and its next `write_file` of that file is

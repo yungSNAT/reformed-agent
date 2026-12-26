@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! Trust checks for Nous Portal and inference URLs that arrive from the network or a stored
 //! credential file. The inference URL receives the user's inference bearer and the Portal URL

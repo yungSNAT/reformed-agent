@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 // `auth verify` outcomes that read HOME, HERMES_HOME and provider key
 // variables. Each test runs in an isolated child, which owns its environment.

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! Run zero-copy hot-path benchmark tests and emit a JSON report.
 //! Port of `scripts/run-zero-copy-hotpath-bench.py`.

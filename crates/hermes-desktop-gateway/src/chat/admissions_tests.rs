@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! Prompts recorded before they are accepted, and what a gateway that starts again does with
 //! them: a crash is the runtime dropped with its tasks, no shutdown path run, then a new

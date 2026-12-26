@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! `image.attach` and `image.detach`: an image the client names by a path on the gateway's
 //! host, as the terminal UI and a desktop on the same machine send it, staged for the session's

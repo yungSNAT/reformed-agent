@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! A session for a second window or a reconnecting client, on the legacy wire: `session.resume`
 //! (attach to a live or saved session), `session.title` (read or set its title) and

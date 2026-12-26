@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! Opening the saved choice on Windows. The mutation job runs on Linux, where this file is not
 //! compiled, so `desktop/.cargo/mutants.toml` excludes it.

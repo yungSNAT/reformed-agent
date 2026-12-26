@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 """Rebuild worker-state.json: what scripts/upstream_webhook_sync.py's upkeep
 issues and global parity check return, write and run for each case in

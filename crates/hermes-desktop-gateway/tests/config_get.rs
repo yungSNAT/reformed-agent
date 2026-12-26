@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! `config.get` as Hermes Desktop and the terminal UI send it: the working folder and branch a
 //! new chat shows, the busy-input, reasoning and daybreak settings, `/config`'s full read and

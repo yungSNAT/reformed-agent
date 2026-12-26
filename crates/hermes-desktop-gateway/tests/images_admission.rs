@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! Who may name a host path for `image.attach`: a token connection only to a gateway its client
 //! launched privately (as the terminal UI launches its own), a child's client only when the

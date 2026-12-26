@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! Headless Tauri v2 tests for `--attach-gateway`: the shared gateway's one-use ticket is the
 //! only credential sent, a lost connection reattaches with a fresh ticket, and closing the app

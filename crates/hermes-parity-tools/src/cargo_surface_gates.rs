@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! Cargo surface audit, clippy allowlist gate and targeted Rust suite runners.
 //! Ports of `scripts/clippy-warning-gate.sh`, `scripts/audit-cargo-build-surface.sh`,

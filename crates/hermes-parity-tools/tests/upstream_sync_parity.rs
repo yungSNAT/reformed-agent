@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! The upstream sync commands, run in a sandbox with fake `cargo`, `gh` and
 //! `crontab` on `PATH`, an `upstream` and an `origin` bare repository and a

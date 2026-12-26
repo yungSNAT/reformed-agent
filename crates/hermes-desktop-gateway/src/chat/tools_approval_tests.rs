@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! Command approval in desktop turns: a command that needs confirmation never runs without a
 //! grant; a grant is one-use, bound to the exact parameters, lapses with a turn that began after

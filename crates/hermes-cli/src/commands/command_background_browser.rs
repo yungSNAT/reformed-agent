@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 fn background_job_counts() -> (usize, usize, usize, usize) {
     let jobs_dir = hermes_config::hermes_home().join("background_jobs");

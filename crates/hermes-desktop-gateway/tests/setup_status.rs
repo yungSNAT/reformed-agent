@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! `setup.status`: whether a first prompt can run, with a reason when it cannot. Its own test
 //! binary: start-up sets the key variables it reads for the whole process.

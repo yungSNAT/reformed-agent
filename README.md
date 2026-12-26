@@ -1018,7 +1018,7 @@ The banner's lettering uses Cascadia Mono and Besley glyphs (SIL OFL 1.1); its a
 
 Distributed under the MIT License. See [LICENSE](./LICENSE), [NOTICE](./NOTICE) and [UPSTREAM_ATTRIBUTION.md](./UPSTREAM_ATTRIBUTION.md).
 
-Under the MIT License, any copy, fork, port or AI-assisted derivative that includes substantial portions of Reformed Agent must retain the copyright notices and MIT permission notice from [LICENSE](./LICENSE), together with the applicable upstream attribution notices in [NOTICE](./NOTICE). Preserving per-file `SPDX-License-Identifier` and copyright headers helps keep provenance intact; copying substantial portions without the required MIT notices is not permitted. Subdirectories with their own licence files (such as `third_party/rustsec-patches/` and `skills/productivity/powerpoint/LICENSE.txt`) remain under their own terms.
+Include the copyright and permission notices in [LICENSE](./LICENSE) in all copies or substantial portions of the software. Check any separate licences that apply to the files you reuse. Please keep the source headers and upstream credits in [NOTICE](./NOTICE) to help readers trace the work to its authors.
 
 ---
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! Sync upstream changes into this fork. Port of `scripts/sync-upstream.sh`,
 //! which stays as a shim that runs this subcommand.

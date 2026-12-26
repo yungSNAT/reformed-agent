@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! The simple commands a command runs, one line each, for the hardline and
 //! dangerous-command patterns (upstream hermes-agent's wrapper peel, shell

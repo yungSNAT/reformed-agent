@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 """Tests for run_workflow.py — focuses on logic that doesn't require a server."""
 

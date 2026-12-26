@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! The profile's cloud rule in chats: with `safety.cloud_escalation: never`, no prompt goes to a
 //! provider that is not known to be local. `mock` stands in for the cloud. The rule refuses it as

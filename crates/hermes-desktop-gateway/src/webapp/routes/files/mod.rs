@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! Host folders, file bytes and repository state for the Webapp's file picker, attachments and
 //! coding rail: `/api/fs/list`, `/api/fs/read-data-url`, `/api/fs/stat`, `/api/git/status` and

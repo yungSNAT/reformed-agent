@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! End-to-end tool tests ensuring `write_file`, `patch` (replace and V4A)
 //! and hashline edits cannot inject, alter or remove `security.tool_guard` in

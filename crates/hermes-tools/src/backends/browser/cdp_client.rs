@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 /// Largest CDP message accepted, and so the largest frame. Chrome sends each
 /// reply as a single WebSocket frame, and the base64 PNG from

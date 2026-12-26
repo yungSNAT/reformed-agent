@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! Install, inspect and remove the launchd user agent that runs the nightly
 //! elite gate on macOS. Ports of `scripts/install-elite-gate-launchd.sh`,

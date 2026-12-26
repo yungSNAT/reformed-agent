@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! The worker loop (`worker_loop`, `run_sync_for_event` and
 //! `maybe_run_assist_hook` in the script): claim the oldest pending queue

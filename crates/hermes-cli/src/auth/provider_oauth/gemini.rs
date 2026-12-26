@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 fn gemini_cli_auth_path() -> PathBuf {
     if let Ok(path) = std::env::var("HERMES_GEMINI_OAUTH_FILE") {

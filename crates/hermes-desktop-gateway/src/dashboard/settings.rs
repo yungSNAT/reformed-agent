@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! Settings section on Status: 4 settings resolved between `config.yaml` and `.env` in the home
 //! folder, plus whether either file was saved after `gateway.pid`.

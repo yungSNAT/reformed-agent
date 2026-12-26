@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! End-to-end Tauri IPC integration tests verifying both ordinary shared token-mode gateways
 //! (no subprotocol, omitted `session_authority`, `submission_id` refused) and ticket-mode

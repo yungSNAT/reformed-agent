@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! `HERMES_DISABLE_FILE_STATE_GUARD=1` turns off `write_file`'s refusal to
 //! replace a file the session has not read. Its own test binary, as it sets

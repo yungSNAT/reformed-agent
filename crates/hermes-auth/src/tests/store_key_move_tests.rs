@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! The key is in one place at the end: switching the setting moves it, and a key that sits in
 //! the place the setting does not use is never left beside a different one. The fake credential

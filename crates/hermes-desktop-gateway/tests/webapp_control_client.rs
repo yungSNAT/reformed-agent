@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! `local::query`, the client `reformed webapp` uses: one control request to the runtime serving a
 //! home, with the checks `gateway ensure` makes before it trusts the socket. Every refusal here is

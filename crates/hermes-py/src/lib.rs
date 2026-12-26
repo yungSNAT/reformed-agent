@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! The parts of Python's behaviour the ported scripts' output depends on:
 //! `json.loads` and `json.dumps` byte for byte (`indent=2` or compact,

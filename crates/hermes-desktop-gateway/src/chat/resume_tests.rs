@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! Exercise the canonical snapshot even when no provider request can run.
 use super::admissions_restart_tests::{crash_with_a_prompt_waiting, runtime};

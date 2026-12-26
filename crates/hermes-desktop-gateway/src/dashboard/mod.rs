@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! The web dashboard (`reformed dashboard`): read-only pages rendered on the server, on their own
 //! loopback listener (default 127.0.0.1:9119). Decision record 0003 says why it is built this way.

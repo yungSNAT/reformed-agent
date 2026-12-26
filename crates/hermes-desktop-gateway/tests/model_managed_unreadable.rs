@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! `model.save_key` and `model.disconnect` when the administrator's managed `.env` or
 //! `config.yaml` exists but start-up cannot read or apply it: what it sets is unknown, or back

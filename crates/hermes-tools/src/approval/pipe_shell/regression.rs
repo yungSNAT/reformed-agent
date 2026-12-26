@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! Cases from the reviews of the pipe-to-shell check (R2334): the S6 to S11
 //! findings on #16, the 4 rounds on the lookup-quotes branch (S1 to S5, S12

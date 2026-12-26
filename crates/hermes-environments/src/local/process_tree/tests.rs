@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 use super::{
     group_has_exited_in, group_has_exited_with, hidden_pid_blocks_group_exit, parse_proc_stat,

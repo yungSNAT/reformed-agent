@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 fn acp_mcp_servers_from_params(p: Option<&serde_json::Map<String, Value>>) -> Vec<McpServerConfig> {
     let Some(value) = p.and_then(|p| p.get("mcpServers").or_else(|| p.get("mcp_servers"))) else {

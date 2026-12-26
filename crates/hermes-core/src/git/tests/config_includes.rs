@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 fn run_in_child_env(test_name: &str, envs: &[(&str, &std::ffi::OsStr)]) {
     let exe = std::env::current_exe().unwrap();

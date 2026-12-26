@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! Unit tests for token generation, environment scrubbing (including HERMES_DATA_DIR_SUFFIX),
 //! engine lookup, output redaction, version checks, backoff policy, clock, and child state loops.

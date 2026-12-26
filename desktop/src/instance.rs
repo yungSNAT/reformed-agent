@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! Zero-D-Bus single-instance lock: an advisory file lock on `<home>/desktop.lock`,
 //! held for the process lifetime and released automatically on drop or exit.

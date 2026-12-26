@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! Shared OS/platform TLS verification helpers for direct `rustls` and
 //! WebSocket (`tokio-tungstenite`) clients, matching `reqwest`'s

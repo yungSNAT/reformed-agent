@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 use super::backtrack::{
     history_fingerprint, BACKTRACK_EDIT_CANCELLED, BACKTRACK_NO_PREVIOUS, BACKTRACK_PRIME_HINT,

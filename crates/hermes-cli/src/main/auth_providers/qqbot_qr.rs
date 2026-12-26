@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 const QQBOT_MAX_BODY_BYTES: usize = 64 * 1024;
 const QQBOT_USER_AGENT: &str = "ReformedAgent/qqbot-onboard";

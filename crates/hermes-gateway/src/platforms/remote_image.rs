@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 pub(super) fn normalized_image_content_type(content_type: Option<&str>) -> Option<String> {
     let mime = content_type?.split(';').next()?.trim().to_ascii_lowercase();

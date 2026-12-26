@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! Shared-gateway discovery: loopback-only origins, untrusted replies, and the legacy
 //! profile, instance and protocol checks before and after a ticket is minted.

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! `shlex_split` replaces Python's `shlex.split(command)` (posix mode) in the removed
 //! `scripts/run-adapter-chaos-harness.py` and `scripts/run-zero-copy-hotpath-bench.py`.

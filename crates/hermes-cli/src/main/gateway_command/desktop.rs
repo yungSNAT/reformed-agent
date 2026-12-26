@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 /// `reformed gateway ensure`: print the verdict for the home's local desktop runtime, starting a
 /// detached `gateway run` when none answers, and exit with upstream's code for it.

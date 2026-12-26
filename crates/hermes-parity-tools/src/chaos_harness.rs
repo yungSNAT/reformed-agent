@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! Deterministic adapter chaos harness runner and report comparison gate.
 //! Ports of `scripts/run-adapter-chaos-harness.py` and

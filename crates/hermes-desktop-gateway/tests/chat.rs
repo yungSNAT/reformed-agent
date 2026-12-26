@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! Chat as Hermes Desktop drives it: `session.create`, `prompt.submit`, the streamed reply as
 //! `message.*` events, and the saved transcript at `GET /api/sessions/{id}/messages`. The

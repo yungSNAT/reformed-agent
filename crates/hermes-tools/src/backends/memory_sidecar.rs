@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! Sidecar loading, validation, deterministic provisional IDs, crash-safe two-phase
 //! persistence, and content-fingerprint reconciliation for `memory_meta.v1.json`.

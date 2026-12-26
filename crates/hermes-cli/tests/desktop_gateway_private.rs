@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! `hermes desktop-gateway --private`, as a desktop app launches it: the token on the first line
 //! of a standard input pipe that stays open, the port read from the ready line on standard

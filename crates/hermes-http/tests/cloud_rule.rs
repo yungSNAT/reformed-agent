@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! The profile's cloud rule, `safety.cloud_escalation`, in the HTTP server. The provider `mock`
 //! stands in for the cloud: the rule refuses it as an unknown name, and with the rule off its calls

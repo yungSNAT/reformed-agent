@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! One-use tickets, the only credential of local mode's native path (upstream
 //! gateway/control_socket.py `session-ticket`: 30 seconds, one use, bound to a purpose).

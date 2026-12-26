@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 /// Count the replies this turn already paid for in the result of an interrupted run.
 fn add_turn_usage(result: &mut AgentResult, turn_usage: Option<&UsageStats>) {

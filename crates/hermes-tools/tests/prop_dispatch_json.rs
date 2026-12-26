@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! Bounded invariant coverage: tool dispatch always returns valid JSON
 //! **Validates: Requirements 4.4, 4.5, 4.6, 3.6, 3.7**

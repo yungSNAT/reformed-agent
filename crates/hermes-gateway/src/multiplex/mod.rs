@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! One gateway serving several profiles (`gateway.multiplex_profiles`): which profiles the default
 //! profile's gateway would serve, the `gateway.profile_routes` that send chats to another profile,

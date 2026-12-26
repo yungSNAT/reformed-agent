@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! `x_search`: read-only search of public X posts through the `x_search` tool
 //! of xAI's Responses API (upstream `plugins/web/xai/x_search.py`).

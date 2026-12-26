@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 /// `hermes desktop-gateway --private`: the desktop gateway as the private child of a desktop
 /// app (`hermes_desktop_gateway::serve_private`). The token is the first line of standard

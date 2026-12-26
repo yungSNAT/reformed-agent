@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! Local mode, as upstream Hermes Desktop v0.23.2 uses it (apps/desktop/electron/local-gateway.ts):
 //! `hermes gateway ensure --json` finds the runtime through `<home>/gateway.sock`'s `identify`,

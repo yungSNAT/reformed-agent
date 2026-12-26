@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 fn append_gateway_check(cli: &Cli, checks: &mut Vec<serde_json::Value>) {
     let pid_path = gateway_pid_path_for_cli(cli);

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! Fast-path help output for bare `--help` / `-h` invocations so non-TTY
 //! callers return immediately without spawning the 8 MiB runtime thread,

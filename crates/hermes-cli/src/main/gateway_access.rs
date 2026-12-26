@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 fn resolve_model_for_gateway(default_model: &str, ctx: &GatewayRuntimeContext) -> String {
     if let Some(model) = &ctx.model {

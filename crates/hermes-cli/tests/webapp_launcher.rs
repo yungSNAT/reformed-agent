@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! `reformed webapp`'s flows on fixed control answers: what each prints and its exit code. The
 //! safety properties: a launch ticket reaches no line but the printed link, sign-out reports

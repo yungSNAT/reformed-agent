@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! The nightly elite gate and its launchd commands, run in a sandbox with fake
 //! `cargo` and `launchctl` on `PATH` and a throwaway git repository. Each case

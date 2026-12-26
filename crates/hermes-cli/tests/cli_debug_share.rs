@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! `reformed debug` uploads nothing, and `reformed debug share` uploads only after a yes.
 //! A local proxy stands in for the network: it refuses every request and records where it was

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! Which tools a desktop turn is offered: only the allowlisted tools and the terminal, which is
 //! bound to the session's approvals and to the stop. Every other registered tool is withheld, and

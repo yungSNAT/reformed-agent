@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! What `reformed --profile <name> gateway stop|start|restart|status` tells the supervising
 //! gateway, through files in that profile's home, and the status file the supervisor keeps in

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! The canonical session-authority wire, `hermes-gateway-v1`, that Hermes Desktop speaks on a
 //! native dial (upstream gateway/session_controls.py `AuthorityConnection`): `session.create` and

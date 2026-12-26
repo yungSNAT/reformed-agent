@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 // xAI Imagine storage: the `storage_options` request field and the storage
 // notice, from `image_gen.xai.storage` in the effective configuration (upstream

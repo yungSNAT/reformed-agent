@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! `session.list` as the desktop's sidebar sends it: the stored sessions of the served home,
 //! newest first, a page at a time, with the start of each one's first user message and nothing

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! Bounded machine/project facts (`machine.facts`) and confined workspace tree
 //! & git-repo discovery (`projects.tree`) RPC handlers.

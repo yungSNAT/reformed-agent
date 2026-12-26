@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 // Linux only: `/proc` shows which port and address the server listens on.
 #![cfg(all(target_os = "linux", feature = "gateway-api-server"))]

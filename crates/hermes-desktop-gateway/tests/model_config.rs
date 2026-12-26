@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! The model picker's methods (`model.options`, `model.save_key`, `model.disconnect`), `reload.env`
 //! and `config.set model`, as upstream's tui_gateway answers them. Refusals first.

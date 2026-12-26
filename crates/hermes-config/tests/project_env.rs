@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! What a start takes from the `.env` file in the current folder: nothing by default, and only
 //! gaps when `HERMES_ENABLE_PROJECT_ENV` is on. Each start is a child process, whose current

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! Bounded read-only RPCs for plugin catalog lookup (`plugins.catalog.lookup`),
 //! connector inventory (`connectors.catalog`, `connectors.list`), MCP server

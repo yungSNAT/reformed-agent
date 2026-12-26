@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! Owner-only files and folders. On Unix that is mode 0600 or 0700; on
 //! Windows, where those modes mean nothing, it is a protected DACL that lets

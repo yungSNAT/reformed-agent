@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! Strict redaction for `hermes debug share`. The report leaves the machine for a
 //! public paste, so on top of the shared redaction it scrubs shapes ordinary tool

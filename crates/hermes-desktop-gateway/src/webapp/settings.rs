@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! `webapp:` in the home's `config.yaml` (upstream gateway/webapp_listener.py `webapp_settings`).
 //! A missing, unreadable or malformed block reads as off, so a typo never exposes the listener; a

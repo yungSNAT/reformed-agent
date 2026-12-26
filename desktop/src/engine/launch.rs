@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! Spawning one child `reformed desktop-gateway --private` process with scrubbed environment,
 //! stdin token handoff, bounded redacted output pumping, and graceful stop/reap.

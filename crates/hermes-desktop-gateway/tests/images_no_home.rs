@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! `image.attach` with no home folder or an empty `HOME`: with neither `HOME` nor `USERPROFILE`,
 //! `~` stays as written (`./~/shot.png`); with `HOME=""` and a valid `USERPROFILE`, `~` falls

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! `setup.status`: whether a first prompt can run, for the screen a person sees before their
 //! first chat. The answer is `{ready, reason, provider_configured}`: `reason` is one of

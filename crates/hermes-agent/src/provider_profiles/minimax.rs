@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! MiniMax rules. MiniMax runs separate global and China services, each with
 //! its own keys, so neither may use the other's saved entry. `minimax-oauth`

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! Local mode: the runtime `reformed gateway run` hosts for Hermes Desktop on this machine, and the
 //! discovery `reformed gateway ensure` runs (upstream v0.23.2 gateway/control_socket.py,

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! The supervising gateway: one child gateway process for each served named profile, each
 //! restarted with backoff on its own, so one profile's crash leaves the others serving.

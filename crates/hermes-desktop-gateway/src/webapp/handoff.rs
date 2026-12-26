@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! How a browser gets the credential without it crossing a URL, argv or output (upstream
 //! hermes_cli/web_routers/webapp.py): one-use tickets, the 2 credential-free pages that spend

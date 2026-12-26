@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 fn contextlattice_connect_system_hint(messages: &[Message]) -> Option<String> {
     if !detect_contextlattice_connect_intent(messages) {
