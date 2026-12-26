@@ -26,6 +26,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
+      rust_changed: ${{ steps.classify.outputs.rust_changed }}
       fast_pass: ${{ steps.classify.outputs.fast_pass }}
       ci_script_changed: ${{ steps.classify.outputs.ci_script_changed }}
       ui_tui: ${{ steps.classify.outputs.ui_tui }}
@@ -44,6 +45,7 @@ jobs:
 
           emit_all_true() {
             {
+              echo "rust_changed=true"
               echo "ci_script_changed=true"
               echo "ui_tui=true"
             } >> "$GITHUB_OUTPUT"
@@ -113,6 +115,7 @@ jobs:
             echo "fast_pass=true" >> "$GITHUB_OUTPUT"
           fi
           {
+            echo "rust_changed=$rust_changed"
             echo "ci_script_changed=$ci_script_changed"
             echo "ui_tui=$ui_tui"
           } >> "$GITHUB_OUTPUT"
@@ -127,7 +130,8 @@ jobs:
     needs: [changes]
     if: >-
       !cancelled() &&
-      (needs.changes.result != 'success' || needs.changes.outputs.fast_pass != 'true')
+      (needs.changes.result != 'success' || needs.changes.outputs.rust_changed != 'false' ||
+       needs.changes.outputs.ci_script_changed != 'false' || needs.changes.outputs.fast_pass != 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -276,7 +280,7 @@ jobs:
     needs: [changes]
     if: >-
       !cancelled() &&
-      (needs.changes.result != 'success' || needs.changes.outputs.fast_pass != 'true')
+      (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.rust_changed != 'false' || needs.changes.outputs.ci_script_changed != 'false')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -308,7 +312,7 @@ jobs:
     needs: [changes]
     if: >-
       !cancelled() &&
-      (needs.changes.result != 'success' || needs.changes.outputs.fast_pass != 'true')
+      (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.rust_changed != 'false' || needs.changes.outputs.ci_script_changed != 'false')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
