@@ -237,9 +237,10 @@ jobs:
           mkdir -p "$metadata"
           cargo metadata --locked --format-version 1 > "$metadata/cargo.json"
           cargo nextest list --locked --workspace --list-type binaries-only --message-format json > "$metadata/binaries.json"
+      # Fork carry needs the full metadata. The legacy-cli job runs the library tests.
       - name: Tests
         run: |
-          cargo nextest run --binaries-metadata "$RUNNER_TEMP/fork-carry/binaries.json" --cargo-metadata "$RUNNER_TEMP/fork-carry/cargo.json" --no-fail-fast
+          cargo nextest run --binaries-metadata "$RUNNER_TEMP/fork-carry/binaries.json" --cargo-metadata "$RUNNER_TEMP/fork-carry/cargo.json" --no-fail-fast -E 'not kind(lib)'
           cargo test --workspace --locked --doc
       - name: Verify fork carry contracts
         if: ${{ !cancelled() && steps.workspace_tests.outcome == 'success' }}
@@ -319,7 +320,8 @@ jobs:
       - name: Clippy Warning Gate
         run: bash scripts/clippy-warning-gate.sh --check
 
-  # Runs the legacy-cli feature rebuild in parallel with test-core.
+  # Use the same runner for the default library tests and the legacy-cli
+  # integration tests. Each Cargo command selects its own feature set.
   legacy-cli:
     needs: [changes]
     if: *full_tests
@@ -347,7 +349,15 @@ jobs:
         with:
           shared-key: test
           save-if: "false"
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cargo-nextest@0.9.150
+          fallback: none
+      - name: Library tests
+        run: cargo nextest run --locked --workspace --lib --no-fail-fast
       - name: Legacy CLI integration tests
+        if: ${{ !cancelled() }}
         run: cargo test --locked -p hermes-cli --features legacy-cli --test legacy_wrapper --test gateway_lifecycle
 
   # Keeps the required `test` status check name stable whilst running test-core,

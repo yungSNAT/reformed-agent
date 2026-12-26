@@ -2,6 +2,7 @@
 title: "Plan — Plan mode: write markdown plan to"
 sidebar_label: "Plan"
 description: "Plan mode: write markdown plan to"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
@@ -12,7 +13,7 @@ Plan mode: write markdown plan to .hermes/plans/, no exec.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/software-development/plan` |
@@ -31,7 +32,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# Plan Mode
+## Plan Mode
 
 Use this skill when the user wants a plan instead of execution.
 

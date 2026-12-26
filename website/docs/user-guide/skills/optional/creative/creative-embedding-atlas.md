@@ -2,6 +2,7 @@
 title: "Embedding Atlas"
 sidebar_label: "Embedding Atlas"
 description: "Build and inspect large embedding visualizations with Apple's Embedding Atlas (Python CLI, notebook widget, and npm component modes)"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
@@ -12,7 +13,7 @@ Build and inspect large embedding visualizations with Apple's Embedding Atlas (P
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/creative/embedding-atlas` |
 | Path | `optional-skills/creative/embedding-atlas` |
@@ -29,7 +30,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# embedding-atlas
+## embedding-atlas
 
 Apple's `embedding-atlas` provides interactive visualizations for large embedding
 datasets with metadata filtering, nearest-neighbor lookup, and fast WebGPU-first

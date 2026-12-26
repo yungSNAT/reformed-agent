@@ -2,6 +2,7 @@
 title: "Pinggy Tunnel — Zero-install localhost tunnels over SSH via Pinggy"
 sidebar_label: "Pinggy Tunnel"
 description: "Zero-install localhost tunnels over SSH via Pinggy"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
@@ -12,7 +13,7 @@ Zero-install localhost tunnels over SSH via Pinggy.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/devops/pinggy-tunnel` |
 | Path | `optional-skills/devops/pinggy-tunnel` |
@@ -31,7 +32,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# Pinggy Tunnel Skill
+## Pinggy Tunnel Skill
 
 Expose a local service (dev server, webhook receiver, MCP endpoint, demo) to the public internet using a Pinggy SSH reverse tunnel. No daemon to install — the user's stock SSH client connects to `a.pinggy.io:443` and Pinggy hands back a public HTTP/HTTPS URL.
 
