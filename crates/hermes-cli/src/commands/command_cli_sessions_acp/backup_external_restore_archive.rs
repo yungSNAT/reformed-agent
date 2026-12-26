@@ -43,11 +43,12 @@ fn visit_backup_entries<R: std::io::Read>(
 }
 
 /// Copy only the compressed bytes read during preflight. A concurrent edit
-/// to the input cannot change the second pass or invalidate its budget.
+/// to the input cannot change the second pass or invalidate its budget. Also
+/// gives the names of the databases it holds.
 fn checked_backup(
     archive: tar::Archive<BackupReader>,
     limits: RestoreLimits,
-) -> Result<tar::Archive<BackupReader>, hermes_core::AgentError> {
+) -> Result<(tar::Archive<BackupReader>, Vec<PathBuf>), hermes_core::AgentError> {
     use std::io::{Read, Seek, Write};
 
     fn with_context<T>(step: &str, result: std::io::Result<T>) -> std::io::Result<T> {
@@ -75,13 +76,38 @@ fn checked_backup(
         copy: &mut copy,
     };
     let mut check = tar::Archive::new(flate2::read::GzDecoder::new(reader));
+    let mut databases = Vec::new();
     // Decode every name before the first write, including names Windows cannot represent.
-    visit_backup_entries(&mut check, limits, |entry| {
-        entry.path().map(drop).map_err(archive_io_err)
+    visit_backup_entries(&mut check, limits, |mut entry| {
+        let name = entry.path().map_err(archive_io_err)?.into_owned();
+        if is_database(&mut entry) {
+            databases.push(name);
+        }
+        Ok(())
     })?;
     drop(check);
     with_context("Rewind backup snapshot", copy.rewind())?;
-    Ok(tar::Archive::new(BackupReader::new(copy)))
+    Ok((tar::Archive::new(BackupReader::new(copy)), databases))
+}
+
+/// Readies the database each of `members` replaces, before anything is written.
+fn settle_replaced_databases(
+    members: &[PathBuf],
+    hermes_dir: &Path,
+    external_roots: &ExternalRestoreRoots,
+) -> Result<(), hermes_core::AgentError> {
+    let Some(hermes_resolved) = resolve_existing_prefix_io(hermes_dir).map_err(create_dir_err)?
+    else {
+        return Ok(());
+    };
+    for parsed in members.iter().filter_map(|name| parse_archive_member(name)) {
+        let plan = resolve_parsed_member_plan(&parsed, &hermes_resolved, external_roots, false)
+            .map_err(create_dir_err)?;
+        if let Some(plan) = plan {
+            settle_database(&plan.target)?;
+        }
+    }
+    Ok(())
 }
 
 struct LimitedRestoreReader<'a, R> {
@@ -124,7 +150,8 @@ pub(super) fn restore_backup_archive_with_limits(
     external_roots: &ExternalRestoreRoots,
     limits: RestoreLimits,
 ) -> Result<RestoreReport, hermes_core::AgentError> {
-    let archive = checked_backup(archive, limits)?;
+    let (archive, databases) = checked_backup(archive, limits)?;
+    settle_replaced_databases(&databases, hermes_dir, external_roots)?;
     restore_checked_backup(archive, hermes_dir, external_roots, limits)
 }
 
@@ -141,7 +168,7 @@ fn restore_checked_backup(
     let mut skipped_seen: HashSet<PathBuf> = HashSet::new();
     let mut total_bytes: u64 = 0;
 
-    visit_backup_entries(&mut archive, limits, |mut entry| {
+    let written = visit_backup_entries(&mut archive, limits, |mut entry| {
         let entry_path = entry.path().map_err(archive_io_err)?.into_owned();
         let entry_type = entry.header().entry_type();
         let is_dir = entry_type.is_dir();
@@ -183,9 +210,18 @@ fn restore_checked_backup(
             &mut report,
         );
         Ok(())
-    })?;
+    });
 
-    Ok(report)
+    match written {
+        Ok(()) => Ok(report),
+        Err(hermes_core::AgentError::Io(why)) if report.restored > 0 => {
+            Err(hermes_core::AgentError::Io(format!(
+                "{why}. {} file(s) were already restored; fix the cause and import again",
+                report.restored
+            )))
+        }
+        Err(err) => Err(err),
+    }
 }
 
 pub(super) fn restore_backup_archive(

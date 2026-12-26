@@ -1,0 +1,260 @@
+//! `hermes backup` and `hermes import` whilst the home's databases are in use.
+
+use super::*;
+
+use rusqlite::Connection;
+
+fn entered(test: &str) -> bool {
+    crate::isolated_test_profile::enter(&format!("commands::tests::backup_live_home::{test}"))
+}
+
+/// An open database whose rows are still in its write-ahead log.
+fn open_live_db(path: &Path, note: &str) -> Connection {
+    let db = Connection::open(path).unwrap();
+    db.execute_batch(
+        "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE notes(body);",
+    )
+    .unwrap();
+    db.execute("INSERT INTO notes VALUES (?1)", [note]).unwrap();
+    db
+}
+
+fn notes(path: &Path) -> Vec<String> {
+    let db = Connection::open(path).unwrap();
+    let mut query = db.prepare("SELECT body FROM notes").unwrap();
+    let rows = query.query_map([], |row| row.get(0)).unwrap();
+    rows.collect::<Result<_, _>>().unwrap()
+}
+
+fn beside(db: &Path, suffix: &str) -> PathBuf {
+    let mut path = db.as_os_str().to_owned();
+    path.push(suffix);
+    path.into()
+}
+
+/// Leaves `path` as a process that died mid-write does: rows only in the log beside it.
+fn stopped_mid_write(path: &Path, note: &str) {
+    let live = open_live_db(path, note);
+    let copies = tempdir().unwrap();
+    let files = [path.to_path_buf(), beside(path, "-wal")];
+    for (index, file) in files.iter().enumerate() {
+        std::fs::copy(file, copies.path().join(index.to_string())).unwrap();
+    }
+    drop(live);
+    for (index, file) in files.iter().enumerate() {
+        std::fs::copy(copies.path().join(index.to_string()), file).unwrap();
+    }
+}
+
+fn archive_path() -> PathBuf {
+    std::env::temp_dir().join("backup.tar.gz")
+}
+
+async fn back_up() {
+    handle_cli_backup(Some(archive_path().to_string_lossy().into_owned()))
+        .await
+        .expect("backup");
+}
+
+async fn import() -> Result<(), AgentError> {
+    handle_cli_import(archive_path().to_string_lossy().into_owned()).await
+}
+
+/// Writes an archive holding `files` as earlier versions did.
+fn write_archive(files: &[(&str, &[u8])]) {
+    let file = std::fs::File::create(archive_path()).unwrap();
+    let encoder = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+    let mut tar = tar::Builder::new(encoder);
+    for (name, bytes) in files {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(bytes.len() as u64);
+        header.set_mode(0o600);
+        header.set_cksum();
+        tar.append_data(&mut header, name, *bytes).unwrap();
+    }
+    tar.into_inner().unwrap().finish().unwrap();
+}
+
+#[tokio::test]
+async fn a_backup_holds_the_rows_open_databases_keep_in_their_logs() {
+    if !entered("a_backup_holds_the_rows_open_databases_keep_in_their_logs") {
+        return;
+    }
+    let home = hermes_config::hermes_home();
+    let work = home.join("profiles/work");
+    std::fs::create_dir_all(&work).unwrap();
+    let live = open_live_db(&home.join("sessions.db"), "root");
+    let _live_profile = open_live_db(&work.join("state.db"), "profile");
+    let run_files = [
+        "gateway.pid",
+        "gateway.lock",
+        "cron.pid",
+        "interactive.session.lock",
+    ];
+    for name in run_files {
+        std::fs::write(home.join(name), "4242").unwrap();
+        std::fs::write(work.join(name), "4242").unwrap();
+    }
+    // Only the files beside a database belong to it.
+    std::fs::write(home.join("minutes-wal"), "kept").unwrap();
+
+    back_up().await;
+
+    let entries = tar_gz_entry_names(&archive_path());
+    for kept in [
+        "hermes/sessions.db",
+        "hermes/profiles/work/state.db",
+        "hermes/minutes-wal",
+    ] {
+        assert!(entries.iter().any(|entry| entry == kept), "{entries:?}");
+    }
+    let left_out = |entry: &&String| {
+        [".db-wal", ".db-shm"].iter().any(|end| entry.ends_with(end))
+            || run_files.iter().any(|name| entry.ends_with(name))
+    };
+    assert_eq!(entries.iter().find(left_out), None);
+
+    let unpacked = std::env::temp_dir().join("unpacked");
+    let archive = std::fs::File::open(archive_path()).unwrap();
+    tar::Archive::new(flate2::read::GzDecoder::new(archive))
+        .unpack(&unpacked)
+        .unwrap();
+    assert_eq!(notes(&unpacked.join("hermes/sessions.db")), ["root"]);
+    assert_eq!(
+        notes(&unpacked.join("hermes/profiles/work/state.db")),
+        ["profile"]
+    );
+    live.execute("INSERT INTO notes VALUES ('after')", [])
+        .expect("the live database stays usable");
+}
+
+#[tokio::test]
+async fn an_import_replays_no_log_left_beside_the_database_it_replaces() {
+    if !entered("an_import_replays_no_log_left_beside_the_database_it_replaces") {
+        return;
+    }
+    let db = hermes_config::hermes_home().join("sessions.db");
+    drop(open_live_db(&db, "archived"));
+    back_up().await;
+
+    std::fs::remove_file(&db).unwrap();
+    stopped_mid_write(&db, "stale");
+    import().await.expect("import over an unfinished log");
+    assert_eq!(notes(&db), ["archived"]);
+
+    // The log can outlive its database, too.
+    std::fs::remove_file(&db).unwrap();
+    stopped_mid_write(&db, "stale");
+    std::fs::remove_file(&db).unwrap();
+    import().await.expect("import beside a log without a database");
+    assert_eq!(notes(&db), ["archived"]);
+}
+
+#[tokio::test]
+async fn an_import_changes_nothing_whilst_a_database_it_replaces_is_open() {
+    if !entered("an_import_changes_nothing_whilst_a_database_it_replaces_is_open") {
+        return;
+    }
+    let home = hermes_config::hermes_home();
+    let db = home.join("sessions.db");
+    std::fs::write(home.join("config.yaml"), "model: archived\n").unwrap();
+    drop(open_live_db(&db, "archived"));
+    back_up().await;
+
+    std::fs::write(home.join("config.yaml"), "model: live\n").unwrap();
+    std::fs::remove_file(&db).unwrap();
+    let live = open_live_db(&db, "live");
+    let refused = import().await.expect_err("the database is open").to_string();
+    assert!(refused.contains("sessions.db is open"), "{refused}");
+    assert_eq!(
+        std::fs::read_to_string(home.join("config.yaml")).unwrap(),
+        "model: live\n"
+    );
+    let count: i64 = live
+        .query_row("SELECT count(*) FROM notes", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 1);
+
+    drop(live);
+    import().await.expect("import once it is closed");
+    assert_eq!(notes(&db), ["archived"]);
+    assert_eq!(
+        std::fs::read_to_string(home.join("config.yaml")).unwrap(),
+        "model: archived\n"
+    );
+}
+
+#[tokio::test]
+async fn an_import_is_refused_whilst_a_gateway_owns_the_home_or_a_profile() {
+    if !entered("an_import_is_refused_whilst_a_gateway_owns_the_home_or_a_profile") {
+        return;
+    }
+    let home = hermes_config::hermes_home();
+    std::fs::create_dir_all(home.join("profiles/work")).unwrap();
+    write_archive(&[("hermes/config.yaml", b"model: archived\n")]);
+    std::fs::write(home.join("config.yaml"), "model: live\n").unwrap();
+    for owner in ["gateway.pid", "profiles/work/gateway.pid"] {
+        std::fs::write(home.join(owner), "4242\n").unwrap();
+        let refused = import().await.expect_err(owner).to_string();
+        assert!(refused.contains("a gateway owns this home"), "{refused}");
+        std::fs::remove_file(home.join(owner)).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(home.join("config.yaml")).unwrap(),
+            "model: live\n"
+        );
+    }
+    import().await.expect("import once no gateway runs");
+    assert_eq!(
+        std::fs::read_to_string(home.join("config.yaml")).unwrap(),
+        "model: archived\n"
+    );
+}
+
+#[tokio::test]
+async fn an_import_of_an_earlier_archive_keeps_its_log_and_leaves_out_run_files() {
+    if !entered("an_import_of_an_earlier_archive_keeps_its_log_and_leaves_out_run_files") {
+        return;
+    }
+    let home = hermes_config::hermes_home();
+    let earlier = tempdir().unwrap();
+    let db = earlier.path().join("sessions.db");
+    stopped_mid_write(&db, "logged");
+    let (database, log) = (
+        std::fs::read(&db).unwrap(),
+        std::fs::read(beside(&db, "-wal")).unwrap(),
+    );
+    write_archive(&[
+        ("hermes/gateway.pid", b"4242\n"),
+        ("hermes/profiles/work/interactive.session.lock", b"4242\n"),
+        ("hermes/sessions.db", &database),
+        ("hermes/sessions.db-wal", &log),
+    ]);
+
+    import().await.expect("import an earlier archive");
+
+    assert_eq!(notes(&home.join("sessions.db")), ["logged"]);
+    assert!(!home.join("gateway.pid").exists());
+    assert!(!home
+        .join("profiles/work/interactive.session.lock")
+        .exists());
+}
+
+#[tokio::test]
+async fn an_import_that_stops_part_way_says_what_it_already_restored() {
+    if !entered("an_import_that_stops_part_way_says_what_it_already_restored") {
+        return;
+    }
+    let home = hermes_config::hermes_home();
+    std::fs::create_dir_all(home.join("notes.md/folder")).unwrap();
+    write_archive(&[
+        ("hermes/config.yaml", b"model: archived\n"),
+        ("hermes/notes.md", b"blocked by a folder\n"),
+    ]);
+
+    let stopped = import().await.expect_err("a folder is in the way").to_string();
+
+    assert!(
+        stopped.contains("1 file(s) were already restored"),
+        "{stopped}"
+    );
+}

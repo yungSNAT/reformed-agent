@@ -161,7 +161,7 @@ fn rewriting_the_input_after_preflight_cannot_change_the_restore() {
         &path,
         &[("hermes/saved", tar::EntryType::Regular, b"original")],
     );
-    let checked = checked_backup(open_tar_gz(&path), limits).unwrap();
+    let (checked, _) = checked_backup(open_tar_gz(&path), limits).unwrap();
     write_tar_gz(
         &path,
         &[

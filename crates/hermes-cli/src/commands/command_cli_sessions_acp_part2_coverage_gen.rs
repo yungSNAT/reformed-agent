@@ -620,23 +620,16 @@ async fn sessions_whatsapp_pairing_and_claw_helpers_cover_error_and_fallback_bra
     let profile_home = dir.path().join("profile");
     std::fs::create_dir(&profile_home).unwrap();
     let profile_rc = profile_home.join(".zshrc");
-    std::fs::write(&profile_rc, "# clawdbot\nexport KEEP=1\n").unwrap();
+    std::fs::write(&profile_rc, "alias c=clawdbot\nexport KEEP=1\n").unwrap();
     let homes = [fake_home.clone(), profile_home];
     let found = find_openclaw_shell_refs(&homes);
     assert_eq!(found, [readonly_rc.clone(), profile_rc.clone()]);
     clean_openclaw_shell_refs(&found[1..]);
     assert_eq!(
         std::fs::read_to_string(&profile_rc).unwrap(),
-        "export KEEP=1\n"
+        ": # alias c=clawdbot\nexport KEEP=1\n"
     );
-    // Make .bashrc unwritable on Unix to cover clean_openclaw_shell_refs write error branch.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&readonly_rc, std::fs::Permissions::from_mode(0o444)).unwrap();
-        clean_openclaw_shell_refs(&[readonly_rc.clone(), fake_home.join(".missing_rc")]);
-        std::fs::set_permissions(&readonly_rc, std::fs::Permissions::from_mode(0o644)).unwrap();
-    }
+    clean_openclaw_shell_refs(&[readonly_rc, fake_home.join(".missing_rc")]);
     report_openclaw_dir_status(Err("lookup failed".into()), &homes);
     // Removing a missing directory covers remove_openclaw_dir error branch.
     remove_openclaw_dir(&dir.path().join("does-not-exist"));

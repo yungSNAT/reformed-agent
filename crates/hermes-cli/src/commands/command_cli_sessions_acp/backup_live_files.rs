@@ -1,0 +1,247 @@
+//! What holds only whilst a home's processes run: the databases they have open, the logs they
+//! add to and the files that mark them as running.
+
+use std::ffi::OsStr;
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+
+use hermes_core::AgentError;
+use rusqlite::{Connection, OpenFlags};
+
+use super::CLI_BACKUP_HERMES_PREFIX;
+use crate::commands::backup_command::{copy_db_file, gateway_owns, gateway_refusal};
+use crate::commands::INTERACTIVE_SESSION_LOCK_FILE;
+
+/// What SQLite adds to a database's name for the files it keeps beside it.
+const SIDE_SUFFIXES: [&str; 3] = ["-wal", "-shm", "-journal"];
+
+/// Whether `path` is named like a file that marks a running process of this machine.
+pub(super) fn is_run_file(path: &Path) -> bool {
+    let marks = [
+        "gateway.pid",
+        "gateway.lock",
+        "cron.pid",
+        INTERACTIVE_SESSION_LOCK_FILE,
+    ];
+    path.file_name()
+        .and_then(OsStr::to_str)
+        .is_some_and(|name| marks.contains(&name))
+}
+
+/// Whether `content` starts as every SQLite 3 database does.
+pub(super) fn is_database(mut content: impl Read) -> bool {
+    let mut start = [0; 16];
+    content.read_exact(&mut start).is_ok() && start == *b"SQLite format 3\0"
+}
+
+fn is_database_file(path: &Path) -> bool {
+    path.is_file() && File::open(path).is_ok_and(is_database)
+}
+
+/// Whether `path` is a file SQLite keeps beside a database, which a copy of that database
+/// already takes in.
+fn is_side_file(path: &Path) -> bool {
+    let path = path.to_string_lossy();
+    SIDE_SUFFIXES
+        .iter()
+        .filter_map(|suffix| path.strip_suffix(suffix))
+        .any(|database| is_database_file(Path::new(database)))
+}
+
+/// Archives `hermes_dir` as `hermes/`, leaving out the files that mark a running process and
+/// `state-snapshots`: up to 20 local copies of the home's state that `/backup snapshot` keeps,
+/// which would make each archive about 20 times larger, and the archive is itself a copy of that
+/// state.
+pub(in crate::commands) fn append_home<W: Write>(
+    tar: &mut tar::Builder<W>,
+    hermes_dir: &Path,
+) -> io::Result<()> {
+    append_folder(tar, Path::new(CLI_BACKUP_HERMES_PREFIX), hermes_dir)
+}
+
+fn append_folder<W: Write>(tar: &mut tar::Builder<W>, name: &Path, dir: &Path) -> io::Result<()> {
+    tar.append_dir(name, dir)?;
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let (name, path) = (name.join(entry.file_name()), entry.path());
+        if is_run_file(&name) || name == Path::new(CLI_BACKUP_HERMES_PREFIX).join("state-snapshots")
+        {
+            continue;
+        }
+        let metadata = entry.metadata()?;
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+            if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                return Err(io::Error::other(format!(
+                    "Cannot archive a link: {}",
+                    path.display()
+                )));
+            }
+        }
+        if metadata.is_dir() {
+            append_folder(tar, &name, &path)?;
+        } else if metadata.is_file() {
+            append_file(tar, &name, &path)?;
+        } else {
+            return Err(io::Error::other(format!(
+                "Cannot archive a special file: {}",
+                path.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Archives the file at `path` as `name`, a database as SQLite copies it, so that the copy holds
+/// what its open log adds and no page is caught half written.
+pub(in crate::commands) fn append_file<W: Write>(
+    tar: &mut tar::Builder<W>,
+    name: &Path,
+    path: &Path,
+) -> io::Result<()> {
+    if is_side_file(path) {
+        return Ok(());
+    }
+    if !is_database_file(path) {
+        return append_as_it_is(tar, name, path);
+    }
+    let folder = tempfile::tempdir()?;
+    let copy = folder.path().join("copy.db");
+    copy_db_file(path, &copy)
+        .map_err(|err| io::Error::other(format!("{}: {err}", path.display())))?;
+    append_as_it_is(tar, name, &copy)
+}
+
+/// Archives exactly the bytes the entry's header counts. A log that grew meanwhile would
+/// otherwise push every later entry out of place.
+fn append_as_it_is<W: Write>(
+    tar: &mut tar::Builder<W>,
+    name: &Path,
+    path: &Path,
+) -> io::Result<()> {
+    if !std::fs::metadata(path)?.is_file() {
+        return tar.append_path_with_name(path, name);
+    }
+    let file = File::open(path)?;
+    let meta = file.metadata()?;
+    let mut header = tar::Header::new_gnu();
+    header.set_metadata(&meta);
+    append_exact(tar, name, header, file)
+}
+
+fn append_exact<W: Write>(
+    tar: &mut tar::Builder<W>,
+    name: &Path,
+    mut header: tar::Header,
+    file: impl Read,
+) -> io::Result<()> {
+    let mut content = file.take(header.size()?);
+    tar.append_data(&mut header, name, &mut content)?;
+    if content.limit() != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "File shrank during backup",
+        ));
+    }
+    Ok(())
+}
+
+/// Refuses an import whilst a gateway runs in `hermes_dir` or one of its profiles, as it would
+/// go on writing to the files being replaced.
+pub(in crate::commands) fn refuse_running_gateway(hermes_dir: &Path) -> Result<(), AgentError> {
+    let check = |home: &Path| {
+        if !gateway_owns(home) {
+            return Ok(());
+        }
+        Err(AgentError::Config(format!(
+            "{}: {}",
+            home.display(),
+            gateway_refusal(cfg!(unix))
+        )))
+    };
+    check(hermes_dir)?;
+    let profiles = match std::fs::read_dir(hermes_dir.join("profiles")) {
+        Ok(profiles) => profiles,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(AgentError::Io(e.to_string())),
+    };
+    for entry in profiles {
+        let path = entry.map_err(|e| AgentError::Io(e.to_string()))?.path();
+        if path.is_dir() {
+            check(&path)?;
+        }
+    }
+    Ok(())
+}
+
+/// Clears the files a stopped process left beside the database at `target`, folding its log in,
+/// so that none is replayed into the database an import writes there. Refuses one that is open.
+pub(super) fn settle_database(target: &Path) -> Result<(), AgentError> {
+    let left = || -> Vec<PathBuf> {
+        let path = target.as_os_str().to_owned();
+        SIDE_SUFFIXES
+            .iter()
+            .map(|suffix| {
+                let mut path = path.clone();
+                path.push(suffix);
+                PathBuf::from(path)
+            })
+            .filter(|path| path.exists())
+            .collect()
+    };
+    if left().is_empty() {
+        return Ok(());
+    }
+    // Whether either step worked shows in what is left.
+    if target.exists() {
+        // The last connection to close folds the log in and removes it.
+        let _ = Connection::open_with_flags(target, OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .and_then(|db| db.query_row("SELECT count(*) FROM sqlite_schema", [], |_| Ok(())));
+    } else {
+        for file in left() {
+            let _ = std::fs::remove_file(file);
+        }
+    }
+    if left().is_empty() {
+        return Ok(());
+    }
+    Err(AgentError::Config(format!(
+        "{} is open in another process, or damaged. Nothing was restored. Close every session \
+         that uses this home and import again. If the database is damaged, move it and the files \
+         beside it away first.",
+        target.display()
+    )))
+}
+
+#[cfg(test)]
+mod backup_live_file_tests {
+    use super::*;
+
+    #[test]
+    fn a_shrinking_file_cannot_be_saved_with_invented_bytes() {
+        let mut tar = tar::Builder::new(Vec::new());
+        let mut header = tar::Header::new_gnu();
+        header.set_size(4);
+        let error = append_exact(&mut tar, Path::new("entry"), header, &b"abc"[..]).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+    }
+
+    #[test]
+    fn import_refuses_an_unreadable_profiles_directory() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(home.path().join("profiles"), "not a directory").unwrap();
+        assert!(refuse_running_gateway(home.path()).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn backup_does_not_descend_into_a_directory_link() {
+        let home = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(home.path(), home.path().join("loop")).unwrap();
+        let mut tar = tar::Builder::new(Vec::new());
+        assert!(append_home(&mut tar, home.path()).is_err());
+    }
+}

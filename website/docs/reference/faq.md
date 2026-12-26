@@ -756,20 +756,20 @@ Skills with very long descriptions are truncated to 40 characters in the Telegra
 
 2. On the **source machine**, create a full backup:
    ```bash
-   hermes backup
+   reformed backup ./home-backup.tar.gz
    ```
-   This creates a zip of your entire `~/.hermes/` directory — config, API keys, memories, skills, sessions, and profiles — saved to your home directory as `~/hermes-backup-<timestamp>.zip`.
+   Keep the archive private. It includes configuration, credentials, memories, skills, sessions and profiles. Save it outside the directory you are backing up.
 
-3. Copy the zip to the new machine and import it:
+3. Copy the archive to the new machine. Stop its gateways and close any open sessions before importing.
    ```bash
    # On the source machine
-   scp ~/hermes-backup-<timestamp>.zip newmachine:~/
+   scp ./home-backup.tar.gz newmachine:~/
 
    # On the new machine
-   hermes import ~/hermes-backup-<timestamp>.zip
+   reformed import ~/home-backup.tar.gz
    ```
 
-4. On the new machine, run `hermes setup` to verify API keys and provider config are working.
+4. On the new machine, run `reformed setup` to check the provider settings.
 
 ### Moving a single profile to another machine
 
@@ -793,7 +793,7 @@ The imported profile will have all config, memories, sessions, and skills from t
 | **Scope** | Global (entire `~/.hermes` directory) | Local (single profile directory) |
 | **Includes** | All profiles, global config, API keys, sessions | Single profile: SOUL.md, memories, sessions, skills |
 | **Credentials** | **Included** (`.env` and `auth.json`) | **Excluded** (stripped for safe sharing) |
-| **Format** | `.zip` | `.tar.gz` |
+| **Format** | `.tar.gz` | `.tar.gz` |
 
 **Manual fallback (rsync):** If you prefer to copy files directly, exclude the code repo:
 ```bash
@@ -801,7 +801,7 @@ rsync -av --exclude='hermes-agent' ~/.hermes/ newmachine:~/.hermes/
 ```
 
 :::tip
-`hermes backup` produces a consistent snapshot even while Hermes is actively running. The restored archive excludes machine-local runtime files like `gateway.pid` and `cron.pid`.
+The backup takes a separate snapshot of each SQLite database. Stop writers first if the files must all reflect the same point in time. The restore skips runtime files such as `gateway.pid` and `cron.pid`. An import can replace files before an error occurs, so back up the destination first.
 :::
 
 ### Permission denied when reloading shell after install

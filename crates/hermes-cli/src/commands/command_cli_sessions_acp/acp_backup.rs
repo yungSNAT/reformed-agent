@@ -609,7 +609,8 @@ pub async fn handle_cli_acp(
 mod backup_external_restore;
 
 use backup_external_restore::{
-    append_home, collect_memory_provider_external_backup_files, restore_backup_archive,
+    append_file, append_home, collect_memory_provider_external_backup_files,
+    refuse_running_gateway, restore_backup_archive,
 };
 #[cfg(test)]
 use backup_external_restore::{restore_archive_entry_target, ExternalRestoreRoots};
@@ -651,7 +652,7 @@ pub async fn handle_cli_backup(output: Option<String>) -> Result<(), hermes_core
         let homes = crate::account_homes();
         let external_files = collect_memory_provider_external_backup_files(&hermes_dir, &homes);
         for (file, archive_path) in &external_files {
-            tar.append_path_with_name(file, archive_path)
+            append_file(&mut tar, archive_path, file)
                 .map_err(|e| hermes_core::AgentError::Io(format!("Tar external error: {}", e)))?;
         }
         // Finish the gzip stream explicitly: dropping the encoder ignores a
@@ -693,6 +694,7 @@ pub async fn handle_cli_import(path: String) -> Result<(), hermes_core::AgentErr
     let archive_path = path.clone();
     let restore_dir = hermes_dir.clone();
     let report = tokio::task::spawn_blocking(move || {
+        refuse_running_gateway(&restore_dir)?;
         let file = std::fs::File::open(&archive_path).map_err(|e| {
             hermes_core::AgentError::Io(format!("Cannot open {}: {}", archive_path, e))
         })?;
