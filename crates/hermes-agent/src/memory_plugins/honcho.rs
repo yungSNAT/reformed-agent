@@ -1215,13 +1215,16 @@ impl MemoryProviderPlugin for HonchoMemoryPlugin {
             ]
         });
         let rendered_path = Self::apply_template(&path, "user", &session_id);
-        std::thread::spawn(move || {
+        let _worker = std::thread::spawn(move || {
             if let Err(e) =
                 Self::send_json(&config, Method::POST, &rendered_path, Some(&payload), None)
             {
                 tracing::debug!("Honcho sync_turn failed: {}", e);
             }
         });
+        // The mock server records the request before the worker finishes reading the reply.
+        #[cfg(test)]
+        _worker.join().expect("Honcho sync worker panicked");
     }
 
     fn get_tool_schemas(&self) -> Vec<Value> {
