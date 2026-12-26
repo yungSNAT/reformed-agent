@@ -142,6 +142,10 @@ fn parse_openai_models_matches_model_and_extracts_all_context_fields() {
         parse_openai_models_context(single, "local-gguf"),
         Some((12_288, Some("loaded.gguf".to_string())))
     );
+    assert_eq!(
+        parse_openai_models_context(single, ""),
+        Some((12_288, Some("loaded.gguf".to_string())))
+    );
     assert_eq!(parse_openai_models_context("{}", "m"), None);
 }
 
@@ -154,7 +158,7 @@ fn parse_ollama_show_prefers_runtime_num_ctx_over_model_info() {
     assert_eq!(parse_ollama_show_context(with_override), Some(16_384));
 
     let trained_only = r#"{
-        "parameters": "num_ctx 512\n",
+        "parameters": "stop\nnum_ctx invalid\nnum_ctx 512\n",
         "model_info": {"qwen2.context_length": 32768}
     }"#;
     assert_eq!(parse_ollama_show_context(trained_only), Some(32_768));

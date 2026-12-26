@@ -370,18 +370,17 @@ async fn handle_model_explain_command(
         && !provider_is_openai_codex_oauth(provider, Some(&app.config))
         && model_context_override_for_config(provider, model_id, &app.config).is_none()
     {
-        if let Some((_, provider_cfg)) =
+        if let Some((provider_cfg, base_url)) =
             crate::model_switch::configured_llm_provider(&app.config, provider)
+                .and_then(|(_, cfg)| cfg.base_url.as_deref().map(|url| (cfg, url)))
         {
-            if let Some(base_url) = provider_cfg.base_url.as_deref() {
-                let api_key = crate::model_switch::resolve_configured_api_key(provider_cfg);
-                if let Ok(probed) = hermes_intelligence::LocalContextProber::default()
-                    .probe(base_url, &guarded, api_key.as_deref())
-                    .await
-                {
-                    capabilities.context_window = probed.context_length;
-                    local_probe_source = Some(probed.source.as_str());
-                }
+            let api_key = crate::model_switch::resolve_configured_api_key(provider_cfg);
+            if let Ok(probed) = hermes_intelligence::LocalContextProber::default()
+                .probe(base_url, &guarded, api_key.as_deref())
+                .await
+            {
+                capabilities.context_window = probed.context_length;
+                local_probe_source = Some(probed.source.as_str());
             }
         }
     }
@@ -1074,9 +1073,7 @@ mod model_capabilities_extra_cov_tests {
         let addr = listener.local_addr().expect("mock local_addr");
         let server = tokio::spawn(async move {
             for _ in 0..2 {
-                let Ok((stream, _)) = listener.accept().await else {
-                    break;
-                };
+                let (stream, _) = listener.accept().await.expect("accept probe");
                 let mut reader = BufReader::new(stream);
                 let mut line = String::new();
                 loop {
@@ -1148,5 +1145,34 @@ mod model_capabilities_extra_cov_tests {
             "{failed}"
         );
         let _ = server.await;
+
+        // Probe failure (closed server) falls back to static context without local source line.
+        app.ui_messages.clear();
+        handle_model_explain_command(&mut app, &["llama-cpp:my-custom-gguf"], false)
+            .await
+            .unwrap();
+        let fallback = app
+            .ui_messages
+            .iter()
+            .rev()
+            .find_map(|row| row.message.content.as_deref())
+            .unwrap_or("");
+        assert!(!fallback.contains("context_window_source:"), "{fallback}");
+
+        // Unconfigured local provider skips probing cleanly.
+        app.ui_messages.clear();
+        handle_model_explain_command(&mut app, &["ollama:unconfigured-local"], false)
+            .await
+            .unwrap();
+        let unconfigured = app
+            .ui_messages
+            .iter()
+            .rev()
+            .find_map(|row| row.message.content.as_deref())
+            .unwrap_or("");
+        assert!(
+            !unconfigured.contains("context_window_source:"),
+            "{unconfigured}"
+        );
     }
 }

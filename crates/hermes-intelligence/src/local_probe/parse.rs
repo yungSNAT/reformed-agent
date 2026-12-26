@@ -283,19 +283,15 @@ fn extract_model_context_length(entry: &Value) -> Option<u64> {
 }
 
 fn parse_ollama_num_ctx_parameter(parameters: &str) -> Option<u64> {
-    for line in parameters.lines() {
+    parameters.lines().find_map(|line| {
         let mut parts = line.split_whitespace();
-        if let (Some(key), Some(raw_val)) = (parts.next(), parts.next()) {
-            if key == "num_ctx" {
-                if let Ok(n) = raw_val.parse::<u64>() {
-                    if is_plausible_context_length(n) {
-                        return Some(n);
-                    }
-                }
-            }
-        }
-    }
-    None
+        let key = parts.next()?;
+        let raw_val = parts.next()?;
+        (key == "num_ctx")
+            .then(|| raw_val.parse::<u64>().ok())
+            .flatten()
+            .filter(|&n| is_plausible_context_length(n))
+    })
 }
 
 fn non_empty_str(value: Option<&Value>) -> Option<String> {

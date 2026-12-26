@@ -265,9 +265,18 @@ async fn prober_classifies_http_status_decode_and_no_context() {
             expect_auth: None,
         },
     );
-    let empty_base = spawn_mock_server(empty_routes, 2).await;
+    empty_routes.insert(
+        "/api/show",
+        MockRoute {
+            status: "200 OK",
+            body: b"{}".to_vec(),
+            delay: None,
+            expect_auth: None,
+        },
+    );
+    let empty_base = spawn_mock_server(empty_routes, 3).await;
     let empty_err = LocalContextProber::default()
-        .probe(&empty_base, "", None)
+        .probe(&empty_base, "m", None)
         .await
         .expect_err("missing context length must fail");
     assert_eq!(empty_err.kind, LocalProbeErrorKind::NoContextLength);
