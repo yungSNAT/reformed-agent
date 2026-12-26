@@ -28,6 +28,7 @@ No meet.google.com URL → exits non-zero. Any URL that doesn't start with
 
 from __future__ import annotations
 
+from contextlib import suppress
 import json
 import os
 import re
@@ -320,8 +321,6 @@ def _start_realtime_speaker(
     def _stop_fn():
         return stop_flag.get("stop", False)
 
-    rt["speaker_stop"] = lambda: stop_flag.__setitem__("stop", stop_flag.get("stop", False))
-
     speaker = RealtimeSpeaker(
         session=session,
         queue_path=queue_path,
@@ -493,23 +492,8 @@ def run_bot() -> int:  # noqa: C901 — orchestration, explicit branches
         "bridge_info": None,       # dict | None
         "session": None,           # RealtimeSession | None
         "speaker_thread": None,    # threading.Thread | None
-        "speaker_stop": None,      # callable | None
+        "pcm_pump": None,          # subprocess.Popen | None
     }
-    if rt["enabled"]:
-        if not realtime_api_key:
-            state.set(error="realtime mode requested but no API key in HERMES_MEET_REALTIME_KEY/OPENAI_API_KEY — falling back to transcribe")
-            rt["enabled"] = False
-        else:
-            try:
-                from plugins.google_meet.audio_bridge import AudioBridge
-                bridge = AudioBridge()
-                rt["bridge_info"] = bridge.setup()
-                rt["bridge"] = bridge
-                state.set(realtime=True, realtime_device=rt["bridge_info"].get("device_name"))
-            except Exception as e:
-                state.set(error=f"audio bridge setup failed: {e} — falling back to transcribe")
-                rt["enabled"] = False
-
     try:
         from playwright.sync_api import sync_playwright
     except ImportError as e:
@@ -518,25 +502,38 @@ def run_bot() -> int:  # noqa: C901 — orchestration, explicit branches
             "google_meet bot: playwright is not installed. Run "
             "`pip install playwright && python -m playwright install chromium`\n"
         )
-        if rt["bridge"]:
-            rt["bridge"].teardown()
         return 3
 
-    # Chrome env: if realtime is live on Linux, point PULSE_SOURCE at the
-    # virtual source so Chrome's fake mic reads the audio we generate.
-    chrome_env = os.environ.copy()
-    chrome_args = [
-        "--use-fake-ui-for-media-stream",
-        "--disable-blink-features=AutomationControlled",
-    ]
-    if not rt["enabled"]:
-        # v1-style fake device (silence) — we don't care about mic content
-        # when we're not speaking.
-        chrome_args.insert(1, "--use-fake-device-for-media-stream")
-    elif rt["bridge_info"] and rt["bridge_info"].get("platform") == "linux":
-        chrome_env["PULSE_SOURCE"] = rt["bridge_info"].get("device_name", "")
-
     try:
+        if rt["enabled"]:
+            if not realtime_api_key:
+                state.set(error="realtime mode requested but no API key in HERMES_MEET_REALTIME_KEY/OPENAI_API_KEY — falling back to transcribe")
+                rt["enabled"] = False
+            else:
+                try:
+                    from plugins.google_meet.audio_bridge import AudioBridge
+                    bridge = AudioBridge()
+                    rt["bridge_info"] = bridge.setup()
+                    rt["bridge"] = bridge
+                    state.set(realtime=True, realtime_device=rt["bridge_info"].get("device_name"))
+                except Exception as e:
+                    state.set(error=f"audio bridge setup failed: {e} — falling back to transcribe")
+                    rt["enabled"] = False
+
+        # Chrome env: if realtime is live on Linux, point PULSE_SOURCE at the
+        # virtual source so Chrome's fake mic reads the audio we generate.
+        chrome_env = os.environ.copy()
+        chrome_args = [
+            "--use-fake-ui-for-media-stream",
+            "--disable-blink-features=AutomationControlled",
+        ]
+        if not rt["enabled"]:
+            # v1-style fake device (silence) — we don't care about mic content
+            # when we're not speaking.
+            chrome_args.insert(1, "--use-fake-device-for-media-stream")
+        elif rt["bridge_info"] and rt["bridge_info"].get("platform") == "linux":
+            chrome_env["PULSE_SOURCE"] = rt["bridge_info"].get("device_name", "")
+
         with sync_playwright() as pw:
             # Playwright's launch() doesn't take env; we set PULSE_SOURCE
             # via the process env before launch so the child Chrome inherits it.
@@ -699,33 +696,28 @@ def run_bot() -> int:  # noqa: C901 — orchestration, explicit branches
 
             context.close()
             browser.close()
-            # v2: teardown realtime speaker + audio bridge.
-            if rt["speaker_stop"]:
-                try:
-                    rt["speaker_stop"]()
-                except Exception:
-                    pass
-            if rt["speaker_thread"] is not None:
-                try:
-                    rt["speaker_thread"].join(timeout=5.0)
-                except Exception:
-                    pass
-            if rt["session"]:
-                try:
-                    rt["session"].close()
-                except Exception:
-                    pass
-            if rt["bridge"]:
-                try:
-                    rt["bridge"].teardown()
-                except Exception:
-                    pass
-            state.set(in_call=False, captioning=False, exited=True)
-            return 0
 
     except Exception as e:
         state.set(error=f"unhandled: {e}", exited=True)
         return 1
+    finally:
+        stop_flag["stop"] = True
+        if rt["session"] is not None:
+            # Release an in-flight receive before waiting for the speaker.
+            with suppress(Exception):
+                rt["session"].close()
+        if rt["speaker_thread"] is not None:
+            with suppress(Exception):
+                rt["speaker_thread"].join(timeout=5.0)
+        if rt["pcm_pump"] is not None:
+            with suppress(Exception):
+                rt["pcm_pump"].terminate()
+                rt["pcm_pump"].wait(timeout=1.0)
+        if rt["bridge"] is not None:
+            rt["bridge"].teardown()
+
+    state.set(in_call=False, captioning=False, exited=True)
+    return 0
 
 
 def _try_guest_name(page, guest_name: str) -> None:

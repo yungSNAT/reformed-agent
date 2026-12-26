@@ -90,18 +90,22 @@ class RealtimeSession:
         except TypeError:
             self._ws = connect(url, extra_headers=headers)
 
-        self._send_json(
-            {
-                "type": "session.update",
-                "session": {
-                    "voice": self.voice,
-                    "instructions": self.instructions,
-                    "modalities": ["audio", "text"],
-                    "output_audio_format": "pcm16",
-                    "input_audio_format": "pcm16",
-                },
-            }
-        )
+        try:
+            self._send_json(
+                {
+                    "type": "session.update",
+                    "session": {
+                        "voice": self.voice,
+                        "instructions": self.instructions,
+                        "modalities": ["audio", "text"],
+                        "output_audio_format": "pcm16",
+                        "input_audio_format": "pcm16",
+                    },
+                }
+            )
+        except BaseException:
+            self.close()
+            raise
 
     def close(self) -> None:
         if self._ws is not None:
