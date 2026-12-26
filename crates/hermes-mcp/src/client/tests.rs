@@ -1698,7 +1698,7 @@ async fn receive_legacy_response_rejects_non_object_json_instead_of_looping() {
     transport.responses.push_back(serde_json::Value::Null);
     let mut client = McpClient::new(McpServerConfig::stdio("fake", Vec::new()));
     client
-        .connect_with_transport_for_test(Box::new(transport))
+        .finish_connect_with_transport(Box::new(transport))
         .await
         .expect("connect");
     let err = client.keepalive_probe().await.unwrap_err();
