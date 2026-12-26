@@ -631,26 +631,47 @@ impl SessionManager {
     }
 
     /// Invalidate the current turn and its permissions under the history lock.
-    /// Return the interrupted session so the handler can stop its executor.
-    pub(crate) fn reset_history(&self, session_id: &str) -> Option<SessionState> {
+    fn clear_history(&self, session_id: &str) -> Option<SessionState> {
         let mut sessions = self.sessions.lock_or_recover();
         let state = sessions.get_mut(session_id)?;
         state.history.clear();
         state.pending_input = None;
         state.interrupted_prompt_text = None;
-        if state.turn_seq.is_none() {
+        if state.turn_seq.is_some() {
+            state.cancel();
+        } else {
             state.touch();
-            return None;
         }
-        state.cancel();
         Some(state.clone())
     }
 
-    /// Update session history.
-    pub fn set_history(&self, session_id: &str, history: Vec<Value>) {
+    /// Keep compaction and legacy appends ordered with prompt commits and resets.
+    pub(crate) fn edit_history<T>(
+        &self,
+        id: &str,
+        edit: impl FnOnce(&mut Vec<Value>) -> T,
+    ) -> Option<T> {
+        let mut sessions = self.sessions.lock_or_recover();
+        let state = sessions.get_mut(id)?;
+        let result = edit(&mut state.history);
+        state.touch();
+        Some(result)
+    }
+
+    /// Replace history supplied by the host, retaining an ordinary turn's live input.
+    pub fn set_history(&self, session_id: &str, mut history: Vec<Value>) {
         if history.is_empty() {
-            self.reset_history(session_id);
+            self.clear_history(session_id);
         } else if let Some(state) = self.sessions.lock_or_recover().get_mut(session_id) {
+            if !self.editor_permissions() && state.turn_seq.is_some() {
+                if let Some(input) = state
+                    .history
+                    .pop()
+                    .filter(|m| m["role"] == "user" && history.last() != Some(m))
+                {
+                    history.push(input);
+                }
+            }
             state.history = history;
             state.touch();
         }

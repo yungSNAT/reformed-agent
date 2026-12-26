@@ -17,6 +17,23 @@ pub(super) struct Checkpoints {
     failed: AtomicBool,
 }
 
+impl Checkpoints {
+    fn save(&self, store: &dyn CheckpointStore, mut state: SessionState) {
+        if self.failed.load(Ordering::Acquire) {
+            return;
+        }
+        state.clear_transient();
+        // Older hosts may also supply a history ending in an unanswered prompt.
+        if state.history.last().is_some_and(|m| m["role"] == "user") {
+            state.history.pop();
+        }
+        if let Err(error) = store.save(state) {
+            self.failed.store(true, Ordering::Release);
+            tracing::error!("ACP checkpoint failed: {error}");
+        }
+    }
+}
+
 impl SessionState {
     // A host can store snapshots in memory without going through serde.
     fn clear_transient(&mut self) {
@@ -58,21 +75,26 @@ impl SessionManager {
         let Some(cp) = &self.checkpoints else { return };
         // Re-read under the writer lock. Late callbacks must never overwrite a newer turn.
         let store = cp.store.lock_or_recover();
-        if self.checkpoint_failed() {
-            return;
+        if let Some(state) = self.get_session(id) {
+            cp.save(store.as_ref(), state);
         }
-        let Some(mut state) = self.get_session(id) else {
-            return;
+    }
+
+    /// Save the cleared snapshot before a close or the executor's cancellation
+    /// hook can remove the live session. Never hold the sessions lock during I/O.
+    pub(crate) fn reset_history(&self, id: &str) -> Option<SessionState> {
+        let state = if let Some(cp) = &self.checkpoints {
+            let store = cp.store.lock_or_recover();
+            let state = self.clear_history(id)?;
+            cp.save(store.as_ref(), state.clone());
+            state
+        } else {
+            self.clear_history(id)?
         };
-        state.clear_transient();
-        // Older hosts may also supply a history ending in an unanswered prompt.
-        if state.history.last().is_some_and(|m| m["role"] == "user") {
-            state.history.pop();
+        if let Some(callback) = &self.on_persist {
+            callback(&state);
         }
-        if let Err(error) = store.save(state) {
-            cp.failed.store(true, Ordering::Release);
-            tracing::error!("ACP checkpoint failed: {error}");
-        }
+        Some(state)
     }
 
     pub(crate) fn available_sessions(&self) -> Result<Vec<SessionState>, String> {
@@ -287,6 +309,71 @@ mod tests {
         manager.remove_session(&id);
         let saved = manager.reconnect(&id, Default::default()).unwrap().unwrap();
         assert_eq!(saved.history, vec![reply.clone(), summary, user, reply]);
+    }
+
+    #[test]
+    fn reset_survives_close_before_the_cancellation_hook_returns() {
+        use crate::{SessionPhase, TurnStart};
+        let manager = SessionManager::with_checkpoints(Store::default(), None);
+        let id = manager.create_session("/fixture").session_id;
+        manager.set_history(
+            &id,
+            vec![serde_json::json!({"role":"assistant","content":"old"})],
+        );
+        manager.save_session(&id);
+        assert_eq!(manager.begin_turn(&id, None), TurnStart::Started(1));
+        let interrupted = manager.reset_history(&id).unwrap();
+        assert_eq!(interrupted.turn_seq, Some(1));
+        manager.close_session(&id).unwrap();
+        assert!(manager.finish_turn(&id, 1, SessionPhase::Idle));
+        manager.save_session(&id);
+        let saved = manager.reconnect(&id, Default::default()).unwrap().unwrap();
+        assert!(saved.history.is_empty());
+    }
+
+    #[test]
+    fn idle_reset_persists_once_and_notifies_the_callback() {
+        use std::sync::Arc;
+        let saved = Arc::new(Mutex::new(Vec::new()));
+        let records = saved.clone();
+        let manager = SessionManager::with_checkpoints(Store::default(), None)
+            .with_persist_callback(move |state| {
+                records.lock_or_recover().push(state.history.len())
+            });
+        let id = manager.create_session("/fixture").session_id;
+        manager.set_history(&id, vec![serde_json::json!({"role":"assistant"})]);
+        manager.save_session(&id);
+        assert!(manager.reset_history("missing").is_none());
+        assert!(manager.reset_history(&id).unwrap().turn_seq.is_none());
+        assert_eq!(*saved.lock_or_recover(), [0, 1, 0]);
+        manager.remove_session(&id);
+        assert!(manager.available_sessions().unwrap()[0].history.is_empty());
+    }
+
+    #[test]
+    fn ordinary_compaction_keeps_the_running_question_once() {
+        use crate::TurnStart;
+        use serde_json::json;
+        let manager = SessionManager::new();
+        let id = manager.create_session("/fixture").session_id;
+        let question = json!({"role":"user","content":"question"});
+        let reply = json!({"role":"assistant","content":"answer"});
+        let summary = json!({"role":"system","content":"summary"});
+        assert_eq!(manager.begin_turn(&id, None), TurnStart::Started(1));
+        manager.start_prompt(&id, question.clone()).unwrap();
+        assert_eq!(
+            manager.get_session(&id).unwrap().history.last(),
+            Some(&question)
+        );
+        manager.set_history(&id, vec![summary.clone(), question.clone()]);
+        let compacted = manager.get_session(&id).unwrap().history;
+        assert_eq!(compacted, vec![summary.clone(), question.clone()]);
+        manager.set_history(&id, vec![summary.clone()]);
+        assert!(manager.commit_prompt(&id, reply.clone()));
+        assert_eq!(
+            manager.get_session(&id).unwrap().history,
+            vec![summary, question, reply]
+        );
     }
 
     #[test]

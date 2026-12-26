@@ -269,21 +269,33 @@ impl HermesAcpHandler {
     }
 
     fn compact_session_history(&self, session_id: &str) -> Option<String> {
-        let state = self.session_manager.get_session(session_id)?;
-        let total = state.history.len();
+        let (message, changed) = self
+            .session_manager
+            .edit_history(session_id, Self::compact_history)?;
+        if changed {
+            self.session_manager.save_session(session_id);
+        }
+        Some(message)
+    }
+
+    fn compact_history(history: &mut Vec<Value>) -> (String, bool) {
+        let total = history.len();
         if total == 0 {
-            return Some("Conversation is empty (nothing to compact).".to_string());
+            return (
+                "Conversation is empty (nothing to compact).".to_string(),
+                false,
+            );
         }
         if total <= 8 {
-            return Some(format!(
-                "Conversation is already compact ({} messages).",
-                total
-            ));
+            return (
+                format!("Conversation is already compact ({} messages).", total),
+                false,
+            );
         }
 
         let keep_recent = 6usize;
         let split = total.saturating_sub(keep_recent);
-        let (older, recent) = state.history.split_at(split);
+        let (older, recent) = history.split_at(split);
 
         let mut preserved_system = Vec::new();
         let mut summary_lines = Vec::new();
@@ -336,17 +348,15 @@ impl HermesAcpHandler {
         new_history.extend(preserved_system);
         new_history.push(summary_msg);
         new_history.extend_from_slice(recent);
-        let new_total = new_history.len();
-
-        self.session_manager.set_history(session_id, new_history);
-        self.session_manager.save_session(session_id);
-
-        Some(format!(
-            "Context compacted: {} -> {} messages (compressed {}).",
-            total,
-            new_total,
-            older.len()
-        ))
+        let compressed = older.len();
+        *history = new_history;
+        (
+            format!(
+                "Context compacted: {total} -> {} messages (compressed {compressed}).",
+                history.len()
+            ),
+            true,
+        )
     }
 
     async fn execute_prompt_turn(
@@ -504,11 +514,12 @@ impl HermesAcpHandler {
                 Some(lines.join("\n"))
             }
             "reset" => {
-                let interrupted = self.session_manager.reset_history(session_id);
-                if let (Some(state), Some(executor)) = (interrupted, &self.prompt_executor) {
-                    executor.cancel_prompt(&state);
+                let state = self.session_manager.reset_history(session_id)?;
+                if state.turn_seq.is_some() {
+                    if let Some(executor) = &self.prompt_executor {
+                        executor.cancel_prompt(&state);
+                    }
                 }
-                self.session_manager.save_session(session_id);
                 Some("Conversation history cleared.".to_string())
             }
             "compact" => self.compact_session_history(session_id),
